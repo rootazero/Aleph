@@ -9,9 +9,21 @@ check_suite() {
     grep -Eq '^test result: ok. [1-9][0-9]* passed' "$log"
 }
 
+SESSION_PLAN_SERVER= SESSION_PLAN_RELEASE_TEST= python3 -S -B -m unittest discover -s qa/session_plan -p 'test_*.py' -v 2>&1 | tee "$log"
+for name in test_partial_frame_fails test_silent_subscription_cannot_pass test_balanced_orders test_grid_rejects_symmetric_loss test_constant_difference test_group_reversal \
+    test_spill_rejects_same_wrong_history test_profile_isolation test_provenance test_candidate_identity test_direct_candidate_rejects_control_as_candidate \
+    test_stale_row_is_not_visible test_frozen_margin test_zero_baseline_uses_absolute_delta \
+    test_reject_duplicate_sessions test_control_tamper test_peak_per_child \
+    test_peak_is_one_pair_per_process_group test_screen_input_identity test_stage_overlap test_span_identity test_empty_history_probe test_parallel_publish_is_not_attributed test_offload_can_be_direct_or_via_spill \
+    test_control_units test_failed_batch test_no_gain_on_primary_regression \
+    test_control test_fixed_snapshots test_paired_runs test_percentiles_and_failures; do
+    grep -Eq "^$name .* \.\.\. ok$" "$log" || { echo "Missing passing measurement test $name" >&2; exit 1; }
+done
+
 core_tests=(
     failed_clear_preserves_session_binding unbound_write_denied_even_with_shared_handle
     numbers_survive_append_and_restart invalid_number_metadata_never_rewrites_the_file
+    plan_metadata_can_follow_items_but_must_be_unique_within_plan
     failed_registry_replace_preserves_the_durable_pair same_file_concurrent_edits
     failed_unbind_keeps_both_owners_until_retry delete_reports_failed_unbind_and_keeps_the_session_for_retry
     legacy_numbers_persist_on_the_first_real_edit_only legacy_checked_ellipsis_keeps_its_number_when_adding_a_note

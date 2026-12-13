@@ -7,8 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from run import gateway, session, rpc, turn
-from nsh_s2_shell.desktop_ipc import desktop_rpc, desktop_stream
-from websockets.sync.client import connect
+from nsh_s2_shell.desktop_ipc import desktop_rpc, desktop_stream, read_packet
 
 TOPIC = 'chat.plan.changed'
 PROJECT = 'qa-shared'
@@ -16,6 +15,7 @@ PROJECT = 'qa-shared'
 
 @contextmanager
 def member(url, owner, user, device):
+    from websockets.sync.client import connect
     ticket = rpc(owner, 'gateway.ticket.create', {'user_id': user}, 11)
     with connect(url, proxy=None) as ws:
         rpc(ws, 'connect', {'client_type': 'panel', 'bootstrap_ticket': ticket['ticket'],
@@ -113,9 +113,7 @@ def without_live_events(endpoint, method, expected):
             body = json.dumps(dict(jsonrpc='2.0', id=request, method=name, params=params)).encode()
             stream.write(len(body).to_bytes(4, 'big') + body)
             stream.flush()
-            size = int.from_bytes(read(4), 'big')
-            assert 0 < size <= 8_388_608, size
-            frame = json.loads(read(size))
+            frame = read_packet(read, name, limit=8_388_608)
             assert frame.get('id') == request, frame
             return frame['result']
 
@@ -267,7 +265,7 @@ def exercise(url, root, script, out):
 
 def verify(server, out):
     out.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='qa-plan-', dir='/tmp') as folder:
+    with tempfile.TemporaryDirectory(prefix='qa-plan-') as folder:
         with gateway(server, out, root=Path(folder)) as (url, root, script):
             last, result = exercise(url, root, script, out)
         restart = out / 'restart'

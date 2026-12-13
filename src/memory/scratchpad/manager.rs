@@ -1333,6 +1333,32 @@ mod tests {
         assert!(open().read().await.unwrap().contains(r#""numbers":[1]"#));
     }
 
+    #[test]
+    fn plan_metadata_can_follow_items_but_must_be_unique_within_plan() {
+        let text = "同名🪶".repeat(256);
+        let header = r#"<!-- aleph-plan-v1 {"last":12,"numbers":[8,1,9,10]} -->"#;
+        let md = format!(
+            "## Objective\n  Ship  \n## Plan\n- [ ] ...\n- [~] ...\n- [x] ...\n- [ ] {text}\n- [ ] {text}\n  {header}\n## Notes\n{header}\n"
+        );
+        let (plan, last) = numbering::decode(&md).unwrap();
+        assert_eq!(plan.objective.as_deref(), Some("Ship"));
+        assert_eq!(last, 12);
+        assert_eq!(plan.items.len(), 4);
+        for (row, (number, title, status)) in plan.items.iter().zip([
+            (8, "...", PlanItemStatus::InProgress),
+            (1, "...", PlanItemStatus::Done),
+            (9, text.as_str(), PlanItemStatus::Pending),
+            (10, text.as_str(), PlanItemStatus::Pending),
+        ]) {
+            assert_eq!(row.number.unwrap().get(), number);
+            assert_eq!(row.text, title);
+            assert_eq!(row.status, status);
+        }
+        let extra = md.replace("## Notes", "");
+        assert!(numbering::decode(&extra).is_err());
+        assert!(numbering::decode(&md.replace("-v1 ", "-v2 ")).is_err());
+    }
+
     #[tokio::test]
     async fn invalid_number_metadata_never_rewrites_the_file() {
         let root = tempdir().unwrap();

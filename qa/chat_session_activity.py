@@ -10,6 +10,7 @@ from threading import Barrier, Event
 import websockets
 from auto_mode_gateway import desktop_profile, start_desktop
 from gateway_network_access import SET, Rpc, edit
+from ipc_profile import ipc_tmpdir
 from gateway_network_live import wait_state
 
 
@@ -280,10 +281,10 @@ async def after_restart(local, port, user_id, report, baseline):
 
 def exercise_server(server, output, baseline):
     provider, events, report = Provider(), [], {'server': str(server), 'baseline': baseline}
-    with desktop_profile(output, provider) as (home, port):
-        with start_desktop(server, home, output, lambda frame: record_event(events, frame)) as (local, _):
+    with desktop_profile(output, provider) as (home, port), ipc_tmpdir(home) as tmpdir:
+        with start_desktop(server, home, output, lambda frame: record_event(events, frame), tmpdir=tmpdir) as (local, _):
             user_id = asyncio.run(exercise(local, port, provider, events, baseline, report))
-        with start_desktop(server, home, output, name='restart') as (local, _):
+        with start_desktop(server, home, output, name='restart', tmpdir=tmpdir) as (local, _):
             asyncio.run(after_restart(local, port, user_id, report, baseline))
     (output / 'activity.json').write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report))

@@ -12,11 +12,11 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from paired import SIDES, quantile
 from run import gateway, snapshots, write_samples
 
 HERE = Path(__file__).resolve().parent
 WORK = HERE.parents[1] / 'target/investigation/session-plan'
-SIDES = ('base', 'candidate')
 
 
 def p95(values):
@@ -32,6 +32,7 @@ def summarize(rows):
     return dict(attempts=len(rows), errors=errors, error_rate=errors / len(rows),
                 wire_bytes=sum(row['wire_bytes'] for row in rows),
                 p50_ns=ns[(len(ns) - 1) // 2] if ns else None, p95_ns=p95(ns),
+                p99_ns=quantile(ns, .99) if ns else None,
                 min_ns=min(ns, default=None), max_ns=max(ns, default=None))
 
 
@@ -176,7 +177,7 @@ def main():
                     raise RuntimeError(f'Warmup failed, see {logs}')
         for pair, side in schedule(args.pairs):
             rev = revisions[side]
-            probe = selection(probes[rev], inputs, args.trials, out / f'{side}-{pair}.log') if probes else ()
+            probe = list(selection(probes[rev], inputs, args.trials, out / f'{side}-{pair}.log')) if probes else ()
             writes = chain.from_iterable(pool.map(timed_writes, servers[side].items())) if servers else ()
             with (out / f'{side}.jsonl').open('a' if pair else 'w') as stream:
                 for row in chain(probe, writes):
@@ -188,7 +189,7 @@ def main():
         unsupported.extend(['write_receipt', 'reconnect_history'])
     if not probes:
         unsupported.append('collapsed_selection')
-    report = dict(revisions=revisions, pairs=args.pairs, trials=args.trials,
+    report = dict(selection_unit='ns per iteration, batch mean', revisions=revisions, pairs=args.pairs, trials=args.trials,
                   write_receipt='Gateway stream.tool_start to matching stream.tool_end, bytes of end payload',
                   reconnect_history='New WebSocket, connect, history, decode and verify. No rendering.',
                   concurrent_cases=len(cases) if servers else 0, unsupported=unsupported,
