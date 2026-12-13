@@ -17,6 +17,8 @@ def instrument(source, dest):
         'gateway/method_census.rs': ['visit_expr_method_call'],
     }.items():
         text = (source / 'src' / file).read_text()
+        if 'source_scan' in file and 'fn sources(' in text:
+            functions[functions.index('rust_sources_under')] = 'sources'
         for fn in functions:
             start = text.index('{', text.index(f'fn {fn}(')) + 1
             text = text[:start] + f'let _time = crate::Clock("{fn}", std::time::Instant::now());' + text[start:]
