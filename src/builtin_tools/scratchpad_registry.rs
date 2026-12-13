@@ -100,12 +100,23 @@ pub(crate) fn sharing(project: &str) -> Vec<String> {
 
 fn owners(project: &str, map: Bindings) -> Vec<String> {
     use crate::memory::scratchpad::ScratchpadManager;
-    let path = ScratchpadManager::plan_dir_for(project);
+    // Follow aliases afresh for each publication. Never match two failed lookups.
+    #[cfg(unix)]
+    fn identity(path: PathBuf) -> Option<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        path.metadata().ok().map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    fn identity(path: PathBuf) -> Option<same_file::Handle> {
+        same_file::Handle::from_path(path).ok()
+    }
+    let target = identity(ScratchpadManager::plan_dir_for(project));
     map.into_iter()
         .filter_map(|(session, bound)| {
             (bound == project
-                || same_file::is_same_file(&path, ScratchpadManager::plan_dir_for(&bound))
-                    .unwrap_or(false))
+                || target.as_ref().is_some_and(|id| {
+                    identity(ScratchpadManager::plan_dir_for(&bound)).as_ref() == Some(id)
+                }))
             .then_some(session)
         })
         .collect()
@@ -404,7 +415,11 @@ mod tests {
             owns("qa-dir"),
             same_file::is_same_file(upper, lower).unwrap()
         );
+        std::fs::remove_file(ScratchpadManager::plan_dir_for("qa-link")).unwrap();
+        assert!(!owns("qa-link"));
         clear("alias-owner");
+        let map = Bindings::from([("other".into(), "missing-b".into())]);
+        assert!(owners("missing-a", map).is_empty());
     }
 
     #[tokio::test]
