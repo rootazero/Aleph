@@ -117,12 +117,20 @@ def verify(root, out, *, native=True):
             session_key, receipts = turn(url, script, [action], marker, frames, key)
             expected = change(session_key, receipts[0][0])
             deadline = time.monotonic() + 10
+            # Drain each turn before UI waits can stall the IPC writer.
+            received = terminal = False
             while time.monotonic() < deadline:
-                if (event := data(ipc.read_frame(marker))) is not None:
-                    assert event == expected, (event, expected)
+                frame = ipc.read_frame(marker)
+                if (event := data(frame)) is not None:
+                    assert not received and event == expected, (event, expected)
                     (out / f'ipc-{marker}.json').write_text(json.dumps(event))
+                    received = True
+                if frame.get('method') == 'stream.run_complete':
+                    assert frame['params']['summary']['plan_stamp'] == expected['plan_stamp']
+                    terminal = True
+                if received and terminal:
                     return session_key
-            raise AssertionError(f'Missing Desktop IPC change for {marker}')
+            raise AssertionError(f'Missing Desktop IPC receipt for {marker}: {received=} {terminal=}')
 
         key = commit(plan(6), 'taskBoard')
         origin = url.replace('ws:', 'http:').removesuffix('/ws')
