@@ -289,6 +289,29 @@ mod tests {
     }
 
     #[test]
+    fn tasks_panel_three_rows_reaches_the_last_item() {
+        let mut term = Terminal::new(TestBackend::new(60, 3)).unwrap();
+        let mut state = new_state();
+        set_plan(&mut state, long_plan());
+        let draw = |frame: &mut Frame, state: &mut AppState| {
+            render_tasks_panel(frame, &state.plan, &mut state.tasks_panel, frame.area());
+        };
+        term.draw(|frame| draw(frame, &mut state)).unwrap();
+        assert!(buffer_text(&term).contains("more 19"));
+        state
+            .tasks_panel
+            .click(ratatui::layout::Position::new(3, 0));
+        term.draw(|frame| draw(frame, &mut state)).unwrap();
+        state.tasks_panel.scroll(30);
+        term.draw(|frame| draw(frame, &mut state)).unwrap();
+        let screen = buffer_text(&term);
+        assert!(
+            screen.contains("◐ #30") && screen.contains("✓ #1 step one"),
+            "{screen}"
+        );
+    }
+
+    #[test]
     fn tasks_panel_click() {
         use crossterm::event::{MouseButton, MouseEventKind::*};
         let mut term = Terminal::new(TestBackend::new(60, 24)).unwrap();
@@ -311,7 +334,11 @@ mod tests {
         state.mouse = true;
         task_mouse(&mut state, click, 3, y + 1);
         task_mouse(&mut state, click, 60, y);
-        task_mouse(&mut state, click, 9, y);
+        let end = match state.locale() {
+            shared_ui_logic::transcript::Locale::Zh => 12,
+            shared_ui_logic::transcript::Locale::En => 9,
+        };
+        task_mouse(&mut state, click, end, y);
         assert!(!state.tasks_panel.expanded);
         term.draw(|f| render(f, &mut state, &input)).unwrap();
         assert!(buffer_text(&term).contains("more 17"));
@@ -323,7 +350,12 @@ mod tests {
             shared_ui_logic::transcript::Locale::Zh => "收起",
             shared_ui_logic::transcript::Locale::En => "collapse",
         };
-        assert!(buffer_text(&term).contains(label));
+        let row = &term.backend().buffer();
+        let mut x = 2;
+        for c in label.chars() {
+            assert_eq!(row[(x, y)].symbol(), c.to_string());
+            x += unicode_width::UnicodeWidthChar::width(c).unwrap() as u16;
+        }
         assert!(matches!(
             task_mouse(&mut state, ScrollDown, 3, y + 1),
             crate::tui::app::Action::ScrollDown(_)
