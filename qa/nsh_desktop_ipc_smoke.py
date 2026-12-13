@@ -104,7 +104,55 @@ def probe_peers(endpoint, child, digests, host, root, env):
     print('PASS both socket peers match launched child PIDs and pre-launch file digests', flush=True)
 
 
-def smoke(server, host, log, *, ipc_only, digests=None):
+def require_rdp(session, uid, display):
+    expected = dict(Service='xrdp-sesman', Type='x11', Class='user', User=str(uid),
+                    Active='yes', LockedHint='no', Remote='yes')
+    require(all(session.get(k) == v for k, v in expected.items()),
+            'run inside an active, unlocked XRDP desktop as the session user')
+    target = session.get('Display', '').removesuffix('.0')
+    require(target.startswith(':') and target[1:].isdecimal() and
+            target == display.removesuffix('.0'), 'XRDP display mismatch')
+
+
+def current_rdp():
+    info = subprocess.check_output(['loginctl', 'show-session', 'self', '--no-pager'],
+                                   text=True, timeout=5)
+    session = dict(line.split('=', 1) for line in info.splitlines() if '=' in line)
+    require_rdp(session, os.getuid(), os.environ.get('DISPLAY', ''))
+    return session['Id']
+
+
+def rdp_panel(host, root, env, endpoint, log, session_id):
+    from nsh_s3_chat.run_linux import observe, one_window
+    require(current_rdp() == session_id, 'XRDP session changed before launch')
+    desktop = {key: os.environ[key] for key in ('DISPLAY', 'XDG_RUNTIME_DIR',
+               'DBUS_SESSION_BUS_ADDRESS', 'XAUTHORITY', 'LANG') if key in os.environ}
+    desktop.setdefault('XAUTHORITY', str(Path.home() / '.Xauthority'))
+    desktop.update(ALEPH_SHELL_PANEL='tsx', ALEPH_SHELL_PANEL_IPC=str(endpoint),
+                   ALEPH_SHELL_HOTKEY='disabled')
+    with subprocess.Popen([str(host)], env=env | desktop, cwd=root, stdout=log,
+                          stderr=subprocess.STDOUT) as panel:
+        try:
+            observe(panel.pid, lambda node: node.name == 'Connection: Connected', 'connected')
+            window = one_window(panel.pid)
+            require(panel.poll() is None and current_rdp() == session_id,
+                    'XRDP session or Panel ended during startup')
+            foreground = subprocess.check_output(['xdotool', 'getactivewindow'], text=True, timeout=5)
+            require(int(foreground) == int(window, 16), 'test Panel is not in front')
+            print(f'PASS XRDP Panel session={session_id} PID={panel.pid} window={window}', flush=True)
+        finally:
+            if panel.poll() is None:
+                panel.terminate()
+                try:
+                    panel.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    panel.kill()
+                    panel.wait(timeout=5)
+            print(f'XRDP Panel exit={panel.returncode}', flush=True)
+            require(panel.returncode in (0, -signal.SIGTERM), 'unexpected Panel exit')
+
+
+def smoke(server, host, log, *, ipc_only, digests=None, rdp_session=None):
     with tempfile.TemporaryDirectory(prefix='aleph-ipc-', dir='/tmp') as directory:
         root = Path(directory)
         home, aleph = root / 'home', root / 'aleph'
@@ -194,6 +242,8 @@ enabled = false
             require(reply['status'] == 'healthy' and reply['timestamp'], 'invalid health response')
             print('PASS built NSH host received real Gateway health via private UDS', flush=True)
             require(child.poll() is None, 'status must not stop the Gateway')
+            if rdp_session is not None:
+                rdp_panel(host, root, env, endpoint, log, rdp_session)
             child.send_signal(signal.SIGTERM)
             require(child.wait(timeout=15) == 0, 'Gateway did not shut down cleanly')
             require(stat.S_ISSOCK(endpoint.lstat().st_mode), 'caller-owned entry was not retained')
@@ -219,7 +269,11 @@ def main():
     parser.add_argument('--ipc-only', action='store_true', help='start without Gateway TCP')
     parser.add_argument('--check-peers', action='store_true',
                         help='check native socket peer PIDs and executable digests on private connections')
+    parser.add_argument('--rdp', action='store_true', help='also check the foreground Panel inside XRDP')
     args = parser.parse_args()
+    if args.rdp and (sys.platform != 'linux' or not args.ipc_only):
+        parser.error('--rdp requires Linux and --ipc-only')
+    session = current_rdp() if args.rdp else None
     if sys.platform != 'darwin' and not sys.platform.startswith('linux'):
         parser.error('Desktop IPC smoke requires native macOS or Linux')
     server = args.server.resolve(strict=True)
@@ -227,7 +281,8 @@ def main():
     digests = {'server_sha256': sha256(server), 'host_sha256': sha256(host)}
     print(json.dumps({**digests, 'platform': sys.platform}), flush=True)
     with args.log.open('x', encoding='utf-8') as log:
-        smoke(server, host, log, ipc_only=args.ipc_only, digests=digests if args.check_peers else None)
+        smoke(server, host, log, ipc_only=args.ipc_only, rdp_session=session,
+              digests=digests if args.check_peers else None)
 
 
 if __name__ == '__main__':

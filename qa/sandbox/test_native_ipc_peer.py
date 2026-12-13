@@ -12,6 +12,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from nsh_desktop_ipc_smoke import check_child, check_pipe_child, sha256
 
 
+class DesktopSessionTests(unittest.TestCase):
+    def test_rdp_needs_the_current_interactive_x11_display(self):
+        from nsh_desktop_ipc_smoke import require_rdp
+        session = dict(Service='xrdp-sesman', Type='x11', Class='user', User='1001',
+                       Remote='yes', Active='yes', LockedHint='no', Display=':10')
+        require_rdp(session, 1001, ':10.0')
+        for name, value in [('Service', 'sshd'), ('Type', 'tty'), ('Class', 'greeter'),
+                            ('User', '1002'), ('Active', 'no'), ('LockedHint', 'yes'),
+                            ('Remote', 'no'), ('Display', ':11'), ('Display', '')]:
+            with self.subTest(name=name), self.assertRaises(RuntimeError):
+                require_rdp({**session, name: value}, 1001, ':10')
+        for display in ['', 'host:10', ':10.1', 'wrong']:
+            with self.subTest(display=display), self.assertRaises(RuntimeError):
+                require_rdp(session, 1001, display)
+
+
 class PipeObservationTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == 'win32', 'requires native Windows named pipes')
     def test_real_status_pipe_measures_only_its_client(self):
