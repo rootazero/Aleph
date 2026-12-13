@@ -1166,6 +1166,34 @@ mod tests {
     }
 
     #[test]
+    fn aliases_follow_primary_revocation() {
+        use crate::capability::ownership::OwnershipTree;
+
+        let facade = ZahirFacade::new(Default::default(), Arc::new(OwnershipTree::new()));
+        let mut registry = GenerationProviderRegistry::new_projected(facade);
+        registry
+            .register("primary".into(), create_test_provider("alias"))
+            .unwrap();
+        let lease = |name| registry.lookup(name).unwrap().1.lease.clone().unwrap();
+        let primary = lease("primary");
+        let alias = lease("alias");
+
+        // Publishing without the alias differs from removing the primary by alias.
+        let mut next = registry.snapshot();
+        next.canonical_index.remove("alias").unwrap();
+        let specs = next.specs();
+        registry.publish(next, specs).unwrap();
+        assert!(registry.get("alias").is_none());
+        assert!(registry.get("primary").is_some());
+        assert!(primary.begin().is_ok());
+        assert!(alias.begin().is_ok());
+
+        registry.remove("primary").unwrap();
+        assert!(alias.begin().is_err());
+        assert!(primary.begin().is_err());
+    }
+
+    #[test]
     fn generation_reconcile_retains_instances_and_distinguishes_revocation_from_preview() {
         use crate::capability::ownership::OwnershipTree;
         use crate::gateway::security::SecurityStore;
