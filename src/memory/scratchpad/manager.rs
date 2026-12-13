@@ -1001,6 +1001,36 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn legacy_numbers_persist_on_the_first_real_edit_only() {
+        let dir = tempdir().unwrap();
+        let manager = ScratchpadManager::with_dir(dir.path().into(), "legacy");
+        let legacy = "## Objective\nShip\n\n## Plan\n  - [x] First\nKeep this line\n- [ ] Second\n\n## Notes\n\n---\n_Last updated: old_\n";
+        let header = "<!-- aleph-plan-v1 {\"last\":2,\"numbers\":[1,2]} -->";
+        manager.write(legacy).await.unwrap();
+        let before = manager.snapshot().await.unwrap();
+        manager.complete_item(0).await.unwrap();
+        manager.set_objective("Ship").await.unwrap();
+        manager.set_plan(None, &before.items).await.unwrap();
+        assert_eq!(manager.read().await.unwrap(), legacy);
+
+        for edit in ["objective", "start", "complete", "note"] {
+            manager.write(legacy).await.unwrap();
+            match edit {
+                "objective" => manager.set_objective("Release").await.unwrap(),
+                "start" => manager.start_item(1).await.unwrap(),
+                "complete" => manager.complete_item(1).await.unwrap(),
+                _ => manager.append_note("Review").await.unwrap(),
+            }
+            let saved = manager.read().await.unwrap();
+            assert!(saved.contains(header), "{edit}: {saved}");
+            assert!(saved.contains("  - [x] First\nKeep this line\n"));
+            manager.complete_item(1).await.unwrap();
+            assert_eq!(manager.read().await.unwrap().matches(header).count(), 1);
+            assert!(manager.snapshot().await.unwrap().items[1].is_done());
+        }
+    }
+
     #[test]
     fn status_edits_count_only_visible_items() {
         let dir = tempdir().unwrap();
