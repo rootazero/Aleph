@@ -501,6 +501,7 @@ impl ShellInputAuthority {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::gateway::busy_queue::paired_shell_owners_for_run;
 
     #[test]
     fn shell_workspace_witness_rejects_replacement_at_the_same_path() {
