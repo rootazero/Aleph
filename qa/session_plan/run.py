@@ -56,8 +56,25 @@ def profile(root=None):
         yield Path(folder), tmpdir
 
 
+def stop_measured(process, path):
+    if process.poll() is not None:
+        raise RuntimeError('Core exited before measurement ended')
+    process.terminate()
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        pid, status, stats = os.wait4(process.pid, os.WNOHANG)
+        if pid:
+            process.returncode = os.waitstatus_to_exitcode(status)
+            unit = 1 if sys.platform == 'darwin' else 1024
+            path.write_text(json.dumps(dict(pid=pid, peak_rss_bytes=stats.ru_maxrss * unit,
+                                            exit_code=process.returncode)))
+            return
+        time.sleep(.02)
+    raise TimeoutError('Core shutdown')
+
+
 @contextmanager
-def gateway(server, out, *, web=None, root=None):
+def gateway(server, out, *, web=None, root=None, measure_peak=False):
     from gateway_network_access import boot, native_endpoint
     from nsh_s2_shell.run import fixture_port, write_config
     from nsh_s3_chat.fixture_provider import install
@@ -103,6 +120,8 @@ def gateway(server, out, *, web=None, root=None):
                 if sys.platform == 'darwin' and not endpoint.resolve().is_relative_to(tmpdir.resolve()):
                     raise ValueError('IPC endpoint escaped its private directory')
                 yield f'ws://127.0.0.1:{port}/ws', root, script
+                if measure_peak and hasattr(os, 'wait4'):
+                    stop_measured(process, out / 'peak.json')
         finally:
             provider.shutdown()
             provider.server_close()
@@ -196,14 +215,14 @@ def sample_input(case, workload):
     return prefix, action, plan, digest
 
 
-def write_samples(fixture, trials, *, only=None, restore=False, workload='first', recovery='legacy'):
+def write_samples(fixture, trials, *, only=None, restore=False, workload='first', recovery='legacy', offset=0):
     if recovery not in ('legacy', 'first_read') or (recovery == 'first_read' and not restore):
         raise ValueError(recovery)
     url, _, script = fixture
     for case in ([only] if only else snapshots()):
         prefix, action, expected, digest = sample_input(case, workload)
         visible = None if not expected['items'] and not expected.get('objective') else expected
-        for trial in range(trials):
+        for trial in range(offset, offset + trials):
             meta = dict(case=case, trial=trial, digest=digest, workload=workload, recovery=recovery,
                         history_calls=0, spill=False)
             elapsed, size, error, key, stamp = None, 0, None, None, None

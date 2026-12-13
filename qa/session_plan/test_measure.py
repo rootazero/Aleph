@@ -10,6 +10,61 @@ HERE = Path(__file__).resolve().parent
 
 
 class PairedMeasurements(unittest.TestCase):
+    def test_stale_row_is_not_visible(self):
+        from terminal_latency import visible
+        for text in ('◐ #2 New', '◐ #3 Old', '✓ #3 New', '◐ #3 New1'):
+            self.assertFalse(visible(text, 3, 'New'))
+        self.assertTrue(visible('1/6  ◐ #3 New  5 more', 3, 'New'))
+
+    def test_frozen_margin(self):
+        from paired import calibrate
+        self.assertEqual(calibrate([{'write': [-.03, .02]}, {'write': [-.01, .04]}])['write'], .04)
+        for batches in ([], [{'x': [0, 1]}], [{'x': [0, 1]}, {'y': [0, 1]}]):
+            with self.assertRaises(ValueError):
+                calibrate(batches)
+
+    def test_zero_baseline_uses_absolute_delta(self):
+        from paired import estimate, schedule_groups
+        result = estimate([dict(group=g, launch=a, first=b, base={'bytes': 0}, candidate={'bytes': 3})
+                           for g, a, b in schedule_groups()], 'bytes')
+        self.assertFalse(result['relative'])
+        self.assertEqual(result['interval'], [3, 3])
+
+    def test_reject_duplicate_sessions(self):
+        from experiment import check_turns
+        row = dict(session='same', run_id='r', tool_id='t', wire_bytes=1, spill=True,
+                   phase='write_receipt', history_calls=1)
+        history = dict(row, phase='reconnect_history', history_calls=2, stamp={'instance_id': 's'})
+        check_turns([row, history], 'legacy')
+        for broken in ([row, history] * 2, [row, dict(history, history_calls=1)],
+                       [row, dict(history, session='other')]):
+            with self.assertRaises(ValueError):
+                check_turns(broken, 'legacy')
+
+    @unittest.skipUnless(hasattr(os, 'wait4'), 'requires POSIX wait4')
+    def test_peak_per_child(self):
+        from run import stop_measured
+        with tempfile.TemporaryDirectory() as out, subprocess.Popen([sys.executable, '-c',
+                'import time; time.sleep(10)']) as process:
+            path = Path(out) / 'peak.json'
+            import time
+            time.sleep(.1)
+            stop_measured(process, path)
+            self.assertEqual(json.loads(path.read_text())['pid'], process.pid)
+            self.assertGreater(json.loads(path.read_text())['peak_rss_bytes'], 0)
+
+    def test_control_tamper(self):
+        from experiment import seal, check_control
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            file = folder / 'observations.jsonl'
+            file.write_text('ok')
+            seal(folder, {'case': '4'}, {'write': .1})
+            self.assertEqual(check_control(folder, {'case': '4'}), {'write': .1})
+            file.write_text('changed')
+            with self.assertRaises(ValueError):
+                check_control(folder, {'case': '4'})
+
     def test_balanced_orders(self):
         from collections import Counter
         from paired import schedule_groups
