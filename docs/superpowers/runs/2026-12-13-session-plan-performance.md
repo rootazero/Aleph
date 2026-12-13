@@ -26,7 +26,7 @@ Graph coverage counts files represented by nodes in isolated source extracts. Al
 
 核查入口 / Source anchors — `packages/rpiv-todo/todo.ts:91`, `src/task-store.ts:161`, `extensions/renderer/tool/ccstyle-tool.ts:599`, `packages/core/src/events.ts`, `packages/durable/src/storage/store/commit.ts`, `packages/todo/tool-todo/src/index.ts:238`. 外部实现没有同时提供本项目的旧 Markdown、同名编号、共享路径所有者和版本约束，不能直接用其写入次数推导加速。 / None of these paths demonstrates equivalent legacy Markdown, duplicate numbering, shared owners and version handling together. Their call counts cannot predict speedups here.
 
-[1 more lines in file. Use offset=28 to continue.]
+**结论 / Verdict** · 本轮仅保留 QA、测试和文档。 / Only QA, tests and documentation remain.
 
 ## 保留判据与结果 / Decision and evidence
 
@@ -35,7 +35,7 @@ Graph coverage counts files represented by nodes in isolated source extracts. Al
 **Rolled back the single pass. No proven reduction in user wait.** Production matches B. C1 scanned the Plan section once for both rows and metadata, retaining document validation and terminal receipt decoding. Regression coverage survives. All three paired intervals for the targeted reconnect metric include zero. Neither long-term target was reached.
 
 - 本机 Apple M3 Max，14 核，36 GiB，macOS，Rust 1.99.1，Python 3.14.2，websockets 16.0。各树独立 release、数据与进程。计时期间本轮构建不并行，其他工作负载未停。启动、顺序、负载、二进制哈希、输入摘要和错误在本地证据中。 / Independent release builds, profiles and processes on one Mac. No concurrent builds from this study during timed runs. External load remained uncontrolled. Local manifests and logs capture order, loads and identities.
-- 写入从匹配的 stream.tool_start 至 stream.tool_end，字节仅计结束载荷。重连含新 WS、连接、历史、解码与内容核验。legacy 在转存时先额外查一次历史，first_read 直接计首次读取。两者分别对照预期输入。终端以 tmux 取屏，轮询和进程调度都计入可见时延。 / Time matched tool boundaries, counting only end payload bytes. Reconnect includes a fresh WS through verified history. Legacy pre-reads after spill. First-read has no pre-read. TUI timing includes tmux polling and scheduling.
+- 写入从匹配的 stream.tool_start 至 stream.tool_end，字节仅计结束载荷。重连含新 WS、连接、历史、解码与内容核验。legacy 在转存时先额外查一次历史，first_read 直接计首次读取。两者分别对照预期输入。终端以 tmux 取屏，轮询和进程调度都计入可见时延。 / Time matched tool boundaries, counting only end payload bytes. Reconnect includes a fresh WS through verified history. Legacy pre-reads after spill. First-read has no pre-read. TUI timing includes tmux polling and scheduling. 6 项和千项的最后取屏间隔中位数分别为 20.219 和 21.100 ms。 / Median final capture gaps were 20.219 and 21.100 ms for six and 1,000 items.
 - 主测每批 4 组新进程，每组 5 对，交叉平衡启动与执行顺序，预热后每对每侧 30 次。每对取最近秩 p95，在四个顺序组合内重抽 10,000 次，列相对差中位数和 95% 区间。组内共享进程会相关，仅 4 个独立启动组，另做逐组剔除。B/B 两批区间最远端冻结为写入 13.781%、重连 48.085%。两批上界均需低于负门槛，分层方向一致，剔除一组不反转。追加一批复核歧义，未重设门槛。 / Four fresh process pairs per batch, five matched blocks each, 30 observations per side per block after warm-up. Stratify the 10,000 paired resamples by launch and execution order. Blocks within a process can correlate. Require both upper bounds beyond the negative control margin, agreement across orders and no leave-one-group-out reversal. The ambiguity replicate does not reset thresholds.
 - B/B 全部 8,800，B/C1 全部 11,200 个阶段观测，均零错误。后者含主测 7,200，辅助 4,000。短输入、首次读与终端每对仅 1–3 次，独立于主测。辅助组不足以通过完整门禁。各组 p99 在每侧少于 100 次时取最大值。5 项第二批第 11 对 C1 首次计时写入 951.916 ms，其余 79 次均低于 100 ms。千项终端首批 C1 重连最大 1,176.802 ms。原因未知，均未剔除。 / No errors in either grid. Guard cells use one to three trials per side per pair. These are screens only. Small-sample p99 equals the maximum. The two unexplained outliers remain included.
 
@@ -139,9 +139,9 @@ First-read pooled p95 rose twice with paired intervals spanning zero. Thousand-r
 
 ## 成本归因 / Attribution
 
-独立 P 从 B 应用 [诊断补丁](../../../qa/session_plan/probe.patch)。B、P、P、B 顺序，各进程预热后，每格每侧 20 个样本。下表均为中位数，时间为 ms。探针使用进程级分配计数器、墙钟时间戳和文件输出。千项首写的观测中位数增加 3.555 ms，重连增加 8.387 ms。探针适合识别调用和嵌套关系，绝对时间不能替代无探针对照。诊断版改第一行状态，正式改写组改目标，两者不混算。
+独立 P 从 B 应用 [诊断补丁](../../../qa/session_plan/probe.patch)。补丁来自独立探针树相对 B 的 git diff，去除空白上下文行的空格，见 60eeab864f 和 22f45825c4。它是复现实验用的源码，不参与默认构建。B、P、P、B 顺序，各进程预热后，每格每侧 20 个样本。下表均为中位数，时间为 ms。探针使用进程级分配计数器、墙钟时间戳和文件输出。千项首写的观测中位数增加 3.555 ms，重连增加 8.387 ms。探针适合识别调用和嵌套关系，绝对时间不能替代无探针对照。诊断版改第一行状态，正式改写组改目标，两者不混算。
 
-P applies the linked patch to a separate B checkout. The diagnostic uses B/P/P/B, warm-ups and 20 samples per side per cell. All times below are medians in ms. Process-wide allocation counters, timestamps and file output perturbed writes by +3.555 ms and reconnects by +8.387 ms. Use the trace to locate operations and nesting. Production estimates come from uninstrumented pairs. The diagnostic changes the first status, while the formal edit changes the objective.
+P applies the linked patch to a separate B checkout. Commits 60eeab864f and 22f45825c4 preserve the diagnostic source diff against B with empty context lines trimmed. Default builds exclude it. The diagnostic uses B/P/P/B, warm-ups and 20 samples per side per cell. All times below are medians in ms. Process-wide allocation counters, timestamps and file output perturbed writes by +3.555 ms and reconnects by +8.387 ms. Use the trace to locate operations and nesting. Production estimates come from uninstrumented pairs. The diagnostic changes the first status, while the formal edit changes the objective.
 
 | 任务与写入 / Workload | 未插桩 / Plain write | 探针 / Probe write | 未插桩 / Plain restore | 探针 / Probe restore |
 |---|---:|---:|---:|---:|
@@ -201,7 +201,7 @@ Calls span 20 first-write transactions from submission through first history ver
 
 - 提交包含文件替换和绑定持久化。相同内容没有替换，仍生成完整回执并转存。预算中的 73,980 B 是门限输入，转存和索引接收完整的 120,634 B。首写索引 8.720 ms，写转存文件 0.320 ms。索引保留以后回合的检索能力。A 也执行文件原子替换、绑定写和结果处理，不能把这一整段归为新增成本。
 - 解码共 300 次。每个事务能定位旧文档、提交前新文档和恢复读盘各一次，各 20 次的中位数依次为 0.042、0.1285、0.148 ms。另 240 次无法仅凭区间归属。不能跨请求跳过磁盘校验。历史处理同时包含恢复记录、消息页和清单。空、短、长清单都走活动判断，千项首次 20 个活动区间最大 0.001 ms。这个连接的条件分支可能跳过账户查询，不能推论已登录用户的已读计算成本。
-- 事件总线含其他流量。首写期间 20 个超过 50 KB 的内部事件长 55,031–55,032 B。类型复制、发送、连接准入与其中解析的中位数为 0.018、0.002、1.7975 和 0.2895 ms。在 record 内各阶段都只命中一次的 10 个窗口，预览、转值、编码中位数为 0.1015、0.235、0.0575 ms。其余窗口存在重叠。入队无法证明交付，实际订阅另验。
+- 事件总线含其他流量。首写期间 20 个超过 50 KB 的内部事件长 55,031–55,032 B。类型复制、发送、连接准入与其中解析的中位数为 0.018、0.002、1.7975 和 0.2895 ms。在 record 内各阶段都只命中一次的 10 个窗口，预览、转值、编码中位数为 0.1015、0.235、0.0575 ms。其余窗口存在重叠。入队无法证明交付，实际订阅另验。探针只给出会话与路径共持区间，未单拆会话锁释放、备份和规范化。 / Lock-release, backup and normalization times were not isolated from their enclosing operations.
 
 Commit includes file replacement and binding persistence. Identical writes avoid replacement and still spill a full receipt. The gate sees 73,980 B and both persistence and indexing see 120,634 B. Indexing future search costs 8.720 ms and writing the blob 0.320 ms. A already paid for atomic writes, bindings and result processing. The entire span cannot explain the historical gap. Of 300 decodes, 20 each match old input, validated output and restore. The other 240 have no unique parent. History also loads recovery records and messages. The activity branch took at most 0.001 ms here and can skip account work. Event metrics include background traffic. Twenty internal frames above 50 KB show 0.018 ms for typed copies, 0.002 for send and 1.7975 for admission including 0.2895 for parsing. Ten unambiguous record windows give 0.1015, 0.235 and 0.0575 ms for preview, value conversion and encoding. Verify actual receipt separately.
 
@@ -254,15 +254,15 @@ The round trip includes server time and transport. With 0/100/1000 extra directo
 | NSH native | 114 | 114 | tsx-panel |
 | Panel | 725 | 725 | [五个历史用例](../specs/2026-12-13-session-plan-performance-design.md)逐名核对含客户端 / four Panel names plus client voice timeout verified |
 | Web Node | 68 | 68 | host and viewport |
-| Release QA | 38 | 38 | C0、C1 均通过 / both variants |
+| Release QA | 38 | 38 → 39 | C0、C1 各 38，最终回退版 39 / final rollback rerun 39 |
 | live, deletion, recovery | 3/3 | 3/3 | C0、C1，隔离目录 / fresh roots |
 | views | 通过 / pass | 通过 / pass | Desktop IPC, Web, TUI |
 | handoff, deny, floor | 3/3 | 3/3 | debug 服务 / separate debug server |
 | chat_session_activity | 2/5 | C0 1/5 · C1 0/5 | 原始断言失败保留 / initial failures retained |
 
-C0 是改动前的 `7d06c84c6b`，与回退时的源码树完全相同。C1 为单次扫描。B 与 C1 各用一个 Core，同开私有 Desktop IPC 和独立网络 Gateway，核对逐轮清单事件及同版本终态、6 → 7 → 0、固定编号、折叠和展开。Web 和 TUI 核对清空后保留草稿，TUI 收窄至 40×12，原生走辅助功能树。截图和逐帧记录在 views-*。实测覆盖成员和拒绝连接、删除、丢终态、重启与恢复，未逐组合实测所有语言、设备和并发调度。客户端首次遇到工作区祖先目录权限限制，按本机现行策略只把短套接字根放到私有临时目录，未放宽准入。清单 CI 包含部分帧故障注入，182 B 帧头声明与 0 B 正文会立即报告阶段、长度和耗时。
+C0 是改动前的 `7d06c84c6b`，与回退时的源码树完全相同。C1 为单次扫描。B 与 C1 各用一个 Core，同开私有 Desktop IPC 和独立网络 Gateway，核对逐轮清单事件及同版本终态、6 → 7 → 0、固定编号、折叠和展开。Web 和 TUI 核对清空后保留草稿，TUI 收窄至 40×12，原生走辅助功能树。B、C1 和回退版共 3 次完整 views 都收到 1/2/3 版次，每轮 11 张截图，未观察到截断或窗口激活超时。Panel 两侧均逐名通过 Chat restores multiple session keyed drafts across remounts。截图和逐帧记录在 views-*。实测覆盖成员和拒绝连接、删除、丢终态、重启与恢复，未逐组合实测所有语言、设备和并发调度。客户端首次遇到工作区祖先目录权限限制，按本机现行策略只把短套接字根放到私有临时目录，未放宽准入。清单 CI 包含部分帧故障注入，182 B 帧头声明与 0 B 正文会立即报告阶段、长度和耗时。
 
-C0 has the rollback source tree. C1 is the single pass. Each dual-channel test used one Core, private IPC and a separate network Gateway. Drain every plan and matching terminal before waiting on UI. Verify numbering, expand/collapse, cleared drafts retained on Web and TUI, narrow TUI and native accessibility. The suite covers members, denied clients, deletion, missing terminals, restart and recovery. It does not exhaust locales, devices or schedules. A private short socket root fixed the initial client fixture path without weakening admission. CI injects a truncated 182-byte body and checks phase, length and time.
+C0 has the rollback source tree. C1 is the single pass. Each dual-channel test used one Core, private IPC and a separate network Gateway. Drain every plan and matching terminal before waiting on UI. Verify numbering, expand/collapse, cleared drafts retained on Web and TUI, narrow TUI and native accessibility. B, C1 and rollback each observed revisions 1/2/3 with eleven screenshots, zero partial frames or activation timeouts. Both Panel runs passed the multi-session draft remount test. The suite covers members, denied clients, deletion, missing terminals, restart and recovery. It does not exhaust locales, devices or schedules. A private short socket root fixed the initial client fixture path without weakening admission. CI injects a truncated 182-byte body and checks phase, length and time.
 
 上述 15 轮都通过并发发送、独立会话、另一账户未读和回执检查，再进入 /rename Activity。失败的 12 轮 plan 都是 null，其中 8 轮已有助手消息但缺 run_id，4 轮助手尚不可见。[快速路径](../../../src/gateway/execution_engine/fast_path.rs) 在 RunFinished 之后写 run_meta_event，[会话](../../../src/session/actor.rs) 逐条写入并通知，[历史](../../../src/gateway/handlers/chat.rs) 使用元数据补运行号。这与观察到的时间窗口一致，未做同步因果实验。单独 B/C0 各 5 次在首次断言失败后只观察、不改判，各失败 2 次。4 次在 11.46–12.34 ms 后首次复查时同一 outcome 均已匹配。完整验收仍未通过，活动逻辑超出改动范围。
 
@@ -272,20 +272,20 @@ All 15 original runs reached the direct command after parallel session and recei
 
 ## 审阅与限制 / Review and limits
 
-- 测量审阅核对四层顺序和 B/B 主测 4,800 条。增加缺组、错序、乱配、同一候选、转存后历史与零命中检查。现有 [Core CI](../../../.github/workflows/aleph-core-ci.yml) 调用 [check.sh](../../../qa/session_plan/check.sh)，无 WebSocket 依赖的离线测试与实服测试分开。没有在远端触发流水线。 / Independent measurement review checked the order cells and 4,800 primary control records. CI uses the existing entry point with offline checks separate from real-server tests. No hosted run.
+- 测量审阅核对四层顺序和 B/B 主测 4,800 条。增加缺组、错序、乱配、同一候选、转存后历史与零命中检查。现有 [Core CI](../../../.github/workflows/aleph-core-ci.yml) 调用 [check.sh](../../../qa/session_plan/check.sh)，离线 34 项通过，跳过 5 项需实服或构建的测试，清单 Rust 专项 99 项通过。没有在远端触发流水线。 / Independent measurement review checked the order cells and 4,800 primary control records. The existing CI entry point passed 34 offline checks and 99 Rust tests locally. Five additional integration checks ran in the release suite. No hosted run.
 - 持久化审阅反对省掉提交前文档解码和终态双字段解码。保留两者，避免写入无法读取的文档或混用版本。独立复核 C1 认为生产谓词等价，测试辅助函数会改变畸形输入的失败方式，已随 C1 一并撤回。早期两次审阅分别超时，以上采用后续独立复核。 / Keep both validation points. The candidate review found the production predicates equivalent and noted a changed malformed-input test helper, also reverted. Two earlier review attempts timed out.
-- 独立分支审阅见本轮交付记录。 / See the delivery record for the final branch review.
-- 构建期间 B、C 的 target 和原历史归档消失，原因未知。消失前旧清单曾核对 71 项，无法再次校验。重建并重采，缺失的原始记录不进入本文数字。恢复后的 C target/investigation 指向本树 .superpowers/recovered/investigation，原始数据不提交。启动时 main 作为唯一 B，交付前 main 已到 c837250fc5，未合并或重测该版本。仅验证本机 macOS，Linux、Windows 与其他设备未验证。 / The initial targets and old archive disappeared for unknown reasons. The prior 71-entry check cannot be repeated. Rebuilt evidence excludes lost samples. Raw artifacts stay inside C via the local link. Main advanced independently and was not integrated or retested. macOS only.
+- 首次分支终审超时。另一次独立只读审阅基于全量变更统计、全部 src 差异、候选入口修复和报告摘录，结论为无阻断，未独立执行构建。三项意见已核对。诊断补丁与回退分开提交，旧报告补上复算注记，从 4ec074750b 提取的完整 check.sh 与工作树逐字一致，31 项具名 Python 检查均只有一次通过记录。 / The first branch review timed out. A fresh read-only review of the diffstat, all src changes, runner fix and report excerpts found no blockers. The reviewer did not run builds. We verified separate patch and rollback commits, annotated the prior recount and checked the complete CI script against the committed blob and all 31 named Python results.
+- 构建期间 B、C 的 target 和原历史归档消失，原因未知。消失前旧清单曾核对 71 项，无法再次校验。重建并重采，缺失的原始记录不进入本文数字。恢复后的 C target/investigation 指向本树 .superpowers/recovered/investigation，原始数据不提交。单独存放 C1 和探针程序，工作树 release 入口已还原为 C0，须重新构建才可签发新基线。启动时 main 作为唯一 B，交付前 main 已到 c837250fc5，未合并或重测该版本。仅验证本机 macOS，Linux、Windows 与其他设备未验证。 / The initial targets and old archive disappeared for unknown reasons. The prior 71-entry check cannot be repeated. Rebuilt evidence excludes lost samples. Raw artifacts stay inside C via the local link. Main advanced independently and was not integrated or retested. macOS only.
 
 ## 复现与差异 / Reproduction and scope
 
-回退提交 `c5418277aa`。CI 补强 `1924a91bbd`。固定 76 个路径重数，含注释和空行，以文件与 Rust 测试语法范围分类。前轮报告 A → 94c496cbee 为 43,929 → 45,292。本次重新分类为 43,847 → 45,210，两个绝对值均低 82 行，净增同为 1,363。旧分类脚本不可用，保留差异。B → 最终 C 为 45,486 → 45,486，生产 +0/−0。按 git diff --numstat c5d9751621..HEAD 分类，Rust 测试与 test_*.py 为 +322/−3，QA 含诊断补丁与 CI 入口 +1,450/−79，文档 +536/−3。
+回退提交 `c5418277aa`。CI 补强 `1924a91bbd`，统一候选入口 `4ec074750b`。固定 76 个路径重数，含注释和空行，以文件与 Rust 测试语法范围分类。前轮报告 A → 94c496cbee 为 43,929 → 45,292。本次重新分类为 43,847 → 45,210，两个绝对值均低 82 行，净增同为 1,363。旧分类脚本不可用，保留差异。B → 最终 C 为 45,486 → 45,486，生产 +0/−0。按 git diff --numstat c5d9751621..HEAD 分类，Rust 测试与 test_*.py 为 +335/−3，QA 含诊断补丁与 CI 入口 +1,434/−79，文档 +538/−3。
 
 Rollback and CI revisions are above. Across the historical 76 paths, this recount differs by 82 lines on both historical sides and agrees on the 1,363-line delta. The earlier classifier is unavailable. Production stays at 45,486 with comments and blanks. The actual diff classes above count embedded Rust tests with Python tests and the isolated patch with QA.
 
-在新建的隔离目录复现。B、C1、P 变量指向独立树，分别检出 c5d9751621、9970fe4c53、c5d9751621。使用本分支作为命令目录，保持各树干净。以下单场景命令复现主测双批。辅助场景换成表中名称并用各自新目录。去掉场景参数且两边都加 --full-guards 才运行足量全门禁。第三批用新目录再跑相同配置并保留全部输出。原始第三批用同一 manifest 改批号 2，由本地 replicate.py 调用 attempt。历史对照、客户端分段、绑定数和转存字段的补充脚本在本地证据目录。功能步骤见[实施计划](../plans/2026-12-13-session-plan-performance.md)。
+在新建的隔离目录复现。B、C1、P 变量指向独立树，分别检出 c5d9751621、9970fe4c53、c5d9751621。使用本分支作为命令目录，保持各树干净。以下单场景命令复现主测双批。辅助场景换成表中名称并用各自新目录。去掉场景参数且两边都加 --full-guards 才运行足量全门禁。第三批用新目录再跑相同配置并保留全部输出。原始试验使用 9970fe4c53 的 QA 并由 candidate.py 预检。终审期间预检合入 experiment.py，脚本哈希已变，复现时重新校准。原始第三批用同一 manifest 改批号 2，由本地 replicate.py 调用 attempt。历史对照、客户端分段、绑定数和转存字段的补充脚本在本地证据目录。功能步骤见[实施计划](../plans/2026-12-13-session-plan-performance.md)。
 
-Use separate trees at the three revisions above. From this branch, run both comparison sides with identical QA. Repeat per scenario into new directories. Omit scenario filters and set --full-guards on both for full timing qualification. Keep any extra batches. The local third batch reused the manifest with batch index 2. Supplementary historical, client, binding and payload scripts remain with the local evidence. The linked plan gives functional commands.
+Use separate trees at the three revisions above. From this branch, run both comparison sides with identical QA. Repeat per scenario into new directories. Omit scenario filters and set --full-guards on both for full timing qualification. Keep any extra batches. The original runner at 9970fe4c53 used a separate preflight. Recalibrate with current scripts after its integration into experiment.py. The local third batch reused the manifest with batch index 2. Supplementary historical, client, binding and payload scripts remain with the local evidence. The linked plan gives functional commands.
 
 ```bash
 set -euo pipefail
@@ -298,7 +298,7 @@ export TMPDIR="$PWD/target/tmp" PYTHONDONTWRITEBYTECODE=1
 for t in "$B" "$C1"; do python3 -B qa/session_plan/provenance.py "$t"; done
 scenario=1000-first-legacy
 python3 -B qa/session_plan/experiment.py --mode control --base "$B" --candidate "$B" --scenario "$scenario" --out "$O/control"
-python3 -B qa/session_plan/candidate.py --base "$B" --candidate "$C1" --control "$O/control" --primary reconnect_history --scenario "$scenario" --out "$O/trial"
+python3 -B qa/session_plan/experiment.py --mode candidate --base "$B" --candidate "$C1" --control "$O/control" --primary reconnect_history --scenario "$scenario" --out "$O/trial"
 python3 -B qa/session_plan/payload.py "$B/target/release/aleph-server" "$O/payload" --case 1000
 git -C "$P" apply "$PWD/qa/session_plan/probe.patch"
 (cd "$P" && TMPDIR="$PWD/target/tmp" CARGO_TARGET_DIR="$PWD/target" cargo build --locked --release -p alephcore --bin aleph-server)
@@ -306,4 +306,4 @@ python3 -B qa/session_plan/diagnose.py --base "$B/target/release/aleph-server" -
 bash qa/session_plan/check.sh
 ```
 
-本地证据 / Local evidence — `target/investigation/{bb-primary-1,control-guards,c1-primary,c1-guards,diag3,fields,ab-payload2,client-cost,growth1,historical1,mixed1,selection1,views-final,live-final}`。逐进程探针使用全新文件名，重启用 trace-server。进入证据目录运行 `shasum -a 256 -c delivery.sha256`。 / Each probe process needs a fresh trace filename. Use the local trace-server wrapper for restarts. Verify the manifest from the evidence directory.
+全部 53 批、20,000 个阶段观测已用原版 QA 从原始记录复算，结果一致。复算脚本为 audit.py、recompute.py，行数分类见 linecount.py。 / All 53 batches and 20,000 phase records matched when recomputed with the original QA. Local scripts include audit.py, recompute.py and linecount.py. 本地证据 / Local evidence — `target/investigation/{bb-primary-1,control-guards,c1-primary,c1-guards,diag3,fields,ab-payload2,client-cost,growth1,historical1,mixed1,selection1,views-final,live-final}`。逐进程探针使用全新文件名，重启用 trace-server。进入证据目录运行 `shasum -a 256 -c delivery.sha256`。 / Each probe process needs a fresh trace filename. Use the local trace-server wrapper for restarts. Verify the manifest from the evidence directory. Exclude generated selection build caches, symlinks and the verification output. The C release directory contains the verified C0 binaries. Rebuild to establish a fresh baseline.
