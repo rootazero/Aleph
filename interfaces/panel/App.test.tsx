@@ -13095,7 +13095,202 @@ test("text and authorized tool rows interleave without moving on finish", async 
   expect(app.shows("text:" + before)).toBe(false);
 });
 
+const planStamp = (revision: string) => ({ instance_id: "fixture-core", revision });
+const planChange = (revision: string, plan: unknown, session_key = "s-1") => ({
+  topic: "chat.plan.changed", data: { session_key, plan_stamp: planStamp(revision), plan },
+});
+const numberedPlan = (count: number) => ({
+  objective: "Verify the release",
+  items: Array.from({ length: count }, (_, i) => ({
+    number: i + 1, text: `Task ${i + 1}`, status: i === 5 ? "in_progress" : i === 4 ? "completed" : "pending",
+  })),
+});
+
 test("Chat renders the restored, live and settled session plan", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", plan: numberedPlan(6), plan_stamp: planStamp("1"),
+      messages: [{ role: "assistant", content: "Earlier answer" }] }),
+  });
+  handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
+  const app = await openChat(handlers);
+  await app.waitFor("more 2");
+  await app.waitFor("Plan · 1/6 completed");
+  await app.waitFor("label:In progress #6 Task 6");
+  await app.waitFor("Task 1");
+  expect(app.shows("Task 4")).toBe(false);
+  expect(app.shows("Task 5")).toBe(false);
+  await app.press("label:Show 2 more tasks");
+  await app.waitFor("Task 1");
+  await app.waitFor("Task 5");
+  await app.waitFor("label:Completed #5 Task 5");
+  expect(app.texts().filter(text => text.startsWith("Task "))).toEqual(["Task 6", "Task 1", "Task 2", "Task 3", "Task 4", "Task 5"]);
+  await app.host.send("aleph.event", planChange("2", numberedPlan(7)));
+  await app.waitFor("Task 7");
+  await app.host.send("aleph.event", planChange("4", numberedPlan(1), "s-2"));
+  await app.host.send("aleph.event", planChange("1", null));
+  expect(app.shows("Task 7")).toBe(true);
+  await app.host.send("aleph.event", planChange("3", numberedPlan(1)));
+  await app.waitFor("Plan · 0/1 completed");
+  expect(app.shows("Task 6")).toBe(false);
+  expect(app.shows("Collapse")).toBe(false);
+  await app.type("label:Message", "Ship it");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.host.send("aleph.event", planChange("4", { objective: "Only an objective" }));
+  await app.waitFor("Only an objective");
+  await app.host.send("aleph.event", planChange("5", null));
+  expect(app.shows("Only an objective")).toBe(false);
+});
+
+test("Chat plan localizes controls without disturbing the subagent disclosure", async () => {
+  const plan = numberedPlan(6);
+  plan.items[5].text = "检查 Cafe\u0301 的发布说明";
+  const { handlers } = chatGateway({
+    "general_config.get": () => ({ language: "zh-CN" }),
+    "subagent.tree": () => ({ nodes: [{ node_id: "c-1", parent_id: null, depth: 1, root_session: "s-1",
+      task: "独立校对", lifecycle: "running", started_at_ms: 1, elapsed_ms: 0, tool_count: 0 }] }),
+    "chat.history": () => ({ session_key: "s-1", messages: [], plan_stamp: planStamp("1"), plan }),
+  });
+  handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.press("label:Open chat Release notes");
+  await app.waitFor("more 2 条");
+  await app.waitFor(`label:进行中 #6 ${plan.items[5].text}`);
+  await app.press("label:Show subagents");
+  await app.waitFor("独立校对");
+  await app.press("label:再显示 2 条任务");
+  await app.waitFor("收起");
+  await app.press("label:收起任务");
+  await app.waitFor("more 2 条");
+  expect(app.shows("独立校对")).toBe(true);
+});
+
+test("Chat plan retry keeps the last snapshot, transcript and draft", async () => {
+  let reads = 0;
+  const { handlers } = chatGateway({
+    "chat.history": () => ++reads === 2 ? new FixtureRefusal("Unavailable") : ({
+      session_key: "s-1", plan: numberedPlan(reads === 1 ? 1 : 4), plan_stamp: planStamp(String(reads)),
+      messages: [{ role: "assistant", content: reads === 1 ? "Earlier answer" : "Do not replace transcript" }],
+    }),
+  });
+  handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Keep my draft");
+  await app.host.send("aleph.event", planChange("2", { items: [{ text: "Partial", status: "pending" }] }));
+  await app.press("label:Retry plan sync");
+  await app.waitUntil(() => reads === 2);
+  await app.waitFor("Task 1");
+  await app.press("label:Retry plan sync");
+  await app.waitFor("Task 4");
+  expect(app.shows("label:Retry plan sync")).toBe(false);
+  expect(app.shows("Earlier answer")).toBe(true);
+  expect(app.value("label:Message")).toBe("Keep my draft");
+});
+
+test("Chat plan buffers a newer update before history and shares a single terminal correction", async () => {
+  let start!: () => void;
+  let finish!: (history: unknown) => void;
+  const reading = new Promise<void>((resolve) => { start = resolve; });
+  const held = new Promise<unknown>((resolve) => { finish = resolve; });
+  let reads = 0;
+  const { handlers } = chatGateway({
+    "chat.history": () => {
+      if (++reads === 1) {
+        start();
+        return held;
+      }
+      return { session_key: "s-1", messages: [{ role: "assistant", content: "Settled" }],
+        plan_stamp: planStamp("3"), plan: numberedPlan(4) };
+    },
+  });
+  handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
+  const app = await openPanel({ host: { handlers } });
+  await openModuleTab(app, "Sessions");
+  const open = app.press("label:Open chat Release notes");
+  try {
+    await reading;
+    await app.host.send("aleph.event", planChange("2", numberedPlan(6)));
+  } finally {
+    finish({ session_key: "s-1", messages: [], active_run: "r-1", plan_stamp: planStamp("1"), plan: null });
+    await open;
+  }
+  await app.waitFor("more 2");
+  expect(reads).toBe(1);
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 1,
+    summary: { plan: { objective: "Legacy stale" } } } });
+  await app.waitFor("Settled");
+  await app.waitFor("Task 4");
+  expect(app.shows("Legacy stale")).toBe(false);
+  expect(reads).toBe(2);
+});
+
+test("Chat plan resets expansion when switching sessions and ignores late corrections", async () => {
+  let finish!: (history: unknown) => void;
+  const held = new Promise<unknown>((resolve) => { finish = resolve; });
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: [
+      { key: "s-1", label: "Release notes", message_count: 3 },
+      { key: "s-2", label: "Beta notes", message_count: 2 },
+    ], count: 2 }),
+    "chat.history": (params) => {
+      const { session_key, limit } = params as { session_key: string; limit: number };
+      if (limit === 1) return held;
+      return { session_key, plan: numberedPlan(6), plan_stamp: planStamp("1"),
+        messages: [{ role: "assistant", content: session_key === "s-1" ? "Earlier answer" : "Beta answer" }] };
+    },
+  });
+  handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
+  const app = await openChat(handlers);
+  await app.press("label:Show 2 more tasks");
+  await app.waitFor("Task 5");
+  await app.host.send("aleph.event", planChange("2", { items: [{ text: "Partial", status: "pending" }] }));
+  const retry = app.press("label:Retry plan sync");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "chat.history") === 2);
+    await app.press("label:Open chat Beta notes");
+    await app.waitFor("Beta answer");
+    await app.waitFor("more 2");
+    await app.press("label:Open chat Release notes");
+    await app.waitFor("Earlier answer");
+  } finally {
+    finish({ session_key: "s-1", plan: null, plan_stamp: planStamp("9") });
+    await retry;
+  }
+  await app.waitFor("more 2");
+  expect(app.shows("Task 5")).toBe(false);
+});
+
+test("Chat plan keeps the composer usable on narrow screens and supports keyboard collapse", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", plan: numberedPlan(28), plan_stamp: planStamp("1"),
+      messages: [{ role: "assistant", content: "Earlier answer" }] }),
+  });
+  handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
+  const app = await openChat(handlers);
+  await app.press("label:Show 24 more tasks");
+  await app.waitFor("Collapse");
+  await app.keyboard.press("enter");
+  await app.waitFor("more 24");
+  expect(app.shows("Task 5")).toBe(false);
+  await app.press("label:Show 24 more tasks");
+  const y = app.layout("Task 6")!.y;
+  await app.scroll("id:plan-rows", 1200);
+  expect(app.layout("Task 6")!.y).toBe(y);
+  await app.setViewport(390, 600);
+  const input = app.layout("label:Message")!;
+  expect(input.clipped).toBe(false);
+  expect(input.y + input.height).toBeLessThanOrEqual(600);
+  expect(input.y).toBeGreaterThan(app.layout("Task 6")!.y);
+  await app.type("label:Message", "Still usable");
+  expect(app.layout("label:Send")!.clipped).toBe(false);
+  await app.host.send("aleph.event", planChange("2", numberedPlan(1)));
+  await app.waitFor("Task 1");
+  expect(app.layout("Task 1")!.clipped).toBe(false);
+  await app.press("label:Send");
+  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-1", message: "Still usable" });
+});
+
+test("Chat keeps legacy tool and terminal plans in the activity workspace and composer", async () => {
   const checklist = (status: string) => ({ objective: "Verify the release", items: [{ text: "Check the diff", status }] });
   let plan = checklist("pending");
   let answer = "Earlier answer";
@@ -13104,10 +13299,9 @@ test("Chat renders the restored, live and settled session plan", async () => {
   });
   const app = await openChat(handlers);
   await app.press("Activity");
-  await app.waitFor("Pending · Check the diff");
+  await app.waitFor("label:Pending #1 Check the diff");
   await app.press("label:Close workspace");
-  await app.press("label:Show plan");
-  await app.waitFor("Pending · Check the diff");
+  await app.waitFor("label:Pending #1 Check the diff");
   await app.type("label:Message", "Verify the release");
   await app.press("Send");
   await app.waitFor("Stop");
@@ -13115,11 +13309,11 @@ test("Chat renders the restored, live and settled session plan", async () => {
     event: { kind: "tool_call_completed", iteration: 0,
       call: { tool_id: "plan-1", tool_name: "scratchpad", input: null, duration_ms: 1, scratchpad_completion_seq: 1 },
       result: { Success: { output: { snapshot: checklist("in_progress") } } } } } });
-  await app.waitFor("In progress · Check the diff");
+  await app.waitFor("label:In progress #1 Check the diff");
   plan = checklist("completed");
   answer = "Release verified";
   await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 2, summary: { plan } } });
-  await app.waitFor("Completed · Check the diff");
+  await app.waitFor("label:Completed #1 Check the diff");
   await app.waitFor(answer);
 });
 
