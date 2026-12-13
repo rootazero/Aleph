@@ -275,9 +275,17 @@ impl SecurityStore {
             device: row.device_id,
             account,
         });
-        let conn = self.conn.lock().map_err(|_| BindingError::Stale)?;
-        device.require_operator(&conn, &operator)?;
+        self.check_enrollment_device(&device, &operator)?;
         Ok((device, operator))
+    }
+
+    pub(crate) fn check_enrollment_device(
+        &self,
+        device: &EnrollmentDevice,
+        operator: &str,
+    ) -> Result<(), BindingError> {
+        let conn = self.conn.lock().map_err(|_| BindingError::Stale)?;
+        device.require_operator(&conn, operator)
     }
 
     #[cfg(test)]
