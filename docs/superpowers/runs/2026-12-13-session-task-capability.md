@@ -2,6 +2,10 @@
 
 [设计 / Design](../specs/2026-12-13-session-task-capability-design.md) · [计划 / Plan](../plans/2026-12-13-session-task-capability.md) · [接口 / Contract](../../reference/GATEWAY.md#session-checklist) · [复现 / Reproduction](../../../qa/session_plan/run.py)
 
+最终联测三端通过。千项写入 p95 增加 12.0%，生产代码增加 3.10%。[复审后实测](#final-results)列出最终版本的对照。
+
+All three clients passed together. Write p95 for 1,000 tasks rose 12.0% and production lines grew 3.10%. See the [final comparison](#final-results).
+
 ## 会话内的效果 / What changed in a conversation
 
 桌面 Panel 走 Desktop IPC，Web 和远程终端走单独启用的 Gateway。两路同时连接同一 Rust Core。六个任务中第一项已完成、第二项正在执行时，输入框上方只显示 `1/6 ◐ #2 Check 2 5 more`。点击标题或 `5 more` 展开。新增 #7 后，清单仍按 #1 到 #7 排列，收起后显示 `1/7 ◐ #2 Check 2 6 more`。多个进行项取最小编号。无进行项时所有项都计入 more。单个进行项可以点标题展开。
@@ -121,7 +125,40 @@ Both client suites passed 78 tests with the same local voice abort timeout. Chec
 
 The full Panel rerun passed 705/709. All four failures also occurred on the baseline and all nine checklist tests passed. At 390 px, Web showed the objective without a count and dropped it after deletion over Desktop IPC.
 
+<a id="final-results"></a>
+
+## 复审后的实测 / Post-review measurements
+
+最终生产代码为 `1cbf32c145`。与 `f43154b5c9` 配对，千项单独测六对、每侧每对十次。六项清单在真实 tmux 中测十对、每侧每对三次。共 360 个观测，无错误。前文的 19,200 个观测属于修正前的 `cf8b435c17`。两轮的服务负载不同，只比较同轮的两侧。
+
+The last production revision is `1cbf32c145`. Compared with `f43154b5c9`, six isolated pairs of ten trials per side measured 1,000 items. Ten pairs of three trials per side measured six items in tmux. All 360 observations succeeded. The 19,200 observations above cover the earlier revision. Compare sides within a run because host load varied.
+
+| p50 / p95 ms | 基线 / Base | 修正后 / Final | p95 胜组 / Wins |
+|---|---:|---:|---:|
+| 千项写入 / Write 1,000 | 41.890 / 50.464 | 46.657 / 56.508 | 1/6 |
+| 千项重连 / Restore 1,000 | 2.731 / 3.568 | 3.072 / 3.917 | 1/6 |
+| 终端启动到可见 / Launch to row | 50.001 / 52.654 | 50.023 / 58.600 | 6/10 |
+| 远程提交到可见 / Submit to row | 409.009 / 427.262 | 406.948 / 428.753 | 7/10 |
+
+千项写入 p95 上升 12.0%。前一轮混合构建（修正前服务配新版终端）中，千项写入 p95 为 63.417 → 71.287 ms，候选先跑胜 3/3，后跑胜 0/3。最终轮先跑胜 1/3，后跑胜 0/3。整体分位数与各组胜数使用的样本集合不同。真实终端两项 p95 都未下降。原件见 `session-plan/{single-six,latency-six,single-seven,latency-seven}/`。
+
+Write p95 rose 12.0% on the final 1,000-item comparison. With the previous server and new terminal it rose from 63.417 to 71.287 ms. The candidate won 3/3 going first and 0/3 going second, versus 1/3 and 0/3 on the final run. Overall percentiles pool samples, while wins compare each pair separately. Neither terminal p95 improved.
+
+复审覆盖五项原问题。解绑失败后仍能读取和编辑原清单，旧文件首次实质修改时补号，单独目标显示文字，删除或明确拒绝会清理终端清单，旧排序说明已修正。复审另发现两个问题。发送保留的草稿复用同一会话键或执行 `/todo retry` 时，新一代读取恢复清单，旧请求不能覆盖它。旧文件的 `- [x] ...` 和 `- [~] ...` 迁移时保留原文。最后两项由主负责人修复并运行回归，未经再次独立审阅。
+
+The independent re-review confirmed the original five findings were addressed. A failed unbind keeps the list readable and editable. Legacy files gain numbers on the first genuine edit. Objectives render alone, deletion or confirmed denial clears the panel, and the ordering notes are current. The re-review also found two edge cases. Same-key reuse after sending the preserved draft and explicit retry now fetch fresh history. Migration preserves checked and active ellipsis rows. The lead fixed and tested those two cases without another independent review.
+
+- `core-seven.log` 记录 218 项通过。`seven-ci.log` 记录协议 15、客户端 1、共享状态 25、Chat 22、TUI 15 项通过。旧日志缺新增迁移用例，门禁按预期拦下。 / The focused Core suite passed 218 tests. All 78 cross-layer tests passed. The gate rejected a stale log missing the migration regression.
+- `tui-seven.log` 中文 651 通过、2 忽略，英文库 643 通过、2 忽略。`seven-live.log` 重启前后同时启用 IPC 和网络，12/12、3、0，六个终态。 / Chinese TUI passed 651, English library 643, with two ignored in each. Both transports ran across restart. IPC and network delivered 12 changes each, member 3 and denied 0, with six terminal frames.
+- `review-red2.log`、`tui-only-recheck.log`、`seven-recovery.log` 分别覆盖修复前、只换终端、修复后。其余验证见 `seven-{retry,rolling,ellipsis,deletion,handoff}.log`。 / The three controls separate the old build, terminal-only change and integrated fix. Other logs cover explicit retry, repeated edits, legacy migration, deletion and handoff.
+- `seven-views.log` 首次因锁屏未取得原生窗口。解锁并重新构建后，`views-unlocked.log` 记录了最终版桌面 IPC、Web、TUI 同时通过。IPC 订阅与 Gateway 回执依次吻合 6、7、0 项。追加和键盘收起成功，清空后 Web 与 TUI 草稿保留。截图和终端记录在 `session-plan/views-unlocked/`。复测使用订阅，避免额外历史请求触发限流。 / The initial locked-screen run could not access the native window. After unlock and rebuild, all three clients passed together. IPC changes matched Gateway receipts at 6, 7 and 0 tasks. Append, keyboard collapse and Web/TUI draft preservation passed. Comparing subscriptions avoided extra history reads without changing rate limits.
+- `native-build-end.log` 和 `panel-web-end.log` 记录最终原生和 Web 构建。独立 `web-tui` 仍启用两个通道。共享 UI 495 项通过、1 忽略，Python 11 项通过，见 `ui-end.log` 和 `script-end.log`。 / Both builds passed. The separate Web and terminal run kept both transports active. Shared UI passed 495 tests with one ignored. All 11 Python tests passed.
+
 ## 代码与文档 / Code and documentation
+
+以 `94c496cbee` 为复审后计数点，76 个路径的生产代码新增 2,440 行、删除 1,075 行。固定路径全量重数为 43,929 → 45,292（+3.10%）。测试净增 2,418 行，夹具和 CI 净增 1,477 行。两行分类差异同下。后续只更新本报告。
+
+At `94c496cbee`, production changes across 76 paths added 2,440 lines and removed 1,075. Whole production spans grew from 43,929 to 45,292 (+3.10%). Tests grew by 2,418 lines and fixtures plus CI by 1,477. The two-line classification difference is explained below. Only this report changed afterwards.
 
 `f43154b5c9..cf8b435c17` 共 74 个文件，+6,269 / −1,264。按 Git 差异行和 Rust 语法树中的测试范围分类。固定这 74 个路径全量重数时，生产行从 43,929 增至 45,182，增幅 2.85%。两行未改动的文本在测试边界内外变换分类，因此净值与差异数相差两行。计数含空行和注释，包含跨模块文件的其他职责。两种口径均未达到减半。统计不含本报告及随后两行测试修正。
 
@@ -172,6 +209,6 @@ NODE_PATH="$PWD/target/view-tools/node_modules" SESSION_PLAN_TUI="$PWD/target/re
 
 ## 证据与限制 / Evidence and limits
 
-原始日志位于本工作树 `target/investigation/`，未纳入版本控制。配对结果的 `base.jsonl`、`candidate.jsonl`、`summary.json` 在 `session-plan/measure-five/`。早期版本位于 `session-plan/measure/`。单独千项测量见 `session-plan/single-five/` 和 `session-plan/single-only/`。终端可见性见 `session-plan/latency/`、`session-plan/latency-five/`。双通道记录见 `session-plan/live-five/`，截图和终端文本见 `session-plan/views-five/`。故障对照见 `delete-red.log`、`tui-control.log` 和 `control-tests.log`。刷新了 209 个文件的任务范围图谱，7,306 个节点、19,089 条边。全仓刷新未确认成功。
+原始日志位于本工作树 `target/investigation/`，未纳入版本控制。配对结果的 `base.jsonl`、`candidate.jsonl`、`summary.json` 在 `session-plan/measure-five/`。早期版本位于 `session-plan/measure/`。单独千项测量见 `session-plan/single-five/` 和 `session-plan/single-only/`。终端可见性见 `session-plan/latency/`、`session-plan/latency-five/`。双通道记录见 `session-plan/live-five/`，截图和终端文本见 `session-plan/views-five/`。故障对照见 `delete-red.log`、`tui-control.log` 和 `control-tests.log`。刷新了 209 个文件的任务范围图谱，最终 7,313 个节点、19,143 条边。全仓刷新未确认成功。
 
-Raw artifacts stay in this checkout under `target/investigation/`. The paths above separate matched samples, the earlier run, the single workload, terminal visibility, delivery frames, screenshots and failure controls. The scoped graph refresh covered 209 files, with 7,306 nodes and 19,089 edges. The full repository refresh is unconfirmed.
+Raw artifacts stay in this checkout under `target/investigation/`. The paths above separate matched samples, the earlier run, the single workload, terminal visibility, delivery frames, screenshots and failure controls. The scoped graph refresh covered 209 files, with 7,313 nodes and 19,143 edges. The full repository refresh is unconfirmed.
