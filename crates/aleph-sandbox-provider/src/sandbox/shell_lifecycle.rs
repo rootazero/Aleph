@@ -114,7 +114,7 @@ impl ShellLifecycle {
             });
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let confirmation = if let Some(slot) = self.confirmation.get() {
+        let mut confirmation = if let Some(slot) = self.confirmation.get() {
             let denied = || SandboxError::CapabilityDenied {
                 reason: "live Shell source did not confirm process creation".into(),
             };
@@ -124,10 +124,11 @@ impl ShellLifecycle {
                 .take()
                 .ok_or_else(denied)?;
             let remaining = self.remaining(std::time::Duration::from_millis(250));
+            let expires = std::time::Instant::now() + remaining;
             if !aleph_sandbox_provider_ipc::workspace_fd::request_spawn(&mut endpoint, remaining) {
                 return Err(denied());
             }
-            Some(endpoint)
+            Some((endpoint, expires))
         } else {
             None
         };
@@ -137,6 +138,20 @@ impl ShellLifecycle {
             .spawn_fence
             .lock()
             .unwrap_or_else(|err| err.into_inner());
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some((endpoint, expires)) = &mut confirmation {
+            use std::io::Read;
+            // A grant can expire or its issuer can disappear while we wait
+            // for the fence. Only a live, otherwise silent socket is valid.
+            if endpoint.set_nonblocking(true).is_err()
+                || !matches!(endpoint.read(&mut [0]), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+                || std::time::Instant::now() >= *expires
+            {
+                return Err(SandboxError::CapabilityDenied {
+                    reason: "live Shell confirmation retired before process creation".into(),
+                });
+            }
+        }
         let result = if self.cancellation_requested()
             || self.reports.as_ref().is_some_and(|r| {
                 r.disconnected.is_cancelled() || tokio::time::Instant::now() >= r.deadline
@@ -146,7 +161,7 @@ impl ShellLifecycle {
             spawn()
         };
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if let Some(mut endpoint) = confirmation {
+        if let Some((mut endpoint, _)) = confirmation {
             // An acknowledgement failure must never drop a successfully created child.
             use std::io::Write;
             let _ = endpoint.write_all(b"D");

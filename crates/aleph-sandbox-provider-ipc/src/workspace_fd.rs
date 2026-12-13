@@ -68,8 +68,8 @@ pub fn git_pipe() -> io::Result<(File, File)> {
     Ok((reader, writer))
 }
 
-/// Called exactly once, inside the provider's cancellation fence. A delayed
-/// packet cannot authorize a later attempt, even after a scheduler suspension.
+/// Called once before taking the cancellation fence. The caller also checks
+/// the same deadline and endpoint after acquiring the fence.
 pub fn request_spawn(
     endpoint: &mut std::os::unix::net::UnixStream,
     limit: std::time::Duration,
