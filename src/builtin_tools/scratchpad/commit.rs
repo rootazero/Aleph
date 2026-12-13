@@ -121,7 +121,7 @@ impl ScratchpadTool {
                 }
                 (
                     message,
-                    manager.with_plan(old.as_deref(), objective, &items, last)?,
+                    manager.with_plan(old.as_deref(), objective, &items, &before, last)?,
                 )
             }
             StartItem | CompleteItem => {

@@ -565,7 +565,7 @@ impl ScratchpadManager {
         let timestamp = chrono::Utc::now().format("%H:%M");
         let content =
             prepend_to_section(&content, NOTES_HEADER, &format!("- [{timestamp}] {note}"));
-        Ok(self.update_timestamp(content))
+        self.finish_edit(content)
     }
 
     /// Update the objective.
@@ -597,10 +597,13 @@ impl ScratchpadManager {
                     .to_string(),
             ));
         }
+        if old.and_then(|s| extract_section(s, OBJECTIVE_HEADER)) == Some(objective.trim()) {
+            return Ok(old.unwrap_or_default().to_owned());
+        }
         let content = old
             .map(str::to_owned)
             .unwrap_or_else(|| generate_scratchpad(Some(objective), &self.session_id));
-        Ok(self.update_timestamp(upsert_section(&content, OBJECTIVE_HEADER, objective)))
+        self.finish_edit(upsert_section(&content, OBJECTIVE_HEADER, objective))
     }
 
     /// Replace the plan with `items`, **preserving the status each item
@@ -630,7 +633,7 @@ impl ScratchpadManager {
         for item in &mut items {
             item.number = prior(item.text.trim(), Some(item.status)).0;
         }
-        let content = self.with_plan(old.as_deref(), objective, &items, last)?;
+        let content = self.with_plan(old.as_deref(), objective, &items, &before, last)?;
         self.replace(old.as_deref(), &content).await?;
         Ok(items.len())
     }
@@ -640,14 +643,22 @@ impl ScratchpadManager {
         old: Option<&str>,
         objective: Option<&str>,
         items: &[PlanItem],
+        before: &ScratchpadSnapshot,
         last: u32,
     ) -> Result<String, AlephError> {
+        let objective = objective.map(str::trim).filter(|o| !o.is_empty());
+        let normalized = normalize_single_in_progress(items);
+        if let Some(original) = old {
+            if normalized == before.items
+                && (objective.is_none() || objective == before.objective.as_deref())
+            {
+                return Ok(original.to_owned());
+            }
+        }
         let content = old
             .map(str::to_owned)
             .unwrap_or_else(|| generate_scratchpad(objective, &self.session_id));
         let header = numbering::header(last, items)?;
-
-        let normalized = normalize_single_in_progress(items);
         let body = if normalized.is_empty() {
             PLAN_PLACEHOLDER.to_string()
         } else {
@@ -659,7 +670,7 @@ impl ScratchpadManager {
         };
 
         let content = upsert_section(&content, PLAN_HEADER, &format!("{header}\n{body}"));
-        let content = match objective.map(str::trim).filter(|o| !o.is_empty()) {
+        let content = match objective {
             Some(obj) => upsert_section(&content, OBJECTIVE_HEADER, obj),
             None => content,
         };
@@ -687,9 +698,7 @@ impl ScratchpadManager {
     ///
     /// Indexing over all states — not just `- [ ]` as the original
     /// `complete_item` did — keeps `item_index` stable once an item moves to
-    /// `[~]`/`[x]`; otherwise completing an already-started step would skip
-    /// to the wrong pending item. Byte-preserving (only the matched marker is
-    /// rewritten).
+    /// `[~]`/`[x]`. Preserve the rest of the plan when adding legacy numbers.
     ///
     /// An out-of-range `item_index` is an **error**, not a silent success: the
     /// scan simply never matched, so returning `Ok` would report "item 7
@@ -786,7 +795,15 @@ impl ScratchpadManager {
             }));
         }
 
-        Ok(self.update_timestamp(out))
+        if out == content {
+            return Ok(out);
+        }
+        self.finish_edit(out)
+    }
+
+    fn finish_edit(&self, mut content: String) -> Result<String, AlephError> {
+        numbering::persist_legacy(&mut content)?;
+        Ok(self.update_timestamp(content))
     }
 
     /// Clear scratchpad (reset to empty template)
