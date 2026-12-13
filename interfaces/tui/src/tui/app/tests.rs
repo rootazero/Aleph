@@ -3448,6 +3448,25 @@ fn beginning_a_reattach_resets_the_run_but_not_the_transcript() {
 /// `output.get("snapshot")` is `None` on that shape — this projection never
 /// moved on a live frame until qa/agents_viz measured it (2026-09-02).
 #[test]
+fn reverse_scratchpad_receipts_do_not_regress() {
+    let mut state = AppState::new("agent:main:main:s1".into(), "m".into());
+    for (seq, status) in [(2, "completed"), (1, "pending")] {
+        state.apply_agent_trace_event(&aleph_protocol::AgentTraceEvent::ToolCallCompleted {
+            iteration: 1,
+            call: aleph_protocol::AgentTraceToolCallEnd {
+                tool_id: format!("t{seq}"), tool_name: "scratchpad".into(),
+                input: serde_json::json!({}), duration_ms: 120,
+                scratchpad_completion_seq: Some(seq), presentation: None,
+            },
+            result: aleph_protocol::AgentTraceToolResult::Success {
+                output: serde_json::json!({"success":true,"snapshot":{"objective":"Ship","complete":seq==2,"items":[{"text":"A","status":status}]}}),
+            },
+        });
+    }
+    assert_eq!(state.plan.unwrap().done_count(), 1);
+}
+
+#[test]
 fn a_live_scratchpad_result_in_the_wire_string_shape_updates_the_plan() {
     let mut state = AppState::new("agent:main:main:s1".into(), "m".into());
     let output = serde_json::json!({

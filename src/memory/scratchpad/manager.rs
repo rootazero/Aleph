@@ -1115,6 +1115,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn numbers_survive_append_and_restart() {
+        let root = tempdir().unwrap();
+        let open = || ScratchpadManager::with_dir(root.path().into(), "sess");
+        open().set_plan(Some("Ship"), &pending(&["A", "B", "A"])).await.unwrap();
+        open().complete_item(0).await.unwrap();
+        open().start_item(1).await.unwrap();
+        let mut items = open().snapshot().await.unwrap().items;
+        items.push(PlanItem::pending("D"));
+        for _ in 0..2 {
+            open().set_plan(None, &items).await.unwrap();
+            assert!(open().read().await.unwrap().contains(r#"<!-- aleph-plan-v1 {"last":4,"numbers":[1,2,3,4]} -->"#));
+            let actual = open().snapshot().await.unwrap();
+            assert!(actual.items[0].is_done());
+            assert!(actual.items[1].is_in_progress());
+            assert!(!actual.render_progress().contains("aleph-plan"));
+        }
+        open().set_plan(None, &items[..3]).await.unwrap();
+        open().set_plan(None, &pending(&["A", "B", "A", "E"])).await.unwrap();
+        assert!(open().read().await.unwrap().contains(r#""numbers":[1,2,3,5]"#));
+        open().complete_item(1).await.unwrap();
+        assert!(open().snapshot().await.unwrap().items[1].is_done());
+        open().clear().await.unwrap();
+        open().set_plan(None, &pending(&["E"])).await.unwrap();
+        assert!(open().read().await.unwrap().contains(r#""numbers":[1]"#));
+    }
+
+    #[tokio::test]
+    async fn invalid_number_metadata_never_rewrites_the_file() {
+        let root = tempdir().unwrap();
+        let manager = ScratchpadManager::with_dir(root.path().into(), "sess");
+        for metadata in ["bad", r#"{"last":1,"numbers":[0]}"#,r#"{"last":1,"numbers":[2]}"#,r#"{"last":1,"numbers":[1,1]}"#,r#"{"last":4294967295,"numbers":[1]}"#] {
+            let content = format!("## Plan\n<!-- aleph-plan-v1 {metadata} -->\n- [ ] A\n");
+            manager.write(&content).await.unwrap();
+            assert!(manager.set_plan(None,&pending(&["B"])).await.is_err());
+            assert_eq!(manager.read().await.unwrap(), content);
+        }
+    }
+
+    #[tokio::test]
     async fn start_then_complete_targets_the_same_item() {
         // Regression for the original complete_item bug: once an item is
         // marked [~], completing it by the same index must still hit it (the

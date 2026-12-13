@@ -1581,6 +1581,47 @@ mod tests {
         assert!(read.snapshot.is_some() && mutated.snapshot.is_some());
     }
 
+    async fn admitted<T>(session: &str, f: impl std::future::Future<Output = T>) -> T {
+        use crate::tools::turn_context::{TurnContext, TURN_CONTEXT};
+        TURN_CONTEXT.scope(TurnContext {
+            session_key: crate::routing::session_key::SessionKey::parse(session).unwrap(),
+            run_id: "scratchpad-test".into(),
+            channel_id: String::new(), conversation_id: String::new(), caller_role: None,
+            channel_tool_permissions: None, unattended: false, plan_gate: None,
+            side_question: false, telecom_authority: None,
+        }, f).await
+    }
+
+    #[tokio::test]
+    async fn unbound_write_denied_even_with_shared_handle() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let session = "agent:unbound:main";
+        let tool = ScratchpadTool::new().with_session_key_handle(Some(Arc::new(RwLock::new(session.into()))));
+        use ScratchpadAction::*;
+        for action in [Initialize, SetObjective, SetPlan, StartItem, CompleteItem, AppendNote, Clear, RequestApproval] {
+            let input = ScratchpadArgs {value:Some("test".into()), items: Some(vec![PlanItemArg::Text("A".into())]), item_index:Some(0), ..args(action)};
+            assert!(tool.call(input).await.unwrap_err().to_string().contains("authorized run"));
+            assert_eq!(scratchpad_registry::active(session),None);
+            assert!(!ScratchpadManager::new("shape-probe",session).exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_clear_preserves_session_binding() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let session = "agent:clear-failure:main:s1";
+        let project = derive_default_project_id(session);
+        let path = ScratchpadManager::plan_dir_for(&project);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"not a directory").unwrap();
+        scratchpad_registry::set_active(session, &project);
+        let tool = ScratchpadTool::new()
+            .with_session_key_handle(Some(Arc::new(RwLock::new(session.to_owned()))));
+        admitted(session, tool.call(ScratchpadArgs { project_id: None, ..args(ScratchpadAction::Clear) })).await.unwrap_err();
+        assert_eq!(scratchpad_registry::active(session), Some(project));
+        scratchpad_registry::clear(session);
+    }
+
     /// The seam `chat.history` serves: whatever the tool wrote is readable
     /// back out of the durable file by session key alone, with no live frame
     /// and no trace involved.
