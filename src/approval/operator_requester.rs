@@ -392,6 +392,24 @@ impl OperatorApprovalRequester {
 #[async_trait]
 impl ApprovalRequester for OperatorApprovalRequester {
     async fn request_approval(&self, action: &ApprovalAction) -> ApprovalResponse {
+        self.request_at(action, None).await
+    }
+
+    async fn request_guarded(
+        &self,
+        action: &ApprovalAction,
+        publication: &dyn crate::sandbox::exec_approval::gate::ApprovalPublication,
+    ) -> ApprovalResponse {
+        self.request_at(action, Some(publication)).await
+    }
+}
+
+impl OperatorApprovalRequester {
+    async fn request_at(
+        &self,
+        action: &ApprovalAction,
+        publication: Option<&dyn crate::sandbox::exec_approval::gate::ApprovalPublication>,
+    ) -> ApprovalResponse {
         let tool_name = action.tool_name.as_str();
         let reason = action.reason.as_str();
         let turn = crate::tools::turn_context::current_turn_context();
@@ -462,47 +480,64 @@ impl ApprovalRequester for OperatorApprovalRequester {
         } else {
             session_key_str.clone()
         };
-        // Register the pending entry BEFORE publishing the event, so an operator
-        // who resolves the instant they see it cannot race ahead of
-        // registration (resolve-before-register would otherwise be lost and the
-        // approval would spuriously time out). The entry is resolvable the
-        // moment `register_pending` returns.
-        let (approval_id, rx, timeout) = self.manager.register_pending(record);
+        let register = || {
+            // Register the pending entry BEFORE publishing the event, so an operator
+            // who resolves the instant they see it cannot race ahead of
+            // registration (resolve-before-register would otherwise be lost and the
+            // approval would spuriously time out). The entry is resolvable the
+            // moment `register_pending` returns.
+            let (approval_id, rx, timeout) = self.manager.register_pending(record);
 
-        // Initial publish failure is fatal for this approval: the operator
-        // was never notified, so a "waiting" card never appeared in their
-        // surface. Mirror the channel-bridge contract (`exec/approval/
-        // channel_bridge.rs`) — wake the waiter with `Deny` so the caller
-        // learns the user was not reached, and remove the pending entry.
-        // See APPROVAL-R3-003.
-        //
-        // `publish_frame` returns `Ok(0)` when there are zero subscribers (or
-        // every subscriber lagged behind the broadcast ring). The previous fix
-        // only handled `Err(e)`, so an operator surface that was momentarily
-        // disconnected at the moment of publish would silently park the
-        // approval indefinitely. Treat `Ok(0)` as fatal too — APPROVAL-R4-01.
-        match self
-            .event_bus
-            .publish_frame(&GatewayEventFrame::ApprovalRequested {
-                approval_id: approval_id.clone(),
-                session_key: frame_session_key.clone(),
-                channel_id,
-                conversation_id,
-                tool_call_id,
-            }) {
-            Ok(0) => {
-                tracing::warn!(
-                    id = %approval_id,
-                    "ApprovalRequested reached no subscribers (Ok(0)); denying so caller is not stranded"
-                );
-                return self.deny_unavailable(&approval_id);
+            // Initial publish failure is fatal for this approval: the operator
+            // was never notified, so a "waiting" card never appeared in their
+            // surface. Mirror the channel-bridge contract (`exec/approval/
+            // channel_bridge.rs`) — wake the waiter with `Deny` so the caller
+            // learns the user was not reached, and remove the pending entry.
+            // See APPROVAL-R3-003.
+            //
+            // `publish_frame` returns `Ok(0)` when there are zero subscribers (or
+            // every subscriber lagged behind the broadcast ring). The previous fix
+            // only handled `Err(e)`, so an operator surface that was momentarily
+            // disconnected at the moment of publish would silently park the
+            // approval indefinitely. Treat `Ok(0)` as fatal too — APPROVAL-R4-01.
+            match self
+                .event_bus
+                .publish_frame(&GatewayEventFrame::ApprovalRequested {
+                    approval_id: approval_id.clone(),
+                    session_key: frame_session_key.clone(),
+                    channel_id,
+                    conversation_id,
+                    tool_call_id,
+                }) {
+                Ok(0) => {
+                    tracing::warn!(
+                        id = %approval_id,
+                        "ApprovalRequested reached no subscribers (Ok(0)); denying so caller is not stranded"
+                    );
+                    return Err(self.deny_unavailable(&approval_id));
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, "failed to publish ApprovalRequested for config approval");
+                    return Err(self.deny_unavailable(&approval_id));
+                }
             }
-            Ok(_) => {}
-            Err(e) => {
-                tracing::warn!(error = %e, "failed to publish ApprovalRequested for config approval");
-                return self.deny_unavailable(&approval_id);
-            }
-        }
+            Ok((approval_id, rx, timeout))
+        };
+        let registration = if let Some(guard) = publication {
+            let mut result = None;
+            guard.publish(Box::new(|| result = Some(register()))).await;
+            let Some(result) = result else {
+                return ApprovalOutcome::Unavailable.into();
+            };
+            result
+        } else {
+            register()
+        };
+        let (approval_id, rx, timeout) = match registration {
+            Ok(registered) => registered,
+            Err(response) => return response,
+        };
 
         // Phase 3b-2b: surface an in-band "waiting for operator approval" notice
         // on the requester's OWN run output stream, so a chat-tier device sees
@@ -511,7 +546,7 @@ impl ApprovalRequester for OperatorApprovalRequester {
         // channel + the Panel, never persisted to the transcript). Best-effort:
         // only when we have a gateway run to target; publish failures are
         // non-fatal and must not derail the approval.
-        if let Some(t) = &turn {
+        if let Some(t) = turn.as_ref().filter(|_| publication.is_none()) {
             if !t.run_id.is_empty() {
                 let notice = format!("⏳ 正在等待管理员授权运行工具 `{tool_name}`…");
                 if let Err(e) = self
@@ -543,7 +578,7 @@ impl ApprovalRequester for OperatorApprovalRequester {
             let wait = self
                 .manager
                 .await_registered(approval_id.clone(), rx, timeout);
-            match crate::approval::reminder_schedule(timeout) {
+            match crate::approval::reminder_schedule(timeout).filter(|_| publication.is_none()) {
                 None => wait.await,
                 Some(schedule) => {
                     let remind = Self::remind_until_answered(
@@ -694,6 +729,22 @@ mod tests {
             );
             assert!(events.try_recv().is_err(), "{case} must not publish");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shell_authority_workspace_rule_retired_before_registration_has_no_card() {
+        struct Retired;
+        #[async_trait::async_trait]
+        impl crate::sandbox::exec_approval::gate::ApprovalPublication for Retired {
+            async fn publish<'a>(&'a self, _send: Box<dyn FnOnce() + Send + 'a>) {
+                tokio::task::yield_now().await;
+            }
+        }
+        let (manager, requester, mut events) = once_fixture();
+        let result = requester.request_guarded(&once_action(), &Retired).await;
+        assert!(manager.list_pending().is_empty());
+        assert!(events.try_recv().is_err());
+        assert_eq!(result.outcome, ApprovalOutcome::Unavailable);
     }
 
     // Catches owner routing, body truncation, widening decisions and failure to

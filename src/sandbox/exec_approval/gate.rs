@@ -5,6 +5,13 @@ use async_trait::async_trait;
 
 use super::action::ApprovalAction;
 
+/// A single synchronous registration and notification under live source guards.
+/// The publisher drops all guards before the requester can wait for a decision.
+#[async_trait]
+pub trait ApprovalPublication: Sync {
+    async fn publish<'a>(&'a self, send: Box<dyn FnOnce() + Send + 'a>);
+}
+
 /// A transport that puts an approval in front of a human and returns their
 /// decision.
 ///
@@ -14,6 +21,15 @@ use super::action::ApprovalAction;
 #[async_trait]
 pub trait ApprovalRequester: Send + Sync {
     async fn request_approval(&self, action: &ApprovalAction) -> ApprovalResponse;
+
+    /// Transports without a synchronous notification boundary cannot deliver this request.
+    async fn request_guarded(
+        &self,
+        _action: &ApprovalAction,
+        _publication: &dyn ApprovalPublication,
+    ) -> ApprovalResponse {
+        ApprovalOutcome::Unavailable.into()
+    }
 }
 
 pub use aleph_slot_api::approval::{ApprovalOutcome, ApprovalResponse};
@@ -71,6 +87,14 @@ impl ApprovalGate {
     ///
     /// [`TurnContext`]: crate::tools::turn_context::TurnContext
     pub async fn request_approval_for_action(&self, action: &ApprovalAction) -> ApprovalResponse {
+        self.request_at(action, None).await
+    }
+
+    pub(crate) async fn request_at(
+        &self,
+        action: &ApprovalAction,
+        publication: Option<&dyn ApprovalPublication>,
+    ) -> ApprovalResponse {
         if crate::tools::turn_context::current_turn_context().is_some_and(|t| t.unattended) {
             tracing::warn!(
                 tool = %action.tool_name,
@@ -87,7 +111,10 @@ impl ApprovalGate {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let response = match requester {
-            Some(requester) => requester.request_approval(action).await,
+            Some(requester) => match publication {
+                Some(guard) => requester.request_guarded(action, guard).await,
+                None => requester.request_approval(action).await,
+            },
             None => {
                 tracing::warn!(
                     tool = %action.tool_name,

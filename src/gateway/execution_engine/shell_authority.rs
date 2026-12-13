@@ -148,6 +148,29 @@ pub(crate) struct Attempt<'a> {
     approved: bool,
 }
 
+pub(super) struct WorkspaceRule<'a> {
+    pub(super) authority: &'a ShellAuthority,
+    pub(super) service: &'a crate::tools::ScopedToolService,
+    pub(super) cancel: &'a tokio_util::sync::CancellationToken,
+}
+
+#[async_trait::async_trait]
+impl crate::sandbox::exec_approval::gate::ApprovalPublication for WorkspaceRule<'_> {
+    async fn publish<'a>(&'a self, send: Box<dyn FnOnce() + Send + 'a>) {
+        let Ok(attempt) = self.authority.admission(self.service, self.cancel).await else {
+            return;
+        };
+        let mut send = Some(send);
+        let _ = retry_admission(|| {
+            attempt.with_authority(None, |_| {
+                send.take().expect("one workspace confirmation")();
+                Ok(Ok(()))
+            })
+        })
+        .await;
+    }
+}
+
 impl ShellAuthority {
     pub(crate) async fn bind(
         service: &crate::tools::ScopedToolService,
