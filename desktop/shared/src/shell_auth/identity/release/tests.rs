@@ -75,6 +75,17 @@ fn enrollment_rejects_same_process_on_both_ends_before_any_exchange() {
     assert_eq!(other.read(&mut [0; 1]).unwrap(), 0);
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn shell_auth_installed_release_refuses_the_uninstalled_test_process() {
+    for role in [PeerRole::Host, PeerRole::Core] {
+        assert_eq!(
+            VerifiedRelease::from_macos_installation(role).err(),
+            Some(IdentityError::InstallUntrusted)
+        );
+    }
+}
+
 /// Exercise the production verifier on an official local release without launching it.
 #[test]
 #[ignore = "requires ALEPH_SHELL_RELEASE_DIR with the signed release for this build"]

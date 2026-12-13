@@ -5,9 +5,9 @@ pub mod provider;
 mod dispatch;
 mod session;
 mod shell_auth;
-pub(crate) use shell_auth::enrollment::{
-    admit_local_enrollment, EnrollmentLink, VerifiedEnrollmentData,
-};
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+pub(crate) use shell_auth::enrollment::admit_local_enrollment;
+pub(crate) use shell_auth::enrollment::{EnrollmentLink, VerifiedEnrollmentData};
 pub(crate) use shell_auth::{
     native_cards, native_control, native_request_session, prepare_native, NativeApprovalCard,
     NativeControl, NativeHandoffRequest, NativeOrigin,
