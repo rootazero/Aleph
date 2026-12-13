@@ -2688,9 +2688,18 @@ async fn the_open_batch_is_in_the_log_when_the_tool_body_runs_and_carries_the_ga
             "tool_execution_settled",
             "tool_result",
             "assistant_message",
-            "run_finished"
+            "run_finished",
+            "assistant_run_meta"
         ]
     );
+    assert!(matches!(
+        (&seen[2].event, &log[9].event, &log[10].event),
+        (
+            SessionEvent::RunStarted { run_id: started, .. },
+            SessionEvent::RunFinished { run_id: finished, .. },
+            SessionEvent::AssistantRunMeta { run_id: metadata, .. },
+        ) if started == finished && finished == metadata
+    ));
 }
 
 /// (b) A refused open batch refuses the TOOL: `Failed`, and the registry
