@@ -8,6 +8,10 @@
 
 Keep the production implementation at `f43154b5c93a`. The target was a consistent drop in both tails during replacement of 1,000 same-ID, same-scope rows. B removed secondary deduplication in the tree. C removed reverse lookups during deletion. Both mechanisms worked. Neither met the read and hold criteria. Zero production lines changed. There is no shipping speedup or code reduction toward the 100× and half-size goals. Retain replay checks, corrected diagnostic boundaries, a rollback test and a live probe.
 
+**适用范围 / Scope**　实验以启动时的本地 `main` 为准。交付检查时 `main` 已前进到 `c5d9751621`，包含保留绑定、过期重验、Search 与探针变更。两分支共同修改四个文件。仅对导出文本运行 `git merge-file -p`，在 `ARCHITECTURE.md`、`scripts/measure_resource_discovery.py`、`src/capability/provider_registry.rs` 分别出现 1、3、1 个冲突块，`FEATURE_LOCATOR.md` 为 0。没有合并或变基。新路径需重新建立基线。
+
+During the experiment local main advanced to `c5d9751621`, changing retained bindings, expiry checks, Search and probe behavior. A three-way text check on exported copies of the four shared paths found 1, 3, 1 and 0 conflicts respectively in the order above. No integration or rebase was performed. Results apply to the start revision only.
+
 ### 为什么省了工作仍然落选 / Why fewer operations did not qualify
 
 - B 默认诊断树预检 p95 从 493 降至 344 µs。写锁 p95 五对均缩短，但 B 最慢轮 1.685 ms 仍高于 A 最快轮 1.681750 ms。主测写总耗时 p95 有 15/20 对缩短。读 p95 只赢 9/20，p99 赢 10/20。复测 p99 从 1.346 升到 3.010 ms。向量减少 337,416 分配字节，分配次数不变。
@@ -20,7 +24,7 @@ All four default main p95 observations were old reads. Rank 594 was new on both 
 
 ## 可复验矩阵 / Reproducible matrix
 
-本地 `main` 为 `f43154b5c93a1e53175a041e216a4f9f40abd7a1`。Skills `eaf2d59234501b91021bd826a0f8a941b7a94da3`，Plugins `b35ad47fe8eec3196b2dee70e51eadeacf3a620c`。Mac15,10，14 CPU、36 GiB、macOS 27.2.1 26B131，Rust/Cargo 1.99.1，aarch64。独立 HOME 与 ALEPH_HOME。原版 A/A 及预先写明的判据见设计。原版普通默认 p95/p99 1.177/2.795 ms，287 旧、13 新。诊断为 2.818/3.499 ms，245 旧、55 新。分开解释各入口。
+启动时本地 `main` 为 `f43154b5c93a1e53175a041e216a4f9f40abd7a1`。Skills `eaf2d59234501b91021bd826a0f8a941b7a94da3`，Plugins `b35ad47fe8eec3196b2dee70e51eadeacf3a620c`。Mac15,10，14 CPU、36 GiB、macOS 27.2.1 26B131，Rust/Cargo 1.99.1，aarch64。独立 HOME 与 ALEPH_HOME。原版 A/A 及预先写明的判据见设计。原版普通默认 p95/p99 1.177/2.795 ms，287 旧、13 新。诊断为 2.818/3.499 ms，245 旧、55 新。分开解释各入口。
 
 The design records A/A and the preregistered rules. Default plain A/A had 287 old and 13 new reads with p95/p99 of 1.177/2.795 ms. Diagnostics had 245 old and 55 new at 2.818/3.499 ms. Compare only within one entry point. The host, compiler and pinned inputs above apply to both arms. Each run used isolated homes.
 
@@ -201,6 +205,10 @@ Three 3-second samples at 1 ms used a separate optimized build retaining symbols
 
 ## 事务与计量复核 / Transaction and measurement checks
 
+独立计量审阅抽查原始记录，主会话复算全部配对。首次事务审阅超时，另一次只读审阅核对了实际差异、被撤回的两份补丁、冲突变异和六种交错。整分支审阅覆盖 `f43154b5c93a..8343838016`，计划的五项重点均通过。后续补充基线适用范围与本段说明，未改代码或重算判据。
+
+An independent reviewer spot-checked measurements. The main session replayed all pairs. After a timeout, a fresh transaction review checked the actual changes, both rejected patches, a conflict mutant and six schedules. Whole-branch review through `8343838016` passed all five plan checks. Later documentation clarifies scope and review coverage without changing code or criteria.
+
 三个版本的强制交错各通过六种顺序。默认经过 Browser、scan，挂载经过 Voice、Browser、Sandbox、scan。写先、扫描先、两次访问间写入分别要求本次扫描取得新、旧、新。三种顺序均检查写后新批。使用真实锁、握手、限时等待和 panic 唤醒。受控夹具逐行检查 1,000 行的顺序、ID、版本、批次载荷和 schema 指纹，并核对原 cursor。自然竞争夹具使用静态来源，检查行数、相邻版本与顺序。两者的发布回调均为空。另由 Search 真后端测试覆盖同名重发、换名、在途完成、旧路由失效、新调用命中和配置冲突回滚。两种验证不能相互替代。
 
 All three arms passed six controlled schedules each. Default visited Browser and scan. Mounted visited Voice, Browser, Sandbox and scan. Writer first, scan first and publication between lookups yielded new, old and new scans respectively. Every post-commit scan saw new data. Real locks and bounded handshakes include wakeup on panic. The controlled probe checks 1,000 ordered IDs, revisions, batch tags, schema fingerprints and the original cursor. Natural races use static sources and check row count, adjacent revisions and ordering. Both use an empty callback. Separate Search tests exercise real routing on same-name and renamed publication, admitted calls finishing, stale route rejection, new backend hits and conflict rollback.
@@ -316,4 +324,4 @@ python3 "$E/verify-final.py"
 | 生产 / Production | 0 | 0 | 0 |
 | 测试 / Tests | 99 | 10 | +89 |
 | 工具 / Tooling | 181 | 15 | +166 |
-| 文档 / Docs | 486 | 2 | +484 |
+| 文档 / Docs | 494 | 2 | +492 |
