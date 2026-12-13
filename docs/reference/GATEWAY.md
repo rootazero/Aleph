@@ -49,6 +49,15 @@ The Gateway is Aleph's control plane, providing:
 
 ## JSON-RPC Protocol
 
+### RPC 与事件源码检查 / RPC and event source checks
+
+[RPC 注册](../../src/gateway/method_census.rs)和[事件生产点](../../src/gateway/source_census.rs)各自按需扫描 `src` 与 `shared/protocol/src`。固定检出在一次测试进程内只共享读取完整且非空的结果。读取失败时本次调用仍得到已发现的项，下次调用重扫。修改源码后重新启动测试。显式传入的源码独立处理。
+
+RPC and event tests independently share a nonempty inventory only after both trees have been read successfully. A partial scan returns its findings to the current caller and the next call retries. Start a fresh test process after editing the checkout. Explicit inputs bypass sharing.
+
+- `cargo test --locked -p alephcore --lib -- method_census source_census`
+- `cargo test --locked -p alephcore --features test-helpers --test gateway_method_census`
+
 ### Message Format
 
 **Request (Client → Gateway)**:

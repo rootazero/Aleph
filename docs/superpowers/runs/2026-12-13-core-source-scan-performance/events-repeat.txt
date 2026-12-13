@@ -1,0 +1,4 @@
+events complete
+events 0 ms min p50 p95 max, cpu s, rss MiB 27669.066 28227.137 34865.209 34865.209 28.148 138.906
+events 1 ms min p50 p95 max, cpu s, rss MiB 2979.8 3100.661 3911.387 3911.387 3.087 146.656
+events 0 1 paired ms, MAD, AB, BA 25146.664 280.314 25066.79 25243.009 gain
