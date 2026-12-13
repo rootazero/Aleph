@@ -267,7 +267,7 @@ def exercise(url, root, script, out):
 
 def verify(server, out):
     out.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='qa-plan-', dir='/tmp') as folder:
+    with tempfile.TemporaryDirectory(prefix='qa-plan-') as folder:
         with gateway(server, out, root=Path(folder)) as (url, root, script):
             last, result = exercise(url, root, script, out)
         restart = out / 'restart'

@@ -96,13 +96,15 @@ class Measurements(unittest.TestCase):
         from run import gateway, write_samples
         with tempfile.TemporaryDirectory() as tmp:
             with gateway(Path(os.environ['SESSION_PLAN_SERVER']).resolve(), Path(tmp)) as fixture:
-                samples = list(write_samples(fixture, 1))
-        self.assertEqual(len(samples), 8)
+                samples = list(write_samples(fixture, 1, restore=True))
+        self.assertEqual(len(samples), 16)
         for row in samples:
             self.assertIsNone(row['error'], row)
             self.assertGreater(row['elapsed_ns'], 0)
             self.assertGreater(row['wire_bytes'], 0)
-            self.assertEqual(row['phase'], 'write_receipt')
+            self.assertIn(row['phase'], ('write_receipt', 'reconnect_history'))
+            if row['phase'] == 'reconnect_history':
+                self.assertEqual(row['history_calls'], 1 + int(row['spill']))
 
     @unittest.skipUnless(os.getenv('SESSION_PLAN_RELEASE_TEST'), 'opt in to compile the TUI release test')
     def test_probe_runs_real_widget(self):
@@ -145,6 +147,67 @@ class Measurements(unittest.TestCase):
             compare({'base': rows, 'candidate': []}, 2)
         builds = [dict(row, phase='build_rows') for row in rows]
         self.assertNotIn('valid_pairs', compare({'base': rows, 'candidate': rows + builds}, 2)['1']['build_rows'])
+
+    def test_spill_rejects_same_wrong_history(self):
+        from run import snapshots, verify_plan
+        plan = snapshots()['1000']
+        wrong = dict(plan, items=[dict(i, number=1) for i in plan['items']])
+        for _ in range(2):
+            with self.assertRaises(ValueError):
+                verify_plan(plan, wrong)
+        with self.assertRaises(ValueError):
+            verify_plan(None, dict(complete=False, items=[]))
+
+    def test_provenance(self):
+        from provenance import verify_artifacts, verify_processes
+        with tempfile.TemporaryDirectory() as out:
+            artifact = Path(out) / 'aleph-server'
+            artifact.write_bytes(b'new')
+            with self.assertRaises(ValueError):
+                verify_artifacts(artifact.parent, {'aleph-server': 'old'})
+        with self.assertRaises(ValueError):
+            verify_processes([42, 42])
+
+    def test_profile_isolation(self):
+        from run import profile
+        with self.assertRaises(RuntimeError):
+            with profile() as (a, x), profile() as (b, y):
+                self.assertNotEqual(a, b)
+                self.assertNotEqual(x, y)
+                for path in (a, b, x, y):
+                    if hasattr(os, 'getuid'):
+                        self.assertEqual(path.stat().st_uid, os.getuid())
+                        self.assertFalse(path.stat().st_mode & 0o077)
+                raise RuntimeError('boot failed')
+        self.assertFalse(any(p.exists() for p in (a, b, x, y)))
+
+    @unittest.skipUnless(os.getenv('SESSION_PLAN_SERVER'), 'requires live fixture dependencies')
+    def test_profile_after_failed_boot(self):
+        from run import gateway
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as out, patch('gateway_network_access.boot',
+                                                         side_effect=OSError('boot failed')) as boot:
+            with self.assertRaisesRegex(OSError, 'boot failed'):
+                with gateway(Path('missing'), Path(out)):
+                    self.fail('boot unexpectedly succeeded')
+            self.assertFalse(boot.call_args.args[1].exists())
+            self.assertFalse(boot.call_args.kwargs['tmpdir'].exists())
+
+    @unittest.skipUnless(os.getenv('SESSION_PLAN_SERVER'), 'requires live server')
+    def test_same_session_changes(self):
+        from run import gateway, write_samples
+        with tempfile.TemporaryDirectory() as out:
+            with gateway(Path(os.environ['SESSION_PLAN_SERVER']).resolve(), Path(out)) as fixture:
+                for workload, rev in [('first', 1), ('identical', 1), ('changed', 2), ('clear', 2)]:
+                    rows = list(write_samples(fixture, 1, only='1000', restore=True,
+                                              workload=workload, recovery='first_read'))
+                    self.assertEqual(len(rows), 2)
+                    for row in rows:
+                        self.assertIsNone(row['error'], row)
+                    self.assertEqual(int(rows[-1]['stamp']['revision']), rev)
+                    self.assertEqual(rows[-1]['history_calls'], 1)
+                    self.assertGreater(rows[-1]['wire_bytes'], 0)
+                    self.assertEqual(rows[0]['spill'], workload != 'clear')
 
     def test_fixed_snapshots(self):
         from run import snapshots
