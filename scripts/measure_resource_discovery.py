@@ -48,8 +48,8 @@ def delta_samples(text: str, path: Path) -> dict[str, list[int]]:
         if int(index) < 5:
             continue
         metrics = {'update': int(duration), 'turnover': int(turnover), 'revisions': int(revisions),
-                       'events': int(events), 'errors': int(errors), 'release': int(release),
-                       'route_changes': int(route_changes)}
+                   'events': int(events), 'errors': int(errors), 'release': int(release),
+                   'update_and_release': int(duration) + int(release), 'route_changes': int(route_changes)}
         if mode == 'concurrent':
             metrics['three_reads'] = int(read)
         for metric, value in metrics.items():
@@ -143,7 +143,7 @@ def compare(pairs):
         old, new = summarize(a), summarize(b)
         faster = sum(quantile_ns(x, .5) > quantile_ns(y, .5) for x, y in zip(a, b, strict=True))
         timing = name.endswith(('/install', '/replace', '/describe', '/withdraw', '/serialize',
-                                '/update', '/release', '/three_reads'))
+                                '/update', '/release', '/update_and_release', '/three_reads'))
         rates = (rate(a), rate(b)) if timing else ('', '')
         print(name, *old, *new, round(old[0] / new[0], 4) if new[0] else '', faster, *rates, sep=',')
 

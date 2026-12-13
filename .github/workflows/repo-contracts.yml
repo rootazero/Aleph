@@ -18,6 +18,7 @@ jobs:
       - run: python3 scripts/check_repo_contracts.py
       - run: python3 scripts/test_agent_text_ablation.py
       - run: python3 scripts/test_measure_resource_discovery.py
+      - run: python3 qa/test_zahir_provider_dual.py
       - run: python3 scripts/capability_wiring_audit.py
       - name: Check Harness inventory, line budget and dependencies
         run: |
