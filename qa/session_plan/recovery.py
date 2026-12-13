@@ -67,13 +67,20 @@ def verify(server, tui, out):
                 key, _ = turn(url, script, [dict(action='set_plan', items=items)], 'second', None)
                 params = {'session_key': key}
             with terminal(tui, root, url, key) as tmux:
-                tmux('send-keys', 'delete-draft')
+                tmux('send-keys', 'QA_SESSION_PLAN delete-draft')
                 screen(tmux, out, 'before', lambda s: re.search(r'[01]/2 .*more', s) and 'delete-draft' in s)
                 assert ipc('sessions.delete', params)['deleted']
                 rejected(ws, 'chat.history', params, -32009)
                 screen(tmux, out, 'after', lambda s: 'delete-draft' in s
                        and not re.search(r'[01]/2 |◐ #1 FirstCheck|[12] more', s))
                 checks['deleted'] = True
+                script.append(('qa_recreate', 'scratchpad', dict(
+                    action='set_plan', items=[dict(text='Recreated', status='in_progress')])))
+                tmux('send-keys', 'Enter')
+                screen(tmux, out, 'recreated', lambda s: '◐ #1 Recreated' in s)
+                recreated = state()
+                checks['recreated'] = (recreated[0] == recreated[1] and recreated[0][0]['items'] == [
+                    dict(number=1, status='in_progress', text='Recreated')])
     print(json.dumps(checks))
     assert all(checks.values()), checks
 

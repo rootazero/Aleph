@@ -160,6 +160,10 @@ impl PlanView {
         &self.rows
     }
 
+    pub fn is_detached(&self) -> bool {
+        matches!(self.subscription, Subscription::Detached)
+    }
+
     pub fn pending_request(&self) -> Option<u64> {
         self.pending.as_ref().map(|p| p.id)
     }
@@ -179,7 +183,7 @@ impl PlanView {
                 *self = Self::default();
                 Render
             }
-            _ if matches!(self.subscription, Subscription::Detached) => Ignore,
+            _ if self.is_detached() => Ignore,
             Disconnected => {
                 self.subscription = Subscription::Detached;
                 self.buffered = None;

@@ -571,7 +571,8 @@ pub(super) async fn execute_local_command(
         LocalCommand::TodoRetry => {
             if state.plan_subscription == Some(false) {
                 state.plan_subscription = None;
-            } else {
+            }
+            if !state.resume_deleted_plan() && state.plan_subscription.is_some() {
                 state.plan_lost();
             }
         }

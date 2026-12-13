@@ -1019,6 +1019,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn legacy_checked_ellipsis_keeps_its_number_when_adding_a_note() {
+        let dir = tempdir().unwrap();
+        let manager = ScratchpadManager::with_dir(dir.path().into(), "legacy");
+        let legacy = "## Plan\n- [ ] ...\n- [x] ...\n- [~] ...\n\n## Notes\n";
+        manager.write(legacy).await.unwrap();
+        let before = manager.snapshot().await.unwrap();
+        assert_eq!(before.items.len(), 2);
+        manager.append_note("Review").await.unwrap();
+        assert_eq!(manager.snapshot().await.unwrap().items, before.items);
+        let saved = manager.read().await.unwrap();
+        assert!(saved.contains(r#"<!-- aleph-plan-v1 {"last":2,"numbers":[1,2]} -->"#));
+        assert!(saved.contains("- [ ] ...\n- [x] ...\n- [~] ...\n"));
+    }
+
+    #[tokio::test]
     async fn legacy_numbers_persist_on_the_first_real_edit_only() {
         let dir = tempdir().unwrap();
         let manager = ScratchpadManager::with_dir(dir.path().into(), "legacy");

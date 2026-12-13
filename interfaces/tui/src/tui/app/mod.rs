@@ -1723,6 +1723,16 @@ impl AppState {
         self.apply_plan(PlanInput::Lost);
     }
 
+    // Only an accepted run or an explicit retry can reopen a deleted key.
+    pub(super) fn resume_deleted_plan(&mut self) -> bool {
+        if !self.plan.is_detached() || !self.is_connected {
+            return false;
+        }
+        self.session_options_revision = self.session_options_revision.wrapping_add(1);
+        self.reset_plan();
+        true
+    }
+
     pub(super) fn plan_deleted(&mut self) {
         self.apply_plan(PlanInput::Deleted);
         self.tasks_panel = TasksPanel::default();
@@ -2221,7 +2231,11 @@ impl AppState {
     /// A no-op when the key is unchanged or empty, so the common path costs
     /// nothing and a server that omits the field cannot blank the key.
     pub fn adopt_canonical_session_key(&mut self, canonical: &str) {
-        if canonical.is_empty() || canonical == self.session_key {
+        if canonical.is_empty() {
+            return;
+        }
+        if canonical == self.session_key {
+            self.resume_deleted_plan();
             return;
         }
         self.session_key = canonical.to_string();
