@@ -1,13 +1,20 @@
 //! Typed data and one-use rendezvous for a trusted local Shell executor.
 
 pub mod enrollment;
+mod github;
 pub mod identity;
-pub mod install;
 #[cfg(test)]
 mod identity_tests;
+pub mod install;
 mod proof;
+mod protected_use;
+pub use github::{GitHubGrantReadback, GitHubReadback, PendingGitHubReadback, ReleasedGitHubLogin};
 pub use proof::{
     verify_account, Artifact, InstallPlan, InstallPrivileges, InstalledInventory, PackageTrust,
+};
+pub use protected_use::{
+    ProtectedKeyAuthentication, ProtectedKeyReadback, ReleasedProtectedOperation,
+    WaitingProtectedOperation,
 };
 
 use std::sync::{Arc, Condvar, Mutex};
@@ -114,6 +121,7 @@ pub enum NativeRequest {
     GitHubLogin {
         host: TargetLabel,
         account: TargetLabel,
+        executable_digest: [u8; 32],
         profile_digest: [u8; 32],
         scopes: Vec<TargetLabel>,
     },
@@ -132,23 +140,8 @@ pub struct NativeTarget {
 /// The host must complete a fresh observation after release. No process output crosses this seam.
 pub enum NativeProof {
     Installed(proof::VerifiedInstall),
-    Account(VerifiedAccount),
-    Unlocked {
-        binding: HostBinding,
-        purpose: TargetLabel,
-    },
-}
-
-pub struct VerifiedAccount(NativeTarget);
-
-/// Read the authenticated service and OS credential store independently of CLI status.
-/// Never construct from tool arguments, events, or a WebView payload.
-pub struct GitHubReadback<'a> {
-    pub host: &'a str,
-    pub service_login: &'a str,
-    pub service_scopes: &'a [&'a str],
-    pub protected_profile: Option<[u8; 32]>,
-    pub plaintext_fallback: bool,
+    Account(github::VerifiedAccount),
+    Unlocked(protected_use::VerifiedKeyUse),
 }
 
 /// An unavailable or ambiguous read must never trigger a second external grant.
@@ -214,6 +207,7 @@ impl NativeTarget {
                 host,
                 account,
                 scopes,
+                executable_digest,
                 profile_digest,
             } => {
                 let scopes = scopes
@@ -223,10 +217,11 @@ impl NativeTarget {
                     .join(", ");
                 write!(
                     text,
-                    "Authorize GitHub CLI for {} on {} with scopes {} (profile {}).",
+                    "Authorize GitHub CLI for {} on {} with scopes {} (executable {}, profile {}).",
                     account.as_str(),
                     host.as_str(),
                     scopes,
+                    digest(executable_digest),
                     digest(profile_digest)
                 )
                 .ok()?;
@@ -247,7 +242,18 @@ impl NativeTarget {
     pub fn preflight(&self, observation: Observation) -> std::ops::ControlFlow<NativeStatus> {
         use std::ops::ControlFlow::{Break, Continue};
         match observation {
-            Observation::Present(value) if self.verifies(&value) => Break(NativeStatus::Verified),
+            Observation::Present(value) => {
+                let verified = match &value {
+                    NativeProof::Account(account) => account.matches(self, false),
+                    NativeProof::Installed(_) => self.verifies(&value),
+                    NativeProof::Unlocked(_) => false,
+                };
+                Break(if verified {
+                    NativeStatus::Verified
+                } else {
+                    NativeStatus::Unknown
+                })
+            }
             Observation::Absent if self.valid() => Continue(()),
             _ => Break(NativeStatus::Unknown),
         }
@@ -259,49 +265,18 @@ impl NativeTarget {
             NativeRequest::GitHubLogin {
                 host,
                 account,
+                executable_digest,
                 profile_digest,
                 scopes,
             } => {
                 host.as_str() == "github.com"
                     && proof::github_login(account.as_str())
+                    && *executable_digest != [0; 32]
                     && *profile_digest != [0; 32]
                     && proof::distinct_scopes(scopes.iter().map(TargetLabel::as_str), 32).is_some()
             }
             NativeRequest::Unlock { .. } => true,
         }
-    }
-
-    pub fn account_proof(
-        &self,
-        private_status: &[u8],
-        readback: &GitHubReadback<'_>,
-    ) -> Option<NativeProof> {
-        let NativeRequest::GitHubLogin {
-            host,
-            account,
-            scopes,
-            profile_digest,
-        } = &self.operation
-        else {
-            return None;
-        };
-        if !self.valid()
-            || readback.plaintext_fallback
-            || readback.protected_profile != Some(*profile_digest)
-            || readback.host != host.as_str()
-            || !readback
-                .service_login
-                .eq_ignore_ascii_case(account.as_str())
-        {
-            return None;
-        }
-        let grants = proof::distinct_scopes(readback.service_scopes.iter().copied(), 64)?;
-        if scopes.iter().any(|scope| !grants.contains(scope.as_str())) {
-            return None;
-        }
-        let required: Vec<_> = scopes.iter().map(TargetLabel::as_str).collect();
-        verify_account(private_status, host.as_str(), account.as_str(), &required)
-            .then(|| NativeProof::Account(VerifiedAccount(self.clone())))
     }
 
     pub fn verifies(&self, proof: &NativeProof) -> bool {
@@ -311,15 +286,11 @@ impl NativeTarget {
                     approved.permits(&actual.0)
                 }
                 (NativeRequest::GitHubLogin { .. }, NativeProof::Account(account)) => {
-                    &account.0 == self
+                    account.matches(self, true)
                 }
-                (
-                    NativeRequest::Unlock { purpose },
-                    NativeProof::Unlocked {
-                        binding,
-                        purpose: actual,
-                    },
-                ) => &self.binding == binding && purpose == actual,
+                (NativeRequest::Unlock { .. }, NativeProof::Unlocked(key_use)) => {
+                    key_use.matches(self)
+                }
                 _ => false,
             }
     }
@@ -353,8 +324,14 @@ impl NativeStatus {
 enum RendezvousState {
     Initial,
     Waiting(Instant),
-    Released,
+    Released(ReleaseWindow),
     Closed,
+}
+
+#[derive(Clone, Copy)]
+struct ReleaseWindow {
+    released_at: Instant,
+    deadline: Instant,
 }
 
 struct Rendezvous {
@@ -366,13 +343,15 @@ struct Rendezvous {
 pub struct NativeRelease {
     rendezvous: Arc<Rendezvous>,
     attempted: bool,
+    protection: Option<protected_use::Protection>,
 }
 
 impl NativeRelease {
     pub fn is_waiting(&self) -> bool {
-        self.rendezvous.state.try_lock().is_ok_and(|state| {
-            matches!(*state, RendezvousState::Waiting(deadline) if deadline > Instant::now())
-        })
+        self.protection.as_ref().is_none_or(protected_use::Protection::current)
+            && self.rendezvous.state.try_lock().is_ok_and(|state| {
+                matches!(*state, RendezvousState::Waiting(deadline) if deadline > Instant::now())
+            })
     }
 
     pub fn try_release_before(&mut self, deadline: Instant) -> bool {
@@ -383,22 +362,31 @@ impl NativeRelease {
             return false;
         };
         let now = Instant::now();
-        let allowed =
-            now < deadline && matches!(*state, RendezvousState::Waiting(waiting) if now < waiting);
-        *state = if allowed {
-            RendezvousState::Released
-        } else {
-            RendezvousState::Closed
+        let release = match *state {
+            RendezvousState::Waiting(waiting_until) => {
+                let deadline = deadline.min(waiting_until);
+                (now < deadline
+                    && self
+                        .protection
+                        .as_ref()
+                        .is_none_or(protected_use::Protection::current))
+                .then_some(ReleaseWindow {
+                    released_at: now,
+                    deadline,
+                })
+            }
+            _ => None,
         };
+        *state = release.map_or(RendezvousState::Closed, RendezvousState::Released);
         self.rendezvous.wake.notify_one();
-        allowed
+        release.is_some()
     }
 }
 
 impl Drop for NativeRelease {
     fn drop(&mut self) {
         let mut state = self.rendezvous.state.lock().unwrap();
-        if !matches!(*state, RendezvousState::Released) {
+        if !matches!(*state, RendezvousState::Released(_)) {
             *state = RendezvousState::Closed;
         }
         self.rendezvous.wake.notify_one();
@@ -411,23 +399,30 @@ impl WaitingNativeExecutor {
     /// Call after binding the helper and obtaining local consent. Timeout and
     /// disconnect both discard the attempt and require fresh authorization.
     pub fn wait(self, timeout: Duration) -> bool {
-        let Some(deadline) = Instant::now().checked_add(timeout) else {
-            return false;
-        };
+        Instant::now()
+            .checked_add(timeout)
+            .and_then(|deadline| self.wait_until(deadline))
+            .is_some()
+    }
+
+    fn wait_until(self, deadline: Instant) -> Option<ReleaseWindow> {
         let mut state = self.0.state.lock().unwrap();
         if !matches!(*state, RendezvousState::Initial) {
-            return false;
+            return None;
         }
         *state = RendezvousState::Waiting(deadline);
         while matches!(*state, RendezvousState::Waiting(_)) {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 *state = RendezvousState::Closed;
-                return false;
+                return None;
             }
             state = self.0.wake.wait_timeout(state, remaining).unwrap().0;
         }
-        matches!(*state, RendezvousState::Released)
+        match *state {
+            RendezvousState::Released(window) => Some(window),
+            _ => None,
+        }
     }
 }
 
@@ -442,6 +437,7 @@ pub fn native_rendezvous() -> (NativeRelease, WaitingNativeExecutor) {
         NativeRelease {
             rendezvous: Arc::clone(&rendezvous),
             attempted: false,
+            protection: None,
         },
         WaitingNativeExecutor(rendezvous),
     )
