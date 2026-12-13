@@ -635,9 +635,13 @@ const BASE_RADIUS_REM: f32 = 0.625;
 pub fn theme_tokens(appearance: &Appearance, backdrop: Backdrop) -> Value {
     let radius = BASE_RADIUS_REM * appearance.roundness.factor();
     let translucency = appearance.translucency;
+    let mut theme = json!({"radius":format!("{radius}rem")});
+    if let Some(family) = &appearance.font_family {
+        theme["font-sans"] = json!(family);
+    }
     json!({
         "cssVars": {
-            "theme": { "radius": format!("{radius}rem") },
+            "theme": theme,
             "light": scheme_tokens(appearance.light.colors(), false, translucency, backdrop),
             "dark": scheme_tokens(appearance.dark.colors(), true, translucency, backdrop),
         }
@@ -957,6 +961,21 @@ mod tests {
         assert_eq!(vars["dark"]["ground-4"], shown(edge, "#000B29"));
         assert_eq!(vars["light"]["primary"], "#AF5570");
         assert_eq!(vars["dark"]["primary"], "#5E7FC9");
+    }
+
+    #[test]
+    fn custom_family_overrides_only_sans() {
+        let mut a = Appearance {
+            font_family: Some("Noto Sans CJK SC".into()),
+            ..Default::default()
+        };
+        let tokens = theme_tokens(&a, Backdrop::Blurred);
+        assert_eq!(tokens["cssVars"]["theme"]["font-sans"], "Noto Sans CJK SC");
+        assert!(tokens["cssVars"]["theme"].get("font-mono").is_none());
+        a.font_family = None;
+        assert!(theme_tokens(&a, Backdrop::Blurred)["cssVars"]["theme"]
+            .get("font-sans")
+            .is_none());
     }
 
     #[test]
