@@ -17,6 +17,13 @@ pub use get::handle_get;
 pub use test::{handle_test, SearchTestResult};
 pub use update::handle_update;
 
+// Publish before releasing the config write guard. A queued writer must not
+// introduce a cancellation point between persistence and registry replacement.
+fn publish_search(cfg: &crate::config::Config) -> crate::config::ReloadImpact {
+    let landed = crate::config::live_apply::apply_live_sections_without_terminal(cfg, &["search"]);
+    crate::config::classify_verified("search", &landed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::dto::vault_key;
@@ -309,6 +316,169 @@ mod tests {
                 cfg.search.as_ref().unwrap().backends["office"].verified,
                 !changed
             );
+        }
+    }
+
+    fn probe_fixture(dir: &tempfile::TempDir) -> (Arc<RwLock<Config>>, Arc<SharedTokenManager>) {
+        let vault = Arc::new(SharedTokenManager::new(
+            Arc::new(SecurityStore::in_memory().unwrap()),
+            dir.path().join("search.vault"),
+        ));
+        vault.generate_token().unwrap();
+        let cfg = Config {
+            search: Some(
+                serde_json::from_value(serde_json::json!({
+                    "backends": {"office": {"provider_type": "duckduckgo"}}
+                }))
+                .unwrap(),
+            ),
+            ..Default::default()
+        };
+        (Arc::new(RwLock::new(cfg)), vault)
+    }
+
+    #[tokio::test]
+    async fn saved_probe_rejects_temporary_key_only_for_the_tested_backend() {
+        use serde_json::json;
+
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (config, vault) = probe_fixture(&dir);
+        for (name, verified) in [("office", false), ("other", true)] {
+            let response = test::test_connection(
+                JsonRpcRequest::with_id(
+                    "search_config.test",
+                    Some(json!({"name":"office","mode":"saved"})),
+                    json!(1),
+                ),
+                config.clone(),
+                vault.clone(),
+                async |row: &crate::config::types::SearchBackendConfig, _, _| {
+                    assert!(row.api_key.is_none());
+                    let key = vault_key(name);
+                    vault.store_secret(&key, "temporary").unwrap();
+                    assert!(vault.delete_secret(&key).unwrap());
+                    SearchTestResult {
+                        success: true,
+                        message: String::new(),
+                        verified: false,
+                    }
+                },
+            )
+            .await
+            .result
+            .unwrap();
+            assert_eq!(response["success"], true);
+            assert_eq!(response["verified"], verified);
+            assert_eq!(
+                config.read().await.search.as_ref().unwrap().backends["office"].verified,
+                verified
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unreadable_saved_credential_is_not_a_missing_backend() {
+        use serde_json::json;
+
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (config, vault) = probe_fixture(&dir);
+        vault
+            .store_secret(&vault_key("office"), "original")
+            .unwrap();
+        let late = test::test_connection(
+            JsonRpcRequest::with_id(
+                "search_config.test",
+                Some(json!({"name":"office","mode":"saved"})),
+                json!(1),
+            ),
+            config.clone(),
+            vault.clone(),
+            async |_, _, _| {
+                // Switch the token after the initial read so the receipt fails to decrypt.
+                vault.generate_token().unwrap();
+                SearchTestResult {
+                    success: true,
+                    message: String::new(),
+                    verified: false,
+                }
+            },
+        )
+        .await;
+        assert_eq!(
+            late.error.unwrap().code,
+            crate::gateway::protocol::INTERNAL_ERROR
+        );
+        for mode in ["saved", "legacy", "draft"] {
+            let response = test::test_connection(
+                JsonRpcRequest::with_id(
+                    "search_config.test",
+                    Some(json!({"name":"office", "mode": mode})),
+                    json!(1),
+                ),
+                config.clone(),
+                vault.clone(),
+                async |_, _, _| panic!("cannot probe with an unreadable credential"),
+            )
+            .await;
+            assert_eq!(
+                response.error.unwrap().code,
+                crate::gateway::protocol::INTERNAL_ERROR
+            );
+        }
+        assert!(!config.read().await.search.as_ref().unwrap().backends["office"].verified);
+    }
+
+    #[tokio::test]
+    async fn queued_writer_cannot_interrupt_search_update_or_delete_after_save() {
+        use serde_json::json;
+
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (config, vault) = probe_fixture(&dir);
+        let events = Arc::new(GatewayEventBus::new());
+        for delete in [false, true] {
+            let guard = config.write().await;
+            let mut operation = std::pin::pin!(async {
+                if delete {
+                    handle_delete_backend(
+                        JsonRpcRequest::with_id(
+                            "search_config.deleteBackend",
+                            Some(json!({"name":"office"})),
+                            json!(1),
+                        ),
+                        config.clone(),
+                        events.clone(),
+                        vault.clone(),
+                    )
+                    .await
+                } else {
+                    handle_update(
+                        JsonRpcRequest::with_id(
+                            "search_config.update",
+                            Some(json!({"patch":{"max_results":7}})),
+                            json!(1),
+                        ),
+                        config.clone(),
+                        events.clone(),
+                        vault.clone(),
+                    )
+                    .await
+                }
+            });
+            let mut queued = std::pin::pin!(config.write());
+            assert!(futures::poll!(&mut operation).is_pending());
+            assert!(futures::poll!(&mut queued).is_pending());
+            drop(guard);
+            let std::task::Poll::Ready(response) = futures::poll!(&mut operation) else {
+                panic!("Search write suspended behind the next writer");
+            };
+            assert!(response.is_success(), "{response:?}");
+            let next = queued.await;
+            let search = next.search.as_ref().unwrap();
+            assert_eq!(search.max_results, 7);
+            assert_eq!(search.backends.contains_key("office"), !delete);
         }
     }
 

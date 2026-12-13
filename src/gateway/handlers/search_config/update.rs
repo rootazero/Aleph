@@ -137,7 +137,7 @@ pub async fn handle_update(
     .any(Option::is_some);
     let mut sections = Vec::new();
     let mut key_changes = Vec::new();
-    {
+    let impact = {
         let mut cfg = config.write().await;
         let mut next = cfg.clone();
         let mut shared_firecrawl_changed = false;
@@ -351,15 +351,11 @@ pub async fn handle_update(
         if privacy_changed {
             crate::pii::PiiEngine::reload(cfg.privacy.clone());
         }
-    }
-
-    let impact = if search_changed {
-        let cfg = config.read().await;
-        let landed =
-            crate::config::live_apply::apply_live_sections(&cfg, &["search"], None, None).await;
-        crate::config::classify_verified("search", &landed)
-    } else {
-        crate::config::ReloadImpact::Live
+        if search_changed {
+            super::publish_search(&cfg)
+        } else {
+            crate::config::ReloadImpact::Live
+        }
     };
 
     if let Err(message) = fetch_refresh {
