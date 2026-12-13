@@ -255,11 +255,11 @@ async def exercise(binary, home, process, rpc, port, replacement, report):
         reloaded = await owner.result('config.reload')
         assert reloaded['ok'], reloaded['failed']
         # A live patch must not apply a sibling provider's policy.
-        for path, patch, target in [
+        for path, change, target in [
             ('policies.browser', {'enabled': False}, 'policies.browser'),
             ('policies.terminal.idle_timeout_seconds', 111, 'policies.terminal'),
         ]:
-            result = await owner.result('config.patch', {'path': path, 'patch': patch})
+            result = await owner.result('config.patch', {'path': path, 'patch': change})
             expected = ['policies.spend', target] if baseline else [target]
             assert result['success'] and result['live_applied'] == expected, (path, result['live_applied'])
             report.setdefault('policy_targets', {})[path] = result['live_applied']
