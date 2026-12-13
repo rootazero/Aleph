@@ -209,9 +209,38 @@ fn current_epoch(conn: &Connection) -> Result<[u8; 32], BindingError> {
 }
 
 impl SecurityStore {
+    #[cfg(test)]
     pub(crate) fn enrollment_epoch(&self) -> Result<[u8; 32], BindingError> {
         let conn = self.conn.lock().map_err(|_| BindingError::Stale)?;
         current_epoch(&conn)
+    }
+
+    pub(crate) fn begin_enrollment(
+        &self,
+        key: &BindingKey,
+        actor: &str,
+    ) -> Result<[u8; 32], BindingError> {
+        let mut conn = self.conn.lock().map_err(|_| BindingError::Stale)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        require_enrollment_users(&tx, actor, &key.requester)?;
+        let (kind, target, account) = key.purpose.scope_columns();
+        let occupied: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM shell_operator_bindings WHERE installation = ?1
+             AND requester_id = ?2 AND purpose_kind = ?3 AND target = ?4 AND account = ?5
+             AND revoked_at_ms IS NULL)",
+            params![
+                key.installation.as_slice(),
+                key.requester,
+                kind,
+                target,
+                account
+            ],
+            |row| row.get(0),
+        )?;
+        if occupied {
+            return Err(BindingError::Occupied);
+        }
+        current_epoch(&tx)
     }
 
     pub fn enroll_operator(&self, proof: VerifiedEnrollment) -> Result<Binding, BindingError> {
@@ -234,15 +263,7 @@ impl SecurityStore {
 
         let mut conn = self.conn.lock().unwrap_or_else(|err| err.into_inner());
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        require_active_operator(&tx, &operator_id)?;
-        let requester_active: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM users WHERE user_id = ?1 AND status = ?2)",
-            params![key.requester, UserStatus::Active.as_str()],
-            |row| row.get(0),
-        )?;
-        if !requester_active {
-            return Err(BindingError::Unauthorized);
-        }
+        require_enrollment_users(&tx, &operator_id, &key.requester)?;
 
         let created_at_ms = current_timestamp_ms();
         let generation = tx
@@ -316,6 +337,20 @@ impl SecurityStore {
         tx.commit()?;
         Ok(())
     }
+}
+
+fn require_enrollment_users(
+    conn: &Connection,
+    actor: &str,
+    requester: &str,
+) -> Result<(), BindingError> {
+    require_active_operator(conn, actor)?;
+    let active: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE user_id = ?1 AND status = ?2)",
+        params![requester, UserStatus::Active.as_str()],
+        |row| row.get(0),
+    )?;
+    active.then_some(()).ok_or(BindingError::Unauthorized)
 }
 
 fn require_active_operator(conn: &Connection, actor: &str) -> Result<(), BindingError> {
