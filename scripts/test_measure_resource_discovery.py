@@ -11,9 +11,17 @@ def receipt():
     for i in range(5, 35):
         for size in (1, 2, 100, 1000):
             yield f'RESOURCE,{size},{i},1,2,3,4'
-        for case in ('dense', 'sparse', 'empty', 'reader', 'reader2', 'during_write', 'channels'):
+        for case in ('true_empty', 'dense', 'sparse', 'empty', 'reader', 'reader2', 'during_write', 'channels',
+                     'sparse_reader', 'sparse_reader2', 'sparse_during_write',
+                     'empty_reader', 'empty_reader2', 'empty_during_write',
+                     'true_empty_reader', 'true_empty_reader2', 'channels_reader', 'channels_reader2',
+                     'channels_during_write'):
             yield f'DISCOVERY,{case},{i},1,50,5,6'
+            if not case.endswith('during_write'):
+                yield f'WIRE,{case},{i},abc'
         yield f'WRITE,{i},7'
+        for case in ('sparse', 'empty', 'channels'):
+            yield f'WRITE,{case},{i},7'
     for size in (1, 100, 1000):
         for mode in ('noop', 'single', 'all', 'concurrent'):
             n = size if mode == 'all' else int(mode != 'noop')
@@ -38,6 +46,26 @@ class ReceiptTest(unittest.TestCase):
                 path.write_text(self.data.replace('noop,0,1,2,0,0,0,0', 'noop,0,1,2,0,1,0,0'))
                 with self.assertRaises(ValueError):
                     measure.samples(path, True)
+
+    def test_requires_true_empty_and_named_writes(self):
+        path = self.root / 'run.log'
+        path.write_text(self.data)
+        result = measure.samples(path)
+        self.assertEqual(result['sparse_during_write/replace'], [7] * 30)
+        self.assertEqual(result['true_empty/describe'], [5] * 30)
+        for record in ('DISCOVERY,true_empty,', 'WRITE,channels,'):
+            path.write_text(self.data.replace(record, 'MISSING,'))
+            with self.assertRaises(ValueError):
+                measure.samples(path)
+
+    def test_rejects_same_size_response_with_changed_payload(self):
+        path = self.root / 'run.log'
+        path.write_text(self.data)
+        a = measure.samples(path)
+        path.write_text(self.data.replace('WIRE,dense,5,abc', 'WIRE,dense,5,def'))
+        b = measure.samples(path)
+        with self.assertRaisesRegex(ValueError, 'dense/wire'):
+            measure.compare([dict(a=a, b=b)])
 
     def test_invalid_runs(self):
         path = self.root / 'run.log'

@@ -136,6 +136,70 @@ async fn mixed_catalog_matches_the_rpc_contract() {
     host.close_and_await().await;
 }
 
+#[test]
+fn true_empty_is_distinct_from_namespace_miss() {
+    for (case, entries) in [("true_empty", 0), ("empty", SIZE)] {
+        let fixture = fixture_entries(case);
+        let hits = fixture
+            .iter()
+            .filter(|item| item.registration().descriptor.id.namespace == "probe/absent")
+            .count();
+        assert_eq!((fixture.len(), hits), (entries, 0), "{case}");
+    }
+}
+
+#[tokio::test]
+async fn matched_output_has_equal_wire_bytes() {
+    let scope = Scope {
+        namespace: Some(SPARSE.into()),
+        ..Default::default()
+    };
+    let mut expected = None;
+    for entries in [catalog(), catalog().into_iter().rev().collect()] {
+        let host = ProjectionHost::mount(Default::default(), Arc::new(OwnershipTree::new()));
+        let tokens = host
+            .facade()
+            .replace_owned_resources(
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &[],
+                    installing: entries,
+                },
+                |_, _| {},
+            )
+            .unwrap();
+        let response = describe_mounted(None, scope.clone(), &host).await;
+        let rows = response.result.as_ref().unwrap()["capabilities"]
+            .as_array()
+            .unwrap();
+        assert_eq!(rows.len(), 10);
+        assert!(rows
+            .iter()
+            .all(|row| row["descriptor"]["revision"].as_u64().unwrap() > 0));
+        let bytes = serde_json::to_vec(&response).unwrap();
+        assert_eq!(&bytes, expected.get_or_insert_with(|| bytes.clone()));
+        host.facade()
+            .replace_owned_resources(
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &tokens,
+                    installing: vec![],
+                },
+                |_, _| {},
+            )
+            .unwrap();
+        host.close_and_await().await;
+    }
+}
+
+fn fixture_entries(case: &str) -> Vec<OwnedResource> {
+    match case {
+        "true_empty" => vec![],
+        "empty" => catalog(),
+        _ => panic!("unknown fixture {case}"),
+    }
+}
+
 fn catalog() -> Vec<OwnedResource> {
     (0..SIZE)
         .rev()
@@ -182,6 +246,14 @@ async fn measure(
         );
     }
     if sample >= WARMUP {
+        // Racing reads have two valid revisions, checked against the actual publication below.
+        if !case.ends_with("during_write") {
+            use sha2::{Digest, Sha256};
+            println!(
+                "WIRE,{case},{sample},{}",
+                hex::encode(Sha256::digest(&bytes))
+            );
+        }
         println!(
             "DISCOVERY,{case},{sample},{rows},{},{describe},{encode}",
             bytes.len()
@@ -191,91 +263,139 @@ async fn measure(
         .map(|row| row["descriptor"]["revision"].as_u64().unwrap())
 }
 
+fn case_prefix(case: &str) -> String {
+    if case == "dense" {
+        String::new()
+    } else {
+        format!("{case}_")
+    }
+}
+
+async fn run_readers(host: &ProjectionHost, case: &str, namespace: Option<&str>, rows: usize) {
+    let runtime = tokio::runtime::Handle::current();
+    let prefix = case_prefix(case);
+    let first = format!("{prefix}reader");
+    let second = format!("{prefix}reader2");
+    for sample in 0..WARMUP + SAMPLES {
+        let gate = std::sync::Barrier::new(2);
+        let read = |label: &str| {
+            gate.wait();
+            runtime.block_on(measure(host, label, namespace, rows, sample))
+        };
+        std::thread::scope(|threads| {
+            let peer = threads.spawn(|| read(&first));
+            let other = threads.spawn(|| read(&second));
+            assert_eq!(peer.join().unwrap(), other.join().unwrap());
+        });
+    }
+}
+
+// Keep the read fixture fixed while a complete Search batch rotates in the same registry.
+async fn replace_during_read(
+    host: &ProjectionHost,
+    case: &str,
+    namespace: Option<&str>,
+    rows: usize,
+    mut tokens: Vec<crate::capability::ownership::RegistrationToken>,
+) -> Vec<crate::capability::ownership::RegistrationToken> {
+    let runtime = tokio::runtime::Handle::current();
+    let facade = host.facade();
+    let label = format!("{}during_write", case_prefix(case));
+    let mut revision = measure(host, "before", Some(SPARSE), 10, 0).await.unwrap();
+    for sample in 0..WARMUP + SAMPLES {
+        // A newly mounted source can advance the catalog without changing retained rows.
+        let catalog_revision = facade.provider_revision_for_test();
+        let batch = catalog();
+        let gate = std::sync::Barrier::new(2);
+        let (next, observed) = std::thread::scope(|threads| {
+            let peer = threads.spawn(|| {
+                gate.wait();
+                runtime.block_on(measure(host, &label, namespace, rows, sample))
+            });
+            gate.wait();
+            let started = Instant::now();
+            let next = facade
+                .replace_owned_resources(
+                    OwnedDelta {
+                        retained: &[],
+                        retiring: &tokens,
+                        installing: batch,
+                    },
+                    |_, _| {},
+                )
+                .unwrap();
+            let ns = started.elapsed().as_nanos();
+            if sample >= WARMUP {
+                if case == "dense" {
+                    println!("WRITE,{sample},{ns}");
+                } else {
+                    println!("WRITE,{case},{sample},{ns}");
+                }
+            }
+            (next, peer.join().unwrap())
+        });
+        tokens = next;
+        let latest = measure(host, "latest", Some(SPARSE), 10, 0).await.unwrap();
+        assert_eq!(latest, catalog_revision + 1);
+        assert_eq!(facade.provider_revision_for_test(), latest);
+        if matches!(case, "sparse" | "dense") {
+            assert!(observed == Some(revision) || observed == Some(latest));
+        }
+        revision = latest;
+    }
+    tokens
+}
+
 #[tokio::test]
 #[ignore = "explicit discovery measurement"]
 async fn discovery_matrix() {
     let tree = Arc::new(OwnershipTree::new());
     let host = ProjectionHost::mount(Default::default(), tree.clone());
     let facade = host.facade();
+    let absent = Some("probe/absent");
+    assert!(fixture_entries("true_empty").is_empty());
+    for sample in 0..WARMUP + SAMPLES {
+        measure(&host, "true_empty", absent, 0, sample).await;
+    }
+    run_readers(&host, "true_empty", absent, 0).await;
     let mut tokens = facade
         .replace_owned_resources(
             OwnedDelta {
                 retained: &[],
                 retiring: &[],
-                installing: catalog(),
+                installing: fixture_entries("empty"),
             },
             |_, _| {},
         )
         .unwrap();
-    for (case, namespace, rows) in [
+    let cases = [
         ("dense", None, SIZE),
         ("sparse", Some(SPARSE), 10),
-        ("empty", Some("probe/absent"), 0),
-    ] {
+        ("empty", absent, 0),
+    ];
+    for (case, namespace, rows) in cases {
         for sample in 0..WARMUP + SAMPLES {
             measure(&host, case, namespace, rows, sample).await;
         }
     }
-    let mut revision = measure(&host, "initial", Some(SPARSE), 10, 0)
-        .await
-        .unwrap();
-    for replace in [false, true] {
-        for sample in 0..WARMUP + SAMPLES {
-            let batch = replace.then(catalog);
-            let barrier = std::sync::Barrier::new(2);
-            let runtime = tokio::runtime::Handle::current();
-            let (next, observed) = std::thread::scope(|threads| {
-                let peer = threads.spawn(|| {
-                    barrier.wait();
-                    runtime.block_on(measure(
-                        &host,
-                        if replace { "during_write" } else { "reader" },
-                        None,
-                        SIZE,
-                        sample,
-                    ))
-                });
-                let next = if let Some(batch) = batch {
-                    barrier.wait();
-                    let start = Instant::now();
-                    let next = facade
-                        .replace_owned_resources(
-                            OwnedDelta {
-                                retained: &[],
-                                retiring: &tokens,
-                                installing: batch,
-                            },
-                            |_, _| {},
-                        )
-                        .unwrap();
-                    let elapsed = start.elapsed().as_nanos();
-                    if sample >= WARMUP {
-                        println!("WRITE,{sample},{elapsed}");
-                    }
-                    next
-                } else {
-                    let other = threads
-                        .spawn(|| {
-                            barrier.wait();
-                            runtime.block_on(measure(&host, "reader2", None, SIZE, sample))
-                        })
-                        .join()
-                        .unwrap();
-                    assert_eq!(other, Some(revision));
-                    tokens
-                };
-                (next, peer.join().unwrap().unwrap())
-            });
-            tokens = next;
-            let previous = revision;
-            if replace {
-                revision += 1;
-                let latest = measure(&host, "latest", Some(SPARSE), 10, 0).await;
-                assert_eq!(latest, Some(revision));
-            }
-            assert!(observed == previous || observed == revision);
-        }
+    for (case, namespace, rows) in cases {
+        run_readers(&host, case, namespace, rows).await;
+        tokens = replace_during_read(&host, case, namespace, rows, tokens).await;
     }
+    let channels = Arc::new(ChannelRegistry::new().with_webhook_ownership(tree));
+    for i in 0..128 {
+        channels
+            .register_webhook(&ChannelId::new(format!("probe-{i:04}")), json!({}), false)
+            .await
+            .unwrap();
+    }
+    host.mount_channels(channels).await.unwrap();
+    let ns = Some("aleph/gateway/channels");
+    for sample in 0..WARMUP + SAMPLES {
+        measure(&host, "channels", ns, 128, sample).await;
+    }
+    run_readers(&host, "channels", ns, 128).await;
+    tokens = replace_during_read(&host, "channels", ns, 128, tokens).await;
     facade
         .replace_owned_resources(
             OwnedDelta {
@@ -286,25 +406,5 @@ async fn discovery_matrix() {
             |_, _| {},
         )
         .unwrap();
-    host.close_and_await().await;
-    let host = ProjectionHost::mount(Default::default(), tree.clone());
-    let channels = Arc::new(ChannelRegistry::new().with_webhook_ownership(tree));
-    for i in 0..128 {
-        channels
-            .register_webhook(&ChannelId::new(format!("probe-{i:04}")), json!({}), false)
-            .await
-            .unwrap();
-    }
-    host.mount_channels(channels).await.unwrap();
-    for sample in 0..WARMUP + SAMPLES {
-        measure(
-            &host,
-            "channels",
-            Some("aleph/gateway/channels"),
-            128,
-            sample,
-        )
-        .await;
-    }
     host.close_and_await().await;
 }
