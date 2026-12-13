@@ -411,24 +411,22 @@ async fn prepare(
             host,
             operator,
             call,
+            retired,
             release: None,
             attempted: false,
             _isolation: isolation,
         },
-        retired,
         needs_consent,
     })
 }
 
 pub(crate) struct PendingConsent {
     ready: ReadyNativeHandoff,
-    retired: CancellationToken,
     needs_consent: bool,
 }
 
 pub(crate) struct ConsentWait {
     ready: ReadyNativeHandoff,
-    retired: CancellationToken,
     response: Option<ConsentResponse>,
 }
 
@@ -437,7 +435,6 @@ impl PendingConsent {
     pub(crate) fn begin(self) -> Result<ConsentWait, NativeStatus> {
         let Self {
             ready,
-            retired,
             needs_consent,
         } = self;
         let entry = &ready.entry;
@@ -456,7 +453,7 @@ impl PendingConsent {
                     &entry.request.operation,
                     &mut || {
                         if response.is_some()
-                            || retired.is_cancelled()
+                            || ready.retired.is_cancelled()
                             || entry.cancel.is_cancelled()
                             || Instant::now() >= entry.deadline
                         {
@@ -467,7 +464,7 @@ impl PendingConsent {
                             &entry.request.operation,
                             Arc::clone(&ready._isolation),
                             entry.cancel.clone(),
-                            retired.clone(),
+                            ready.retired.clone(),
                         ));
                         true
                     },
@@ -477,11 +474,7 @@ impl PendingConsent {
                 return Err(entry.fail_before_release(NativeStatus::Unavailable));
             }
         }
-        Ok(ConsentWait {
-            ready,
-            retired,
-            response,
-        })
+        Ok(ConsentWait { ready, response })
     }
 }
 
@@ -492,11 +485,13 @@ impl ConsentWait {
             let result = tokio::select! {
                 biased;
                 _ = entry.cancel.cancelled() => Err(NativeStatus::Denied),
-                _ = self.retired.cancelled() => Err(NativeStatus::Unavailable),
+                _ = self.ready.retired.cancelled() => Err(NativeStatus::Unavailable),
                 result = timeout_at(entry.deadline, response) => result.unwrap_or(Err(NativeStatus::Denied)),
             };
             match result {
-                Ok(release) if release.is_waiting() => self.ready.release = Some(release),
+                Ok(release) if release.is_waiting() && self.ready.is_current() => {
+                    self.ready.release = Some(release);
+                }
                 other => {
                     let status = match other {
                         Err(status @ (NativeStatus::Denied | NativeStatus::Unknown)) => status,
@@ -532,19 +527,25 @@ pub(crate) struct ReadyNativeHandoff {
     host: Arc<dyn ShellAuthCapability>,
     operator: OperatorSession,
     call: ComputerUseCall,
+    retired: CancellationToken,
     release: Option<NativeRelease>,
     attempted: bool,
     _isolation: ShellConsentIsolation,
 }
 
 impl ReadyNativeHandoff {
+    fn is_current(&self) -> bool {
+        !self.retired.is_cancelled()
+            && operator_current(&self.call, &*self.host, &self.operator, &self.entry)
+    }
+
     pub(crate) fn requires_release(&self) -> bool {
         self.release.is_some()
     }
 
     pub(crate) async fn observe(self) -> Option<ObservedNativeHandoff> {
         use aleph_desktop::shell_auth::{NativeTarget, Observation};
-        if self.entry.visible_status() != NativeStatus::Verifying {
+        if self.entry.visible_status() != NativeStatus::Verifying || !self.is_current() {
             return None;
         }
         if self.requires_release() {
@@ -552,8 +553,15 @@ impl ReadyNativeHandoff {
                 binding: self.entry.request.binding.clone(),
                 operation: self.entry.request.operation.clone(),
             };
-            let observation = timeout_at(self.entry.deadline, self.host.observe(&target)).await;
-            if !matches!(observation, Ok(Observation::Present(value)) if target.verifies(&value)) {
+            let observation = tokio::select! {
+                biased;
+                _ = self.entry.cancel.cancelled() => return None,
+                _ = self.retired.cancelled() => return None,
+                result = timeout_at(self.entry.deadline, self.host.observe(&target)) => result,
+            };
+            if !matches!(observation, Ok(Observation::Present(value)) if target.verifies(&value))
+                || !self.is_current()
+            {
                 return None;
             }
         }
@@ -640,7 +648,11 @@ mod tests;
 impl Drop for ReadyNativeHandoff {
     fn drop(&mut self) {
         let mut status = self.entry.status.lock().unwrap();
-        let cancel = *status == NativeStatus::AwaitingConsent;
+        // Abandoning verification also ends any outstanding host work for this attempt.
+        let cancel = matches!(
+            *status,
+            NativeStatus::AwaitingConsent | NativeStatus::Verifying
+        );
         *status = match *status {
             NativeStatus::AwaitingConsent => NativeStatus::Denied,
             NativeStatus::Verifying => NativeStatus::Unknown,
