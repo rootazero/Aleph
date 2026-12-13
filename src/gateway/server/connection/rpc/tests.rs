@@ -137,11 +137,16 @@ async fn assert_shell_origin(_native: bool, _revoke: bool) {
                     Some(binding) => {
                         *saved_origin.lock().unwrap() = Some(binding.clone());
                         #[cfg(target_os = "linux")]
-                        if req.id.as_ref().and_then(serde_json::Value::as_str) == Some("attached") {
+                        if let Some(
+                            case @ ("attached" | "withdraw-write" | "withdraw-eof"
+                            | "withdraw-after"),
+                        ) = req.id.as_ref().and_then(serde_json::Value::as_str)
+                        {
                             crate::gateway::execution_engine::assert_paired_shell_effect_order(
                                 binding.clone(),
                                 &account_store,
                                 _native,
+                                case,
                             )
                             .await;
                         }
@@ -168,6 +173,13 @@ async fn assert_shell_origin(_native: bool, _revoke: bool) {
             json!(key),
         )
     };
+    // Each account transition retires that invocation permanently. Only a new
+    // authenticated chat request may capture the restored principal.
+    #[cfg(target_os = "linux")]
+    for case in ["withdraw-write", "withdraw-eof", "withdraw-after"] {
+        let response = invoke(&executor, &panel, request("chat.send", case)).await;
+        assert_eq!(response["result"]["bound"], false, "{response}");
+    }
     let attached = invoke(&executor, &panel, request("chat.send", "attached")).await;
     assert_eq!(attached["result"]["bound"], true, "{attached}");
     let fallback = invoke(&executor, &panel, request("agent.run", "fallback")).await;
@@ -207,6 +219,24 @@ async fn assert_shell_origin(_native: bool, _revoke: bool) {
         .await;
         return;
     }
+
+    let retired = saved_origin.lock().unwrap().clone().unwrap();
+    for role in [UserRole::Admin, UserRole::Member] {
+        store.update_user("alice", None, Some(role), None).unwrap();
+        assert!(matches!(
+            retired.try_effect_guard(),
+            Err(crate::sandbox::shell_lifecycle::ShellEffectDenied::Stale)
+        ));
+    }
+    let fresh = invoke(&executor, &panel, request("chat.send", "restored")).await;
+    assert_eq!(fresh["result"]["bound"], true, "{fresh}");
+    assert!(saved_origin
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .try_effect_guard()
+        .is_ok());
 
     let mut table = connections.write().await;
     let state = super::super::cleanup::detach_connection(&mut table, "first").unwrap();

@@ -19,6 +19,12 @@ pub(crate) struct ShellAccountGuard<'a> {
 }
 
 impl ShellAccountGuard<'_> {
+    pub(crate) fn matches_authority(&self, original: &super::ActiveUser) -> bool {
+        self.requester == original.id
+            && self.role == original.role
+            && original.current(&self.connection)
+    }
+
     pub(crate) fn operator_binding(
         &self,
         key: &super::BindingKey,
