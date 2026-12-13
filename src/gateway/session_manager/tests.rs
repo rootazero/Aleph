@@ -27,6 +27,41 @@ async fn test_session_creation() {
 }
 
 #[tokio::test]
+async fn scratchpad_sqlite_delete_abort_keeps_binding_and_history() {
+    use crate::builtin_tools::scratchpad_registry::{active, set_active};
+    let _home = crate::utils::paths::IsolatedAlephHome::new();
+    let temp = tempdir().unwrap();
+    let manager = SessionManager::new(test_config(temp.path().join("test.db"))).unwrap();
+    let key = SessionKey::main("delete-abort");
+    let session = key.to_key_string();
+    manager.get_or_create(&key).await.unwrap();
+    manager
+        .add_message(&key, "user", "Resume me")
+        .await
+        .unwrap();
+    set_active(&session, "delete-abort");
+    manager.conn.lock().unwrap().execute_batch(
+        "CREATE TRIGGER reject_delete BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'keep session'); END;",
+    ).unwrap();
+    assert!(manager
+        .delete_session(&key)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("keep session"));
+    assert_eq!(active(&session).as_deref(), Some("delete-abort"));
+    assert_eq!(manager.get_history(&key, None).await.unwrap().len(), 1);
+    manager
+        .conn
+        .lock()
+        .unwrap()
+        .execute_batch("DROP TRIGGER reject_delete")
+        .unwrap();
+    assert!(manager.delete_session(&key).await.unwrap());
+    assert_eq!(active(&session), None);
+}
+
+#[tokio::test]
 async fn test_message_operations() {
     let temp = tempdir().unwrap();
     let config = test_config(temp.path().join("test.db"));

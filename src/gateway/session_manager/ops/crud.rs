@@ -797,33 +797,34 @@ impl SessionManager {
         let key_str = key.to_key_string();
         // Persist the unbind before the stable key can be reused. Keep the
         // session lock through deletion to prevent an intervening rebind.
-        let scratchpad =
-            crate::builtin_tools::scratchpad_registry::purge_session_scratchpad(&key_str)
+        let mut scratchpad =
+            crate::builtin_tools::scratchpad_registry::prepare_session_deletion(&key_str)
                 .await
                 .map_err(|e| {
                     SessionManagerError::DatabaseError(format!("Failed to unbind scratchpad: {e}"))
                 })?;
         let delete_key = key_str.clone();
         let deleted = self.query_blocking(move |conn| {
-            let _scratchpad = scratchpad;
+            let db_error = |e: rusqlite::Error| SessionManagerError::DatabaseError(e.to_string());
+            let tx = conn.transaction().map_err(db_error)?;
             let key_str = delete_key;
 
             // Sync FTS5: remove entries before deleting messages
-            conn.execute(
+            tx.execute(
                 "DELETE FROM messages_fts WHERE rowid IN (SELECT id FROM messages WHERE session_key = ?)",
                 params![&key_str],
             )
             .ok();
 
             // Delete messages first
-            conn.execute(
+            tx.execute(
                 "DELETE FROM messages WHERE session_key = ?",
                 params![&key_str],
             )
-            .ok();
+            .map_err(db_error)?;
 
             // Capture the deleted row's attribution atomically with deletion.
-            conn.query_row(
+            let deleted = tx.query_row(
                 "DELETE FROM sessions WHERE key = ? RETURNING owner_user_id, scope_id",
                 params![&key_str],
                 |row| {
@@ -834,7 +835,12 @@ impl SessionManager {
                 },
             )
             .optional()
-            .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))
+            .map_err(db_error)?;
+            if deleted.is_some() {
+                tx.commit().map_err(db_error)?;
+                scratchpad.commit_blocking();
+            }
+            Ok(deleted)
         })
         .await?;
 
