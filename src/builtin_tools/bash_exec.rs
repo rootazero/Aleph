@@ -646,6 +646,7 @@ impl BashExecTool {
         let child = live.clone();
         let live_for_status = live.clone();
         let launch_control = control.clone();
+        let submission = crate::sandbox::context::shell_submission();
         let mut job = tokio::spawn(async move {
             // Task locals do not cross tokio::spawn. These are for admission
             // of the original launch only, not authority for later calls.
@@ -673,6 +674,7 @@ impl BashExecTool {
                     )
                     .await
             };
+            let launch = crate::sandbox::context::SHELL_SUBMISSION.scope(submission, launch);
             let launch =
                 crate::approval::with_call_identity(identity, with_originator(originator, launch));
             let result = match turn {

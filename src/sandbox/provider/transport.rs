@@ -254,55 +254,60 @@ impl Connection {
                 .map_err(execution_error)?,
         };
         // No transport wait may intervene between Core path revalidation and dispatch.
-        let _admission = admit(&plan)?;
-        let next = sequence
-            .checked_add(1)
-            .ok_or_else(|| execution_error("sandbox execution sequence exhausted"))?;
-        let id = ExecutionId {
-            generation: self.generation,
-            sequence: next,
-        };
-        let (events, events_rx) = mpsc::channel(8);
-        let mut jobs = self.jobs.lock().unwrap_or_else(|error| error.into_inner());
-        if self.closed.is_cancelled() {
-            return Err(execution_error(closed()));
-        }
-        plan.timeout = deadline.saturating_duration_since(Instant::now());
-        if plan.timeout.is_zero() {
-            return Err(admission_timeout(admission_started));
-        }
-        plan.expires_at = std::time::SystemTime::now()
-            .checked_add(plan.timeout)
-            .ok_or_else(|| execution_error("sandbox execution deadline is out of range"))?;
-        #[cfg(target_os = "linux")]
-        if let Some(workspace) = workspace {
-            use aleph_sandbox_provider_ipc::workspace_fd::RecordKind;
-            self.descriptors
-                .send(RecordKind::Workspace, id, workspace)
-                .map_err(execution_error)?;
-        }
-        jobs.insert(
-            id,
-            JobRoute {
-                events,
-                mode: plan.mode,
-                eof: [false; 2],
-                managed_reaped: false,
-                _capacity: capacity,
-            },
-        );
-        *sequence = next;
-        send.send(SandboxRequest::Execute {
-            id,
-            plan: Box::new(plan),
-        });
-        Ok(Job {
-            id,
-            events: events_rx,
-            connection: self.clone(),
-            pending_ack: None,
-            finished: false,
+        crate::sandbox::context::with_shell_submission(|| {
+            let _admission = admit(&plan)?;
+            let next = sequence
+                .checked_add(1)
+                .ok_or_else(|| execution_error("sandbox execution sequence exhausted"))?;
+            let id = ExecutionId {
+                generation: self.generation,
+                sequence: next,
+            };
+            let (events, events_rx) = mpsc::channel(8);
+            let mut jobs = self.jobs.lock().unwrap_or_else(|error| error.into_inner());
+            if self.closed.is_cancelled() {
+                return Err(execution_error(closed()));
+            }
+            plan.timeout = deadline.saturating_duration_since(Instant::now());
+            if plan.timeout.is_zero() {
+                return Err(admission_timeout(admission_started));
+            }
+            plan.expires_at = std::time::SystemTime::now()
+                .checked_add(plan.timeout)
+                .ok_or_else(|| execution_error("sandbox execution deadline is out of range"))?;
+            #[cfg(target_os = "linux")]
+            if let Some(workspace) = workspace {
+                use aleph_sandbox_provider_ipc::workspace_fd::RecordKind;
+                self.descriptors
+                    .send(RecordKind::Workspace, id, workspace)
+                    .map_err(execution_error)?;
+            }
+            jobs.insert(
+                id,
+                JobRoute {
+                    events,
+                    mode: plan.mode,
+                    eof: [false; 2],
+                    managed_reaped: false,
+                    _capacity: capacity,
+                },
+            );
+            *sequence = next;
+            send.send(SandboxRequest::Execute {
+                id,
+                plan: Box::new(plan),
+            });
+            Ok(Job {
+                id,
+                events: events_rx,
+                connection: self.clone(),
+                pending_ack: None,
+                finished: false,
+            })
         })
+        .ok_or_else(|| SandboxError::CapabilityDenied {
+            reason: "Shell request source is no longer authorized".into(),
+        })?
     }
 
     fn route(&self, event: SandboxEvent) -> io::Result<()> {
@@ -1301,6 +1306,52 @@ mod tests {
         );
         assert_eq!(connection.capacity.available_permits(), 0);
         connection.retire();
+    }
+
+    #[tokio::test]
+    async fn shell_channel_retired_while_waiting_for_capacity_sends_nothing() {
+        use crate::sandbox::context::{ShellSubmission, SHELL_SUBMISSION};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Source(AtomicBool);
+        impl ShellSubmission for Source {
+            fn submit(&self, send: Box<dyn FnOnce() + '_>) {
+                if self.0.load(Ordering::SeqCst) {
+                    send();
+                }
+            }
+        }
+        let source = Arc::new(Source(AtomicBool::new(true)));
+        let (connection, jobs, mut peer) = full_generation(19).await;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut waiting = Box::pin(SHELL_SUBMISSION.scope(
+            Some(source.clone()),
+            submit(&connection, deadline, || Ok(())),
+        ));
+        assert_pending(waiting.as_mut()).await;
+        source.0.store(false, Ordering::SeqCst);
+        let id = jobs[0].id;
+        for stream in [OutputStream::Stdout, OutputStream::Stderr] {
+            connection
+                .route(SandboxEvent::OutputEof { id, stream })
+                .unwrap();
+        }
+        connection
+            .route(SandboxEvent::Finished {
+                id,
+                completion: Completion::default(),
+            })
+            .unwrap();
+        assert!(matches!(
+            time::timeout_at(deadline, waiting).await.unwrap(),
+            Err(SandboxError::CapabilityDenied { .. })
+        ));
+        let next = submit(&connection, deadline, || Ok(())).await.unwrap();
+        assert_eq!(next.id.sequence, MAX_IN_FLIGHT_JOBS as u64 + 1);
+        let frame = time::timeout_at(deadline, read_frame(&mut peer))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(frame, Some(SandboxRequest::Execute { id, .. }) if id == next.id));
     }
 
     #[tokio::test]

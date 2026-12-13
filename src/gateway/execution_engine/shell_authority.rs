@@ -58,6 +58,12 @@ pub(crate) struct ShellIngress {
     session: SessionKey,
 }
 
+impl crate::sandbox::context::ShellSubmission for ShellIngress {
+    fn submit(&self, send: Box<dyn FnOnce() + '_>) {
+        let _ = self.admit(send);
+    }
+}
+
 impl ShellIngress {
     pub(super) fn capture(
         policy: Option<Arc<ChannelShellPolicy>>,
