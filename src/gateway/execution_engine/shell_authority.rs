@@ -18,21 +18,60 @@ use crate::sandbox::Sandbox;
 use crate::sync_primitives::Arc;
 use tokio::sync::RwLock;
 
+pub(super) struct ChannelShellPolicy {
+    config: Arc<RwLock<crate::Config>>,
+    tier: crate::config::types::policies::ExecTier,
+    permissions: crate::config::types::policies::ToolPermissionsConfig,
+}
+
+impl ChannelShellPolicy {
+    pub(super) fn new(
+        config: &Arc<RwLock<crate::Config>>,
+        tier: crate::config::types::policies::ExecTier,
+        permissions: crate::config::types::policies::ToolPermissionsConfig,
+    ) -> Self {
+        Self {
+            config: config.clone(),
+            tier,
+            permissions,
+        }
+    }
+
+    fn with_current<T>(&self, apply: impl FnOnce() -> Option<T>) -> Option<T> {
+        let config = self.config.try_read().ok()?;
+        if config.policies.exec_tier != self.tier
+            || config.policies.tool_permissions != self.permissions
+        {
+            return None;
+        }
+        apply()
+    }
+}
+
 /// Extra restriction for ordinary Bash calls from an authenticated channel.
 /// This carries no Panel device authority and cannot start an interactive job.
 pub(crate) struct ShellIngress {
+    policy: Option<Arc<ChannelShellPolicy>>,
+    agents: Arc<AgentRegistry>,
+    agent: Arc<AgentInstance>,
     registry: Option<std::sync::Weak<crate::gateway::channel_registry::ChannelRegistry>>,
     receipt: crate::gateway::channel_registry::binding::ingress::IngressReceipt,
     session: SessionKey,
 }
 
 impl ShellIngress {
-    pub(crate) fn capture(
+    pub(super) fn capture(
+        policy: Option<Arc<ChannelShellPolicy>>,
+        agents: &Arc<AgentRegistry>,
+        agent: &Arc<AgentInstance>,
         session: &SessionKey,
         registry: Option<&Arc<crate::gateway::channel_registry::ChannelRegistry>>,
     ) -> Option<Arc<Self>> {
         let receipt = crate::gateway::inbound_router::current_ingress_receipt()?;
         Some(Arc::new(Self {
+            policy,
+            agents: agents.clone(),
+            agent: agent.clone(),
             registry: registry.map(Arc::downgrade),
             receipt,
             session: session.clone(),
@@ -40,10 +79,14 @@ impl ShellIngress {
     }
 
     pub(crate) fn admit<T>(&self, apply: impl FnOnce() -> T) -> Option<T> {
-        self.registry
-            .as_ref()?
-            .upgrade()?
-            .with_shell_ingress(&self.receipt, &self.session, apply)
+        self.policy.as_ref()?.with_current(|| {
+            let _agent = self.agents.try_shell_agent_guard(&self.agent).ok()?;
+            self.registry.as_ref()?.upgrade()?.with_shell_ingress(
+                &self.receipt,
+                &self.session,
+                apply,
+            )
+        })
     }
 }
 
@@ -650,6 +693,41 @@ fn require_permission(policies: [PermissionAction; 3]) -> Result<bool, ShellEffe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_channel_rechecks_global_policy_under_the_change_lock() {
+        use crate::config::types::policies::ExecTier;
+        let config = Arc::new(RwLock::new(crate::Config::default()));
+        let expected = {
+            let mut current = config.try_write().unwrap();
+            current.policies.exec_tier = ExecTier::Auto;
+            ChannelShellPolicy::new(
+                &config,
+                ExecTier::Auto,
+                current.policies.tool_permissions.clone(),
+            )
+        };
+        assert_eq!(
+            expected.with_current(|| Some(config.try_write().is_err())),
+            Some(true)
+        );
+        {
+            let mut current = config.try_write().unwrap();
+            assert!(expected.with_current::<()>(|| panic!()).is_none());
+            current.policies.exec_tier = ExecTier::Plan;
+        }
+        assert!(expected.with_current::<()>(|| panic!()).is_none());
+        {
+            let mut current = config.try_write().unwrap();
+            current.policies.exec_tier = ExecTier::Auto;
+            current
+                .policies
+                .tool_permissions
+                .overrides
+                .insert("bash".into(), PermissionAction::Deny);
+        }
+        assert!(expected.with_current::<()>(|| panic!()).is_none());
+    }
 
     #[tokio::test]
     async fn shell_authority_rechecks_only_before_effect_entry() {

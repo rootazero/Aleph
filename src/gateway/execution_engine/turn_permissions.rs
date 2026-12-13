@@ -26,6 +26,7 @@ use super::RunRequest;
 /// the shape where the next caller destructures the wrong slot and nothing
 /// says so.
 pub(super) struct TurnPermissions {
+    pub(super) shell_policy: Option<std::sync::Arc<super::shell_authority::ChannelShellPolicy>>,
     /// The tier this turn is dispatched under.
     pub(super) tier: ExecTier,
     /// The merged EXPLICIT policy, or `None` when everything is all-default
@@ -587,7 +588,19 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             side_question,
             "Execution permissions resolved for this turn"
         );
+        // Use the exact global facts read for this turn, even if configuration changed
+        // during session lookup. A later read must not stand in for the original policy.
+        let shell_policy = crate::gateway::inbound_router::current_ingress_receipt()
+            .and(self.app_config.as_ref())
+            .map(|config| {
+                std::sync::Arc::new(super::shell_authority::ChannelShellPolicy::new(
+                    config,
+                    global_tier,
+                    explicit,
+                ))
+            });
         TurnPermissions {
+            shell_policy,
             tier,
             explicit: (!is_all_default).then_some(TurnToolPolicy {
                 policy: merged,
