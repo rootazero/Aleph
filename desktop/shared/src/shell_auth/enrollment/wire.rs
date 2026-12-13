@@ -399,7 +399,7 @@ mod tests {
         core.set_nonblocking(true).unwrap();
         assert_eq!(
             core.read(&mut [0; 1]).unwrap_err().kind(),
-            io::ErrorKind::WouldBlock
+            std::io::ErrorKind::WouldBlock
         );
     }
 
