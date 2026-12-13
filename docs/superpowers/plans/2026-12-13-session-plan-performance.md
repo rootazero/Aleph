@@ -29,7 +29,7 @@
 
 ---
 
-### 1. 实验清单与统计 / Experiment manifest and statistics
+### Task 1: 实验清单与统计 / Experiment manifest and statistics
 
 **Files** · `measure.py`, new `paired.py`, `test_measure.py`, `check.sh`, `.github/workflows/aleph-core-ci.yml`.
 
@@ -48,7 +48,7 @@ with self.assertRaises(ValueError):
 - [ ] 实现最近秩 p50/p95/p99、分层成对重抽 10,000 次、种子 20261213 和双侧 95% 区间。 / Resample pairs within launch × execution strata. `test_constant_difference` requires 100 → 90 to yield `[-0.1, -0.1]`. `test_group_reversal` must reject a leave-one-group sign reversal. Treat zero baselines separately as absolute deltas.
 - [ ] 将不依赖实服的单测加入 `check.sh`，核对工作流已有调用，显式阻止零命中。 / Run the named unit tests through the existing CI entry, checking nonzero counts. Re-run the red command to green and commit `test: reject incomplete session plan comparisons`.
 
-### 2. 写入与恢复证据 / Write and recovery evidence
+### Task 2: 写入与恢复证据 / Write and recovery evidence
 
 **Files** · `run.py`, `live.py`, `measure.py`, `test_measure.py`, `test_live.py`, `selection_probe.rs`.
 
@@ -70,7 +70,7 @@ with self.assertRaises(ValueError):
 - [ ] 在两侧执行 `cargo build --locked --release -p alephcore --bin aleph-server -p aleph-tui --bin aleph-tui`。 / Bind each artifact to a clean source revision, lockfile, flags, toolchain and SHA-256. Reject mismatched binaries and shared PIDs in `test_provenance`. Run the selection probe in a separate job, recording actual implementation and batch means.
 - [ ] 运行 `SESSION_PLAN_SERVER=target/release/aleph-server SESSION_PLAN_RELEASE_TEST=1 python3 -B -m unittest discover -s qa/session_plan -p 'test_*.py'`。 / Require passing live and unit tests with no missing required cases. Commit `test: distinguish spilled receipts and first history reads`.
 
-### 3. 真实交互与校准 / Visible interactions and calibration
+### Task 3: 真实交互与校准 / Visible interactions and calibration
 
 **Files** · `terminal_latency.py`, `views.py`, `panel.cjs`, `measure.py`, `paired.py`, `test_measure.py`, new `experiment.py`.
 
@@ -88,7 +88,7 @@ self.assertEqual(calibrate([{'write': [-.03, .02]}, {'write': [-.01, .04]}])['wr
 - [ ] 由独立审阅者复核脚本、原始样本和故障注入。 / Obtain a complete measurement review, address findings with red/green tests and recheck before formal sampling. The earlier timed-out review is partial.
 - [ ] 执行 `python3 -B qa/session_plan/experiment.py --base ../session-plan-perf-control --candidate ../session-plan-perf-control --mode control --out "$OUT"`。 / Run two 20 × 30 control batches per side for isolated 1,000 first, then matched guards for 0, 1, 4, 5, 100, 1,000, all done and objective only. Separate mixed stress. Check 2,400 write plus reconnect observations per primary batch, no errors, four order strata. Freeze maximum absolute control interval endpoints, scripts and digests before any B/C comparison.
 
-### 4. 归因与单项候选 / Attribution and isolated candidates
+### Task 4: 归因与单项候选 / Attribution and isolated candidates
 
 **Files** · Temporary instrumented copies of `src/builtin_tools/scratchpad.rs`, `src/builtin_tools/scratchpad/{commit,version}.rs`, `src/builtin_tools/scratchpad_registry.rs`, `src/memory/scratchpad/manager.rs`, `src/memory/scratchpad/manager/numbering.rs`, `src/gateway/handlers/chat.rs`, `src/gateway/execution_engine/event_drain.rs` and `src/gateway/server/connection/`. Save a reproducible diagnostic patch and driver under `qa/session_plan/`. / 探针仅在本轮额外隔离树，默认构建零探针。
 
@@ -101,7 +101,7 @@ self.assertEqual(calibrate([{'write': [-.03, .02]}, {'write': [-.01, .04]}])['wr
 - [ ] 每个候选单独提交，重建无探针 C。 / For each commit run task 3 with `--candidate . --mode candidate --control "$CONTROL"` in a fresh directory. Both batches must beat `−ε` at the upper confidence bound on the attacked path, favor C in both orders and survive group removal. Require no repeatable material regression elsewhere. Repeat one matched batch for ambiguity. Save diff and results and `git revert --no-edit "$CANDIDATE_SHA"` on failure.
 - [ ] 持久化与分发独立审查，修复后重测。 / Recheck both paths together, including short lists, input, visible recovery, tails and resource guards. Revert unsupported production changes. Compare historical A separately using identical supported paths. No production delta is a valid negative result.
 
-### 5. 双通道验收和交付 / Dual-channel acceptance and delivery
+### Task 5: 双通道验收和交付 / Dual-channel acceptance and delivery
 
 **Files** · `check.sh`, `views.py`, `live.py`, `recovery.py`, `deletion.py`, `docs/reference/{FEATURE_LOCATOR,GATEWAY,TRANSCRIPT_RENDERING,SUBSYSTEM_ROUTING}.md`, new `docs/superpowers/runs/2026-12-13-session-plan-performance.md`.
 
