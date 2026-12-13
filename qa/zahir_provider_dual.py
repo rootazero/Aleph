@@ -14,6 +14,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from collections import Counter
 from contextlib import ExitStack
 from pathlib import Path
@@ -40,6 +41,7 @@ CHANNELS = 'aleph/gateway/channels'
 CHANNEL_TYPES = 'aleph/gateway/channel-types'
 GATEWAY = 'aleph/gateway'
 SCOPES = (SEARCH, SEARCH_TYPES, CHANNELS, CHANNEL_TYPES, GATEWAY)
+CHANNEL_FIRST = (CHANNELS, *(scope for scope in SCOPES if scope != CHANNELS))
 SEARCH_KEY = 'qa-zahir-search-key-75b88a'
 CHANNEL_KEY = 'qa-zahir-webhook-key-c65a76'
 
@@ -83,14 +85,41 @@ def channel_id(name):
     return CHANNELS + '/' + hashlib.sha256(f'{CHANNELS}\0{name}'.encode()).hexdigest()
 
 
+def channels_match(descriptors, channels):
+    expected = {channel_id(name): name for name in channels}
+    return (len(descriptors) == len(expected)
+            and {desc['id'] for desc in descriptors} == expected.keys()
+            and all(desc['provider_status']['channel_id'] == expected[desc['id']]
+                    and desc['provider_status']['state'] == 'disabled' for desc in descriptors))
+
+
+async def first_channels(ipc, gateway, member, channels):
+    args = ('capabilities.describe', {'namespace': CHANNELS})
+
+    async def read(call):
+        start = time.perf_counter_ns()
+        try:
+            result = await call(*args)
+        except (AssertionError, RuntimeError, TimeoutError) as error:
+            return None, {'elapsed_ns': time.perf_counter_ns() - start, 'ok': False,
+                          'error': type(error).__name__}
+        elapsed = time.perf_counter_ns() - start
+        descriptors = [entry['descriptor'] for entry in result['capabilities']]
+        return result, {'elapsed_ns': elapsed, 'ids': [desc['id'] for desc in descriptors],
+                        'ok': channels_match(descriptors, channels)}
+
+    (local, left), (remote, right), restricted = await asyncio.gather(read(ipc), read(gateway), member(*args))
+    equal = local is not None and local == remote
+    receipt = {'ipc': left, 'gateway': right, 'equal': equal, 'ok': equal and left['ok'] and right['ok']}
+    return local, restricted, receipt
+
+
 def validate(rows, baseline, providers, channels):
     assert set(rows[SEARCH]) == {f'{SEARCH}/{name}' for name in providers}
     assert all(d['provider_status']['provider_type'] == 'searxng' for d in rows[SEARCH].values())
     assert CHANNELS in rows[GATEWAY]
-    assert set(rows[CHANNELS]) == {channel_id(name) for name in channels}
-    for name in channels:
-        item = rows[CHANNELS][channel_id(name)]['provider_status']
-        assert item['channel_id'] == name and item['state'] == 'disabled'
+    if channels is not None:
+        assert channels_match(rows[CHANNELS].values(), channels)
     if baseline:
         assert not rows[SEARCH_TYPES] and not rows[CHANNEL_TYPES]
         return
@@ -105,7 +134,9 @@ def validate(rows, baseline, providers, channels):
         assert rows[CHANNEL_TYPES][f'{CHANNEL_TYPES}/{name}']['provider_status']['transports'] == transports
 
 
-async def exercise(binary, home, process, rpc, port, replacement, baseline, report):
+async def exercise(binary, home, process, rpc, port, replacement, report):
+    baseline = report['baseline']
+
     def network(enabled):
         state = 'ready' if enabled else 'disabled'
         item = assert_state(wait_state(rpc, state), enabled, enabled, state)
@@ -126,16 +157,24 @@ async def exercise(binary, home, process, rpc, port, replacement, baseline, repo
     async def local(method, params):
         return await asyncio.to_thread(rpc, method, params)
 
-    async def snapshot(stage, *, providers=('alpha', 'beta'), channels=('qa-cold',), paired=True):
+    async def snapshot(stage, *, providers=('alpha', 'beta'), channels=('qa-cold',), paired=True, unchanged=None):
         rows = {}
-        for namespace in SCOPES:
+        immediate = unchanged is not None
+        # Use the standard comparison itself as the first read. Never poll to replace it.
+        for namespace in CHANNEL_FIRST if immediate else SCOPES:
             args = ('capabilities.describe', {'namespace': namespace})
             if paired:
-                ipc, gateway, restricted = await asyncio.gather(local(*args), owner.result(*args), member.result(*args))
+                if immediate and namespace == CHANNELS:
+                    ipc, restricted, receipt = await first_channels(local, owner.result, member.result, channels)
+                    report['immediate_reads'][stage] = receipt
+                else:
+                    ipc, gateway, restricted = await asyncio.gather(local(*args), owner.result(*args), member.result(*args))
+                    assert ipc == gateway, (stage, namespace, 'transport mismatch')
                 report['member_rows'] += len(restricted['capabilities'])
                 assert restricted['capabilities'] == [], (stage, namespace, 'member visibility')
-                assert ipc == gateway, (stage, namespace, 'transport mismatch')
                 report['concurrent_reads'] += 1
+                if ipc is None:
+                    continue
             else:
                 ipc = await local(*args)
             serialized = json.dumps(ipc)
@@ -146,10 +185,17 @@ async def exercise(binary, home, process, rpc, port, replacement, baseline, repo
                 assert desc['namespace'] == namespace and desc['kind'] == 'Resource'
                 assert desc['id'] not in rows[namespace]
                 rows[namespace][desc['id']] = desc
-        validate(rows, baseline, providers, channels)
+        validate(rows, baseline, providers, None if immediate else channels)
         revisions = {key: entry['revision'] for scope in rows.values() for key, entry in scope.items()}
         report['snapshots'][stage] = revisions
-        print(f'PASS {stage}: {len(revisions)} operator resources', flush=True)
+        outcome = 'PASS'
+        if immediate:
+            peer = channel_id('qa-peer')
+            receipt['others_unchanged'] = {k: v for k, v in revisions.items() if k != peer} == unchanged
+            if not receipt['others_unchanged'] or not receipt['ok']:
+                receipt['ok'] = False
+                outcome = 'FAIL'
+        print(f'{outcome} {stage}: {len(revisions)} operator resources', flush=True)
         return revisions
 
     disabled = network(False)
@@ -191,7 +237,6 @@ async def exercise(binary, home, process, rpc, port, replacement, baseline, repo
                 edited = next(row for row in saved['backends'] if row['name'] == 'alpha')
                 assert edited['base_url'] == f'http://{HOST}:{replacement}'
             after = await snapshot(stage, providers=('alpha', 'beta') if change else ('beta',))
-            # The old registry reissued every survivor even on a replay.
             expected = {alpha} if stage == 'edit' else set()
             if baseline:
                 expected = {alpha, beta} if change else {beta}
@@ -202,10 +247,10 @@ async def exercise(binary, home, process, rpc, port, replacement, baseline, repo
         created = await owner.result('channel.create', {'id': 'qa-peer', 'type': 'telegram',
                                                         'config': {'enabled': False}})
         assert created['status'] == 'disabled'
-        expanded = await snapshot('channel-create', providers=('beta',), channels=('qa-cold', 'qa-peer'))
-        assert expanded == {**before, channel_id('qa-peer'): expanded[channel_id('qa-peer')]}
-        rpc('channel.delete', {'id': 'qa-peer'})
-        assert await snapshot('channel-delete', providers=('beta',)) == before
+        await snapshot('channel-create', providers=('beta',), channels=('qa-cold', 'qa-peer'), unchanged=before)
+        deleted = rpc('channel.delete', {'id': 'qa-peer'})
+        assert deleted['status'] == 'deleted'
+        await snapshot('channel-delete', providers=('beta',), unchanged=before)
         # Search and Channel persist outside ConfigPatcher. Refresh its mtime before editing Gateway.
         reloaded = await owner.result('config.reload')
         assert reloaded['ok'], reloaded['failed']
@@ -219,6 +264,7 @@ async def exercise(binary, home, process, rpc, port, replacement, baseline, repo
             assert result['success'] and result['live_applied'] == expected, (path, result['live_applied'])
             report.setdefault('policy_targets', {})[path] = result['live_applied']
         refreshed = await snapshot('reload', providers=('beta',))
+        assert refreshed.keys() == before.keys()
         assert {key for key in refreshed if refreshed[key] != before[key]} == ({beta} if baseline else set())
         toggle(ready, False)
         for ws, role in [(operator_ws, 'operator'), (member_ws, 'member')]:
@@ -230,16 +276,17 @@ async def exercise(binary, home, process, rpc, port, replacement, baseline, repo
     assert await snapshot('offline-again', providers=('beta',), paired=False) == refreshed
 
 
-def run(binary, evidence, baseline):
+def run(binary, evidence, baseline=False):
     evidence.mkdir(parents=True, exist_ok=True)
-    report = {'baseline': baseline, 'network': [], 'snapshots': {}, 'events': {'ipc': Counter()},
+    report = {'baseline': baseline, 'immediate_reads': {}, 'network': [], 'snapshots': {}, 'events': {'ipc': Counter()},
               'concurrent_reads': 0, 'member_rows': 0}
 
     def observe(frame):
         check_redaction(json.dumps(frame), 'Desktop event')
         report['events']['ipc'][frame['method']] += 1
 
-    with tempfile.TemporaryDirectory(prefix='zahir-') as folder, ExitStack() as stack:
+    # Core canonicalizes the private socket parent before binding. Reserve room for gw.sock.
+    with tempfile.TemporaryDirectory(prefix='z') as folder, ExitStack() as stack:
         root = Path(folder)
         home = root / 'home'
         home.mkdir(mode=0o700)
@@ -269,7 +316,7 @@ def run(binary, evidence, baseline):
                     check_redaction(json.dumps(result), method)
                     return result
 
-                asyncio.run(exercise(binary, home, process, checked, port, upstream[-1], baseline, report))
+                asyncio.run(exercise(binary, home, process, checked, port, upstream[-1], report))
             stop_core(process)
         assert not select.select(listeners, [], [], 0)[0], 'unexpected upstream connection'
         assert not model_log.exists() or not model_log.stat().st_size, 'unexpected model call'
@@ -277,7 +324,16 @@ def run(binary, evidence, baseline):
             if path.is_file():
                 check_redaction(path.read_text(errors='replace'), 'Core logs')
     report['upstream_connections'] = 0
+    finish(evidence, report)
+
+
+def finish(evidence, report):
+    # Preserve both failed and successful first reads before enforcing the same checks on each arm.
     (evidence / 'receipt.json').write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
+    assert report['concurrent_reads'] == 40
+    assert report['member_rows'] == 0
+    for stage in ('channel-create', 'channel-delete'):
+        assert report['immediate_reads'][stage]['ok'], (stage, report['immediate_reads'][stage])
     print('PASS dual discovery, member filtering, redaction, zero upstream connections and clean shutdown')
 
 
@@ -287,6 +343,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
     parser.add_argument('evidence', type=Path)
-    parser.add_argument('--baseline', action='store_true')
+    parser.add_argument('--baseline', action='store_true', help='Use only for pre-pass-2 provider semantics')
     args = parser.parse_args()
     run(args.binary.resolve(strict=True), args.evidence.resolve(), args.baseline)

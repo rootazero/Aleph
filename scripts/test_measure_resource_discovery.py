@@ -51,6 +51,14 @@ class ReceiptTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     measure.samples(path, True)
 
+    def test_release_is_paired_with_the_same_update(self):
+        raw = self.data.replace('100,all,5,1,2,', '100,all,5,90,2,').replace(
+            '100,all,6,1,2,100,100,1,0,0,8', '100,all,6,1,2,100,100,1,0,0,97')
+        metrics = measure.delta_samples(raw, self.root)
+        values = metrics['providers/100/all/update_and_release']
+        self.assertEqual(values[:2], [98, 98])
+        self.assertEqual(measure.quantile_ns(values, .95), 98)
+
     def test_diagnostic_costs_are_disjoint_before_percentiles(self):
         from summarize_resource_trace import totals
         row = {'write_lock': 5, 'tree_write_lock': 4, 'prepare': 1, 'held': 33, 'ownership_commit': 25,
