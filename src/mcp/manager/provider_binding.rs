@@ -273,9 +273,19 @@ fn matches_template_literals(mut template: &str, uri: &str) -> bool {
         })
         .filter_map(|s| s.split_once(':').map(|(name, _)| name))
         .collect();
-    let mut pattern = String::from(r"\A");
+    struct Field<'a> {
+        literal: Option<&'a str>,
+        prefix: &'static str,
+        separator: &'static str,
+        name: &'a str,
+        limit: Option<usize>,
+        named: bool,
+        operator: Option<char>,
+        explode: bool,
+        pattern: regex::Regex,
+    }
     let mut fields = Vec::new();
-    let mut groups = Vec::new();
+    let mut pattern_budget = 1usize << 20;
     static NAME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
             r"\A(?:[A-Za-z0-9_]|%[0-9a-fA-F]{2})+(?:\.(?:[A-Za-z0-9_]|%[0-9a-fA-F]{2})+)*\z",
@@ -290,29 +300,26 @@ fn matches_template_literals(mut template: &str, uri: &str) -> bool {
             return false;
         }
         template = rest;
-        pattern.push_str(&regex::escape(literal));
         let operator = expression.chars().next().filter(|c| "+#./;?&".contains(*c));
         if operator.is_some() {
             expression = &expression[1..];
         }
         let (prefix, separator) = match operator {
-            Some('?') => (r"\?", "&"),
+            Some('?') => ("?", "&"),
             Some('&') => ("&", "&"),
             Some(';') => (";", ";"),
             Some('/') => ("/", "/"),
-            Some('.') => (r"\.", r"\."),
+            Some('.') => (".", "."),
             Some('#') => ("#", ","),
             _ => ("", ","),
         };
-        let mut choices = Vec::new();
         let unit = if matches!(operator, Some('+' | '#')) {
             RESERVED
         } else {
             UNIT
         };
-        let base = fields.len();
-        for spec in expression.split(',') {
-            let Some((name, mut limit)) = parse_spec(spec) else {
+        for (index, spec) in expression.split(',').enumerate() {
+            let Some((name, limit)) = parse_spec(spec) else {
                 return false;
             };
             let explode = spec.ends_with('*') && !scalars.contains(name);
@@ -320,32 +327,6 @@ fn matches_template_literals(mut template: &str, uri: &str) -> bool {
                 return false;
             }
             let named = matches!(operator, Some('?' | '&' | ';'));
-            // Adjacent uses of one variable have no delimiter. Capture the run
-            // once and reconstruct its boundaries from the prefix lengths.
-            let mut run = Vec::new();
-            if matches!(operator, None | Some('+')) && !expression.contains(',') && !explode {
-                let open = if operator.is_some() { "{+" } else { "{" };
-                while let Some((next, tail)) =
-                    template.strip_prefix(open).and_then(|s| s.split_once('}'))
-                {
-                    if next.contains(',') {
-                        break;
-                    }
-                    let Some((other, bound)) = parse_spec(next) else {
-                        return false;
-                    };
-                    if other != name || next.ends_with('*') {
-                        break;
-                    }
-                    if run.is_empty() {
-                        run.push(limit.unwrap_or(usize::MAX));
-                    }
-                    run.push(bound.unwrap_or(usize::MAX));
-                    limit = limit.zip(bound).map(|(a, b)| a.max(b));
-                    template = tail;
-                }
-            }
-            fields.push((name, limit, named && !explode, operator, explode, run));
             let value = if scalars.contains(name) {
                 format!("{unit}*")
             } else {
@@ -367,143 +348,212 @@ fn matches_template_literals(mut template: &str, uri: &str) -> bool {
             } else {
                 value
             };
-            choices.push(if explode {
-                format!("{part}(?:{separator}{part})*")
+            let pattern = if explode {
+                let sep = regex::escape(separator);
+                format!("{part}(?:{sep}{part})*")
             } else {
                 part
+            };
+            let Some(remaining) = pattern_budget.checked_sub(pattern.len()) else {
+                return false;
+            };
+            pattern_budget = remaining;
+            let Ok(pattern) = regex::Regex::new(&format!(r"\A{pattern}")) else {
+                return false;
+            };
+            fields.push(Field {
+                literal: (index == 0).then_some(literal),
+                prefix,
+                separator,
+                name,
+                limit,
+                named: named && !explode,
+                operator,
+                explode,
+                pattern,
             });
         }
-        // Variables may be omitted, but the remaining ones retain declaration order.
-        pattern.push_str(&format!("(?:{prefix}(?:"));
-        for (i, first) in choices.iter().enumerate() {
-            if i > 0 {
-                pattern.push('|');
-            }
-            pattern.push_str(&format!("({first})"));
-            // Each variable has one capture per possible first defined variable.
-            groups.extend(base + i..fields.len());
-            for other in &choices[i + 1..] {
-                pattern.push_str(&format!("(?:{separator}({other}))?"));
-                if pattern.len() > 1 << 20 {
-                    return false;
-                }
-            }
-        }
-        pattern.push_str("))?");
     }
     if template.contains('}') {
         return false;
     }
-    pattern.push_str(&regex::escape(template));
-    pattern.push_str(r"\z");
-    let Ok(matcher) = regex::Regex::new(&pattern) else {
+    let Some(uri) = uri.strip_suffix(template) else {
         return false;
     };
-    let Some(found) = matcher.captures(uri) else {
-        return false;
-    };
-    let mut values = vec![None; fields.len()];
-    let mut encoded = std::collections::HashMap::new();
-    for (index, matched) in groups.into_iter().zip(found.iter().skip(1)) {
-        let Some(raw) = matched else { continue };
-        let value = if fields[index].2 {
-            raw.as_str().split_once('=').map_or("", |(_, value)| value)
-        } else {
-            raw.as_str()
-        };
-        let (name, limit, _, operator, explode, ref run) = fields[index];
-        let Some(piece) = repeated_value(value, run) else {
-            return false;
-        };
-        // The same operator and variable spec must produce identical bytes.
-        if encoded
-            .insert((operator, name, limit, explode), piece)
-            .is_some_and(|prior| prior != piece)
-        {
-            return false;
-        }
-        let Ok(decoded) = percent_encoding::percent_decode_str(piece).decode_utf8() else {
-            return false;
-        };
-        values[index] = Some(decoded);
-    }
-    // Repeated variables share a value. The longest expansion must reproduce
-    // every shorter prefix, measured in Unicode characters after decoding.
-    let mut longest = std::collections::HashMap::new();
-    for ((name, ..), value) in fields.iter().zip(&values) {
-        let witness = longest.entry(name).or_insert(value.as_deref());
-        if value.as_deref().map(str::len) > witness.map(str::len) {
-            *witness = value.as_deref();
-        }
-    }
-    fields
-        .iter()
-        .zip(&values)
-        .all(|((name, limit, ..), value)| {
-            let expected = longest[name].map(|s| match limit {
-                Some(n) => &s[..s.char_indices().nth(*n).map_or(s.len(), |(i, _)| i)],
-                None => s,
-            });
-            value.as_deref() == expected
-        })
-}
 
-// Each adjacent expansion uses min(n, limit) Unicode characters. Their
-// total increases strictly up to the longest prefix, so one split is possible.
-fn repeated_value<'a>(encoded: &'a str, limits: &[usize]) -> Option<&'a str> {
-    if limits.is_empty() {
-        return Some(encoded);
+    // An expression may omit variables. A comma can separate both variables
+    // and list items, and a reserved expansion can consume the next delimiter.
+    // Try shorter legal spans when a later occurrence contradicts a capture.
+    struct Frame<'a> {
+        rest: &'a str,
+        emitted: bool,
+        max_len: Option<usize>,
     }
-    let decoded = percent_encoding::percent_decode_str(encoded)
-        .decode_utf8()
-        .ok()?;
-    let count = decoded.chars().count();
-    let mut low = 0;
-    let mut high = count;
-    while low < high {
-        let mid = (low + high) / 2;
-        let length = limits.iter().map(|&cap| cap.min(mid)).sum::<usize>();
-        if length < count {
-            low = mid + 1;
+    fn prefix(value: &str, limit: Option<usize>) -> &str {
+        limit
+            .and_then(|n| value.char_indices().nth(n))
+            .map_or(value, |(i, _)| &value[..i])
+    }
+    // Identical trailing expressions must either all be absent or expand
+    // to equal-length spans. Derive their boundary without trying each byte.
+    let mut repeat_start = fields.len().saturating_sub(1);
+    if let Some(last) = fields.last() {
+        while repeat_start > 0 && fields[repeat_start].literal.is_some() {
+            let prev = &fields[repeat_start - 1];
+            if (prev.name, prev.operator, prev.limit, prev.explode)
+                != (last.name, last.operator, last.limit, last.explode)
+            {
+                break;
+            }
+            repeat_start -= 1;
+        }
+    }
+    let mut stack = vec![Some(Frame {
+        rest: uri,
+        emitted: false,
+        max_len: Some(uri.len()),
+    })];
+    let mut bindings: Vec<Option<(&str, std::borrow::Cow<'_, str>)>> = Vec::new();
+    // Bound work on ambiguous untrusted templates without recursive calls.
+    let mut budget = 1usize << 22;
+    'search: while let Some(state) = stack.pop() {
+        let Some(mut frame) = state else { continue };
+        let mut retry = None;
+        let index = stack.len();
+        bindings.truncate(index);
+        if index == fields.len() {
+            if frame.rest.is_empty() {
+                return true;
+            }
+            continue;
+        }
+        let Some(left) = budget.checked_sub(1 + index) else {
+            return false;
+        };
+        budget = left;
+        let field = &fields[index];
+        let mut rest = frame.rest;
+        let mut emitted = frame.emitted;
+        if let Some(literal) = field.literal {
+            let Some(tail) = rest.strip_prefix(literal) else {
+                continue;
+            };
+            rest = tail;
+            emitted = false;
+        }
+        let delimiter = if emitted {
+            field.separator
         } else {
-            high = mid;
-        }
-    }
-    let mut chars = decoded.chars();
-    let mut offset = 0;
-    let mut longest = "";
-    for &cap in limits {
-        let start = offset;
-        for _ in 0..cap.min(low) {
-            for _ in 0..chars.next()?.len_utf8() {
-                offset += if encoded.as_bytes().get(offset)? == &b'%' {
-                    3
+            field.prefix
+        };
+        let mut binding = None;
+        if let (Some(max), Some(input)) = (frame.max_len, rest.strip_prefix(delimiter)) {
+            let exact = index >= repeat_start && index + 1 < fields.len();
+            let mut end = if exact {
+                let overhead: usize = fields[index + 1..]
+                    .iter()
+                    .map(|f| f.literal.unwrap_or_default().len() + f.prefix.len())
+                    .sum();
+                input.len().saturating_sub(overhead) / (fields.len() - index)
+            } else {
+                max.min(input.len())
+            };
+            while !input.is_char_boundary(end) {
+                end -= 1;
+            }
+            let Some(left) = budget.checked_sub(end) else {
+                return false;
+            };
+            budget = left;
+            if let Some(m) = field.pattern.find(&input[..end]) {
+                let raw = m.as_str();
+                if index + 1 == fields.len() && raw.len() != input.len() {
+                    continue;
+                }
+                frame.max_len = if index >= repeat_start {
+                    None
                 } else {
-                    1
+                    raw.len().checked_sub(1)
                 };
+                retry = Some(frame);
+                let piece = if field.named {
+                    raw.split_once('=').map_or("", |(_, v)| v)
+                } else {
+                    raw
+                };
+                let Ok(decoded) = percent_encoding::percent_decode_str(piece).decode_utf8() else {
+                    stack.push(retry);
+                    continue;
+                };
+                if field.limit.is_some_and(|n| decoded.chars().count() > n) {
+                    stack.push(retry);
+                    continue;
+                }
+                binding = Some((piece, decoded));
+                rest = &input[raw.len()..];
+                emitted = true;
             }
         }
-        let piece = encoded.get(start..offset)?;
-        if piece.len() > longest.len() {
-            if !piece.starts_with(longest) {
-                return None;
+        stack.push(retry);
+        for (other, prior) in fields.iter().zip(&bindings) {
+            if other.name != field.name {
+                continue;
             }
-            longest = piece;
-        } else if !longest.starts_with(piece) {
-            return None;
+            match (&binding, prior) {
+                (None, None) => (),
+                (Some((raw, value)), Some((old_raw, old))) => {
+                    // Non-reserved, non-exploded values use the same encoding
+                    // across operators. A list separator is not a scalar %2C.
+                    let reserved = |op| matches!(op, Some('+' | '#'));
+                    let same_encoding = !field.explode
+                        && !other.explode
+                        && reserved(field.operator) == reserved(other.operator);
+                    if (same_encoding
+                        || (field.operator, field.explode) == (other.operator, other.explode))
+                        && field.limit == other.limit
+                        && raw != old_raw
+                    {
+                        continue 'search;
+                    }
+                    let longest = if value.len() >= old.len() { value } else { old };
+                    if prefix(longest, field.limit) != value.as_ref()
+                        || prefix(longest, other.limit) != old.as_ref()
+                    {
+                        continue 'search;
+                    }
+                }
+                _ => continue 'search,
+            }
         }
+        bindings.push(binding);
+        stack.push(Some(Frame {
+            rest,
+            emitted,
+            max_len: Some(rest.len()),
+        }));
     }
-    (offset == encoded.len()).then_some(longest)
+    false
 }
 
 #[test]
 fn template_operators_cannot_claim_other_paths() {
+    assert!(matches_template_literals("{x}{x}", &"a".repeat(4096)));
     for (expr, path, allowed) in [
         ("{?q}", "private/item", false),
         ("{?q}", "?q=a%20b", true),
         ("{?q}", "?other=1", false),
         ("{?q}", "?q=x/secret", false),
         ("{+path}", "private/item", true),
+        ("{+path}{?path}", "abc?path=abc", true),
+        ("{+path}{?path}", "abc?path=def", false),
+        ("{x,y}/{x}", "a,b/a", true),
+        ("{x,y}{?x}", "a,b,c?x=a%2Cb", false),
+        ("{x,y}{?x}", "a,b,c?x=a,b", true),
+        ("{x,y}{?x}", "a%2Cb,c?x=a%2Cb", true),
+        ("{+x}{?x}", "a,b?x=a%2Cb", true),
+        ("{x,y}/{x}", "a,b/b", false),
+        ("{x,y}/{x}", "a,b,c/a,b", true),
+        ("{x,y}/{x}", "a,b/a,b", true),
         ("{path}", "private/item", false),
         ("{path}", "private%2Fitem", true),
         ("{/path}", "/one", true),
