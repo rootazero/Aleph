@@ -863,6 +863,21 @@ async fn set_channel(
     edit: &SetCapabilitySetting,
     id: &str,
 ) -> Result<CapabilitySettingReceipt, SettingError> {
+    crate::gateway::channel_registry::confirmed_write(
+        patcher.settings_channels(),
+        set_channel_inner(patcher, event_bus, edit, id),
+        std::result::Result::is_ok,
+    )
+    .await
+    .map_err(|error| SettingError::Save(AlephError::config(error.message())))?
+}
+
+async fn set_channel_inner(
+    patcher: &ConfigPatcher,
+    event_bus: &GatewayEventBus,
+    edit: &SetCapabilitySetting,
+    id: &str,
+) -> Result<CapabilitySettingReceipt, SettingError> {
     let channel_in = |config: &Config| {
         config
             .resolved_channels()

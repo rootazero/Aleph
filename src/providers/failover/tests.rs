@@ -383,6 +383,47 @@ async fn live_derivation_falls_back_to_static_when_handle_has_no_registry() {
 }
 
 #[tokio::test]
+async fn cached_chain_denies_after_renewal() {
+    use crate::providers::CredentialMount;
+    use crate::thinker::MultiProviderRegistry;
+
+    let primary = ScriptProvider::err("primary", "HTTP 401 unauthorized");
+    let registry = Arc::new(MultiProviderRegistry::new("primary".into(), primary));
+    let old = ScriptProvider::ok("chatgpt");
+    registry.register("chatgpt".into(), old.clone());
+    let cached = registry.provider_binding("chatgpt").unwrap();
+    let mount = Arc::new(CredentialMount::new(cached.provider.clone()));
+    registry.attach_credential_mount("chatgpt", &mount);
+    let chain = FailoverProvider::new(
+        registry.clone(),
+        vec![node("chatgpt", cached.provider.clone())],
+        HashMap::new(),
+        FailoverHealth::default(),
+        FailoverConfig::default(),
+    )
+    .with_renewable_fallback("chatgpt".into(), mount);
+
+    let renewed = ScriptProvider::ok("chatgpt");
+    registry
+        .install(
+            "chatgpt".into(),
+            renewed.clone(),
+            false,
+            Some(cached.revision),
+        )
+        .unwrap();
+    assert!(cached
+        .provider
+        .process(RequestPayload::new(&[]))
+        .await
+        .is_err());
+    let response = chain.process(RequestPayload::new(&[])).await.unwrap();
+    assert_eq!(response.text_content(), "chatgpt");
+    assert_eq!(old.call_count(), 0);
+    assert_eq!(renewed.call_count(), 1);
+}
+
+#[tokio::test]
 async fn explicit_chain_skips_providers_removed_from_live_registry() {
     // An explicit operator `[fallback_provider].chain` can outlive a provider
     // that is deleted at runtime. The chain must be filtered against the live
@@ -1525,10 +1566,10 @@ impl AiProvider for StreamingProvider {
 
 /// Collects every text delta it is handed.
 #[derive(Default)]
-struct RecordingSink(Mutex<Vec<String>>);
+pub(super) struct RecordingSink(Mutex<Vec<String>>);
 
 impl RecordingSink {
-    fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         // rust-doctor-disable-next-line unwrap-in-production
         self.0.lock().unwrap().join("")
     }

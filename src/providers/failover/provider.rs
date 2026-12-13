@@ -25,7 +25,8 @@ use super::{
 #[cfg(test)]
 mod admission_tests {
     use super::*;
-    use crate::providers::{CredentialMount, NoopSink};
+    use crate::providers::failover::tests::RecordingSink;
+    use crate::providers::CredentialMount;
     use crate::thinker::MultiProviderRegistry;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -138,10 +139,11 @@ mod admission_tests {
             primary.release.notify_one();
             old.release.notify_one();
         };
+        let sink = RecordingSink::default();
         let (stream, fallback, ()) =
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 tokio::join!(
-                    cached.execute_streaming_dyn(RequestPayload::new(&[]), &NoopSink),
+                    cached.execute_streaming_dyn(RequestPayload::new(&[]), &sink),
                     chain.process(RequestPayload::new(&[])),
                     rotate,
                 )
@@ -149,9 +151,9 @@ mod admission_tests {
             .await
             .expect("both in-flight transports should reach the rotation barrier");
         let revoked_attempts = target.calls.load(Ordering::SeqCst);
-        let completed_streams = usize::from(stream.is_ok());
         assert_eq!(revoked_attempts, 0);
-        assert_eq!(completed_streams, 1);
+        stream.unwrap();
+        assert_eq!(sink.text(), "beginend");
         assert!(fallback.is_err());
         assert!(cached.process(RequestPayload::new(&[])).await.is_err());
         assert_eq!(old.calls.load(Ordering::SeqCst), 1);

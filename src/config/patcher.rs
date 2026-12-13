@@ -837,6 +837,31 @@ impl ConfigPatcher {
         channel: Option<ChannelPatchTarget<'_>>,
         precondition: PatchPrecondition<'_>,
     ) -> std::result::Result<PatchResult, ConditionalPatchError> {
+        let registry = (!request.dry_run
+            && (channel.is_some()
+                || request.path == "channels"
+                || request.path.starts_with("channels.")))
+        .then(|| self.settings_channels())
+        .flatten();
+        crate::gateway::channel_registry::confirmed_write(
+            registry,
+            self.apply_guarded_inner(request, secrets, channel, precondition),
+            std::result::Result::is_ok,
+        )
+        .await
+        .map_err(|error| AlephError::config(error.message()))?
+    }
+
+    async fn apply_guarded_inner(
+        &self,
+        request: PatchRequest,
+        secrets: Option<(
+            &crate::gateway::security::SharedTokenManager,
+            &[crate::gateway::handlers::channel::ChannelSecret],
+        )>,
+        channel: Option<ChannelPatchTarget<'_>>,
+        precondition: PatchPrecondition<'_>,
+    ) -> std::result::Result<PatchResult, ConditionalPatchError> {
         let destination = channel.map_or(
             PatchDestination::Dotted(&request.path),
             PatchDestination::Channel,
@@ -880,6 +905,11 @@ impl ConfigPatcher {
             let config = self.config.read().await;
             check_precondition(&config, precondition)?;
             destination.check(&config)?;
+            if top_section == "channels" && !request.dry_run {
+                if let Some(registry) = self.settings_channels() {
+                    registry.capture_publication();
+                }
+            }
             (config_to_json(&config)?, config.desktop.clone())
         };
 
@@ -931,11 +961,17 @@ impl ConfigPatcher {
         // Mirrors openclaw's `respondConfigPatchNoop`, which skips the file
         // write + restart when the merged config diffs to nothing.
         if diff.is_empty() && secrets.is_none() {
-            if precondition.is_some() {
+            if precondition.is_some() || top_section == "channels" {
                 let config = self.config.read().await;
-                self.check_conflict().await?;
-                check_precondition(&config, precondition)?;
-                self.submit_gateway_network(&request, &config);
+                if precondition.is_some() {
+                    self.check_conflict().await?;
+                    check_precondition(&config, precondition)?;
+                    self.submit_gateway_network(&request, &config);
+                }
+                // Persistence can succeed even when publication runs out of revisions.
+                if top_section == "channels" {
+                    self.record_channel_declarations(&config);
+                }
             }
             let health_check = if request.health_check {
                 Some(self.run_provider_health_check(&request.path).await)
@@ -1279,7 +1315,7 @@ impl ConfigPatcher {
         let search_applied = (top_section == "search"
             || previous.ssrf.allow_private_network != config.ssrf.allow_private_network)
             && crate::config::live_apply::reconcile_search(&config);
-        config.inherit_feishu_intent(&previous);
+        config.inherit_runtime_intents(&previous);
         if precondition.is_some() {
             self.submit_gateway_network(request, &config);
         }
@@ -1628,6 +1664,21 @@ impl ConfigPatcher {
     /// machinery as `apply`, so a restored config is installed live exactly
     /// like a normal patch.
     pub async fn rollback(&self, timestamp: Option<&str>, dry_run: bool) -> Result<RollbackResult> {
+        let registry = (!dry_run).then(|| self.settings_channels()).flatten();
+        crate::gateway::channel_registry::confirmed_write(
+            registry,
+            self.rollback_inner(timestamp, dry_run),
+            std::result::Result::is_ok,
+        )
+        .await
+        .map_err(|error| AlephError::config(error.message()))?
+    }
+
+    async fn rollback_inner(
+        &self,
+        timestamp: Option<&str>,
+        dry_run: bool,
+    ) -> Result<RollbackResult> {
         let mut warnings: Vec<String> = Vec::new();
 
         // 1. Locate the requested (or latest) snapshot.
@@ -1717,7 +1768,7 @@ impl ConfigPatcher {
                 *config = previous;
                 return Err(e);
             }
-            config.inherit_feishu_intent(&previous);
+            config.inherit_runtime_intents(&previous);
             if let Err(error) = self.withdraw_llm(&previous, &config) {
                 warnings.push(error.to_string());
             }

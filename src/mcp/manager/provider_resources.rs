@@ -68,6 +68,13 @@ impl ResourcePublication {
     }
 }
 
+pub(super) fn item_id(server: &str, namespace: &str, name: &str) -> CapabilityId {
+    CapabilityId {
+        namespace: namespace.into(),
+        name: format!("{server}:{name}"),
+    }
+}
+
 fn descriptors(snapshot: &CatalogSnapshot, scope: &ScopeKey) -> Vec<CapabilityDescriptor> {
     if snapshot.status != ConnectionStatus::Ready {
         return Vec::new();
@@ -84,11 +91,8 @@ fn descriptors(snapshot: &CatalogSnapshot, scope: &ScopeKey) -> Vec<CapabilityDe
         return Vec::new();
     }
     let owner = OwnerRef::Task(TaskId(snapshot.key.owner_token.clone()));
-    let descriptor = |namespace: &str, name: String, fingerprint: [u8; 32]| CapabilityDescriptor {
-        id: CapabilityId {
-            namespace: namespace.into(),
-            name,
-        },
+    let descriptor = |namespace: &str, name: &str, fingerprint: [u8; 32]| CapabilityDescriptor {
+        id: item_id(server, namespace, name),
         kind: CapabilityKind::Resource,
         schema: SchemaRef {
             version: 1,
@@ -106,27 +110,25 @@ fn descriptors(snapshot: &CatalogSnapshot, scope: &ScopeKey) -> Vec<CapabilityDe
         facets: CapabilityFacets::default(),
     };
     let mut entries = Vec::new();
-    entries.extend(snapshot.resources.iter().map(|resource| {
-        descriptor(
-            "mcp.resource",
-            format!("{server}:{}", resource.uri),
-            fingerprint(resource),
-        )
-    }));
+    entries.extend(
+        snapshot
+            .resources
+            .iter()
+            .map(|resource| descriptor("mcp.resource", &resource.uri, fingerprint(resource))),
+    );
     entries.extend(snapshot.resource_templates.iter().map(|template| {
         descriptor(
             "mcp.resource-template",
-            format!("{server}:{}", template.uri_template),
+            &template.uri_template,
             fingerprint(template),
         )
     }));
-    entries.extend(snapshot.prompts.iter().map(|prompt| {
-        descriptor(
-            "mcp.prompt",
-            format!("{server}:{}", prompt.name),
-            fingerprint(prompt),
-        )
-    }));
+    entries.extend(
+        snapshot
+            .prompts
+            .iter()
+            .map(|prompt| descriptor("mcp.prompt", &prompt.name, fingerprint(prompt))),
+    );
     entries
 }
 

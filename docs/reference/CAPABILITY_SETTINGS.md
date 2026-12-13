@@ -99,6 +99,10 @@ Channel discovery exposes the service, platform types and individual instances. 
 
 通道发现公开服务、平台类型和各个实例。实例级设置 ID 与修订仍通过 `capabilities.settings.list` 和 `capabilities.settings.set` 管理。通过 `channels.list` 或 `channels.status` 查询实例实时状态。 [通道契约](GATEWAY.md#channel-capability--频道-capability)
 
+已挂载的实例设置变更在[发布确认](../../src/gateway/channel_registry/publication.rs)后返回成功。设置修订控制并发编辑，发布序号用于等待能力目录更新。写入出错后重新读取设置和实例状态再决定是否重试。
+
+A mounted instance setting change reports success after [publication](../../src/gateway/channel_registry/publication.rs). The setting revision protects edits. The publication sequence tracks catalog updates. Read the setting and instance state again after an error before deciding whether to retry.
+
 ### Windows verification / Windows 验证
 
 The baseline used the product source at `d30a53fe04`. Both Windows debug binaries used the same loopback Gateway fixture and the same CLI. Each RPC was warmed up five times before fifty measured round trips. The table pools three alternating baseline and feature runs per RPC and uses nearest-rank p95. Startup measures process launch to RPC connection across three launches per build.
