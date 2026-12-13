@@ -85,7 +85,9 @@ Cleanup removed the isolated directory and unregistered its scheduled tasks. A r
 
 ## #43 续办，固定 Git 终态顺序 / Fixed Git terminal ordering
 
-从 `e316e41ed9` 在同一隔离树续办。原测试先加断言并复现：`ManagedProcess::wait` 已返回成功，stderr 仍开着，生命周期却尚未记录回收。现在等待成功即记录回收，之后才完成排空、入队两路 EOF，并保留一个 `Finished`。排空期间收到取消仍标记 `stopped`。同一套 Git 会话代码仅在 Windows 的测试构建中编译。Windows 的生产固定 Git 请求保持禁用。 / Continued from `e316e41ed9` in the same isolated worktree. The regression first showed that a successful `ManagedProcess::wait` was still unrecorded while stderr remained open. A successful wait now records reaping immediately. Drain then completes, the two EOFs are queued, and one `Finished` is reserved. Cancellation during drain still sets `stopped`. Windows compiles the same Git session code in its test build only. The production fixed Git request remains disabled.
+从 `e316e41ed9` 在同一隔离树续办，代码提交为 `2dc0e994ef`。原测试先加断言并复现：`ManagedProcess::wait` 已返回成功，stderr 仍开着，生命周期却尚未记录回收。现在等待成功即记录回收，之后才完成排空、入队两路 EOF，并保留一个 `Finished`。排空期间收到取消仍标记 `stopped`。同一套 Git 会话代码仅在 Windows 的测试构建中编译。Windows 的生产固定 Git 请求保持禁用。
+
+Continued from `e316e41ed9` in the same isolated worktree with code commit `2dc0e994ef`. The regression first showed that a successful `ManagedProcess::wait` was still unrecorded while stderr remained open. A successful wait now records reaping immediately. Drain then completes, the two EOFs are queued, and one `Finished` is reserved. Cancellation during drain still sets `stopped`. Windows compiles the same Git session code in its test build only. The production fixed Git request remains disabled.
 
 Git 测试使用实际会话监督器、帧编码与终态准备逻辑，受控子进程替身提供两路管道和可延迟、可失败的等待。正常对照以两个方向验证顺序：等待已返回时仍要等管道，管道已关闭时仍要等回收。错误对照先读到 `Ready` 和规范化 stdout，再注入等待错误，记录保留原错误，未生成 EOF 或 `Finished`。截止与取消对照复核 `drain_incomplete`。Windows 专用进程测试先发带实际目录身份的固定请求，再以同一 ID 发通用请求，断言两路独立 EOF 后仅收到一个无启动、无回收的拒绝，并以 `Stopped` 收尾。 / The tests use the Git supervisor, frame encoding and terminal preparation with controlled pipes and a wait that can be held or failed. The success controls verify both prerequisites independently: open pipes hold back the receipt after successful wait, and closed pipes cannot substitute for wait confirmation. After the peer reads `Ready` and normalized stdout, the fault control fails the wait, preserves the cause and emits neither EOF nor `Finished`. Deadline and cancellation controls verify `drain_incomplete`. The Windows process test sends a fixed request with real directory identities before a generic request with the same ID. It expects separate stream EOFs followed by one refusal with neither a spawn nor a reap, then `Stopped`.
 
@@ -101,3 +103,61 @@ CARGO_TARGET_DIR="$PWD/target/windows-gnu" \
   CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
   cargo test --locked --target x86_64-pc-windows-gnu -p aleph-sandbox-provider --no-run
 ```
+
+## `2dc0e994ef` Windows 原生复跑 / Native Windows replay
+
+Windows-test 使用固定已知主机密钥及严格 SSH、SFTP 参数，在专属目录 `aleph-shell43-msvc-2dc0-fa7d0a85` 内解包同一提交的工作区构建输入。源码包的 Git 归档头为 `2dc0e994ef89d0cfa8d88d5b65b798cbb720cf1e`，SHA-256 为 `a8b47cf1f984e72cf46733626e18e7bbb13705742ebf59e8894b887adcbd429f`，两端一致。离线 Cargo 缓存只包含依赖注册表，SHA-256 为 `743ac13bbac2b4a19fae7f43903f0db562a8006ca3e534672e71e30f793331cf`，两端一致。预检在 SSH Session 0 读到 `zou` 的活动控制台会话 1、C 盘可用 4,837,707,776 字节、可用内存 11,107,660 KiB。
+
+Windows-test used the pinned host key and strict SSH and SFTP settings. The workspace build inputs were extracted into `aleph-shell43-msvc-2dc0-fa7d0a85`. The Git archive contains commit `2dc0e994ef89d0cfa8d88d5b65b798cbb720cf1e` and matched SHA-256 `a8b47cf1f984e72cf46733626e18e7bbb13705742ebf59e8894b887adcbd429f` on both ends. The offline Cargo cache contains registry data and matched SHA-256 `743ac13bbac2b4a19fae7f43903f0db562a8006ca3e534672e71e30f793331cf`. The SSH Session 0 preflight found the active `zou` console in session 1, 4,837,707,776 bytes of free C drive space and 11,107,660 KiB of available memory.
+
+Rust 1.99.1 报告主机目标 `x86_64-pc-windows-msvc`，Visual Studio 2026 初始化 x64 编译环境。Cargo 耗时 14 分 40 秒，构建包装器于 `16:08:46.8851934Z` 退出 0。三份产物均为 PE x64 (`0x8664`)，远端、两组测试入口重算及下载后本地复核的摘要一致。
+
+Rust 1.99.1 reported host target `x86_64-pc-windows-msvc`, and Visual Studio 2026 initialized its x64 build environment. Cargo took 14 minutes and 40 seconds. The build wrapper exited 0 at `16:08:46.8851934Z`. All three outputs are PE x64 (`0x8664`). The digests matched on the host, in both test launchers, and in the local check after download.
+
+```powershell
+cargo test --frozen --target x86_64-pc-windows-msvc -p aleph-sandbox-provider --bin aleph-sandbox-provider --test process --no-run
+```
+
+| 产物 / Artifact | SHA-256 |
+| --- | --- |
+| `aleph_sandbox_provider-34f2db14bb3e23dd.exe` | `889ea3c532c4bf5fc750a7457fc6c93ad50bd41cf95edf0cd6fa6a734a8a4989` |
+| `process-3a96d1ead7e41a87.exe` | `62b11bc73685b0be5c8905f6793818a45b410ebc70a5eee05eba9cc39c9dfc29` |
+| `aleph-sandbox-provider.exe` | `80adef09e993d98697fbc54754ae7116e486cb17a673b330dc46fab4d377a28e` |
+
+SSH Session 0 的 `zou` 进程位于服务窗口站，前台 PID 为 0，提权状态为 1。两个原生测试入口的 `--list` 分别列出 117 项单元测试和 12 项进程测试。随后分别用 `--exact --list` 命中真实 Windows Job 内核测试与五项 Git 监督器测试，6 项精确执行全部通过。Job 对照确认分配后归属、活动进程计数和终止后计数清零。Git 对照确认回收与双路排空排序、超时、取消及等待失败回执，使用受控子进程替身。Windows 生产固定 Git 入口处于禁用状态。
+
+The `zou` SSH process in Session 0 was on a service window station, with foreground PID 0 and elevation 1. The native harnesses listed 117 unit tests and 12 process tests. Exact listing selected the real Windows Job test and five Git supervisor tests. All six exact runs passed. The Job test confirmed assignment, active-process accounting and a zero count after termination. The Git tests use a controlled process fixture to verify reaping, both drains, deadline, cancellation and wait failure. The Windows production fixed Git route is disabled.
+
+同一 Session 0 的三个 Launcher 测试各由 `--exact --ignored --list` 命中。`stdin_eof_and_stdout_flow_through_the_pipes` 和 `dropping_a_pending_wait_reaps_the_job_and_closes_both_output_pipes` 通过。`cancelled_wait_keeps_the_teardown_and_a_retry_completes_it` 在 `launcher.rs:818` 启动子进程时失败，`CreateProcessW(AppContainer, suspended)` 返回 Win32 203 (`ERROR_ENVVAR_NOT_FOUND`)。该 `PING.EXE` 夹具传入空环境，而通过的两个 `sort.exe` 夹具显式传入 `LOCALAPPDATA`。本次等待取消测试缺少进入等待及重试的证据。
+
+Each of the three Launcher tests was selected by `--exact --ignored --list` in Session 0. `stdin_eof_and_stdout_flow_through_the_pipes` and `dropping_a_pending_wait_reaps_the_job_and_closes_both_output_pipes` passed. `cancelled_wait_keeps_the_teardown_and_a_retry_completes_it` failed at `launcher.rs:818` when `CreateProcessW(AppContainer, suspended)` returned Win32 203 (`ERROR_ENVVAR_NOT_FOUND`). The `PING.EXE` fixture passed an empty environment. Both passing `sort.exe` fixtures explicitly supplied `LOCALAPPDATA`. This run of the wait-cancellation test did not reach the wait or retry assertions.
+
+### 非提权桌面 / Non-elevated desktop
+
+三个用于会话和枚举复验的计划任务以 `zou`、`Interactive`、`Limited` 启动。初始 `cmd` 写出入口记录，后续 PowerShell 无会话回执，任务最终状态码 `267014`。直接 x64 控制台入口于 `16:20:53.8333709Z` 读回动态发现的活动 Session 1、窗口站 `WinSta0`、线程与输入桌面均为 `Default`、前台 PID `2088` 和 `elevated=0`（令牌类型 `3`）。移除控制台依赖的 x64 GUI 入口于 `16:25:04.6477419Z` 读回相同字段。两个入口均重新校验三份原生构建产物的 SHA-256 和 PE 架构。
+
+Three scheduled tasks for session and list verification used `zou`, `Interactive` logon and `Limited` run level. The first `cmd` action wrote its entry marker. The following PowerShell action produced no session receipt, and the task ended with status `267014`. At `16:20:53.8333709Z` the direct x64 console entry confirmed the dynamically discovered active session 1, window station `WinSta0`, `Default` thread and input desktops, foreground PID `2088` and `elevated=0` (token type `3`). At `16:25:04.6477419Z` an x64 GUI entry without a console dependency confirmed the same fields. Both runners verified the SHA-256 and PE architecture of all three native outputs in the desktop session.
+
+控制台入口已启动单元测试 `--list`，任务以 `267014` 结束前没有枚举回执。GUI 入口的单元测试 `--list` 退出 0，列出的 117 个名称与 SSH Session 0 的顺序逐项一致。它随后启动进程测试 `--list`，到任务以 `267014` 结束仍无枚举回执。这一轮未进入精确测试断言。
+
+The console entry launched the unit harness with `--list`. The task ended with status `267014` before a list receipt. The GUI entry completed the unit `--list` with exit 0. All 117 names matched the SSH Session 0 list in order. It then launched the process harness with `--list`, and the task ended with status `267014` before that list completed. These attempts did not reach the exact test assertions.
+
+分组入口在同一非提权桌面复核三份产物并启动 Windows 进程测试，精确选择双路 EOF、撤销时扣留输出额度、父端断连回收、Job 配额用尽与复用、超过配额拒绝五项。监测看到测试进程 `4496` 与它启动的四个 Provider 进程。分组未在复跑入口的 180 秒等待上限内返回完整结果，入口记录 `Harness timeout` 且退出 212，随后未进入 Launcher 分组。此上限属于复验脚本。
+
+The grouped runner verified all three outputs again in the same non-elevated desktop. It started the Windows process harness with exact filters for separate output through both EOFs, cancellation with output credit withheld, parent-disconnect reaping, Job budget reuse and refusal above the budget. The process watcher observed harness PID `4496` and four Provider processes it spawned. The runner's 180-second wait ended before the group returned its full result. It reported `Harness timeout` and exited 212 before starting the Launcher group. The wait limit belongs to the replay script.
+
+随后在 `WinSta0` 的同一非提权 Session 1 复核三份原生产物，单独精确运行 `windows_native_cancel_reaps_a_live_child_with_output_credit_withheld`。观察到测试 PID `6972` 与 Provider PID `2752`。测试进程退出 101，libtest 记录 0 通过、1 失败、11 筛除，耗时 42.78 秒。`tests/process.rs:105` 的 `Provider::event` 等待读取 IPC 帧时返回 `Elapsed(())`，该条回执没有标识等待的是哪一帧。非提权桌面取消和回收仍待通过。
+
+An exact run of `windows_native_cancel_reaps_a_live_child_with_output_credit_withheld` followed in the same non-elevated `WinSta0` session 1 after rechecking all three artifacts. The watcher recorded harness PID `6972` and Provider PID `2752`. The harness exited 101, and libtest recorded 0 passed, 1 failed and 11 filtered out in 42.78 seconds. `Provider::event` returned `Elapsed(())` while waiting for an IPC frame at `tests/process.rs:105`. The receipt does not identify the awaited frame. Cancellation and reaping on the non-elevated desktop remain unverified.
+
+### 清理与证据 / Cleanup and evidence
+
+2026-12-13 17:13:00 UTC 独立复查确认本轮进程 0 个，工作目录与计划任务均已移除，剩余 4,837,298,176 字节。 / An independent check at 17:13:00 UTC on 2026-12-13 found no task-owned processes, directory or scheduled task and 4,837,298,176 free bytes (`cleanup-verify-final.log`).
+
+按已观测到的 3 个 Launcher 测试 PID 和 5 个 Provider PID 检查，AppContainer 注册表映射和包目录均为 0。移除本轮计划任务和临时树内容后，Windows 报告空目录的共享冲突。查询该目录的句柄得到 PID `444`。复核 Session 1、启动时间、系统 PowerShell 路径和原始启动载荷后，确认该进程来自本轮第一个 `cmd` 任务。仅停止该进程并确认退出。再次查询时目录句柄数为 0，`RemoveDirectoryW` 返回成功，目录已移除。
+
+The AppContainer registry and package checks found zero matches for the three observed Launcher test PIDs and five observed Provider PIDs. After the replay tasks and temporary files were removed, Windows reported a sharing violation for the empty directory. The directory handle query returned PID `444`. Its session, start time, system PowerShell path and exact bootstrap payload established ownership by the first `cmd` task. That process alone was stopped and its exit confirmed. The next query found zero directory handles. `RemoveDirectoryW` succeeded and the directory was gone.
+
+本工作树的 `target/shell43-msvc-2dc0/` 保留构建、三份原生产物及复核结果、枚举、测试和清理日志。构建证据包括 `native-cargo.log`、`native-artifacts.json` 和 `local-artifacts-verified.log`。测试证据包括 `native-ssh-r2.log`、`native-launcher-ssh-r2.log`、`native-gui-desktop-unit-list.log`、`native-batch-desktop.log`、`native-cancel-desktop.log` 和 `native-cancel-libtest.log`。清理证据包括 `verify-profiles-final.log`、`cleanup-owned-bootstrap-1.log`、`cleanup-own-directory-final.log` 和 `cleanup-verify-final.log`。
+
+The worktree retains the build, three native binaries and digest verification, harness lists, tests and cleanup logs under `target/shell43-msvc-2dc0/`. Build evidence includes `native-cargo.log`, `native-artifacts.json` and `local-artifacts-verified.log`. Test evidence includes `native-ssh-r2.log`, `native-launcher-ssh-r2.log`, `native-gui-desktop-unit-list.log`, `native-batch-desktop.log`, `native-cancel-desktop.log` and `native-cancel-libtest.log`. Cleanup evidence includes `verify-profiles-final.log`, `cleanup-owned-bootstrap-1.log`, `cleanup-own-directory-final.log` and `cleanup-verify-final.log`.
