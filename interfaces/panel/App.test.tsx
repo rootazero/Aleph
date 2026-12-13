@@ -7362,6 +7362,8 @@ test("Leaving an inline project room fences a pending send acknowledgement", asy
   const key = "agent:main:main:p-room";
   const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
     key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  let startSend!: () => void;
+  const sendStarted = new Promise<void>(resolve => { startSend = resolve; });
   let acknowledge!: (result: unknown) => void;
   const held = new Promise((resolve) => { acknowledge = resolve; });
   const { handlers } = chatGateway({
@@ -7370,21 +7372,21 @@ test("Leaving an inline project room fences a pending send acknowledgement", asy
     "projects.get": () => ({ project }),
     "projects.room_session": () => ({ id: project.id, session_key: key }),
     "chat.history": () => ({ session_key: key, messages: [], active_run: null }),
-    "chat.send": () => held,
+    "chat.send": () => { startSend(); return held; },
   });
   const app = await openPanel({ width: 390, host: { handlers } });
   await openModuleTab(app, "Projects");
   const enterRoom = async () => {
     await app.press("label:Open project Release project");
     await app.press("Open project chat");
-    await app.waitFor("label:Message");
+    await waitForView("the project room composer", () => app.shows("label:Message"));
   };
   await enterRoom();
   expect(app.shows("label:Choose working directory")).toBe(false);
   await app.type("label:Message", "Pending project message");
   const submitted = app.press("Send");
   try {
-    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await sendStarted;
     expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: key, project_id: project.id });
     expect(rpcParams(app, "chat.send")[0].project_root).toBe(undefined);
     await app.press("All projects");
@@ -8648,19 +8650,25 @@ test("Agent settings discards a removed owner's receipt before recreating its ID
 });
 
 test("Agent detail pages discard delayed Teams data from a withdrawn connection", async () => {
+  let startRead!: () => void;
+  const readStarted = new Promise<void>(resolve => { startRead = resolve; });
   let release!: (value: unknown) => void;
   const held = new Promise((resolve) => { release = resolve; });
   let reads = 0;
   const fixture = agentReconciliationFixture({
-    "agents.teams": () => ++reads === 1 ? held : { teams: [] },
+    "agents.teams": () => {
+      if (++reads > 1) return { teams: [] };
+      startRead();
+      return held;
+    },
   });
   const app = await fixture.open();
   const teams = app.press("label:Agent teams");
   let disconnect: Promise<void> | undefined;
   try {
-    await app.waitUntil(() => rpcCalls(app, "agents.teams") === 1);
+    await readStarted;
     disconnect = app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
-    await app.waitFor("Disconnected from Aleph");
+    await waitForView("the disconnected Agent detail page", () => app.shows("Disconnected from Aleph"));
     release({ teams: [{ id: "stale", name: "Withdrawn team", status: "active", leader_id: "main", member_count: 2 }] });
     await Promise.all([teams, disconnect]);
     await app.host.send("aleph.connection", CONNECTED);
