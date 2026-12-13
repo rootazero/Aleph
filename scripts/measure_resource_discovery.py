@@ -45,9 +45,9 @@ CASES = {'dense': 1000, 'sparse': 10, 'empty': 0, 'reader': 1000,
 SAMPLES = range(5, 35)
 
 
-def samples(path, mounted=False, *, providers=False, candidate=False):
+def samples(path, mounted=False, *, providers=False, candidate=False, legacy=False):
     text = path.read_text()
-    result = parse_matrix(path, text, mounted, diagnostic=False, providers=providers)
+    result = parse_matrix(path, text, mounted, diagnostic=False, providers=providers, legacy=legacy)
     if providers:
         result.update(delta_samples(text, path, candidate))
     return result
@@ -64,7 +64,7 @@ def validate_wire_sizes(observations):
         raise ValueError('inconsistent bytes for observed revision')
 
 
-def parse_matrix(path, text, mounted, diagnostic, *, providers=False):
+def parse_matrix(path, text, mounted, diagnostic, *, providers=False, legacy=False):
     result = {}
     expected_passes = 1 if mounted or diagnostic else 2 + int(providers)
     summary = rf'^test result: ok\. {expected_passes} passed; 0 failed;'
@@ -78,7 +78,7 @@ def parse_matrix(path, text, mounted, diagnostic, *, providers=False):
     if not mounted and not diagnostic:
         expected.update(('RESOURCE', str(n)) for n in (1, 2, 100, 1000))
     expected.add(('WRITE',))
-    records = {(*prefix, str(i)): None for prefix in expected for i in SAMPLES}
+    records = {(*prefix, str(i)): None for prefix in sorted(expected) for i in SAMPLES}
 
     def add(key, value):
         result.setdefault(key, []).append(int(value))
@@ -104,7 +104,7 @@ def parse_matrix(path, text, mounted, diagnostic, *, providers=False):
             case, _, rows, size, describe, encode = fields
             count = CASES[case]
             if int(rows) != count + (4 if mounted and count == 1000 else 0) or int(size) <= 0:
-                raise ValueError(f'{path}: unexpected output {line}')
+                raise ValueError(f'{path}: unexpected output {kind},{",".join(fields)}')
             add(f'{case}/rows', rows)
             add(f'{case}/bytes', size)
             add(f'{case}/describe', describe)
@@ -144,6 +144,8 @@ def parse_matrix(path, text, mounted, diagnostic, *, providers=False):
                     add('during_write/committed_revision', committed)
                     add('during_write/old_count', committed - observed)
         validate_wire_sizes(observations)
+    elif not legacy:
+        raise ValueError(f'{path}: missing race records')
     # Legacy logs only bound the change in width.
     for key, values in result.items():
         if key.endswith('/bytes'):
@@ -248,10 +250,8 @@ def alternate(args, parse, diagnostic=False):
             if signature in seen:
                 raise ValueError(f'{path}: duplicate run of {seen[signature]}')
             seen[signature] = path
-            pair[arm] = (parse(path, args.mounted, providers=True, candidate=arm == 'b')
-                         if providers else parse(path, args.mounted))
-            if args.binaries and 'during_write/observed_revision' not in pair[arm]:
-                raise ValueError(f'{path}: fresh runs require per-sample revisions')
+            options = dict(providers=True, candidate=arm == 'b') if providers else {}
+            pair[arm] = parse(path, args.mounted, legacy=args.legacy and not args.binaries, **options)
         pairs.append(pair)
     compare(pairs, diagnostic=diagnostic)
 
@@ -259,7 +259,9 @@ def alternate(args, parse, diagnostic=False):
 def arguments(description):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument('directory', type=Path)
-    parser.add_argument('--binaries', nargs=2, type=Path, metavar=('BASE', 'CANDIDATE'))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--legacy', action='store_true', help='replay historical logs without RACE records')
+    mode.add_argument('--binaries', nargs=2, type=Path, metavar=('BASE', 'CANDIDATE'))
     parser.add_argument('--pairs', type=int, default=5)
     parser.add_argument('--providers', action='store_true', help='Include the Search delta matrix')
     parser.add_argument('--mounted', action='store_true')
