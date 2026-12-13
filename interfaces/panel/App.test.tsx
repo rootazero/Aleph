@@ -43,6 +43,16 @@ const openPanel = (options: OpenOptions) => open("./App.tsx", {
   ...options,
 });
 
+// NSH's waits drive the app. During a held RPC, observe the current state
+// without starting another driver step that could wait on the fixture.
+async function waitForView(description: string, condition: () => boolean) {
+  const deadline = Date.now() + 5000;
+  while (!condition()) {
+    if (Date.now() >= deadline) throw new Error(`Expected ${description}`);
+    await new Promise(resolve => setTimeout(resolve, 16));
+  }
+}
+
 async function openModuleTab(app: Awaited<ReturnType<typeof openPanel>>, tab: string) {
   if (tab === "Sessions") {
     await openModuleTab(app, "Dashboard");
@@ -5752,18 +5762,17 @@ test("Gateway memory validates edited values and saves a sparse patch at Core pr
 test("Gateway memory retries readback without repeating an acknowledged write", async () => {
   const memory = memorySettingsFixture();
   let reads = 0;
+  let startWrite!: () => void;
   let finishWrite!: (receipt: { success: boolean }) => void;
-  const write = new Promise<{ success: boolean }>((resolve) => { finishWrite = resolve; });
-  const base = gateway({ "memory_config.get": () => {
-    reads += 1;
-    return reads === 2 ? new FixtureRefusal("Readback unavailable") : JSON.parse(JSON.stringify(memory));
-  } });
-  const app = await openPanel({ host: { handlers: { ...base,
-    "aleph.rpc": async (call: { method: string; params: unknown }) => {
-      if (call.method !== "memory_config.update") return base["aleph.rpc"](call);
-      return { result: await write };
+  const writeStarted = new Promise<void>(resolve => { startWrite = resolve; });
+  const write = new Promise<{ success: boolean }>(resolve => { finishWrite = resolve; });
+  const app = await openPanel({ host: { handlers: gateway({
+    "memory_config.get": () => {
+      reads += 1;
+      return reads === 2 ? new FixtureRefusal("Readback unavailable") : JSON.parse(JSON.stringify(memory));
     },
-  } } });
+    "memory_config.update": () => { startWrite(); return write; },
+  }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Memory");
   await app.waitFor("Compression turn threshold");
@@ -5771,8 +5780,9 @@ test("Gateway memory retries readback without repeating an acknowledged write", 
   await app.type("label:Compression turn threshold", "25");
   const saving = app.press("Save memory settings");
   try {
-    await app.waitUntil(() => rpcCalls(app, "memory_config.update") === 1);
-    await app.press("Save memory settings").catch((error: Error) => expect(error.message.includes("disabled")).toBe(true));
+    await writeStarted;
+    await waitForView("Save memory settings to be disabled", () => !app.enabled("Save memory settings"));
+    await expect(app.press("Save memory settings")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
     expect(rpcCalls(app, "memory_config.update")).toBe(1);
   } finally {
     finishWrite({ success: true });
@@ -7643,8 +7653,10 @@ test("Agent directory keeps selection across resize and updates default controls
 });
 
 test("Agent directory rejects late details and unverified management receipts", async () => {
+  let startDetail!: () => void;
   let finishDetail!: (value: unknown) => void;
-  const lateDetail = new Promise((resolve) => { finishDetail = resolve; });
+  const detailStarted = new Promise<void>(resolve => { startDetail = resolve; });
+  const lateDetail = new Promise(resolve => { finishDetail = resolve; });
   const roster = [
     { id: "main", name: "Main Agent", is_default: true },
     { id: "quality", name: "Release reviewer", is_default: false },
@@ -7656,8 +7668,11 @@ test("Agent directory rejects late details and unverified management receipts", 
     }]),
     "agents.list": () => ({ agents: roster }),
     "agents.bindings": () => ({ bindings: {} }),
-    "agents.get": (params) => (params as { id: string }).id === "quality" ? lateDetail
-      : { definition: { id: "main" }, file_count: 0 },
+    "agents.get": (params) => {
+      if ((params as { id: string }).id !== "quality") return { definition: { id: "main" }, file_count: 0 };
+      startDetail();
+      return lateDetail;
+    },
     "agents.delete": () => ({ success: true }),
     "agents.set_default": () => ({ success: true }),
   }) } });
@@ -7665,12 +7680,17 @@ test("Agent directory rejects late details and unverified management receipts", 
   await app.waitFor("Workspace files · 0");
   expect(app.shows("Delete Agent")).toBe(false);
   const pendingSelection = app.press("label:Open agent Release reviewer");
-  await app.waitUntil(() => rpcParams(app, "agents.get").some((params) => params.id === "quality"));
-  expect(app.shows("Loading agent details…")).toBe(true);
-  const mainSelection = app.press("label:Open agent Main Agent");
-  await app.waitFor("Workspace files · 0");
-  finishDetail({ definition: { id: "quality", name: "Stale detail" }, file_count: 99 });
-  await Promise.all([pendingSelection, mainSelection]);
+  let mainSelection: Promise<void> | undefined;
+  try {
+    await detailStarted;
+    await waitForView("Release reviewer details to be loading", () => app.shows("Loading agent details…"));
+    mainSelection = app.press("label:Open agent Main Agent");
+    await waitForView("Main Agent details to replace the loading state", () =>
+      app.accessibility("label:Open agent Main Agent")?.selected === true && app.shows("Workspace files · 0"));
+  } finally {
+    finishDetail({ definition: { id: "quality", name: "Stale detail" }, file_count: 99 });
+    await Promise.all([pendingSelection, mainSelection]);
+  }
   await app.setViewport(1200, 845);
   expect(app.shows("Stale detail")).toBe(false);
   expect(app.shows("Workspace files · 99")).toBe(false);
@@ -8476,8 +8496,10 @@ test("Agent settings keeps the workspace lease through origin confirmation after
 });
 
 for (const compact of [false, true]) test(`Agent settings workspace confirms origin after ${compact ? "compact Back" : "Agent switch"} and preserves retry`, async () => {
+  let startWrite!: () => void;
   let release!: () => void;
-  const held = new Promise<void>((resolve) => { release = resolve; });
+  const writeStarted = new Promise<void>(resolve => { startWrite = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
   let saved = false;
   let failed = false;
   let savedName = "Release reviewer";
@@ -8487,31 +8509,45 @@ for (const compact of [false, true]) test(`Agent settings workspace confirms ori
       if (saved && id === "quality" && !failed) { failed = true; return new FixtureRefusal("read back unavailable"); }
       return { definition: { id, name: id === "quality" ? saved ? savedName : "Release reviewer" : "Main Agent" }, file_count: 0 };
     },
-    "agents.update": async (params) => { await held; savedName = (params as { patch: { name: string } }).patch.name; saved = true; return { success: true }; },
+    "agents.update": async (params) => {
+      startWrite();
+      await held;
+      savedName = (params as { patch: { name: string } }).patch.name;
+      saved = true;
+      return { success: true };
+    },
     "providers.catalog": () => ({ items: [] }), "users.list": () => ({ users: [] }),
   }, compact ? 390 : 1200);
   const app = await fixture.open();
   await app.press("label:Open agent Release reviewer");
   await app.type("label:Agent name", " draft");
   const save = app.press("Save Agent settings");
+  let leave: Promise<void> | undefined;
+  let reopen: Promise<void> | undefined;
   try {
-    await app.waitUntil(() => rpcCalls(app, "agents.update") === 1);
-    const leave = app.press(compact ? "All agents" : "label:Open agent Main Agent");
-    await app.waitFor(compact ? "label:Agent directory" : "Workspace files · 0");
-    const reopen = app.press("label:Open agent Release reviewer");
-    await app.waitFor("label:Agent name");
+    await writeStarted;
+    leave = app.press(compact ? "All agents" : "label:Open agent Main Agent");
+    await waitForView(compact ? "the compact Agent directory" : "Main Agent settings", () => compact
+      ? app.shows("label:Agent directory")
+      : app.accessibility("label:Open agent Main Agent")?.selected === true &&
+        app.value("label:Agent name") === "Main Agent");
+    reopen = app.press("label:Open agent Release reviewer");
+    await waitForView("Release reviewer settings to reopen", () =>
+      app.shows("label:Agent name") && (compact || app.accessibility("label:Open agent Release reviewer")?.selected === true));
     expect(app.enabled("Save Agent settings")).toBe(false);
-    release(); await Promise.all([save, leave, reopen]);
-    await app.waitFor("Agent settings saved. Could not confirm the current values.");
-    await app.waitUntil(() => app.enabled("Retry Agent settings confirmation"));
-    await app.press("Retry Agent settings confirmation");
-    await app.waitFor("Agent settings saved. Restart the Gateway to apply identity and model changes.");
-    if (compact) await app.press("All agents");
-    expect(app.shows("label:Open agent Release reviewer draft")).toBe(true);
-    if (compact) await app.press("label:Open agent Release reviewer draft");
-    expect(app.value("label:Agent name")).toBe("Release reviewer draft");
-    expect(rpcCalls(app, "agents.update")).toBe(1);
-  } finally { release(); await save; }
+  } finally {
+    release();
+    await Promise.all([save, leave, reopen]);
+  }
+  await app.waitFor("Agent settings saved. Could not confirm the current values.");
+  await app.waitUntil(() => app.enabled("Retry Agent settings confirmation"));
+  await app.press("Retry Agent settings confirmation");
+  await app.waitFor("Agent settings saved. Restart the Gateway to apply identity and model changes.");
+  if (compact) await app.press("All agents");
+  expect(app.shows("label:Open agent Release reviewer draft")).toBe(true);
+  if (compact) await app.press("label:Open agent Release reviewer draft");
+  expect(app.value("label:Agent name")).toBe("Release reviewer draft");
+  expect(rpcCalls(app, "agents.update")).toBe(1);
 });
 
 for (const first of ["retry", "directory"] as const) test(`Agent settings and directory admit only one operation with ${first} first`, async () => {
@@ -9102,7 +9138,10 @@ test("Teams replay discards a late trace after switching tasks", async () => {
 });
 
 test("Teams plan discards late team reads and clears denied content before retry", async () => {
+  let startRead!: () => void;
   let finish!: (value: unknown) => void;
+  const readStarted = new Promise<void>(resolve => { startRead = resolve; });
+  const lateRead = new Promise(resolve => { finish = resolve; });
   let held = true;
   let denied = false;
   const tasks = [{ id: "task-1", team_id: "team-1", subject: "Private plan", status: "pending", dependencies: [], created_at: 1, owner: null }];
@@ -9112,7 +9151,7 @@ test("Teams plan discards late team reads and clears denied content before retry
     "teams.list_tasks": (params) => {
       const { team_id, observation } = params as { team_id: string; observation?: unknown };
       if (observation) return { observation: { status: "snapshot", cursor: "cut", truncated: false, tasks: [] } };
-      if (team_id === "team-1" && held) return new Promise((resolve) => { finish = resolve; });
+      if (team_id === "team-1" && held) { startRead(); return lateRead; }
       return { tasks: team_id === "team-1" ? tasks : [] };
     },
   });
@@ -9123,19 +9162,18 @@ test("Teams plan discards late team reads and clears denied content before retry
   await openModuleTab(app, "Teams");
   await app.press("label:Open team Release");
   const opening = openTeamsPage(app, "Plan");
+  let other: Promise<void> | undefined;
   try {
-    await app.waitUntil(() => finish !== undefined);
-    await app.waitFor("Loading plan…");
-    const other = openTeamsPage(app, "Select team Other");
-    await app.waitFor("No tasks");
-    held = false;
-    finish({ tasks });
-    await other;
+    await readStarted;
+    await waitForView("the Release plan to be loading", () => app.shows("Loading plan…"));
+    other = openTeamsPage(app, "Select team Other");
+    await waitForView("the Other plan to show no tasks", () => app.shows("Plan · Other") && app.shows("No tasks"));
   } finally {
     held = false;
-    finish?.({ tasks });
-    await opening;
+    finish({ tasks });
+    await Promise.all([opening, other]);
   }
+  expect(app.shows("Private plan")).toBe(false);
   await app.press("Refresh plan");
   await app.waitFor("No tasks");
   expect(app.shows("Private plan")).toBe(false);
@@ -12568,25 +12606,16 @@ test("Context restores trigger focus and ignores replies after closing or changi
     observeRequest?.();
   }) });
   const app = await openChat(handlers);
-  // The app's action promises wait for quiescence, which can depend on the held RPC.
-  // Observe the rendered state without draining the app's tasks.
-  const waitForView = async (label: string, visible: boolean) => {
-    const deadline = Date.now() + 5000;
-    while (app.shows(label) !== visible) {
-      if (Date.now() >= deadline) throw new Error(`Expected ${label} to be ${visible ? "shown" : "gone"}`);
-      await new Promise(resolve => setTimeout(resolve, 16));
-    }
-  };
   const discardPendingContext = async (open: () => Promise<void>, dismiss: () => Promise<void>, switched = false) => {
     const requested = new Promise<boolean>(resolve => { observeRequest = () => resolve(true); });
     const opening = open();
     let dismissing: Promise<void> | undefined;
     try {
       expect(await Promise.race([requested, opening.then(() => false)])).toBe(true);
-      await waitForView("Close Context", true);
+      await waitForView("Close Context to be shown", () => app.shows("Close Context"));
       dismissing = dismiss();
-      await waitForView("Close Context", false);
-      if (switched) await waitForView("Earlier answer", false);
+      await waitForView("Close Context to be gone", () => !app.shows("Close Context"));
+      if (switched) await waitForView("Earlier answer to be gone", () => !app.shows("Earlier answer"));
     } finally {
       observeRequest = undefined;
       for (const reply of replies.splice(0)) reply();
