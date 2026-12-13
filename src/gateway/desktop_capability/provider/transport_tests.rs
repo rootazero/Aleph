@@ -90,6 +90,9 @@ fn mutation(
             },
             authorize: Some(guard),
             reply,
+            protection: InvocationProtection::Ordinary {
+                _guard: Arc::new(RwLock::new(())).try_read_owned().unwrap(),
+            },
         },
         outcome,
     )
@@ -157,4 +160,66 @@ async fn computer_use_submission_refuses_revoked_claim_and_foreign_response() {
         Err(ComputerUseError::Unavailable(_))
     ));
     peer.await.unwrap();
+}
+
+#[tokio::test]
+async fn native_consent_drains_desktop_work_and_blocks_new_operations() {
+    let (commands, mut incoming) = mpsc::channel(4);
+    let (_settle, settled) = watch::channel(None);
+    let runtime = Arc::new(Companion {
+        identity: ProviderIdentity {
+            protocol: COMPUTER_USE_PROVIDER_PROTOCOL,
+            revision: "fixture".into(),
+            generation: 9,
+        },
+        capabilities: ProviderCapabilities::default(),
+        commands,
+        stop: CancellationToken::new(),
+        settled,
+        escape: Arc::new(AtomicU64::new(0)),
+        automation: Arc::new(RwLock::new(())),
+    });
+    let request = || ProviderRequest {
+        call_id: 0,
+        generation: 9,
+        session: None,
+        operation: ProviderOperation::WindowList,
+    };
+    let ordinary = tokio::spawn({
+        let runtime = runtime.clone();
+        async move { runtime.invoke(request(), None).await }
+    });
+    let in_flight = incoming.recv().await.unwrap();
+    ordinary.abort();
+    assert!(ordinary.await.unwrap_err().is_cancelled());
+
+    let isolating = tokio::spawn({
+        let runtime = runtime.clone();
+        async move { runtime.isolate_shell_consent().await }
+    });
+    assert!(time::timeout(Duration::from_millis(20), incoming.recv())
+        .await
+        .is_err());
+    drop(in_flight);
+    let release = incoming.recv().await.unwrap();
+    assert!(matches!(
+        release.request.operation,
+        ProviderOperation::ReleaseInputs { session: None }
+    ));
+    release.reply.send(Ok(Ok(OperationResult::Unit))).unwrap();
+    let guard = isolating.await.unwrap().unwrap();
+    assert!(runtime.invoke(request(), None).await.is_err());
+    assert!(incoming.try_recv().is_err());
+    drop(guard);
+    // The provider still owns its copy until the release invocation is retired.
+    assert!(runtime.invoke(request(), None).await.is_err());
+    drop(release.protection);
+
+    let after = tokio::spawn(async move { runtime.invoke(request(), None).await });
+    let invocation = incoming.recv().await.unwrap();
+    invocation
+        .reply
+        .send(Ok(Ok(OperationResult::Unit)))
+        .unwrap();
+    assert!(after.await.unwrap().is_ok());
 }

@@ -53,6 +53,7 @@ pub mod pim_types;
 pub mod platform;
 pub mod screen_types;
 pub mod script_exec;
+pub mod shell_auth;
 pub mod system_types;
 pub mod traits;
 pub mod win_dpi;

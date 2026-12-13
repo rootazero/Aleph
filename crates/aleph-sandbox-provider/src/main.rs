@@ -24,7 +24,7 @@ fn serve(args: Vec<String>) -> std::io::Result<()> {
         .ok_or_else(invalid)?
         .parse::<u64>()
         .map_err(|_| invalid())?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let descriptors = {
         let fd = args
             .get(1)
@@ -39,7 +39,7 @@ fn serve(args: Vec<String>) -> std::io::Result<()> {
             aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket::from_inherited(fd)?
         })
     };
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     if args.len() != 1 {
         return Err(invalid());
     }
@@ -57,7 +57,7 @@ fn serve(args: Vec<String>) -> std::io::Result<()> {
         generation,
         tokio::io::stdin(),
         tokio::io::stdout(),
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         descriptors,
     ));
     // Tokio stdin uses a blocking system read. An internal session failure

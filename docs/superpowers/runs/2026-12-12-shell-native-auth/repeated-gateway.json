@@ -1,0 +1,237 @@
+[
+  {
+    "build": {
+      "sandbox_manifest_sha256": "0fc005029db2fafeede6033ec0f1670a54dbcc7bd69b071688c242b3a349a465",
+      "sandbox_provider_sha256": "2d0d8c0de7f375ecc1d0d9441e768c1c2d6ddf3b6e854a1b8c0429bd53baab00",
+      "server_sha256": "d258a3ca0fda0d83edffbf6b50b873f1f2cdc36b93acd9cd82440895500c3006"
+    },
+    "canary_absent_from_tool_results": true,
+    "closed_with_real_allow_once": true,
+    "disconnected_job_poll": {
+      "process_id": 2,
+      "status": "killed"
+    },
+    "native_git_pid_across_reads": 94877,
+    "object_types": [
+      "commit",
+      "tree",
+      "blob",
+      "tag",
+      "missing"
+    ],
+    "original_read_answer_process_id": 1,
+    "other_session_input_refused": true,
+    "paired": true,
+    "pre_restart_process_id": 4,
+    "reconnected_eof_refused": true,
+    "reconnected_fresh_process_id": 3,
+    "reconnected_input_refused": true,
+    "repeated_close_without_approval": true,
+    "restarted_eof_refused": true,
+    "restarted_fresh_process_id": 65,
+    "restarted_input_refused": true,
+    "schema": {
+      "bash_available": true,
+      "git_object_type": true,
+      "validated": true
+    },
+    "schema_version": 1,
+    "status": "complete",
+    "superseded_prompt_and_invalid_line_refused": true,
+    "unattended_start_refused": true,
+    "unbound_native_actions_refused": [
+      "github_login",
+      "install",
+      "unlock"
+    ],
+    "unpaired_start_refused": true
+  },
+  {
+    "build": {
+      "sandbox_manifest_sha256": "0fc005029db2fafeede6033ec0f1670a54dbcc7bd69b071688c242b3a349a465",
+      "sandbox_provider_sha256": "2d0d8c0de7f375ecc1d0d9441e768c1c2d6ddf3b6e854a1b8c0429bd53baab00",
+      "server_sha256": "d258a3ca0fda0d83edffbf6b50b873f1f2cdc36b93acd9cd82440895500c3006"
+    },
+    "canary_absent_from_tool_results": true,
+    "closed_with_real_allow_once": true,
+    "disconnected_job_poll": {
+      "process_id": 2,
+      "status": "killed"
+    },
+    "native_git_pid_across_reads": 96277,
+    "object_types": [
+      "commit",
+      "tree",
+      "blob",
+      "tag",
+      "missing"
+    ],
+    "original_read_answer_process_id": 1,
+    "other_session_input_refused": true,
+    "paired": true,
+    "pre_restart_process_id": 4,
+    "reconnected_eof_refused": true,
+    "reconnected_fresh_process_id": 3,
+    "reconnected_input_refused": true,
+    "repeated_close_without_approval": true,
+    "restarted_eof_refused": true,
+    "restarted_fresh_process_id": 65,
+    "restarted_input_refused": true,
+    "schema": {
+      "bash_available": true,
+      "git_object_type": true,
+      "validated": true
+    },
+    "schema_version": 1,
+    "status": "complete",
+    "superseded_prompt_and_invalid_line_refused": true,
+    "unattended_start_refused": true,
+    "unbound_native_actions_refused": [
+      "github_login",
+      "install",
+      "unlock"
+    ],
+    "unpaired_start_refused": true
+  },
+  {
+    "build": {
+      "sandbox_manifest_sha256": "0fc005029db2fafeede6033ec0f1670a54dbcc7bd69b071688c242b3a349a465",
+      "sandbox_provider_sha256": "2d0d8c0de7f375ecc1d0d9441e768c1c2d6ddf3b6e854a1b8c0429bd53baab00",
+      "server_sha256": "d258a3ca0fda0d83edffbf6b50b873f1f2cdc36b93acd9cd82440895500c3006"
+    },
+    "canary_absent_from_tool_results": true,
+    "closed_with_real_allow_once": true,
+    "disconnected_job_poll": {
+      "process_id": 2,
+      "status": "killed"
+    },
+    "native_git_pid_across_reads": 97442,
+    "object_types": [
+      "commit",
+      "tree",
+      "blob",
+      "tag",
+      "missing"
+    ],
+    "original_read_answer_process_id": 1,
+    "other_session_input_refused": true,
+    "paired": true,
+    "pre_restart_process_id": 4,
+    "reconnected_eof_refused": true,
+    "reconnected_fresh_process_id": 3,
+    "reconnected_input_refused": true,
+    "repeated_close_without_approval": true,
+    "restarted_eof_refused": true,
+    "restarted_fresh_process_id": 65,
+    "restarted_input_refused": true,
+    "schema": {
+      "bash_available": true,
+      "git_object_type": true,
+      "validated": true
+    },
+    "schema_version": 1,
+    "status": "complete",
+    "superseded_prompt_and_invalid_line_refused": true,
+    "unattended_start_refused": true,
+    "unbound_native_actions_refused": [
+      "github_login",
+      "install",
+      "unlock"
+    ],
+    "unpaired_start_refused": true
+  },
+  {
+    "build": {
+      "sandbox_manifest_sha256": "0fc005029db2fafeede6033ec0f1670a54dbcc7bd69b071688c242b3a349a465",
+      "sandbox_provider_sha256": "2d0d8c0de7f375ecc1d0d9441e768c1c2d6ddf3b6e854a1b8c0429bd53baab00",
+      "server_sha256": "d258a3ca0fda0d83edffbf6b50b873f1f2cdc36b93acd9cd82440895500c3006"
+    },
+    "canary_absent_from_tool_results": true,
+    "closed_with_real_allow_once": true,
+    "disconnected_job_poll": {
+      "process_id": 2,
+      "status": "killed"
+    },
+    "native_git_pid_across_reads": 98077,
+    "object_types": [
+      "commit",
+      "tree",
+      "blob",
+      "tag",
+      "missing"
+    ],
+    "original_read_answer_process_id": 1,
+    "other_session_input_refused": true,
+    "paired": true,
+    "pre_restart_process_id": 4,
+    "reconnected_eof_refused": true,
+    "reconnected_fresh_process_id": 3,
+    "reconnected_input_refused": true,
+    "repeated_close_without_approval": true,
+    "restarted_eof_refused": true,
+    "restarted_fresh_process_id": 65,
+    "restarted_input_refused": true,
+    "schema": {
+      "bash_available": true,
+      "git_object_type": true,
+      "validated": true
+    },
+    "schema_version": 1,
+    "status": "complete",
+    "superseded_prompt_and_invalid_line_refused": true,
+    "unattended_start_refused": true,
+    "unbound_native_actions_refused": [
+      "github_login",
+      "install",
+      "unlock"
+    ],
+    "unpaired_start_refused": true
+  },
+  {
+    "build": {
+      "sandbox_manifest_sha256": "0fc005029db2fafeede6033ec0f1670a54dbcc7bd69b071688c242b3a349a465",
+      "sandbox_provider_sha256": "2d0d8c0de7f375ecc1d0d9441e768c1c2d6ddf3b6e854a1b8c0429bd53baab00",
+      "server_sha256": "d258a3ca0fda0d83edffbf6b50b873f1f2cdc36b93acd9cd82440895500c3006"
+    },
+    "canary_absent_from_tool_results": true,
+    "closed_with_real_allow_once": true,
+    "disconnected_job_poll": {
+      "process_id": 2,
+      "status": "killed"
+    },
+    "native_git_pid_across_reads": 98868,
+    "object_types": [
+      "commit",
+      "tree",
+      "blob",
+      "tag",
+      "missing"
+    ],
+    "original_read_answer_process_id": 1,
+    "other_session_input_refused": true,
+    "paired": true,
+    "pre_restart_process_id": 4,
+    "reconnected_eof_refused": true,
+    "reconnected_fresh_process_id": 3,
+    "reconnected_input_refused": true,
+    "repeated_close_without_approval": true,
+    "restarted_eof_refused": true,
+    "restarted_fresh_process_id": 65,
+    "restarted_input_refused": true,
+    "schema": {
+      "bash_available": true,
+      "git_object_type": true,
+      "validated": true
+    },
+    "schema_version": 1,
+    "status": "complete",
+    "superseded_prompt_and_invalid_line_refused": true,
+    "unattended_start_refused": true,
+    "unbound_native_actions_refused": [
+      "github_login",
+      "install",
+      "unlock"
+    ],
+    "unpaired_start_refused": true
+  }
+]

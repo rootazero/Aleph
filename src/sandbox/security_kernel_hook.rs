@@ -44,8 +44,9 @@ impl SandboxBeforeHook for SecurityKernelHook {
         // `custom_blocked` rule is entitled to the same de-obfuscation the
         // built-in rules get, and the only way to keep that true is to read the
         // same string.
-        let text = crate::sandbox::command_policy::command_text(ctx.command);
-        let command = crate::sandbox::command_policy::normalize::normalize_for_matching(&text);
+        let Some(command) = crate::sandbox::command_policy::admission_view(ctx.command) else {
+            return crate::sandbox::command_policy::incomplete_command();
+        };
         match self.assess_view(&command) {
             Some((RiskLevel::Blocked, reason)) => {
                 // Same durable trail as the built-in ruleset next to it: a

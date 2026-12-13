@@ -588,6 +588,10 @@ mod tests {
             })
             .collect();
         let constant_topics = [
+            (
+                "plan::PLAN_CHANGED_TOPIC",
+                aleph_protocol::plan::PLAN_CHANGED_TOPIC,
+            ),
             ("canvas::TOPIC", aleph_protocol::canvas::TOPIC),
             (
                 "browser_live::RESOURCE_TOPIC",

@@ -84,6 +84,23 @@ pub fn can_delegate() -> bool {
 }
 
 pub const BWRAP: &str = "/usr/bin/bwrap";
+
+/// Query the running kernel without installing a ruleset or modifying the caller.
+#[cfg(target_os = "linux")]
+pub fn landlock_available() -> bool {
+    const VERSION: libc::c_uint = 1;
+    // SAFETY: VERSION takes a null attribute pointer and size zero. The return
+    // value is the ABI version, never a descriptor, for this flag.
+    let abi = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<libc::c_void>(),
+            0usize,
+            VERSION,
+        )
+    };
+    abi >= 1
+}
 pub const JSONL_PROGRAM: &str = "/usr/bin/jq";
 pub const JSONL_RECORDS_PATH: &str = "/records";
 pub const JSONL_ARGS: [&str; 5] = [

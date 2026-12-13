@@ -119,6 +119,7 @@ pub struct ConnectionState {
     pub verified_user: Option<String>,
     /// Non-secret row ID from the exact credential revalidated at handshake.
     pub(crate) verified_device_token_id: Option<String>,
+    pub(crate) disconnected: tokio_util::sync::CancellationToken,
     /// Cancels connection-owned STT, including an open still in progress.
     pub(crate) voice_stream_lifetime: tokio_util::sync::CancellationToken,
 }
@@ -168,6 +169,7 @@ impl ConnectionState {
             caller_user: None,
             verified_user: None,
             verified_device_token_id: None,
+            disconnected: Default::default(),
             voice_stream_lifetime: tokio_util::sync::CancellationToken::new(),
         }
     }

@@ -1,48 +1,19 @@
 //! Wire contract for the paired Bash JSONL profile.
 
-use serde_json::{json, Value};
+#[cfg(target_os = "linux")]
+use serde_json::json;
+use serde_json::Value;
 
 pub(crate) const PROFILE: &str = "jsonl_inspect";
 const WRITE: &str = "write_stdin";
 const CLOSE: &str = "close_stdin";
 
-pub(crate) fn is_private(name: &str, args: &Value) -> bool {
-    if args.get("stdin_profile").and_then(Value::as_str) == Some(PROFILE)
-        || input_action(args).is_some()
-    {
-        return true;
-    }
-    name.eq_ignore_ascii_case("bash")
-        && (!args.is_object()
-            || args.get("stdin_profile").is_some()
-            || args.get("record").is_some())
-}
-
-fn input_action(args: &Value) -> Option<&'static str> {
+pub(crate) fn input_action(args: &Value) -> Option<&'static str> {
     match args.get("process_action").and_then(Value::as_str) {
         Some(WRITE) => Some(WRITE),
         Some(CLOSE) => Some(CLOSE),
         _ => None,
     }
-}
-
-/// The public view also covers malformed combinations. Copy only validated
-/// discriminants and numbers, never a field supplied as arbitrary text.
-pub(crate) fn project_arguments(name: &str, args: &Value) -> Option<Value> {
-    if !is_private(name, args) {
-        return None;
-    }
-    let mut projected = json!({ "redacted": true });
-    if let Some(action) = input_action(args) {
-        projected["process_action"] = json!(action);
-    }
-    if let Some(id) = args.get("process_id").and_then(Value::as_u64) {
-        projected["process_id"] = json!(id);
-    }
-    if args.get("stdin_profile").and_then(Value::as_str) == Some(PROFILE) {
-        projected["stdin_profile"] = json!(PROFILE);
-    }
-    Some(projected)
 }
 
 #[cfg(target_os = "linux")]
@@ -133,11 +104,13 @@ pub(crate) fn extend_definition(definition: &mut crate::tools::service::ToolDefi
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    #[cfg(target_os = "linux")]
+    use super::Operation;
     use serde_json::json;
 
     #[test]
     fn shell_jsonl_projection_preserves_only_trusted_fields() {
+        use crate::tools::protected_input::project_arguments;
         let raw = json!({
             "process_action": "write_stdin", "process_id": 42,
             "record": "PRIVATE_INPUT_CANARY", "cmd": "PRIVATE_COMMAND_CANARY"

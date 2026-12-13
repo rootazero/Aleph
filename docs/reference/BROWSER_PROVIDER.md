@@ -49,6 +49,8 @@ Chromium and Obscura check all snapshot references through native CDP before the
 
 ## 验证入口 / Verification entry points
 
+[共享源码检查](../../crates/aleph-browser-provider/src/browser/source_guards.rs)从 Provider 根严格读取指定子树。`provider_code()` 在测试进程内保留去掉注释和字面量内容的生产代码。DOM 检查需要字面量，单独读取。改动后分别运行 Core 和 Provider，两个测试产物使用各自的编译根。 / Shared guards read the requested Provider subtree strictly. The process-local `provider_code()` view strips comments and literal payloads. DOM checks read separately to retain literals. Run both libraries after edits because their manifest roots differ.
+
 [三平台 CI](../../.github/workflows/aleph-core-ci.yml) 串行运行 `cargo test --locked -p aleph-browser-provider --lib -- --test-threads=1`。录像需要 ffmpeg 与 ffprobe。macOS 受管 Playwright CLI 在解析可执行文件前返回 `provider-containment`，使用 CDP 驱动。测试用进程输出验证重连、截图和回收，Linux 还运行真实子进程夹具。 / Three-platform CI runs the serial library suite above. Recording needs ffmpeg and ffprobe. On macOS, managed Playwright CLI refuses before binary resolution. Use CDP. Tests supply process output for reconnection, screenshots and cleanup. Linux also exercises subprocess fixtures.
 
 [隔离 MCP 检查](../../qa/browser_provider/isolated_mcp.py) 接收 Chrome 和 Provider 库测试二进制路径，启动临时 profile，校验参数冲突后生效的调试端口，再向四项可选测试传递回环地址。另见[真实授权与复跑命令](../superpowers/runs/2026-12-12-browser-provider-verification.md)。 / Pass Chrome and the Provider libtest executable to the isolated MCP check. It verifies the effective port and disposable profile under conflicting switches and supplies a loopback endpoint to the four opt-in tests. See the linked run for live authorization and reproduction.

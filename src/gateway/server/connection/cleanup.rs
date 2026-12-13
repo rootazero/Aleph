@@ -69,6 +69,15 @@ pub(super) fn join_v1_presence(
     }
 }
 
+pub(super) fn detach_connection(
+    connections: &mut std::collections::HashMap<String, super::ConnectionState>,
+    id: &str,
+) -> Option<super::ConnectionState> {
+    let state = connections.remove(id)?;
+    state.disconnected.cancel();
+    Some(state)
+}
+
 /// Disconnect-side cleanup shared by every termination path inside
 /// `handle_connection`.
 ///
@@ -99,7 +108,7 @@ pub(super) async fn run_cleanup(
     // 1. Shared connection map
     {
         let mut conns = ctx.connections.write().await;
-        conns.remove(conn_id);
+        detach_connection(&mut conns, conn_id);
     }
 
     // 2. Fail-fast every in-flight reverse-RPC call bound to this socket.
