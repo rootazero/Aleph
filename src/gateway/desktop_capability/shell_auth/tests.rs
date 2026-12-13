@@ -262,7 +262,13 @@ async fn native_handoff_routes_recovery_to_requester_and_consent_to_os_operator(
         .await
     });
     wait_for(|| !provider.native.cards("u-requester").is_empty()).await;
-    let id = provider.native.cards("u-requester")[0].id;
+    let cards = provider.native.cards("u-requester");
+    let id = cards[0].id;
+    let card = serde_json::to_value(&cards[0]).unwrap();
+    assert_eq!(card["requester"], "u-requester");
+    assert_eq!(card["target"], "fixture");
+    assert_eq!(card["impact"], "Allow access for this purpose only");
+    assert!(!card.to_string().contains("os-operator"));
     assert!(provider.native.cards("os-operator").is_empty());
     assert!(provider.native.cards("u-other-admin").is_empty());
     assert!(!provider

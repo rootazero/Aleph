@@ -106,6 +106,9 @@ pub(crate) struct NativeApprovalCard {
     id: Uuid,
     pub(crate) session_key: String,
     host: String,
+    requester: String,
+    target: String,
+    impact: &'static str,
     operation: &'static str,
     source: String,
     scope: String,
@@ -165,14 +168,18 @@ impl NativeHandoffs {
             .values()
             .filter(|entry| entry.visible_to(caller))
             .map(|entry| {
-                let (operation, source, scope) = match &entry.request.operation {
+                // Only public target labels belong on the requester's recovery card.
+                let (operation, source, target, scope, impact) = match &entry.request.operation {
                     NativeRequest::Install(plan) => (
                         "install",
                         plan.source.as_str().to_owned(),
                         format!(
-                            "{} {} · {} dependencies · {} scripts",
+                            "{} {}",
                             plan.package.name.as_str(),
-                            plan.package.version.as_str(),
+                            plan.package.version.as_str()
+                        ),
+                        format!(
+                            "{} dependencies · {} scripts",
                             plan.dependencies.len(),
                             plan.package.scripts.len()
                                 + plan
@@ -181,22 +188,39 @@ impl NativeHandoffs {
                                     .map(|p| p.scripts.len())
                                     .sum::<usize>()
                         ),
+                        "Install the specified version and run the disclosed package scripts",
                     ),
-                    NativeRequest::GitHubLogin { host, account, .. } => (
+                    NativeRequest::GitHubLogin {
+                        host,
+                        account,
+                        scopes,
+                        ..
+                    } => (
                         "github_login",
                         host.as_str().to_owned(),
                         account.as_str().to_owned(),
+                        scopes
+                            .iter()
+                            .map(|scope| scope.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        "Authorize the listed permissions for this GitHub account",
                     ),
                     NativeRequest::Unlock { purpose } => (
                         "unlock",
                         "System credential store".to_owned(),
                         purpose.as_str().to_owned(),
+                        "One system credential operation".to_owned(),
+                        "Allow access for this purpose only",
                     ),
                 };
                 NativeApprovalCard {
                     id: entry.id,
                     session_key: entry.request.session_key.clone(),
                     host: entry.request.binding.host().to_owned(),
+                    requester: entry.request.paired_requester.clone(),
+                    target,
+                    impact,
                     operation,
                     source,
                     scope,
