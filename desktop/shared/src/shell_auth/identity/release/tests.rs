@@ -31,6 +31,18 @@ fn enrollment_rejects_same_process_on_both_ends_before_any_exchange() {
     assert!(closed.is_cancelled());
     assert_eq!(other.read(&mut [0; 1]).unwrap(), 0);
 
+    // Menu review must not renew the transport deadline on selection.
+    let (host, mut other) = UnixStream::pair().unwrap();
+    let expired = crate::shell_auth::enrollment::HostEnrollment::open(
+        host,
+        release.clone(),
+        [2; 32],
+        CancellationToken::new(),
+        Instant::now(),
+    );
+    assert_eq!(expired.err(), Some(IdentityError::Retired));
+    assert_eq!(other.read(&mut [0; 1]).unwrap(), 0);
+
     let (host, mut other) = UnixStream::pair().unwrap();
     let intent = NativeEnrollmentIntent::new(
         BindingAction::Enroll,
@@ -91,22 +103,18 @@ fn shell_auth_identity_zip_members_are_exact_and_unique() {
         release.check_member(PeerRole::Host, &installed, path.as_bytes()),
         Err(IdentityError::ImageUnverified)
     );
-    assert!(
-        read_members(
-            Platform::Windows,
-            "1.2.3",
-            &archive(Some("Aleph/ALEPH.exe"))
-        )
-        .is_err()
-    );
-    assert!(
-        read_members(
-            Platform::Windows,
-            "1.2.3",
-            &archive(Some("Aleph/../escape"))
-        )
-        .is_err()
-    );
+    assert!(read_members(
+        Platform::Windows,
+        "1.2.3",
+        &archive(Some("Aleph/ALEPH.exe"))
+    )
+    .is_err());
+    assert!(read_members(
+        Platform::Windows,
+        "1.2.3",
+        &archive(Some("Aleph/../escape"))
+    )
+    .is_err());
 }
 
 #[test]

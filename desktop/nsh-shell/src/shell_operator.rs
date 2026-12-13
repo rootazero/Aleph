@@ -1,16 +1,13 @@
 //! Native-only presentation and one-shot selection of a private enrollment offer.
 
 use aleph_desktop::shell_auth::enrollment::{
-    serve_local_enrollment, BindingAction, EnrollmentPurpose, NativeEnrollmentIntent,
+    BindingAction, EnrollmentEndpoint, EnrollmentPurpose, HostEnrollment, NativeEnrollmentIntent,
     ENROLLMENT_TIMEOUT, MAX_CREDENTIAL,
 };
-use aleph_desktop::shell_auth::identity::{
-    IdentityError, PeerRole, VerifiedLocalPeer, VerifiedRelease,
-};
+use aleph_desktop::shell_auth::identity::{IdentityError, VerifiedRelease};
 use nsh_core::element::desktop::MenuItem;
 use nsh_core::prelude::{blocking, cleanup, spawn};
 use std::num::NonZeroU64;
-use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -22,7 +19,7 @@ use zeroize::Zeroizing;
 /// It must maintain capture and automation isolation through native consent and
 /// retire the link before releasing that isolation or changing scope or session.
 pub struct PrivateEnrollmentLink {
-    pub stream: UnixStream,
+    pub stream: EnrollmentEndpoint,
     pub release: Arc<VerifiedRelease>,
     pub nonce: [u8; 32],
     pub retired: CancellationToken,
@@ -61,17 +58,16 @@ impl NativeEnrollmentSelection {
         let (action, requester, purpose) = intent.into_scope();
         let intent = NativeEnrollmentIntent::new(action, operator, requester, purpose)
             .ok_or(IdentityError::InvalidProof)?;
-        let peer = VerifiedLocalPeer::verify(
-            &link.stream,
+        let host = HostEnrollment::open(
+            link.stream,
             Arc::clone(&link.release),
-            PeerRole::Host,
-            PeerRole::Core,
             link.nonce,
             retired.clone(),
+            expires,
         )?;
         let review = Review::new(
             &intent,
-            peer.account().to_owned(),
+            host.account().to_owned(),
             hex::encode(link.release.archive_fingerprint()),
             link.provider_generation,
         );
@@ -82,16 +78,7 @@ impl NativeEnrollmentSelection {
                 retire_on_drop,
                 expires,
                 execute: Box::new(move || {
-                    peer.revalidate()?;
-                    serve_local_enrollment(
-                        link.stream,
-                        link.release,
-                        link.nonce,
-                        retired,
-                        link.provider_generation,
-                        intent,
-                        &link.device_credential,
-                    )
+                    host.complete(link.provider_generation, intent, &link.device_credential)
                 }),
             }))),
         };

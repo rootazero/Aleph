@@ -43,7 +43,7 @@ mod panel_host;
 mod panel_surface;
 #[cfg(all(target_os = "macos", feature = "embedded-core"))]
 mod perm_monitor;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod shell_operator;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod update;
@@ -62,13 +62,13 @@ compile_error!("tsx-panel requires a desktop AppView adapter");
 #[path = "../../../qa/phase9_clock.rs"]
 mod clock;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use app::app_with_private_enrollment;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub use app::App;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub use cli::run as run_command_line;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use shell_operator::{NativeEnrollmentSelection, PrivateEnrollmentLink};
 
 /// The app's UI set (nsh.json `"rust"`): the nsh runner mounts [`App`] from it.

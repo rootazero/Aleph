@@ -20,7 +20,7 @@ use nsh_core::element::desktop::{
 };
 use nsh_core::geometry::Size;
 use nsh_core::notifications::Notification;
-#[cfg(any(feature = "embedded-core", feature = "tsx-panel"))]
+#[cfg(feature = "embedded-core")]
 use nsh_core::prelude::Signal;
 use nsh_core::prelude::{
     background, blocking, cleanup, component, dynamic, element_ref, next_notification_press,
@@ -71,14 +71,10 @@ fn injected_script(launch: &launch::Launch, bridge_prefix: &str) -> String {
 
 #[component]
 pub fn App() -> impl IntoElement {
-    shell_window(
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        Vec::new(),
-    )
+    shell_window(Vec::new())
 }
 
 /// Mount the native root with selections supplied by the private launcher.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn app_with_private_enrollment(
     selections: Vec<crate::shell_operator::NativeEnrollmentSelection>,
 ) -> nsh_core::element::Root {
@@ -138,14 +134,11 @@ pub fn app_with_private_enrollment(
 }
 
 fn shell_window(
-    #[cfg(any(target_os = "linux", target_os = "macos"))] selections: Vec<
-        crate::shell_operator::NativeEnrollmentSelection,
-    >,
+    selections: Vec<crate::shell_operator::NativeEnrollmentSelection>,
 ) -> impl IntoElement {
     #[cfg(feature = "packaged-tsx-panel")]
     crate::panel_surface::activate_packaged();
     let launch = launch::current();
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let selections = if launch.qa.is_none() {
         selections
     } else {
@@ -169,20 +162,12 @@ fn shell_window(
         .default_size(Size::new(px(1180.0), px(800.0)))
         .restore_bounds(restore_bounds)
         .attributes(attributes)
-        .content(move || {
-            window_content(
-                launch.clone(),
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                selections.clone(),
-            )
-        })
+        .content(move || window_content(launch.clone(), selections.clone()))
 }
 
 fn window_content(
     launch: launch::Launch,
-    #[cfg(any(target_os = "linux", target_os = "macos"))] selections: Vec<
-        crate::shell_operator::NativeEnrollmentSelection,
-    >,
+    selections: Vec<crate::shell_operator::NativeEnrollmentSelection>,
 ) -> impl IntoElement {
     #[cfg(all(feature = "embedded-core", feature = "tsx-panel"))]
     let desktop_ipc = crate::panel_surface::uses_bundled_gateway();
@@ -332,7 +317,6 @@ fn window_content(
                 .menu(commands.tray(shell_authority)),
         );
     };
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if selections.is_empty() {
         install_menus(None);
     } else {
@@ -350,8 +334,6 @@ fn window_content(
             install_menus(crate::shell_operator::menu(&selections, refresh));
         });
     }
-    #[cfg(target_os = "windows")]
-    install_menus(None);
     #[cfg(all(target_os = "macos", feature = "embedded-core"))]
     if launch.qa.is_none() {
         crate::perm_monitor::start(switch.service.clone(), switch.home.clone());
