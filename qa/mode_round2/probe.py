@@ -2,6 +2,7 @@
 
 import ctypes as c
 import json
+import os
 import sys
 import time
 import traceback
@@ -17,7 +18,26 @@ from mode_profiles_bench import sha256
 from time import monotonic_ns as tick
 
 
+def linux_resources(proc, ticks):
+    # Fields after comm start with state (3). Count utime and stime (14, 15) only.
+    fields = (proc / "stat").read_bytes().rsplit(b")", 1)[1].split()
+    sizes = {}
+    for line in (proc / "status").read_bytes().splitlines():
+        if line.startswith((b"VmHWM:", b"VmRSS:")):
+            key, value, unit = line.split()
+            assert unit == b"kB"
+            sizes[key] = int(value) / 1024
+    return dict(
+        cpu_ms=(int(fields[11]) + int(fields[12])) * 1000 / ticks,
+        peak_mib=sizes[b"VmHWM:"],
+        rss_mib=sizes[b"VmRSS:"],
+    )
+
+
 def resources(child):
+    if sys.platform == "linux":
+        return linux_resources(Path(f"/proc/{child.pid}"), os.sysconf("SC_CLK_TCK"))
+
     class Counters(c.Structure):
         _fields_ = [
             ("cb", c.c_ulong),
@@ -291,6 +311,6 @@ def trial(exe, out, variant, repeat=1):
 
 
 if __name__ == "__main__":
-    assert __debug__ and sys.platform == "win32"
+    assert __debug__ and sys.platform in ("win32", "linux")
     exe, out, variant, repeat = sys.argv[1:]
     trial(Path(exe).resolve(strict=True), Path(out).resolve(), variant, int(repeat))

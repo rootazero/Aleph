@@ -13,9 +13,9 @@ from mode_round2.search import search
 
 
 def run(args):
-    if not __debug__ or sys.platform != "win32":
+    if not __debug__ or sys.platform not in ("win32", "linux"):
         raise RuntimeError(
-            "Web resource measurements require Windows and Python assertions"
+            "Web resource measurements require Linux or Windows with Python assertions"
         )
     if args.pairs < 1 or args.start < 0 or args.sessions < 1:
         raise ValueError("Invalid group or session count")
