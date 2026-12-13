@@ -75,6 +75,7 @@ impl Publication {
             .sequence
             .checked_add(1)
             .ok_or(ChannelPublishError::Exhausted)?;
+        self.capture_write();
         Ok(self.sequence)
     }
 
@@ -85,8 +86,11 @@ impl Publication {
         } else {
             self.advance()
         };
-        next.map_err(|_| self.receipt.send_replace(Receipt::Exhausted))
-            .ok()
+        next.map_err(|_| {
+            self.receipt.send_replace(Receipt::Exhausted);
+            self.capture_write();
+        })
+        .ok()
     }
 
     pub(crate) fn complete(&mut self, target: ChannelRevision, success: bool) -> bool {
@@ -266,6 +270,14 @@ impl ChannelRegistry {
             .target()
     }
 
+    pub(crate) fn capture_publication(&self) {
+        self.channel_instance_declarations
+            .lock()
+            .unwrap()
+            .publication
+            .capture_write();
+    }
+
     pub(crate) async fn wait_published(
         &self,
         target: ChannelRevision,
@@ -278,6 +290,197 @@ impl ChannelRegistry {
             .publication
             .subscribe();
         wait(&mut listener, target, deadline).await
+    }
+}
+
+// Only the mutation future and its explicitly joined activation tasks contribute.
+// A commit by a concurrent request must never move this request's target.
+type Target = Result<Option<ChannelRevision>, ChannelPublishError>;
+type Writes = Arc<std::sync::Mutex<Target>>;
+tokio::task_local! { static WRITES: Writes; }
+
+impl Publication {
+    pub(super) fn capture_write(&self) {
+        let _ = WRITES.try_with(|writes| {
+            let mut target = writes.lock().unwrap();
+            let next = self.target();
+            match (*target, next) {
+                (Err(_), _) => (),
+                (Ok(Some(previous)), Ok(Some(current))) if previous.mount != current.mount => {
+                    *target = Err(ChannelPublishError::Superseded);
+                }
+                (_, Ok(None)) => (),
+                _ => *target = next,
+            }
+        });
+    }
+}
+
+pub(super) fn activation<F: std::future::Future>(
+    future: F,
+) -> impl std::future::Future<Output = F::Output> {
+    let writes = WRITES.try_with(Arc::clone).ok();
+    async move {
+        match writes {
+            Some(writes) => WRITES.scope(writes, future).await,
+            None => future.await,
+        }
+    }
+}
+
+pub(crate) fn publication_deadline() -> Instant {
+    Instant::now() + std::time::Duration::from_secs(5)
+}
+
+/// The outermost operation waits after releasing config, adapter and source guards.
+pub(crate) async fn confirmed_write<T>(
+    registry: Option<Arc<ChannelRegistry>>,
+    operation: impl std::future::Future<Output = T>,
+    succeeded: impl FnOnce(&T) -> bool,
+) -> Result<T, ChannelPublishError> {
+    let Some(registry) = registry else {
+        return Ok(operation.await);
+    };
+    if WRITES.try_with(|_| ()).is_ok() {
+        return Ok(operation.await);
+    }
+    let writes = Arc::new(std::sync::Mutex::new(registry.publication_target()));
+    let result = WRITES.scope(writes.clone(), operation).await;
+    if !succeeded(&result) {
+        return Ok(result);
+    }
+    let target = (*writes.lock().unwrap())?;
+    if let Some(target) = target {
+        registry
+            .wait_published(target, publication_deadline())
+            .await?;
+    }
+    Ok(result)
+}
+
+pub(crate) async fn confirm_channel_rpc(
+    registry: Option<Arc<ChannelRegistry>>,
+    id: Option<serde_json::Value>,
+    operation: impl std::future::Future<Output = crate::gateway::protocol::JsonRpcResponse>,
+) -> crate::gateway::protocol::JsonRpcResponse {
+    use crate::gateway::protocol::{JsonRpcResponse, SERVICE_UNAVAILABLE};
+    match confirmed_write(registry, operation, JsonRpcResponse::is_success).await {
+        Ok(response) => response,
+        Err(error) => JsonRpcResponse::error(id, SERVICE_UNAVAILABLE, error.message()),
+    }
+}
+
+impl ChannelPublishError {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Closed | Self::Superseded => {
+                "Channel publisher closed or replaced. Saved changes remain in effect."
+            }
+            Self::Timeout => "Channel publication timed out. Saved changes remain in effect.",
+            Self::Exhausted | Self::Failed => {
+                "Channel publication failed. Saved changes remain in effect."
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod write_tests {
+    use super::*;
+    use crate::gateway::handlers::channel::handle_delete;
+    use crate::gateway::protocol::JsonRpcRequest;
+    use serde_json::json;
+    use tokio::sync::RwLock;
+    use tokio::time::{timeout, Duration};
+
+    enum Finish {
+        Publish,
+        Fail,
+        Cancel,
+        Close,
+    }
+
+    // Own the publisher ourselves so deletion cannot race the worker.
+    async fn held_delete(finish: Finish) {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let registry = Arc::new(ChannelRegistry::new());
+        let mut config = crate::Config::default();
+        config
+            .channels
+            .insert("held".into(), json!({"type":"telegram", "enabled": false}));
+        config.save_incremental(&["channels"]).unwrap();
+        registry.record_channel_instance_declarations(&config);
+        let config = Arc::new(RwLock::new(config));
+        let publisher = registry.mount_instances().unwrap();
+        let current = || registry.publication_target().unwrap().unwrap();
+        let initial = current();
+        assert!(publisher.commit(initial, || Ok(())).unwrap());
+        let mut change = registry.subscribe_channel_instances();
+        let mut writer = Box::pin(handle_delete(
+            JsonRpcRequest::with_id("channel.delete", Some(json!({"id":"held"})), json!(1)),
+            registry.clone(),
+            config.clone(),
+        ));
+        tokio::select! {
+            biased;
+            response = &mut writer => panic!("returned before publication: {response:?}"),
+            changed = timeout(Duration::from_secs(2), change.changed()) => changed.unwrap().unwrap(),
+        }
+        let target = current();
+        assert!(target.sequence > initial.sequence);
+        assert!(!config.try_write().unwrap().channels.contains_key("held"));
+        assert!(futures::poll!(&mut writer).is_pending());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        match finish {
+            Finish::Publish => {
+                assert!(publisher.commit(target, || Ok(())).unwrap());
+                // An unrelated later commit must not extend the original wait.
+                let mut later = config.write().await;
+                later
+                    .channels
+                    .insert("next".into(), json!({"type":"signal"}));
+                registry.record_channel_instance_declarations(&later);
+                drop(later);
+                assert!(timeout_at(deadline, writer).await.unwrap().is_success());
+            }
+            Finish::Cancel => {
+                drop(writer);
+                assert!(publisher.commit(target, || Ok(())).unwrap());
+                registry.wait_published(target, deadline).await.unwrap();
+            }
+            Finish::Fail | Finish::Close => {
+                if matches!(finish, Finish::Close) {
+                    drop(publisher);
+                } else {
+                    assert!(publisher
+                        .commit(target, || Err("private detail".into()))
+                        .is_err());
+                }
+                let response = timeout_at(deadline, writer).await.unwrap();
+                let error = response.error.unwrap();
+                assert_eq!(error.code, crate::gateway::protocol::SERVICE_UNAVAILABLE);
+                assert!(!error.message.contains("private detail"));
+                assert!(response.result.is_none());
+                assert!(!config.read().await.channels.contains_key("held"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn mounted_mutation_waits_for_publication() {
+        held_delete(Finish::Publish).await;
+    }
+    #[tokio::test]
+    async fn saved_but_unpublished_is_not_success() {
+        held_delete(Finish::Fail).await;
+    }
+    #[tokio::test]
+    async fn cancelled_writer_does_not_cancel_reconcile() {
+        held_delete(Finish::Cancel).await;
+    }
+    #[tokio::test]
+    async fn closed_mount_releases_waiting_writer() {
+        held_delete(Finish::Close).await;
     }
 }
 
