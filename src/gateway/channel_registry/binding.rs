@@ -1153,6 +1153,7 @@ impl super::ChannelRegistry {
         }
         let _source_publication = self.source_publication_sync.lock().await;
         self.ensure_channel_admission_open()?;
+        let _reserved = self.reserve_installation()?;
         let preflight_revision = self.next_bound_revision()?;
         let preflight_descriptor_revision = self.next_bound_descriptor_revision()?;
         let candidate = self.prepare_bound_entry(
@@ -1505,6 +1506,7 @@ impl super::ChannelRegistry {
         let mut desired = self.desired_state.write().await;
         let _ = self.next_bound_revision()?;
         let _ = self.next_bound_descriptor_revision()?;
+        let mut installation = self.instance_installation()?;
         let source_revision = self.advance_bound_revision()?;
         let descriptor_revision = self.advance_bound_descriptor_revision()?;
         if let super::ChannelRegistration::Bound(previous) = &incumbent.registration {
@@ -1515,7 +1517,7 @@ impl super::ChannelRegistry {
         bound.descriptor.revision =
             crate::capability::descriptor::CapabilityRevision(descriptor_revision);
         bound.descriptor_fingerprint = canonical_descriptor_fingerprint(&bound.descriptor);
-        self.publish_channel_instance(&mut channels, id, candidate.clone());
+        installation.publish_channel_instance(&mut channels, id, candidate.clone())?;
         self.allow_bound_ingress_publication_locked(id);
         desired.insert(id.clone(), super::DesiredChannelState::Stopped);
         self.notify_channel_instances();

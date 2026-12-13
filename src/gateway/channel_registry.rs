@@ -27,6 +27,8 @@
 pub(crate) mod binding;
 pub(crate) mod capability;
 mod instances;
+mod publication;
+pub(crate) use publication::{ChannelPublishError, ChannelPublisher, ChannelRevision};
 #[cfg(test)]
 mod resource_matrix;
 #[cfg(test)]
@@ -529,6 +531,9 @@ impl ChannelRegistry {
     #[allow(dead_code)]
     pub async fn create_channel(&self, config: ChannelConfig) -> ChannelResult<ChannelId> {
         let _source_publication = self.source_publication_sync.lock().await;
+        let _reserved = self
+            .reserve_installation()
+            .map_err(|error| ChannelError::Internal(error.to_string()))?;
         if let Err(error) = self.next_bound_revision() {
             return Err(ChannelError::Internal(error.to_string()));
         }
@@ -588,26 +593,31 @@ impl ChannelRegistry {
 
         let mut channels = self.channels.write().await;
         let mut desired = self.desired_state.write().await;
+        let mut installation = self
+            .instance_installation()
+            .map_err(|error| ChannelError::Internal(error.to_string()))?;
         // Stamp the publication while the map and intent are locked together:
         // the mount built from this entry later carries the stamp, and dispatch
         // compares it against this very entry.
         let publication_revision = self
             .try_advance_source_revision()
             .map_err(|error| ChannelError::Internal(error.to_string()))?;
-        self.publish_channel_instance(
-            &mut channels,
-            &channel_id,
-            Arc::new(ChannelRegistrationEntry {
-                instance_runtime: ChannelInstanceRuntime::new(channel.as_ref()),
-                channel: Arc::new(RwLock::new(channel)),
-                registration: ChannelRegistration::Legacy {
-                    publication_revision,
-                },
-                runtime: Mutex::new(binding::EntryRuntime::default()),
-                drained: tokio::sync::Notify::new(),
-                forwarder_task: Mutex::new(None),
-            }),
-        );
+        installation
+            .publish_channel_instance(
+                &mut channels,
+                &channel_id,
+                Arc::new(ChannelRegistrationEntry {
+                    instance_runtime: ChannelInstanceRuntime::new(channel.as_ref()),
+                    channel: Arc::new(RwLock::new(channel)),
+                    registration: ChannelRegistration::Legacy {
+                        publication_revision,
+                    },
+                    runtime: Mutex::new(binding::EntryRuntime::default()),
+                    drained: tokio::sync::Notify::new(),
+                    forwarder_task: Mutex::new(None),
+                }),
+            )
+            .map_err(|error| ChannelError::Internal(error.to_string()))?;
 
         // Preserve the configured boot intent: a successful replacement is
         // selected by `start_all` only when its config explicitly enables it.
@@ -697,6 +707,9 @@ impl ChannelRegistry {
         boot_intent: DesiredChannelState,
     ) -> ChannelResult<ChannelCapture> {
         let channel_id = channel.id().clone();
+        let _reserved = self
+            .reserve_installation()
+            .map_err(|error| ChannelError::Internal(error.to_string()))?;
         if self.next_bound_revision().is_err() {
             warn!(channel = %channel_id, "legacy registration refused; source revision exhausted");
             return Err(ChannelError::Internal(
@@ -738,6 +751,9 @@ impl ChannelRegistry {
 
         let mut channels = self.channels.write().await;
         let mut desired = self.desired_state.write().await;
+        let mut installation = self
+            .instance_installation()
+            .map_err(|error| ChannelError::Internal(error.to_string()))?;
         // Stamped under the map and intent locks, exactly like `create_channel`:
         // a retained mount is refused once this id denotes a different publication.
         let Ok(publication_revision) = self.try_advance_source_revision() else {
@@ -756,7 +772,9 @@ impl ChannelRegistry {
             drained: tokio::sync::Notify::new(),
             forwarder_task: Mutex::new(None),
         });
-        self.publish_channel_instance(&mut channels, &channel_id, entry.clone());
+        installation
+            .publish_channel_instance(&mut channels, &channel_id, entry.clone())
+            .map_err(|error| ChannelError::Internal(error.to_string()))?;
         let capture = self.capture_entry(&channel_id, &entry);
 
         // This unconditional write is intentional: replacement gets the new
@@ -787,10 +805,14 @@ impl ChannelRegistry {
                     "Channel already registered: {id}"
                 )));
             }
-            self.next_bound_revision()
+            self.preflight_instance()
+                .and_then(|()| self.next_bound_revision())
                 .map_err(|error| ChannelError::Internal(error.to_string()))?;
             self.observe_delivery_policy(&id, &*channel, false)?;
             let mut desired = self.desired_state.write().await;
+            let mut installation = self
+                .instance_installation()
+                .map_err(|error| ChannelError::Internal(error.to_string()))?;
             let publication_revision = self
                 .try_advance_source_revision()
                 .map_err(|error| ChannelError::Internal(error.to_string()))?;
@@ -808,7 +830,9 @@ impl ChannelRegistry {
                 forwarder_task: Mutex::new(None),
             });
             before_publish(&id);
-            self.publish_channel_instance(&mut channels, &id, entry.clone());
+            installation
+                .publish_channel_instance(&mut channels, &id, entry.clone())
+                .map_err(|error| ChannelError::Internal(error.to_string()))?;
             desired.insert(id.clone(), DesiredChannelState::Stopped);
             self.notify_channel_instances();
             entry
@@ -2222,6 +2246,7 @@ impl ChannelRegistry {
             ChannelRegistration::Bound(bound) => bound,
             _ => return Err(ChannelBindingError::InvalidContract),
         };
+        let mut installation = self.instance_installation()?;
         if claim_ownership {
             let descriptor = &bound.descriptor;
             bound.owner_registration = Some(
@@ -2243,7 +2268,7 @@ impl ChannelRegistry {
         bound.descriptor_revision = descriptor_revision;
         bound.descriptor.revision = CapabilityRevision(descriptor_revision);
         bound.descriptor_fingerprint = canonical_descriptor_fingerprint(&bound.descriptor);
-        self.publish_channel_instance(&mut channels, &channel_id, entry.clone());
+        installation.publish_channel_instance(&mut channels, &channel_id, entry.clone())?;
         self.allow_bound_ingress_publication_locked(&channel_id);
         let desired_state = if claim_ownership && matches!(initial, ChannelInitialState::Cold) {
             DesiredChannelState::Enabled
