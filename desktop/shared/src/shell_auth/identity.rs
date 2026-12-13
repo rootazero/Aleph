@@ -202,15 +202,18 @@ impl VerifiedLocalPeer {
     }
 
     /// Open or create the host's platform-protected enrollment key on demand.
-    pub fn installation_key(&self) -> Result<InstallationKey<'_>, IdentityError> {
+    pub(super) fn installation_key(
+        &self,
+        create: bool,
+    ) -> Result<InstallationKey<'_>, IdentityError> {
         if (self.local, self.remote) != (PeerRole::Host, PeerRole::Core) {
             return Err(IdentityError::EndpointUnverified);
         }
         self.revalidate()?;
         #[cfg(target_os = "linux")]
-        let key = self.linux_key(true)?;
+        let key = self.linux_key(create)?;
         #[cfg(not(target_os = "linux"))]
-        let key = platform::Key::load_or_create(self.observation.account)?;
+        let key = platform::Key::open_for_account(self.observation.account, create)?;
         self.revalidate()?;
         Ok(InstallationKey { peer: self, key })
     }

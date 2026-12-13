@@ -5,7 +5,7 @@ use core_foundation::boolean::kCFBooleanTrue;
 use core_foundation::data::CFData;
 use core_foundation::number::CFNumber;
 
-use super::{Owned, data, dictionary};
+use super::{data, dictionary, Owned};
 use crate::shell_auth::identity::IdentityError;
 
 const INVALID: IdentityError = IdentityError::KeyUnavailable;
@@ -20,13 +20,15 @@ pub(in crate::shell_auth::identity) struct Key {
 }
 
 impl Key {
-    pub(in crate::shell_auth::identity) fn load_or_create(
+    pub(in crate::shell_auth::identity) fn open_for_account(
         account: [u8; 32],
+        allow_creation: bool,
     ) -> Result<Self, IdentityError> {
         let _guard = KEYCHAIN.lock().map_err(|_| INVALID)?;
         let tag = super::fingerprint("macos-enrollment-key", &[&account]);
         let private = match lookup(&tag, true)? {
             Some(private) => private,
+            None if !allow_creation => return Err(INVALID),
             None => create(&tag).or_else(|_| lookup(&tag, true)?.ok_or(INVALID))?,
         };
         let public = public_key(&private)?;

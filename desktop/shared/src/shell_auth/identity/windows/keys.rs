@@ -2,11 +2,11 @@ use std::mem::size_of;
 use std::sync::Mutex;
 
 use windows::{
+    core::{w, PCWSTR},
     Win32::Security::{Cryptography::*, OBJECT_SECURITY_INFORMATION},
-    core::{PCWSTR, w},
 };
 
-use crate::shell_auth::identity::{IdentityError, format_label, release};
+use crate::shell_auth::identity::{format_label, release, IdentityError};
 
 const INVALID: IdentityError = IdentityError::KeyUnavailable;
 const MISSING_KEY: u32 = 0x8009_0016; // NTE_BAD_KEYSET
@@ -19,8 +19,9 @@ pub(in crate::shell_auth::identity) struct Key {
 }
 
 impl Key {
-    pub(in crate::shell_auth::identity) fn load_or_create(
+    pub(in crate::shell_auth::identity) fn open_for_account(
         account: [u8; 32],
+        allow_creation: bool,
     ) -> Result<Self, IdentityError> {
         let _guard = KEYSTORE.lock().map_err(|_| INVALID)?;
         let name: Vec<_> = format_label("Aleph.Shell.Enrollment.v1", account)
@@ -30,6 +31,7 @@ impl Key {
         let provider = Provider::open()?;
         let private = match provider.lookup(&name)? {
             Some(private) => private,
+            None if !allow_creation => return Err(INVALID),
             None => provider
                 .create(&name)
                 .or_else(|_| provider.lookup(&name)?.ok_or(INVALID))?,
@@ -97,7 +99,7 @@ struct Provider(NCRYPT_PROV_HANDLE);
 
 impl Drop for Provider {
     fn drop(&mut self) {
-        let _ = unsafe { NCryptFreeObject(NCRYPT_HANDLE(self.0.0)) };
+        let _ = unsafe { NCryptFreeObject(NCRYPT_HANDLE(self.0 .0)) };
     }
 }
 
@@ -107,7 +109,7 @@ impl Provider {
         unsafe { NCryptOpenStorageProvider(&mut provider, MS_PLATFORM_CRYPTO_PROVIDER, 0) }
             .map_err(|_| INVALID)?;
         let provider = Self(provider);
-        let flags = property(NCRYPT_HANDLE(provider.0.0), NCRYPT_IMPL_TYPE_PROPERTY)?;
+        let flags = property(NCRYPT_HANDLE(provider.0 .0), NCRYPT_IMPL_TYPE_PROPERTY)?;
         if u32_from_slice(&flags)? & NCRYPT_IMPL_HARDWARE_FLAG == 0 {
             return Err(INVALID);
         }
@@ -145,7 +147,7 @@ impl Provider {
         }
         .map_err(|_| INVALID)?;
         let key = PrivateKey(key);
-        let handle = NCRYPT_HANDLE(key.0.0);
+        let handle = NCRYPT_HANDLE(key.0 .0);
         unsafe {
             NCryptSetProperty(
                 handle,
@@ -182,7 +184,7 @@ struct PrivateKey(NCRYPT_KEY_HANDLE);
 
 impl PrivateKey {
     fn public_key(&self) -> Result<[u8; 65], IdentityError> {
-        let handle = NCRYPT_HANDLE(self.0.0);
+        let handle = NCRYPT_HANDLE(self.0 .0);
         let export = property(handle, NCRYPT_EXPORT_POLICY_PROPERTY)?;
         let ui = property(handle, NCRYPT_UI_POLICY_PROPERTY)?;
         if u32_from_slice(&export)? != 0
@@ -219,7 +221,7 @@ impl PrivateKey {
 
 impl Drop for PrivateKey {
     fn drop(&mut self) {
-        let _ = unsafe { NCryptFreeObject(NCRYPT_HANDLE(self.0.0)) };
+        let _ = unsafe { NCryptFreeObject(NCRYPT_HANDLE(self.0 .0)) };
     }
 }
 
