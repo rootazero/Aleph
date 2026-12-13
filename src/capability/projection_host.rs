@@ -590,15 +590,14 @@ impl MountedChannels {
             })
         };
         let (bindings, retiring) = loop {
-            let mut retained = Vec::new();
-            let mut retiring = Vec::new();
-            for (id, (_, binding)) in &self.bindings {
-                if next.get(id).is_some_and(|row| unchanged(id, row)) {
-                    retained.push(binding.clone());
-                } else {
-                    retiring.push(binding.clone());
-                }
-            }
+            let (retained, retiring): (Vec<_>, Vec<_>) = self
+                .bindings
+                .values()
+                .map(|(_, binding)| binding.clone())
+                .partition(|binding| {
+                    let id = binding.capability();
+                    next.get(id).is_some_and(|row| unchanged(id, row))
+                });
             if next.len() == retained.len() && retiring.is_empty() {
                 return Ok(());
             }
@@ -1870,14 +1869,10 @@ async fn project_channel_instances(
 }
 
 fn withdraw_resources(inner: &HostInner, bindings: &[RegistrationToken]) {
-    if let Err(error) = inner.facade.replace_owned_resources(
-        OwnedDelta {
-            retained: &[],
-            retiring: bindings,
-            installing: Vec::new(),
-        },
-        |_, _| {},
-    ) {
+    if let Err(error) = inner
+        .facade
+        .replace_owned_resources(OwnedDelta::withdraw(bindings), |_, _| {})
+    {
         tracing::error!(%error, "Resource withdrawal failed");
     }
 }
