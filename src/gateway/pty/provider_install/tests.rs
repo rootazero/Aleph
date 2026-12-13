@@ -1,4 +1,5 @@
 use super::*;
+use sha2::{Digest, Sha256};
 
 pub(crate) fn install_companion() -> (tempfile::TempDir, std::path::PathBuf) {
     let companion = std::env::var_os("ALEPH_TASK4A_COMPANION")
