@@ -58,7 +58,8 @@ def dependencies(root):
                  and (name != 'syn' or ('#syn@3.' in row['package_id'] and 'default' not in row['features']))]
         path, = paths
         result[name] = path.resolve(strict=True)
-    result['tempfile'] = next(Path(row['filenames'][0]) for row in rows if row['target']['name'] == 'tempfile')
+    for name in ['tempfile', 'once_cell']:
+        result[name] = next(Path(row['filenames'][0]) for row in rows if row['target']['name'] == name)
     return result
 
 

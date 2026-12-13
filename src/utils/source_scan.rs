@@ -241,6 +241,7 @@ pub(crate) fn declared_as_a_test_module(path: &std::path::Path) -> bool {
 #[derive(Default)]
 pub(crate) struct ModuleDeclarations {
     heads: std::collections::BTreeMap<std::path::PathBuf, Vec<String>>,
+    incomplete: bool,
 }
 
 impl ModuleDeclarations {
@@ -306,14 +307,18 @@ impl ModuleDeclarations {
     /// file this hid.
     fn module_file_declares_under_cfg_test(&mut self, dir: &std::path::Path, line: &str) -> bool {
         use std::collections::btree_map::Entry;
-        [dir.join("mod.rs"), dir.with_extension("rs")]
-            .into_iter()
+        std::iter::once(dir.join("mod.rs"))
+            .chain(dir.file_name().map(|_| dir.with_extension("rs")))
             .any(|parent| {
                 let heads = match self.heads.entry(parent) {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => {
-                        let Ok(text) = std::fs::read_to_string(entry.key()) else {
-                            return false;
+                        let text = match std::fs::read_to_string(entry.key()) {
+                            Ok(text) => text,
+                            Err(err) => {
+                                self.incomplete |= err.kind() != std::io::ErrorKind::NotFound;
+                                return false;
+                            }
                         };
                         entry.insert(cfg_test_item_heads(&text))
                     }
@@ -1106,39 +1111,61 @@ pub(crate) fn string_literals_in_fn(code: &str, signature: &str) -> (String, Vec
 /// alone — refactoring twelve guard files to no behavioural end is churn.
 #[cfg(test)]
 pub(crate) fn rust_sources_under(root: &std::path::Path) -> Vec<(String, String)> {
-    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                walk(&path, out);
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                out.push(path);
+    ModuleDeclarations::default().sources(root)
+}
+
+#[cfg(test)]
+impl ModuleDeclarations {
+    pub(crate) fn complete(&self) -> bool {
+        !self.incomplete
+    }
+
+    pub(crate) fn sources(&mut self, root: &std::path::Path) -> Vec<(String, String)> {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>, incomplete: &mut bool) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                *incomplete = true;
+                return;
+            };
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    *incomplete = true;
+                    continue;
+                };
+                let path = entry.path();
+                let metadata = path.metadata();
+                *incomplete |= metadata.is_err();
+                if metadata.is_ok_and(|m| m.is_dir()) {
+                    walk(&path, out, incomplete);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push(path);
+                }
             }
         }
+        let mut files = Vec::new();
+        walk(root, &mut files, &mut self.incomplete);
+        self.incomplete |= files.is_empty();
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let workspace = manifest.join("../..");
+        let project = if root.starts_with(&workspace) {
+            workspace.as_path()
+        } else {
+            manifest
+        };
+        files
+            .into_iter()
+            .filter_map(|file| {
+                let rel = file
+                    .strip_prefix(project)
+                    .unwrap_or(&file)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                std::fs::read_to_string(&file)
+                    .inspect_err(|_| self.incomplete = true)
+                    .ok()
+                    .map(|text| (rel, text))
+            })
+            .collect()
     }
-    let mut files = Vec::new();
-    walk(root, &mut files);
-    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let workspace = manifest.join("../..");
-    let project = if root.starts_with(&workspace) {
-        workspace.as_path()
-    } else {
-        manifest
-    };
-    files
-        .into_iter()
-        .filter_map(|file| {
-            let rel = file
-                .strip_prefix(project)
-                .unwrap_or(&file)
-                .to_string_lossy()
-                .replace('\\', "/");
-            std::fs::read_to_string(&file).ok().map(|text| (rel, text))
-        })
-        .collect()
 }
 
 /// Strict, per-root source input for test/helper censuses. Paths are normalized
