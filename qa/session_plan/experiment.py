@@ -4,7 +4,8 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import ctypes
-import hashlib
+from itertools import product
+from statistics import median
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ import time
 from paired import SIDES, calibrate, estimate, grid, quantile, schedule_groups, validate
 from provenance import digest, verify_build, verify_processes
 from run import gateway, sample_input, snapshots, write_samples
-from terminal_latency import interaction
+from terminal_latency import interaction, screen_input
 
 
 RPC = ['write_receipt', 'reconnect_history']
@@ -83,6 +84,16 @@ def difference(before, after):
             for k, v in after.items()}
 
 
+def peak_estimate(peaks):
+    if len(peaks) != 4:
+        raise ValueError('Expected four independent peak RSS pairs')
+    values = [(p['candidate'] - p['base']) / p['base'] for p in peaks]
+    # Enumerate all resamples within the two launch orders.
+    draws = [median(sample) for sample in product(values[:2], values[:2], values[2:], values[2:])]
+    return dict(relative=True, pairs=peaks, median=median(values), consistent=max(values) < 0,
+                interval=[min(draws), max(draws)])
+
+
 def stats(rows, resources):
     pooled = defaultdict(lambda: defaultdict(list))
     grouped = defaultdict(list)
@@ -117,7 +128,7 @@ def batch(roots, out, manifest):
     out.mkdir()
     save(out / 'manifest.json', manifest)
     save(out / 'grid.json', list(grid(manifest)))
-    rows, resources = [], {}
+    rows, resources, peak_pairs = [], {}, []
     with (out / 'observations.jsonl').open('x') as stream, (out / 'resources.jsonl').open('x') as costs:
         for group in range(4):
             with ExitStack() as stack:
@@ -167,8 +178,11 @@ def batch(roots, out, manifest):
                 peaks = {side: json.loads((out / f'{group}-{side}/peak.json').read_text()) for side in SIDES}
                 if any(peak['pid'] != pids[side] or peak['peak_rss_bytes'] <= 0 for side, peak in peaks.items()):
                     raise ValueError('Invalid group RSS')
+                peak_pairs.append({s: value['peak_rss_bytes'] for s, value in peaks.items()})
     validate(rows, manifest)
     summary = stats(rows, resources)
+    if peak_pairs:
+        summary['metrics']['peak_rss_bytes'] = peak_estimate(peak_pairs)
     save(out / 'summary.json', summary)
     return summary['metrics']
 
@@ -200,7 +214,13 @@ def main():
     for key in ('rust', 'cargo', 'lock', 'flags', 'options'):
         if builds['base'][key] != builds['candidate'][key]:
             raise ValueError(f'Different build settings: {key}')
-    scripts = {p.name: digest(p) for p in Path(__file__).parent.glob('*.py')}
+    qa = Path(__file__).resolve().parents[1]
+    files = ['session_plan/' + name + '.py' for name in
+             ('experiment', 'measure', 'paired', 'provenance', 'run', 'terminal_latency', 'views')]
+    files.extend(['gateway_network_access.py', 'ipc_profile.py', 'standalone_desktop_ipc.py',
+                  'nsh_s2_shell/run.py', 'nsh_s2_shell/desktop_ipc.py', 'nsh_s3_chat/fixture_provider.py',
+                  'channels/webhook_provider_lifecycle.py'])
+    scripts = {path: digest(qa / path) for path in files}
     args.out.mkdir(parents=True)
     save(args.out / 'builds.json', builds)
     for case, workload, recovery, trials in scenarios():
@@ -210,7 +230,7 @@ def main():
         ui = workload == 'terminal'
         identity = dict(case=case, workload=workload, recovery=recovery, trials=trials,
                         phases=PTY if ui else RPC, scripts=scripts, base=builds['base'],
-                        digest=hashlib.sha256(f'Check {case}'.encode()).hexdigest() if ui
+                        digest=screen_input(int(case))[-1] if ui
                         else sample_input(case, workload)[-1])
         if args.mode == 'candidate':
             if not args.control:

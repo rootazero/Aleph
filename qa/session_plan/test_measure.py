@@ -65,6 +65,20 @@ class PairedMeasurements(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_control(folder, {'case': '4'})
 
+    def test_peak_is_one_pair_per_process_group(self):
+        from experiment import peak_estimate
+        pairs = [{'base': 100, 'candidate': 90}] * 4
+        self.assertEqual(peak_estimate(pairs)['interval'], [-.1, -.1])
+        with self.assertRaises(ValueError):
+            peak_estimate(pairs * 5)
+
+    def test_screen_input_identity(self):
+        from terminal_latency import screen_input
+        six, after, digest = screen_input(6)
+        self.assertEqual(six['items'][1]['status'], 'in_progress')
+        self.assertEqual(after['items'][2]['status'], 'in_progress')
+        self.assertNotEqual(digest, screen_input(1000)[2])
+
     def test_balanced_orders(self):
         from collections import Counter
         from paired import schedule_groups
