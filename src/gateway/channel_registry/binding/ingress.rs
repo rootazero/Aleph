@@ -359,6 +359,79 @@ impl ChannelRegistry {
         self.bound_ingress.lock().unwrap().blocked.remove(id);
     }
 
+    /// Shell dispatch cannot follow ordinary reply continuity across a replacement.
+    /// Only synchronous admission or result publication may run inside this window.
+    pub(crate) fn with_shell_ingress<T>(
+        &self,
+        receipt: &IngressReceipt,
+        session: &crate::gateway::router::SessionKey,
+        apply: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let BoundRoute::Authorized(context) = receipt.route.as_ref() else {
+            return None;
+        };
+        let observation = &receipt.observation;
+        let id = &context.message.channel_id;
+        if &context.session_key != session
+            || !context.is_authorized
+            || id.as_str() != observation.channel_id()
+            || context.reply_route.channel_id != *id
+            || context.sender_user_id.as_deref() != receipt.route_authority.linked_user_id()
+        {
+            return None;
+        }
+        let _source = self.lifecycle_sync.try_lock().ok()?;
+        self.ensure_channel_admission_open().ok()?;
+        let entry = self.channels.try_read().ok()?.get(id)?.clone();
+        self.validate_bound_capture(&observation.capture, &entry)
+            .ok()?;
+        let super::super::ChannelRegistration::Bound(bound) = &entry.registration else {
+            return None;
+        };
+        if bound.contract.ingress.as_ref()? != &receipt.authority
+            || observation.visibility != bound.descriptor.visibility
+        {
+            return None;
+        }
+        let saved = match &self.feishu_source {
+            Some((config, _, _)) if bound.feishu => Some(config.try_read().ok()?),
+            _ => None,
+        };
+        self.with_current_feishu_policy(&entry, id, saved.as_deref(), || {
+            bound
+                .ownership
+                .with_current_binding(
+                    &bound.descriptor.id,
+                    &observation.visibility,
+                    observation.owner_generation,
+                    &bound.contract.owner,
+                    &bound.contract.lifetime,
+                    || {
+                        bound
+                            .provider
+                            .with_call_admission(observation.capture.provider_generation, || {
+                                let state = self.bound_ingress.try_lock().ok()?;
+                                if state.blocked.contains(id)
+                                    || !state.is_current(id, receipt.lineage)
+                                {
+                                    return None;
+                                }
+                                let router = state.inbox.as_ref()?.0.upgrade()?;
+                                let _permit = receipt.effect_permit()?;
+                                router.channel_policy.with_current(
+                                    id.as_str(),
+                                    &receipt.policy,
+                                    apply,
+                                )
+                            })
+                            .ok()?
+                    },
+                )
+                .ok()?
+        })
+        .ok()?
+    }
+
     pub(crate) async fn admit_bound_ingress(
         &self,
         observation: &BoundObservation,
@@ -457,7 +530,7 @@ impl ChannelRegistry {
                 let Some((route, policy, route_authority)) = route else {
                     return IngressAdmission::Ignored;
                 };
-                if saved_policy.is_some() && self.feishu_source.as_ref().and_then(|(_, _, live)| live.get(id.as_str())).as_ref() != Some(&policy) {
+                if saved_policy.is_some() && self.feishu_source.as_ref().and_then(|(_, _, live)| live.get(id.as_str())).as_ref() != Some(policy.as_ref()) {
                     return IngressAdmission::Retryable;
                 }
                 let Some(mut approval) = route_authority.permit() else {
@@ -474,7 +547,7 @@ impl ChannelRegistry {
                     lineage: lineage.nonce,
                     cancellation,
                     route: Arc::new(route),
-                    policy: Arc::new(policy),
+                    policy,
                     authority: authority.clone(),
                     route_authority: route_authority.clone(),
                 };

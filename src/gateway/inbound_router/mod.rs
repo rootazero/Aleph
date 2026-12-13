@@ -60,6 +60,10 @@ impl BoundRoutePermit<'_> {
 }
 
 impl BoundRouteAuthority {
+    pub(crate) fn linked_user_id(&self) -> Option<&str> {
+        self.linked_user.as_ref().map(|(_, user)| user.id.as_str())
+    }
+
     pub(crate) fn permit(&self) -> Option<BoundRoutePermit<'_>> {
         let pairing = self.pairing.permit()?;
         let linked_user = match &self.linked_user {
@@ -474,7 +478,7 @@ impl InboundMessageRouter {
     pub(crate) async fn capture_bound_route(
         &self,
         message: &InboundMessage,
-    ) -> Option<(BoundRoute, ChannelConfig, BoundRouteAuthority)> {
+    ) -> Option<(BoundRoute, Arc<ChannelConfig>, BoundRouteAuthority)> {
         if executor::telecom_public_from_message_meta(&message.metadata).is_some() {
             return None;
         }
@@ -492,13 +496,13 @@ impl InboundMessageRouter {
             .await;
         let policy = self
             .channel_policy
-            .get(message.channel_id.as_str())
+            .capture(message.channel_id.as_str())
             .unwrap_or_default();
         let authority = self
             .pairing_store
             .capture_authority(message.channel_id.as_str(), &context.sender_normalized);
         let (route, linked_user) = match self
-            .evaluate_permission(context, policy.clone())
+            .evaluate_permission(context, (*policy).clone())
             .await
             .ok()?
         {
@@ -1943,6 +1947,7 @@ fn compatible_bound_replies(left: &IngressReceipt, right: &IngressReceipt) -> bo
     left.is_live()
         && right.is_live()
         && left.authority == right.authority
+        && Arc::ptr_eq(&left.policy, &right.policy)
         && left.observation.same_registration(&right.observation)
         && a.session_key == b.session_key
         && a.workspace == b.workspace

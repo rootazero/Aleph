@@ -819,6 +819,26 @@ impl ScopedToolService {
     }
 
     /// Every gate, then the call — the body [`Self::execute_inner`] wraps.
+    fn check_shell_ingress(&self, name: &str) -> Result<(), ToolError> {
+        if name == "bash" {
+            Self::admit_channel_shell(self.shell_ingress.as_deref(), ())?;
+        }
+        Ok(())
+    }
+
+    fn admit_channel_shell<T>(
+        ingress: Option<&crate::gateway::execution_engine::shell_authority::ShellIngress>,
+        value: T,
+    ) -> Result<T, ToolError> {
+        let Some(ingress) = ingress else {
+            return Ok(value);
+        };
+        ingress.admit(|| value).ok_or_else(|| ToolError::PermissionDenied {
+            name: "bash".into(),
+            reason: "Channel authority is unavailable or changed. Do not replay a submitted command.".into(),
+        })
+    }
+
     async fn execute_gated(
         &self,
         name: &str,
@@ -1002,6 +1022,7 @@ impl ScopedToolService {
             .await?;
         }
 
+        self.check_shell_ingress(name)?;
         // Config-tier authorization gate — suspended for live operator approval.
         let mut approved_by_operator_gate = self.check_operator_gate(name, &input).await?;
 
@@ -1515,6 +1536,7 @@ impl ScopedToolService {
         approved_by_operator_gate: bool,
         descriptor: Option<&ToolCapabilityDescriptor>,
     ) -> Result<bool, ToolError> {
+        self.check_shell_ingress(name)?;
         if approved_by_operator_gate {
             return Ok(true);
         }
@@ -2017,6 +2039,10 @@ impl ScopedToolService {
                     cancel: settlement_cancel.clone(),
                     deadline,
                 });
+            let shell_ingress = self
+                .shell_ingress
+                .clone()
+                .filter(|_| entry.descriptor.name == "bash");
             let search_call = (entry.descriptor.name == crate::builtin_tools::SearchTool::NAME)
                 .then(|| {
                     (
@@ -2119,13 +2145,25 @@ impl ScopedToolService {
                             target,
                             evidence,
                             Some(generation),
-                            || Self::validate_entry_after_journal(registry.as_deref(), &lease, &facade, &backend_lease, &entry_cancel),
+                            || {
+                                Self::validate_entry_after_journal(
+                                    registry.as_deref(), &lease, &facade, &backend_lease, &entry_cancel,
+                                )?;
+                                Self::admit_channel_shell(shell_ingress.as_deref(), ())
+                            },
                             Box::pin(invocation),
                         ).await?;
                         let release = Self::validate_output_authority(
                             registry.as_deref(), &lease, &facade, &backend_lease, false,
                         );
-                        Self::release_tool_output(result, release, &entry.descriptor.name, journaled)
+                        let output = Self::release_tool_output(result, release, &entry.descriptor.name, journaled)?;
+                        Self::admit_channel_shell(shell_ingress.as_deref(), output).map_err(|e| {
+                            if journaled {
+                                ToolError::OutputWithheld { name: entry.descriptor.name.clone() }
+                            } else {
+                                e
+                            }
+                        })
                     }),
                 )
                 .await;
