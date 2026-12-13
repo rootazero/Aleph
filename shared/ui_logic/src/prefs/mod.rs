@@ -8,13 +8,14 @@
 
 pub mod appearance;
 pub mod commands;
+pub mod config;
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 use appearance::{
-    Appearance, DarkAltitude, Density, FontScale, LightAltitude, Roundness, Scheme, Translucency,
+    Appearance, DarkAltitude, Density, LightAltitude, Roundness, Scheme, Translucency,
 };
 
 use crate::transcript::DiffViewMode;
@@ -220,12 +221,19 @@ pub fn reset_appearance(prefs: &mut PanelPrefs) {
     };
 }
 
+fn parse_axis<T: serde::de::DeserializeOwned>(value: &str) -> Option<T> {
+    serde_json::from_value(serde_json::Value::from(value)).ok()
+}
+
 /// Set one appearance axis from its serialised name and value, e.g.
 /// `("dark", "pleiades")`. Returns false and changes nothing when the axis or
 /// value is unknown.
 pub fn set_appearance(prefs: &mut PanelPrefs, axis: &str, value: &str) -> bool {
-    fn parse<T: serde::de::DeserializeOwned>(value: &str) -> Option<T> {
-        serde_json::from_value(serde_json::Value::from(value)).ok()
+    use parse_axis as parse;
+    if matches!(axis, "fontFamily" | "fontScale" | "fontSize") {
+        return config::font_edit(axis, value)
+            .and_then(|edit| config::apply_desktop(prefs, &edit))
+            .is_ok();
     }
     let appearance = &mut prefs.appearance;
     let applied = match axis {
@@ -233,7 +241,6 @@ pub fn set_appearance(prefs: &mut PanelPrefs, axis: &str, value: &str) -> bool {
         "light" => parse::<LightAltitude>(value).map(|v| appearance.light = v),
         "dark" => parse::<DarkAltitude>(value).map(|v| appearance.dark = v),
         "translucency" => parse::<Translucency>(value).map(|v| appearance.translucency = v),
-        "fontScale" => parse::<FontScale>(value).map(|v| appearance.font_scale = v),
         "roundness" => parse::<Roundness>(value).map(|v| appearance.roundness = v),
         "density" => parse::<Density>(value).map(|v| appearance.density = v),
         "pixelCompanion" => {
@@ -271,6 +278,7 @@ pub fn set_binding(prefs: &mut PanelPrefs, command: &str, binding: Option<Bindin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use appearance::FontScale;
 
     #[test]
     fn workspace_width_restores_valid_legacy_fields_without_losing_neighbors() {
