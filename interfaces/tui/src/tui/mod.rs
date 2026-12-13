@@ -7,6 +7,7 @@
 // layout into chat area, input area, status bar, and overlays.
 
 mod app;
+mod appearance;
 mod appearance_scope;
 mod approval;
 mod btw_overlay;
@@ -193,6 +194,7 @@ pub async fn run(
     // wrap on exit, not an arbitrary pre-existing disabled-wrap setting.
     let terminal_setup = (|| {
         execute!(stdout, DisableLineWrap, EnableBracketedPaste)?;
+        let _ = execute!(stdout, crossterm::event::EnableFocusChange);
         #[cfg(windows)]
         {
             // ConPTY translates SGR mouse reports to MouseRecords.
@@ -203,6 +205,7 @@ pub async fn run(
         Terminal::new(backend)
     })();
     let mut terminal = terminal_setup.inspect_err(|_| {
+        let _ = execute!(io::stdout(), crossterm::event::DisableFocusChange);
         // Attempt each restoration even if a preceding output command fails.
         #[cfg(windows)]
         {
@@ -336,6 +339,7 @@ pub async fn run(
         terminal.backend_mut(),
         LeaveAlternateScreen,
         DisableBracketedPaste,
+        crossterm::event::DisableFocusChange,
         DisableMouseCapture
     );
     let raw_mode_cleanup = disable_raw_mode();
@@ -582,6 +586,7 @@ async fn main_loop<'c>(
     // Owned here rather than passed in: nothing outside this loop reads it, and
     // a parameter that only one caller can supply is a parameter that only
     // spends the argument budget.
+    let mut appearance = appearance::Appearance::start(state);
     let mut tick_interval = tokio::time::interval(Duration::from_millis(50));
     // The topic plane (`{"method":"event"}` frames — `run.subagent_tree` and
     // friends), claimed once. `shared/client` used to drop these frames with a
@@ -690,6 +695,11 @@ async fn main_loop<'c>(
 
         // Wait for next event
         let action = tokio::select! {
+            Some(())=appearance.rx.recv()=>{
+                appearance.reconcile(state).await;
+                needs_redraw=true;
+                Action::None
+            }
             Some(te) = term_events.recv() => {
                 let action = match &te {
                     event::TermEvent::Mouse(mouse) => {
@@ -741,6 +751,7 @@ async fn main_loop<'c>(
                             keys::handle_terminal_event(state, textarea, &te)
                         }
                     }
+                    event::TermEvent::FocusGained=>{appearance.refresh();Action::None}
                     event::TermEvent::Paste(_) | event::TermEvent::Resize => {
                         selection.clear();
                         keys::handle_terminal_event(state, textarea, &te)
@@ -951,6 +962,7 @@ async fn main_loop<'c>(
                     continuity = client.stream_continuity();
                     backoff = Duration::ZERO;
                     state.is_connected = true;
+                    appearance.refresh();
                     // Everything on this screen came from a connection that no
                     // longer exists, and it stopped moving at a point nobody
                     // recorded. Rebuild from the server rather than trusting a
@@ -1252,6 +1264,10 @@ async fn main_loop<'c>(
                 }
 
                 send_to_agent(state, client, &msg, "Send error").await;
+            }
+            Action::LocalCommand(slash::LocalCommand::Config(line)) => {
+                appearance.run(state, client, &line).await;
+                needs_redraw = true;
             }
             Action::LocalCommand(cmd) => {
                 let request = execute_local_command(state, textarea, client, cmd).await;

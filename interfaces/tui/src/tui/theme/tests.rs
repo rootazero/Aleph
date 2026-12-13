@@ -215,25 +215,28 @@ fn remembering_and_reloading_a_community_theme_only_touches_owned_root() {
         "linen",
         r#"{"schemaVersion":1,"name":"linen","extends":"paper"}"#,
     );
-    let file = remember_theme_at(root.path(), "linen", true).unwrap();
-    assert_eq!(file, root.path().join("tui-theme"));
-    let stored = std::fs::read_to_string(file).unwrap();
+    let legacy = root.path().join("tui-theme");
+    fs::write(&legacy, "tide").unwrap();
     assert_eq!(
-        boot_at(root.path(), None, Some(&stored), true)
+        stored_theme(root.path()).unwrap().theme.as_deref(),
+        Some("tide")
+    );
+    let file = remember_theme_at(root.path(), "linen", true).unwrap();
+    assert_eq!(file, root.path().join("appearance/tui.json"));
+    let stored = stored_theme(root.path()).unwrap();
+    assert_eq!(
+        boot_at(root.path(), None, stored.theme.as_deref(), true)
             .palette
             .name(),
         "linen"
     );
     remember_theme_at(root.path(), "light", true).unwrap();
-    assert_eq!(
-        std::fs::read_to_string(root.path().join("tui-theme")).unwrap(),
-        "light"
-    );
     assert!(remember_theme_at(root.path(), "../bad", true).is_err());
     assert_eq!(
-        std::fs::read_to_string(root.path().join("tui-theme")).unwrap(),
-        "light"
+        stored_theme(root.path()).unwrap().theme.as_deref(),
+        Some("light")
     );
+    assert_eq!(fs::read_to_string(legacy).unwrap(), "tide");
 }
 
 #[test]
