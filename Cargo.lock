@@ -527,12 +527,14 @@ name = "aleph-nsh-shell"
 version = "0.1.0"
 dependencies = [
  "aleph-client",
+ "aleph-desktop",
  "aleph-desktop-host",
  "aleph-panel-ui",
  "aleph-protocol",
  "base64 0.23.1",
  "dispatch2",
  "futures-util",
+ "hex",
  "log",
  "native-tls",
  "nsh-base",
@@ -553,8 +555,10 @@ dependencies = [
  "tokio",
  "tokio-native-tls",
  "tokio-tungstenite 0.28.0",
+ "tokio-util",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
