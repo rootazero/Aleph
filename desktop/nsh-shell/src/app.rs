@@ -71,9 +71,86 @@ fn injected_script(launch: &launch::Launch, bridge_prefix: &str) -> String {
 
 #[component]
 pub fn App() -> impl IntoElement {
+    shell_window(
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Vec::new(),
+    )
+}
+
+/// Mount the native root with selections supplied by the private launcher.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn app_with_private_enrollment(
+    selections: Vec<crate::shell_operator::NativeEnrollmentSelection>,
+) -> nsh_core::element::Root {
+    use nsh_core::element::{
+        AnyValue, Children, Component, NoEvent, PropError, PropSpec, Props, Root, Scope, Slot,
+        TsTypes,
+    };
+    use std::sync::Arc;
+
+    #[derive(Clone, Default)]
+    struct PrivateProps(Arc<[crate::shell_operator::NativeEnrollmentSelection]>);
+
+    impl PartialEq for PrivateProps {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    impl Props for PrivateProps {
+        // This component has no property that a web or JS host can decode.
+        fn spec(_: &mut TsTypes) -> Vec<PropSpec> {
+            Vec::new()
+        }
+
+        fn initial() -> Self {
+            Self::default()
+        }
+
+        fn set(&mut self, name: &str, _: Option<AnyValue>) -> Result<bool, PropError> {
+            Err(PropError(format!("unknown prop `{name}`")))
+        }
+
+        fn set_slot(&mut self, _: &str, _: Option<Slot>) -> bool {
+            false
+        }
+
+        fn set_children(&mut self, _: Children) -> bool {
+            false
+        }
+    }
+
+    struct PrivateRoot;
+
+    impl Component for PrivateRoot {
+        type Props = PrivateProps;
+        type Event = NoEvent;
+
+        fn view(props: Self::Props, _: Scope<Self::Event>) -> impl IntoElement {
+            shell_window(props.0.to_vec())
+        }
+    }
+
+    let props = PrivateProps(selections.into());
+    Root::new::<PrivateRoot>(move || props.clone())
+        .app_id(crate::shell_host::APP_ID)
+        .url_schemes(["aleph"])
+}
+
+fn shell_window(
+    #[cfg(any(target_os = "linux", target_os = "macos"))] selections: Vec<
+        crate::shell_operator::NativeEnrollmentSelection,
+    >,
+) -> impl IntoElement {
     #[cfg(feature = "packaged-tsx-panel")]
     crate::panel_surface::activate_packaged();
     let launch = launch::current();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let selections = if launch.qa.is_none() {
+        selections
+    } else {
+        Vec::new()
+    };
     let restore_bounds = launch
         .qa
         .as_ref()
@@ -92,10 +169,21 @@ pub fn App() -> impl IntoElement {
         .default_size(Size::new(px(1180.0), px(800.0)))
         .restore_bounds(restore_bounds)
         .attributes(attributes)
-        .content(move || window_content(launch.clone()))
+        .content(move || {
+            window_content(
+                launch.clone(),
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                selections.clone(),
+            )
+        })
 }
 
-fn window_content(launch: launch::Launch) -> impl IntoElement {
+fn window_content(
+    launch: launch::Launch,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] selections: Vec<
+        crate::shell_operator::NativeEnrollmentSelection,
+    >,
+) -> impl IntoElement {
     #[cfg(all(feature = "embedded-core", feature = "tsx-panel"))]
     let desktop_ipc = crate::panel_surface::uses_bundled_gateway();
     let switch = Switch {
@@ -234,14 +322,36 @@ fn window_content(launch: launch::Launch) -> impl IntoElement {
         }),
         quit_and_stop: Rc::new(quit_and_stop),
     };
-    set_tray(
-        tray()
-            .icon(nsh_core::prelude::asset!("aleph-tray.png"))
-            .tooltip("Aleph")
-            .menu(commands.tray()),
-    );
-    #[cfg(target_os = "macos")]
-    set_application_menu(commands.menu_bar());
+    let install_menus = move |shell_authority: Option<nsh_core::element::desktop::MenuItem>| {
+        #[cfg(target_os = "macos")]
+        set_application_menu(commands.menu_bar(shell_authority.clone()));
+        set_tray(
+            tray()
+                .icon(nsh_core::prelude::asset!("aleph-tray.png"))
+                .tooltip("Aleph")
+                .menu(commands.tray(shell_authority)),
+        );
+    };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if selections.is_empty() {
+        install_menus(None);
+    } else {
+        let revision = signal(0_u64);
+        let refresh = move || {
+            if let Some(value) = revision.try_get() {
+                revision.try_set(value.wrapping_add(1));
+            }
+        };
+        for selection in &selections {
+            selection.watch(refresh);
+        }
+        nsh_core::element::effect(move || {
+            revision.get();
+            install_menus(crate::shell_operator::menu(&selections, refresh));
+        });
+    }
+    #[cfg(target_os = "windows")]
+    install_menus(None);
     #[cfg(all(target_os = "macos", feature = "embedded-core"))]
     if launch.qa.is_none() {
         crate::perm_monitor::start(switch.service.clone(), switch.home.clone());
