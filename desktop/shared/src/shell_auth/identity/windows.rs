@@ -14,7 +14,10 @@ use windows::{
             SidTypeUser, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_STATISTICS, TOKEN_USER,
             TokenSessionId, TokenStatistics, TokenUser,
         },
-        System::{Pipes::*, RemoteDesktop::*, StationsAndDesktops::*, Threading::*},
+        System::{
+            Pipes::*, RemoteDesktop::*, StationsAndDesktops::*, Threading::*,
+            WindowsProgramming::GetComputerNameW,
+        },
     },
     core::{PCWSTR, PWSTR},
 };
@@ -138,6 +141,9 @@ fn pipe_peer(handle: HANDLE, server: bool) -> Result<u32, IdentityError> {
         if (kind.0 & PIPE_SERVER_END.0 != 0) != server {
             return Err(ENDPOINT);
         }
+        if server && !local_pipe_client(handle) {
+            return Err(ENDPOINT);
+        }
         GetNamedPipeClientProcessId(handle, if server { &mut remote } else { &mut local })
             .map_err(|_| ENDPOINT)?;
         GetNamedPipeServerProcessId(handle, if server { &mut local } else { &mut remote })
@@ -147,6 +153,38 @@ fn pipe_peer(handle: HANDLE, server: bool) -> Result<u32, IdentityError> {
         return Err(ENDPOINT);
     }
     Ok(remote)
+}
+
+fn local_pipe_client(handle: HANDLE) -> bool {
+    let mut local = [0u16; 256];
+    let mut len = local.len() as u32;
+    if unsafe { GetComputerNameW(Some(PWSTR(local.as_mut_ptr())), &mut len) }.is_err()
+        || len == 0
+        || len as usize >= local.len()
+    {
+        return false;
+    }
+    let mut client = [0u16; 256];
+    if !unsafe {
+        GetNamedPipeClientComputerNameW(handle, PWSTR(client.as_mut_ptr()), client.len() as u32)
+    }
+    .as_bool()
+    {
+        return false;
+    }
+    let Some(end) = client.iter().position(|&character| character == 0) else {
+        return false;
+    };
+    let client = client[..end]
+        .strip_prefix(&[b'\\' as u16, b'\\' as u16])
+        .unwrap_or(&client[..end]);
+    let (Ok(client), Ok(local)) = (
+        String::from_utf16(client),
+        String::from_utf16(&local[..len as usize]),
+    ) else {
+        return false;
+    };
+    client.eq_ignore_ascii_case(&local)
 }
 
 fn pipe_session(handle: HANDLE, server: bool) -> Result<u32, IdentityError> {

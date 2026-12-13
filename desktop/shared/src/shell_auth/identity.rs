@@ -53,6 +53,8 @@ struct Observation {
     install_root: PathBuf,
     account: [u8; 32],
     session: [u8; 32],
+    #[cfg(target_os = "linux")]
+    linux: linux::Scope,
 }
 
 #[cfg(unix)]
@@ -74,7 +76,8 @@ pub enum LocalEndpoint<'a> {
 
 /// Evidence bound to the private transport's endpoint and cancellation lifetime.
 /// Construct independently at both ends, using reversed roles and the same fresh Core nonce.
-/// Keep I/O on that exact endpoint for the lifetime of this observation.
+/// Keep I/O on that exact endpoint. Its owner must cancel `retired` before closing,
+/// handing off, or reusing the transport, including reconnecting a listening pipe.
 pub struct VerifiedLocalPeer {
     endpoint: platform::Endpoint,
     release: Arc<VerifiedRelease>,
@@ -177,12 +180,11 @@ impl VerifiedLocalPeer {
         }
         let message = self.enrollment_message(challenge, &public_key)?;
         self.revalidate()?;
-        ring::signature::UnparsedPublicKey::new(
-            &ring::signature::ECDSA_P256_SHA256_ASN1,
-            public_key,
-        )
-        .verify(&message, &proof.signature)
-        .map_err(|_| IdentityError::InvalidProof)?;
+        verify_enrollment_signature(&message, &public_key, &proof.signature)?;
+        #[cfg(target_os = "linux")]
+        if self.linux_key(false)?.public_key() != public_key {
+            return Err(IdentityError::InvalidProof);
+        }
         self.revalidate()
     }
 
@@ -192,9 +194,22 @@ impl VerifiedLocalPeer {
             return Err(IdentityError::EndpointUnverified);
         }
         self.revalidate()?;
+        #[cfg(target_os = "linux")]
+        let key = self.linux_key(true)?;
+        #[cfg(not(target_os = "linux"))]
         let key = platform::Key::load_or_create(self.observation.account)?;
         self.revalidate()?;
         Ok(InstallationKey { peer: self, key })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn linux_key(&self, create: bool) -> Result<platform::Key, IdentityError> {
+        platform::Key::open(
+            &self.release,
+            &self.observation,
+            self.endpoint.socket(),
+            create,
+        )
     }
 
     fn enrollment_message(
@@ -222,6 +237,22 @@ pub struct InstallationKey<'a> {
 impl InstallationKey<'_> {
     pub fn public_key(&self) -> Result<[u8; 65], IdentityError> {
         self.peer.revalidate()?;
+        let key = self.current_public_key()?;
+        self.peer.revalidate()?;
+        Ok(key)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn current_public_key(&self) -> Result<[u8; 65], IdentityError> {
+        let current = self.peer.linux_key(false)?;
+        if current != self.key {
+            return Err(IdentityError::Retired);
+        }
+        Ok(current.public_key())
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn current_public_key(&self) -> Result<[u8; 65], IdentityError> {
         self.key.public_key()
     }
 
@@ -231,10 +262,21 @@ impl InstallationKey<'_> {
         challenge: &EnrollmentChallenge,
     ) -> Result<HostProof, IdentityError> {
         self.peer.revalidate()?;
-        let message = self
-            .peer
-            .enrollment_message(challenge, &self.key.public_key()?)?;
+        let public = self.current_public_key()?;
+        let message = self.peer.enrollment_message(challenge, &public)?;
+        #[cfg(target_os = "linux")]
+        let signature = self.key.sign(
+            &self.peer.release,
+            &self.peer.observation,
+            self.peer.endpoint.socket(),
+            challenge,
+        )?;
+        #[cfg(not(target_os = "linux"))]
         let signature = self.key.sign(&message)?;
+        verify_enrollment_signature(&message, &public, &signature)?;
+        if self.current_public_key()? != public {
+            return Err(IdentityError::Retired);
+        }
         self.peer.revalidate()?;
         Ok(HostProof { signature })
     }
@@ -242,8 +284,28 @@ impl InstallationKey<'_> {
     /// Retire the persistent key before opening a replacement. Core separately revokes its bindings.
     pub fn invalidate(self) -> Result<(), IdentityError> {
         self.peer.revalidate()?;
+        #[cfg(target_os = "linux")]
+        return self.key.invalidate(
+            &self.peer.release,
+            &self.peer.observation,
+            self.peer.endpoint.socket(),
+        );
+        #[cfg(not(target_os = "linux"))]
         self.key.invalidate()
     }
+}
+
+fn verify_enrollment_signature(
+    message: &[u8],
+    public_key: &[u8; 65],
+    signature: &[u8],
+) -> Result<(), IdentityError> {
+    if public_key[0] != 4 || !(8..=72).contains(&signature.len()) {
+        return Err(IdentityError::InvalidProof);
+    }
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_ASN1, public_key)
+        .verify(message, signature)
+        .map_err(|_| IdentityError::InvalidProof)
 }
 
 fn allowed_edge(local: PeerRole, remote: PeerRole) -> bool {
