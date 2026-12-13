@@ -3442,11 +3442,124 @@ fn beginning_a_reattach_resets_the_run_but_not_the_transcript() {
     );
 }
 
-/// The live plan projection against the PRODUCTION shape of a tool result:
-/// the scratchpad's JSON re-encoded as a `Value::String`, which is what both
-/// `agent_trace.tool_call_completed` and `tool_end` carry. A reader keyed on
-/// `output.get("snapshot")` is `None` on that shape — this projection never
-/// moved on a live frame until qa/agents_viz measured it (2026-09-02).
+fn plan_wire(session: &str, revision: u64, text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "session_key":session, "plan_stamp":{"instance_id":"c", "revision":revision.to_string()},
+        "plan":{"objective":text, "complete":false, "items":[{"number":1,"text":text,"status":"pending"}]}
+    })
+}
+
+#[test]
+fn tasks_panel_live_history_terminal_and_reconnect() {
+    let mut state = AppState::new("s".into(), "m".into());
+    state.plan_subscribed(true);
+    let initial = state.plan_request().unwrap();
+    state.handle_topic_event("chat.plan.changed", plan_wire("s", 2, "latest"));
+    state.handle_topic_event("chat.plan.changed", plan_wire("other", 9, "foreign"));
+    state.finish_plan_request(initial, Some(&plan_wire("s", 1, "older")));
+    state.handle_topic_event("chat.plan.changed", plan_wire("s", 1, "late"));
+    assert_eq!(
+        state.plan.snapshot().unwrap().objective.as_deref(),
+        Some("latest")
+    );
+    let complete = |id: &str, revision| StreamEvent::RunComplete {
+        run_id: id.into(),
+        seq: 1,
+        total_duration_ms: 1,
+        summary: RunSummary {
+            plan: Some(Default::default()),
+            plan_stamp: Some(aleph_protocol::plan::PlanStamp {
+                instance_id: "c".into(),
+                revision,
+            }),
+            ..Default::default()
+        },
+    };
+    state.handle_gateway_event(complete("r", 2));
+    assert!(state.plan_request().is_none());
+    state.handle_gateway_event(complete("r2", 3));
+    let pending = state.plan_request().unwrap();
+    assert_eq!(state.plan.snapshot().unwrap().total(), 1);
+    state.finish_plan_request(pending, None);
+    assert!(state.plan.needs_retry());
+    assert_eq!(state.plan.snapshot().unwrap().total(), 1);
+    state.plan_lost();
+    let old = state.plan_request().unwrap();
+    state.on_disconnected();
+    state.begin_reattach();
+    assert!(state.plan_request().is_none());
+    state.plan_subscribed(true);
+    let next = state.plan_request().unwrap();
+    let mut restarted = plan_wire("s", 1, "restart");
+    restarted["plan_stamp"]["instance_id"] = "new".into();
+    state.finish_plan_request(next, Some(&restarted));
+    state.finish_plan_request(old, Some(&plan_wire("s", 4, "previous")));
+    assert_eq!(
+        state.plan.snapshot().unwrap().objective.as_deref(),
+        Some("restart")
+    );
+    restarted["plan_stamp"]["revision"] = "2".into();
+    restarted["plan"] = serde_json::Value::Null;
+    state.handle_topic_event("chat.plan.changed", restarted);
+    assert!(state.plan.snapshot().is_none());
+}
+
+#[test]
+fn tasks_panel_session_switch_and_legacy_history() {
+    let mut state = AppState::new("s".into(), "m".into());
+    state.plan_subscribed(false);
+    let stale = state.plan_request().unwrap();
+    state.switch_session("b");
+    state.switch_session("s");
+    let current = state.plan_request().unwrap();
+    state.finish_plan_request(stale, Some(&plan_wire("s", 2, "old")));
+    assert!(state.plan.snapshot().is_none());
+    let mut legacy = plan_wire("s", 1, "old server");
+    legacy.as_object_mut().unwrap().remove("plan_stamp");
+    state.finish_plan_request(current, Some(&legacy));
+    state.handle_topic_event("chat.plan.changed", plan_wire("s", 5, "unsubscribed"));
+    assert_eq!(
+        state.plan.snapshot().unwrap().objective.as_deref(),
+        Some("old server")
+    );
+    state.handle_gateway_event(StreamEvent::RunComplete {
+        run_id: "r".into(),
+        seq: 1,
+        total_duration_ms: 1,
+        summary: RunSummary {
+            plan: Some(Default::default()),
+            ..Default::default()
+        },
+    });
+    assert!(!state.plan.snapshot().is_some_and(|p| p.has_content()));
+}
+
+#[test]
+fn reverse_scratchpad_receipts_do_not_regress() {
+    let mut state = AppState::new("agent:main:main:s1".into(), "m".into());
+    state.handle_gateway_event(StreamEvent::RunAccepted {
+        run_id: "r".into(),
+        session_key: state.session_key.clone(),
+        accepted_at: "now".into(),
+    });
+    for (seq, status) in [(2, "completed"), (1, "pending")] {
+        state.handle_gateway_event(StreamEvent::AgentTrace {
+            run_id: "r".into(), seq: 3-seq,
+            event: aleph_protocol::AgentTraceEvent::ToolCallCompleted {
+            iteration: 1,
+            call: aleph_protocol::AgentTraceToolCallEnd {
+                tool_id: format!("t{seq}"), tool_name: "scratchpad".into(),
+                input: serde_json::json!({}), duration_ms: 120,
+                scratchpad_completion_seq: Some(seq), presentation: None,
+            },
+            result: aleph_protocol::AgentTraceToolResult::Success {
+                output: serde_json::json!({"success":true,"snapshot":{"objective":"Ship","complete":seq==2,"items":[{"text":"A","status":status}]}}),
+            },
+        }});
+    }
+    assert_eq!(state.plan.snapshot().unwrap().done_count(), 1);
+}
+
 #[test]
 fn reverse_scratchpad_receipts_do_not_regress() {
     let mut state = AppState::new("agent:main:main:s1".into(), "m".into());
@@ -3481,21 +3594,41 @@ fn a_live_scratchpad_result_in_the_wire_string_shape_updates_the_plan() {
             ]
         }
     });
-    let wire = serde_json::Value::String(output.to_string());
-
-    state.maybe_apply_plan_from_tool("scratchpad", &wire);
+    state.handle_gateway_event(StreamEvent::ToolStart {
+        run_id: "r".into(),
+        seq: 1,
+        tool_id: "t".into(),
+        tool_name: "scratchpad".into(),
+        params: serde_json::json!({}),
+    });
+    let receipt = |seq, text| StreamEvent::ToolEnd {
+        run_id: "r".into(),
+        seq,
+        tool_id: "t".into(),
+        duration_ms: 10,
+        result: aleph_protocol::ToolResult::success(text),
+    };
+    state.handle_gateway_event(receipt(2, output.to_string()));
 
     let plan = state
         .plan
-        .as_ref()
+        .snapshot()
         .expect("the live frame updates the plan");
     assert_eq!(plan.total(), 2);
     assert_eq!(plan.current_step(), Some("Build"));
+    state.handle_gateway_event(receipt(3, "ok".to_owned()));
+    assert_eq!(state.plan.snapshot().map(|p| p.total()), Some(2));
 
-    // A later call with no snapshot (a `read`, or prose) leaves it alone:
-    // absence is "this call carried none", never "clear".
-    state.maybe_apply_plan_from_tool("scratchpad", &serde_json::json!("ok"));
-    assert_eq!(state.plan.as_ref().map(PlanSnapshot::total), Some(2));
+    state.plan_subscribed(true);
+    state.finish_plan_request(
+        state.plan_request().unwrap(),
+        Some(&plan_wire("agent:main:main:s1", 4, "committed")),
+    );
+    state.handle_gateway_event(receipt(4, output.to_string()));
+    assert_eq!(
+        state.plan.snapshot().unwrap().objective.as_deref(),
+        Some("committed")
+    );
 }
 
 // ---------------------------------------------------------------------------
