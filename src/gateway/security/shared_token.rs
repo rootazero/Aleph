@@ -66,6 +66,11 @@ pub struct SharedTokenManager {
     secret: [u8; 32],
     current_token: Mutex<Option<String>>,
     vault: RwLock<SecretVault>,
+    pub(crate) generation: std::sync::OnceLock<crate::generation::registry::GenerationBinding>,
+    pub(crate) connections:
+        std::sync::OnceLock<crate::gateway::handlers::fetch_config::SavedConnections>,
+    embedding:
+        std::sync::OnceLock<std::sync::Weak<crate::memory::embedding_manager::EmbeddingManager>>,
 }
 
 pub(crate) struct SecretBatchReceipt(Vec<SecretBatchChange>);
@@ -115,6 +120,9 @@ impl SharedTokenManager {
             secret,
             current_token: Mutex::new(None),
             vault: RwLock::new(vault),
+            generation: Default::default(),
+            connections: Default::default(),
+            embedding: Default::default(),
         }
     }
 
@@ -134,7 +142,44 @@ impl SharedTokenManager {
             secret,
             current_token: Mutex::new(None),
             vault: RwLock::new(vault),
+            generation: Default::default(),
+            connections: Default::default(),
+            embedding: Default::default(),
         }
+    }
+
+    pub(crate) fn bind_embedding(
+        &self,
+        manager: &Arc<crate::memory::embedding_manager::EmbeddingManager>,
+    ) -> crate::error::Result<()> {
+        self.embedding
+            .set(Arc::downgrade(manager))
+            .map_err(|_| crate::error::AlephError::config("Embedding source already bound"))
+    }
+
+    pub(crate) fn embedding_source(
+        &self,
+    ) -> crate::error::Result<Option<Arc<crate::memory::embedding_manager::EmbeddingManager>>> {
+        self.embedding
+            .get()
+            .map(|weak| {
+                weak.upgrade()
+                    .ok_or_else(|| crate::error::AlephError::config("Embedding source closed"))
+            })
+            .transpose()
+    }
+
+    fn embedding_secret_changed(&self, name: &str, removed: bool) -> Result<(), SharedTokenError> {
+        if let Some(id) = name.strip_prefix("embed:") {
+            if let Some(manager) = self.embedding.get().and_then(std::sync::Weak::upgrade) {
+                manager.secret_changed(id, removed).map_err(|_| {
+                    SharedTokenError::Storage(
+                        "Credential persisted but embedding publication failed".into(),
+                    )
+                })?;
+            }
+        }
+        Ok(())
     }
 
     /// Generate a new shared token (invalidates any previous one).
@@ -270,7 +315,9 @@ impl SharedTokenManager {
         let entry = Self::encrypt_secret(&self.crypto()?, name, value)?;
         vault
             .set(name, entry)
-            .map_err(|e| SharedTokenError::Storage(e.to_string()))
+            .map_err(|e| SharedTokenError::Storage(e.to_string()))?;
+        drop(vault);
+        self.embedding_secret_changed(name, false)
     }
 
     /// Store a credential set in one vault write, or leave every old entry intact.
@@ -474,9 +521,14 @@ impl SharedTokenManager {
     /// Delete a secret from the vault.
     pub fn delete_secret(&self, name: &str) -> Result<bool, SharedTokenError> {
         let mut vault = self.vault.write().unwrap_or_else(|e| e.into_inner());
-        vault
+        let deleted = vault
             .delete(name)
-            .map_err(|e| SharedTokenError::Storage(e.to_string()))
+            .map_err(|e| SharedTokenError::Storage(e.to_string()))?;
+        drop(vault);
+        if deleted {
+            self.embedding_secret_changed(name, true)?;
+        }
+        Ok(deleted)
     }
 
     /// List all secret names in the vault.

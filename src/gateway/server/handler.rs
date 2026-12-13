@@ -1941,6 +1941,7 @@ mod tests {
         bus.publish_frame(&GatewayEventFrame::RunningSetChanged {
             seq: 12,
             running: vec![alice_key.to_key_string(), bob_key.to_key_string()],
+            registrations: Default::default(),
         })
         .unwrap();
         let event_json = rx.try_recv().unwrap();

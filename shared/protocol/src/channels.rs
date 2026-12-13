@@ -4,9 +4,8 @@
 //! nothing reconciled them:
 //!
 //! * the **server** answers it with `gateway::interfaces::register_channel_plugins`
-//!   (the factory table `create_channel_from_config` reads) plus the one
-//!   deliberate bypass, `imessage`, which `initialize_channels` constructs
-//!   directly and `continue`s before ever consulting the table;
+//!   (the factory table `create_channel_from_config` reads) plus the special
+//!   constructors in `initialize_channels`;
 //! * the **Panel** answers it with `ALL_CHANNELS` in
 //!   `platform/wide/views/settings/channels/definitions.rs`, the grid of cards
 //!   the channels screen renders.
@@ -45,8 +44,8 @@
 pub const CONFIGURABLE_CHANNEL_TYPES: &[&str] = &[
     "discord",
     "email",
-    "feishu",
-    "imessage",
+    FEISHU,
+    IMESSAGE,
     "irc",
     "line",
     "matrix",
@@ -58,19 +57,18 @@ pub const CONFIGURABLE_CHANNEL_TYPES: &[&str] = &[
     "sms",
     "telegram",
     "voice_call",
-    "webhook",
+    WEBHOOK,
     "wechat",
     "whatsapp",
     "xmpp",
 ];
 
-/// The channel type that reaches config without passing through the factory
-/// table, because `initialize_channels` constructs it inline (the local
-/// transport needs a macOS-only `OffsetTracker` wired at construction).
-///
-/// Named rather than inlined so the server-side reconciliation can subtract
-/// exactly one thing and say why.
-pub const FACTORY_TABLE_BYPASS: &[&str] = &["imessage", "webhook"];
+pub const FEISHU: &str = "feishu";
+pub const IMESSAGE: &str = "imessage";
+pub const WEBHOOK: &str = "webhook";
+
+/// Bound providers and the platform-specific iMessage constructor bypass plugins.
+pub const FACTORY_TABLE_BYPASS: &[&str] = &[FEISHU, IMESSAGE, WEBHOOK];
 
 #[cfg(test)]
 mod tests {
@@ -85,6 +83,15 @@ mod tests {
             sorted, CONFIGURABLE_CHANNEL_TYPES,
             "CONFIGURABLE_CHANNEL_TYPES must stay sorted and unique — both \
              reconciliation tests compare it as a sorted set",
+        );
+    }
+
+    #[test]
+    fn channel_types_match_boot_paths() {
+        assert_eq!(FACTORY_TABLE_BYPASS, &["feishu", "imessage", "webhook"]);
+        assert_eq!(
+            CONFIGURABLE_CHANNEL_TYPES.len() - FACTORY_TABLE_BYPASS.len(),
+            16
         );
     }
 

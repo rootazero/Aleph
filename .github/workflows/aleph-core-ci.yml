@@ -42,6 +42,7 @@ on:
       - 'qa/channels/webhook_provider_lifecycle.py'
       - 'qa/nsh_s2_shell/desktop_ipc.py'
       - 'qa/nsh_s2_shell/run.py'
+      - 'qa/chat_session_*.py'
       - 'qa/nsh_s3_chat/fixture_provider.py'
       - '.github/workflows/aleph-core-ci.yml'
   pull_request:
@@ -84,6 +85,7 @@ on:
       - 'qa/channels/webhook_provider_lifecycle.py'
       - 'qa/nsh_s2_shell/desktop_ipc.py'
       - 'qa/nsh_s2_shell/run.py'
+      - 'qa/chat_session_*.py'
       - 'qa/nsh_s3_chat/fixture_provider.py'
       - '.github/workflows/aleph-core-ci.yml'
 
@@ -415,6 +417,7 @@ jobs:
           python qa/standalone_generation_probe.py target/debug/aleph-server
           python qa/standalone_memory_delete_ipc.py --server target/debug/aleph-server --cli target/debug/aleph
           python qa/auto_mode_dual.py target/debug/aleph-server "$RUNNER_TEMP/mode-dual"
+          python qa/chat_session_activity.py target/debug/aleph-server "$RUNNER_TEMP/chat-activity"
           python qa/auto_mode_gateway.py target/debug/aleph-server "$RUNNER_TEMP/mode-ipc" --interrupts
 
       # `always()`, or the reading dies with the failure it exists to explain.

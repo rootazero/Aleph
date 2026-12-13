@@ -1,3 +1,7 @@
+use crate::capability::resource_set::{ResourceLease, ResourceSet, ResourceSpec};
+use crate::capability::zahir_facade::ZahirFacade;
+use crate::config::types::generation::{GenerationConfig, GenerationProviderConfig};
+use crate::gateway::security::SharedTokenManager;
 /// Registry for managing generation providers
 ///
 /// This module provides a registry to store and retrieve generation providers by name.
@@ -25,9 +29,196 @@
 /// ```
 use crate::generation::error::{GenerationError, GenerationResult};
 use crate::generation::types::GenerationType;
-use crate::generation::{GenerationProvider, VoiceInfo};
-use crate::sync_primitives::Arc;
+use crate::generation::{
+    GenerationOutput, GenerationProgress, GenerationProvider, GenerationRequest, VoiceInfo,
+};
+use crate::sync_primitives::{Arc, RwLock};
+use hmac::{digest::KeyInit, Hmac, Mac};
+use sha2::Sha256;
 use std::collections::HashMap;
+use std::{future::Future, pin::Pin, sync::OnceLock};
+use uuid::Uuid;
+
+/// The lease and the exact implementation it authorizes travel together,
+/// including through cached handles and every alias. Check on first poll.
+struct AdmittedProvider {
+    lease: ResourceLease,
+    provider: Arc<dyn GenerationProvider>,
+}
+
+impl AdmittedProvider {
+    fn admit(&self) -> GenerationResult<crate::capability::policy_runtime::RunningCapabilityCall> {
+        self.lease.begin().map_err(|_| {
+            GenerationError::provider(
+                "Generation provider is no longer authorized",
+                Some(403),
+                self.name(),
+            )
+        })
+    }
+}
+
+type ProviderCall<'a, T> = Pin<Box<dyn Future<Output = GenerationResult<T>> + Send + 'a>>;
+
+impl GenerationProvider for AdmittedProvider {
+    fn generate(&self, request: GenerationRequest) -> ProviderCall<'_, GenerationOutput> {
+        Box::pin(async move {
+            let _admission = self.admit()?;
+            self.provider.generate(request).await
+        })
+    }
+    fn check_progress(&self, job_id: &str) -> ProviderCall<'_, GenerationProgress> {
+        let id = job_id.to_owned();
+        Box::pin(async move {
+            let _admission = self.admit()?;
+            self.provider.check_progress(&id).await
+        })
+    }
+    fn cancel(&self, job_id: &str) -> ProviderCall<'_, ()> {
+        let id = job_id.to_owned();
+        Box::pin(async move {
+            let _admission = self.admit()?;
+            self.provider.cancel(&id).await
+        })
+    }
+    fn edit_image(&self, request: GenerationRequest) -> ProviderCall<'_, GenerationOutput> {
+        Box::pin(async move {
+            let _admission = self.admit()?;
+            self.provider.edit_image(request).await
+        })
+    }
+    fn name(&self) -> &str {
+        self.provider.name()
+    }
+    fn supported_types(&self) -> Vec<GenerationType> {
+        self.provider.supported_types()
+    }
+    fn supports(&self, kind: GenerationType) -> bool {
+        self.provider.supports(kind)
+    }
+    fn color(&self) -> &str {
+        self.provider.color()
+    }
+    fn default_model(&self) -> Option<&str> {
+        self.provider.default_model()
+    }
+    fn supports_image_editing(&self) -> bool {
+        self.provider.supports_image_editing()
+    }
+    fn list_voices(&self) -> Vec<VoiceInfo> {
+        let Ok(_admission) = self.admit() else {
+            return Vec::new();
+        };
+        self.provider.list_voices()
+    }
+}
+
+#[derive(PartialEq)]
+struct EffectiveInput {
+    config: GenerationProviderConfig,
+    credential: Option<[u8; 32]>,
+    modality: GenerationType,
+}
+
+impl EffectiveInput {
+    fn digest(key: &str) -> [u8; 32] {
+        static KEY: OnceLock<[u8; 32]> = OnceLock::new();
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(KEY.get_or_init(rand::random))
+            .expect("HMAC accepts a 32-byte key");
+        mac.update(key.as_bytes());
+        mac.finalize().into_bytes().into()
+    }
+
+    fn new(config: &GenerationProviderConfig, modality: GenerationType) -> Self {
+        let mut config = config.clone();
+        let credential = config.api_key.take().as_deref().map(Self::digest);
+        config.verified = false;
+        config.timeout_seconds = config.request_timeout_secs();
+        Self {
+            config,
+            credential,
+            modality,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Installed {
+    provider: Arc<dyn GenerationProvider>,
+    revision: Uuid,
+    input: Option<Arc<EffectiveInput>>,
+    lease: Option<ResourceLease>,
+}
+
+/// Prepared without holding the live registry's write lock.
+pub(crate) struct GenerationUpdate {
+    expected: Uuid,
+    candidate: GenerationProviderRegistry,
+    revoked: Vec<String>,
+    vault_inputs: HashMap<String, Option<[u8; 32]>>,
+}
+
+impl GenerationUpdate {
+    pub(crate) fn expect_stored_key(&mut self, name: &str, key: &str) {
+        self.vault_inputs
+            .insert(name.to_owned(), Some(EffectiveInput::digest(key)));
+        // An empty inline key usually means hydrate from the vault. When the
+        // write itself blanks the vault, that fallback credential is retired.
+        if key.trim().is_empty()
+            && self
+                .candidate
+                .providers
+                .get(name)
+                .and_then(|entry| entry.input.as_ref())
+                .is_some_and(|input| input.config.provider_type != crate::LOCAL_PROVIDER_TYPE)
+        {
+            self.candidate.remove(name);
+            self.revoked.push(name.to_owned());
+        }
+    }
+
+    /// The config guard spans preparation and publication. Pin the vault
+    /// snapshot too, so a delayed candidate cannot reinstall a revoked key.
+    pub(crate) fn commit(
+        mut self,
+        registry: &RwLock<GenerationProviderRegistry>,
+        vault: &SharedTokenManager,
+    ) -> Result<(), String> {
+        let specs = self.candidate.specs();
+        vault.with_secret_reader(|read| {
+            let mut stale = false;
+            for (name, expected) in &self.vault_inputs {
+                match read(&format!("gen:{name}")) {
+                    Ok(secret)
+                        if secret
+                            .as_ref()
+                            .map(|key| EffectiveInput::digest(key.expose()))
+                            == *expected => {}
+                    Ok(_) => {
+                        stale = true;
+                        self.revoked.push(name.clone());
+                    }
+                    Err(_) => stale = true,
+                }
+            }
+            let mut live = registry
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if live.revision != self.expected {
+                return Err("Generation source changed during preparation".into());
+            }
+            if stale {
+                live.revoke_primaries(self.revoked);
+                return Err("Generation credentials changed during preparation".into());
+            }
+            if let Err(error) = live.publish(self.candidate, specs) {
+                live.revoke_primaries(self.revoked);
+                return Err(error);
+            }
+            Ok(())
+        })
+    }
+}
 
 /// Registry for managing generation providers
 ///
@@ -41,7 +232,10 @@ use std::collections::HashMap;
 /// The registry itself is not thread-safe. For concurrent access,
 /// wrap it in an `Arc<RwLock<GenerationProviderRegistry>>`.
 pub struct GenerationProviderRegistry {
-    providers: HashMap<String, Arc<dyn GenerationProvider>>,
+    providers: HashMap<String, Installed>,
+    resources: Option<ResourceSet>,
+    closed: bool,
+    revision: Uuid,
     /// Canonical-name → config-name index. The primary table is keyed by the
     /// user's config section name (preserving multi-instance setups like
     /// `dalle-prod` / `dalle-dev`), but every provider also answers to its
@@ -61,7 +255,66 @@ pub struct GenerationProviderRegistry {
     defaults: HashMap<GenerationType, String>,
 }
 
+/// The vault and config writers refer back to the service-owned registry.
+/// Neither may keep the service alive or create a second provider collection.
+pub(crate) struct GenerationBinding {
+    config: std::sync::Weak<tokio::sync::RwLock<crate::Config>>,
+    registry: std::sync::Weak<RwLock<GenerationProviderRegistry>>,
+}
+
+impl GenerationBinding {
+    pub(crate) async fn lock_config(
+        &self,
+    ) -> Result<tokio::sync::OwnedRwLockWriteGuard<crate::Config>, String> {
+        let config = self
+            .config
+            .upgrade()
+            .ok_or("Generation configuration closed")?;
+        Ok(config.write_owned().await)
+    }
+
+    /// Keep the service registry alive across the caller's save. The returned
+    /// commit rechecks the original registry revision and vault inputs.
+    pub(crate) fn preview<'a>(
+        &self,
+        config: &crate::Config,
+        vault: &'a SharedTokenManager,
+    ) -> Result<impl FnOnce() -> Result<(), String> + 'a, String> {
+        let registry = self.registry.upgrade().ok_or("Generation source closed")?;
+        let update = GenerationProviderRegistry::preview(&registry, &config.generation, vault)?;
+        Ok(move || update.commit(&registry, vault))
+    }
+
+    pub(crate) fn reconcile(
+        &self,
+        config: &crate::Config,
+        vault: &SharedTokenManager,
+    ) -> Result<(), String> {
+        let registry = self.registry.upgrade().ok_or("Generation source closed")?;
+        GenerationProviderRegistry::reconcile(&registry, &config.generation, vault, false)
+    }
+}
+
 impl GenerationProviderRegistry {
+    /// Attach the real config and vault writers under the caller's boot read guard.
+    pub fn mount(
+        config: &Arc<tokio::sync::RwLock<crate::Config>>,
+        current: &GenerationConfig,
+        vault: &SharedTokenManager,
+        facade: Arc<ZahirFacade>,
+    ) -> Result<Arc<RwLock<Self>>, String> {
+        let registry = Arc::new(RwLock::new(Self::new_projected(facade)));
+        vault
+            .generation
+            .set(GenerationBinding {
+                config: Arc::downgrade(config),
+                registry: Arc::downgrade(&registry),
+            })
+            .map_err(|_| "Generation source already bound")?;
+        Self::reconcile(&registry, current, vault, true)?;
+        Ok(registry)
+    }
+
     /// Create a new empty provider registry
     ///
     /// # Example
@@ -76,9 +329,284 @@ impl GenerationProviderRegistry {
     pub fn new() -> Self {
         Self {
             providers: HashMap::new(),
+            resources: None,
+            closed: false,
+            revision: Uuid::new_v4(),
             canonical_index: HashMap::new(),
             defaults: HashMap::new(),
         }
+    }
+
+    /// Create the runtime source. Standalone registries remain usable by fixtures.
+    pub fn new_projected(facade: Arc<ZahirFacade>) -> Self {
+        Self {
+            resources: Some(ResourceSet::new(
+                facade,
+                "aleph/generation/providers",
+                "generation.provider",
+            )),
+            ..Self::new()
+        }
+    }
+
+    fn snapshot(&self) -> Self {
+        Self {
+            providers: self.providers.clone(),
+            resources: None,
+            closed: self.closed,
+            revision: self.revision,
+            canonical_index: self.canonical_index.clone(),
+            defaults: self.defaults.clone(),
+        }
+    }
+
+    fn specs(&self) -> Vec<ResourceSpec> {
+        self.providers
+            .iter()
+            .map(|(name, entry)| {
+                ResourceSpec::new(
+                    name.clone(),
+                    entry.revision,
+                    serde_json::json!({
+                        "modalities": entry.provider.supported_types(), "status": "ready",
+                    }),
+                )
+            })
+            .collect()
+    }
+
+    fn publish(&mut self, mut candidate: Self, specs: Vec<ResourceSpec>) -> Result<(), String> {
+        let same_instances = self.providers.len() == candidate.providers.len()
+            && candidate.providers.iter().all(|(name, entry)| {
+                self.providers
+                    .get(name)
+                    .is_some_and(|prior| prior.revision == entry.revision)
+            });
+        if same_instances
+            && candidate.defaults == self.defaults
+            && candidate.canonical_index == self.canonical_index
+        {
+            return Ok(());
+        }
+        let resources = self
+            .resources
+            .as_ref()
+            .ok_or("Generation projection unavailable")?;
+        resources.publish(specs, |leases| {
+            for (name, entry) in &mut candidate.providers {
+                if self
+                    .providers
+                    .get(name)
+                    .is_none_or(|prior| prior.revision != entry.revision)
+                {
+                    entry.lease = Some(leases[name].clone());
+                    entry.provider = Arc::new(AdmittedProvider {
+                        provider: entry.provider.clone(),
+                        lease: leases[name].clone(),
+                    });
+                }
+            }
+            std::mem::swap(&mut self.providers, &mut candidate.providers);
+            std::mem::swap(&mut self.canonical_index, &mut candidate.canonical_index);
+            std::mem::swap(&mut self.defaults, &mut candidate.defaults);
+            self.revision = candidate.revision;
+        })
+    }
+
+    /// Pin the exact lease while the caller still holds its configuration snapshot.
+    pub(crate) fn endpoint_lease(
+        &self,
+        name: &str,
+        provider_type: &str,
+        base_url: Option<&str>,
+        key: Option<&str>,
+    ) -> Option<ResourceLease> {
+        let entry = self.providers.get(name)?;
+        let input = entry.input.as_ref()?;
+        if super::providers::canonical_provider_type(&input.config.provider_type)
+            != super::providers::canonical_provider_type(provider_type)
+            || input.config.base_url.as_deref() != base_url
+            || input.credential != key.map(EffectiveInput::digest)
+        {
+            return None;
+        }
+        entry.lease.clone()
+    }
+
+    pub(crate) fn voices_lease(
+        &self,
+        name: &str,
+        config: &GenerationProviderConfig,
+        key: Option<&str>,
+    ) -> Option<ResourceLease> {
+        let installed = &self.providers.get(name)?.input.as_ref()?.config;
+        // None selects the URL derived from the base. It is never a wildcard.
+        if installed.voices_url != config.voices_url {
+            return None;
+        }
+        self.endpoint_lease(name, &config.provider_type, config.base_url.as_deref(), key)
+    }
+
+    /// Close permanently, including when outstanding tools retain the registry.
+    pub fn shutdown(&mut self) {
+        self.closed = true;
+        self.clear();
+        self.resources = None;
+    }
+
+    fn revoke_primaries(&mut self, names: Vec<String>) {
+        for name in names {
+            if self.providers.contains_key(&name) {
+                self.remove(&name);
+            }
+        }
+    }
+
+    /// Reconcile an already authoritative source, including after a lagged event.
+    pub fn reconcile(
+        registry: &RwLock<Self>,
+        generation: &GenerationConfig,
+        vault: &SharedTokenManager,
+        boot: bool,
+    ) -> Result<(), String> {
+        Self::prepare(registry, generation, vault, boot, true)?.commit(registry, vault)
+    }
+
+    /// A proposed management edit has not yet committed any revocation.
+    pub(crate) fn preview(
+        registry: &RwLock<Self>,
+        generation: &GenerationConfig,
+        vault: &SharedTokenManager,
+    ) -> Result<GenerationUpdate, String> {
+        Self::prepare(registry, generation, vault, false, false)
+    }
+
+    fn prepare(
+        registry: &RwLock<Self>,
+        generation: &GenerationConfig,
+        vault: &SharedTokenManager,
+        boot: bool,
+        authoritative: bool,
+    ) -> Result<GenerationUpdate, String> {
+        let prior = registry
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .snapshot();
+        if prior.closed {
+            return Err("Generation source closed".into());
+        }
+        let mut candidate = Self::new();
+        let mut revoked = Vec::new();
+        // Stable sorting keeps the configured order of modality attempts per primary.
+        let mut entries = generation.merged_providers();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut vault_inputs = HashMap::new();
+        let mut unreadable = std::collections::HashSet::new();
+        vault.with_secret_reader(|read| {
+            for (name, config, _) in &mut entries {
+                if !config.enabled || config.provider_type == crate::LOCAL_PROVIDER_TYPE {
+                    continue;
+                }
+                if config.api_key.as_deref().is_none_or(str::is_empty) {
+                    match read(&format!("gen:{name}")) {
+                        Ok(secret) => {
+                            config.api_key = secret.map(|s| s.expose().to_owned());
+                            vault_inputs.insert(
+                                name.clone(),
+                                config.api_key.as_deref().map(EffectiveInput::digest),
+                            );
+                        }
+                        Err(_) => {
+                            unreadable.insert(name.clone());
+                        }
+                    }
+                }
+            }
+        });
+        let mut enabled = std::collections::HashSet::new();
+        for (name, config, kind) in entries {
+            if !config.enabled || candidate.providers.contains_key(&name) {
+                continue;
+            }
+            if unreadable.contains(&name) {
+                enabled.insert(name);
+                continue;
+            }
+            if config.provider_type != crate::LOCAL_PROVIDER_TYPE
+                && config
+                    .api_key
+                    .as_deref()
+                    .is_none_or(|key| key.trim().is_empty())
+            {
+                continue;
+            }
+            enabled.insert(name.clone());
+            let input = EffectiveInput::new(&config, kind);
+            let old = prior.providers.get(&name);
+            if old
+                .and_then(|old| old.input.as_ref())
+                .is_some_and(|old| old.credential.is_some() && old.credential != input.credential)
+            {
+                revoked.push(name.clone());
+            }
+            let installed = if let Some(old) =
+                old.filter(|old| old.input.as_deref() == Some(&input))
+            {
+                old.clone()
+            } else {
+                let Ok(provider) =
+                    crate::generation::providers::create_provider(&name, &config, kind)
+                else {
+                    tracing::warn!(provider = %name, modality = %kind, "Generation adapter rejected modality");
+                    continue;
+                };
+                Installed {
+                    provider,
+                    revision: Uuid::new_v4(),
+                    input: Some(Arc::new(input)),
+                    lease: None,
+                }
+            };
+            candidate.insert(name, installed);
+        }
+        revoked.extend(
+            prior
+                .providers
+                .keys()
+                .filter(|name| !enabled.contains(*name))
+                .cloned(),
+        );
+        if !boot && enabled.len() != candidate.providers.len() {
+            if authoritative {
+                let mut live = registry
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if live.revision == prior.revision {
+                    live.revoke_primaries(revoked);
+                }
+            }
+            return Err("Generation provider preparation failed".into());
+        }
+        for (kind, default) in [
+            (GenerationType::Image, &generation.default_image_provider),
+            (GenerationType::Video, &generation.default_video_provider),
+            (GenerationType::Speech, &generation.default_speech_provider),
+            (GenerationType::Audio, &generation.default_audio_provider),
+            (
+                GenerationType::Transcription,
+                &generation.default_transcription_provider,
+            ),
+        ] {
+            if let Some(name) = default.as_deref().filter(|s| !s.is_empty()) {
+                candidate.set_default_provider(kind, name);
+            }
+        }
+        Ok(GenerationUpdate {
+            expected: prior.revision,
+            candidate,
+            revoked,
+            vault_inputs,
+        })
     }
 
     /// Register a provider with a unique name
@@ -114,6 +642,13 @@ impl GenerationProviderRegistry {
         name: String,
         provider: Arc<dyn GenerationProvider>,
     ) -> GenerationResult<()> {
+        if self.closed {
+            return Err(GenerationError::provider(
+                "Generation source closed",
+                None,
+                name,
+            ));
+        }
         if self.providers.contains_key(&name) {
             // A duplicate registration is a config bug (e.g. two
             // `[generation.openai_image]` sections), not an internal
@@ -121,13 +656,38 @@ impl GenerationProviderRegistry {
             // with actionable guidance instead of "please try again".
             return Err(GenerationError::DuplicateProvider { name });
         }
+        let installed = Installed {
+            provider,
+            revision: Uuid::new_v4(),
+            input: None,
+            lease: None,
+        };
+        if self.resources.is_some() {
+            let mut candidate = self.snapshot();
+            candidate.revision = Uuid::new_v4();
+            candidate.insert(name, installed);
+            let specs = candidate.specs();
+            return self.publish(candidate, specs).map_err(|_| {
+                GenerationError::provider(
+                    "Generation provider registration failed",
+                    None,
+                    "generation",
+                )
+            });
+        }
+        self.insert(name, installed);
+        self.revision = Uuid::new_v4();
+        Ok(())
+    }
+
+    fn insert(&mut self, name: String, installed: Installed) {
         // Index the canonical name so `get("openai-image")` resolves the
         // provider registered as config section `"dalle"`. First registration
         // of a canonical name wins: two config sections backed by the same
         // provider type (multi-instance) keep their primary entries, and the
         // canonical lookup deterministically resolves to the FIRST one
         // registered (with a warn so the ambiguity is observable).
-        let canonical = provider.name().to_string();
+        let canonical = installed.provider.name().to_string();
         if canonical != name {
             match self.canonical_index.entry(canonical) {
                 std::collections::hash_map::Entry::Vacant(e) => {
@@ -144,8 +704,7 @@ impl GenerationProviderRegistry {
                 }
             }
         }
-        self.providers.insert(name, provider);
-        Ok(())
+        self.providers.insert(name, installed);
     }
 
     /// Get a provider by name
@@ -179,13 +738,13 @@ impl GenerationProviderRegistry {
     /// ```
     #[must_use]
     pub fn get(&self, name: &str) -> Option<Arc<dyn GenerationProvider>> {
-        // Primary lookup by config section name; fall back to the canonical
-        // name (e.g. a log line referencing "openai-image" can find the
-        // provider registered as "dalle").
-        self.providers.get(name).cloned().or_else(|| {
-            self.canonical_index
-                .get(name)
-                .and_then(|config_name| self.providers.get(config_name).cloned())
+        self.lookup(name).map(|(_, entry)| entry.provider.clone())
+    }
+
+    fn lookup(&self, name: &str) -> Option<(&String, &Installed)> {
+        self.providers.get_key_value(name).or_else(|| {
+            self.providers
+                .get_key_value(self.canonical_index.get(name)?)
         })
     }
 
@@ -312,8 +871,8 @@ impl GenerationProviderRegistry {
     /// ```
     #[must_use]
     pub fn providers_for_type(&self, gen_type: GenerationType) -> Vec<Arc<dyn GenerationProvider>> {
-        self.providers
-            .values()
+        self.iter()
+            .map(|(_, provider)| provider)
             .filter(|p| p.supports(gen_type))
             .cloned()
             .collect()
@@ -346,7 +905,6 @@ impl GenerationProviderRegistry {
     #[must_use]
     pub fn names_for_type(&self, gen_type: GenerationType) -> Vec<String> {
         let mut names: Vec<_> = self
-            .providers
             .iter()
             .filter(|(_, p)| p.supports(gen_type))
             .map(|(name, _)| name.clone())
@@ -394,6 +952,11 @@ impl GenerationProviderRegistry {
         // Keep the canonical index consistent: drop the mapping only when it
         // points at the removed entry (a multi-instance sibling's mapping —
         // if any — was never claimed by this name in the first place).
+        if let Some(resources) = &self.resources {
+            resources.revoke(&primary_key);
+        }
+        self.revision = Uuid::new_v4();
+        let removed = removed.provider;
         let canonical = removed.name();
         if self
             .canonical_index
@@ -421,6 +984,14 @@ impl GenerationProviderRegistry {
     /// assert!(registry.is_empty());
     /// ```
     pub fn clear(&mut self) {
+        if let Some(resources) = &self.resources {
+            if resources.publish(Vec::new(), |_| {}).is_err() {
+                for name in self.providers.keys() {
+                    resources.revoke(name);
+                }
+            }
+        }
+        self.revision = Uuid::new_v4();
         self.providers.clear();
         self.canonical_index.clear();
     }
@@ -431,7 +1002,9 @@ impl GenerationProviderRegistry {
     ///
     /// Iterator yielding (name, provider) pairs
     pub fn iter(&self) -> impl Iterator<Item = (&String, &Arc<dyn GenerationProvider>)> {
-        self.providers.iter()
+        self.providers
+            .iter()
+            .map(|(name, entry)| (name, &entry.provider))
     }
 
     /// Get the list of voices available for a given provider
@@ -475,8 +1048,7 @@ impl GenerationProviderRegistry {
         &self,
         gen_type: GenerationType,
     ) -> Option<(String, Arc<dyn GenerationProvider>)> {
-        self.providers
-            .iter()
+        self.iter()
             .filter(|(_, p)| p.supports(gen_type))
             .min_by(|(a, _), (b, _)| a.cmp(b))
             .map(|(name, p)| (name.clone(), p.clone()))
@@ -487,6 +1059,7 @@ impl GenerationProviderRegistry {
     /// The name is the provider's config section name (`dalle-prod`) or its
     /// canonical name (`dalle`) — [`Self::get`] resolves both.
     pub fn set_default_provider(&mut self, gen_type: GenerationType, provider_name: &str) {
+        self.revision = Uuid::new_v4();
         self.defaults.insert(gen_type, provider_name.to_string());
     }
 
@@ -502,9 +1075,9 @@ impl GenerationProviderRegistry {
         gen_type: GenerationType,
     ) -> Option<(String, Arc<dyn GenerationProvider>)> {
         let name = self.defaults.get(&gen_type)?;
-        self.get(name)
-            .filter(|provider| provider.supports(gen_type))
-            .map(|provider| (name.clone(), provider))
+        self.lookup(name)
+            .filter(|(_, entry)| entry.provider.supports(gen_type))
+            .map(|(primary, entry)| (primary.clone(), entry.provider.clone()))
     }
 }
 
@@ -521,6 +1094,188 @@ mod tests {
 
     fn create_test_provider(name: &str) -> Arc<dyn GenerationProvider> {
         Arc::new(MockGenerationProvider::new(name))
+    }
+
+    #[tokio::test]
+    async fn generation_alias_keeps_primary() {
+        use crate::capability::facade::Scope;
+        use crate::capability::owned_resource::ResourceAudience;
+        use crate::capability::ownership::OwnershipTree;
+        use crate::capability::zahir_facade::ZahirFacade;
+
+        let facade = ZahirFacade::new(Default::default(), Arc::new(OwnershipTree::new()));
+        let visible =
+            || facade.describe_owned_resources(&Scope::default(), ResourceAudience::Operator);
+        let mut registry = GenerationProviderRegistry::new_projected(facade.clone());
+        let install = || {
+            Arc::new(
+                MockGenerationProvider::new("alias")
+                    .with_types(vec![GenerationType::Image, GenerationType::Video]),
+            )
+        };
+        registry.register("primary".into(), install()).unwrap();
+        registry.set_default_provider(GenerationType::Video, "primary");
+        let alias = registry.get("alias").unwrap();
+        registry.set_default_provider(GenerationType::Image, "alias");
+        assert_eq!(
+            registry.default_for_type(GenerationType::Image).unwrap().0,
+            "primary"
+        );
+        assert!(Arc::ptr_eq(
+            &alias,
+            &registry.default_for_type(GenerationType::Video).unwrap().1
+        ));
+        assert!(Arc::ptr_eq(&alias, registry.iter().next().unwrap().1));
+        let binding_count = visible().len();
+        assert_eq!(binding_count, 1);
+        assert_eq!(visible()[0].descriptor.id.name, "primary");
+        alias
+            .generate(GenerationRequest::image("before"))
+            .await
+            .unwrap();
+        registry
+            .register("alias".into(), create_test_provider("other"))
+            .unwrap();
+        assert_eq!(registry.get("alias").unwrap().name(), "other");
+        registry.remove("alias").unwrap();
+        assert!(Arc::ptr_eq(&alias, &registry.get("alias").unwrap()));
+        let pending = alias.generate(GenerationRequest::image("queued"));
+        registry.remove("alias").unwrap();
+        registry.register("primary".into(), install()).unwrap();
+        let old_alias_call = pending.await;
+        assert!(old_alias_call.is_err());
+        let replacement = registry.get("primary").unwrap();
+        replacement
+            .generate(GenerationRequest::image("after"))
+            .await
+            .unwrap();
+        registry.clear();
+        let live_count = visible().len();
+        assert_eq!(live_count, 0);
+        assert!(replacement
+            .generate(GenerationRequest::image("cleared"))
+            .await
+            .is_err());
+        registry.register("primary".into(), install()).unwrap();
+        let last = registry.get("alias").unwrap();
+        drop(registry);
+        assert!(visible().is_empty());
+        assert!(last
+            .generate(GenerationRequest::image("closed"))
+            .await
+            .is_err());
+    }
+
+    #[test]
+    fn generation_reconcile_retains_instances_and_distinguishes_revocation_from_preview() {
+        use crate::capability::ownership::OwnershipTree;
+        use crate::gateway::security::SecurityStore;
+        let dir = tempfile::TempDir::new().unwrap();
+        let vault = SharedTokenManager::new(
+            Arc::new(SecurityStore::in_memory().unwrap()),
+            dir.path().join("test.vault"),
+        );
+        vault.generate_token().unwrap();
+        let facade = ZahirFacade::new(Default::default(), Arc::new(OwnershipTree::new()));
+        let registry = RwLock::new(GenerationProviderRegistry::new_projected(facade));
+        let mut generation = GenerationConfig::default();
+        let mut local = GenerationProviderConfig::new(crate::LOCAL_PROVIDER_TYPE);
+        local.api_key = Some(String::new());
+        generation.speech_providers.insert("local".into(), local);
+        generation
+            .image_providers
+            .insert("alpha".into(), GenerationProviderConfig::new("openai"));
+        generation
+            .image_providers
+            .insert("beta".into(), GenerationProviderConfig::new("openai"));
+        let mut rejected = GenerationProviderConfig::new("openai_compat");
+        rejected.api_key = Some("fixture-c".into());
+        generation
+            .image_providers
+            .insert("rejected".into(), rejected);
+        vault.store_secret("gen:alpha", "fixture-a").unwrap();
+        GenerationProviderRegistry::reconcile(&registry, &generation, &vault, true).unwrap();
+        let get = |name: &str| registry.read().unwrap().get(name);
+        assert!(get("rejected").is_none());
+        generation.image_providers.remove("rejected");
+        assert!(get("local").is_some());
+        assert!(get("beta").is_none());
+        let alpha = get("alpha").unwrap();
+        vault.store_secret("gen:beta", "fixture-b").unwrap();
+        let reload = |g: &GenerationConfig| {
+            GenerationProviderRegistry::reconcile(&registry, g, &vault, false)
+        };
+        reload(&generation).unwrap();
+        let revision = registry.read().unwrap().revision;
+        reload(&generation).unwrap();
+        assert_eq!(revision, registry.read().unwrap().revision);
+        let beta = get("beta").unwrap();
+        let saved_lease = registry.read().unwrap().providers["beta"]
+            .lease
+            .clone()
+            .unwrap();
+        generation.default_image_provider = Some("beta".into());
+        generation.image_providers.get_mut("beta").unwrap().verified = true;
+        reload(&generation).unwrap();
+        assert!(Arc::ptr_eq(
+            &beta,
+            &registry
+                .read()
+                .unwrap()
+                .default_for_type(GenerationType::Image)
+                .unwrap()
+                .1
+        ));
+        let stale = GenerationProviderRegistry::preview(&registry, &generation, &vault).unwrap();
+        assert!(saved_lease.admit().is_ok());
+        vault.store_secret("gen:beta", "rotated").unwrap();
+        reload(&generation).unwrap();
+        assert!(saved_lease.admit().is_err());
+        assert!(stale.commit(&registry, &vault).is_err());
+        assert!(Arc::ptr_eq(&alpha, &get("alpha").unwrap()));
+        assert!(!Arc::ptr_eq(&beta, &get("beta").unwrap()));
+        let beta = get("beta").unwrap();
+        let pinned = registry
+            .read()
+            .unwrap()
+            .endpoint_lease("beta", "openai", None, Some("rotated"))
+            .unwrap();
+        assert!(pinned.admit().is_ok());
+        assert!(registry
+            .read()
+            .unwrap()
+            .endpoint_lease("beta", "openai", None, Some("fixture-b"))
+            .is_none());
+        let stale_key =
+            GenerationProviderRegistry::preview(&registry, &generation, &vault).unwrap();
+        vault.delete_secret("gen:beta").unwrap();
+        assert!(stale_key.commit(&registry, &vault).is_err());
+        assert!(get("beta").is_none());
+        vault.store_secret("gen:beta", "rotated").unwrap();
+        reload(&generation).unwrap();
+        assert!(!Arc::ptr_eq(&beta, &get("beta").unwrap()));
+        let beta = get("beta").unwrap();
+        generation.image_providers.get_mut("alpha").unwrap().enabled = false;
+        generation
+            .image_providers
+            .get_mut("beta")
+            .unwrap()
+            .provider_type = "openai_compat".into();
+        assert!(GenerationProviderRegistry::preview(&registry, &generation, &vault).is_err());
+        assert!(Arc::ptr_eq(&alpha, &get("alpha").unwrap()));
+        assert!(reload(&generation).is_err());
+        assert!(get("alpha").is_none());
+        assert!(Arc::ptr_eq(&beta, &get("beta").unwrap()));
+        vault
+            .store_secret("gen:beta", "revoked-and-replaced")
+            .unwrap();
+        assert!(reload(&generation).is_err());
+        assert!(get("beta").is_none());
+        assert!(get("local").is_some());
+        registry.write().unwrap().shutdown();
+        generation.image_providers.clear();
+        assert!(reload(&generation).is_err());
+        assert!(registry.read().unwrap().is_empty());
     }
 
     // === Basic operations tests ===

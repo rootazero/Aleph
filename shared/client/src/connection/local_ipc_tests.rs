@@ -1,5 +1,19 @@
 use super::local_ipc::{read_frame, write_frame, HELLO_TIMEOUT, MAX_FRAME_BYTES};
 
+#[cfg(unix)]
+fn local_listener() -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    tokio::net::UnixListener,
+) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let endpoint = dir.path().join("ipc");
+    let listener = tokio::net::UnixListener::bind(&endpoint).unwrap();
+    (dir, endpoint, listener)
+}
+
 #[tokio::test]
 async fn local_client_uses_hello_and_correlates_out_of_order() {
     use crate::{AlephClient, CliConfig, CliError};
@@ -9,14 +23,7 @@ async fn local_client_uses_hello_and_correlates_out_of_order() {
     use tokio::{sync::oneshot, time::timeout};
 
     #[cfg(unix)]
-    let (_dir, endpoint, listener) = {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let endpoint = dir.path().join("ipc");
-        let listener = tokio::net::UnixListener::bind(&endpoint).unwrap();
-        (dir, endpoint, listener)
-    };
+    let (_dir, endpoint, listener) = local_listener();
     #[cfg(windows)]
     let (_dir, endpoint, account, mut stream) = {
         let dir = tempfile::tempdir().unwrap();
@@ -251,14 +258,10 @@ async fn local_client_delivers_live_events_only_when_requested() {
     use crate::AlephClient;
     use aleph_protocol::{JsonRpcRequest, JsonRpcResponse, StreamEvent};
     use serde_json::json;
-    use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
     use tokio::time::timeout;
 
-    let dir = tempfile::tempdir_in("/tmp").unwrap();
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let endpoint = dir.path().join("ipc");
-    let listener = tokio::net::UnixListener::bind(&endpoint).unwrap();
+    let (_dir, endpoint, listener) = local_listener();
     let hello_params = |features: serde_json::Value| {
         serde_json::from_value::<aleph_protocol::system_hello::HelloParams>(json!({
             "protocol": {"major": 1, "minor": 0},
@@ -372,12 +375,7 @@ async fn local_panel_voice_abort_uses_exact_wire_lane_and_timeout_retires_socket
     }
 
     #[cfg(unix)]
-    let (_dir, endpoint, listener) = {
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
-        let endpoint = dir.path().join("ipc");
-        let listener = tokio::net::UnixListener::bind(&endpoint).unwrap();
-        (dir, endpoint, listener)
-    };
+    let (_dir, endpoint, listener) = local_listener();
     #[cfg(windows)]
     let (_dir, endpoint, account, mut stream) = {
         let dir = tempfile::tempdir().unwrap();

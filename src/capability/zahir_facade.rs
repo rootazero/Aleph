@@ -23,9 +23,10 @@ use crate::capability::facade::{
     BackendLease, BackendSourceEvidence, CapabilityChange, CapabilityChangeStream,
     CapabilitySnapshot, Cursor, Reference, ResolveError, Scope, Zahir,
 };
+use crate::capability::owned_resource::OwnedDelta;
 use crate::capability::ownership::{
     BindingValidationError, CapturedBinding, LifetimeScope, OwnerGeneration, OwnerRef,
-    OwnershipTree, RegisterError, VisibilityScope,
+    OwnershipTree, RegisterError, RegistrationToken, VisibilityScope,
 };
 use crate::capability::policy_runtime::{
     CapabilityCallContext, ConstraintFactsSource, PolicyFactSourceKey, ResourceUse,
@@ -2038,7 +2039,7 @@ impl ZahirFacade {
             }
             Some(ResourceDescription {
                 descriptor: entry.descriptor.clone(),
-                contract: binding.contract,
+                contract: binding.contract.clone(),
                 source: binding.source.clone(),
                 status: None,
             })
@@ -2067,21 +2068,22 @@ impl ZahirFacade {
             && !entry.owned_resource_expired()
     }
 
+    /// Skip identical snapshots at the source. A retained-only delta publishes
+    /// routing changes without advancing the catalog. Do not re-enter either
+    /// registry from `publish`; the tree handle is for the new snapshot only.
     pub(crate) fn replace_owned_resources(
         &self,
-        previous: &[crate::capability::ownership::RegistrationToken],
-        registrations: Vec<crate::capability::owned_resource::OwnedResource>,
-        publish: impl FnOnce(&Arc<OwnershipTree>, &[crate::capability::ownership::RegistrationToken]),
-    ) -> Result<Vec<crate::capability::ownership::RegistrationToken>, String> {
-        if self.adapter.registry.is_closed() && !registrations.is_empty() {
+        delta: OwnedDelta<'_>,
+        publish: impl FnOnce(&Arc<OwnershipTree>, &[RegistrationToken]),
+    ) -> Result<Vec<RegistrationToken>, String> {
+        if self.adapter.registry.is_closed()
+            && (!delta.installing.is_empty() || !delta.retained.is_empty())
+        {
             return Err("Capability registry is closed".into());
         }
-        self.provider_adapter.registry.replace_owned_resources(
-            &self.tree,
-            previous,
-            registrations,
-            |bindings| publish(&self.tree, bindings),
-        )
+        self.provider_adapter
+            .registry
+            .replace_owned_resources(&self.tree, delta, |bindings| publish(&self.tree, bindings))
     }
 
     pub(crate) fn mount_sandbox(&self, sandbox: Arc<crate::sandbox::provider::SandboxProvider>) {
@@ -3786,19 +3788,38 @@ mod tests {
         use crate::gateway::network_access::registration;
         let (host, registry, tree) = host_parts(&[]);
         let old = host
-            .replace_owned_resources(&[], vec![registration()], |_, _| {})
+            .replace_owned_resources(
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &[],
+                    installing: vec![registration()],
+                },
+                |_, _| {},
+            )
             .unwrap();
         registry.close();
         let mut callbacks = 0;
         let error = host
-            .replace_owned_resources(&old, vec![registration(), registration()], |_, _| {
-                callbacks += 1
-            })
+            .replace_owned_resources(
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &old,
+                    installing: vec![registration(), registration()],
+                },
+                |_, _| callbacks += 1,
+            )
             .unwrap_err();
         assert_eq!(error, "Capability registry is closed");
         assert!(tree.registration_generation(&old[0]).is_some());
-        host.replace_owned_resources(&old, vec![], |_, _| callbacks += 1)
-            .unwrap();
+        host.replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &old,
+                installing: vec![],
+            },
+            |_, _| callbacks += 1,
+        )
+        .unwrap();
         assert_eq!(callbacks, 1);
         assert_eq!(tree.registration_generation(&old[0]), None);
     }

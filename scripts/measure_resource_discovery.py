@@ -13,13 +13,45 @@ import sys
 import time
 
 
+def delta_samples(text, path, candidate):
+    expected = {(str(size), mode, str(i)) for size in (1, 100, 1000)
+                for mode in ('noop', 'single', 'all', 'concurrent') for i in range(35)}
+    groups = {}
+    for line in re.findall(r'DELTA,[\w,]+', text):
+        _, size, mode, index, duration, read, builds, revisions, events, errors = line.split(',')
+        key = size, mode, index
+        if key not in expected:
+            raise ValueError(f'{path}: invalid provider sample {key}')
+        expected.remove(key)
+        changes = int(size) if mode == 'all' else int(mode != 'noop')
+        if int(errors) or (candidate and (int(builds), int(revisions), int(events)) !=
+                           (changes, changes, int(changes > 0))):
+            raise ValueError(f'{path}: unexpected provider turnover {line}')
+        if int(index) < 5:
+            continue
+        metrics = dict(update=int(duration), builds=int(builds), revisions=int(revisions),
+                       events=int(events), errors=int(errors))
+        if mode == 'concurrent':
+            metrics['three_reads'] = int(read)
+        for metric, value in metrics.items():
+            groups.setdefault(f'providers/{size}/{mode}/{metric}', []).append(value)
+    if expected:
+        raise ValueError(f'{path}: missing {len(expected)} provider samples')
+    return groups
+
+
 CASES = {'dense': 1000, 'sparse': 10, 'empty': 0, 'reader': 1000,
          'reader2': 1000, 'during_write': 1000, 'channels': 128}
 SAMPLES = range(5, 35)
 
 
-def samples(path, mounted=False):
-    return parse_matrix(path, path.read_text(), mounted, diagnostic=False)
+def samples(path, mounted=False, *, providers=False, candidate=False):
+    text = path.read_text()
+    result = parse_matrix(path, text, mounted, diagnostic=False, providers=providers)
+    if providers:
+        result.update(delta_samples(text, path, candidate))
+    return result
+
 
 def validate_wire_sizes(observations):
     """One revision number per owned row, identical payload otherwise."""
@@ -32,9 +64,9 @@ def validate_wire_sizes(observations):
         raise ValueError('inconsistent bytes for observed revision')
 
 
-def parse_matrix(path, text, mounted, diagnostic):
+def parse_matrix(path, text, mounted, diagnostic, *, providers=False):
     result = {}
-    expected_passes = 1 if mounted or diagnostic else 2
+    expected_passes = 1 if mounted or diagnostic else 2 + int(providers)
     summary = rf'^test result: ok\. {expected_passes} passed; 0 failed;'
     summary += r'(?: 0 ignored; 0 measured; \d+ filtered out; finished in [\d.]+s)?$'
     if (re.search(r'FAILED|panicked at|CONTROL,', text)
@@ -156,7 +188,7 @@ def compare(pairs, diagnostic=False):
         if diagnostic and name.endswith(('/bytes', '/rows')):
             continue  # Keep the diagnostic CSV schema stable after validating wire sizes.
         pooled = [[v for group in arm for v in group] for arm in (a, b)]
-        timing = not name.endswith(('/bytes', '/rows', '_bytes', '_count', '_hits', '_revision'))
+        timing = not name.endswith(('/bytes', '/rows', '_bytes', '_count', '_hits', '_revision', '/builds', '/events', '/revisions', '/errors'))
         tails = [sum(v > 2_000_000 for v in arm) if timing else '' for arm in pooled]
         rates = [''] * 4
         if name in ('reader/window', 'during_write/window'):
@@ -173,10 +205,12 @@ def compare(pairs, diagnostic=False):
                   statistics.median(x), statistics.median(y), ties, *rates, sep=',')
 
 
-def run(binary, path, mounted, diagnostic=False):
+def run(binary, path, mounted, diagnostic=False, *, providers=False):
     tests = ['mounted_contention'] if mounted else ['discovery_matrix']
     if not mounted and not diagnostic:
         tests.append('resource_timings')
+        if providers:
+            tests.append('provider_delta_matrix')
     with path.open('x+') as log:
         started = time.monotonic_ns()
         process = subprocess.Popen([binary, *tests, '--ignored', '--nocapture', '--test-threads=1'],
@@ -195,6 +229,9 @@ def run(binary, path, mounted, diagnostic=False):
 
 
 def alternate(args, parse, diagnostic=False):
+    providers = getattr(args, 'providers', False)
+    if providers and (args.mounted or diagnostic):
+        raise ValueError('provider deltas require the unmounted, uninstrumented matrix')
     if args.binaries:
         args.directory.mkdir(parents=True, exist_ok=False)
     pairs = []
@@ -205,13 +242,14 @@ def alternate(args, parse, diagnostic=False):
             path = args.directory / f'{index + 1}-{arm}.log'
             if args.binaries:
                 binary = args.binaries['ab'.index(arm)].resolve(strict=True)
-                run(binary, path, args.mounted, diagnostic)
+                run(binary, path, args.mounted, diagnostic, providers=providers)
             records = re.findall(rb'(?:DISCOVERY|WRITE|RESOURCE),[^\r\n]+', path.read_bytes())
             signature = hashlib.sha256(b'\n'.join(sorted(row.strip() for row in records))).digest()
             if signature in seen:
                 raise ValueError(f'{path}: duplicate run of {seen[signature]}')
             seen[signature] = path
-            pair[arm] = parse(path, args.mounted)
+            pair[arm] = (parse(path, args.mounted, providers=True, candidate=arm == 'b')
+                         if providers else parse(path, args.mounted))
             if args.binaries and 'during_write/observed_revision' not in pair[arm]:
                 raise ValueError(f'{path}: fresh runs require per-sample revisions')
         pairs.append(pair)
@@ -223,6 +261,7 @@ def arguments(description):
     parser.add_argument('directory', type=Path)
     parser.add_argument('--binaries', nargs=2, type=Path, metavar=('BASE', 'CANDIDATE'))
     parser.add_argument('--pairs', type=int, default=5)
+    parser.add_argument('--providers', action='store_true', help='Include the Search delta matrix')
     parser.add_argument('--mounted', action='store_true')
     args = parser.parse_args()
     if args.pairs < 5:

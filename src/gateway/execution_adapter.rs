@@ -6,7 +6,9 @@
 
 use crate::sync_primitives::Arc;
 
+use aleph_protocol::metrics::RunRegistration;
 use async_trait::async_trait;
+use std::collections::HashMap;
 
 use super::agent_instance::AgentInstance;
 use super::event_emitter::EventEmitter;
@@ -411,6 +413,11 @@ pub trait ExecutionAdapter: Send + Sync {
     /// adapter. Adapters without a revision still supply their current keys.
     fn running_sessions_snapshot(&self) -> (Option<u64>, Vec<String>) {
         (None, self.running_sessions())
+    }
+
+    /// Registry-backed adapters capture run identities and phases at one revision.
+    fn running_registrations_snapshot(&self) -> Option<(u64, HashMap<String, RunRegistration>)> {
+        None
     }
 
     /// The run currently in flight on ONE session key, if any.

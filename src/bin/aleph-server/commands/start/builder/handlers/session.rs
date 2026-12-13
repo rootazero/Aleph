@@ -4,23 +4,39 @@ use super::{
 
 // ─── register_session_handlers ───────────────────────────────────────────────
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::commands::start) fn register_session_handlers(
     server: &mut GatewayServer,
     session_store: &Arc<dyn alephcore::gateway::session_store::SessionStore>,
     raw_store: &Arc<dyn alephcore::memory::store::raw_memory::RawMemoryStore>,
     memory_runtime: &Arc<alephcore::memory::runtime::MemoryRuntime>,
     run_manager: Option<Arc<alephcore::gateway::handlers::agent::AgentRunManager>>,
+    approvals: Arc<alephcore::exec::ExecApprovalManager>,
+    questions: Arc<alephcore::clarification::ClarificationManager>,
     // `context.breakdown` reads the operator's per-provider `context_window`
     // override through it. Optional because the whole config handle is: the
     // model catalogue answers without it.
     app_config: Option<Arc<tokio::sync::RwLock<alephcore::Config>>>,
     daemon: bool,
 ) {
+    let activity = Arc::new(session_handlers::ActivitySources {
+        runs: run_manager.clone(),
+        approvals,
+        questions,
+    });
     register_handler!(
         server,
         "sessions.list",
-        session_handlers::handle_list_db,
-        session_store
+        session_handlers::handle_list_with_activity,
+        session_store,
+        activity
+    );
+    register_handler!(
+        server,
+        "sessions.acknowledge",
+        session_handlers::handle_acknowledge_db,
+        session_store,
+        server.event_bus()
     );
     register_handler!(
         server,

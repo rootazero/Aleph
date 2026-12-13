@@ -1625,3 +1625,30 @@ test("rpc_forwards_structured_error_data_and_preserves_generic_errors", async ()
     assert.deepEqual(await call, { error });
   }
 });
+test("Chat activity reports browser focus and visibility independently of voice", async () => {
+  const { player, env, events } = harness();
+  const page = new EventTarget();
+  let focused = false;
+  env.addEventListener = page.addEventListener.bind(page);
+  env.document = Object.assign(new EventTarget(), { visibilityState: "visible", hasFocus: () => focused });
+  const host = await createHost(player, env);
+  await host.call("aleph.connection", null);
+  const active = () => events.filter(({ name }) => name === "aleph.chat.foreground").at(-1)?.data;
+  assert.equal(active(), false);
+  focused = true;
+  page.dispatchEvent(new Event("focus"));
+  assert.equal(active(), true);
+  focused = false;
+  page.dispatchEvent(new Event("blur"));
+  assert.equal(active(), false);
+  assert.equal(events.some(({ name }) => name === "aleph.voice.visibility"), false);
+  env.document.visibilityState = "hidden";
+  focused = true;
+  page.dispatchEvent(new Event("focus"));
+  assert.equal(active(), false);
+  env.document.visibilityState = "visible";
+  env.document.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(active(), true);
+  page.dispatchEvent(new Event("pagehide"));
+  assert.equal(active(), false);
+});

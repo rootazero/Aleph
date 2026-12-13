@@ -117,6 +117,13 @@ impl ProviderHealth {
     /// fallback chain and the named-backend fan-out — shares one derivation
     /// of "does this count". Two call sites deciding that separately is how
     /// the same verb ends up with two answers.
+    pub(crate) fn inherit(&mut self, previous: &Self, names: impl Iterator<Item = String>) {
+        let prior = previous.lock();
+        self.lock().extend(
+            names.filter_map(|name| prior.get(&name).copied().map(|record| (name, record))),
+        );
+    }
+
     pub(crate) fn note_failure(&self, name: &str, error: &AlephError) {
         if !counts_against_health(error) {
             return;

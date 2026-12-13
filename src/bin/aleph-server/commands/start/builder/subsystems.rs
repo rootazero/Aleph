@@ -472,9 +472,10 @@ pub(in crate::commands::start) async fn initialize_channels(
     if let Err(error) = &feishu_outbox {
         tracing::error!(%error, "Could not install Feishu outbox policy");
     }
+    use aleph_protocol::channels::{FEISHU, IMESSAGE, WEBHOOK};
     for inst in &instances {
         let disabled = ChannelInstanceConfig::is_explicitly_disabled(&inst.config);
-        if inst.channel_type == "feishu" {
+        if inst.channel_type == FEISHU {
             if feishu_outbox.is_ok() {
                 let id = alephcore::gateway::channel::ChannelId::new(&inst.id);
                 let mut config = inst.config.clone();
@@ -490,7 +491,7 @@ pub(in crate::commands::start) async fn initialize_channels(
             }
             continue;
         }
-        if inst.channel_type == "webhook" {
+        if inst.channel_type == WEBHOOK {
             let id = alephcore::gateway::channel::ChannelId::new(&inst.id);
             let mut config = inst.config.clone();
             if !disabled {
@@ -507,7 +508,7 @@ pub(in crate::commands::start) async fn initialize_channels(
         if disabled {
             continue;
         }
-        if inst.channel_type == "imessage" {
+        if inst.channel_type == IMESSAGE {
             match serde_json::from_value::<IMessageConfig>(inst.config.clone()) {
                 Ok(imessage_config) => {
                     use alephcore::gateway::interfaces::imessage::config::Transport;

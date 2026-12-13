@@ -47,7 +47,7 @@ async fn mixed_catalog_matches_the_rpc_contract() {
         .into_iter()
         .find(|instance| instance.id == id)
         .expect("registered webhook instance");
-    let expected = [
+    let mut expected = vec![
         network_access::registration(),
         authorization::registration(),
         search(1, SPARSE),
@@ -59,8 +59,27 @@ async fn mixed_catalog_matches_the_rpc_contract() {
         ),
         channel::registration(),
     ];
+    let types = channel::supported_types();
+    let type_count = types.len();
+    expected.extend(types.into_iter().map(channel::type_registration));
+    expected.sort_by(|a, b| {
+        a.contract.order.cmp(&b.contract.order).then_with(|| {
+            a.registration()
+                .descriptor
+                .id
+                .name
+                .cmp(&b.registration().descriptor.id.name)
+        })
+    });
     let tokens = facade
-        .replace_owned_resources(&[], names.into(), |_, _| {})
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &[],
+                installing: names.into(),
+            },
+            |_, _| {},
+        )
         .unwrap();
     let response = describe_mounted(Some(json!(19)), Scope::default(), &host).await;
     assert_eq!(response.id, Some(json!(19)));
@@ -73,10 +92,13 @@ async fn mixed_catalog_matches_the_rpc_contract() {
     assert_eq!(resources.len(), expected.len());
     for (row, registration) in resources.iter().zip(expected) {
         let source = &registration.registration().descriptor;
-        let schema = registration.contract.schema;
+        let schema = registration.contract.schema.as_ref();
         let mut descriptor = wire_descriptor(source.clone());
         descriptor["revision"] = row.descriptor["revision"].clone();
         assert!(descriptor["revision"].as_u64().unwrap() > 0);
+        if let ResourceSource::Status(status) = &registration.source {
+            descriptor["provider_status"] = (**status).clone();
+        }
         if source.id == channel::instance_id(&id) {
             descriptor["provider_status"] =
                 json!({"channel_id": "mixed", "platform": "webhook", "state": "disabled"});
@@ -98,12 +120,20 @@ async fn mixed_catalog_matches_the_rpc_contract() {
         serde_json::from_value(after["capabilities"].clone()).unwrap();
     let (prefix, resources) = remaining.split_at(specials.len());
     assert_eq!(prefix, specials);
-    assert_eq!(resources.len(), 5);
+    assert_eq!(resources.len(), 5 + type_count);
     assert!(resources
         .iter()
-        .all(|row| row.descriptor["provider_status"].is_null()));
+        .all(|row| row.descriptor["provider_status"].is_null()
+            || row.descriptor["provider_status"]["configurable"] == true));
     facade
-        .replace_owned_resources(&tokens, vec![], |_, _| {})
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &tokens,
+                installing: vec![],
+            },
+            |_, _| {},
+        )
         .unwrap();
     host.close_and_await().await;
 }
@@ -185,7 +215,14 @@ async fn discovery_matrix() {
 async fn run_catalog(host: &ProjectionHost, providers: usize) {
     let facade = host.facade();
     let mut tokens = facade
-        .replace_owned_resources(&[], catalog(), |_, _| {})
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &[],
+                installing: catalog(),
+            },
+            |_, _| {},
+        )
         .unwrap();
     for (case, namespace, rows) in [
         ("dense", None, SIZE + providers),
@@ -220,7 +257,14 @@ async fn run_catalog(host: &ProjectionHost, providers: usize) {
                     barrier.wait();
                     let start = Instant::now();
                     let next = facade
-                        .replace_owned_resources(&tokens, batch, |_, _| {})
+                        .replace_owned_resources(
+                            OwnedDelta {
+                                retained: &[],
+                                retiring: &tokens,
+                                installing: batch,
+                            },
+                            |_, _| {},
+                        )
                         .unwrap();
                     let end = Instant::now();
                     let elapsed = (end - start).as_nanos();
@@ -264,7 +308,14 @@ async fn run_catalog(host: &ProjectionHost, providers: usize) {
         }
     }
     facade
-        .replace_owned_resources(&tokens, vec![], |_, _| {})
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &tokens,
+                installing: vec![],
+            },
+            |_, _| {},
+        )
         .unwrap();
 }
 

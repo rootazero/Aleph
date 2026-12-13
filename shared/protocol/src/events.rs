@@ -235,6 +235,9 @@ pub enum StreamEvent {
         total_tokens: u64,
     },
 
+    /// Invalidate only this viewer's sidebar entry. No run or transcript mutation.
+    SessionReceiptChanged { session_key: String },
+
     /// A conversation was renamed, deleted, or completed a run. The optional
     /// run id lets Panel listeners ignore run traffic when watching edits.
     SessionUpdated {
@@ -724,6 +727,7 @@ impl StreamEvent {
             // an empty run id is what every run-keyed consumer already treats
             // as "not mine".
             Self::ClarificationEnded { .. } => "",
+            Self::SessionReceiptChanged { .. } => "",
             Self::SessionUpdated { origin_run_id, .. } => origin_run_id.as_deref().unwrap_or(""),
             // Session-keyed for the same structural reason: the run that
             // produced this row belongs to somebody else, which is precisely

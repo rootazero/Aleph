@@ -140,8 +140,13 @@ fn migrate_generation_providers(cfg: &mut Config, vault: &SharedTokenManager) ->
     // Collect all provider names with their api_keys across categories to detect conflicts
     let mut name_to_keys: std::collections::HashMap<String, Vec<String>> =
         std::collections::HashMap::new();
+    // BYO entries are synthesized from voice_local, including their optional
+    // credential. They do not consume gen:* and must retain that source.
+    let uses_vault = |provider: &crate::GenerationProviderConfig| {
+        provider.provider_type != crate::LOCAL_PROVIDER_TYPE
+    };
     for providers in &categories {
-        for (name, provider) in providers.iter() {
+        for (name, provider) in providers.iter().filter(|(_, p)| uses_vault(p)) {
             if let Some(ref key) = provider.api_key {
                 if !key.is_empty() {
                     name_to_keys
@@ -169,37 +174,21 @@ fn migrate_generation_providers(cfg: &mut Config, vault: &SharedTokenManager) ->
         return 0;
     }
 
-    // We need to collect names first due to borrow checker
+    // Leave successful migrations empty in shared config. The registry reads
+    // the current vault input privately on each reconciliation.
     for providers in categories {
-        let names: Vec<String> = providers.keys().cloned().collect();
-        for name in names {
-            if let Some(provider) = providers.get_mut(&name) {
-                let vault_key = format!("gen:{name}");
-                let plaintext = provider.api_key.clone();
-                if let Some(ref key) = plaintext {
-                    if !key.is_empty() {
-                        match vault.store_secret(&vault_key, key) {
-                            Ok(_) => {
-                                provider.api_key = None;
-                                count += 1;
-                                tracing::info!(provider = %name, "Migrated generation provider api_key to vault");
-                            }
-                            Err(e) => {
-                                tracing::error!(provider = %name, error = %e, "Failed to store generation provider secret");
-                            }
-                        }
-                    }
+        for (name, provider) in providers.iter_mut().filter(|(_, p)| uses_vault(p)) {
+            let Some(key) = provider.api_key.as_deref().filter(|key| !key.is_empty()) else {
+                continue;
+            };
+            match vault.store_secret(&format!("gen:{name}"), key) {
+                Ok(()) => {
+                    provider.api_key = None;
+                    count += 1;
+                    tracing::info!(provider = %name, "Migrated generation provider api_key to vault");
                 }
-                // `GenerationProviderConfig::api_key` is `skip_serializing`, so
-                // the vault is the only durable home for the key. Restore the
-                // runtime copy from the vault — right after a migration, and
-                // on every later start where config.toml no longer carries
-                // the key at all. Without this the migration would leave the
-                // provider with no key for the generation factory to read.
-                if provider.api_key.is_none() {
-                    if let Some(secret) = super::resolve_vault_secret(&vault_key, vault) {
-                        provider.api_key = Some(secret);
-                    }
+                Err(e) => {
+                    tracing::error!(provider = %name, error = %e, "Failed to store generation provider secret");
                 }
             }
         }

@@ -121,36 +121,85 @@ pub(crate) fn search_provider_schema() -> &'static Value {
     &SCHEMA
 }
 
-pub(super) fn registrations(registry: &SearchRegistry) -> Vec<OwnedResource> {
+pub(super) const TYPES: &str = "aleph/search/types";
+pub(super) const FALLBACKS: &str = "aleph/search/fallbacks";
+
+pub(super) fn registrations(
+    registry: &SearchRegistry,
+    retained: &[RegistrationToken],
+    publish_types: bool,
+) -> Vec<OwnedResource> {
     static CONTRACT: LazyLock<ResourceContract> = LazyLock::new(|| {
         ResourceContract::operator(search_provider_schema(), ResourceOrder::Search)
     });
+    static TYPE: LazyLock<ResourceContract> = LazyLock::new(|| {
+        ResourceContract::operator(
+            &json!({"contract":"SearchProviderType","contract_version":1}),
+            ResourceOrder::Search,
+        )
+    });
+    static FALLBACK: LazyLock<ResourceContract> = LazyLock::new(|| {
+        ResourceContract::operator(
+            &json!({"contract":"SearchFallback","contract_version":1,"operation":"automatic"}),
+            ResourceOrder::Search,
+        )
+    });
+    let mut entries = Vec::new();
+    let retained: std::collections::HashSet<_> = retained
+        .iter()
+        .map(|t| {
+            let id = t.capability();
+            (id.namespace.as_str(), id.name.as_str())
+        })
+        .collect();
+    let mut add = |namespace: &str, name: &str, contract: &ResourceContract, status: Value| {
+        entries.push(OwnedResource::new(
+            CapabilityId {
+                namespace: namespace.into(),
+                name: name.into(),
+            },
+            contract,
+            ResourceSource::Status(Arc::new(status)),
+        ));
+    };
+    if publish_types {
+        for kind in super::ProviderFactoryRegistry::with_defaults().known_provider_types() {
+            add(
+                TYPES,
+                kind,
+                &TYPE,
+                json!({"provider_type":kind,"configurable":true}),
+            );
+        }
+    }
+    let automatic = super::registry::WEB_FETCH_FALLBACK_NAME;
+    if registry.has_web_fetch_fallback() && !retained.contains(&(FALLBACKS, automatic)) {
+        add(
+            FALLBACKS,
+            automatic,
+            &FALLBACK,
+            json!({"state":"ready","automatic_only":true}),
+        );
+    }
     let options = registry.default_options();
-    registry
+    for name in registry
         .provider_names()
-        .map(|name| {
-            // Capture only public configuration with its exact registration revision.
-            let provider = registry.get_provider(name).expect("registered provider");
-            let capabilities = provider.capabilities(&options);
-            let status = json!({
+        .filter(|name| !retained.contains(&(SEARCH_PROVIDER_NAMESPACE, *name)))
+    {
+        let provider = registry.get_provider(name).expect("registered provider");
+        let capabilities = provider.capabilities(&options);
+        add(
+            SEARCH_PROVIDER_NAMESPACE,
+            name,
+            &CONTRACT,
+            json!({
                 "provider_type": provider.name(),
                 "state": if provider.is_available() { "ready" } else { "unavailable" },
-                "supports": {
-                    "domain_filter": capabilities.domain_filter,
-                    "recency": capabilities.recency,
-                    "full_content": capabilities.full_content,
-                }
-            });
-            OwnedResource::new(
-                CapabilityId {
-                    namespace: SEARCH_PROVIDER_NAMESPACE.into(),
-                    name: name.to_owned(),
-                },
-                &CONTRACT,
-                ResourceSource::Search(Arc::new(status)),
-            )
-        })
-        .collect()
+                "supports": {"domain_filter": capabilities.domain_filter,"recency": capabilities.recency,"full_content": capabilities.full_content}
+            }),
+        );
+    }
+    entries
 }
 
 pub(super) struct BoundSearchProvider {
