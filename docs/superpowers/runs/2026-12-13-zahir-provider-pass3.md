@@ -2,13 +2,13 @@
 
 [设计 / Design](../specs/2026-12-13-zahir-provider-pass3-design.md) · [计划 / Plan](../plans/2026-12-13-zahir-provider-pass3.md) · [上轮结果 / Previous run](2026-12-12-zahir-provider-granularity.md)
 
-本轮交付修复了 Channel 写入成功后可能读不到有效实例、退役入口仍能发送、旧 Search 探测误标同名后端和 MCP 就绪连接继续访问已撤回子项的问题。**未达到 100 倍提速和生产代码减半。** 千项轮换含释放的中位数首轮降低 2.13%，复测升高 0.88%。密集双读的第二个编码线程在复测五对全部变慢。生产 Rust 从 24,828 行增至 26,226 行，增加 5.63%。保留正确性修复，撤回未通过验收的性能方案。
+本轮交付修复了 Channel 写入成功后可能读不到有效实例、退役入口仍能发送、旧 Search 探测误标同名后端和 MCP 就绪连接继续访问已撤回子项的问题。**未达到 100 倍提速和生产代码减半。** 千项轮换含释放的中位数首轮降低 2.13%，复测升高 0.88%，终审修正后再测升高 1.16%。密集双读的第二个编码线程在复测五对全部变慢。生产 Rust 从 24,828 行增至 26,226 行，增加 5.63%。保留正确性修复，撤回未通过验收的性能方案。
 
-This round fixes visibility after acknowledged Channel writes, retired dispatch, stale Search verification after recreation and revoked items on live MCP connections. **Neither the 100× speed target nor halving production code was achieved.** Median thousand-entry rotation including release fell 2.13% initially and rose 0.88% on repeat. The second dense reader encoded more slowly in all five repeat pairs. Production Rust grew 5.63% across the changed paths. Keep correctness fixes and reject the performance trials.
+This round fixes visibility after acknowledged Channel writes, retired dispatch, stale Search verification after recreation and revoked items on live MCP connections. **Neither the 100× speed target nor halving production code was achieved.** Median thousand-entry rotation including release fell 2.13% initially and rose 0.88% on repeat and 1.16% in the final check. The second dense reader encoded more slowly in all five repeat pairs. Production Rust grew 5.63% across the changed paths. Keep correctness fixes and reject the performance trials.
 
-基线 A 为开工时本地 main `9ff4ada520ed1d061d9ea7f287ae98c65710f50e`，含 `45f1641730`。以下试验分开标识。原始回执路径相对本工作树的 `.superpowers/pass3/`。每项计时使用本地合成数据，时间单位为毫秒。每组预热 5 次后保留 30 次，分位数取升序第 ceil(n×q) 项。同一组内的预热不计入样本。
+基线 A 为开工时本地 main `9ff4ada520ed1d061d9ea7f287ae98c65710f50e`，含 `45f1641730`。以下试验分开标识。原始回执路径相对本工作树的 `.superpowers/pass3/`。每项计时使用本地合成数据，时间单位为毫秒。除另行标注的 MCP 目录探针和真实传输外，每组预热 5 次后保留 30 次，分位数取升序第 ceil(n×q) 项。同一组内的预热不计入样本。
 
-A is the local main at start, including pass 2. The paths below refer to untracked evidence inside this checkout. The trials use synthetic fixtures. Times are in milliseconds. Each group discards five warmups and retains thirty observations. Quantiles use nearest rank. Keep the diagnostic runs, independent optimizations and integrated product comparisons separate.
+A is the local main at start, including pass 2. The paths below refer to untracked evidence inside this checkout. The trials use synthetic fixtures. Times are in milliseconds. Except for the separately specified MCP catalogue and live transport runs, each group discards five warmups and retains thirty observations. Quantiles use nearest rank. Keep the diagnostic runs, independent optimizations and integrated product comparisons separate.
 
 ## 发现与替换 / Discovery and replacement
 
@@ -115,9 +115,67 @@ The final review reproduced a legal repeated variable rejected across path and e
 | 036b531d2b + 回归用例 / regressions · candidateRed9b | 183 | 2 | 5 |
 | 修正后 / Fixed · candidate9 | 185 | 0 | 5 |
 
-首份 candidateRed9 夹具撤权时漏加服务器前缀，不计入对照。改用生产 item_id 后，旧实现分别在匹配器和真实工具调用到达模拟服务前失败。定向复审提出的保留字符与点号展开反例均先复现再通过。额外交叉检查八种运算符的 5,632 个合成组合，零不符。回执见 `candidateRed9b/relevant/`、`candidate9/relevant/`、`candidate9/delivery9/` 和 `logs/cross9`。此修正只影响 MCP 模板与测试，下述 B 的性能、真实双通道和拆分测试均保留原版本归属，未在修正后重跑这些矩阵。
+首份 candidateRed9 夹具撤权时漏加服务器前缀，不计入对照。改用生产 item_id 后，旧实现分别在匹配器和真实工具调用到达模拟服务前失败。定向复审提出的保留字符与点号展开反例均先复现再通过。额外交叉检查八种运算符的 5,632 个合成组合，零不符。回执见 `candidateRed9b/relevant/`、`candidate9/relevant/`、`candidate9/delivery9/` 和 `logs/cross9`。此修正只影响 MCP 模板与测试，下述 B 的性能、真实双通道和拆分测试均保留原版本归属，下节另列交付版本的实测。
 
-The first fixture omitted the server prefix during revocation and was excluded. With the production item ID, both the matcher and public read reproduced the regression before the fix. Follow-up cases covered reserved input and dotted labels. All 5,632 synthetic combinations across eight operators matched expectations. Performance pairs, live transports and split suites below refer to B before this MCP-only correction. They were not rerun for the correction.
+The first fixture omitted the server prefix during revocation and was excluded. With the production item ID, both the matcher and public read reproduced the regression before the fix. Follow-up cases covered reserved input and dotted labels. All 5,632 synthetic combinations across eight operators matched expectations. Performance pairs, live transports and split suites below refer to B before this MCP-only correction. See the separate delivery check below for the final code.
+
+## 交付版本复测 / Delivery revision check
+
+C 为终审修正 `5c7c886d09`。复用开工 A 的测量程序 `serial5d`，与 `candidate9` 串行交替五对，CPU 4、5，双方都执行相同断言。`trial9/` 包含十份原始日志，70,200 个观测值中含 4,500 个响应摘要。独立复算与 219 项汇总一致。采样期间未观测到 Cargo 或 rustc，但主机有其他负载。完整分布见[矩阵](2026-12-13-zahir-provider-pass3-matrix.csv)中的 `trial9`。表中胜数按每对的中位数计算。
+
+C includes the final MCP fix. Five serial AB/BA pairs used the same assertions on CPUs 4 and 5. Independent recalculation matched all 219 metrics from 70,200 observations including 4,500 wire digests. No compiler appeared during polling, though the host had other activity. Wins count pairs with a lower C median.
+
+| 场景 / Case (ms) | A p50 | C p50 | A p95 | C p95 | C 胜 / Wins |
+|---|---:|---:|---:|---:|---:|
+| sparse/describe | 0.1357 | 0.1536 | 0.2223 | 0.2065 | 1/5 |
+| dense/describe | 6.2675 | 6.2347 | 9.1746 | 9.3767 | 2/5 |
+| channels/describe | 2.1650 | 2.1076 | 3.7522 | 3.0866 | 2/5 |
+| reader2/serialize | 14.3388 | 15.8711 | 27.1599 | 21.1621 | 2/5 |
+| during_write/replace | 13.8945 | 13.0543 | 23.9319 | 22.3129 | 3/5 |
+| providers/100/all/update_and_release | 473.5716 | 452.8384 | 510.5848 | 503.5336 | 4/5 |
+| providers/1000/noop/update_and_release | 13.9715 | 13.5214 | 17.7880 | 17.7652 | 5/5 |
+| providers/1000/route/update_and_release | 17.1002 | 15.9358 | 21.1164 | 20.5192 | 5/5 |
+| providers/1000/single/update_and_release | 23.0342 | 21.8637 | 26.4476 | 26.4754 | 4/5 |
+| providers/1000/all/update_and_release | 4553.8696 | 4606.5119 | 4852.8751 | 4962.3946 | 1/5 |
+| providers/1000/concurrent/three_reads | 8.9444 | 9.3229 | 16.4663 | 16.5234 | 3/5 |
+
+106 个耗时指标均未达到 100 倍。千项全换含释放中位数增加 1.16%，只有一对更快。第二个读者的序列化中位数上升，p95 下降。按预设标准，本组没有稳定回退。只有百项重放的释放、千项重放的更新和更新加释放三项通过单轮收益门槛，与前两组的通过项没有交集。千项重放的两个指标重叠，不能累加。进程 CPU 时间中位数 197.46 → 196.13 秒，峰值 RSS 1,438,876 → 1,465,028 KiB。
+
+None of the 106 timing metrics reached 100×. Full rotation of 1,000 entries including release rose 1.16% at the median. The second reader had a higher median serialization time and lower p95. No regression met the stability criterion in this run. Only the release phase of 100-entry replay and two overlapping measures of 1,000-entry replay passed the single-run gain criteria. None qualified in either earlier run. Median process CPU time fell from 197.46 to 196.13 seconds and peak RSS increased from 1,438,876 to 1,465,028 KiB.
+
+### 最终双通道与原生测试 / Final transports and native tests
+
+A 和 C 各先跑五轮，再追加十轮 AB/BA 交替冷启动，每轮在同一个 Core 上依次验证离线 IPC、并发 IPC 和 WebSocket、关闭网络后继续 IPC。每侧共 600 组操作员结果一致，成员受限条目和上游连接均为零。每端各 15 次创建和 15 次删除后首读全对，未重试。两侧 Search 目录的 Desktop 和 Gateway 检查均通过。C 的原生协议 460 项、服务生命周期 2 项、投影 8 项全部通过。定向程序再次通过 185 项，模板组合再次通过 5,632 项。拆分测试仍归属 B。C 的定向程序包含 B 三组中所有同名 `mcp::` 测试。
+
+Each revision ran five cold starts and ten more in alternating order. All 600 operator comparisons per revision agreed, with no restricted member rows or upstream connections. Each transport returned the correct first response after all 15 creations and 15 deletions. Both Search catalogue checks passed on each side. C passed 460 native protocol, two server lifecycle and eight projection tests, plus a rerun of 185 focused tests and 5,632 synthetic cases. The extended suites remain specific to B. All their MCP test names are included in the C focused binary.
+
+| [首读 / First read](2026-12-13-zahir-provider-pass3-first.csv) p50 (ms) | A × 5 | C × 5 | A × 10 | C × 10 |
+|---|---:|---:|---:|---:|
+| 创建 / Create IPC | 7.6446 | 5.7037 | 8.3794 | 4.3621 |
+| 创建 / Create Gateway | 8.9630 | 3.2476 | 7.9753 | 3.4798 |
+| 删除 / Delete IPC | 4.1634 | 6.4738 | 4.6984 | 5.6563 |
+| 删除 / Delete Gateway | 3.1342 | 40.6797 | 2.8046 | 3.3833 |
+
+删除后的 Gateway 首读至少 40 ms 的次数，首组 A 为 1/5、C 为 3/5，复测 A 为 0/10、C 为 2/10。40 ms 是观察后选取的描述界限。复测未重现中位数跳升，但仍有慢请求。客户端计时无法归因。独立 Channel RPC 每侧每档 200 次，0、1、16、128 项的响应字节分别为 30、663、10,179、81,327，双方相同。p95 毫秒依次为 A 1.9061、2.4958、5.0763、13.9454，C 3.1553、3.2388、4.9743、14.0112。
+
+Gateway reads after deletion took at least 40 ms in 1/5 vs 3/5 first runs and 0/10 vs 2/10 repeats. This descriptive cutoff was selected after observing the data. The median spike did not recur, but slow responses remain unexplained. Separate Channel RPC runs used 200 requests per size and revision. Response sizes matched at all four sizes.
+
+### MCP 目录 / MCP catalogue
+
+[既有探针](../../../qa/mcp_provider/zahir_catalog_probe.rs)在每组每侧预热 16 批、保留 101 批。发布每批一次，其他操作在条目少于 100 时每批 16 次，其余每批一次。下表取每个进程批均耗时的中位数，再取五个进程的中位数。[逐对数据](2026-12-13-zahir-provider-pass3-catalog.csv)中 p95 同样取五个进程各自 p95 的中位数，单位纳秒。各进程断言目录大小、命中、未命中、有效及过期租约。该探针不计 URI 派发和上游耗时。
+
+The probe discards 16 batches and retains 101. Publication runs once per batch. Other operations run 16 times per batch below 100 entries and once otherwise. The CSV gives the median of five process-level quantiles in nanoseconds per operation. The probe asserts result counts, hits, misses and live and stale leases. It excludes URI dispatch and upstream latency.
+
+| 千项 / 1,000 entries, p50 (ms) | A 先 / A starts | C | A 复测 / C starts | C |
+|---|---:|---:|---:|---:|
+| 1 个服务发布 / Publish, 1 server | 12.7606 | 15.9099 | 15.7223 | 15.4951 |
+| 1 个服务发现 / Describe, 1 server | 2.6016 | 2.6337 | 2.5822 | 2.5976 |
+| 4 个服务发布 / Publish, 4 servers | 16.1349 | 15.6852 | 15.0543 | 15.3752 |
+| 4 个服务发现 / Describe, 4 servers | 2.7129 | 2.6439 | 2.7279 | 2.6335 |
+
+首组汇总脚本误判小目录发布批次，修正后复用同一份成功日志。反向汇总最初假定 A 先运行，修正后从头跑完独立五对。交替顺序的两组发布中位数变化方向相反。单服务发布 p95 首组五对均变慢，复测三对变慢。保留两组分布，不作稳定收益判断。
+
+The first aggregation initially misclassified publication batch size. Reprocessing used the same successful log. The reverse-order aggregator initially assumed A ran first. Its replacement ran five fresh pairs. Publication medians changed direction on repeat. Single-server publication p95 rose in all five initial pairs and three repeat pairs. No stable gain is inferred.
 
 ## 终审前产品对照 / Integrated comparison
 
@@ -176,7 +234,7 @@ Each run contains 106 timing metrics. The largest median A/B ratios were 1.3322 
 
 A speed claim requires all paired medians lower, disjoint ranges, non-increasing pooled p95, protected paths intact and a successful repeat. Only two thousand-entry update metrics cleared the numerical checks initially. Neither repeated. The second dense reader’s encoding regressed in every repeat pair. The median ranges overlapped in the first run. Each side returned 1,000 rows and 428,866 bytes with matching digests. Encoding starts after discovery. A barrier aligns starts without establishing completion order. The data do not isolate a lock, scheduling effect or authorization check as the cause. Retain the demonstrated correctness fixes without claiming a performance gain.
 
-## 真实传输 / Live transports
+## 终审前真实传输 / Pre-review live transports
 
 每侧五次独立 Core 冷启动。Desktop IPC 在网络关闭时可用。由 IPC 启用网络，再配对 Gateway WebSocket。每轮 40 组并发读取，随后关闭网络并复核 IPC。另跑两条 Search 目录脚本。/ Five independent offline starts per side. IPC enabled the network and paired the WebSocket. Forty comparisons per cycle preceded network shutdown and another IPC read. Both Search catalogue scripts ran separately.
 
@@ -216,9 +274,9 @@ A speed claim requires all paired medians lower, disjoint ranges, non-increasing
 
 Runs overlap and must not be summed. Both native servers and Desktop IPC clients built. The 19 GiB host stopped both full Core test builds and the wider single filtered build below the 2 GiB reserve. Neither arm completed the entire library suite. Split builds reuse Cargo arguments and dependencies, disabling unrelated test attributes in disposable copies. The comparison checked all 33 changed source paths for other edits. Extended splits cover B only. Hosted CI did not run.
 
-candidateRed8 的两例红测分别为 `saved_probe_survives_unrelated_config_patch` 和 `template_operators_cannot_claim_other_paths`。前者要求无关设置变动不能使同一对象的探测失效，后者检查重复模板变量的合法边界。加入了长串、编码、同名服务器和公开工具调用的回归。更多证据见 `candidateRed8/relevant/receipt.json`、`candidate8/relevant/receipt.json` 和各拆分目录的 `extended/summary.json`。各目录的 `ignored-list` 记录逐项忽略名。标记忽略的三项基准另在配对实验执行。保留独立 MCP 计时、真实账户和需要已安装配套程序的环境限制。
+candidateRed8 的两例红测分别为 `saved_probe_survives_unrelated_config_patch` 和 `template_operators_cannot_claim_other_paths`。前者要求无关设置变动不能使同一对象的探测失效，后者检查重复模板变量的合法边界。加入了长串、编码、同名服务器和公开工具调用的回归。更多证据见 `candidateRed8/relevant/receipt.json`、`candidate8/relevant/receipt.json` 和各拆分目录的 `extended/summary.json`。各目录的 `ignored-list` 记录逐项忽略名。标记忽略的三项基准另在配对实验执行。MCP 目录计时在交付复测中单列。真实账户和依赖已安装配套程序的用例仍未覆盖。
 
-The two red cases checked unrelated config edits during a Search probe and legal variable boundaries during MCP resource admission. Regression coverage includes long strings, encoding, server prefixes and public invocation. The receipts above record results by name. Three ignored benchmarks ran separately in paired trials. A standalone MCP benchmark, real-account cases and installed companion scenarios are outside those trials.
+The two red cases checked unrelated config edits during a Search probe and legal variable boundaries during MCP resource admission. Regression coverage includes long strings, encoding, server prefixes and public invocation. The receipts above record results by name. Three ignored benchmarks ran separately in paired trials. The final check reports the standalone MCP catalogue benchmark separately. Real-account and installed companion scenarios remain outside coverage.
 
 ## 审计与索引 / Audits and index
 
@@ -247,7 +305,7 @@ The locator now points to consistent reads, dispatch and delayed probes. Archite
 | 测试模块 / Test modules | 21,891 | 23,415 | 1,543 | 19 | 0 | 1,524 |
 | 探针 / Probes | 499 | 786 | 377 | 90 | 0 | 287 |
 | 脚本 / Scripts | 764 | 2,816 | 2,220 | 168 | 0 | 2,052 |
-| 文档 / Docs | 10,519 | 12,761 | 2,244 | 2 | 0 | 2,242 |
+| 文档 / Docs | 10,519 | 13,210 | 2,693 | 2 | 0 | 2,691 |
 | 其他 / Other | 24 | 26 | 2 | 0 | 0 | 2 |
 
 [实例快照](../../../src/gateway/channel_registry/instances.rs)的三行从生产移入测试。最大两项生产净增是发布确认 397 行、MCP 准入与模板处理 445 行。T11 复用撤回和分组净删 11 行，未抵消新增。旧的 `finish_legacy_operation` 和 `release_legacy_operation` 由持有预约的 [drive_legacy](../../../src/gateway/channel_registry.rs) 接替。`next_generation` 合入来源受检序号。[Search 探测](../../../src/gateway/handlers/search_config/test.rs)不再通过 `saved_backend` 另取一次配置。旧 Browser 短路、连接器共享和并行试验均未进入生产。
@@ -265,6 +323,8 @@ git log --reverse --oneline 9ff4ada520..HEAD
 
 ## 复跑与限制 / Reproduction and limitations
 
+默认复跑交付版 C，设置 `CANDIDATE_SHA=2c1e2e7ef0` 可重现终审前的 B。 / The candidate slot defaults to C. Set `CANDIDATE_SHA=2c1e2e7ef0` for B.
+
 在本工作树根目录执行。以下命令在新目录构建原生完整测试程序，需要足够内存。另见[计划](../plans/2026-12-13-zahir-provider-pass3.md)中的串行降级、私有环境和真实目录步骤。A 测量检出仅比开工版增加本轮夹具和文档。先完成两侧构建。用系统实际允许的两个独立 CPU 替换 4、5。 / Run at this worktree root on a host with enough memory for native library tests. The baseline fixture revision leaves the baseline product intact. Complete both builds before measuring. Choose two available physical cores. The plan also describes the focused fallback and separate live catalogue checks.
 
 ```bash
@@ -276,7 +336,7 @@ mkdir -p .superpowers
 run=$(mktemp -d "$PWD/.superpowers/pass3-rerun-XXXXXXXX")
 for side in A B; do
   sha=a4e4eee07f
-  if [[ $side == B ]]; then sha=2c1e2e7ef0; fi
+  if [[ $side == B ]]; then sha=${CANDIDATE_SHA:-5c7c886d09}; fi
   mkdir -p "$run/$side" "$run/home-$side" "$run/tmp-$side"
   git archive "$sha" | tar -xm -C "$run/$side"
   (
