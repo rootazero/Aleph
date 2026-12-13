@@ -28,7 +28,10 @@ pub(crate) mod binding;
 pub(crate) mod capability;
 mod instances;
 mod publication;
-pub(crate) use publication::{ChannelPublishError, ChannelPublisher, ChannelRevision};
+pub(crate) use publication::{
+    confirm_channel_rpc, confirmed_write, publication_deadline, ChannelPublishError,
+    ChannelPublisher, ChannelRevision,
+};
 #[cfg(test)]
 mod resource_matrix;
 #[cfg(test)]
@@ -1189,11 +1192,14 @@ impl ChannelRegistry {
         matches!(field, "app_secret" | "verification_token" | "encrypt_key").then_some(id)
     }
 
-    pub(crate) async fn refresh_feishu_after_secret_change(self: &Arc<Self>, key: &str) {
+    pub(crate) async fn refresh_feishu_after_secret_change(
+        self: &Arc<Self>,
+        key: &str,
+    ) -> Result<(), &'static str> {
         let (Some(id), Some((config, _, _))) =
             (Self::channel_secret_alias(key), &self.feishu_source)
         else {
-            return;
+            return Ok(());
         };
         {
             let mut saved = config.write().await;
@@ -1203,13 +1209,24 @@ impl ChannelRegistry {
                 .and_then(|value| crate::ChannelInstanceConfig::declared_type(id, value))
                 != Some("feishu")
             {
-                return;
+                return Ok(());
             }
             saved.advance_feishu_activation(id);
         }
-        for (id, reason) in self.refresh_feishu_providers(Some(id)).await {
+        let failures = confirmed_write(
+            Some(self.clone()),
+            self.refresh_feishu_providers(Some(id)),
+            |errors| errors.is_empty(),
+        )
+        .await
+        .map_err(|error| error.message())?;
+        if failures.is_empty() {
+            return Ok(());
+        }
+        for (id, reason) in failures {
             warn!(channel = %id, %reason, "Feishu provider reconciliation after vault change failed");
         }
+        Err("Credential persisted but Feishu reconciliation failed")
     }
 
     pub(crate) async fn refresh_feishu_providers(
@@ -2035,9 +2052,11 @@ impl ChannelRegistry {
     ) -> ChannelResult<()> {
         let registry = self.clone();
         let id = id.clone();
-        tokio::spawn(async move { registry.apply_webhook_activation(&id).await })
-            .await
-            .map_err(|error| ChannelError::Internal(error.to_string()))?
+        tokio::spawn(publication::activation(async move {
+            registry.apply_webhook_activation(&id).await
+        }))
+        .await
+        .map_err(|error| ChannelError::Internal(error.to_string()))?
     }
 
     async fn apply_webhook_activation(self: &Arc<Self>, id: &ChannelId) -> ChannelResult<()> {
@@ -2107,11 +2126,11 @@ impl ChannelRegistry {
     ) -> ChannelResult<()> {
         let registry = self.clone();
         let id = id.clone();
-        tokio::spawn(async move {
+        tokio::spawn(publication::activation(async move {
             registry
                 .apply_webhook_config(&id, expected.as_ref(), config, install_policy)
                 .await
-        })
+        }))
         .await
         .map_err(|error| ChannelError::Internal(error.to_string()))?
     }

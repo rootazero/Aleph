@@ -125,6 +125,7 @@ impl ChannelInstanceDeclarations {
                 })
             });
         if unchanged {
+            self.publication.capture_write();
             return false;
         }
         // A persisted withdrawal cannot be rolled back, even on exhaustion.
