@@ -36,6 +36,7 @@ struct Manifest {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Platforms {
     #[serde(rename = "macos-aarch64")]
     macos: Asset,
@@ -101,6 +102,9 @@ impl Platform {
         ];
         if self == Self::Mac {
             members.push((PeerRole::Helper, format!("{provider}/AlephBridge")));
+        }
+        if self == Self::Linux {
+            members.push((PeerRole::Helper, "Aleph/aleph-shell-identity".into()));
         }
         members
     }
@@ -281,7 +285,10 @@ fn read_members(
             )?;
         }
     }
-    if members.len() != expected.len() {
+    if expected.iter().any(|(role, _)| {
+        (platform != Platform::Linux || *role != PeerRole::Helper)
+            && !members.iter().any(|member| member.role == *role)
+    }) {
         return Err(invalid);
     }
     Ok(members)

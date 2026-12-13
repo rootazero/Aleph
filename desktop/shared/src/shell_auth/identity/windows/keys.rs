@@ -260,3 +260,17 @@ fn append_der_integer(der: &mut Vec<u8>, raw: &[u8]) -> Result<(), IdentityError
     der.extend_from_slice(value);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_auth_identity_windows_converts_unsigned_cng_scalars_to_canonical_der() {
+        let mut der = Vec::new();
+        append_der_integer(&mut der, &[0, 0x80, 0x25]).unwrap();
+        append_der_integer(&mut der, &[0, 0x7f, 0x25]).unwrap();
+        assert_eq!(der, [2, 3, 0, 0x80, 0x25, 2, 2, 0x7f, 0x25]);
+        assert_eq!(append_der_integer(&mut der, &[0; 32]), Err(INVALID));
+    }
+}

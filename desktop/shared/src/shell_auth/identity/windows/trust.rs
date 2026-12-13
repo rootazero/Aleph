@@ -36,8 +36,15 @@ const INVALID: IdentityError = IdentityError::InstallUntrusted;
 
 pub(super) enum Object {
     Process,
-    Directory,
+    InstallDirectory,
+    AncestorDirectory,
     Image,
+}
+
+impl Object {
+    fn directory(&self) -> bool {
+        matches!(self, Self::InstallDirectory | Self::AncestorDirectory)
+    }
 }
 
 pub(super) fn trusted_image(path: &Path) -> Result<File, IdentityError> {
@@ -56,7 +63,14 @@ pub(super) fn trusted_image(path: &Path) -> Result<File, IdentityError> {
         .collect();
     let mut protected_parents = Vec::with_capacity(ancestors.len());
     for ancestor in ancestors.into_iter().rev() {
-        protected_parents.push(open_protected(ancestor, Object::Directory)?);
+        // Standard volume roots can allow creating unrelated child directories.
+        // Only paths inside the installation must also deny child creation.
+        let kind = if ancestor.starts_with(base.join("Aleph")) {
+            Object::InstallDirectory
+        } else {
+            Object::AncestorDirectory
+        };
+        protected_parents.push(open_protected(ancestor, kind)?);
     }
     let file = open_protected(path, Object::Image)?;
     authenticode(path, &file)?;
@@ -83,7 +97,7 @@ fn open_protected(path: &Path, kind: Object) -> Result<File, IdentityError> {
         .map_err(|_| INVALID)?;
     let attrs = file_info(&file)?.dwFileAttributes;
     if attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
-        || (attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0) != matches!(kind, Object::Directory)
+        || (attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0) != kind.directory()
     {
         return Err(INVALID);
     }
@@ -127,7 +141,8 @@ pub(super) fn protected(handle: HANDLE, kind: Object) -> Result<(), IdentityErro
     let mutation = ownership
         | match kind {
             Object::Process => 0x2bfb, // Terminate, thread creation, VM access, duplication and process settings.
-            Object::Directory => 0x156, // Child creation, deletion and metadata mutation.
+            Object::InstallDirectory => 0x156, // Child creation, deletion and metadata mutation.
+            Object::AncestorDirectory => 0x150, // Child deletion and metadata mutation.
             Object::Image => 0x116,    // File data and metadata mutation.
         };
     let count = unsafe { (*acl).AceCount };

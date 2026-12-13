@@ -113,3 +113,38 @@ fn shell_auth_identity_release_signature_binds_domain_and_every_byte() {
     );
     assert!(VerifiedRelease::verify(manifest, signature.as_bytes(), b"test archive").is_err());
 }
+
+#[test]
+fn shell_auth_identity_linux_release_without_broker_withholds_its_member_proof() {
+    let archive = |broker: bool| {
+        let gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut tar = tar::Builder::new(gzip);
+        for (role, path) in Platform::Linux.members("1.2.3") {
+            if role == PeerRole::Helper && !broker {
+                continue;
+            }
+            let mut header = tar::Header::new_gnu();
+            header.set_mode(0o755);
+            header.set_size(path.len() as u64);
+            tar.append_data(&mut header, &path, path.as_bytes())
+                .unwrap();
+        }
+        tar.into_inner().unwrap().finish().unwrap()
+    };
+    let path = Path::new("/opt/Aleph/aleph-shell-identity");
+    for included in [false, true] {
+        let bytes = archive(included);
+        let release = VerifiedRelease {
+            archive: sha256(&bytes),
+            members: read_members(Platform::Linux, "1.2.3", &bytes).unwrap(),
+        };
+        assert_eq!(
+            release.check_member(PeerRole::Helper, path, &b"Aleph/aleph-shell-identity"[..]),
+            if included {
+                Ok(Path::new("/opt").into())
+            } else {
+                Err(IdentityError::ReleaseUnverified)
+            }
+        );
+    }
+}

@@ -1,12 +1,16 @@
 use std::fs::{self, File};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::net::UnixStream;
+use std::os::unix::{fs::MetadataExt, net::UnixStream};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use zbus::blocking::{Connection, Proxy, connection::Builder};
 use zbus::zvariant::OwnedObjectPath;
 
-use super::{IdentityError, Observation, PeerRole, VerifiedRelease, unix};
+use super::{IdentityError, Observation, PeerRole, VerifiedRelease, fingerprint, unix};
+
+mod broker;
+pub(super) use broker::{Key, Scope};
 
 const SO_PEERPIDFD: i32 = 77;
 const FS_IOC_MEASURE_VERITY: libc::c_ulong = 0xc004_6686;
@@ -37,6 +41,7 @@ impl Endpoint {
     ) -> Result<Observation, IdentityError> {
         let invalid = IdentityError::EndpointUnverified;
         self.check_connection()?;
+        initial_namespaces()?;
         let uid = unsafe { libc::getuid() };
         let credentials: libc::ucred =
             unix::socket_option(&self.socket, libc::SOL_SOCKET, libc::SO_PEERCRED)?;
@@ -50,16 +55,32 @@ impl Endpoint {
         {
             return Err(invalid);
         }
-        let install_root = verified_process(release, local, local_pid, uid)?;
-        let remote_root = verified_process(release, remote, remote_pid, uid)?;
+        let (local_process, install_root) = verified_process(release, local, local_pid, uid)?;
+        let (peer_process, remote_root) = verified_process(release, remote, remote_pid, uid)?;
         if install_root != remote_root || install_root != Path::new("/opt") {
             return Err(IdentityError::InstallUntrusted);
         }
-        desktop(local_pid, remote_pid, uid)?;
+        let login = desktop(local_pid, remote_pid, uid)?;
+        let (linux, account, session) =
+            broker::observe_desktop(release, &self.socket, login, local, remote)?;
+        if running_process(local_pid)? != local_process
+            || running_process(remote_pid)? != peer_process
+        {
+            return Err(invalid);
+        }
         self.check_connection()?;
-        // logind's LockedHint is writable by the graphical session owner. The installed,
-        // independently authenticated lock/account and polkit broker must establish these facts.
-        Err(IdentityError::PlatformUnavailable)
+        Ok(Observation {
+            local_process,
+            peer_process,
+            install_root,
+            account,
+            session,
+            linux,
+        })
+    }
+
+    pub(super) fn socket(&self) -> &UnixStream {
+        &self.socket
     }
 
     fn check_connection(&self) -> Result<(), IdentityError> {
@@ -81,8 +102,9 @@ fn verified_process(
     role: PeerRole,
     pid: u32,
     uid: u32,
-) -> Result<PathBuf, IdentityError> {
+) -> Result<([u8; 32], PathBuf), IdentityError> {
     let invalid = IdentityError::ImageUnverified;
+    let start = process_id(pid)?;
     let proc = PathBuf::from(format!("/proc/{pid}"));
     let exe = proc.join("exe");
     let status = fs::read_to_string(proc.join("status")).map_err(|_| invalid)?;
@@ -105,28 +127,65 @@ fn verified_process(
     if unix::image_id(&installed)? != mapped_id {
         return Err(invalid);
     }
+    verify_verity(&installed)?;
+    let root = release.check_member(role, &path, &mapped)?;
+    if unix::image_id(&File::open(&exe).map_err(|_| invalid)?)? != mapped_id
+        || process_id(pid)? != start
+    {
+        return Err(invalid);
+    }
+    let identity = process_fingerprint(pid, start, mapped_id);
+    Ok((identity, root))
+}
+
+fn running_process(pid: u32) -> Result<[u8; 32], IdentityError> {
+    let start = process_id(pid)?;
+    let mapped =
+        File::open(format!("/proc/{pid}/exe")).map_err(|_| IdentityError::EndpointUnverified)?;
+    Ok(process_fingerprint(pid, start, unix::image_id(&mapped)?))
+}
+
+fn process_fingerprint(pid: u32, start: u64, mapped: (u64, u64)) -> [u8; 32] {
+    fingerprint(
+        "linux-process",
+        &[
+            &pid.to_be_bytes(),
+            &start.to_be_bytes(),
+            &mapped.0.to_be_bytes(),
+            &mapped.1.to_be_bytes(),
+        ],
+    )
+}
+
+fn process_id(pid: u32) -> Result<u64, IdentityError> {
+    let invalid = IdentityError::EndpointUnverified;
+    let status = fs::read_to_string(format!("/proc/{pid}/stat")).map_err(|_| invalid)?;
+    // The process name may contain spaces or parentheses, so parse after the final ')'.
+    let (_, fields) = status.rsplit_once(") ").ok_or(invalid)?;
+    let mut fields = fields.split_ascii_whitespace();
+    if matches!(fields.next(), None | Some("Z" | "X" | "x")) {
+        return Err(invalid);
+    }
+    fields
+        .nth(18)
+        .and_then(|value| value.parse().ok())
+        .filter(|value| *value != 0)
+        .ok_or(invalid)
+}
+
+fn verify_verity(file: &File) -> Result<(), IdentityError> {
     let mut measurement = VerityDigest {
         algorithm: 0,
         size: 64,
         digest: [0; 64],
     };
     // fs-verity verifies pages through the kernel for this pinned executable inode.
-    if unsafe {
-        libc::ioctl(
-            installed.as_raw_fd(),
-            FS_IOC_MEASURE_VERITY,
-            &mut measurement,
-        )
-    } != 0
+    if unsafe { libc::ioctl(file.as_raw_fd(), FS_IOC_MEASURE_VERITY, &mut measurement) } != 0
         || !matches!((measurement.algorithm, measurement.size), (1, 32) | (2, 64))
     {
         return Err(IdentityError::InstallUntrusted);
     }
-    let root = release.check_member(role, &path, &mapped)?;
-    if unix::image_id(&File::open(&exe).map_err(|_| invalid)?)? != mapped_id {
-        return Err(invalid);
-    }
-    Ok(root)
+    Ok(())
 }
 
 #[repr(C)]
@@ -136,7 +195,31 @@ struct VerityDigest {
     digest: [u8; 64],
 }
 
+fn initial_namespaces() -> Result<(), IdentityError> {
+    // nsfs reserves these inode numbers for the kernel's initial user and PID namespaces.
+    const INITIAL: [(&str, u64); 2] = [
+        ("/proc/self/ns/user", 0xefff_fffd),
+        ("/proc/self/ns/pid", 0xefff_fffc),
+    ];
+    let unavailable = IdentityError::PlatformUnavailable;
+    for (path, inode) in INITIAL {
+        let namespace = File::open(path).map_err(|_| unavailable)?;
+        let mut statfs = std::mem::MaybeUninit::<libc::statfs>::uninit();
+        if unsafe { libc::fstatfs(namespace.as_raw_fd(), statfs.as_mut_ptr()) } != 0
+            || unsafe { statfs.assume_init() }.f_type != libc::NSFS_MAGIC
+            || namespace.metadata().map_err(|_| unavailable)?.ino() != inode
+        {
+            return Err(unavailable);
+        }
+    }
+    Ok(())
+}
+
 fn system_bus() -> Result<Connection, IdentityError> {
+    system_bus_with_timeout(Duration::from_secs(2))
+}
+
+fn system_bus_with_timeout(timeout: Duration) -> Result<Connection, IdentityError> {
     let invalid = IdentityError::DesktopUnavailable;
     let stream = UnixStream::connect("/run/dbus/system_bus_socket").map_err(|_| invalid)?;
     let peer: libc::ucred = unix::socket_option(&stream, libc::SOL_SOCKET, libc::SO_PEERCRED)?;
@@ -144,15 +227,16 @@ fn system_bus() -> Result<Connection, IdentityError> {
         return Err(invalid);
     }
     Builder::async_io_unix_stream(stream)
-        .method_timeout(std::time::Duration::from_secs(2))
+        .method_timeout(timeout)
         .build()
         .map_err(|_| invalid)
 }
 
-fn desktop(local_pid: u32, remote_pid: u32, uid: u32) -> Result<(), IdentityError> {
+fn desktop(local_pid: u32, remote_pid: u32, uid: u32) -> Result<OwnedObjectPath, IdentityError> {
     let invalid = IdentityError::DesktopUnavailable;
     let bus = system_bus()?;
-    let name = "org.freedesktop.login1";
+    let (owner, _) = broker::root_bus_owner(&bus, "org.freedesktop.login1")?;
+    let name = owner.as_str();
     let manager = Proxy::new(
         &bus,
         name,
@@ -178,8 +262,15 @@ fn desktop(local_pid: u32, remote_pid: u32, uid: u32) -> Result<(), IdentityErro
         let class: String = session.get_property("Class").map_err(|_| invalid)?;
         let kind: String = session.get_property("Type").map_err(|_| invalid)?;
         let active: bool = session.get_property("Active").map_err(|_| invalid)?;
-        let locked: bool = session.get_property("LockedHint").map_err(|_| invalid)?;
-        if class == "user" && matches!(kind.as_str(), "wayland" | "x11") && active && !locked {
+        if class == "user" && matches!(kind.as_str(), "wayland" | "x11") && active {
+            // A user-controlled lock hint may veto its own session, never hide a second session.
+            if path == &local
+                && session
+                    .get_property::<bool>("LockedHint")
+                    .map_err(|_| invalid)?
+            {
+                return Err(invalid);
+            }
             candidates.push(path);
         }
     }
@@ -190,23 +281,5 @@ fn desktop(local_pid: u32, remote_pid: u32, uid: u32) -> Result<(), IdentityErro
     {
         return Err(invalid);
     }
-    Ok(())
-}
-
-pub(super) enum Key {}
-
-impl Key {
-    pub(super) fn load_or_create(_: [u8; 32]) -> Result<Self, IdentityError> {
-        Err(IdentityError::PlatformUnavailable)
-    }
-
-    pub(super) fn public_key(&self) -> Result<[u8; 65], IdentityError> {
-        match *self {}
-    }
-    pub(super) fn sign(&self, _: &[u8]) -> Result<Vec<u8>, IdentityError> {
-        match *self {}
-    }
-    pub(super) fn invalidate(self) -> Result<(), IdentityError> {
-        match self {}
-    }
+    Ok(local)
 }

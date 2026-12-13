@@ -36,15 +36,34 @@ pub(super) fn check_socket(socket: &UnixStream) -> Result<(), IdentityError> {
     if socket_option::<i32>(socket, libc::SOL_SOCKET, libc::SO_TYPE)? != libc::SOCK_STREAM {
         return Err(invalid);
     }
+    let closing = libc::POLLERR | libc::POLLHUP | libc::POLLNVAL;
+    #[cfg(target_os = "linux")]
+    let closing = closing | libc::POLLRDHUP;
     let mut fd = libc::pollfd {
         fd: socket.as_raw_fd(),
-        events: libc::POLLIN,
+        events: libc::POLLIN | closing,
         revents: 0,
     };
-    if unsafe { libc::poll(&mut fd, 1, 0) } < 0
-        || fd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0
-    {
+    if unsafe { libc::poll(&mut fd, 1, 0) } < 0 || fd.revents & closing != 0 {
         return Err(invalid);
+    }
+    if fd.revents & libc::POLLIN != 0 {
+        // EOF can appear as readable before POLLHUP, including a half-closed peer.
+        let mut byte = 0u8;
+        let read = unsafe {
+            libc::recv(
+                socket.as_raw_fd(),
+                std::ptr::addr_of_mut!(byte).cast(),
+                1,
+                libc::MSG_PEEK | libc::MSG_DONTWAIT,
+            )
+        };
+        if read == 0
+            || (read < 0
+                && std::io::Error::last_os_error().kind() != std::io::ErrorKind::WouldBlock)
+        {
+            return Err(invalid);
+        }
     }
     Ok(())
 }
@@ -107,10 +126,11 @@ pub(super) fn image_id(file: &File) -> Result<(u64, u64), IdentityError> {
     Ok((info.dev(), info.ino()))
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn shell_auth_identity_protected_image_rejects_writable_install_and_symlink() {
         let dir = tempfile::tempdir().unwrap();
@@ -132,6 +152,20 @@ mod tests {
         let (server, client) = UnixStream::pair().unwrap();
         assert!(check_socket(&server).is_ok());
         drop(client);
+        assert_eq!(
+            check_socket(&server),
+            Err(IdentityError::EndpointUnverified)
+        );
+    }
+
+    #[test]
+    fn shell_auth_identity_kernel_socket_rejects_peer_write_shutdown() {
+        use std::io::{Read, Write};
+        let (mut server, mut client) = UnixStream::pair().unwrap();
+        client.write_all(b"a").unwrap();
+        assert!(check_socket(&server).is_ok());
+        assert_eq!(server.read(&mut [0]).unwrap(), 1);
+        client.shutdown(std::net::Shutdown::Write).unwrap();
         assert_eq!(
             check_socket(&server),
             Err(IdentityError::EndpointUnverified)
