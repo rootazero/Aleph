@@ -1094,6 +1094,83 @@ impl ProjectionHost {
         Ok(())
     }
 
+    /// A missing row cannot distinguish a filtered resource from an unpublished insert.
+    /// Fence only the queries that can see instance resources, even on an empty catalog.
+    pub(crate) async fn describe_owned_consistent(
+        &self,
+        scope: &Scope,
+        audience: crate::capability::owned_resource::ResourceAudience,
+        deadline: tokio::time::Instant,
+    ) -> Result<
+        Vec<crate::capability::owned_resource::ResourceDescription>,
+        crate::gateway::channel_registry::ChannelPublishError,
+    > {
+        use crate::gateway::channel_registry::ChannelPublishError as Error;
+        if !Self::includes_instances(scope, audience) {
+            return Ok(self.describe_owned_resources(scope, audience).await);
+        }
+        let mounted = self
+            .inner
+            .channels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|entry| (entry.mount, entry.registry.clone()));
+        if self.inner.closed.load(Ordering::Acquire) {
+            return Err(Error::Closed);
+        }
+        let Some((mount, registry)) = mounted else {
+            return Ok(self.inner.facade.describe_owned_resources(scope, audience));
+        };
+        let current = || {
+            if self.inner.closed.load(Ordering::Acquire) {
+                return Err(Error::Closed);
+            }
+            let target = registry.publication_target()?.ok_or(Error::Closed)?;
+            if target.mount != mount {
+                return Err(Error::Superseded);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(Error::Timeout);
+            }
+            Ok(target)
+        };
+        loop {
+            let target = current()?;
+            registry.wait_published(target, deadline).await?;
+            // A coalesced acknowledgement may cover several generations. Recheck
+            // before authorizing rows, and again after the async status join.
+            if current()? != target {
+                continue;
+            }
+            let rows =
+                tokio::time::timeout_at(deadline, self.describe_owned_resources(scope, audience))
+                    .await
+                    .map_err(|_| Error::Timeout)?;
+            if current()? == target {
+                return Ok(rows);
+            }
+        }
+    }
+
+    fn includes_instances(
+        scope: &Scope,
+        audience: crate::capability::owned_resource::ResourceAudience,
+    ) -> bool {
+        use crate::capability::descriptor::CapabilityKind;
+        use crate::capability::owned_resource::ResourceAudience;
+        audience == ResourceAudience::Operator
+            && scope.visibility == Default::default()
+            && scope.facet.is_none()
+            && scope
+                .kind
+                .is_none_or(|kind| kind == CapabilityKind::Resource)
+            && scope
+                .namespace
+                .as_deref()
+                .is_none_or(|ns| ns == channel_capability::CHANNEL_INSTANCE_NAMESPACE)
+    }
+
     pub(crate) async fn describe_owned_resources(
         &self,
         scope: &Scope,
@@ -1103,11 +1180,7 @@ impl ProjectionHost {
         if self.inner.closed.load(Ordering::SeqCst) {
             return Vec::new();
         }
-        let mut rows = self.inner.facade.describe_owned_resources(scope, audience);
-        if rows
-            .iter()
-            .any(|row| matches!(row.source, ResourceSource::Channel(_)))
-        {
+        let snapshots = if Self::includes_instances(scope, audience) {
             let registry = self
                 .inner
                 .channels
@@ -1115,10 +1188,16 @@ impl ProjectionHost {
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .map(|channels| Arc::clone(&channels.registry));
-            let snapshots = match registry {
+            match registry {
                 Some(registry) => registry.instance_batch().await.1,
                 None => Vec::new(),
-            };
+            }
+        } else {
+            Vec::new()
+        };
+        // Authorize after the last await. Revocation need not change the source revision.
+        let mut rows = self.inner.facade.describe_owned_resources(scope, audience);
+        if Self::includes_instances(scope, audience) {
             let mut live: HashMap<_, _> = snapshots
                 .into_iter()
                 .map(|instance| (channel_capability::instance_id(&instance.id), instance))
