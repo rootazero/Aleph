@@ -1,0 +1,169 @@
+"""Drive a real Aleph TUI in an isolated Windows console (websockets and pywinpty)."""
+import argparse
+import ctypes as ct
+from ctypes import wintypes as wt
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import time
+
+
+class Font(ct.Structure):
+    _fields_ = [('size', wt.DWORD), ('index', wt.DWORD), ('width', wt.SHORT),
+                ('height', wt.SHORT), ('family', wt.DWORD), ('weight', wt.DWORD),
+                ('name', wt.WCHAR * 32)]
+
+
+class Key(ct.Structure):
+    _fields_ = [('event', wt.WORD), ('down', wt.BOOL), ('count', wt.WORD),
+                ('vk', wt.WORD), ('scan', wt.WORD), ('char', wt.WCHAR), ('modifiers', wt.DWORD)]
+
+
+def wait_for(condition, timeout=15):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return
+        time.sleep(0.05)
+    raise AssertionError(f'timeout at {condition.__code__.co_firstlineno}')
+
+
+def run(args, log):
+    from websockets.sync.server import serve
+    kernel = ct.WinDLL('kernel32', use_last_error=True)
+    kernel.GetStdHandle.restype = wt.HANDLE
+    stdout = wt.HANDLE(kernel.GetStdHandle(-11))
+    stdin = wt.HANDLE(kernel.GetStdHandle(-10))
+
+    def font():
+        f = Font(ct.sizeof(Font))
+        if not kernel.GetCurrentConsoleFontEx(stdout, False, ct.byref(f)):
+            raise ct.WinError(ct.get_last_error())
+        return {name: getattr(f, name) for name, _ in Font._fields_[1:]}
+
+    def enter(command):
+        events = []
+        for c in command + '\r':
+            vk = 0xBF if c == '/' else ord(c.upper())
+            events.extend(Key(1, down, 1, vk, 0, c, 0) for down in (1, 0))
+        written = wt.DWORD()
+        if not kernel.WriteConsoleInputW(stdin, (Key * len(events))(*events), len(events), ct.byref(written)):
+            raise ct.WinError(ct.get_last_error())
+        assert written.value == len(events)
+
+    def rpc(ws):
+        for message in ws:
+            req = json.loads(message)
+            method = req.get('method')
+            log['methods'].append(method)
+            if 'id' in req:
+                result = {'role': 'operator'} if method == 'connect' else {}
+                ws.send(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': result}))
+
+    env = os.environ.copy()
+    home = args.out / 'home'
+    home.mkdir()
+    env.update(ALEPH_HOME=str(home), USERPROFILE=str(home), HOME=str(home))
+    for name in ('WT_SESSION', 'TMUX', 'STY', 'SSH_CLIENT', 'SSH_CONNECTION', 'SSH_TTY',
+                 'TERM_PROGRAM', 'WEZTERM_PANE', 'ConEmuPID', 'ANSICON', 'ALEPH_TUI_THEME'):
+        env.pop(name, None)
+    log['before'] = before = font()
+    size = 22 if before['height'] != 22 else 20
+    path = home / 'appearance-v1.json'
+    log['methods'] = []
+    with serve(rpc, '127.0.0.1', 0) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        port = server.socket.getsockname()[1]
+        command = [str(args.tui.resolve()), '--server', f'ws://127.0.0.1:{port}']
+        tui = subprocess.Popen(command, env=env)
+        peer = None
+        try:
+            if args.mode == 'verify':
+                import winpty
+                peer = winpty.PtyProcess.spawn(command, env=env, backend=winpty.Backend.ConPTY,
+                                              dimensions=(40, 140))
+                output = []
+
+                def drain():
+                    try:
+                        while True:
+                            chunk = peer.read(16384)
+                            if not chunk:
+                                break
+                            output.append(chunk)
+                    except EOFError:
+                        pass
+
+                reader = threading.Thread(target=drain, daemon=True)
+                reader.start()
+            windows = 2 if peer else 1
+            wait_for(lambda: log['methods'].count('events.subscribe') == windows or tui.poll() is not None)
+            assert tui.poll() is None, tui.returncode
+            time.sleep(1)
+            enter(f'/config font tui size {size}')
+            if args.mode == 'baseline':
+                time.sleep(1)
+                assert not path.exists() and font() == before
+            else:
+                wait_for(lambda: path.exists() and json.loads(path.read_text(encoding='utf-8'))['tui'].get('size') == size)
+                wait_for(lambda: font()['height'] == size)
+                wait_for(lambda: 'terminal profile' in ''.join(output).lower())
+                log['peer'] = 'ConPTY: host-controlled'
+            log['applied'] = font()
+            if path.exists():
+                log['saved'] = json.loads(path.read_text(encoding='utf-8'))
+            if args.mode == 'verify':
+                enter('/config font tui reset')
+                wait_for(lambda: font() == before)
+                log['reset'] = font()
+                peer.write(f'/config font tui size {size}\r')
+                wait_for(lambda: font()['height'] == size)
+                peer.write('/quit\r')
+                wait_for(lambda: not peer.isalive())
+            enter('/quit')
+            assert tui.wait(timeout=10) == 0
+            log['exit'] = font()
+            assert log['exit'] == before
+            if args.mode != 'baseline':
+                assert 'chat.send' not in log['methods']
+        finally:
+            if peer:
+                peer.close(force=True)
+                reader.join(timeout=2)
+                (args.out / 'peer.txt').write_text(''.join(output), encoding='utf-8')
+            if tui.poll() is None:
+                tui.terminate()
+                tui.wait(timeout=5)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--tui', required=True, type=Path)
+    parser.add_argument('--out', required=True, type=Path)
+    parser.add_argument('--mode', choices=['baseline', 'verify'], default='verify')
+    parser.add_argument('--child', action='store_true', help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    args.out = args.out.resolve()
+    report = args.out / 'console.json'
+    if not args.child:
+        args.out.mkdir(parents=True)
+        proc = subprocess.run(['conhost.exe', sys.executable, str(Path(__file__).resolve()),
+                               *sys.argv[1:], '--child'], creationflags=subprocess.CREATE_NEW_CONSOLE, timeout=80)
+        print(report.read_text(encoding='utf-8'))
+        sys.exit(proc.returncode)
+    log = {'mode': args.mode}
+    try:
+        run(args, log)
+    except Exception:
+        import traceback
+        log['error'] = traceback.format_exc()
+        raise
+    finally:
+        report.write_text(json.dumps(log, indent=2), encoding='utf-8')
+
+
+if __name__ == '__main__':
+    main()
