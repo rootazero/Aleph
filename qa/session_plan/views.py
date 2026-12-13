@@ -48,11 +48,13 @@ def screen(tmux, out, name, predicate):
 @contextmanager
 def native_panel(root, work, out):
     from gateway_network_access import fixture_env
+    from nsh_s2_shell.run import Desktop
     tools = root / 'target/view-tools'
     env = fixture_env(work / 'home')
     env.update(HOME=str(work / 'home'), ALEPH_SHELL_PANEL='tsx',
                ALEPH_SHELL_PANEL_IPC=(work / 'endpoint').read_text())
     binary = Path(os.getenv('SESSION_PLAN_NATIVE', root / 'target/native-plan/debug/aleph-nsh-shell'))
+    desktop = Desktop(binary, tools / 'winlist', work, env, out)
     with (out / 'desktop.log').open('wb') as log:
         proc = subprocess.Popen([binary], env=env, stdout=log, stderr=log)
 
@@ -65,10 +67,16 @@ def native_panel(root, work, out):
                 tree = ax('list')
                 labels = [label for row in json.loads(tree) for label in row['labels']]
                 item = next((s for s in labels if re.search(pattern, s)), None)
+                if not labels and desktop.main_window(proc.pid):
+                    desktop.bring_to_front(proc.pid)
                 if item or time.monotonic() > deadline:
                     (out / f'{name}.json').write_bytes(tree)
                     if not item:
                         raise AssertionError(f'{pattern} missing in {name}.json')
+                    window = desktop.main_window(proc.pid)
+                    if window and window['onscreen']:
+                        subprocess.run(['screencapture', '-x', '-o', f'-l{window["id"]}',
+                                        out / f'desktop-{name}.png'], check=True, timeout=15)
                     if press:
                         ax('press', item)
                     return labels

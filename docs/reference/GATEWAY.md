@@ -1596,6 +1596,37 @@ Gateway 的步骤批准和拒绝继续使用原来的请求字段及团队可达
 
 RPC 启动时默认使用 `rpc:direct`。渠道 `/groupchat` 使用其渠道和会话地址查找活动圆桌。 / By default RPC starts sessions at `rpc:direct`. The channel `/groupchat` path looks up its active roundtable by channel and conversation. [Gateway handlers](../../src/gateway/handlers/group_chat.rs) · [Channel QA](../../qa/team_coordination/persona_webhook.py)
 
+<a id="session-checklist"></a>
+### 会话任务清单 / Session checklist
+
+成员和操作员可用 `capabilities.describe` 查询命名空间 `aleph/chat` 中的 `aleph/chat/plan`。发现资源不授予会话访问权。只有绑定会话的授权运行能调用 `scratchpad` 写入。桌面 Panel 使用 Desktop IPC。Web 与远程客户端通过独立启用的 Gateway 连接到同一个 Core。两条通道都按会话权限交付。
+
+Members and operators can discover `aleph/chat/plan` with `capabilities.describe` in namespace `aleph/chat`. Discovery grants no session access. Only an authorized run bound to the session can write via `scratchpad`. The local Panel uses Desktop IPC. Web and remote clients use the independently enabled Gateway. Both paths serve the same Core and enforce session access.
+
+先订阅 `chat.plan.changed`，再用 `chat.history` 读取 `plan` 和 `plan_stamp`。经典连接通过 `events.subscribe` 订阅。下面是一次提交后的事件正文示例，省略传输封装。
+
+Subscribe to `chat.plan.changed` before reading `plan` and `plan_stamp` from `chat.history`. Classic connections subscribe via `events.subscribe`. A committed event payload without transport framing looks like this.
+
+```json
+{
+  "session_key": "agent:demo:main:s1",
+  "plan_stamp": {"instance_id": "core-a", "revision": "7"},
+  "plan": {
+    "items": [
+      {"number": 1, "text": "Read inputs", "status": "completed"},
+      {"number": 2, "text": "Verify results", "status": "in_progress"}
+    ],
+    "complete": false
+  }
+}
+```
+
+同会话、同 Core 实例内按十进制无符号整数比较 `revision`。拒绝旧快照。清空时事件和历史明确发送 `plan: null`，终态为兼容旧客户端保留空清单。重连、丢帧或实例变化时重新读取历史。旧服务没有版本时沿用工具回执和终态。显示编号从 1 开始。工具 `item_index` 仍按存储顺序从 0 开始，不能用显示编号减一替代。
+
+Compare the decimal string `revision` numerically only within one session and Core instance. Ignore stale snapshots. On clear, events and history carry `plan: null` and the terminal summary retains an empty list for legacy clients. Refresh history after reconnect, frame loss or an instance change. Legacy servers fall back to tool receipts and terminal summaries. Display numbers start at one. Tool `item_index` uses zero-based storage order, which can differ from display order.
+
+[协议 / Protocol](../../shared/protocol/src/plan.rs) · [双通道验证 / Dual transport QA](../../qa/session_plan/live.py)
+
 ### Chat queued drafts / Chat 排队草稿
 
 `chat.queue.withdraw` 接收 `session_key`、`run_id`、`action` 和幂等键。只有条目仍在等待且归当前主体时，`remove` 才会移除，`edit` 才会保留完整草稿并撤回。`chat.history.recoverable_drafts` 列出当前主体的待领取项。`chat.queue.recovery.read` 按偏移返回 Base64 分段，每段解码后最多 48 KiB。Panel 将完整草稿放回输入框后调用 `chat.queue.recovery.ack`。待领取条目在同一个 Core 进程内可以重连读取。 / `chat.queue.withdraw` takes `session_key`, `run_id`, `action`, and an idempotency key. `remove` withdraws a waiting entry that belongs to the caller. `edit` saves the full draft before withdrawing it. `chat.history.recoverable_drafts` lists recoveries for the caller. `chat.queue.recovery.read` returns Base64 chunks by byte offset with at most 48 KiB of decoded bytes each. Panel calls `chat.queue.recovery.ack` after restoring the complete draft. Pending recoveries survive reconnects to the same Core process. [Queue recovery](../../src/gateway/busy_queue/recovery.rs) · [Chat handlers](../../src/gateway/handlers/chat.rs)
