@@ -136,9 +136,22 @@ def _darwin_peer_token(connection):
     return struct.unpack('=8I', connection.getsockopt(0, 6, 32))
 
 
+def _peer_identity(connection, refs):
+    if sys.platform == 'darwin':
+        token = _darwin_peer_token(connection)
+        return token[5], token[1], token[6] != 0, None
+    pid, uid, _ = struct.unpack('=iII', connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    # Linux SO_PEERPIDFD returns a kernel-owned process reference for the connected endpoint.
+    fd, = struct.unpack('=i', connection.getsockopt(socket.SOL_SOCKET, 77, 4))
+    refs.callback(os.close, fd)
+    poll = select.poll()
+    poll.register(fd, select.POLLIN)
+    return pid, uid, not os.get_inheritable(fd) and not poll.poll(0), fd
+
+
 def live_peer_probe():
     """Exercise the kernel endpoint and hangup checks using an isolated local process."""
-    if sys.platform != 'darwin':
+    if sys.platform not in ('darwin', 'linux'):
         return {'platform': sys.platform, 'kernel_peer_probe': 'unavailable'}
     with tempfile.TemporaryDirectory(prefix='aleph-id-', dir='/tmp') as work:
         path = str(Path(work) / 'peer.sock')
@@ -151,11 +164,12 @@ def live_peer_probe():
                 status = 1
                 try:
                     listener.close()
-                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                    with ExitStack() as refs:
+                        client = refs.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
                         client.settimeout(3)
                         client.connect(path)
-                        token = _darwin_peer_token(client)
-                        status = int(token[5] != os.getppid() or token[1] != os.getuid())
+                        parent, uid, evidence, _ = _peer_identity(client, refs)
+                        status = int(parent != os.getppid() or uid != os.getuid() or not evidence)
                         client.sendall(bytes([status]))
                         if client.recv(1) != b'\0':
                             status = 1
@@ -164,24 +178,30 @@ def live_peer_probe():
                 finally:
                     os._exit(status)
             try:
-                with listener.accept()[0] as connection:
+                with ExitStack() as refs:
+                    connection, _ = listener.accept()
+                    refs.enter_context(connection)
                     connection.settimeout(3)
-                    token = _darwin_peer_token(connection)
+                    child, uid, evidence, pidfd = _peer_identity(connection, refs)
                     client_result = connection.recv(1)
                     connection.sendall(b'\0')
                     poll = select.poll()
                     poll.register(connection, select.POLLIN | select.POLLHUP)
                     closed = any(flags & select.POLLHUP for _, flags in poll.poll(3000))
+                    if pidfd is not None:
+                        poll.unregister(connection)
+                        poll.register(pidfd, select.POLLIN)
+                        evidence = evidence and any(flags & select.POLLIN for _, flags in poll.poll(3000))
             finally:
                 _, child_status = os.waitpid(pid, 0)
+    platform_field = 'audit_session_present' if sys.platform == 'darwin' else 'pidfd_lifetime_observed'
     return {
         'platform': sys.platform,
         'kernel_peer_probe': 'observed',
         'bidirectional_pid_and_account': (
-            token[5] == pid and token[1] == os.getuid() and client_result == b'\0'
-            and child_status == 0
+            child == pid and uid == os.getuid() and client_result == b'\0' and child_status == 0
         ),
-        'audit_session_present': token[6] != 0,
+        platform_field: bool(evidence),
         'disconnected_peer_observed': bool(closed),
         'official_peer_eligible': False,
         'probe_prompt_attempts': 0,
@@ -215,7 +235,8 @@ def main():
     if report.get('kernel_peer_probe') == 'failed' or (
         report.get('kernel_peer_probe') == 'observed'
         and not all(report[field] for field in (
-            'bidirectional_pid_and_account', 'audit_session_present', 'disconnected_peer_observed'
+            'bidirectional_pid_and_account', 'disconnected_peer_observed',
+            'audit_session_present' if sys.platform == 'darwin' else 'pidfd_lifetime_observed',
         ))
     ):
         raise SystemExit(1)
