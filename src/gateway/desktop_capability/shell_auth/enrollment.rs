@@ -1,5 +1,7 @@
 //! Core-side admission for local operator enrollment.
 
+use crate::capability::computer_use::ComputerUseCall;
+use crate::gateway::desktop_capability::provider::ComputerUseProvider;
 use crate::gateway::security::store::{Binding, EnrollmentDevice};
 use crate::gateway::security::{
     crypto::generate_secret,
@@ -14,13 +16,98 @@ use aleph_desktop::shell_auth::identity::VerifiedLocalPeer;
 use ring::digest;
 #[cfg(test)]
 use ring::signature;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
-/// No deserializer. The authenticated desktop transport owns the session lifetime.
-struct VerifiedPeer {
+const ENROLLMENT_TIMEOUT: Duration = Duration::from_secs(60);
+
+struct EnrollmentGeneration {
+    call: ComputerUseCall,
+    retired: CancellationToken,
+}
+
+impl EnrollmentGeneration {
+    fn acquire(provider: &Arc<ComputerUseProvider>) -> Result<Self, BindingError> {
+        let call = provider.try_acquire_ready().ok_or(BindingError::Stale)?;
+        let retired = provider
+            .native_retirement(call.generation())
+            .ok_or(BindingError::Stale)?;
+        Ok(Self { call, retired })
+    }
+}
+
+pub(crate) struct EnrollmentLink {
     source: PeerSource,
+    retired: CancellationToken,
+}
+
+enum PeerSource {
+    Live {
+        host: Arc<VerifiedLocalPeer>,
+        generation: EnrollmentGeneration,
+    },
+    #[cfg(test)]
+    Fixture(Option<EnrollmentGeneration>),
+}
+
+impl EnrollmentLink {
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        Self {
+            source: PeerSource::Fixture(None),
+            retired: CancellationToken::new(),
+        }
+    }
+
+    fn generation(&self) -> Option<&EnrollmentGeneration> {
+        match &self.source {
+            PeerSource::Live { generation, .. } => Some(generation),
+            #[cfg(test)]
+            PeerSource::Fixture(generation) => generation.as_ref(),
+        }
+    }
+
+    pub(crate) fn is_retired(&self) -> bool {
+        self.retired.is_cancelled()
+            || self
+                .generation()
+                .is_some_and(|generation| generation.retired.is_cancelled())
+    }
+
+    async fn cancelled(&self) {
+        if let Some(generation) = self.generation() {
+            tokio::select! {
+                _ = self.retired.cancelled() => {},
+                _ = generation.retired.cancelled() => {},
+            }
+        } else {
+            self.retired.cancelled().await;
+        }
+    }
+
+    pub(crate) fn try_with_current(&self, effect: &mut dyn FnMut() -> bool) -> bool {
+        let mut guarded = || {
+            if self.is_retired() {
+                return false;
+            }
+            match &self.source {
+                PeerSource::Live { host, .. } if host.revalidate().is_err() => false,
+                _ => effect(),
+            }
+        };
+        if let Some(generation) = self.generation() {
+            generation.call.try_claim_native(&mut guarded)
+        } else {
+            guarded()
+        }
+    }
+}
+
+/// The private peer and capability pin remain with the pending proof until commit.
+struct VerifiedPeer {
+    link: EnrollmentLink,
     device: EnrollmentDevice,
     public_key: [u8; 65],
     operator: String,
@@ -28,13 +115,6 @@ struct VerifiedPeer {
     session: String,
     connection: String,
     generation: u64,
-    retired: CancellationToken,
-}
-
-enum PeerSource {
-    Live(Arc<VerifiedLocalPeer>),
-    #[cfg(test)]
-    Fixture,
 }
 
 impl VerifiedPeer {
@@ -54,8 +134,83 @@ impl VerifiedEnrollmentData {
     }
 }
 
+/// Admit the paired credential received on this exact private Core-to-host endpoint.
+/// The transport must hand Core its own verified peer and credential from that
+/// endpoint. A Gateway connection ID or a claimed account cannot enter this path.
+pub(crate) fn admit_local_enrollment(
+    store: Arc<SecurityStore>,
+    host: Arc<VerifiedLocalPeer>,
+    credential: &str,
+) -> Result<LocalEnrollmentSession, BindingError> {
+    let retired = host
+        .enrollment_lifetime()
+        .map_err(|_| BindingError::Unauthorized)?;
+    let provider = crate::config::live_apply::computer_use_provider().ok_or(BindingError::Stale)?;
+    let generation = EnrollmentGeneration::acquire(&provider)?;
+    let link = EnrollmentLink {
+        source: PeerSource::Live { host, generation },
+        retired,
+    };
+    let (device, operator) = store.authenticate_enrollment_device(credential)?;
+    if !link.try_with_current(&mut || true) {
+        return Err(BindingError::Stale);
+    }
+    Ok(LocalEnrollmentSession {
+        store,
+        link,
+        device,
+        operator,
+    })
+}
+
+/// Single-use, process-local admission. Only its authenticated peer can sign
+/// the ensuing challenge, which includes the operator and exact link identity.
+pub(crate) struct LocalEnrollmentSession {
+    store: Arc<SecurityStore>,
+    link: EnrollmentLink,
+    device: EnrollmentDevice,
+    operator: String,
+}
+
+impl LocalEnrollmentSession {
+    pub(crate) fn begin(
+        self,
+        public_key: [u8; 65],
+        requester: String,
+        purpose: Purpose,
+        operation: BindingAction,
+    ) -> Result<LocalEnrollment, BindingError> {
+        let (host, generation) = match &self.link.source {
+            PeerSource::Live { host, generation } => (host, generation),
+            #[cfg(test)]
+            PeerSource::Fixture(_) => return Err(BindingError::Unauthorized),
+        };
+        let peer = VerifiedPeer {
+            public_key,
+            operator: self.operator,
+            os_account: host.account().to_owned(),
+            session: host.session().to_owned(),
+            connection: host.connection().to_owned(),
+            generation: generation.call.generation(),
+            device: self.device,
+            link: self.link,
+        };
+        let key = BindingKey {
+            installation: peer.installation(),
+            requester,
+            purpose,
+        };
+        let pending =
+            PendingEnrollment::issue_action(&self.store, key, peer, operation, Instant::now())?;
+        Ok(LocalEnrollment {
+            store: self.store,
+            pending,
+        })
+    }
+}
+
 /// The pending request is owned by the local call. A failed verification consumes it too.
-pub(super) struct PendingEnrollment {
+struct PendingEnrollment {
     peer: VerifiedPeer,
     challenge: EnrollmentChallenge,
     issued: Instant,
@@ -63,49 +218,6 @@ pub(super) struct PendingEnrollment {
 }
 
 impl PendingEnrollment {
-    /// Only the private desktop transport can supply both halves of this operation.
-    /// The paired principal must have authenticated on this exact OS-verified link.
-    pub(crate) fn begin_local(
-        principal: super::super::PairedDesktopPrincipal,
-        host: Arc<VerifiedLocalPeer>,
-        public_key: [u8; 65],
-        generation: u64,
-        requester: String,
-        purpose: Purpose,
-        operation: BindingAction,
-    ) -> Result<LocalEnrollment, BindingError> {
-        if principal.connection_id != host.connection() {
-            return Err(BindingError::Unauthorized);
-        }
-        let retired = host
-            .enrollment_lifetime()
-            .map_err(|_| BindingError::Unauthorized)?;
-        let peer = VerifiedPeer {
-            public_key,
-            operator: principal.user_id,
-            os_account: host.account().to_owned(),
-            session: host.session().to_owned(),
-            connection: principal.connection_id,
-            generation,
-            retired,
-            device: EnrollmentDevice::Paired {
-                token: principal.token_id,
-                device: principal.device_id,
-            },
-            source: PeerSource::Live(host),
-        };
-        let key = BindingKey {
-            installation: peer.installation(),
-            requester,
-            purpose,
-        };
-        let pending = Self::issue_action(&principal.store, key, peer, operation, Instant::now())?;
-        Ok(LocalEnrollment {
-            store: principal.store,
-            pending,
-        })
-    }
-
     #[cfg(test)]
     fn issue(
         store: &SecurityStore,
@@ -123,7 +235,7 @@ impl PendingEnrollment {
         operation: BindingAction,
         now: Instant,
     ) -> Result<Self, BindingError> {
-        if key.installation != peer.installation() || peer.retired.is_cancelled() {
+        if key.installation != peer.installation() || !peer.link.try_with_current(&mut || true) {
             return Err(BindingError::Unauthorized);
         }
         if let Purpose::Login {
@@ -141,6 +253,9 @@ impl PendingEnrollment {
             operation,
             &peer.os_account,
         )?;
+        if !peer.link.try_with_current(&mut || true) {
+            return Err(BindingError::Stale);
+        }
         let purpose = match key.purpose {
             Purpose::Install => EnrollmentPurpose::Install,
             Purpose::Unlock(purpose) => EnrollmentPurpose::Unlock { purpose },
@@ -188,18 +303,18 @@ impl PendingEnrollment {
     ) -> Result<VerifiedEnrollment, BindingError> {
         if !now
             .checked_duration_since(self.issued)
-            .is_some_and(|age| age < Duration::from_secs(60))
-            || self.peer.retired.is_cancelled()
+            .is_some_and(|age| age < ENROLLMENT_TIMEOUT)
+            || self.peer.link.is_retired()
         {
             return Err(BindingError::Stale);
         }
         let challenge = self.challenge;
-        match &self.peer.source {
-            PeerSource::Live(host) => host
+        match &self.peer.link.source {
+            PeerSource::Live { host, .. } => host
                 .verify_host_proof(&challenge, self.peer.public_key, &proof)
                 .map_err(|_| BindingError::Unauthorized)?,
             #[cfg(test)]
-            PeerSource::Fixture => {
+            PeerSource::Fixture(_) => {
                 let message = challenge
                     .signing_bytes()
                     .ok_or(BindingError::Unauthorized)?;
@@ -237,8 +352,8 @@ impl PendingEnrollment {
                 operation: challenge.operation,
                 device: self.peer.device,
                 epoch: self.epoch,
-                deadline: self.issued + Duration::from_secs(60),
-                retired: self.peer.retired,
+                deadline: self.issued + ENROLLMENT_TIMEOUT,
+                link: self.peer.link,
             },
         )))
     }
@@ -254,7 +369,17 @@ impl LocalEnrollment {
         self.pending.challenge()
     }
 
-    pub(crate) fn finish(self, proof: HostProof) -> Result<Binding, BindingError> {
+    pub(crate) async fn finish(
+        self,
+        reply: impl Future<Output = Result<HostProof, BindingError>>,
+    ) -> Result<Binding, BindingError> {
+        let deadline = self.pending.issued + ENROLLMENT_TIMEOUT;
+        let proof = tokio::select! {
+            biased;
+            _ = self.pending.peer.link.cancelled() => return Err(BindingError::Stale),
+            _ = tokio::time::sleep_until(deadline.into()) => return Err(BindingError::Stale),
+            reply = reply => reply?,
+        };
         let operation = self.pending.challenge.operation;
         let proof = self.pending.consume(proof, Instant::now())?;
         let binding = match operation {
@@ -270,10 +395,15 @@ impl LocalEnrollment {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capability::computer_use::{
+        ComputerUseAdmission, ComputerUseError, ComputerUseResidual, ComputerUseRuntime,
+    };
+    use crate::gateway::desktop_capability::provider::{ComputerUseDriver, ComputerUseIntent};
     use ring::{
         rand::SystemRandom,
         signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING},
     };
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     fn fixture(now: Instant) -> (PendingEnrollment, HostProof) {
         let store = SecurityStore::in_memory().unwrap();
@@ -301,15 +431,14 @@ mod tests {
     ) -> Result<(PendingEnrollment, HostProof), BindingError> {
         let rng = SystemRandom::new();
         let peer = VerifiedPeer {
-            source: PeerSource::Fixture,
-            device: EnrollmentDevice::Fixture,
+            link: EnrollmentLink::fixture(),
+            device: EnrollmentDevice::Fixture(None),
             public_key: signer.public_key().as_ref().try_into().unwrap(),
             operator: "alice".into(),
             os_account: "uid-1".into(),
             session: "local-1".into(),
             connection: "conn-1".into(),
             generation: 2,
-            retired: CancellationToken::new(),
         };
         let key = BindingKey {
             installation: peer.installation(),
@@ -502,11 +631,163 @@ mod tests {
         assert!(late.consume(proof, now + Duration::from_secs(60)).is_err());
     }
 
+    #[tokio::test]
+    async fn local_enrollment_never_holds_store_locks_while_waiting_for_host() {
+        let store = Arc::new(SecurityStore::in_memory().unwrap());
+        use crate::gateway::security::store::UserRole;
+        store
+            .create_user("alice", "Alice", UserRole::Admin)
+            .unwrap();
+        store.create_user("bob", "Bob", UserRole::Member).unwrap();
+        let (pending, proof) = fixture_for(&store, Instant::now());
+        let enrollment = LocalEnrollment {
+            store: Arc::clone(&store),
+            pending,
+        };
+        let (waiting, started) = tokio::sync::oneshot::channel();
+        let (release, response) = tokio::sync::oneshot::channel();
+        let finish = tokio::spawn(enrollment.finish(async {
+            waiting.send(()).unwrap();
+            response.await.map_err(|_| BindingError::Stale)
+        }));
+        started.await.unwrap();
+        assert!(store.conn.try_lock().is_ok());
+        store
+            .update_user("alice", None, Some(UserRole::Member), None)
+            .unwrap();
+        store
+            .update_user("alice", None, Some(UserRole::Admin), None)
+            .unwrap();
+        release.send(proof).ok().unwrap();
+        assert_eq!(finish.await.unwrap(), Err(BindingError::Stale));
+    }
+
+    #[tokio::test]
+    async fn local_enrollment_provider_retirement_stops_wait_and_rolls_back_verified_proof() {
+        use crate::gateway::security::store::UserRole;
+
+        let driver = Arc::new(NativeDriver::default());
+        let provider = Arc::new(ComputerUseProvider::new(
+            driver.clone(),
+            ComputerUseIntent::default(),
+        ));
+        assert!(matches!(
+            EnrollmentGeneration::acquire(&provider),
+            Err(BindingError::Stale)
+        ));
+        let first = provider
+            .clone()
+            .acquire(
+                CancellationToken::new(),
+                tokio::time::Instant::now() + Duration::from_secs(2),
+            )
+            .await
+            .unwrap();
+        let generation = first.generation();
+        drop(first);
+        let store = Arc::new(SecurityStore::in_memory().unwrap());
+        store
+            .create_user("alice", "Alice", UserRole::Admin)
+            .unwrap();
+        store.create_user("bob", "Bob", UserRole::Member).unwrap();
+        let with_generation = || EnrollmentLink {
+            source: PeerSource::Fixture(Some(EnrollmentGeneration::acquire(&provider).unwrap())),
+            retired: CancellationToken::new(),
+        };
+        let (mut pending, proof) = fixture_for(&store, Instant::now());
+        pending.peer.link = with_generation();
+        let verified = pending.consume(proof, Instant::now()).unwrap();
+        driver.native_unavailable.store(true, Ordering::SeqCst);
+        assert_eq!(store.enroll_operator(verified), Err(BindingError::Stale));
+        driver.native_unavailable.store(false, Ordering::SeqCst);
+
+        let (mut pending, proof) = fixture_for(&store, Instant::now());
+        pending.peer.link = with_generation();
+        let verified = pending.consume(proof, Instant::now()).unwrap();
+        let (mut pending, _) = fixture_for(&store, Instant::now());
+        pending.peer.link = with_generation();
+        let enrollment = LocalEnrollment {
+            store: Arc::clone(&store),
+            pending,
+        };
+        let (waiting, started) = tokio::sync::oneshot::channel();
+        let finish = tokio::spawn(enrollment.finish(async {
+            waiting.send(()).unwrap();
+            std::future::pending().await
+        }));
+        started.await.unwrap();
+        let replacement = provider.clone();
+        let replace = tokio::spawn(async move {
+            replacement
+                .reconcile(ComputerUseIntent {
+                    enabled: true,
+                    revision: Some("replacement".into()),
+                })
+                .await
+                .unwrap();
+        });
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), finish)
+                .await
+                .unwrap()
+                .unwrap(),
+            Err(BindingError::Stale)
+        );
+        assert_eq!(store.enroll_operator(verified), Err(BindingError::Stale));
+        let binding_count: u64 = store
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM shell_operator_bindings", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(binding_count, 0);
+        tokio::time::timeout(Duration::from_secs(2), replace)
+            .await
+            .unwrap()
+            .unwrap();
+        let replacement = EnrollmentGeneration::acquire(&provider).unwrap();
+        assert_ne!(replacement.call.generation(), generation);
+    }
+
+    #[derive(Clone, Default)]
+    struct NativeDriver {
+        native_unavailable: Arc<AtomicBool>,
+    }
+
+    #[async_trait::async_trait]
+    impl ComputerUseDriver for NativeDriver {
+        async fn start(
+            &self,
+            _generation: u64,
+            _revision: Option<&str>,
+            _stop: CancellationToken,
+        ) -> Result<Arc<dyn ComputerUseRuntime>, ComputerUseError> {
+            Ok(Arc::new(self.clone()))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ComputerUseRuntime for NativeDriver {
+        fn revision(&self) -> &str {
+            "fixture"
+        }
+
+        fn is_native_serving(&self) -> bool {
+            !self.native_unavailable.load(Ordering::SeqCst)
+        }
+
+        async fn retire(&self, _deadline: tokio::time::Instant) -> Result<(), ComputerUseResidual> {
+            Ok(())
+        }
+    }
+
     #[test]
     fn shell_operator_challenge_drops_retired_replayed_and_substituted_responses() {
         let now = Instant::now();
         let (pending, proof) = fixture(now);
-        pending.peer.retired.cancel();
+        pending.peer.link.retired.cancel();
         assert!(pending.consume(proof, now).is_err());
         let (_, proof) = fixture(now);
         let (pending, _) = fixture(now);
