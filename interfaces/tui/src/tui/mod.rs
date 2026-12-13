@@ -125,6 +125,7 @@ fn default_provider_model(result: &Value) -> Option<String> {
 fn tui_event_subscribe_params() -> Value {
     json!({ "topics": [
         "stream.*",
+        aleph_protocol::plan::PLAN_CHANGED_TOPIC,
         SUBAGENT_TREE_TOPIC,
         BROWSER_LIVE_RESOURCE_TOPIC,
         BROWSER_LIVE_CLOSED_TOPIC,
@@ -296,7 +297,7 @@ pub async fn run(
         );
     }
 
-    let _ = subscribe_tui_events(&client).await;
+    state.plan_subscribed(subscribe_tui_events(&client).await.is_ok());
 
     // 3c. Attach to the named conversation: transcript + the settings that
     // govern it (mode / tier / thinking depth / model / cumulative tokens /
@@ -532,7 +533,7 @@ async fn main_loop<'c>(
     let mut pending_refresh_after = std::time::Instant::now();
     let mut submissions = std::collections::HashMap::<String, interaction::Submission>::new();
     let mut modal_scope: Option<rpc_jobs::RpcScope> = None;
-    let mut event_subscribe_due = false;
+    let mut plan_read: Option<(rpc_jobs::RpcTag, (u64, u64))> = None;
     let mut side_recovery_due = false;
     let mut rpc_scope = rpc_jobs::RpcScope {
         session_key: state.session_key.clone(),
@@ -726,7 +727,16 @@ async fn main_loop<'c>(
             }
             completed = rpc_jobs.next() => {
                 if completed.tag.scope == rpc_scope {
+                    if plan_read.as_ref().is_some_and(|(tag, _)| tag == &completed.tag) {
+                        if let Some((_, ticket)) = plan_read.take() {
+                            let history = completed.result.as_ref().ok().and_then(|value| {
+                                if completed.tag.method == "session.snapshot" { value.get("history") } else { Some(value) }
+                            });
+                            state.finish_plan_request(ticket, history);
+                        }
+                    }
                     match completed.tag.method {
+                        "events.subscribe" if state.is_connected => state.plan_subscribed(completed.result.is_ok()),
                         "subagent.tree" => {
                             if let (Some(request), Ok(value)) = (children_request.take(), completed.result) {
                                 children_refresh_due |= state.agents.merge_response(&state.session_key, request, value).unwrap_or(false);
@@ -881,7 +891,16 @@ async fn main_loop<'c>(
                     // was away.
                     state.begin_reattach();
                     state.browser_resources.clear_for_reconnect();
-                    event_subscribe_due = true;
+                    // Topic receivers survive reconnect. Discard the previous socket's
+                    // backlog before subscribing and reading the new baseline.
+                    if let Some(rx) = topic_events.as_mut() {
+                        for _ in 0..rx.len() {
+                            let Ok(queued) = rx.try_recv() else { break };
+                            if queued.topic != aleph_protocol::plan::PLAN_CHANGED_TOPIC {
+                                state.handle_topic_event(&queued.topic, queued.data);
+                            }
+                        }
+                    }
                     side_recovery_due = true;
                     pending_refresh_due = true;
                     children_refresh_due = true;
@@ -906,7 +925,24 @@ async fn main_loop<'c>(
 
         // Recovery is a durable due flag: a full worker queue cannot discard
         // it, and an active run is never spliced with an unwatermarked replay.
+        if plan_read.as_ref().is_some_and(|(tag, ticket)| {
+            tag.scope != rpc_scope || Some(*ticket) != state.plan_request()
+        }) {
+            plan_read = None;
+        }
+        if state.is_connected && state.plan_subscription.is_none() {
+            rpc_jobs.enqueue(
+                client,
+                rpc_jobs::RpcTag {
+                    scope: rpc_scope.clone(),
+                    method: "events.subscribe",
+                    identity: String::new(),
+                },
+                Some(tui_event_subscribe_params()),
+            );
+        }
         if state.transcript_needs_resync
+            && state.plan_subscription.is_some()
             && !state.replaying_trace
             && state.current_run.is_none()
             && !state.session_key.is_empty()
@@ -916,12 +952,13 @@ async fn main_loop<'c>(
             let key = state.session_key.clone();
             let generation = state.transcript_generation;
             let session_options_revision = state.session_options_revision;
-            rpc_jobs.enqueue_work(
-                rpc_jobs::RpcTag {
-                    scope: rpc_scope.clone(),
-                    method: "session.snapshot",
-                    identity: generation.to_string(),
-                },
+            let tag = rpc_jobs::RpcTag {
+                scope: rpc_scope.clone(),
+                method: "session.snapshot",
+                identity: generation.to_string(),
+            };
+            if rpc_jobs.enqueue_work(
+                tag.clone(),
                 Box::pin(async move {
                     commands::acquire_session_snapshot(
                         client,
@@ -933,7 +970,28 @@ async fn main_loop<'c>(
                     .map_err(CliError::Config)
                     .and_then(|s| serde_json::to_value(s).map_err(CliError::from))
                 }),
-            );
+            ) && plan_read.is_none()
+            {
+                plan_read = state.plan_request().map(|ticket| (tag, ticket));
+            }
+        }
+        // A live run cannot hydrate the transcript. Only read its checklist,
+        // reusing the transcript read above whenever one was just dispatched.
+        if state.is_connected && !state.session_key.is_empty() && plan_read.is_none() {
+            if let Some(ticket) = state.plan_request() {
+                let tag = rpc_jobs::RpcTag {
+                    scope: rpc_scope.clone(),
+                    method: "chat.history",
+                    identity: format!("plan:{}:{}", ticket.0, ticket.1),
+                };
+                if rpc_jobs.enqueue(
+                    client,
+                    tag.clone(),
+                    Some(json!({"session_key":state.session_key, "limit":1})),
+                ) {
+                    plan_read = Some((tag, ticket));
+                }
+            }
         }
         if (pending_refresh_due || state.spinner_frame.is_multiple_of(100))
             && state.is_connected
@@ -999,19 +1057,6 @@ async fn main_loop<'c>(
                     run_probe_after = std::time::Instant::now() + Duration::from_secs(5);
                 }
             }
-        }
-        if event_subscribe_due
-            && rpc_jobs.enqueue(
-                client,
-                rpc_jobs::RpcTag {
-                    scope: rpc_scope.clone(),
-                    method: "events.subscribe",
-                    identity: String::new(),
-                },
-                Some(tui_event_subscribe_params()),
-            )
-        {
-            event_subscribe_due = false;
         }
 
         // Execute action
@@ -1099,6 +1144,7 @@ async fn main_loop<'c>(
                 let latest_continuity = client.stream_continuity();
                 if latest_continuity != continuity {
                     continuity = latest_continuity;
+                    state.plan_lost();
                     rpc_scope.generation = rpc_scope.generation.wrapping_add(1);
                     state.add_system_message(
                         "Stream continuity changed; recorded conversation and pending requests need recovery.".into()
@@ -1485,6 +1531,7 @@ mod tests {
             tui_event_subscribe_params(),
             serde_json::json!({"topics": [
                 "stream.*",
+                "chat.plan.changed",
                 "run.subagent_tree",
                 "browser.live.resource",
                 "browser.live.closed",

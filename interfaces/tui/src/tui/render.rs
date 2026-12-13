@@ -4,7 +4,7 @@
 // then delegates rendering to each widget. Overlays (command palette, dialog)
 // are rendered last so they appear on top.
 
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::Frame;
 use tui_textarea::TextArea;
 
@@ -67,27 +67,18 @@ fn vertical_budget(height: u16, input_h: u16, tasks_h: u16, agents_h: u16) -> (u
     (chat, tasks, agents)
 }
 
-/// Render the full TUI layout: chat area, docked tasks/agents panels, input
-/// area, status bar, and overlays.
-pub fn render(frame: &mut Frame, state: &mut AppState, textarea: &TextArea) {
-    let full_area = frame.area();
-    // Reserve one transcript row alongside the hint and status rows.
-    let input_h = input_height(textarea, 3, 8).min(full_area.height.saturating_sub(3).max(2));
-    let colors = crate::tui::theme::theme();
-    frame.buffer_mut().set_style(
-        full_area,
-        ratatui::style::Style::default()
-            .fg(colors.primary)
-            .bg(colors.background),
+fn layout(main_area: Rect, state: &AppState, textarea: &TextArea) -> [Rect; 6] {
+    let input_h = input_height(textarea, 3, 8).min(main_area.height.saturating_sub(3).max(2));
+    let tasks_h = tasks_panel_height(
+        state.plan.snapshot(),
+        state.tasks_panel_visible,
+        state.tasks_panel.expanded,
+        main_area.height.saturating_sub(input_h + 3),
     );
-
-    let main_area = full_area;
-
-    let tasks_h = tasks_panel_height(state.plan.as_ref(), state.tasks_panel_visible);
     let agents_h = agents_panel_height(state.agents.nodes());
     let (chat_h, tasks_h, agents_h) = vertical_budget(main_area.height, input_h, tasks_h, agents_h);
 
-    let chunks = Layout::vertical([
+    Layout::vertical([
         Constraint::Length(chat_h),   // Chat area
         Constraint::Length(tasks_h),  // Tasks panel (0 = hidden)
         Constraint::Length(agents_h), // Agents panel (0 = hidden)
@@ -95,24 +86,28 @@ pub fn render(frame: &mut Frame, state: &mut AppState, textarea: &TextArea) {
         Constraint::Length(1),        // Hint line (keys)
         Constraint::Length(1),        // Status bar (state)
     ])
-    .split(main_area);
+    .areas(main_area)
+}
 
-    let chat_area = chunks.first().copied().unwrap_or_default();
-    // The renderer is the single geometry source for the live transcript.
-    let tasks_area = chunks.get(1).copied().unwrap_or_default();
-    let agents_area = chunks.get(2).copied().unwrap_or_default();
-    let input_area = chunks.get(3).copied().unwrap_or_default();
-    let hint_area = chunks.get(4).copied().unwrap_or_default();
-    let status_area = chunks.get(5).copied().unwrap_or_default();
+/// Render the full TUI layout and overlays.
+pub fn render(frame: &mut Frame, state: &mut AppState, textarea: &TextArea) {
+    let full_area = frame.area();
+    let colors = crate::tui::theme::theme();
+    frame.buffer_mut().set_style(
+        full_area,
+        ratatui::style::Style::default()
+            .fg(colors.primary)
+            .bg(colors.background),
+    );
+    let [chat_area, tasks_area, agents_area, input_area, hint_area, status_area] =
+        layout(full_area, state, textarea);
 
     // Chat area
     render_chat_area(frame, state, chat_area);
 
     // Docked tasks + agents panels (each collapses to zero rows when empty).
-    if let Some(plan) = state.plan.as_ref().filter(|_| tasks_h > 0) {
-        render_tasks_panel(frame, plan, tasks_area);
-    }
-    if agents_h > 0 {
+    render_tasks_panel(frame, &state.plan, &mut state.tasks_panel, tasks_area);
+    if agents_area.height > 0 {
         let now_ms = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
         render_agents_panel(
             frame,
@@ -248,6 +243,165 @@ mod tests {
         }
     }
 
+    fn set_plan(state: &mut AppState, plan: PlanSnapshot) {
+        if state.plan_subscription.is_none() {
+            state.plan_subscribed(true);
+        } else {
+            state.plan_lost();
+        }
+        state.finish_plan_request(
+            state.plan_request().unwrap(),
+            Some(&serde_json::json!({"plan":plan})),
+        );
+    }
+
+    fn long_plan() -> PlanSnapshot {
+        let mut p = plan();
+        let mut active = p.items.pop().unwrap();
+        active.text = "任务e\u{301}测试".into();
+        active.number = std::num::NonZeroU32::new(30);
+        p.items.extend((2..=20).map(|n| PlanItem {
+            text: format!("pending {n}"),
+            number: None,
+            status: PlanItemStatus::Pending,
+        }));
+        p.items.push(active);
+        p
+    }
+
+    fn task_mouse(
+        state: &mut AppState,
+        kind: crossterm::event::MouseEventKind,
+        column: u16,
+        row: u16,
+    ) -> crate::tui::app::Action {
+        use crate::tui::{event::TermEvent, keys};
+        keys::handle_terminal_event(
+            state,
+            &mut TextArea::default(),
+            &TermEvent::Mouse(crossterm::event::MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            }),
+        )
+    }
+
+    #[test]
+    fn tasks_panel_click() {
+        use crossterm::event::{MouseButton, MouseEventKind::*};
+        let mut term = Terminal::new(TestBackend::new(60, 24)).unwrap();
+        let mut state = new_state();
+        set_plan(&mut state, long_plan());
+        let input = TextArea::default();
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        let screen = buffer_text(&term);
+        assert!(screen.contains("Todos (1/21)"), "{screen}");
+        assert!(screen.replace(' ', "").contains("◐#30任务e\u{301}测试"));
+        assert!(screen.contains("○ #4 pending 4"));
+        assert!(!screen.contains("#5 pending"));
+        let y = screen
+            .lines()
+            .position(|line| line.contains("more 17"))
+            .unwrap() as u16;
+        let click = Down(MouseButton::Left);
+        state.mouse = false;
+        task_mouse(&mut state, click, 3, y);
+        state.mouse = true;
+        task_mouse(&mut state, click, 3, y + 1);
+        task_mouse(&mut state, click, 60, y);
+        task_mouse(&mut state, click, 9, y);
+        assert!(!state.tasks_panel.expanded);
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        assert!(buffer_text(&term).contains("more 17"));
+        task_mouse(&mut state, click, 3, y);
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        let expanded = state.tasks_panel.expanded;
+        assert!(expanded);
+        assert!(buffer_text(&term).contains("collapse"));
+        assert!(matches!(
+            task_mouse(&mut state, ScrollDown, 3, y + 1),
+            crate::tui::app::Action::ScrollDown(_)
+        ));
+        for _ in 0..10 {
+            task_mouse(&mut state, ScrollDown, 3, y - 1);
+        }
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        let screen = buffer_text(&term);
+        assert!(screen.contains("◐ #30"));
+        assert!(screen.contains("✓ #1 step one"));
+        assert!(!screen.contains("#2 pending"));
+        task_mouse(&mut state, click, 3, y);
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        assert!(buffer_text(&term).contains("more 17"));
+    }
+
+    #[test]
+    fn tasks_panel_retry_survives_transcript_replacement() {
+        for subscribed in [true, false] {
+            let mut state = new_state();
+            state.plan_subscribed(subscribed);
+            let history =
+                serde_json::json!({"plan":null,"plan_stamp":{"instance_id":"s","revision":9}});
+            state.finish_plan_request(state.plan_request().unwrap(), Some(&history));
+            assert!(state.plan.needs_retry());
+            assert!(
+                state.apply_completed_hydration(crate::tui::app::build_completed_history(
+                    state.session_key.clone(),
+                    state.transcript_generation,
+                    &[],
+                    None,
+                    None,
+                ))
+            );
+            let mut term = Terminal::new(TestBackend::new(80, 16)).unwrap();
+            term.draw(|f| render(f, &mut state, &TextArea::default()))
+                .unwrap();
+            assert!(buffer_text(&term).contains("/todo retry"));
+        }
+    }
+
+    #[test]
+    fn tasks_panel_shrink() {
+        let mut state = new_state();
+        set_plan(&mut state, long_plan());
+        state.tasks_panel.expand(true);
+        let mut input = TextArea::default();
+        input.insert_str("draft");
+        let mut term = Terminal::new(TestBackend::new(17, 18)).unwrap();
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        let screen = buffer_text(&term);
+        assert!(screen.replace(' ', "").contains("任务e\u{301}"), "{screen}");
+        state.tasks_panel.scroll(15);
+        assert!(state.tasks_panel.offset > 0);
+        let mut term = Terminal::new(TestBackend::new(17, 10)).unwrap();
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        let composer = layout(term.backend().buffer().area, &state, &input)[3];
+        assert!(composer.height > 0);
+        assert!(buffer_text(&term).contains("draft"));
+        set_plan(&mut state, plan());
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        let offset = state.tasks_panel.offset;
+        assert_eq!(offset, 0);
+        assert!(state.tasks_panel.expanded);
+        state.mouse = true;
+        let last = state.tasks_panel.area.bottom() - 1;
+        task_mouse(
+            &mut state,
+            crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            3,
+            last,
+        );
+        assert!(state.tasks_panel.expanded);
+        state.tasks_panel_visible = false;
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        assert!(state.tasks_panel.area.is_empty());
+        assert!(!buffer_text(&term).contains("Todos"));
+        state.switch_session("other");
+        assert!(!state.tasks_panel.expanded);
+    }
+
     fn node(id: &str) -> SubagentNode {
         SubagentNode {
             node_id: id.into(),
@@ -318,7 +472,7 @@ mod tests {
         let backend = TestBackend::new(80, 8);
         let mut term = Terminal::new(backend).unwrap();
         let mut state = new_state();
-        state.plan = Some(plan());
+        set_plan(&mut state, plan());
         let request = state.agents.begin_snapshot();
         state
             .agents
@@ -328,7 +482,7 @@ mod tests {
         term.draw(|f| render(f, &mut state, &textarea)).unwrap();
         let screen = buffer_text(&term);
         assert!(
-            screen.contains("tasks"),
+            screen.contains("Todos (1/2)"),
             "the plan status row is gone:\n{screen}"
         );
         assert!(

@@ -121,6 +121,10 @@ pub enum LocalCommand {
     Agents,
     /// Toggle the pinned tasks (execution list) panel.
     Todo,
+    TodoExpand(bool),
+    TodoScroll(isize),
+    TodoRetry,
+    TodoHelp,
     /// Show the measured layout of the last prompt this session sent
     /// (`context.breakdown`, reconciled against the live gauge).
     Context,
@@ -275,7 +279,7 @@ const LOCAL_COMMAND_CATALOG: &[(&str, &str)] = &[
         "/agents",
         "Browse this session's sub-agents; Enter opens an agent's run view",
     ),
-    ("/todo", "Show/hide the pinned tasks (execution list) panel"),
+    ("/todo", "Toggle tasks or expand|collapse|next|prev|retry"),
     (
         "/context",
         "Break down what is filling the context window right now",
@@ -403,7 +407,15 @@ pub fn parse_input(input: &str) -> ParsedInput {
         // `/task …`) leave both plural words free; the startup shadow log line
         // (`shadowed_gateway_commands`) is the guard if that ever changes.
         "/agents" => ParsedInput::Local(LocalCommand::Agents),
-        "/todo" => ParsedInput::Local(LocalCommand::Todo),
+        "/todo" => ParsedInput::Local(match args.to_ascii_lowercase().as_str() {
+            "" => LocalCommand::Todo,
+            "expand" => LocalCommand::TodoExpand(true),
+            "collapse" => LocalCommand::TodoExpand(false),
+            "next" => LocalCommand::TodoScroll(1),
+            "prev" => LocalCommand::TodoScroll(-1),
+            "retry" => LocalCommand::TodoRetry,
+            _ => LocalCommand::TodoHelp,
+        }),
         // No `/compact` collision: that word is already an alias of
         // `/compress` above, and this one only reports.
         "/context" => ParsedInput::Local(LocalCommand::Context),
@@ -651,6 +663,19 @@ mod tests {
             ParsedInput::Gateway("/skills".to_string())
         );
         assert_eq!(parse_input("/todo"), ParsedInput::Local(LocalCommand::Todo));
+        for (arg, command) in [
+            ("expand", LocalCommand::TodoExpand(true)),
+            ("collapse", LocalCommand::TodoExpand(false)),
+            ("next", LocalCommand::TodoScroll(1)),
+            ("prev", LocalCommand::TodoScroll(-1)),
+            ("retry", LocalCommand::TodoRetry),
+            ("other", LocalCommand::TodoHelp),
+        ] {
+            assert_eq!(
+                parse_input(&format!("/todo {arg}")),
+                ParsedInput::Local(command)
+            );
+        }
         assert_eq!(
             parse_input("/status"),
             ParsedInput::Gateway("/status".to_string())
