@@ -71,7 +71,12 @@ impl ShellLifecycle {
         &self,
         effect: impl FnOnce() -> Result<T, ShellEffectDenied>,
     ) -> Result<T, ShellEffectDenied> {
-        let _fence = self
+        let _fence = self.live_guard()?;
+        effect()
+    }
+
+    pub(crate) fn live_guard(&self) -> Result<impl Sized + '_, ShellEffectDenied> {
+        let fence = self
             .spawn_fence
             .try_lock()
             .map_err(|_| ShellEffectDenied::Busy)?;
@@ -80,7 +85,7 @@ impl ShellLifecycle {
         {
             return Err(ShellEffectDenied::Stale);
         }
-        effect()
+        Ok(fence)
     }
 
     pub(crate) fn cancellation_requested(&self) -> bool {

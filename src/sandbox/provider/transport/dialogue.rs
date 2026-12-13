@@ -53,6 +53,17 @@ impl Connection {
         Ok(jobs)
     }
 
+    fn git_job_guard(
+        &self,
+        id: ExecutionId,
+    ) -> Result<std::sync::MutexGuard<'_, HashMap<ExecutionId, JobRoute>>, Denied> {
+        let jobs = self.live_git_jobs()?;
+        if !jobs.contains_key(&id) {
+            return Err(Denied::ReaderGone);
+        }
+        Ok(jobs)
+    }
+
     fn submit_packet(&self, wire: &mut Wire, bytes: &[u8]) -> Result<(), Denied> {
         if self.closed.is_cancelled() {
             return Err(Denied::Stale);
@@ -255,24 +266,24 @@ impl GitLaunch {
 }
 
 impl GitJob {
-    pub(crate) fn send(&mut self, bytes: Option<Vec<u8>>) -> Result<GitSubmission, Denied> {
-        let id = self.job.id;
-        let c = &self.job.connection;
-        let jobs = c.live_git_jobs()?;
-        let owner = self
-            .provider
-            .owner
-            .state
-            .try_lock()
-            .map_err(|_| Denied::Busy)?;
-        self.provider.admitted(&owner).map_err(|_| Denied::Stale)?;
-        self.provider
-            .handle()
-            .acquire_call(id.generation)
+    fn guard<'a>(job: &'a Job, provider: &'a SandboxProvider) -> Result<impl Sized + 'a, Denied> {
+        let jobs = job.connection.git_job_guard(job.id)?;
+        let owner = provider.owner.state.try_lock().map_err(|_| Denied::Busy)?;
+        let current = provider
+            .admitted_connection(&owner)
             .map_err(|_| Denied::Stale)?;
-        if !jobs.contains_key(&id) {
-            return Err(Denied::ReaderGone);
+        if !Arc::ptr_eq(&current, &job.connection) || current.generation != job.id.generation {
+            return Err(Denied::Stale);
         }
+        Ok((owner, jobs))
+    }
+
+    pub(crate) fn approval_guard(&self) -> Result<impl Sized + '_, Denied> {
+        Self::guard(&self.job, &self.provider)
+    }
+
+    pub(crate) fn send(&mut self, bytes: Option<Vec<u8>>) -> Result<GitSubmission, Denied> {
+        let _guard = Self::guard(&self.job, &self.provider)?;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         match self.input.apply(bytes.as_deref())? {
             Delivery::Written(_) | Delivery::Closed => Ok(GitSubmission::Committed),
@@ -498,6 +509,18 @@ mod tests {
             connection.receive_test_event(event).unwrap();
             assert_eq!(ready.await.is_ok(), expected == Some("missing\n"));
         }
+    }
+
+    #[tokio::test]
+    async fn bash_interaction_finished_job_cannot_prompt_on_live_connection() {
+        let (mut job, _requests) = connected_test_job().await;
+        let c = job.connection.clone();
+        let id = job.id;
+        assert!(c.git_job_guard(id).is_ok());
+        c.jobs.lock().unwrap().remove(&id).unwrap();
+        job.finish();
+        assert!(c.live_git_jobs().is_ok());
+        assert!(matches!(c.git_job_guard(id), Err(Denied::ReaderGone)));
     }
 
     #[test]

@@ -209,10 +209,11 @@ impl ShellAuthority {
         .await
     }
 
-    pub(crate) async fn prepare<'a>(
+    pub(super) async fn prepare<'a, G>(
         &'a self,
         service: &crate::tools::ScopedToolService,
         action: &crate::builtin_tools::bash_interaction::Interaction,
+        enter: impl FnOnce() -> Option<G>,
         approval: &crate::approval::operator_requester::OperatorApprovalRequester,
         cancellation: &'a tokio_util::sync::CancellationToken,
     ) -> Result<Attempt<'a>, ShellEffectDenied> {
@@ -232,7 +233,7 @@ impl ShellAuthority {
             None,
             approval,
             cancellation,
-            || Some(()),
+            enter,
         )
         .await
     }
@@ -356,7 +357,42 @@ impl ShellAuthority {
     }
 }
 
-impl Attempt<'_> {
+/// A completed Git effect can only be followed by a checked result publication.
+/// No session guard is retained across the provider wait.
+pub(super) struct GitPublication<'a> {
+    authority: &'a ShellAuthority,
+    cancellation: &'a tokio_util::sync::CancellationToken,
+    deadline: std::time::Instant,
+    current: PermissionAction,
+    approved: bool,
+}
+
+impl GitPublication<'_> {
+    pub(super) async fn publish<T>(
+        self,
+        publish: impl FnOnce() -> Result<T, ShellEffectDenied>,
+    ) -> Result<T, ShellEffectDenied> {
+        let authority = self.authority;
+        let attempt = Attempt {
+            authority,
+            session: authority
+                .route
+                .session_guard(Some(&authority.session))
+                .await?,
+            cancellation: self.cancellation,
+            deadline: self.deadline,
+            current: self.current,
+            approved: self.approved,
+        };
+        let mut publish = Some(publish);
+        retry_admission(|| {
+            attempt.check_and_apply(None, || Ok(publish.take().expect("single publication")()))
+        })
+        .await
+    }
+}
+
+impl<'a> Attempt<'a> {
     /// Drop the session lock while the local operator responds. Neither the original
     /// approval nor this later handoff survives the original deadline.
     async fn native(
@@ -446,17 +482,22 @@ impl Attempt<'_> {
     pub(super) async fn commit_git<T>(
         self,
         effect: impl FnOnce() -> Result<T, ShellEffectDenied>,
-    ) -> Result<T, ShellEffectDenied> {
+    ) -> Result<(T, GitPublication<'a>), ShellEffectDenied> {
         let mut effect = Some(effect);
-        retry_admission(|| self.check_and_apply(None, || Ok(effect.take().expect("one effect")())))
-            .await
-    }
-
-    pub(super) fn commit<T>(
-        self,
-        effect: impl FnOnce() -> Result<T, ShellEffectDenied>,
-    ) -> Result<T, ShellEffectDenied> {
-        self.check_and_apply(None, effect)
+        let value = retry_admission(|| {
+            self.check_and_apply(None, || Ok(effect.take().expect("one effect")()))
+        })
+        .await?;
+        Ok((
+            value,
+            GitPublication {
+                authority: self.authority,
+                cancellation: self.cancellation,
+                deadline: self.deadline,
+                current: self.current,
+                approved: self.approved,
+            },
+        ))
     }
 
     fn check_and_apply<T>(

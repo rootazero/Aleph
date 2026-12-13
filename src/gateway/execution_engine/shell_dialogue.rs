@@ -23,7 +23,7 @@ const LIFETIME: Duration = Duration::from_secs(180);
 
 pub(crate) struct Dialogue {
     started: Instant,
-    authorization: ShellAuthority,
+    authorization: Arc<ShellAuthority>,
     repository: Repository,
     control: Arc<ShellLifecycle>,
     state: Mutex<State>,
@@ -73,7 +73,7 @@ impl Dialogue {
     ) -> Result<Value, Denied> {
         let started = Instant::now();
         let deadline = started + LIFETIME;
-        let auth = ShellAuthority::bind(service, deadline).await?;
+        let auth = Arc::new(ShellAuthority::bind(service, deadline).await?);
         let route = service.shell_route()?;
         let disconnected = route.origin.disconnected.clone();
         let session = route.session.clone();
@@ -116,15 +116,17 @@ impl Dialogue {
             return Err(Denied::Busy);
         };
         let mut guard = CancelOnDrop(Some(control.clone()));
-        let result = attempt.commit(|| {
-            control.with_live_shell(|| {
-                let identity = repository.current(auth.workspace().path())?;
-                let job = launch.start(auth.workspace(), identity, repository.hex_len as u8)?;
-                control.dispatched_to_provider();
-                Ok(job)
+        let result = attempt
+            .commit_git(|| {
+                control.with_live_shell(|| {
+                    let identity = repository.current(auth.workspace().path())?;
+                    let job = launch.start(auth.workspace(), identity, repository.hex_len as u8)?;
+                    control.dispatched_to_provider();
+                    Ok(job)
+                })
             })
-        });
-        let job = match result {
+            .await;
+        let (job, publication) = match result {
             Ok(job) => job,
             Err(error) => {
                 let _ = control.cancel_before_spawn();
@@ -135,7 +137,7 @@ impl Dialogue {
         let retired = job.retirement();
         let dialogue = Arc::new(Self {
             started,
-            authorization: auth,
+            authorization: auth.clone(),
             repository,
             control: control.clone(),
             state: Mutex::new(State {
@@ -165,13 +167,22 @@ impl Dialogue {
         let job = state.job.as_mut().ok_or(Denied::Stale)?;
         tokio::select! {biased; _=cancel.cancelled()=>return Err(Denied::Expired),_=control.cancelled()=>return Err(Denied::Expired), result=job.ready()=>result?}
         control.ready();
-        if !registry.attach_dialogue(id, &control, dialogue.clone())
-            || control.cancellation_requested()
-        {
-            return Err(Denied::Stale);
-        }
+        let first = publication
+            .publish(|| {
+                dialogue.repository.current(auth.workspace().path())?;
+                let _job = state.job.as_ref().ok_or(Denied::Stale)?.approval_guard()?;
+                // The registry may cancel while holding its lock. Do not hold the
+                // lifecycle fence while attaching the dialogue.
+                if !registry.attach_dialogue(id, &control, dialogue.clone())
+                    || control.cancellation_requested()
+                {
+                    return Err(Denied::Stale);
+                }
+                Ok(prompt(id, &state.question, None))
+            })
+            .await?;
         guard.0 = None;
-        Ok(prompt(id, &state.question, None))
+        Ok(first)
     }
 
     pub(crate) async fn interact(
@@ -207,8 +218,16 @@ impl Dialogue {
         };
         let close = bytes.is_none();
         let job = state.job.as_mut().ok_or(Denied::Stale)?;
-        let attempt = tokio::select! {biased; _=self.control.cancelled()=>return Err(Denied::Stale), r=self.authorization.prepare(service,&action,approval,cancel)=>r?};
-        let submission = attempt
+        let attempt = tokio::select! {
+            biased;
+            _ = self.control.cancelled() => return Err(Denied::Stale),
+            r = self.authorization.prepare(service, &action, || {
+                let live = self.control.live_guard().ok()?;
+                self.repository.current(self.authorization.workspace().path()).ok()?;
+                Some((live, job.approval_guard().ok()?))
+            }, approval, cancel) => r?,
+        };
+        let (submission, publication) = attempt
             .commit_git(|| {
                 self.control.with_live_shell(|| {
                     self.repository
@@ -225,18 +244,36 @@ impl Dialogue {
         let Ok(reply) = reply else {
             return Ok(json!({"process_id":id,"status":"outcome_unknown","stopping":true}));
         };
-        guard.0 = None;
+        // A terminal receipt has already retired its transport route. Recheck
+        // the requester for both results and the active route for a new prompt.
+        let result = publication
+            .publish(|| {
+                let _live = self.control.live_guard()?;
+                self.repository
+                    .current(self.authorization.workspace().path())?;
+                if close {
+                    Ok(json!({"process_id":id,"status":"closed"}))
+                } else {
+                    let State { job, question, .. } = &mut *state;
+                    let _job = job.as_ref().ok_or(Denied::Stale)?.approval_guard()?;
+                    *question = Prompt::git(question.field).map_err(|_| Denied::Stale)?;
+                    Ok(prompt(id, question, reply))
+                }
+            })
+            .await;
         if close {
             state.closed = true;
             state.job.take();
             self.control.reaped(false);
             finish(id, self.started, true);
             self.control.request_cancel();
-            Ok(json!({"process_id":id,"status":"closed"}))
-        } else {
-            state.question = Prompt::git(state.question.field).map_err(|_| Denied::Stale)?;
-            Ok(prompt(id, &state.question, reply))
         }
+        if close || result.is_ok() {
+            guard.0 = None;
+        }
+        Ok(result.unwrap_or_else(
+            |_| json!({"process_id":id,"status":"outcome_unknown","stopping":true}),
+        ))
     }
 }
 
