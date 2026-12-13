@@ -12,7 +12,7 @@ import tempfile
 import time
 
 from gateway_execution import bash_tool_use
-from gateway_startup import Gateway, HOST, Model, configure, connect, socket_port
+from gateway_startup import Gateway, HOST, Model, configure as configure_gateway, connect, socket_port
 from release_lifecycle import installed_provider, sha256
 from shell_security_native import percentile
 
@@ -238,6 +238,15 @@ class BaselineModel(Model):
 def distribution(values):
     return {"count": len(values), "p50": percentile(values, 0.50) if values else None,
             "p95": percentile(values, 0.95) if values else None}
+
+
+def configure(root, port, model_port):
+    config, env = configure_gateway(root, port, model_port)
+    # Runtime discovery must not start a toolchain download in a disposable HOME.
+    env["RUSTUP_AUTO_INSTALL"] = "0"
+    if os.name != "nt":
+        env["PATH"] = "/bin:/usr/bin:/usr/sbin:/sbin"
+    return config, env
 
 
 @asynccontextmanager

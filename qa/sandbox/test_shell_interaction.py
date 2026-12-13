@@ -31,6 +31,14 @@ class ShellMeasurementTests(unittest.TestCase):
     def setUp(self):
         self.workload = Workload("staged", "qa-unit", "posix")
 
+    def test_probe_cannot_download_a_toolchain_into_the_measured_home(self):
+        from shell_interaction import configure
+        with tempfile.TemporaryDirectory() as root:
+            _, env = configure(Path(root), 45321, 45322)
+            self.assertEqual(env.get("RUSTUP_AUTO_INSTALL"), "0")
+            if os.name != "nt":
+                self.assertEqual(env["PATH"].split(os.pathsep), ["/bin", "/usr/bin", "/usr/sbin", "/sbin"])
+
     def test_times_launch_first_output_and_nonempty_continuation(self):
         job = measure_job(self.workload)
         launch = next(job)
