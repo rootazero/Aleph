@@ -319,7 +319,11 @@ mod tests {
         term.draw(|f| render(f, &mut state, &input)).unwrap();
         let expanded = state.tasks_panel.expanded;
         assert!(expanded);
-        assert!(buffer_text(&term).contains("collapse"));
+        let label = match state.locale() {
+            shared_ui_logic::transcript::Locale::Zh => "收起",
+            shared_ui_logic::transcript::Locale::En => "collapse",
+        };
+        assert!(buffer_text(&term).contains(label));
         assert!(matches!(
             task_mouse(&mut state, ScrollDown, 3, y + 1),
             crate::tui::app::Action::ScrollDown(_)

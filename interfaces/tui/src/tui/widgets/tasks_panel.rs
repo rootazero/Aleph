@@ -115,10 +115,12 @@ pub fn render_tasks_panel(frame: &mut Frame, view: &PlanView, panel: &mut TasksP
         ));
     }
     if control {
-        let caption = if panel.expanded {
-            "  collapse".to_owned()
-        } else {
-            format!("  more {}", rows.total() - available)
+        use aleph_protocol::terminate::UiLocale;
+        let caption = match (UiLocale::from_env(), panel.expanded) {
+            (UiLocale::Zh, true) => "  收起".to_owned(),
+            (UiLocale::En, true) => "  collapse".to_owned(),
+            (UiLocale::Zh, false) => format!("  more {} 条", rows.total() - available),
+            (UiLocale::En, false) => format!("  more {}", rows.total() - available),
         };
         let button = line(caption, title);
         panel.control = Rect::new(area.x, area.bottom() - 1, button.width() as u16, 1);
