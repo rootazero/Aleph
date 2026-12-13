@@ -13,6 +13,8 @@ core_tests=(
     failed_clear_preserves_session_binding unbound_write_denied_even_with_shared_handle
     numbers_survive_append_and_restart invalid_number_metadata_never_rewrites_the_file
     failed_registry_replace_preserves_the_durable_pair same_file_concurrent_edits
+    failed_unbind_keeps_both_owners_until_retry delete_reports_failed_unbind_and_keeps_the_session_for_retry
+    legacy_numbers_persist_on_the_first_real_edit_only
     plan_history_matches_commit plan_deleted_session_never_reuses_revisions_even_after_clear
     scratchpad_sqlite_delete_abort_keeps_binding_and_history scratchpad_cancelled_deletion_restores_binding_file_on_abort
     plan_discovery history_serves_the_durable_execution_list a_denied_history_does_not_leak_the_execution_list
@@ -28,4 +30,11 @@ check_suite -p aleph-protocol plan::
 check_suite -p aleph-client full_event_queues_report_loss_and_still_deliver_rpc_reply
 check_suite -p shared-ui-logic --features panel session_plan::
 check_suite -p shared-ui-logic --features panel transcript::chat_panel::
-check_suite -p aleph-tui tasks_panel
+check_suite -p aleph-tui -- tasks_panel tui::history_tests:: reverse_scratchpad_receipts_do_not_regress
+for name in current_session_update_clears_deleted_plan_and_rejects_late_history \
+            current_plan_and_reconnect_denials_clear_but_timeouts_retain \
+            stale_denials_do_not_clear_a_new_generation_or_a_draft \
+            tasks_panel_renders_only_the_objective_without_a_toggle \
+            reverse_scratchpad_receipts_do_not_regress; do
+    grep -Fq "::$name ... ok" "$log" || { echo "Missing passing TUI test $name" >&2; exit 1; }
+done
