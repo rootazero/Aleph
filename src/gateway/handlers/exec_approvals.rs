@@ -148,7 +148,18 @@ async fn approval_addressable_by_caller(
     let Ok(Some(meta)) = sessions.get_metadata(&key).await else {
         return false;
     };
-    if let Some(originator) = originator_narrows_within_room(record, &meta) {
+    member_can_address_approval(record, &meta)
+}
+
+/// Used also by sessions.list, which already has the session row in hand.
+pub(crate) fn member_can_address_approval(
+    record: &crate::exec::manager::ExecApprovalRecord,
+    meta: &crate::gateway::session_store::types::SessionMetadata,
+) -> bool {
+    if record.operator_only {
+        return false;
+    }
+    if let Some(originator) = originator_narrows_within_room(record, meta) {
         // BOTH facts, not either one. The originator is who the card belongs
         // to; the caller's current visibility of the session is whether that
         // person may still act in this room at all. Asking for only the
@@ -157,9 +168,9 @@ async fn approval_addressable_by_caller(
         // the card to the whole room, the opposite of what removal means.
         return crate::gateway::caller_identity::current_caller_user().as_deref()
             == Some(originator)
-            && visibility::session_visible(&meta);
+            && visibility::session_visible(meta);
     }
-    visibility::session_visible(&meta)
+    visibility::session_visible(meta)
 }
 
 /// Whether `record`'s `originator_user_id` should REPLACE (not merely add to)
