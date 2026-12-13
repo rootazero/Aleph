@@ -2692,7 +2692,17 @@ impl ScopedToolService {
         // Correlation rides the ambient `CallIdentity` scoped around this
         // dispatch (see above) — no per-call wrapper needed here. The response
         // carries the outcome plus the human's optional free-text deny reason.
-        let response = requester.request_approval(action).await;
+        // The park write and the approval wait both yield to authority changes.
+        let response = if self.check_shell_ingress(name).is_ok() {
+            let response = requester.request_approval(action).await;
+            if self.check_shell_ingress(name).is_ok() {
+                response
+            } else {
+                ApprovalOutcome::Unavailable.into()
+            }
+        } else {
+            ApprovalOutcome::Unavailable.into()
+        };
         let outcome = response.outcome;
         let waited_ms = u64::try_from(asked_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         if !outcome.is_approved() {
