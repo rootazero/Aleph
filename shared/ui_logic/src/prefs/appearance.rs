@@ -216,6 +216,57 @@ impl DarkAltitude {
     }
 }
 
+/// A single family name, never a CSS list or a command fragment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct FontFamily(String);
+
+impl TryFrom<String> for FontFamily {
+    type Error = &'static str;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        if name.trim().is_empty()
+            || name.chars().count() > 128
+            || name.chars().any(char::is_control)
+            || name.contains([',', ';', '，', '；', '、', '"', '\u{2028}', '\u{2029}'])
+        {
+            return Err("expected one font family of 1–128 characters without controls, quotes or list separators");
+        }
+        Ok(Self(name))
+    }
+}
+
+impl FontFamily {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Logical pixels on Desktop and requested cell height on TUI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u8")]
+pub struct FontSize(u8);
+
+impl TryFrom<u8> for FontSize {
+    type Error = &'static str;
+
+    fn try_from(size: u8) -> Result<Self, Self::Error> {
+        if (8..=48).contains(&size) {
+            Ok(Self(size))
+        } else {
+            Err("expected an integer size from 8 to 48")
+        }
+    }
+}
+
+impl FontSize {
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+}
+
 /// Text size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -226,6 +277,7 @@ pub enum FontScale {
     Cozy,    // 110%
     Large,   // 125%
     Largest, // 140%
+    Custom(FontSize),
 }
 
 impl FontScale {
@@ -239,17 +291,10 @@ impl FontScale {
 
     /// CSS multiplier applied to the root font-size knob.
     #[must_use]
-    pub const fn css_value(self) -> &'static str {
-        match self {
-            Self::Compact => "0.9",
-            Self::Default => "1",
-            Self::Cozy => "1.1",
-            Self::Large => "1.25",
-            Self::Largest => "1.4",
-        }
+    pub fn css_value(self) -> String {
+        self.factor().to_string()
     }
 
-    /// The same multiplier as a number, for hosts that take a scale factor.
     #[must_use]
     pub const fn factor(self) -> f32 {
         match self {
@@ -258,6 +303,7 @@ impl FontScale {
             Self::Cozy => 1.1,
             Self::Large => 1.25,
             Self::Largest => 1.4,
+            Self::Custom(size) => size.get() as f32 / 16.0,
         }
     }
 
@@ -378,13 +424,15 @@ pub enum PixelCompanion {
 ///
 /// Reading goes through [`StoredAppearance`], which also accepts round two's
 /// `mode` / `material` / `accent` fields under the same storage version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", from = "StoredAppearance")]
 pub struct Appearance {
     pub scheme: Scheme,
     pub light: LightAltitude,
     pub dark: DarkAltitude,
     pub translucency: Translucency,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<FontFamily>,
     pub font_scale: FontScale,
     pub roundness: Roundness,
     pub density: Density,
@@ -406,6 +454,8 @@ struct StoredAppearance {
     dark: Option<DarkAltitude>,
     #[serde(deserialize_with = "super::lenient")]
     translucency: Option<Translucency>,
+    #[serde(deserialize_with = "super::lenient")]
+    font_family: Option<FontFamily>,
     #[serde(deserialize_with = "super::lenient")]
     font_scale: Option<FontScale>,
     #[serde(deserialize_with = "super::lenient")]
@@ -448,6 +498,7 @@ impl From<StoredAppearance> for Appearance {
                 .translucency
                 .or(legacy_translucency)
                 .unwrap_or_default(),
+            font_family: stored.font_family,
             font_scale: stored.font_scale.unwrap_or_default(),
             roundness: stored.roundness.unwrap_or_default(),
             density: stored.density.unwrap_or_default(),
@@ -961,7 +1012,7 @@ mod tests {
     #[test]
     fn storage_values_roundtrip_for_all() {
         for value in FontScale::ALL {
-            assert_eq!(FontScale::from_storage(Some(value.css_value())), value);
+            assert_eq!(FontScale::from_storage(Some(&value.css_value())), value);
         }
         for value in Roundness::ALL {
             assert_eq!(Roundness::from_storage(Some(value.css_value())), value);
