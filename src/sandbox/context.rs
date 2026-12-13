@@ -40,7 +40,13 @@ use tokio::task_local;
 use crate::sandbox::live_tail::LiveTail;
 use crate::session::service::SessionId;
 
+/// A restriction on this invocation, never a permit to perform an effect later.
+pub(crate) trait ShellSubmission: Send + Sync {
+    fn submit(&self, send: Box<dyn FnOnce() + '_>);
+}
+
 task_local! {
+    pub(crate) static SHELL_SUBMISSION: Option<Arc<dyn ShellSubmission>>;
     pub static SESSION_ID: SessionId;
     /// Model-supplied reason for the current escalating exec call. Only scoped
     /// when the LLM actually provided one — absence ⇒ the approval prompt stays
@@ -228,6 +234,21 @@ where
     F: std::future::Future,
 {
     EXEC_WORKSPACE.scope(workspace, fut).await
+}
+
+pub(crate) fn shell_submission() -> Option<Arc<dyn ShellSubmission>> {
+    SHELL_SUBMISSION.try_with(Clone::clone).ok().flatten()
+}
+
+pub(crate) fn with_shell_submission<T>(send: impl FnOnce() -> T) -> Option<T> {
+    match shell_submission() {
+        None => Some(send()),
+        Some(source) => {
+            let mut result = None;
+            source.submit(Box::new(|| result = Some(send())));
+            result
+        }
+    }
 }
 
 /// The live output tail in scope for the current exec call, if any. `None` on

@@ -2140,6 +2140,10 @@ impl ScopedToolService {
                                 invocation.await
                             },
                         );
+                        let invocation = crate::sandbox::context::SHELL_SUBMISSION.scope(
+                            shell_ingress.clone().map(|source| source as Arc<dyn crate::sandbox::context::ShellSubmission>),
+                            invocation,
+                        );
                         let result = ExecutionJournal::invoke(
                             journal,
                             target,
