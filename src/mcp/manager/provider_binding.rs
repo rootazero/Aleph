@@ -124,13 +124,26 @@ impl McpBinding {
         };
         // The provider strips one prefix on dispatch. Only concrete catalog keys
         // carry that prefix. Templates describe the URI the server receives.
-        let transport_uri = self.without_server_prefix(uri);
-        let catalog_uri = format!("{}:{transport_uri}", self.key().server_id);
-        let _admission = if snapshot
-            .resources
-            .iter()
-            .any(|resource| resource.uri == catalog_uri)
-        {
+        let stripped = self.without_server_prefix(uri);
+        let server = &self.key().server_id;
+        let concrete = |key: &str| {
+            snapshot
+                .resources
+                .iter()
+                .any(|resource| resource.uri == key)
+        };
+        // The public tool has already removed its routing prefix. An unqualified
+        // template itself may start with that prefix. Preserve its literal text
+        // unless this is an exact concrete key, even if that key was revoked.
+        let raw_template = stripped != uri
+            && !concrete(uri)
+            && snapshot
+                .resource_templates
+                .iter()
+                .any(|template| matches_template_literals(&template.uri_template, uri));
+        let transport_uri = if raw_template { uri } else { stripped };
+        let catalog_uri = format!("{server}:{transport_uri}");
+        let _admission = if concrete(&catalog_uri) {
             item("mcp.resource", &catalog_uri)
         } else {
             snapshot
@@ -145,7 +158,11 @@ impl McpBinding {
                 &snapshot,
                 Request::ReadResource {
                     key: self.key().clone(),
-                    uri: uri.to_owned(),
+                    uri: if raw_template {
+                        catalog_uri
+                    } else {
+                        uri.to_owned()
+                    },
                 },
             )
             .await?
@@ -232,6 +249,30 @@ impl McpBinding {
 fn matches_template_literals(mut template: &str, uri: &str) -> bool {
     const UNIT: &str = r"(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})";
     const RESERVED: &str = r"(?:[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=-]|%[0-9A-Fa-f]{2})";
+    fn parse_spec(spec: &str) -> Option<(&str, Option<usize>)> {
+        let Some((name, length)) = spec.split_once(':') else {
+            return Some((spec.strip_suffix('*').unwrap_or(spec), None));
+        };
+        if length.starts_with('0')
+            || length.len() > 4
+            || !length.bytes().all(|c| c.is_ascii_digit())
+        {
+            return None;
+        }
+        Some((name, Some(length.parse().ok()?)))
+    }
+    // A prefix modifier requires a scalar everywhere the variable occurs.
+    let scalars: std::collections::HashSet<_> = template
+        .split('{')
+        .skip(1)
+        .filter_map(|s| s.split_once('}'))
+        .flat_map(|(expr, _)| {
+            expr.strip_prefix(['+', '#', '.', '/', ';', '?', '&'])
+                .unwrap_or(expr)
+                .split(',')
+        })
+        .filter_map(|s| s.split_once(':').map(|(name, _)| name))
+        .collect();
     let mut pattern = String::from(r"\A");
     let mut fields = Vec::new();
     let mut groups = Vec::new();
@@ -271,24 +312,41 @@ fn matches_template_literals(mut template: &str, uri: &str) -> bool {
         };
         let base = fields.len();
         for spec in expression.split(',') {
-            let explode = spec.ends_with('*');
-            let (name, limit) = if let Some((name, length)) = spec.split_once(':') {
-                let Ok(n @ 1..=9999) = length.parse::<usize>() else {
-                    return false;
-                };
-                if length.starts_with('0') || length.len() > 4 {
-                    return false;
-                }
-                (name, Some(n))
-            } else {
-                (spec.strip_suffix('*').unwrap_or(spec), None)
+            let Some((name, mut limit)) = parse_spec(spec) else {
+                return false;
             };
+            let explode = spec.ends_with('*') && !scalars.contains(name);
             if !NAME.is_match(name) {
                 return false;
             }
             let named = matches!(operator, Some('?' | '&' | ';'));
-            fields.push((name, limit, named && !explode));
-            let value = if limit.is_some() {
+            // Adjacent uses of one variable have no delimiter. Capture the run
+            // once and reconstruct its boundaries from the prefix lengths.
+            let mut run = Vec::new();
+            if matches!(operator, None | Some('+')) && !expression.contains(',') && !explode {
+                let open = if operator.is_some() { "{+" } else { "{" };
+                while let Some((next, tail)) =
+                    template.strip_prefix(open).and_then(|s| s.split_once('}'))
+                {
+                    if next.contains(',') {
+                        break;
+                    }
+                    let Some((other, bound)) = parse_spec(next) else {
+                        return false;
+                    };
+                    if other != name || next.ends_with('*') {
+                        break;
+                    }
+                    if run.is_empty() {
+                        run.push(limit.unwrap_or(usize::MAX));
+                    }
+                    run.push(bound.unwrap_or(usize::MAX));
+                    limit = limit.zip(bound).map(|(a, b)| a.max(b));
+                    template = tail;
+                }
+            }
+            fields.push((name, limit, named && !explode, operator, explode, run));
+            let value = if scalars.contains(name) {
                 format!("{unit}*")
             } else {
                 format!("{unit}*(?:,{unit}*)*")
@@ -345,6 +403,7 @@ fn matches_template_literals(mut template: &str, uri: &str) -> bool {
         return false;
     };
     let mut values = vec![None; fields.len()];
+    let mut encoded = std::collections::HashMap::new();
     for (index, matched) in groups.into_iter().zip(found.iter().skip(1)) {
         let Some(raw) = matched else { continue };
         let value = if fields[index].2 {
@@ -352,7 +411,18 @@ fn matches_template_literals(mut template: &str, uri: &str) -> bool {
         } else {
             raw.as_str()
         };
-        let Ok(decoded) = percent_encoding::percent_decode_str(value).decode_utf8() else {
+        let (name, limit, _, operator, explode, ref run) = fields[index];
+        let Some(piece) = repeated_value(value, run) else {
+            return false;
+        };
+        // The same operator and variable spec must produce identical bytes.
+        if encoded
+            .insert((operator, name, limit, explode), piece)
+            .is_some_and(|prior| prior != piece)
+        {
+            return false;
+        }
+        let Ok(decoded) = percent_encoding::percent_decode_str(piece).decode_utf8() else {
             return false;
         };
         values[index] = Some(decoded);
@@ -360,19 +430,70 @@ fn matches_template_literals(mut template: &str, uri: &str) -> bool {
     // Repeated variables share a value. The longest expansion must reproduce
     // every shorter prefix, measured in Unicode characters after decoding.
     let mut longest = std::collections::HashMap::new();
-    for ((name, _, _), value) in fields.iter().zip(&values) {
+    for ((name, ..), value) in fields.iter().zip(&values) {
         let witness = longest.entry(name).or_insert(value.as_deref());
         if value.as_deref().map(str::len) > witness.map(str::len) {
             *witness = value.as_deref();
         }
     }
-    fields.iter().zip(&values).all(|((name, limit, _), value)| {
-        let expected = longest[name].map(|s| match limit {
-            Some(n) => &s[..s.char_indices().nth(*n).map_or(s.len(), |(i, _)| i)],
-            None => s,
-        });
-        value.as_deref() == expected
-    })
+    fields
+        .iter()
+        .zip(&values)
+        .all(|((name, limit, ..), value)| {
+            let expected = longest[name].map(|s| match limit {
+                Some(n) => &s[..s.char_indices().nth(*n).map_or(s.len(), |(i, _)| i)],
+                None => s,
+            });
+            value.as_deref() == expected
+        })
+}
+
+// Each adjacent expansion uses min(n, limit) Unicode characters. Their
+// total increases strictly up to the longest prefix, so one split is possible.
+fn repeated_value<'a>(encoded: &'a str, limits: &[usize]) -> Option<&'a str> {
+    if limits.is_empty() {
+        return Some(encoded);
+    }
+    let decoded = percent_encoding::percent_decode_str(encoded)
+        .decode_utf8()
+        .ok()?;
+    let count = decoded.chars().count();
+    let mut low = 0;
+    let mut high = count;
+    while low < high {
+        let mid = (low + high) / 2;
+        let length = limits.iter().map(|&cap| cap.min(mid)).sum::<usize>();
+        if length < count {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    let mut chars = decoded.chars();
+    let mut offset = 0;
+    let mut longest = "";
+    for &cap in limits {
+        let start = offset;
+        for _ in 0..cap.min(low) {
+            for _ in 0..chars.next()?.len_utf8() {
+                offset += if encoded.as_bytes().get(offset)? == &b'%' {
+                    3
+                } else {
+                    1
+                };
+            }
+        }
+        let piece = encoded.get(start..offset)?;
+        if piece.len() > longest.len() {
+            if !piece.starts_with(longest) {
+                return None;
+            }
+            longest = piece;
+        } else if !longest.starts_with(piece) {
+            return None;
+        }
+    }
+    (offset == encoded.len()).then_some(longest)
 }
 
 #[test]
@@ -408,6 +529,20 @@ fn template_operators_cannot_claim_other_paths() {
         ("{x", "", false),
         ("{q:0}", "", false),
         ("{!q}", "", false),
+        ("{x}{?y:1,z}", "a?y=b&z=c", true),
+        ("{x:1}{x}", "aabc", true),
+        ("{x:1}{x}", "abbb", false),
+        ("{x:1}/{x}", "a/a,b", false),
+        ("{x:1}/{x}", "a/a%2Cb", true),
+        ("{x}{x:1}", "abca", true),
+        ("{x:4}{x}", "abcabc", true),
+        ("{x:2}{x:1}{x}", "abaabc", true),
+        ("{x:1}{x}", "%C3%A9%C3%A9x", true),
+        ("{x:1}{x}", "%C3%A9%C3%A8x", false),
+        ("{x}{x}", "aa", true),
+        ("{x}{x}", "ab", false),
+        ("{x}{x}{x}", "%C3%A9%C3%A9%C3%A9", true),
+        ("{x}/{x}", "a,b/a%2Cb", false),
         ("{x}/{x}", "a/b", false),
         ("{x}/{x}", "a/a", true),
         ("{x}/{x}", "a/", false),

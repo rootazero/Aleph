@@ -452,6 +452,51 @@ async fn ready_connection_denies_retired_item() {
 }
 
 #[tokio::test]
+async fn public_read_preserves_a_filled_template_starting_with_its_server_id() {
+    use crate::{
+        builtin_tools::mcp_resource::{McpReadResourceTool, VisibleServers},
+        mcp::{types::McpResourceTemplate, ResourceContent},
+        tools::AlephToolDyn,
+    };
+    use aleph_mcp_provider_ipc::{Request, Response};
+    let manager = ManagerFixture::new([server_config("srv")]);
+    let mut fixture = manager.connect("srv", Duration::from_secs(2));
+    let mut snapshot = fixture.empty_snapshot(1);
+    snapshot.resource_templates.push(McpResourceTemplate {
+        uri_template: "srv:docs:///{path}".into(),
+        name: "docs".into(),
+        description: None,
+        mime_type: None,
+    });
+    fixture.commit(snapshot);
+    let tool = McpReadResourceTool::new(VisibleServers::new(
+        manager.handle.clone(),
+        std::sync::Arc::new(|_| true),
+    ));
+    let mut read = tool.call(serde_json::json!({"uri":"srv:srv:docs:///other"}));
+    let frame = tokio::select! {
+        result = &mut read => panic!("read returned before dispatch: {result:?}"),
+        frame = fixture.outgoing.recv() => frame.unwrap(),
+    };
+    let CoreFrame::Request {
+        id,
+        request: Request::ReadResource { uri, .. },
+    } = frame
+    else {
+        panic!("expected a read")
+    };
+    let received = uri.strip_prefix("srv:").unwrap();
+    assert_eq!(received, "srv:docs:///other");
+    fixture.session().reply_for_test(
+        id,
+        Ok(Response::ReadResource {
+            content: ResourceContent::Text(received.into()),
+        }),
+    );
+    assert_eq!(read.await.unwrap()["content"], received);
+}
+
+#[tokio::test]
 async fn ready_connection_matches_transport_keys_with_overlapping_prefixes() {
     use crate::capability::descriptor::CapabilityId;
     use crate::mcp::{
@@ -500,7 +545,7 @@ async fn ready_connection_matches_transport_keys_with_overlapping_prefixes() {
     let calls = async {
         tokio::join!(
             connection.read_resource(&access, "srv:docs:///item"),
-            connection.read_resource(&access, "srv:docs:///other"),
+            connection.read_resource(&access, "srv:unmatched:///other"),
             connection.get_prompt(&access, "srv:summary", None),
             connection.read_resource(&access, "srv:srv:docs:///item"),
             connection.read_resource(&access, "srv:srv:docs:///other"),
