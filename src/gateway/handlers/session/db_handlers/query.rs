@@ -39,10 +39,48 @@ fn resolve_display_title(
         .or_else(|| clean_derived_title(derived_title))
 }
 
+fn visible_markers<'a>(
+    rows: Vec<(SessionKey, MarkerSlice)>,
+    keys: impl Iterator<Item = &'a str>,
+) -> std::collections::HashMap<String, MarkerSlice> {
+    let visible: std::collections::HashSet<_> = keys.collect();
+    rows.into_iter()
+        .map(|(session, slice)| (session.to_key_string(), slice))
+        .filter(|(key, _)| visible.contains(key.as_str()))
+        .collect()
+}
+
+#[test]
+fn activity_queries_receipts_only_for_returned_rows() {
+    let rows = (0..1024)
+        .map(|i| (SessionKey::main(&format!("owner-{i}")), Ok(vec![])))
+        .collect();
+    let key = SessionKey::main("owner-15").to_key_string();
+    let markers = visible_markers(rows, std::iter::once(key.as_str()));
+    assert_eq!(markers.len(), 1);
+    assert!(markers.contains_key(&key));
+}
+
 /// Handle sessions.list RPC request with database backend
 pub async fn handle_list_db(
     request: JsonRpcRequest,
     manager: Arc<dyn SessionStore>,
+) -> JsonRpcResponse {
+    list(request, manager, None).await
+}
+
+pub async fn handle_list_with_activity(
+    request: JsonRpcRequest,
+    manager: Arc<dyn SessionStore>,
+    sources: Arc<super::ActivitySources>,
+) -> JsonRpcResponse {
+    list(request, manager, Some(&sources)).await
+}
+
+async fn list(
+    request: JsonRpcRequest,
+    manager: Arc<dyn SessionStore>,
+    sources: Option<&super::ActivitySources>,
 ) -> JsonRpcResponse {
     let agent_id = request
         .params
@@ -69,47 +107,43 @@ pub async fn handle_list_db(
         owner_visible_to: visibility::visible_owner_filter(),
         ..Default::default()
     };
-    // One indexed cross-session query for the whole page, not one per row.
-    //
-    // `None` — no event store published, or the read failed — leaves every
-    // row's `last_run` at `None`, which reads as "we did not find out". The
-    // arm that must never exist is one that renders a session as clean because
-    // nobody asked: the interrupted rows are exactly the ones this column is
-    // for (criterion #8). Per session the value is a `MarkerSlice`: `Err` is
-    // a marker row this build could not decode, kept as `Err` all the way to
-    // the renderer so it lists as `log_inconsistent`, never as `never_ran`.
-    let run_markers: Option<std::collections::HashMap<String, MarkerSlice>> =
-        match crate::session::store::global_session_event_store() {
-            Some(events) => match events.load_run_markers().await {
-                Ok(rows) => Some(
-                    rows.into_iter()
-                        .map(|(session, slice)| (session.to_key_string(), slice))
-                        .collect(),
-                ),
-                Err(e) => {
-                    tracing::warn!(error = %e, "sessions.list could not read run markers");
-                    None
-                }
-            },
-            None => None,
-        };
-
     match manager.list_sessions(filter).await {
-        Ok(sessions) => {
+        Ok(mut sessions) => {
+            sessions.retain(|m| {
+                owner
+                    .as_ref()
+                    .is_none_or(|id| m.owner_user_id.as_ref() == Some(id))
+                    && m.session_type != "task"
+                    && m.session_type != "ephemeral"
+                    && (m.session_type != "subagent" || m.parent_session_key.is_none())
+            });
+            // One indexed cross-session query for the whole page, not one per row.
+            //
+            // `None` — no event store published, or the read failed — leaves every
+            // row's `last_run` at `None`, which reads as "we did not find out". The
+            // arm that must never exist is one that renders a session as clean because
+            // nobody asked: the interrupted rows are exactly the ones this column is
+            // for (criterion #8). Per session the value is a `MarkerSlice`: `Err` is
+            // a marker row this build could not decode, kept as `Err` all the way to
+            // the renderer so it lists as `log_inconsistent`, never as `never_ran`.
+            let run_markers: Option<std::collections::HashMap<String, MarkerSlice>> =
+                match crate::session::store::global_session_event_store() {
+                    Some(events) => match events.load_run_markers().await {
+                        Ok(rows) => Some(visible_markers(
+                            rows,
+                            sessions.iter().map(|m| m.key.as_str()),
+                        )),
+                        Err(e) => {
+                            tracing::warn!(error = %e, "sessions.list could not read run markers");
+                            None
+                        }
+                    },
+                    None => None,
+                };
+            let activity =
+                super::activity::Activity::snapshot(sources, &sessions, run_markers.as_ref()).await;
             let infos: Vec<SessionListRow> = sessions
                 .into_iter()
-                .filter(|meta| {
-                    owner
-                        .as_ref()
-                        .is_none_or(|id| meta.owner_user_id.as_ref() == Some(id))
-                })
-                // Filter out internal sessions (heartbeat tasks, cron tasks, ephemeral)
-                // that should not appear in user-facing session lists
-                .filter(|m| {
-                    m.session_type != "task"
-                        && m.session_type != "ephemeral"
-                        && (m.session_type != "subagent" || m.parent_session_key.is_none())
-                })
                 .map(|m| {
                     let identity_topic = m.identity_meta.as_ref().and_then(|im| {
                         im.custom
@@ -164,6 +198,7 @@ pub async fn handle_list_db(
                     });
 
                     SessionListRow {
+                        activity: activity.for_row(&m.key),
                         key: m.key,
                         agent_id: m.agent_id,
                         session_type: m.session_type,
@@ -649,6 +684,137 @@ mod tests {
             store.get_or_create(&legacy).await.unwrap();
 
             (alice_1, bob_1, legacy)
+        }
+
+        #[tokio::test]
+        async fn activity_receipt_checks_the_viewer_even_for_operators() {
+            use crate::gateway::{
+                caller_identity::{with_local_desktop_owner, with_verified_caller_identity},
+                event_bus::GatewayEventBus,
+                handlers::session::handle_acknowledge_db,
+                security::store::OWNER_USER_ID,
+            };
+            use crate::session::{
+                events::{RunOutcome, SessionEvent},
+                store::{install_test_event_store, SessionEventStore},
+            };
+            let temp = tempfile::tempdir().unwrap();
+            let store = store(&temp);
+            let bus = Arc::new(GatewayEventBus::new());
+            let mut events = bus.subscribe();
+            let key = SessionKey::from_key_string("agent:receipt-viewer-test:main").unwrap();
+            with_scope(
+                Some(ScopeAttribution::personal(OWNER_USER_ID)),
+                store.get_or_create(&key),
+            )
+            .await
+            .unwrap();
+            let log = install_test_event_store();
+            let canonical = key.to_key_string();
+            log.append(
+                &key,
+                1,
+                &SessionEvent::RunStarted {
+                    run_id: "r".into(),
+                    at: 1,
+                    workspace_evidence: None,
+                    project_root: None,
+                    envelope: None,
+                    telecom_provenance: Default::default(),
+                },
+                1,
+            )
+            .await
+            .unwrap();
+            log.append(
+                &key,
+                2,
+                &SessionEvent::RunFinished {
+                    run_id: "r".into(),
+                    at: 2,
+                    outcome: RunOutcome::Completed,
+                },
+                2,
+            )
+            .await
+            .unwrap();
+            let result = log
+                .unread_outcome(OWNER_USER_ID, &canonical)
+                .await
+                .unwrap()
+                .unwrap()
+                .result;
+            let history = with_verified_caller_identity(
+                Some("operator".into()),
+                Some(OWNER_USER_ID.into()),
+                false,
+                None,
+                Some(OWNER_USER_ID.into()),
+                crate::gateway::handlers::chat::handle_history(
+                    keyed_request("chat.history", &canonical),
+                    store.clone(),
+                    None,
+                ),
+            )
+            .await
+            .result
+            .unwrap();
+            assert_eq!(history["outcome"]["result"], json!(result));
+            assert_eq!(history["outcome_without_reply"], true);
+            let ack = || {
+                let mut req = keyed_request("sessions.acknowledge", &canonical);
+                req.params.as_mut().unwrap()["result"] = json!(result);
+                handle_acknowledge_db(req, store.clone(), bus.clone())
+            };
+            for (role, user, proof) in [
+                ("operator", OWNER_USER_ID, None),
+                ("member", "u-other", Some("u-other")),
+            ] {
+                let reply = with_verified_caller_identity(
+                    Some(role.into()),
+                    Some(user.into()),
+                    false,
+                    None,
+                    proof.map(str::to_owned),
+                    ack(),
+                )
+                .await;
+                assert_eq!(reply.error.unwrap().code, RESOURCE_NOT_FOUND);
+            }
+            assert!(events.try_recv().is_err());
+            let desktop = with_verified_caller_identity(
+                Some("operator".into()),
+                Some(OWNER_USER_ID.into()),
+                false,
+                None,
+                None,
+                with_local_desktop_owner(ack()),
+            )
+            .await;
+            assert_eq!(desktop.result.unwrap()["changed"], true);
+            assert!(events
+                .try_recv()
+                .unwrap()
+                .contains("stream.session_receipt_changed"));
+            let paired = with_verified_caller_identity(
+                Some("operator".into()),
+                Some(OWNER_USER_ID.into()),
+                false,
+                None,
+                Some(OWNER_USER_ID.into()),
+                ack(),
+            )
+            .await;
+            assert_eq!(paired.result.unwrap()["changed"], false);
+            assert!(events.try_recv().is_err());
+            assert_eq!(
+                log.unread_outcome("u-other", &canonical)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .result,
+                result
+            );
         }
 
         /// spec §9-1 shape: alice creates 2, bob creates 1, one legacy row.

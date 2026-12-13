@@ -81,7 +81,40 @@ pub struct RunContextOccupancy {
 #[derive(Default)]
 pub(crate) struct RunOutput {
     pub occupancy: std::sync::Mutex<Option<RunContextOccupancy>>,
-    pub mode: std::sync::OnceLock<crate::config::types::policies::SessionMode>,
+    pub(super) mode: std::sync::OnceLock<super::turn_mode::ResolvedMode>,
+}
+
+pub(super) fn run_meta_event(
+    run_id: &str,
+    occupancy: Option<RunContextOccupancy>,
+    at: crate::session::events::Timestamp,
+) -> crate::session::events::SessionEvent {
+    let (gauge, cost_usd, cost_coverage, model, model_provider) = match occupancy {
+        Some(occ) => (
+            (
+                Some(occ.context_tokens),
+                Some(occ.context_window),
+                Some(occ.total_tokens),
+            ),
+            occ.cost_usd,
+            occ.cost_coverage,
+            occ.model,
+            occ.model_provider,
+        ),
+        None => ((None, None, None), None, None, None, None),
+    };
+    crate::session::events::SessionEvent::AssistantRunMeta {
+        turn_id: uuid::Uuid::new_v4(),
+        run_id: run_id.to_string(),
+        context_tokens: gauge.0,
+        context_window: gauge.1,
+        total_tokens: gauge.2,
+        cost_usd,
+        cost_coverage,
+        model,
+        model_provider,
+        at,
+    }
 }
 
 /// Emit the post-run `AssistantRunMeta` for `run_id` — the stamp the projector
@@ -122,35 +155,10 @@ pub(super) async fn stamp_run_meta(
         );
         return;
     };
-    let (gauge, cost_usd, cost_coverage, model, model_provider) = match occupancy {
-        Some(occ) => (
-            (
-                Some(occ.context_tokens),
-                Some(occ.context_window),
-                Some(occ.total_tokens),
-            ),
-            occ.cost_usd,
-            occ.cost_coverage,
-            occ.model,
-            occ.model_provider,
-        ),
-        None => ((None, None, None), None, None, None, None),
-    };
     if let Err(e) = svc
         .emit_event(
             session_key,
-            crate::session::events::SessionEvent::AssistantRunMeta {
-                turn_id: uuid::Uuid::new_v4(),
-                run_id: run_id.to_string(),
-                context_tokens: gauge.0,
-                context_window: gauge.1,
-                total_tokens: gauge.2,
-                cost_usd,
-                cost_coverage,
-                model,
-                model_provider,
-                at: crate::session::events::now_ms(),
-            },
+            run_meta_event(run_id, occupancy, crate::session::events::now_ms()),
         )
         .await
     {

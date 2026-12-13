@@ -94,6 +94,10 @@ async fn admit_with_presentation(
     // whether to wrap, which is what paid for the payload
     // projection now folded in here.
     let mut parsed = serde_json::from_str::<serde_json::Value>(&event_json).ok();
+    let receipt_user = parsed
+        .as_mut()
+        .and_then(Value::as_object_mut)
+        .and_then(|frame| frame.remove(crate::gateway::event_bus::RECEIPT_USER));
     let (session, team) = parsed
         .as_mut()
         .and_then(Value::as_object_mut)
@@ -119,6 +123,10 @@ async fn admit_with_presentation(
     // Try to extract topic from event for filtering
     let (should_forward, projected_payload) = if let Some(event_obj) = parsed.as_ref() {
         let (topic, event_data) = extract_topic_and_data(event_obj);
+        let receipt = topic == "stream.session_receipt_changed";
+        if receipt != receipt_user.is_some() || (receipt && ctx.session_store.is_none()) {
+            return EventVerdict::Skip;
+        }
         if deleted_team {
             if topic != "team.changed"
                 || !event_data.is_some_and(|data| {
@@ -243,7 +251,12 @@ async fn admit_with_presentation(
                         .await
                 }
                 // Operator-only events need the connection role but no store lookup.
-                (None, None) if topic.starts_with("team.") => false,
+                (None, None)
+                    if topic.starts_with("team.")
+                        || topic == aleph_protocol::plan::PLAN_CHANGED_TOPIC =>
+                {
+                    false
+                }
                 (None, None)
                     if crate::gateway::event_visibility::session_identity_of(
                         topic,
@@ -259,7 +272,9 @@ async fn admit_with_presentation(
                 ),
             };
         if admits
-            && (deleted_ownership.is_some()
+            && (receipt
+                || deleted_ownership.is_some()
+                || topic == aleph_protocol::plan::PLAN_CHANGED_TOPIC
                 || topic == "team.changed"
                 || matches!(topic, "presence.joined" | "presence.left")
                 || presenting_tool
@@ -278,6 +293,22 @@ async fn admit_with_presentation(
                 .get(conn_id)
                 .is_some_and(|state| {
                     !state.first_message
+                        && (!receipt || {
+                            let verified = if desktop_ipc {
+                                Some(crate::gateway::security::store::OWNER_USER_ID)
+                            } else {
+                                state.verified_user.as_deref()
+                            };
+                            crate::gateway::caller_identity::verified_caller_user(
+                                Some(&state.caller_role),
+                                state.caller_user.as_deref(),
+                                verified,
+                            )
+                            .is_some_and(|principal| {
+                                receipt_user.as_ref().and_then(Value::as_str)
+                                    == Some(principal.as_str())
+                            })
+                        })
                         && state.caller_user == event_caller_user
                         && state.caller_role == event_caller_role
                         && wall_admits(Some(&state.caller_role), "")
@@ -348,7 +379,7 @@ async fn admit_with_presentation(
     // TopicEvent form — see `event_wire_form`.
     EventVerdict::Send(match parsed {
         Some(event_obj) => {
-            let original = if deleted_ownership.is_some() {
+            let original = if deleted_ownership.is_some() || receipt_user.is_some() {
                 event_obj.to_string()
             } else {
                 event_json
@@ -364,6 +395,8 @@ async fn admit_with_presentation(
 pub(super) enum V1Event {
     /// Write this frame and keep serving.
     Send(String),
+    /// Keep the session and subscription payload intact until writer admission.
+    Plan(String),
     /// Revalidate bound authority immediately before writing this projection.
     ToolPresentation(String),
     /// Write this warning, then end the connection: frames were lost and the
@@ -452,13 +485,16 @@ impl V1EventFeed {
         // A frame the client cannot accept is one lost frame on a live
         // connection: say so (the client marks its view stale and refetches)
         // and keep serving. Same shape bounds the receiver enforces.
-        if wire.len() > self.max_frame_bytes
-            || aleph_client::local_ipc::parse_payload(&wire).is_err()
-        {
+        let Some(Ok(frame)) = (wire.len() <= self.max_frame_bytes)
+            .then(|| aleph_client::local_ipc::parse_payload(&wire))
+        else {
             self.overflow += 1;
             return Some(V1Event::Send(overflow_warning_frame(1, self.overflow)));
-        }
-        Some(if tool_presentation {
+        };
+        let (topic, _) = extract_topic_and_data(&frame);
+        Some(if topic == aleph_protocol::plan::PLAN_CHANGED_TOPIC {
+            V1Event::Plan(wire)
+        } else if tool_presentation {
             V1Event::ToolPresentation(wire)
         } else {
             V1Event::Send(wire)
@@ -911,6 +947,109 @@ mod tests {
             let frame = stream("stream.agent_trace", payload);
             assert!(!v1_event_admitted(&frame.to_string(), true));
         }
+    }
+
+    #[tokio::test]
+    async fn plan_revoked_while_queued_and_plan_v1_matches_classic() {
+        use super::{V1Event, V1EventFeed};
+        use aleph_protocol::{plan::PLAN_CHANGED_TOPIC, system_hello::Feature};
+        let mut fixture = fixture(false);
+        let key = SessionKey::main("plan-admission");
+        let frame = json!({"topic": PLAN_CHANGED_TOPIC, "data": {
+            "session_key": key.to_key_string(), "plan_stamp":{"instance_id":"core","revision":"1"},"plan": null
+        }});
+        assert_eq!(admit(&fixture, "alice", &frame).await, EventVerdict::Skip);
+        crate::scope::with_scope(
+            Some(crate::scope::ScopeAttribution::personal("alice")),
+            fixture.store.get_or_create(&key),
+        )
+        .await
+        .unwrap();
+        let mut feed = V1EventFeed::subscribe(
+            &fixture.ctx,
+            "alice".into(),
+            Some("device-alice".into()),
+            64 * 1024,
+            &[Feature::LiveEvents],
+        );
+        let EventVerdict::Send(classic) = admit(&fixture, "alice", &frame).await else {
+            panic!("classic denied")
+        };
+        let Some(V1Event::Plan(v1)) = feed.admit(&fixture.ctx, Ok(frame.to_string())).await else {
+            panic!("v1 denied")
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&classic).unwrap(),
+            serde_json::from_str::<Value>(&v1).unwrap()
+        );
+        assert_eq!(admit(&fixture, "bob", &frame).await, EventVerdict::Skip);
+        let mut invalid = frame.clone();
+        invalid["data"]["session_key"] = json!("bad");
+        assert_eq!(admit(&fixture, "alice", &invalid).await, EventVerdict::Skip);
+        feed.max_frame_bytes = 8;
+        assert!(
+            matches!(feed.admit(&fixture.ctx,Ok(frame.to_string())).await,Some(V1Event::Send(msg)) if msg.contains("overflow") && !msg.contains("plan_stamp"))
+        );
+        feed.max_frame_bytes = 64 * 1024;
+        let queued = Ok(frame.to_string());
+        assert!(fixture.store.delete_session(&key).await.unwrap().deleted);
+        assert!(feed.admit(&fixture.ctx, queued).await.is_none());
+        fixture.ctx.session_store = None;
+        assert_eq!(admit(&fixture, "alice", &frame).await, EventVerdict::Skip);
+    }
+
+    #[tokio::test]
+    async fn activity_projected_event_checks_identity_and_strips_private_routing() {
+        let fixture = fixture(false);
+        let key = SessionKey::main("receipt");
+        crate::scope::with_scope(
+            Some(crate::scope::ScopeAttribution::personal("alice")),
+            fixture.store.get_or_create(&key),
+        )
+        .await
+        .unwrap();
+        let mut frame = stream(
+            "stream.session_receipt_changed",
+            json!({
+                "type":"session_receipt_changed", "session_key":key.to_key_string()
+            }),
+        );
+        let deliver = |id, data| admit_event(&fixture.ctx, id, None, data);
+        assert_eq!(
+            deliver("alice", frame.to_string()).await,
+            EventVerdict::Skip
+        );
+        frame["_receipt_user"] = json!("alice");
+        let EventVerdict::Send(bytes) = deliver("alice", frame.to_string()).await else {
+            panic!("verified reader missed receipt")
+        };
+        assert!(!bytes.contains("_receipt_user"));
+        assert!(v1_event_admitted(&bytes, true));
+        assert_eq!(deliver("bob", frame.to_string()).await, EventVerdict::Skip);
+        frame["_receipt_user"] = json!("bob");
+        assert_eq!(deliver("bob", frame.to_string()).await, EventVerdict::Skip);
+        fixture
+            .ctx
+            .connections
+            .write()
+            .await
+            .get_mut("bob")
+            .unwrap()
+            .caller_role = "operator".into();
+        frame["_receipt_user"] = json!("alice");
+        assert_eq!(deliver("bob", frame.to_string()).await, EventVerdict::Skip);
+        fixture
+            .ctx
+            .connections
+            .write()
+            .await
+            .get_mut("alice")
+            .unwrap()
+            .verified_user = None;
+        assert_eq!(
+            deliver("alice", frame.to_string()).await,
+            EventVerdict::Skip
+        );
     }
 
     #[tokio::test]

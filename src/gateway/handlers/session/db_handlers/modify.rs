@@ -347,16 +347,6 @@ async fn handle_delete_db_inner(
                     // conversation, and the assembler feeds the newest one into
                     // the next session's prompt.
                     purge_session_snapshot(&session_key.to_key_string()).await;
-                    // …and the scratchpad plan file, for the same reason. Done
-                    // HERE rather than only inside `SessionManager` so it holds
-                    // for every backend: the file backend never goes through
-                    // the manager. The purge is idempotent, so the manager's own
-                    // call (which covers deletes that never reach this handler)
-                    // costs nothing when both run.
-                    crate::builtin_tools::scratchpad_registry::purge_session_scratchpad(
-                        &session_key.to_key_string(),
-                    )
-                    .await;
                     // SessionEnd — the session has been removed; extension
                     // observers witness the teardown.
                     fire_session_end_hook(&session_key).await;
@@ -518,13 +508,13 @@ pub async fn handle_patch_db(
     // table against the constants rather than against a remembered list.
     if let Some(bag) = params.get("metadata").and_then(Value::as_object) {
         use crate::config::types::policies::MODE_SESSION_KEY;
-        use crate::teams::run_mode::{is_team_session, TEAM_RUN_MODE};
+        use crate::teams::run_mode::is_team_session;
 
         if bag.contains_key(MODE_SESSION_KEY) && is_team_session(&session_key) {
             return JsonRpcResponse::error(
                 request.id,
                 INVALID_PARAMS,
-                format!("Team sessions use {} mode", TEAM_RUN_MODE.id()),
+                "Team session mode is controlled by the run and cannot be changed here.",
             );
         }
         // Keys this endpoint must refuse outright, before validation: writing
@@ -1344,6 +1334,51 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn delete_reports_failed_unbind_and_keeps_the_session_for_retry() {
+        use crate::builtin_tools::scratchpad_registry as registry;
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
+        let _events = crate::session::store::install_test_event_store();
+        let temp = tempdir().unwrap();
+        let manager = SessionManager::new(SessionManagerConfig {
+            db_path: temp.path().join("delete_retry.db"),
+            ..Default::default()
+        })
+        .unwrap();
+        let key = SessionKey::from_key_string("agent:delretry:main").unwrap();
+        manager.get_or_create(&key).await.unwrap();
+        let store: Arc<dyn SessionStore> = Arc::new(manager);
+        let session = key.to_key_string();
+        use crate::builtin_tools::scratchpad::version::read_committed;
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let plan = crate::memory::scratchpad::ScratchpadManager::new("project", &session);
+        plan.initialize(Some("Keep this")).await.unwrap();
+        registry::set_active(&session, "project");
+        let before = read_committed(&session).await.unwrap();
+        assert!(before.plan.is_some());
+        registry::init_persistence(temp.path().to_owned());
+        let request = || JsonRpcRequest {
+            jsonrpc: "2.0".into(),
+            method: "sessions.delete".into(),
+            params: Some(json!({ "session_key": session })),
+            id: Some(json!(1)),
+        };
+
+        let response = handle_delete_db(request(), store.clone()).await;
+        assert_eq!(response.error.unwrap().code, INTERNAL_ERROR);
+        assert!(store.get_metadata(&key).await.unwrap().is_some());
+        assert_eq!(read_committed(&session).await.unwrap(), before);
+        registry::try_bind(&session, Some("project")).unwrap();
+
+        registry::init_persistence(temp.path().join("bindings.json"));
+        let response = handle_delete_db(request(), store.clone()).await;
+        assert_eq!(response.result.unwrap()["deleted"], true);
+        store.get_or_create(&key).await.unwrap();
+        assert_eq!(registry::active(&session), None);
+    }
+
     /// Deleting a conversation must delete the summary OF that conversation.
     /// `resume.json` is an LLM-authored recap that the assembler injects into
     /// the next session's prompt as "previous session" context — a user who
@@ -1538,6 +1573,11 @@ mod tests {
             };
             let response = handle_patch_db(request, Arc::clone(&store), None).await;
             assert_eq!(response.error.is_none(), allowed, "{:?}", response.error);
+            if key == &team {
+                let error = response.error.as_ref().unwrap();
+                assert_eq!(error.code, INVALID_PARAMS);
+                assert!(!error.message.contains("work"));
+            }
             let meta = store.get_metadata(key).await.unwrap().unwrap();
             let snapshot = crate::gateway::session_snapshot::snapshot_from_metadata(&meta);
             if allowed {

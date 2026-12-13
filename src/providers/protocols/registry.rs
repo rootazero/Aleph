@@ -120,15 +120,19 @@ impl ProtocolRegistry {
 
     /// Get a protocol by name
     pub fn get(&self, name: &str) -> Option<Arc<dyn ProtocolAdapter>> {
-        // 1. Check dynamic protocols first
+        self.get_with_origin(name).map(|(adapter, _)| adapter)
+    }
+
+    /// Built-ins use a fixed factory per protocol and a fresh client per call.
+    pub(crate) fn get_with_origin(&self, name: &str) -> Option<(Arc<dyn ProtocolAdapter>, bool)> {
         if let Some(protocol) = read_recover(&self.dynamic).get(name) {
-            return Some(protocol.clone());
+            return Some((protocol.clone(), false));
         }
 
         // 2. Fall back to built-in protocols
         read_recover(&self.builtin).get(name).map(|factory| {
             let client = crate::providers::protocols::http_client::build_provider_http_client();
-            factory(client)
+            (factory(client), true)
         })
     }
 

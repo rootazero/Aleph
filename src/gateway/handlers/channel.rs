@@ -519,7 +519,8 @@ pub async fn handle_start(
 
     debug!("Handling channel.start for {}", channel_id);
 
-    let config_only = !registry.contains(&channel_id).await;
+    let captured = registry.capture_registration(&channel_id).await;
+    let config_only = captured.is_none();
     // Use one config snapshot for both transport and policy. No vault or
     // factory work occurs while holding the config lock.
     let (channel_type, declared_config) = {
@@ -563,7 +564,10 @@ pub async fn handle_start(
     };
 
     if channel_type == "feishu" {
-        return match registry.start_configured_feishu(&channel_id).await {
+        return match registry
+            .start_captured_feishu(&channel_id, captured.as_ref())
+            .await
+        {
             Ok(()) => JsonRpcResponse::success(
                 request.id,
                 json!({"channel_id": channel_id.as_str(), "status": "started"}),
@@ -587,7 +591,7 @@ pub async fn handle_start(
         let activation_id = channel_id.clone();
         let install = move || policy.set_activation(activation_id.as_str(), config, pair_loop);
         let result = registry
-            .start_configured_webhook(&channel_id, runtime_config, install)
+            .start_configured_webhook(&channel_id, captured, runtime_config, install)
             .await;
         return match result {
             Ok(()) => JsonRpcResponse::success(
@@ -652,11 +656,10 @@ pub async fn handle_start(
                 policy.set_activation(id.as_str(), config, pair_loop);
             })
             .await
+    } else if let Some(capture) = captured.as_ref() {
+        registry.restart_configured_channel(capture, channel).await
     } else {
-        if let Some(channel) = channel {
-            registry.register(channel).await;
-        }
-        registry.start_channel(&channel_id).await
+        Err(ChannelError::Busy("Channel registration changed".into()))
     };
 
     match result {

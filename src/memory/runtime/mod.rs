@@ -57,6 +57,8 @@ pub struct MemoryRuntimeConfig {
 pub struct MemoryRuntime {
     config: MemoryRuntimeConfig,
     services_config: std::sync::OnceLock<Option<MemoryServicesConfig>>,
+    embedding:
+        std::sync::OnceLock<std::sync::Weak<crate::memory::embedding_manager::EmbeddingManager>>,
     ownership: Arc<OwnershipTree>,
     inner: Mutex<MemoryInner>,
     tasks: tasks::MemoryTasks,
@@ -173,6 +175,7 @@ impl MemoryRuntime {
             .expect("new provider must enter Cold");
         Arc::new(Self {
             config,
+            embedding: Default::default(),
             services_config: services_config.map_or_else(std::sync::OnceLock::new, |services| {
                 std::sync::OnceLock::from(Some(services))
             }),
@@ -203,6 +206,33 @@ impl MemoryRuntime {
             #[cfg(test)]
             initialization_gate: Mutex::new(None),
         })
+    }
+
+    /// The server keeps the source alive even while memory is stopped.
+    pub fn mount_embedding_resources(
+        &self,
+        settings: crate::config::types::memory::EmbeddingSettings,
+        facade: Arc<crate::capability::zahir_facade::ZahirFacade>,
+        vault: &Arc<crate::gateway::security::SharedTokenManager>,
+    ) -> Result<Arc<crate::memory::embedding_manager::EmbeddingManager>, AlephError> {
+        let manager =
+            crate::memory::embedding_manager::EmbeddingManager::mounted(settings, facade, vault)?;
+        self.embedding
+            .set(Arc::downgrade(&manager))
+            .map_err(|_| AlephError::config("Embedding source already bound"))?;
+        Ok(manager)
+    }
+
+    pub(crate) fn embedding_source(
+        &self,
+    ) -> Result<Option<Arc<crate::memory::embedding_manager::EmbeddingManager>>, AlephError> {
+        self.embedding
+            .get()
+            .map(|weak| {
+                weak.upgrade()
+                    .ok_or_else(|| AlephError::config("Embedding source closed"))
+            })
+            .transpose()
     }
 
     /// A fresh entry captures once; descendants keep their existing admission.
@@ -693,6 +723,10 @@ impl MemoryRuntime {
             };
             let mut producer_cleanup = Ok(());
             if let Some(bundle) = draining {
+                // Never re-enter Zahir while the memory publication lock is held.
+                if let Ok(Some(embedding)) = self.embedding_source() {
+                    embedding.stop();
+                }
                 let graph = bundle.graph_recompute.stop().await;
                 let watcher = bundle.drain_watcher().await;
                 producer_cleanup = graph.and(watcher);

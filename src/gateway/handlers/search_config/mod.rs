@@ -176,6 +176,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn search_delta_rejects_invalid_companion_before_rotating_credentials() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(SharedTokenManager::new(
+            Arc::new(SecurityStore::in_memory().unwrap()),
+            dir.path().join("search.vault"),
+        ));
+        vault.generate_token().unwrap();
+        vault
+            .store_secret(&vault_key("office"), "original")
+            .unwrap();
+        let mut cfg = Config::default();
+        let search = cfg.search.get_or_insert_default();
+        search.enabled = true;
+        search.default_provider = "office".into();
+        search.backends.insert(
+            "office".into(),
+            serde_json::from_value(serde_json::json!({
+                "provider_type": "tavily", "verified": true
+            }))
+            .unwrap(),
+        );
+        let config = Arc::new(RwLock::new(cfg));
+        let body = serde_json::json!({"patch": {"backends": [
+            {"name": "office", "api_key": "replacement"},
+            {"name": "invalid", "provider_type": "searxng", "base_url": "invalid"}
+        ]}});
+        let response = handle_update(
+            JsonRpcRequest::with_id("search_config.update", Some(body), serde_json::json!(1)),
+            config.clone(),
+            Arc::new(GatewayEventBus::new()),
+            vault.clone(),
+        )
+        .await;
+        assert_eq!(
+            response.error.unwrap().code,
+            crate::gateway::protocol::INVALID_PARAMS
+        );
+        assert_eq!(
+            dto::resolve_api_key("office", &vault).as_deref(),
+            Some("original")
+        );
+        let current = config.read().await;
+        let rows = &current.search.as_ref().unwrap().backends;
+        assert!(rows["office"].verified);
+        assert!(!rows.contains_key("invalid"));
+    }
+
+    #[tokio::test]
     async fn patch_preserves_unrelated_search_and_privacy() {
         let _home = crate::utils::paths::IsolatedAlephHome::new();
         let dir = tempfile::tempdir().unwrap();
@@ -251,6 +300,10 @@ mod tests {
             Arc::new(SecurityStore::in_memory().unwrap()),
             dir.path().join("search.vault"),
         ));
+        vault.generate_token().unwrap();
+        vault
+            .store_secret(&vault_key("brave"), "fixture-key")
+            .unwrap();
         let mut base = Config::default();
         base.search
             .get_or_insert_with(Default::default)

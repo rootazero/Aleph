@@ -13,7 +13,7 @@ use std::collections::HashMap;
 // =============================================================================
 
 /// Search module configuration
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SearchConfigInternal {
     /// Enable/disable search functionality
     #[serde(default)]
@@ -134,7 +134,7 @@ impl Default for SearchConfigInternal {
 // =============================================================================
 
 /// Search backend configuration
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SearchBackendConfig {
     /// Provider type — see `aleph_protocol::search::CONFIGURABLE_SEARCH_PROVIDERS`
     /// for the authoritative list, and a census in `search::factory` that pins

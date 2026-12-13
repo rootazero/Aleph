@@ -758,6 +758,17 @@ async fn a_run_waiting_for_a_concurrency_permit_can_still_be_cancelled() {
          waits for a permit — it has already left the busy queue's wait lane"
     );
 
+    use aleph_protocol::metrics::RunPhase;
+    let (_, registrations) = engine.session_run_registry.registration_snapshot();
+    assert_eq!(
+        registrations[&session_a.to_key_string()].phase,
+        RunPhase::Running
+    );
+    assert_eq!(
+        registrations[&session_b.to_key_string()].phase,
+        RunPhase::Queued
+    );
+
     // The consumer that matters: Stop must actually reach it.
     engine
         .cancel("run-b")
@@ -769,6 +780,11 @@ async fn a_run_waiting_for_a_concurrency_permit_can_still_be_cancelled() {
         .await
         .expect("the parked admission must finish once the permit is released")
         .expect("the parked admission task must not panic");
+    assert!(engine
+        .session_run_registry
+        .registration_snapshot()
+        .1
+        .is_empty());
     assert!(
         !admitted.unwrap_or(false),
         "the cancel must reach the run's own channel, so the loop sees it the \
@@ -2417,6 +2433,7 @@ async fn operator_slash_command_for_an_ungated_tool_still_fast_paths() {
     let engine = slash_engine(Arc::clone(&registry));
     let emitter = Arc::new(TestEmitter::new());
     let session = SessionKey::main("slash-allow");
+    let _journal = crate::session::in_process::install_test_session_service();
 
     // `search` is a declared pure read; `bash` is dangerous but the hard floor
     // is scoped to untrusted surfaces — a loopback operator is never restricted
@@ -2425,7 +2442,7 @@ async fn operator_slash_command_for_an_ungated_tool_still_fast_paths() {
         let request = slash_request(&session, None);
         let out = engine
             .execute_slash_command_fast_path(
-                "slash-run",
+                &format!("slash-allow-{tool}"),
                 &slash_mode(tool, "hello"),
                 &request,
                 Arc::clone(&agent),
@@ -2434,7 +2451,7 @@ async fn operator_slash_command_for_an_ungated_tool_still_fast_paths() {
             )
             .await
             .unwrap_or_else(|e| panic!("`/{tool}` must fast-path for an operator, got {e:?}"));
-        assert_eq!(out, "ran");
+        assert_eq!(out.0, "ran");
     }
     assert_eq!(registry.calls(), 2);
 }
@@ -2593,6 +2610,7 @@ async fn the_open_batch_is_in_the_log_when_the_tool_body_runs_and_carries_the_ga
 
     let mut request = slash_request(&session, None);
     request.input = "/search hello".to_string();
+    super::turn_mode::mark_user_turn(&mut request.metadata);
     for (key, value) in [
         (EXEC_TIER_SESSION_KEY, ExecTier::Full.id()),
         (MODE_SESSION_KEY, SessionMode::Code.id()),
@@ -2613,7 +2631,8 @@ async fn the_open_batch_is_in_the_log_when_the_tool_body_runs_and_carries_the_ga
         )
         .await
         .expect("an operator's /search fast-paths");
-    assert_eq!(out, "ran");
+    assert_eq!(out.0, "ran");
+    assert_eq!(out.1.mode, SessionMode::Code);
     assert_eq!(registry.calls(), 1);
 
     // The registry observes both the requested call and its committed admission.

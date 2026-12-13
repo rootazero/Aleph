@@ -6,10 +6,12 @@ use std::time::Duration;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-fn continuation_policy(
+fn loop_continuation_request(
     state: &LoopState,
+    session: &SessionKey,
+    prompt: String,
     grant: &crate::scope::authority::Granted,
-) -> HashMap<String, String> {
+) -> RunRequest {
     let mut policy = HashMap::new();
     if let Some(role) = &state.creator_role {
         policy.insert("caller_role".into(), role.clone());
@@ -21,7 +23,18 @@ fn continuation_policy(
         );
     }
     grant.stamp(&mut policy);
-    policy
+    TaskMode {
+        declared: None,
+        inherited: state.inherited_mode,
+    }
+    .stamp(&mut policy);
+    continuation_request(
+        session,
+        prompt,
+        policy,
+        state.execution_workspace(),
+        state.telecom_origin.clone(),
+    )
 }
 
 use super::wakeups::{
@@ -36,7 +49,9 @@ use crate::gateway::event_bus::GatewayEventBus;
 use crate::gateway::event_emitter::{origin_fanout, EventEmitter, GatewayEventEmitter};
 use crate::gateway::events::GatewayEventFrame;
 use crate::gateway::execution_adapter::ExecutionAdapter;
-use crate::gateway::execution_engine::{continuation_request, ExecutionError};
+use crate::gateway::execution_engine::{
+    continuation_request, ExecutionError, RunRequest, TaskMode,
+};
 use crate::gateway::session_store::SessionStore;
 use crate::routing::session_key::SessionKey;
 use crate::scope::authority::FireAuthority;
@@ -195,7 +210,7 @@ impl WakeupRuntime {
                     }
                 }
                 event = run_changes.recv() => {
-                    if let Ok(GatewayEventFrame::RunningSetChanged { seq, running }) = event {
+                    if let Ok(GatewayEventFrame::RunningSetChanged { seq, running, .. }) = event {
                         if seq > running_revision {
                             let next: HashSet<_> = running.into_iter().collect();
                             for session in running_sessions.difference(&next) {
@@ -543,13 +558,7 @@ impl WakeupRuntime {
         };
         let capacity = MAX_DELIVERIES.saturating_sub(deliveries.len());
         for item in self.registry.reserve_batch_items(&key, capacity)? {
-            let request = continuation_request(
-                &session,
-                state.prompt.clone(),
-                continuation_policy(state, &grant),
-                state.execution_workspace(),
-                state.telecom_origin.clone(),
-            );
+            let request = loop_continuation_request(state, &session, state.prompt.clone(), &grant);
             let id = item.id.to_string();
             let cancel = CancellationToken::new();
             let launch_cancel = cancel.clone();
@@ -712,19 +721,12 @@ impl WakeupRuntime {
                     .deny_pending(&wake.origin, "Session wakeup authority was withdrawn")
             }
         };
-        let policy = continuation_policy(&state, &grant);
         let reasons = serde_json::to_string(&wake.reasons).unwrap_or_default();
         let prompt = format!(
             "Scheduled session wakeup ({reasons}). Continue the following objective:\n\n{}",
             state.prompt
         );
-        let mut request = continuation_request(
-            &key,
-            prompt,
-            policy,
-            state.execution_workspace(),
-            state.telecom_origin,
-        );
+        let mut request = loop_continuation_request(&state, &key, prompt, &grant);
         request.run_id.clone_from(&wake.origin.run_id);
         let base: Arc<dyn EventEmitter + Send + Sync> =
             Arc::new(GatewayEventEmitter::new(self.bus.clone()));
@@ -773,9 +775,125 @@ impl WakeupRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::types::policies::{SessionMode, MODE_SESSION_KEY};
     use crate::gateway::telecom::persisted_marker::PersistedTelecomMarker;
+    use crate::looping::{batch::BatchWatch, Cadence, LoopStore};
     use crate::orchestrator::dispatch::TokenBreakdown;
     use crate::session::events::MessageContent;
+
+    fn restored_request(state: &LoopState) -> RunRequest {
+        let key = SessionKey::from_key_string(&state.session_id).unwrap();
+        let grant = crate::scope::authority::Granted::legacy(&Default::default());
+        loop_continuation_request(state, &key, state.prompt.clone(), &grant)
+    }
+
+    #[test]
+    fn reopened_batch_inherits_parent() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("loops.db");
+        let session = SessionKey::main("batch").to_key_string();
+        let watch = BatchWatch::new(vec![aleph_protocol::loop_wakeups::BatchItem {
+            task: "review the layout".into(),
+            agent_type: None,
+            model: None,
+            timeout_secs: None,
+            context_summary: None,
+            context: None,
+        }])
+        .unwrap();
+        let mut state = LoopState::new(&session, "review", watch.cadence(), 1);
+        state.batch_watch = Some(watch);
+        state.inherited_mode = Some(SessionMode::Design);
+        let registry = LoopRegistry::with_store(LoopStore::open(&path).unwrap()).unwrap();
+        registry.try_put(state, None).unwrap().unwrap();
+        drop(registry);
+
+        let reopened = LoopRegistry::with_store(LoopStore::open(&path).unwrap()).unwrap();
+        let restored = reopened.get(&session).unwrap();
+        assert_eq!(restored.inherited_mode, Some(SessionMode::Design));
+        assert_eq!(
+            restored_request(&restored).metadata["inherited_session_mode"],
+            "design"
+        );
+    }
+
+    fn regular_loop(mode: Option<SessionMode>) -> LoopState {
+        let session = SessionKey::main("regular").to_key_string();
+        let mut state = LoopState::new(&session, "check", Cadence::Fixed { interval_ms: 10 }, 100);
+        state.next_wake_ms = Some(110);
+        state.inherited_mode = mode;
+        state
+    }
+
+    fn start_due(registry: &LoopRegistry, mode: SessionMode) -> (LoopState, WakeIntent) {
+        let state = regular_loop(Some(mode));
+        let session = state.session_id.clone();
+        let revision = registry.read(&session).unwrap().map(|row| row.revision);
+        let row = registry.try_put(state, revision).unwrap().unwrap();
+        registry
+            .clock_due(&session, row.state.instance, 110)
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn retry_same_run_keeps_id() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("loops.db");
+        let registry = LoopRegistry::with_store(LoopStore::open(&path).unwrap()).unwrap();
+        let (mut edit, first) = start_due(&registry, SessionMode::Code);
+        edit.inherited_mode = Some(SessionMode::Design);
+        assert!(registry.commit_field_update(edit, false));
+        drop(registry);
+
+        let reopened = LoopRegistry::with_store(LoopStore::open(&path).unwrap()).unwrap();
+        let key = &first.origin.key;
+        let (restored, retry) = reopened
+            .clock_due(&key.session_id, key.instance_id, 121)
+            .unwrap()
+            .unwrap();
+        assert_eq!(retry.origin.run_id, first.origin.run_id);
+        assert_eq!(
+            restored_request(&restored).metadata["inherited_session_mode"],
+            "code"
+        );
+    }
+
+    #[test]
+    fn redispatch_new_run_reads_edit() {
+        let registry = LoopRegistry::default();
+        let (original, first) = start_due(&registry, SessionMode::Code);
+        let (replacement, next) = start_due(&registry, SessionMode::Design);
+        assert_ne!(first.origin.run_id, next.origin.run_id);
+        assert_eq!(
+            restored_request(&original).metadata["inherited_session_mode"],
+            "code"
+        );
+        assert_eq!(
+            restored_request(&replacement).metadata["inherited_session_mode"],
+            "design"
+        );
+    }
+
+    #[test]
+    fn legacy_loop_is_unattended_without_a_parent() {
+        let state = regular_loop(None);
+        assert!(serde_json::to_value(&state)
+            .unwrap()
+            .get("inherited_mode")
+            .is_none());
+        let session = state.session_id.clone();
+        let registry = LoopRegistry::default();
+        registry.put(state);
+        let restored = registry.get(&session).unwrap();
+        assert_eq!(restored.inherited_mode, None);
+        let request = restored_request(&restored);
+        assert!(crate::gateway::execution_engine::is_unattended(
+            &request.metadata
+        ));
+        assert!(!request.metadata.contains_key("inherited_session_mode"));
+        assert!(!request.metadata.contains_key(MODE_SESSION_KEY));
+    }
 
     #[test]
     fn usage_counts_only_matching_brackets_and_marks_incomplete_attempts() {

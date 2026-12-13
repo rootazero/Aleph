@@ -24,7 +24,6 @@ use alephcore::gateway::router::AgentRouter;
 use alephcore::gateway::server::GatewayListeners;
 use alephcore::gateway::server::{GatewayReady, GatewayRunControl};
 use alephcore::gateway::session_store::SessionStore;
-use alephcore::gateway::{can_create_provider_from_env, create_provider_registry_from_env};
 use alephcore::gateway::{GatewayConfig as FullGatewayConfig, GatewayServer};
 use alephcore::group_chat::{GroupChatExecutor, GroupChatOrchestrator};
 use alephcore::tasks::cron::executor::build_cron_executor_fn;
@@ -33,7 +32,6 @@ use alephcore::tasks::cron::service::timer::run_timer_loop;
 use alephcore::tasks::cron::{CronService, SharedCronService};
 use alephcore::tasks::heartbeat::store::HeartbeatStore;
 use alephcore::tasks::heartbeat::{HeartbeatService, SharedHeartbeatService};
-use alephcore::ProviderRegistry as _; // trait needed for .default_provider()
 
 mod builder;
 mod capability_init;
@@ -1100,61 +1098,8 @@ async fn start_server_body(
         }
     }
 
-    // Resolve API keys from vault into runtime Config (api_key is #[serde(skip_serializing)], never persisted)
-    {
-        let vault = &auth_bundle.auth_ctx.shared_token_mgr;
-
-        // AI providers hydrate only transport-local copies. The shared Config
-        // must retain vault provenance for credential changes and discovery.
-        // Generation providers: vault key "gen:<name>"
-        // Legacy flat map
-        for (name, provider_cfg) in &mut loaded_app_config.generation.providers {
-            if provider_cfg.api_key.is_none() {
-                if let Ok(Some(secret)) = vault.get_secret(&format!("gen:{name}")) {
-                    provider_cfg.api_key = Some(secret.expose().to_string());
-                }
-            }
-        }
-        // Typed provider maps (image, video, speech)
-        for (name, provider_cfg) in &mut loaded_app_config.generation.image_providers {
-            if provider_cfg.api_key.is_none() {
-                if let Ok(Some(secret)) = vault.get_secret(&format!("gen:{name}")) {
-                    provider_cfg.api_key = Some(secret.expose().to_string());
-                }
-            }
-        }
-        for (name, provider_cfg) in &mut loaded_app_config.generation.video_providers {
-            if provider_cfg.api_key.is_none() {
-                if let Ok(Some(secret)) = vault.get_secret(&format!("gen:{name}")) {
-                    provider_cfg.api_key = Some(secret.expose().to_string());
-                }
-            }
-        }
-        for (name, provider_cfg) in &mut loaded_app_config.generation.speech_providers {
-            if provider_cfg.api_key.is_none() {
-                if let Ok(Some(secret)) = vault.get_secret(&format!("gen:{name}")) {
-                    provider_cfg.api_key = Some(secret.expose().to_string());
-                }
-            }
-        }
-
-        // Embedding providers: vault key "embed:<id>"
-        for provider_cfg in &mut loaded_app_config.memory.embedding.providers {
-            if provider_cfg.api_key.is_none() {
-                if let Ok(Some(secret)) = vault.get_secret(&format!("embed:{}", provider_cfg.id)) {
-                    provider_cfg.api_key = Some(secret.expose().to_string());
-                }
-            }
-        }
-
-        // NOTE: no vault hydration for `policies.web_fetch.crawl4ai.token`
-        // here — that struct field has no reader (the legacy section only
-        // feeds `Config::migrate_fetch`, which carries no secret). The fetch
-        // provider path resolves `fetch:crawl4ai` / legacy `web_fetch:crawl4ai`
-        // straight from the vault where it builds the backend
-        // (`fetch_config.test` RPC); materializing the secret into a config
-        // struct nobody reads only widened its in-memory footprint.
-    }
+    // Provider sources resolve their vault credentials privately at activation.
+    // Keep the shared config free of copies that could shadow later revocations.
 
     // Resolve agent definitions from config (initializes workspace directories)
     let mut agent_resolver = alephcore::AgentDefinitionResolver::new();
@@ -1195,6 +1140,13 @@ async fn start_server_body(
 
     // Wrap app config in Arc<RwLock> early so agent handlers can read output_mode dynamically
     let app_config = Arc::new(tokio::sync::RwLock::new(loaded_app_config));
+
+    // Saved providers outlive memory activation. Runtime leases do not.
+    let _embedding_source = memory_runtime.mount_embedding_resources(
+        app_config.read().await.memory.embedding.clone(),
+        projection_host.facade(),
+        &auth_bundle.auth_ctx.shared_token_mgr,
+    )?;
 
     // Bind the real PTY source only after the shared Config exists. The
     // canonical adapter was published during host mount; its weak slot is now
@@ -1668,6 +1620,9 @@ async fn start_server_body(
         browser_provider.clone(),
     )
     .await?;
+    if let Some(registry) = agent_result.multi_registry.as_ref() {
+        startup_resources.install_llm_registry(registry.clone());
+    }
     if let Some(catalog) = &agent_result.tool_catalog {
         config_patcher.bind_capability_settings_catalog(catalog);
     }
@@ -1975,10 +1930,11 @@ async fn start_server_body(
             Arc::new(alephcore::agents::AgentRegistry::with_builtins());
         let cfg_snapshot = app_config.read().await.clone();
         let stop_hook_configs = cfg_snapshot.stop_hooks.clone();
-        let primary_provider_key = cfg_snapshot
-            .general
-            .default_provider
-            .clone()
+        let primary_provider_key = agent_result
+            .multi_registry
+            .as_ref()
+            .and_then(|registry| registry.default_name())
+            .or_else(|| cfg_snapshot.general.default_provider.clone())
             .unwrap_or_default();
         // Gateway always supplies a per-request `ScopedToolService` via
         // `FlowRequest::tool_service`, so the runner's fallback is never
@@ -2123,13 +2079,24 @@ async fn start_server_body(
     // (e.g. the task reaper that reads `tasks_reaper` after handlers are
     // registered). `register_config_handlers` owns it via `Arc`, so the
     // extra reference count is the only cost.
+    let fetch_context = alephcore::gateway::handlers::fetch_config::FetchContext::mount(
+        &mut *app_config.write().await,
+        auth_bundle.auth_ctx.shared_token_mgr.clone(),
+        projection_host.facade(),
+    )?;
+    fetch_context.bind_config_with_llm(&app_config, agent_result.multi_registry.as_ref())?;
     let config_patcher = register_config_handlers(
         &mut server,
+        fetch_context,
         app_config.clone(),
         config_patcher,
         terminal_source.clone(),
         event_bus.clone(),
         agent_result.multi_registry.clone(),
+        agent_result
+            .generation_registry
+            .clone()
+            .ok_or("Generation registry unavailable")?,
         auth_bundle.auth_ctx.shared_token_mgr.clone(),
         acp_manager.clone(),
         mcp_handle.clone(),
@@ -2282,12 +2249,15 @@ async fn start_server_body(
         session_store.clone(),
         wakeup_tasks.clone(),
     )?;
+    let clarification_manager = Arc::new(alephcore::clarification::ClarificationManager::new());
     register_session_handlers(
         &mut server,
         &session_store,
         &raw_store,
         &memory_runtime,
         Some(agent_result.run_manager.clone()),
+        exec_approval_manager.clone(),
+        clarification_manager.clone(),
         Some(app_config.clone()),
         args.daemon,
     );
@@ -2361,15 +2331,11 @@ async fn start_server_body(
         &oauth_state,
         &app_config_for_oauth,
         &oauth_vault,
+        agent_result.multi_registry.clone(),
         args.daemon,
     );
 
-    // Codex/ChatGPT OAuth token self-heal. The access token expires after ~1h;
-    // without this a long task that crosses that boundary dies on a stale-token
-    // 401. Proactive: a background loop refreshes before expiry and hot-swaps
-    // the live provider. Reactive: the global is read by the dispatch retry path
-    // to refresh-and-retry on a `token_expired` error. Only when the chatgpt
-    // provider is configured and the live registry exists.
+    // Proactive renewal and OAuth status polls share one host-owned refresher.
     if let Some(registry) = agent_result.multi_registry.clone() {
         let has_chatgpt = app_config_for_oauth
             .read()
@@ -2394,7 +2360,7 @@ async fn start_server_body(
             // install sites by the path written here — an unqualified call
             // makes those two indistinguishable to it.
             alephcore::gateway::codex_token_refresher::set_global(refresher.clone());
-            refresher.spawn_background();
+            startup_resources.install_codex_worker(refresher.spawn_background());
             if !args.daemon {
                 println!("OAuth: Codex token auto-refresh enabled");
             }
@@ -3447,40 +3413,20 @@ async fn start_server_body(
         let shared_orch: alephcore::gateway::handlers::group_chat::SharedOrchestrator =
             Arc::new(tokio::sync::Mutex::new(orchestrator));
 
-        // Create executor with default provider (if available)
-        let gc_executor: Option<Arc<GroupChatExecutor>> = if can_create_provider_from_env() {
-            create_provider_registry_from_env().ok().map(|reg| {
-                // Env-only path: SingleProviderRegistry is immutable, so a
-                // StaticDefault snapshot matches its semantics. Step 5
-                // hot-reload only meaningfully applies when a multi-registry
-                // exists (file-config webchat path).
-                let snapshot = reg.default_provider();
-                let handle: Arc<dyn alephcore::providers::DefaultProviderHandle> =
-                    Arc::new(alephcore::providers::StaticDefault::new(snapshot));
-                let mut executor = GroupChatExecutor::new(handle)
-                    .with_coordinator_visible(coordinator_visible)
-                    .with_history_window(history_window_rounds);
-                // Persona provider overrides (`[group_chat.personas].provider`)
-                // resolve against the shared multi-provider registry by name.
-                // Without this handle the field was inert: the executor had no
-                // registry to look in and every persona silently ran on the
-                // default provider.
-                if let Some(multi_registry) = agent_result.multi_registry.clone() {
-                    executor = executor.with_provider_registry(multi_registry);
-                }
-                if let Some(db) = agent_result.state_db.clone() {
-                    executor = executor.with_database(db);
-                }
-                Arc::new(executor)
-            })
-        } else {
-            None
-        };
+        let gc_executor = agent_result.multi_registry.clone().map(|registry| {
+            let mut executor = GroupChatExecutor::from_registry(registry)
+                .with_coordinator_visible(coordinator_visible)
+                .with_history_window(history_window_rounds);
+            if let Some(db) = agent_result.state_db.clone() {
+                executor = executor.with_database(db);
+            }
+            Arc::new(executor)
+        });
 
         if let Some(ref executor) = gc_executor {
             register_group_chat_handlers(&mut server, &shared_orch, executor, args.daemon);
         } else if !args.daemon {
-            println!("Group Chat: Disabled (requires ANTHROPIC_API_KEY or OPENAI_API_KEY)");
+            println!("Group Chat: Disabled (no active LLM provider registry)");
             println!();
         }
 
@@ -3625,7 +3571,6 @@ async fn start_server_body(
     //     into `BuiltinToolRegistry` via the cell set up at agent boot, and
     //     shared with the `clarification.*` RPC handlers (the Panel's only way
     //     to answer — its traffic never traverses the inbound router).
-    let clarification_manager = Arc::new(alephcore::clarification::ClarificationManager::new());
     // F-step: trusted A/B scope lifecycle. One `PublicApprovalLedger` is the
     // process-global capability-slot instance (A-step). The `OperatorControl`
     // wraps it and exposes the JSON-RPC surface an operator-tier connection

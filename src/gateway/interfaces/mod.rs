@@ -136,9 +136,8 @@ macro_rules! register_plain_channel {
 /// Webhook were silently unconfigurable until 2026-07-26 despite shipping full
 /// adapters, configs and tests.
 ///
-/// Deliberately absent: `imessage` (constructed directly in `initialize_channels`,
-/// which `continue`s before ever consulting this table — registering it would be
-/// dead code) and `cli` (not a configurable channel type).
+/// The special constructors in `FACTORY_TABLE_BYPASS` run directly at boot.
+/// `cli` is not a configurable channel type.
 pub fn register_channel_plugins() {
     line::register_with_plugin();
     telegram::register_with_plugin();
@@ -352,7 +351,7 @@ mod register_tests {
         let mut expected: Vec<&str> = CONFIGURABLE_CHANNEL_TYPES
             .iter()
             .copied()
-            .filter(|t| *t != "feishu" && !FACTORY_TABLE_BYPASS.contains(t))
+            .filter(|t| !FACTORY_TABLE_BYPASS.contains(t))
             .collect();
         expected.sort_unstable();
 

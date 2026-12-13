@@ -2,10 +2,13 @@
 
 use serde_json::{json, Value};
 
+use crate::config::types::policies::SessionMode;
 use crate::gateway::handlers::task_error;
 use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INVALID_PARAMS};
 use crate::tasks::cron::clock::Clock;
-use crate::tasks::cron::service::ops::{validate_schedule_kind, CronJobUpdates};
+use crate::tasks::cron::service::ops::{
+    deserialize_execution_mode, validate_schedule_kind, CronJobUpdates,
+};
 use crate::tasks::cron::{
     CronJob, CronJobView, FailureAlertConfig, JobChain, ScheduleKind, SessionTarget,
     SharedCronService,
@@ -48,6 +51,15 @@ fn apply_timezone(kind: &mut ScheduleKind, tz: &str) -> Result<(), String> {
                 .to_string(),
         ),
     }
+}
+
+fn parse_execution_mode(
+    params: &serde_json::Map<String, Value>,
+) -> Result<Option<Option<SessionMode>>, String> {
+    params
+        .get("execution_mode")
+        .map_or(Ok(None), deserialize_execution_mode)
+        .map_err(|e| e.to_string())
 }
 
 /// Parse the `failure_alert` parameter into the tri-state update convention.
@@ -123,6 +135,7 @@ fn job_view_to_json(view: &CronJobView) -> Value {
         agent_id: view.agent_id.clone(),
         source_channel_id: view.source_channel_id.clone(),
         prompt: view.prompt.clone(),
+        execution_mode: view.execution_mode.map(|mode| mode.id().to_owned()),
         timezone: view.timezone.clone(),
         tags: view.tags.clone(),
         session_target: match view.session_target {
@@ -286,6 +299,10 @@ pub async fn handle_create(request: JsonRpcRequest, cron: SharedCronService) -> 
     }
 
     let mut job = CronJob::new(name, agent_id, prompt, schedule_kind);
+    job.execution_mode = match parse_execution_mode(params) {
+        Ok(mode) => mode.flatten(),
+        Err(e) => return JsonRpcResponse::error(request.id, INVALID_PARAMS, e),
+    };
     // P1 data isolation: the caller in front of this RPC owns the job it is
     // minting. `current_scope()` is live on this face — `server::connection`
     // wraps `process_request` in `scope::with_scope` at BOTH dispatch
@@ -400,6 +417,10 @@ pub async fn handle_update(request: JsonRpcRequest, cron: SharedCronService) -> 
 
     // Build partial updates
     let mut updates = CronJobUpdates::default();
+    updates.execution_mode = match parse_execution_mode(params) {
+        Ok(mode) => mode,
+        Err(e) => return JsonRpcResponse::error(request.id, INVALID_PARAMS, e),
+    };
 
     if let Some(name) = params.get("name").and_then(|v| v.as_str()) {
         updates.name = Some(name.to_string());
@@ -910,6 +931,70 @@ mod tests {
     fn error_of(response: JsonRpcResponse) -> (i32, String) {
         let e = response.error.expect("expected an error response");
         (e.code, e.message)
+    }
+
+    #[tokio::test]
+    async fn cron_execution_mode_round_trip() {
+        use crate::config::types::policies::SessionMode::Work;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let cron = live_service(&dir);
+        let create = json!({
+            "name": "brief",
+            "schedule_kind": {"kind": "every", "every_ms": 60_000},
+        });
+        let mut invalid = create.clone();
+        invalid["execution_mode"] = json!("auto");
+        let response = handle_create(request("cron.create", invalid), cron.clone()).await;
+        assert_eq!(error_of(response).0, INVALID_PARAMS);
+        assert!(cron.lock().await.list_jobs().await.unwrap().is_empty());
+
+        let response = handle_create(request("cron.create", create), cron.clone()).await;
+        let row = &response.result.unwrap()["job"];
+        let id = row["id"].as_str().unwrap();
+        assert_eq!(row.get("execution_mode"), Some(&Value::Null));
+        drop(cron);
+
+        let cron = live_service(&dir);
+        assert_eq!(
+            cron.lock().await.get_job(id).await.unwrap().execution_mode,
+            None
+        );
+        let set = json!({"job_id": id, "execution_mode": "work"});
+        let response = handle_update(request("cron.update", set), cron.clone()).await;
+        assert_eq!(response.result.unwrap()["job"]["execution_mode"], "work");
+        drop(cron);
+
+        let cron = live_service(&dir);
+        assert_eq!(
+            cron.lock().await.get_job(id).await.unwrap().execution_mode,
+            Some(Work)
+        );
+        let rename = json!({"job_id": id, "name": "renamed"});
+        let response = handle_update(request("cron.update", rename), cron.clone()).await;
+        assert_eq!(response.result.unwrap()["job"]["execution_mode"], "work");
+        for mode in [
+            json!("auto"),
+            json!("unknown"),
+            json!(false),
+            json!({"work": null}),
+        ] {
+            let bad = json!({"job_id": id, "execution_mode": mode, "name": "rejected"});
+            let response = handle_update(request("cron.update", bad), cron.clone()).await;
+            assert_eq!(error_of(response).0, INVALID_PARAMS);
+            let job = cron.lock().await.get_job(id).await.unwrap();
+            assert_eq!(job.name, "renamed");
+            assert_eq!(job.execution_mode, Some(Work));
+        }
+        let clear = json!({"job_id": id, "execution_mode": null});
+        let response = handle_update(request("cron.update", clear), cron.clone()).await;
+        assert!(response.error.is_none());
+        drop(cron);
+        let cron = live_service(&dir);
+        assert_eq!(
+            cron.lock().await.get_job(id).await.unwrap().execution_mode,
+            None
+        );
     }
 
     /// The offboarding sweep must actually reach a job this RPC face created.

@@ -225,7 +225,7 @@ pub fn create_provider(name: &str, mut config: ProviderConfig) -> Result<Arc<dyn
     }
 
     // 4. Get protocol adapter from registry
-    let adapter = registry.get(&protocol_name).ok_or_else(|| {
+    let (adapter, builtin) = registry.get_with_origin(&protocol_name).ok_or_else(|| {
         AlephError::invalid_config(format!(
             "Unknown protocol: '{}'. Available: {:?}",
             protocol_name,
@@ -234,7 +234,8 @@ pub fn create_provider(name: &str, mut config: ProviderConfig) -> Result<Arc<dyn
     })?;
 
     // 5. Use HttpProvider with dynamic protocol
-    let provider = HttpProvider::new(name.to_string(), config, adapter)?;
+    let mut provider = HttpProvider::new(name.to_string(), config, adapter)?;
+    provider.builtin = builtin;
     Ok(Arc::new(provider))
 }
 
@@ -363,6 +364,11 @@ pub trait AiProvider: Send + Sync {
     /// loop — that goes through `AiProvider::execute_streaming_dyn` so the
     /// failover/metering decorators stay in the chain.
     fn as_http_provider(&self) -> Option<&http_provider::HttpProvider> {
+        None
+    }
+
+    /// Native Ollama transports have no HTTP protocol adapter.
+    fn as_ollama_provider(&self) -> Option<&OllamaProvider> {
         None
     }
 

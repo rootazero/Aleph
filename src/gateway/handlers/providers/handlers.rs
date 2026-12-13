@@ -122,9 +122,21 @@ pub async fn handle_get(
     }
 }
 
-// ============================================================================
-// Update
-// ============================================================================
+enum ProviderWrite {
+    Create,
+    Update,
+}
+
+// Keep the write lock and publication in the same task as the durable save,
+// even when a transport drops its response future during blocking I/O.
+async fn complete_provider_change(
+    id: Option<serde_json::Value>,
+    change: impl std::future::Future<Output = JsonRpcResponse> + Send + 'static,
+) -> JsonRpcResponse {
+    tokio::spawn(change).await.unwrap_or_else(|_| {
+        JsonRpcResponse::error(id, INTERNAL_ERROR, "Provider mutation task failed")
+    })
+}
 
 /// Update a provider (config-only, no runtime swap)
 pub async fn handle_update(
@@ -133,7 +145,18 @@ pub async fn handle_update(
     event_bus: Arc<GatewayEventBus>,
     vault: Arc<SharedTokenManager>,
 ) -> JsonRpcResponse {
-    update_provider_inner(request, config, event_bus, vault, None).await
+    complete_provider_change(
+        request.id.clone(),
+        write_provider(
+            ProviderWrite::Update,
+            request,
+            config,
+            event_bus,
+            vault,
+            None,
+        ),
+    )
+    .await
 }
 
 /// Update a provider and hot-reload the live registry instance.
@@ -144,36 +167,52 @@ pub async fn handle_update_hot(
     vault: Arc<SharedTokenManager>,
     multi_registry: Arc<crate::thinker::MultiProviderRegistry>,
 ) -> JsonRpcResponse {
-    update_provider_inner(request, config, event_bus, vault, Some(multi_registry)).await
+    complete_provider_change(
+        request.id.clone(),
+        write_provider(
+            ProviderWrite::Update,
+            request,
+            config,
+            event_bus,
+            vault,
+            Some(multi_registry),
+        ),
+    )
+    .await
 }
 
-async fn update_provider_inner(
+async fn write_provider(
+    operation: ProviderWrite,
     request: JsonRpcRequest,
     config: Arc<RwLock<Config>>,
     event_bus: Arc<GatewayEventBus>,
     vault: Arc<SharedTokenManager>,
     multi_registry: Option<Arc<crate::thinker::MultiProviderRegistry>>,
 ) -> JsonRpcResponse {
-    let params: UpdateParams = match parse_params(&request) {
-        Ok(p) => p,
-        Err(e) => return e,
+    let (params, action) = match operation {
+        ProviderWrite::Create => match parse_params::<CreateParams>(&request) {
+            Ok(CreateParams { name, config }) => (UpdateParams { name, config }, "created"),
+            Err(e) => return e,
+        },
+        ProviderWrite::Update => match parse_params::<UpdateParams>(&request) {
+            Ok(p) => (p, "updated"),
+            Err(e) => return e,
+        },
     };
-
-    // Snapshot (name + config WITH api_key) for live reload, captured before
-    // the key is stripped for persistence. None when no registry.
-    let mut registration: Option<(String, ProviderConfig)> = None;
-    let mut constructed = false;
-
-    // Update config
+    let constructed;
     {
         let mut cfg = config.write().await;
-
-        // Check if provider exists
-        if !cfg.providers.contains_key(&params.name) {
+        let creating = matches!(operation, ProviderWrite::Create);
+        if cfg.providers.contains_key(&params.name) == creating {
+            let message = if creating {
+                "Provider already exists"
+            } else {
+                "Provider not found"
+            };
             return JsonRpcResponse::error(
                 request.id,
                 INVALID_PARAMS,
-                format!("Provider not found: {}", params.name),
+                format!("{message}: {}", params.name),
             );
         }
 
@@ -192,66 +231,74 @@ async fn update_provider_inner(
             Err(e) => return JsonRpcResponse::error(request.id, INVALID_PARAMS, e),
         };
 
-        // Store new API key in vault if provided; otherwise vault retains the old one
-        if let Some(ref api_key) = provider_config.api_key {
-            if let Err(e) = vault.store_secret(&vault_key(&params.name), api_key) {
-                error!(error = %e, "Failed to store API key in vault");
-                return JsonRpcResponse::error(
-                    request.id,
-                    INTERNAL_ERROR,
-                    format!("Failed to store API key: {e}"),
-                );
+        let registry = multi_registry.as_deref();
+        let stored = resolve_api_key(&params.name, &vault);
+        if let Some(registry) = registry.filter(|_| !provider_config.enabled) {
+            if let Err(e) = registry.check_removal(&params.name) {
+                return JsonRpcResponse::error(request.id, INVALID_PARAMS, e.to_string());
             }
         }
-
-        // Capture the registration snapshot (with the key) before clearing it,
-        // so the live registry can build a working provider instance.
-        // H5-03: an edit that does not resend the API key still has to hand the
-        // live registry a usable credential — read the stored one back out of
-        // the vault instead of registering a keyless provider.
-        let mut registration_config = provider_config.clone();
-        if registration_config.api_key.is_none() {
-            registration_config.api_key = resolve_api_key(&params.name, &vault);
-        }
-        if multi_registry.is_some() {
-            registration = Some((params.name.clone(), registration_config));
-        }
-        provider_config.api_key = None;
-
-        // Update provider — config change resets verified status
-        provider_config.verified = false;
-
-        // H5-05: when a live registry is mounted, build the replacement provider
-        // BEFORE the config is persisted — an invalid protocol must neither be
-        // written to disk nor be reported as a successful hot-reload.
-        let mut built_provider: Option<(String, Arc<dyn crate::providers::AiProvider>)> = None;
-        if multi_registry.is_some() {
-            if let Some((name, pc)) = registration.as_ref() {
-                match crate::providers::create_provider(name, pc.clone()) {
-                    Ok(provider) => {
-                        built_provider = Some((name.clone(), provider));
-                    }
-                    Err(e) => {
-                        error!(name = %name, error = %e, "Failed to build provider for update");
-                        return JsonRpcResponse::error(
-                            request.id,
-                            INTERNAL_ERROR,
-                            format!("Failed to build provider: {e}"),
-                        );
-                    }
+        // Creation validates the protocol even for config-only registrations.
+        let activate = registry.is_some() && provider_config.enabled;
+        let transport = if creating || activate {
+            let mut input = provider_config.clone();
+            if !creating && input.api_key.is_none() {
+                input.api_key.clone_from(&stored);
+            }
+            match crate::providers::create_provider(&params.name, input) {
+                Ok(provider) => activate.then_some(provider),
+                Err(_) => {
+                    return JsonRpcResponse::error(
+                        request.id,
+                        INTERNAL_ERROR,
+                        "Failed to build provider",
+                    )
+                }
+            }
+        } else {
+            None
+        };
+        // Only a successful independent credential change invalidates the old
+        // route ahead of persistence, including cancellation during the save.
+        let mut restore_default = false;
+        if let Some(key) = provider_config.api_key.take() {
+            if stored.as_ref() != Some(&key) {
+                if vault.store_secret(&vault_key(&params.name), &key).is_err() {
+                    return JsonRpcResponse::error(
+                        request.id,
+                        INTERNAL_ERROR,
+                        "Failed to store API key",
+                    );
+                }
+                if let Some(registry) = registry {
+                    restore_default = registry.is_default(&params.name);
+                    registry.withdraw(&params.name);
                 }
             }
         }
+        provider_config.verified = false;
 
         // H5-04: persist a candidate copy and publish it to the shared config
         // only after the save succeeded — a failed save must not leave the
         // in-memory config diverged from the file.
+        let replace_default = !provider_config.enabled
+            && cfg.general.default_provider.as_deref() == Some(params.name.as_str());
         let mut cfg_candidate = (*cfg).clone();
         cfg_candidate
             .providers
             .insert(params.name.clone(), provider_config);
+        let sections: &[&str] = if replace_default {
+            // Persist the same successor that withdrawal selects. An env-only
+            // successor has no config key, so leave automatic selection enabled.
+            cfg_candidate.general.default_provider = registry
+                .and_then(|live| live.default_after_removal(&params.name))
+                .filter(|name| cfg_candidate.providers.get(name).is_some_and(|p| p.enabled));
+            &["providers", "general"]
+        } else {
+            &["providers"]
+        };
 
-        if let Err(e) = save_config(&cfg_candidate, &["providers"]).await {
+        if let Err(e) = save_config(&cfg_candidate, sections).await {
             error!(error = %e, "Failed to save config");
             return JsonRpcResponse::error(
                 request.id,
@@ -261,11 +308,16 @@ async fn update_provider_inner(
         }
         discovery_authority::replace_config(&mut cfg, cfg_candidate);
 
-        // Publish the provider we already validated into the live registry.
-        if let (Some(registry), Some((name, provider))) = (&multi_registry, built_provider) {
-            registry.register(name.clone(), provider);
-            constructed = true;
-            info!(name = %name, "Provider hot-reloaded in live registry");
+        constructed = transport.is_some();
+        if let Some(registry) = registry {
+            if let Some(provider) = transport {
+                if let Err(e) = registry.install_committed(&params.name, provider, restore_default)
+                {
+                    return JsonRpcResponse::error(request.id, INTERNAL_ERROR, e.to_string());
+                }
+            } else {
+                registry.withdraw(&params.name);
+            }
         }
     }
 
@@ -280,7 +332,7 @@ async fn update_provider_inner(
 
     let event = GatewayEvent::ConfigChanged(ConfigChangedEvent {
         section: Some("providers".to_string()),
-        value: json!({ "action": "updated", "provider": params.name }),
+        value: json!({ "action": action, "provider": params.name }),
         timestamp,
     });
 
@@ -288,7 +340,7 @@ async fn update_provider_inner(
         error!(error = %e, "Failed to broadcast event");
     }
 
-    info!(name = %params.name, "Provider updated");
+    info!(name = %params.name, action, "Provider configuration committed");
     JsonRpcResponse::success(request.id, json!({ "ok": true }))
 }
 
@@ -303,7 +355,18 @@ pub async fn handle_create(
     event_bus: Arc<GatewayEventBus>,
     vault: Arc<SharedTokenManager>,
 ) -> JsonRpcResponse {
-    create_provider_inner(request, config, event_bus, vault, None).await
+    complete_provider_change(
+        request.id.clone(),
+        write_provider(
+            ProviderWrite::Create,
+            request,
+            config,
+            event_bus,
+            vault,
+            None,
+        ),
+    )
+    .await
 }
 
 /// Like [`handle_create`] but also registers the new provider into the live
@@ -316,128 +379,18 @@ pub async fn handle_create_hot(
     vault: Arc<SharedTokenManager>,
     multi_registry: Arc<crate::thinker::MultiProviderRegistry>,
 ) -> JsonRpcResponse {
-    create_provider_inner(request, config, event_bus, vault, Some(multi_registry)).await
-}
-
-async fn create_provider_inner(
-    request: JsonRpcRequest,
-    config: Arc<RwLock<Config>>,
-    event_bus: Arc<GatewayEventBus>,
-    vault: Arc<SharedTokenManager>,
-    multi_registry: Option<Arc<crate::thinker::MultiProviderRegistry>>,
-) -> JsonRpcResponse {
-    let params: CreateParams = match parse_params(&request) {
-        Ok(p) => p,
-        Err(e) => return e,
-    };
-
-    let constructed = {
-        let mut cfg = config.write().await;
-
-        // Check if provider already exists
-        if cfg.providers.contains_key(&params.name) {
-            return JsonRpcResponse::error(
-                request.id,
-                INVALID_PARAMS,
-                format!("Provider already exists: {}", params.name),
-            );
-        }
-
-        // Convert JSON config to ProviderConfig. `create` has no prior entry
-        // (the guard above rejects an existing name), so there is nothing to
-        // carry forward.
-        let mut provider_config = match build_provider_config_for_persistence(
-            &params.name,
-            params.config,
-            &cfg.presets_override,
-            None,
-        ) {
-            Ok(cfg) => cfg,
-            Err(e) => return JsonRpcResponse::error(request.id, INVALID_PARAMS, e),
-        };
-
-        // H5-05: build the provider BEFORE the credential is stored and the
-        // config is persisted. A provider that cannot be constructed must not
-        // leave a vault key, a config entry or a broadcast claiming a provider
-        // the registry cannot serve — the caller has to learn about it now.
-        // The build is the protocol validation, so it runs even in config-only
-        // mode (no live registry attached).
-        let transport =
-            match crate::providers::create_provider(&params.name, provider_config.clone()) {
-                Ok(provider) => provider,
-                Err(e) => {
-                    error!(name = %params.name, error = %e, "Failed to build provider");
-                    return JsonRpcResponse::error(
-                        request.id,
-                        INTERNAL_ERROR,
-                        format!("Failed to build provider: {e}"),
-                    );
-                }
-            };
-
-        // Store API key in vault (then clear from config so it's never persisted)
-        if let Some(ref api_key) = provider_config.api_key {
-            if let Err(e) = vault.store_secret(&vault_key(&params.name), api_key) {
-                error!(error = %e, "Failed to store API key in vault");
-                return JsonRpcResponse::error(
-                    request.id,
-                    INTERNAL_ERROR,
-                    format!("Failed to store API key: {e}"),
-                );
-            }
-        }
-        provider_config.api_key = None;
-
-        // H5-04: persist a candidate copy and publish it to the shared config
-        // only after the save succeeded — a failed save must not leave the
-        // in-memory config carrying a provider that was never persisted.
-        let mut cfg_candidate = (*cfg).clone();
-        cfg_candidate
-            .providers
-            .insert(params.name.clone(), provider_config);
-
-        if let Err(e) = save_config(&cfg_candidate, &["providers"]).await {
-            error!(error = %e, "Failed to save config");
-            return JsonRpcResponse::error(
-                request.id,
-                INTERNAL_ERROR,
-                format!("Failed to save config: {e}"),
-            );
-        }
-        discovery_authority::replace_config(&mut cfg, cfg_candidate);
-
-        // Like update and default promotion, publish before another Config
-        // writer or OAuth renewal can install a newer transport.
-        if let Some(registry) = &multi_registry {
-            registry.register(params.name.clone(), transport);
-            info!(name = %params.name, "Provider registered in live registry");
-            true
-        } else {
-            false
-        }
-    };
-
-    refresh_selectable_publication(&config, multi_registry.as_ref(), &params.name, constructed)
-        .await;
-
-    // Broadcast event
-    let timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64;
-
-    let event = GatewayEvent::ConfigChanged(ConfigChangedEvent {
-        section: Some("providers".to_string()),
-        value: json!({ "action": "created", "provider": params.name }),
-        timestamp,
-    });
-
-    if let Err(e) = event_bus.publish_gateway_event(&event) {
-        error!(error = %e, "Failed to broadcast event");
-    }
-
-    info!(name = %params.name, "Provider created");
-    JsonRpcResponse::success(request.id, json!({ "ok": true }))
+    complete_provider_change(
+        request.id.clone(),
+        write_provider(
+            ProviderWrite::Create,
+            request,
+            config,
+            event_bus,
+            vault,
+            Some(multi_registry),
+        ),
+    )
+    .await
 }
 
 // ============================================================================
@@ -451,7 +404,11 @@ pub async fn handle_delete(
     event_bus: Arc<GatewayEventBus>,
     vault: Arc<SharedTokenManager>,
 ) -> JsonRpcResponse {
-    delete_provider_inner(request, config, event_bus, vault, None).await
+    complete_provider_change(
+        request.id.clone(),
+        delete_provider_inner(request, config, event_bus, vault, None),
+    )
+    .await
 }
 
 /// Like [`handle_delete`] but also removes the provider from the live
@@ -464,7 +421,11 @@ pub async fn handle_delete_hot(
     vault: Arc<SharedTokenManager>,
     multi_registry: Arc<crate::thinker::MultiProviderRegistry>,
 ) -> JsonRpcResponse {
-    delete_provider_inner(request, config, event_bus, vault, Some(multi_registry)).await
+    complete_provider_change(
+        request.id.clone(),
+        delete_provider_inner(request, config, event_bus, vault, Some(multi_registry)),
+    )
+    .await
 }
 
 async fn delete_provider_inner(
@@ -501,6 +462,12 @@ async fn delete_provider_inner(
             );
         }
 
+        if let Some(registry) = &multi_registry {
+            if let Err(e) = registry.check_removal(&params.name) {
+                return JsonRpcResponse::error(request.id, INVALID_PARAMS, e.to_string());
+            }
+        }
+
         // H5-04: remove the provider from a candidate copy and publish it to
         // the shared config only after the save succeeded — a failed save must
         // not leave the in-memory config missing a provider that is still on
@@ -534,20 +501,16 @@ async fn delete_provider_inner(
         }
         discovery_authority::replace_config(&mut cfg, cfg_candidate);
 
+        if let Some(registry) = &multi_registry {
+            registry.withdraw(&params.name);
+        }
+
         // Config is durably committed; now remove the API key from the vault.
         // A failure here is logged but does not roll back — the provider is
         // already removed from the config, so the orphaned secret is harmless
         // (it can no longer be loaded) and can be cleaned up manually.
         if let Err(e) = vault.delete_secret(&vault_key(&params.name)) {
             tracing::warn!(provider = %params.name, error = %e, "Failed to delete API key from vault");
-        }
-
-        // replace_config already withdrew selectable rows. Remove the live
-        // transport before a concurrent create can reuse the same name.
-        if let Some(registry) = &multi_registry {
-            if let Err(e) = registry.remove(&params.name) {
-                tracing::warn!(provider = %params.name, error = %e, "Failed to remove provider from live registry");
-            }
         }
     }
 
@@ -981,6 +944,13 @@ async fn set_default_provider_inner(
                     format!("Provider not found: {name}"),
                 );
             }
+            Some(provider) if !provider.enabled => {
+                return JsonRpcResponse::error(
+                    request.id.clone(),
+                    INVALID_PARAMS,
+                    format!("Provider '{name}' is disabled"),
+                );
+            }
             Some(provider) if !provider.verified => {
                 return JsonRpcResponse::error(
                     request.id.clone(),
@@ -1059,12 +1029,14 @@ async fn set_default_provider_inner(
         if let (Some(registry), Some(new_provider)) = (multi_registry, built_provider) {
             #[cfg(test)]
             default_promotion_tests::assert_promotion_holds_write_lock(config);
-            registry.register(name.clone(), new_provider);
-            match registry.set_default(&name) {
-                Ok(()) => (true, Some((registry, name))),
+            match registry.install(name.clone(), new_provider, true, None) {
+                Ok(_) => (true, Some((registry, name))),
                 Err(e) => {
-                    error!(name = %name, error = %e, "Failed to set default in multi-registry");
-                    (true, None)
+                    return JsonRpcResponse::error(
+                        request.id.clone(),
+                        INTERNAL_ERROR,
+                        e.to_string(),
+                    )
                 }
             }
         } else {
@@ -1428,8 +1400,9 @@ mod default_promotion_tests {
         let boot = transport("boot-fixture");
         let registry = Arc::new(crate::thinker::MultiProviderRegistry::new(
             PROVIDER.into(),
-            boot.clone(),
+            boot,
         ));
+        let boot = registry.current();
         let mut cfg = Config::default();
         cfg.providers.insert(PROVIDER.into(), provider.clone());
         let config = Arc::new(RwLock::new(cfg));

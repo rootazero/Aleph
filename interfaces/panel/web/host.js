@@ -15,6 +15,7 @@
 //   "aleph.connection" { state, endpoint, subject, pairing, voice_binding? }
 //   "aleph.route.changed" { section } | null — browser history changed
 //   "aleph.voice.visibility" { visible }
+//   "aleph.chat.foreground" boolean
 //   "aleph.event"      { topic, data } — a live frame the Gateway pushed after
 //                      `live_events` was negotiated: `stream.<type>` frames
 //                      carry the event as `data`, `event` frames their own
@@ -406,7 +407,15 @@ export async function createHost(player, env = globalThis) {
     }
   }
 
+  const publishForeground = () => {
+    if (typeof env.document?.hasFocus === "function") {
+      player.hostEvent("aleph.chat.foreground", isVisible() && env.document.hasFocus());
+    }
+  };
+  env.addEventListener?.("focus", publishForeground);
+  env.addEventListener?.("blur", publishForeground);
   const publishVisibility = (reason) => {
+    publishForeground();
     const visible = isVisible();
     if (!visible) {
       dropQueuedMedia();
@@ -430,6 +439,7 @@ export async function createHost(player, env = globalThis) {
     if (state.state !== "connected") {
       delete state.voice_binding;
       delete state.workspace_tray;
+      delete state.live_events;
       delete state.can_disconnect;
     }
     player.hostEvent("aleph.connection", state);
@@ -530,13 +540,13 @@ export async function createHost(player, env = globalThis) {
       maxPayload = Math.min(DEFAULT_MAX_PAYLOAD, message.result.limits.max_message_bytes);
       maxInflight = Math.max(1, message.result.limits.max_inflight_requests);
       const features = message.result.features;
-      toolPresentationGranted = Array.isArray(features) &&
-        features.includes("live_events") && features.includes("chat_transcript");
+      const live_events = Array.isArray(features) && features.includes("live_events");
+      toolPresentationGranted = live_events && features.includes("chat_transcript");
       const connectionId = message.result.connection_id;
       // Gateway v1 issues a fresh ID per socket. This binding never enters RPC params.
       const voiceBinding = typeof connectionId === "string" && connectionId ? { voice_binding: connectionId } : {};
       const workspaceTray = Array.isArray(features) && features.includes("workspace_tray") ? { workspace_tray: true } : {};
-      publish({ state: "connected", subject: message.result.subject ?? null, pairing: false, ...voiceBinding, ...workspaceTray, can_disconnect: true });
+      publish({ state: "connected", subject: message.result.subject ?? null, pairing: false, live_events, ...voiceBinding, ...workspaceTray, can_disconnect: true });
       pump();
       return;
     }
@@ -812,6 +822,7 @@ export async function createHost(player, env = globalThis) {
           disconnect();
           return Promise.resolve(null);
         case "aleph.connection":
+          publishForeground();
           return Promise.resolve(state);
         case "aleph.initialRoute":
           return Promise.resolve(currentRoute());

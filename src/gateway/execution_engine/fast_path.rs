@@ -217,6 +217,8 @@ impl FastPathJournal {
                 outcome,
                 at,
             },
+            // The receipt and the row it identifies must become durable together.
+            super::helpers::run_meta_event(&self.run_id, None, at),
         ];
         self.svc.emit_batch(&self.session, events, None).await
     }
@@ -477,6 +479,7 @@ mod tests {
             | SessionEvent::ToolResult { at, .. }
             | SessionEvent::ToolError { at, .. }
             | SessionEvent::AssistantMessage { at, .. }
+            | SessionEvent::AssistantRunMeta { at, .. }
             | SessionEvent::RunFinished { at, .. } => *at,
             other => panic!("the journal never writes {other:?}"),
         }
@@ -675,11 +678,16 @@ mod tests {
             .close_ok(serde_json::json!({"message": "renamed"}), "renamed".into())
             .await
             .unwrap();
-        assert_eq!(seqs, vec![6, 7, 8]);
+        assert_eq!(seqs, vec![6, 7, 8, 9]);
         let log = store.load_all_events(&sid).await.unwrap();
         assert_eq!(
             &kinds(&log)[5..],
-            ["tool_result", "assistant_message", "run_finished"]
+            [
+                "tool_result",
+                "assistant_message",
+                "run_finished",
+                "assistant_run_meta"
+            ]
         );
         assert_one_instant(&log[5..]);
         match &log[7].event {
@@ -688,6 +696,9 @@ mod tests {
             } => {
                 assert_eq!(*run_id, j.run_id);
                 assert_eq!(*outcome, RunOutcome::Completed);
+                assert!(
+                    matches!(&log[8].event, SessionEvent::AssistantRunMeta { run_id: id, total_tokens: None, .. } if id == run_id)
+                );
             }
             other => panic!("expected RunFinished, got {other:?}"),
         }
@@ -717,7 +728,12 @@ mod tests {
         let log = store.load_all_events(&sid).await.unwrap();
         assert_eq!(
             &kinds(&log)[5..],
-            ["tool_error", "assistant_message", "run_finished"]
+            [
+                "tool_error",
+                "assistant_message",
+                "run_finished",
+                "assistant_run_meta"
+            ]
         );
         assert_one_instant(&log[5..]);
         match &log[5].event {

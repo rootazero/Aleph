@@ -15,6 +15,7 @@ pub mod panel;
 pub mod prefs;
 pub mod reranking;
 pub mod safety;
+pub mod session_plan;
 pub mod state;
 pub mod subagent_tree;
 pub mod terminal;

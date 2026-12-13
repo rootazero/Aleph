@@ -26,12 +26,13 @@ pub use cost::{CostTally, CostView};
 use std::collections::HashSet;
 use std::time::Instant;
 
-use aleph_protocol::plan::PlanSnapshot;
+use super::widgets::tasks_panel::TasksPanel;
 use aleph_protocol::providers::{rank_entries, CatalogEntry, RosterModel};
 use aleph_protocol::subagent_tree::{self, NodeLifecycle, SubagentNode};
 use aleph_protocol::{RunSummary, SessionSnapshot};
 use chrono::{DateTime, Utc};
 use ratatui::layout::Rect;
+use shared_ui_logic::session_plan::{PlanEffect, PlanInput, PlanView};
 use shared_ui_logic::state::{scroll_action, ListCursor, ScrollAction};
 use shared_ui_logic::subagent_tree::SubagentActivity;
 use shared_ui_logic::transcript::{Change, DetailLevel, Modality, Transcript};
@@ -987,11 +988,10 @@ pub struct AppState {
     pub gateway_commands: Vec<CommandEntry>,
 
     // -- Tasks + agents visualization --
-    /// The conversation's live execution list (pi-style tasks block). Fed by
-    /// three carriers, all pre-existing: cold `chat.history.plan`, live
-    /// `scratchpad` tool results (`ScratchpadOutput.snapshot`), and the
-    /// authoritative `RunSummary.plan` at run end.
-    pub plan: Option<PlanSnapshot>,
+    pub plan: PlanView,
+    plan_generation: u64,
+    pub(super) plan_subscription: Option<bool>,
+    pub tasks_panel: TasksPanel,
     /// `/todo` toggle for the pinned tasks panel. Defaults on; the panel only
     /// occupies rows while a plan with content exists.
     pub tasks_panel_visible: bool,
@@ -1069,6 +1069,8 @@ impl AppState {
     /// frozen string, and the model it names is only correct until the first
     /// snapshot arrives.
     pub fn new(session_key: String, model_name: String) -> Self {
+        let mut plan = PlanView::default();
+        plan.reset(session_key.clone(), 0);
         Self {
             messages: Transcript::new(),
             transcript_needs_resync: false,
@@ -1123,7 +1125,10 @@ impl AppState {
             tool_progress_mode: ToolProgressMode::default(),
             gateway_commands: Vec::new(),
 
-            plan: None,
+            plan,
+            plan_generation: 0,
+            plan_subscription: None,
+            tasks_panel: TasksPanel::default(),
             tasks_panel_visible: true,
             agents: SubagentActivity::default(),
             agents_overlay: None,
@@ -1289,6 +1294,9 @@ impl AppState {
         self.sticky_user.clear();
         self.messages = result.transcript;
         self.transcript_needs_resync = false;
+        if self.plan.needs_retry() {
+            self.show_plan_retry();
+        }
         if result.recovery != RecoveryState::Complete {
             self.add_system_message("Showing available history; some recorded steps are unavailable. Reconnect to refresh.".into());
         }
@@ -1681,11 +1689,118 @@ impl AppState {
 
     // -- Tasks + agents -------------------------------------------------
 
+    fn reset_plan(&mut self) {
+        self.plan_generation = self.plan_generation.wrapping_add(1);
+        self.plan
+            .reset(self.session_key.clone(), self.plan_generation);
+        if let Some(subscribed) = self.plan_subscription {
+            self.plan_subscribed(subscribed);
+        }
+    }
+
+    pub(super) fn plan_subscribed(&mut self, success: bool) {
+        self.plan_subscription = Some(success);
+        self.apply_plan(if success {
+            PlanInput::Subscribed
+        } else {
+            PlanInput::SubscriptionFailed
+        });
+        if !success {
+            self.show_plan_retry();
+        }
+    }
+
+    fn show_plan_retry(&mut self) {
+        let notice = if self.plan_subscription == Some(false) {
+            "Live task subscription failed. Use /todo retry."
+        } else {
+            "Could not sync tasks. Keeping the last list. Use /todo retry."
+        };
+        self.add_system_message(notice.into());
+    }
+
+    pub(super) fn plan_lost(&mut self) {
+        self.apply_plan(PlanInput::Lost);
+    }
+
+    // Only an accepted run or an explicit retry can reopen a deleted key.
+    pub(super) fn resume_deleted_plan(&mut self) -> bool {
+        if !self.plan.is_detached() || !self.is_connected {
+            return false;
+        }
+        self.session_options_revision = self.session_options_revision.wrapping_add(1);
+        self.reset_plan();
+        true
+    }
+
+    pub(super) fn plan_deleted(&mut self) {
+        self.apply_plan(PlanInput::Deleted);
+        self.tasks_panel = TasksPanel::default();
+    }
+
+    pub(super) fn plan_request(&self) -> Option<(u64, u64)> {
+        self.plan
+            .pending_request()
+            .map(|id| (self.plan_generation, id))
+    }
+
+    pub(super) fn finish_plan_request(
+        &mut self,
+        ticket: (u64, u64),
+        history: Option<&serde_json::Value>,
+    ) {
+        if Some(ticket) != self.plan_request() {
+            return;
+        }
+        let (_, request) = ticket;
+        let parsed = history.and_then(|value| {
+            let session_key = value
+                .get("session_key")
+                .map_or(Some(self.session_key.as_str()), |v| v.as_str())?;
+            if session_key != self.session_key {
+                return None;
+            }
+            let plan_stamp = value
+                .get("plan_stamp")
+                .filter(|s| !s.is_null())
+                .map(|s| serde_json::from_value(s.clone()))
+                .transpose()
+                .ok()?;
+            let plan = value
+                .get("plan")
+                .map(|p| serde_json::from_value(p.clone()))
+                .transpose()
+                .ok()?;
+            Some(PlanInput::History {
+                request,
+                session_key: session_key.to_owned(),
+                plan_stamp,
+                plan,
+            })
+        });
+        self.apply_plan(parsed.unwrap_or(PlanInput::Failed { request }));
+    }
+
+    fn apply_plan(&mut self, input: PlanInput) {
+        if self.plan.apply(self.plan_generation, input) == PlanEffect::Retry {
+            self.show_plan_retry();
+        }
+    }
+
     /// Apply one gateway topic notification. Unknown topics are ignored —
     /// this client consumes exactly the planes it renders.
     ///
     /// The subagent tree is the one agent-related topic rendered by this state.
     pub fn handle_topic_event(&mut self, topic: &str, data: serde_json::Value) -> bool {
+        if topic == aleph_protocol::plan::PLAN_CHANGED_TOPIC {
+            if data.get("session_key").and_then(|v| v.as_str()) == Some(&self.session_key) {
+                match serde_json::from_value(data) {
+                    Ok(event) => self.apply_plan(PlanInput::Change(event)),
+                    Err(_) => self.plan_lost(),
+                }
+            }
+            return false;
+        }
         if topic == subagent_tree::TOPIC {
             return serde_json::from_value(data)
                 .is_ok_and(|event| self.apply_subagent_tree_event(event));
@@ -1721,27 +1836,25 @@ impl AppState {
             .count()
     }
 
-    /// Live plan projection — a mutating `scratchpad` call attaches the full
-    /// snapshot to its result (`ScratchpadOutput.snapshot`); mirror it the way
-    /// the Panel's TodoPanel does. Only a parseable snapshot object updates
-    /// state: absence means "this call carried none", never "clear" — the
-    /// authoritative clear arrives as an EMPTY snapshot in `RunSummary.plan`
-    /// at run end.
-    pub(super) fn maybe_apply_plan_from_tool(
+    fn apply_legacy_plan_receipt(
         &mut self,
+        run_id: &str,
         tool_name: &str,
+        completion_seq: Option<u64>,
         output: &serde_json::Value,
     ) {
-        if tool_name != "scratchpad" || self.replaying_trace {
+        if tool_name != "scratchpad"
+            || self.replaying_trace
+            || self.current_run.as_deref() != Some(run_id)
+        {
             return;
         }
-        // The shared reader: on the real wire `output` is the tool's JSON as
-        // a `Value::String`, so an `output.get("snapshot")` here was `None`
-        // on every live frame and this projection only ever moved on a cold
-        // `chat.history` attach (qa/agents_viz, 2026-09-02). Same reader as
-        // the gateway's run-end latch and the Panel's Todo strip.
         if let Ok(Some(plan)) = aleph_protocol::plan::snapshot_from_tool_output(output) {
-            self.plan = Some(plan);
+            self.apply_plan(PlanInput::Legacy {
+                run_id: run_id.to_owned(),
+                completion_seq,
+                plan,
+            });
         }
     }
 
@@ -2118,10 +2231,16 @@ impl AppState {
     /// A no-op when the key is unchanged or empty, so the common path costs
     /// nothing and a server that omits the field cannot blank the key.
     pub fn adopt_canonical_session_key(&mut self, canonical: &str) {
-        if canonical.is_empty() || canonical == self.session_key {
+        if canonical.is_empty() {
+            return;
+        }
+        if canonical == self.session_key {
+            self.resume_deleted_plan();
             return;
         }
         self.session_key = canonical.to_string();
+        self.tasks_panel = TasksPanel::default();
+        self.reset_plan();
         // The settings we hold describe the key we just replaced. Dropping them
         // makes the status bar say "unknown" until the next attach, which is
         // true; keeping them would make it confidently describe someone else's
@@ -2148,7 +2267,11 @@ impl AppState {
     }
 
     pub(super) fn apply_session_details(&mut self, snapshot: SessionSnapshot) {
-        self.session_key = snapshot.session_key.clone();
+        if self.session_key != snapshot.session_key {
+            self.session_key.clone_from(&snapshot.session_key);
+            self.tasks_panel = TasksPanel::default();
+            self.reset_plan();
+        }
         self.total_tokens = u64::try_from(snapshot.total_tokens).unwrap_or(0);
         self.model_name = snapshot
             .effective_model()
@@ -2343,6 +2466,9 @@ impl AppState {
     /// off the working indicator and reports the turn as over, which is the one
     /// thing this screen does not know.
     pub fn on_disconnected(&mut self) {
+        self.plan_subscription = None;
+        self.plan
+            .apply(self.plan_generation, PlanInput::Disconnected);
         self.is_connected = false;
         self.session_reconciled = false;
     }
@@ -2364,6 +2490,8 @@ impl AppState {
     /// The side thread belongs to the SAME conversation, which has not changed,
     /// and its derived key is still addressable server-side.
     pub fn begin_reattach(&mut self) {
+        self.plan_subscription = None;
+        self.reset_plan();
         self.sticky_user.clear();
         self.tool_output = None;
         self.transcript_generation = self.transcript_generation.wrapping_add(1);
@@ -2384,7 +2512,11 @@ impl AppState {
     pub fn switch_session(&mut self, session_key: &str) {
         self.sticky_user.clear();
         self.tool_output = None;
+        if session_key != self.session_key {
+            self.tasks_panel = TasksPanel::default();
+        }
         self.session_key = session_key.to_string();
+        self.reset_plan();
         self.session_is_draft = session_key.is_empty();
         self.select_draft_mode(None);
         self.session_options_revision = self.session_options_revision.wrapping_add(1);
@@ -2429,7 +2561,6 @@ impl AppState {
         // list and sub-agent tree must not caption the incoming one. The
         // attach that follows restores both (`chat.history.plan` +
         // `subagent.tree`).
-        self.plan = None;
         self.agents.clear();
         self.agents_overlay = None;
 
@@ -2536,7 +2667,6 @@ impl AppState {
         self.context_overlay = None;
         self.tool_output = None;
         if self.current_run.is_none() {
-            self.plan = None;
             self.agents.clear();
         }
         if self.btw.active.is_none() {

@@ -560,6 +560,14 @@ where
                 return Err(error);
             }
         }
+        if cancel_token.is_cancelled()
+            || !self
+                .session_run_registry
+                .mark_running(&request.session_key, run_id)
+        {
+            self.active_runs.write().await.remove(run_id);
+            return Err(ExecutionError::Cancelled);
+        }
         Ok(GateOutcome::Admitted(slot))
     }
 }

@@ -101,8 +101,9 @@ async def verify_catalogue(rpc):
     assert reply['success'], reply
     after = {item['id']: item for item in await entries(SEARCH)}
     assert set(after) == {f'{SEARCH}/searxng', f'{SEARCH}/remote-office'}, after.keys()
-    assert after[f'{SEARCH}/searxng']['revision'] > before[f'{SEARCH}/searxng']['revision']
-    print('PASS Search settings hot update creates a second same-type provider and advances the revision', flush=True)
+    assert after[f'{SEARCH}/searxng'] == before[f'{SEARCH}/searxng']
+    assert after[f'{SEARCH}/remote-office']['revision'] > before[f'{SEARCH}/searxng']['revision']
+    print('PASS Search settings hot update preserves the original provider and assigns the new instance a later revision', flush=True)
 
     reply = await rpc('search_config.deleteBackend', {'name': 'remote-office'})
     assert reply['success'], reply

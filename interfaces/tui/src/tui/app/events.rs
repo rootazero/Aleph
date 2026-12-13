@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use aleph_protocol::terminate::{self, UiLocale};
 use aleph_protocol::{peer_message_is_renderable, StreamEvent};
+use shared_ui_logic::session_plan::PlanInput;
 use shared_ui_logic::transcript::{Change, TranscriptEntry};
 
 use super::{row_timestamp, Action, ActiveRunJoin, AppState};
@@ -43,7 +44,7 @@ fn run_scoped_id(event: &StreamEvent) -> Option<&str> {
         // task rather than folded into this guard by accident.
         StreamEvent::AskUser { .. } => None,
         // An update can name a finished run. Never reopen it.
-        StreamEvent::SessionUpdated { .. } => None,
+        StreamEvent::SessionReceiptChanged { .. } | StreamEvent::SessionUpdated { .. } => None,
         other => {
             let id = other.run_id();
             (!id.is_empty()).then_some(id)
@@ -153,6 +154,7 @@ impl AppState {
         self.mark_run_session(run_id.clone(), session_key);
         let changes = self.messages.adopt_live_run(&run_id, self.now_ms());
         self.observe_transcript_changes(&changes);
+        self.apply_plan(PlanInput::RunStarted(run_id.clone()));
         self.current_run = Some(run_id);
         // Back-dated by the age the SERVER measured, so the working indicator
         // reports the turn's age rather than this screen's attachment. Without
@@ -314,6 +316,9 @@ impl AppState {
                     let changes = self.messages.adopt_live_run(run_id, self.now_ms());
                     self.observe_transcript_changes(&changes);
                     if self.current_run.is_none() {
+                        if self.last_finished_run.as_deref() != Some(run_id) {
+                            self.apply_plan(PlanInput::RunStarted(run_id.to_owned()));
+                        }
                         self.current_run = Some(run_id.to_owned());
                         self.run_started_at = Some(Instant::now());
                         self.transcript_needs_resync = true;
@@ -429,6 +434,7 @@ impl AppState {
                     // dropped instead of leaking into this transcript.
                     return Action::None;
                 }
+                self.apply_plan(PlanInput::RunStarted(run_id.clone()));
                 self.current_run = Some(run_id);
                 self.run_started_at = Some(Instant::now());
                 self.current_run_uses_agent_trace = false;
@@ -451,8 +457,21 @@ impl AppState {
             // frames keep driving the transcript.
             StreamEvent::RunJoined { .. } => Action::None,
 
-            StreamEvent::AgentTrace { event, .. } => {
+            StreamEvent::AgentTrace { run_id, event, .. } => {
                 self.current_run_uses_agent_trace = true;
+                if let aleph_protocol::AgentTraceEvent::ToolCallCompleted {
+                    call,
+                    result: aleph_protocol::AgentTraceToolResult::Success { output },
+                    ..
+                } = &event
+                {
+                    self.apply_legacy_plan_receipt(
+                        &run_id,
+                        &call.tool_name,
+                        call.scratchpad_completion_seq,
+                        output,
+                    );
+                }
                 self.apply_agent_trace_event(&event)
             }
 
@@ -463,38 +482,23 @@ impl AppState {
             StreamEvent::ToolUpdate { .. } | StreamEvent::ChatTool { .. } => Action::None,
 
             StreamEvent::ToolEnd {
+                run_id,
                 tool_id,
                 result,
-                duration_ms,
                 ..
             } => {
-                // Deliberately NOT gated on `current_run_uses_agent_trace`, and
-                // deliberately asymmetric with `ToolStart` above.
-                //
-                // `ToolEnd` rides the authoritative stream while
-                // `AgentTrace{ToolCallCompleted}` rides the lossy mirror, so
-                // letting this one through is what settles a row whose trace
-                // frame was dropped. It is safe to double-apply because
-                // `finish_tool_execution` only ever moves a row to a terminal
-                // state and no-ops on an unknown id.
-                //
-                // `ToolStart` stays gated: `start_tool_execution` RESETS a row
-                // to Pending/Running and drops its result, so an out-of-order
-                // arrival would un-complete a finished tool.
-                // Live plan projection BEFORE the display-mode gate: `/tools
-                // off` hides tool rows, not the todo panel. The frame carries
-                // no tool name; the row learned it at ToolStart.
-                //
-                // Cloned, not moved out of `result`: the whole frame is handed
-                // to `finish_tool_execution` below because it is the carrier of
-                // `presentation`.
-                let output_value = serde_json::json!(result.output.clone());
                 if result.success {
-                    if let Some(name) = self.tool_name_of(&tool_id) {
-                        self.maybe_apply_plan_from_tool(&name, &output_value);
+                    if let (Some(tool_name), Some(output)) =
+                        (self.tool_name_of(&tool_id), result.output)
+                    {
+                        self.apply_legacy_plan_receipt(
+                            &run_id,
+                            &tool_name,
+                            None,
+                            &serde_json::Value::String(output),
+                        );
                     }
                 }
-                let _ = duration_ms;
                 Action::None
             }
 
@@ -532,18 +536,11 @@ impl AppState {
                 self.current_run_uses_agent_trace = false;
                 self.current_run_trace_summary_applied = false;
                 self.turn_streamed_len = 0;
-                // End-of-stream reconciliation against the authoritative
-                // terminal record — the live rows came off the lossy
-                // `agent_trace` mirror. Order matters: fill from the summary
-                // first, then settle whatever it did not mention.
-                // The reducer already reconciled authoritative tool summaries.
-                // Same invariant, second object: the todo panel's live frames
-                // ride the same lossy mirror. `RunSummary.plan` is present iff
-                // scratchpad ran this run — a `clear` arrives as an EMPTY
-                // snapshot, never as absence, so absence means "leave it".
-                if let Some(plan) = &summary.plan {
-                    self.plan = Some(plan.clone());
-                }
+                self.apply_plan(PlanInput::Terminal {
+                    run_id: run_id.clone(),
+                    plan_stamp: summary.plan_stamp,
+                    plan: summary.plan,
+                });
                 // The terminal answer, when this run produced no other copy of
                 // it. On an ordinary streamed turn the text is already on
                 // screen (twice on the wire, de-duped by `turn_streamed_len`)
@@ -580,6 +577,11 @@ impl AppState {
                 if self.current_run.as_deref() != Some(run_id.as_str()) {
                     return Action::None;
                 }
+                self.apply_plan(PlanInput::Terminal {
+                    run_id: run_id.clone(),
+                    plan_stamp: None,
+                    plan: None,
+                });
                 self.last_finished_run = self.current_run.take();
                 self.run_started_at = None;
                 self.dismiss_pending_approval();
@@ -626,7 +628,9 @@ impl AppState {
             }
 
             // The TUI event loop coalesces mode readbacks separately.
-            StreamEvent::SessionUpdated { .. } => Action::None,
+            StreamEvent::SessionReceiptChanged { .. } | StreamEvent::SessionUpdated { .. } => {
+                Action::None
+            }
 
             // A room peer's message became a transcript row. Session-keyed and
             // run-less by design: the run that produced it is somebody else's,

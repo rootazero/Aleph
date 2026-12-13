@@ -277,6 +277,9 @@ pub async fn handle_create_task(
 
     match coord_store.create_task(new_task).await {
         Ok(task) => JsonRpcResponse::success(request.id, json!({ "task": task })),
+        Err(crate::error::AlephError::InvalidConfig { message, .. }) => {
+            JsonRpcResponse::error(request.id, INVALID_PARAMS, message)
+        }
         Err(e) => JsonRpcResponse::error(
             request.id,
             INTERNAL_ERROR,

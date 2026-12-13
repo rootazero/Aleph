@@ -9,7 +9,7 @@ use tracing::info;
 
 use crate::sync_primitives::Arc;
 
-use super::{ExecutionError, RunRequest};
+use super::{turn_mode::ResolvedMode, ExecutionError, RunRequest};
 use crate::gateway::agent_instance::AgentInstance;
 use crate::gateway::event_emitter::{EventEmitter, StreamEvent};
 use crate::gateway::execution_adapter::ChatRunCancellation;
@@ -219,7 +219,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         agent: Arc<AgentInstance>,
         emitter: Arc<E>,
         chat_cancellation: Option<&ChatRunCancellation>,
-    ) -> Result<String, ExecutionError> {
+    ) -> Result<(String, ResolvedMode), ExecutionError> {
         // Deliberately NO per-run write to the shared `ToolContextHandle`: the
         // per-run `FsScope` published around the tool call below (the
         // `with_fs_scope` wrapper) carries this run's workspace artifact dir and
@@ -378,16 +378,13 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     })
                     .map(|(name, _)| name.as_str())
                     .collect();
-                if names.is_empty() {
-                    return Ok(format!(
-                        "MCP server {server} has no tools available in this session."
-                    ));
-                }
-                names.sort_unstable();
-                Ok(format!(
-                    "Tools available from {server}\n{}",
-                    names.join("\n")
-                ))
+                let response = if names.is_empty() {
+                    format!("MCP server {server} has no tools available in this session.")
+                } else {
+                    names.sort_unstable();
+                    format!("Tools available from {server}\n{}", names.join("\n"))
+                };
+                Ok((response, ResolvedMode::default()))
             }
 
             "mcp" => {
@@ -458,7 +455,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         emitter: Arc<E>,
         session: Option<Arc<dyn crate::session::service::SessionService>>,
         chat_cancellation: Option<&ChatRunCancellation>,
-    ) -> Result<String, ExecutionError> {
+    ) -> Result<(String, ResolvedMode), ExecutionError> {
         let tool_id = mode["tool_id"]
             .as_str()
             .ok_or_else(|| ExecutionError::Failed("Missing tool_id".to_string()))?;
@@ -479,11 +476,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             Ok(envelope) => envelope,
             Err(reason) => return Err(ExecutionError::Fallthrough { reason }),
         };
-        let choice = self.resolve_turn_mode(request).await;
-        let mode = super::turn_mode::direct_mode(
-            choice,
-            crate::config::types::policies::SessionMode::Chat,
-        )?;
+        let mode = self.resolve_turn_mode(request).await?.direct()?;
         envelope.session_mode = Some(mode.id().into());
 
         let svc = session.ok_or_else(|| {
@@ -553,6 +546,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     })
                     .await
             });
+            let owner = crate::tools::turn_context::TURN_SESSION_MODE.scope(mode, owner);
             let task = if let Some(request) = scoped_request {
                 // These controls read the caller scope and delivery route on the owner task.
                 tokio::spawn(crate::memory::runtime::carry(Box::pin(async move {
@@ -716,7 +710,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     })
                     .await;
 
-                Ok(response)
+                Ok((response, ResolvedMode { mode, reason: None }))
             }
             Err(e) => {
                 let msg = match e {
