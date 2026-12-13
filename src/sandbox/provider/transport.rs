@@ -21,6 +21,8 @@ use super::{execution_error, NativeProviderObservation, SandboxError, TerminalOb
 use crate::gateway::pty::provider_install::{resolve_sandbox_provider, InstalledTerminalProvider};
 
 pub(super) mod dialogue;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod spawn;
 
 const HELLO_WAIT: Duration = Duration::from_secs(3);
 const CONFIG_WAIT: Duration = Duration::from_secs(5);
@@ -149,6 +151,7 @@ pub(super) struct Job {
     pub id: ExecutionId,
     pub events: mpsc::Receiver<JobEvent>,
     pub connection: Arc<Connection>,
+    _spawn: Option<tokio_util::sync::DropGuard>,
     pending_ack: Option<SandboxRequest>,
     finished: bool,
 }
@@ -191,6 +194,7 @@ impl Drop for Job {
         let connection = self.connection.clone();
         let mut events = std::mem::replace(&mut self.events, mpsc::channel(1).1);
         let pending_ack = self.pending_ack.take();
+        self._spawn.take();
         // Keep the admitted route until terminal evidence. Drain its stream
         // credits and any attached descriptor even after the caller leaves.
         tokio::spawn(async move {
@@ -324,6 +328,19 @@ impl Connection {
                 .map_err(|_| admission_timeout(admission_started))?
                 .map_err(execution_error)?,
         };
+        let source = crate::sandbox::context::shell_submission();
+        let guarded = source.is_some();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let launch = source
+            .map(spawn::Rendezvous::open)
+            .transpose()
+            .map_err(execution_error)?;
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        if guarded {
+            return Err(SandboxError::CapabilityDenied {
+                reason: "live Shell spawn confirmation unavailable".into(),
+            });
+        }
         // No transport wait may intervene between Core path revalidation and dispatch.
         crate::sandbox::context::with_shell_submission(|| {
             let _admission = admit(&plan)?;
@@ -347,9 +364,11 @@ impl Connection {
                 .checked_add(plan.timeout)
                 .ok_or_else(|| execution_error("sandbox execution deadline is out of range"))?;
             let mode = plan.mode;
-            let frame = SandboxRequest::Execute {
-                id,
-                plan: Box::new(plan),
+            let plan = Box::new(plan);
+            let frame = if guarded {
+                SandboxRequest::ExecuteOnReady { id, plan }
+            } else {
+                SandboxRequest::Execute { id, plan }
             };
             #[cfg(unix)]
             let packet = match &send {
@@ -361,12 +380,21 @@ impl Connection {
                 }
                 Dispatch::Queued(_) => Vec::new(),
             };
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if let Some(endpoint) = &launch {
+                endpoint.attach(self, id).map_err(execution_error)?;
+            }
             #[cfg(target_os = "linux")]
             if let Some(workspace) = workspace {
                 use aleph_sandbox_provider_ipc::workspace_fd::RecordKind;
                 self.descriptors
                     .send(RecordKind::Workspace, id, workspace)
-                    .map_err(execution_error)?;
+                    .map_err(|error| {
+                        if guarded {
+                            self.closed.cancel();
+                        }
+                        execution_error(error)
+                    })?;
             }
             // The jobs lock excludes the reader until the successful send is recorded.
             match send {
@@ -375,6 +403,9 @@ impl Connection {
                 Dispatch::Direct(mut wire) => {
                     self.submit_packet(&mut wire, &packet).map_err(|_| {
                         // A descriptor cannot be reused for a different launch.
+                        if guarded {
+                            self.closed.cancel();
+                        }
                         #[cfg(target_os = "linux")]
                         if workspace.is_some() {
                             self.closed.cancel();
@@ -399,6 +430,10 @@ impl Connection {
                 id,
                 events: events_rx,
                 connection: self.clone(),
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                _spawn: launch.map(|endpoint| endpoint.start(self, id, deadline)),
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                _spawn: None,
                 pending_ack: None,
                 finished: false,
             })
@@ -1024,6 +1059,7 @@ pub(super) async fn connected_test_job() -> (
             id,
             connection,
             events: receiver,
+            _spawn: None,
             pending_ack: None,
             finished: false,
         },
@@ -1496,6 +1532,9 @@ mod tests {
     #[tokio::test]
     async fn shell_channel_retired_while_waiting_for_writer_never_queues_an_execute() {
         let (mut connection, mut frames) = test_connection(23);
+        use aleph_sandbox_provider_ipc::workspace_fd::{DescriptorSocket, RecordKind};
+        let (core, provider) = DescriptorSocket::pair().unwrap();
+        Arc::get_mut(&mut connection).unwrap().descriptors = core;
         let mut child = Command::new("/bin/cat")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1569,7 +1608,10 @@ mod tests {
         assert!(!connection.closed.is_cancelled());
         assert_eq!(*connection.sequence.lock().await, 1);
         let job = SHELL_SUBMISSION
-            .scope(Some(source), submit(&connection, deadline, || Ok(())))
+            .scope(
+                Some(source.clone()),
+                submit(&connection, deadline, || Ok(())),
+            )
             .await
             .unwrap();
         assert_eq!(job.id.sequence, 2);
@@ -1578,7 +1620,20 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(matches!(frame, Some(SandboxRequest::Execute { id, .. }) if id == job.id));
+        assert!(matches!(frame, Some(SandboxRequest::ExecuteOnReady { id, .. }) if id == job.id));
+        let fd = provider.receive(RecordKind::Spawn, job.id).unwrap();
+        let mut peer = std::os::unix::net::UnixStream::from(std::os::fd::OwnedFd::from(fd));
+        source.0.store(false, Ordering::SeqCst);
+        let allowed = tokio::task::spawn_blocking(move || {
+            aleph_sandbox_provider_ipc::workspace_fd::request_spawn(
+                &mut peer,
+                Duration::from_secs(1),
+            )
+        })
+        .await
+        .unwrap();
+        assert!(!allowed);
+        assert!(!connection.closed.is_cancelled());
         assert_pending(Box::pin(frames.receive()).as_mut()).await;
         child.kill().await.unwrap();
     }

@@ -285,6 +285,7 @@ impl GitLaunch {
                 id,
                 events: rx,
                 connection: c.clone(),
+                _spawn: None,
                 pending_ack: None,
                 finished: false,
             },

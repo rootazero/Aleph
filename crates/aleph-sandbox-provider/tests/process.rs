@@ -157,6 +157,73 @@ fn plan(mode: ExecutionMode, root: &Path) -> ExecutionPlan {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn shell_channel_requires_live_core_at_process_creation() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().canonicalize().unwrap();
+    let mut provider = Provider::start().await;
+    for (sequence, allowed) in [(1, false), (2, true)] {
+        let id = ExecutionId {
+            generation: GENERATION,
+            sequence,
+        };
+        let mut request = plan(ExecutionMode::Foreground, &workspace);
+        request.program = "/usr/bin/true".into();
+        request.live_output = false;
+        use aleph_sandbox_provider_ipc::workspace_fd::RecordKind;
+        use std::io::{Read, Write};
+        let (mut core, child) = std::os::unix::net::UnixStream::pair().unwrap();
+        core.set_read_timeout(Some(LIMIT)).unwrap();
+        let fd = std::fs::File::from(std::os::fd::OwnedFd::from(child));
+        provider
+            .descriptors
+            .as_ref()
+            .unwrap()
+            .send(RecordKind::Spawn, id, &fd)
+            .unwrap();
+        drop(fd);
+        provider
+            .send(SandboxRequest::ExecuteOnReady {
+                id,
+                plan: Box::new(request),
+            })
+            .await;
+        let mut event = [0];
+        core.read_exact(&mut event).unwrap();
+        assert_eq!(&event, b"R");
+        if allowed {
+            core.write_all(b"G").unwrap();
+            core.read_exact(&mut event).unwrap();
+            assert_eq!(&event, b"D");
+        }
+        drop(core);
+        let mut ready = false;
+        loop {
+            match provider.event().await {
+                SandboxEvent::Ready { id: received, .. } => {
+                    assert_eq!(received, id);
+                    ready = true;
+                }
+                SandboxEvent::OutputEof { id: received, .. } => assert_eq!(received, id),
+                SandboxEvent::Finished {
+                    id: received,
+                    completion,
+                } => {
+                    assert_eq!(received, id);
+                    assert_eq!(completion.spawned, allowed, "{completion:?}");
+                    assert_eq!(completion.reaped, allowed);
+                    assert_eq!(ready, allowed);
+                    assert_eq!(completion.exit_code, allowed.then_some(0));
+                    break;
+                }
+                other => panic!("unexpected event {other:?}"),
+            }
+        }
+    }
+    provider.stop().await;
+}
+
 #[tokio::test]
 async fn v5_wire_shape_without_native_observations() {
     let mut provider = Provider::spawn(Stdio::inherit(), None);
