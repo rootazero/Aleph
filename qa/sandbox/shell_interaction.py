@@ -287,11 +287,15 @@ async def running_gateway(server, root, streaming, evidence):
                 await process.wait()
 
 
+def pair_sides(index, warmups):
+    return ('base', 'candidate') if (index - warmups) % 2 == 0 else ('candidate', 'base')
+
+
 def paired_order(count, warmups, streaming=False):
     shell = "powershell" if os.name == "nt" else "posix"
     order = []
     for index in range(warmups + count):
-        sides = ("base", "candidate") if (index - warmups) % 2 == 0 else ("candidate", "base")
+        sides = pair_sides(index, warmups)
         for name in LOADS:
             work = Workload(name, f"shell-qa-{index:04d}-{name}", shell, whole_output=not streaming)
             order.extend((side, work) for side in sides)
@@ -325,6 +329,20 @@ async def capture(server, root, workloads, warmups, evidence):
             await measure_turn(*gateway, workload, warmups, evidence)
 
 
+async def measure_inputs(gateways, count, warmups, evidence):
+    kinds = ('commit', 'tree', 'blob', 'tag', 'missing')
+    for index in range(warmups + count):
+        name = kinds[index % len(kinds)]
+        for side in pair_sides(index, warmups):
+            evidence['order'].append([side, index])
+            elapsed = await gateways[side](name)
+            evidence[side]['samples'].append({'trial': index, 'warmup': index < warmups,
+                                              'object_type': name, 'input_ms': elapsed / 1_000_000})
+    for side in gateways:
+        item = evidence[side]
+        item['input_ms'] = distribution([s['input_ms'] for s in item['samples'] if not s['warmup']])
+
+
 async def capture_pair(args, evidence):
     async with AsyncExitStack() as stack:
         gateways = {}
@@ -333,9 +351,17 @@ async def capture_pair(args, evidence):
             provider = installed_provider(server)
             item = evidence[side] = {"samples": [], "server_sha256": sha256(server),
                                      "provider_sha256": sha256(provider)}
-            root = stack.enter_context(tempfile.TemporaryDirectory(prefix=f"aleph-shell-{side}-"))
-            gateways[side] = await stack.enter_async_context(
-                running_gateway(server, Path(root).resolve(), args.streaming, item))
+            root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=f"aleph-shell-{side}-"))).resolve()
+            if getattr(args, 'measure_input', False):
+                from gateway_shell_interaction import input_gateway
+                if item['provider_sha256'] != evidence['base']['provider_sha256']:
+                    raise MeasurementError('provider_mismatch')
+                gateway = input_gateway(server, root)
+            else:
+                gateway = running_gateway(server, root, args.streaming, item)
+            gateways[side] = await stack.enter_async_context(gateway)
+        if getattr(args, 'measure_input', False):
+            return await measure_inputs(gateways, args.count, args.warmups, evidence)
         for side, workload in paired_order(args.count, args.warmups, args.streaming):
             await measure_turn(*gateways[side], workload, args.warmups, evidence[side])
             evidence["order"].append([side, workload.token])
@@ -474,6 +500,8 @@ def main():
     command = modes.add_parser("baseline", help="capture one installed baseline or candidate build")
     command.add_argument("--binary", type=Path, required=True, help="aleph-server with installed Sandbox provider")
     paired = modes.add_parser("compare", help="alternate isolated Gateway jobs in matched pairs")
+    paired.add_argument('--measure-input', action='store_true',
+                        help='alternate verified Git input round trips on macOS or Linux')
     paired.add_argument("--base", type=Path, required=True)
     paired.add_argument("--candidate", type=Path, required=True)
     for mode in (command, paired):
@@ -489,6 +517,8 @@ def main():
                                  help="time 30 validated input round trips after the first five")
     gateway_command.add_argument("--out", type=Path, required=True, help="directory for gateway.json")
     args = parser.parse_args()
+    if args.mode == 'compare' and args.measure_input and (os.name != 'posix' or args.streaming):
+        parser.error('input comparison requires Unix and cannot use --streaming')
     if args.mode != "gateway" and (args.count < 1 or args.warmups < 0):
         command.error("--count must be positive and --warmups must be nonnegative")
     try:
