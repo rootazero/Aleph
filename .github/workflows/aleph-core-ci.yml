@@ -294,10 +294,33 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          cargo test --locked -p alephcore --lib -- \
-            shell_operator_ shell_auth:: shell_native:: shell_authority:: \
-            shell_effect:: shell_dialogue:: shell_origin_cannot_be_replayed bash_interaction
-          cargo test --locked -p aleph-desktop --lib shell_auth
+          set -euo pipefail
+          require_shell_tests() {
+            local log=$1 name
+            shift
+            for name in "$@"; do
+              grep -Fxq "test $name ... ok" "$log" || { echo "Missing Shell pass $name" >&2; return 1; }
+            done
+          }
+          require_shell_tests "$RUNNER_TEMP/core.log" \
+            builtin_tools::bash_interaction::tests::git_prompt_binds_the_question_and_the_object_format \
+            gateway::channel_registry::binding::ingress::tests::shell_channel_rechecks_source_while_ordinary_replies_keep_lineage \
+            gateway::desktop_capability::shell_auth::enrollment::tests::local_enrollment_drains_automation_and_cancels_before_key_access \
+            gateway::desktop_capability::shell_auth::tests::native_handoff_cannot_publish_when_requester_recheck_fails \
+            gateway::execution_engine::shell_authority::tests::shell_authority_denial_always_precedes_prompt \
+            gateway::execution_engine::shell_dialogue::tests::shell_dialogue_rejects_replaced_repository_before_dispatch \
+            gateway::execution_engine::shell_effect::tests::shell_unobserved_commit_closes_input_and_stops \
+            gateway::execution_engine::shell_native::tests::ambiguous_operators_never_publish_a_shared_selector \
+            gateway::security::store::tests::shell_operator_account_recreation_retires_binding_and_pending_proof \
+            gateway::server::connection::rpc::tests::shell_origin_cannot_be_replayed_or_rebound \
+            sandbox::provider::transport::tests::shell_channel_retired_while_waiting_for_writer_never_queues_an_execute \
+            sandbox::shell_policy::tests::shell_policy_approval_binds_one_frame_and_never_discloses_it
+          cargo test --locked -p aleph-desktop --lib shell_auth | tee "$RUNNER_TEMP/desktop-shell.log"
+          require_shell_tests "$RUNNER_TEMP/desktop-shell.log" \
+            shell_auth::enrollment::wire::tests::enrollment_wire_requires_device_admission_before_key_access \
+            shell_auth::install::tests::install_rejects_drift_before_consent_or_after_release \
+            shell_auth::proof_tests::github_login_opens_only_the_official_url_and_requires_guarded_storage_and_fresh_readback \
+            shell_auth::proof_tests::unlock_requires_current_session_and_fresh_protected_key_use
           cargo test --locked -p aleph-sandbox-provider-ipc -p aleph-sandbox-provider
 
       # `--lib` does not reach `src/bin/`. Those 94 tests — among them the
