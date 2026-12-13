@@ -108,10 +108,11 @@ pub(crate) fn recovered_completion_event(
 /// not call this.
 pub(crate) async fn broadcast(session: &SessionKey, event: ProcessCompletionEvent) {
     GlobalBus::global()
-        .broadcast(
+        .broadcast_guarded(
             session.agent_id(),
             &session.to_key_string(),
             AlephEvent::ProcessCompleted(event),
+            crate::sandbox::context::shell_submission(),
         )
         .await;
 }

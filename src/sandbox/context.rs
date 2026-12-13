@@ -41,9 +41,7 @@ use crate::sandbox::live_tail::LiveTail;
 use crate::session::service::SessionId;
 
 /// A restriction on this invocation, never a permit to perform an effect later.
-pub(crate) trait ShellSubmission: Send + Sync {
-    fn submit(&self, send: Box<dyn FnOnce() + '_>);
-}
+pub(crate) use crate::event::global_bus::DeliveryGuard as ShellSubmission;
 
 task_local! {
     pub(crate) static SHELL_SUBMISSION: Option<Arc<dyn ShellSubmission>>;

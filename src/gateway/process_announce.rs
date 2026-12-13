@@ -107,7 +107,9 @@ async fn announce_one(
             // `wait` stamp — and re-read by the ladder before every retry: a
             // parent that is busy is quite often busy inside the very `wait`
             // that collects this job.
-            already_delivered: Box::new(move || process_registry().is_reported(id)),
+            already_delivered: Box::new(move || {
+                process_registry().is_reported(id) || !global_event.can_deliver()
+            }),
             // Durable "the session knows", so a restart does not re-deliver a
             // notice that already landed.
             on_delivered: Box::new(move || process_journal::record_announced(id)),
