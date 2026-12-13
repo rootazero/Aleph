@@ -99,7 +99,11 @@ impl Dialogue {
         auth.check_before_approval(service, cancel).await?;
         repository.current(auth.workspace().path())?;
         let launch = prepared
-            .confirm()
+            .confirm(&super::shell_authority::WorkspaceRule {
+                authority: &auth,
+                service,
+                cancel,
+            })
             .await
             .map_err(|_| Denied::PolicyBlocked)?;
         repository.current(auth.workspace().path())?;

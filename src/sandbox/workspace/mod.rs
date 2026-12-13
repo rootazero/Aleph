@@ -671,10 +671,42 @@ pub struct PreparedGit {
     confirmation: Option<GitConfirmation>,
 }
 
+struct GitRulePublication<'a> {
+    caller: &'a dyn crate::sandbox::exec_approval::gate::ApprovalPublication,
+    launch: &'a super::provider::GitLaunch,
+}
+
+#[async_trait::async_trait]
+impl crate::sandbox::exec_approval::gate::ApprovalPublication for GitRulePublication<'_> {
+    async fn publish<'a>(&'a self, send: Box<dyn FnOnce() + Send + 'a>) {
+        self.caller
+            .publish(Box::new(move || {
+                if let Ok(_provider) = self.launch.approval_guard() {
+                    send();
+                }
+            }))
+            .await;
+    }
+}
+
 impl PreparedGit {
-    pub(crate) async fn confirm(self) -> Result<super::provider::GitLaunch, SandboxError> {
+    pub(crate) async fn confirm(
+        self,
+        caller: &dyn crate::sandbox::exec_approval::gate::ApprovalPublication,
+    ) -> Result<super::provider::GitLaunch, SandboxError> {
         if let Some(card) = self.confirmation {
-            approval::confirm_command(&card.gate, &card.cmd, &card.cwd, card.reason).await?;
+            let publication = GitRulePublication {
+                caller,
+                launch: &self.launch,
+            };
+            approval::confirm_command(
+                &card.gate,
+                &card.cmd,
+                &card.cwd,
+                card.reason,
+                Some(&publication),
+            )
+            .await?;
         }
         self.launch.check_admission()?;
         Ok(self.launch)
@@ -790,7 +822,7 @@ impl WorkspaceSandbox {
             }
             *pending = confirmation;
         } else if let Some(reason) = confirmation {
-            approval::confirm_command(&self.approval_gate, &cmd, &cwd, reason).await?;
+            approval::confirm_command(&self.approval_gate, &cmd, &cwd, reason, None).await?;
         }
 
         let normalized_caps = cmd.capabilities.normalized();
