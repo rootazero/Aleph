@@ -45,6 +45,7 @@ import { createExecutionApprovals, ExecutionApprovalList } from "./chat/Executio
 import { ATTACHMENT_LIMIT_ERROR, attachmentsWithinLimit, encodedAttachmentsWithinLimit, createDraftAttachments, type DraftFile, draftAttachmentImage, draftAttachmentName, draftAttachmentPayload, withDesignFeedback } from "./chat/draftAttachments";
 import { pinTrayArtifact, pinTrayDraft, WorkspaceTray } from "./chat/WorkspaceTray";
 import { Questionnaire } from "./chat/Questionnaire";
+import { dispatchAppearanceCommand, isAppearanceCommand } from "./chat/appearanceCommand";
 import { useClarification } from "./chat/clarification";
 import type { Change, DiffSource } from "./chat/Diff";
 import type { Diagram } from "./chat/MessageBody";
@@ -1670,8 +1671,21 @@ export function Chat(props: {
       draft.set("");
     }
   };
+  const localCommand = () => sdk.active() && !composing && isAppearanceCommand(draft());
   const send = async (insert?: "force_insert") => {
-    const text = draft().trim();
+    if (!sdk.active() || composing) return;
+    const input = draft();
+    const appearance = dispatchAppearanceCommand(sdk, input, chinese());
+    if (appearance) {
+      const epoch = conversationEpoch;
+      const revision = draftRevision;
+      const result = await appearance;
+      if (sdk.active() && epoch === conversationEpoch && revision === draftRevision) {
+        batch(() => { draft.set(""); notice.set(result); });
+      }
+      return;
+    }
+    const text = input.trim();
     const tier = /^\/tier(?:\s+(.+))?$/is.exec(text);
     if (tier) return runTierCommand(tier[1]);
     const command = parseModeCommand(text);
@@ -1738,7 +1752,7 @@ export function Chat(props: {
   const desktop = () => props.desktop !== undefined && horizontalSizeClass() !== "compact";
   const wideComposer = () => horizontalSizeClass() !== "compact" && (props.desktop !== undefined || platform.os === "web");
   const showCommands = () => desktop() && !fullscreen() && !sending()
-    && draft().trimStart().startsWith("/") && draft() !== dismissedCommandDraft();
+    && draft().trimStart().startsWith("/") && !isAppearanceCommand(draft()) && draft() !== dismissedCommandDraft();
   const chinese = props.chinese;
   const openTeam = (selected: TeamConversation) => {
     resetWorkspace();
@@ -1989,11 +2003,11 @@ export function Chat(props: {
     <WorkbenchIcon name="attach" color="muted-foreground" />
   </PanelAction>;
   const submitFollowUp = () => <If when={queueControls() && hasQueuedWork()}>
-    <PanelAction tone="quiet" icon class={composerToolbarIconClass()} disabled={!canSubmit() || !hasFollowUpDraft()}
+    <PanelAction tone="quiet" icon class={composerToolbarIconClass()} disabled={!localCommand() && (!canSubmit() || !hasFollowUpDraft())}
       onPress={() => void send()} accessibilityLabel={chinese() ? "加入队列" : "Queue follow-up"}>
       <WorkbenchIcon name="queue" color="foreground" />
     </PanelAction>
-    <PanelAction tone="quiet" icon class={composerToolbarIconClass()} disabled={!canForceInsert()}
+    <PanelAction tone="quiet" icon class={composerToolbarIconClass()} disabled={!localCommand() && !canForceInsert()}
       onPress={() => void forceInsert()} accessibilityLabel={chinese() ? "强制插入" : "Force insert"}>
       <WorkbenchIcon name="forceInsert" color="foreground" />
     </PanelAction>
@@ -2001,7 +2015,7 @@ export function Chat(props: {
   const sendButton = () => <If when={activeRun()} else={
     <If when={!hasQueuedWork()}>
       <PanelAction tone="primary" icon={desktop()} class={desktop() ? "rounded-full" : "px-4"}
-        disabled={!canSubmit() || (!draft().trim() && !attachments.files().some((file) => "capture" in file))}
+        disabled={!localCommand() && (!canSubmit() || (!draft().trim() && !attachments.files().some((file) => "capture" in file)))}
         onPress={() => void send()}
         accessibilityLabel={chinese() ? "发送" : "Send"}>
         <Text class="text-sm text-primary-foreground">{desktop() ? "↑" : "Send"}</Text>
