@@ -1315,7 +1315,7 @@ impl ConfigPatcher {
         let search_applied = (top_section == "search"
             || previous.ssrf.allow_private_network != config.ssrf.allow_private_network)
             && crate::config::live_apply::reconcile_search(&config);
-        config.inherit_feishu_intent(&previous);
+        config.inherit_runtime_intents(&previous);
         if precondition.is_some() {
             self.submit_gateway_network(request, &config);
         }
@@ -1768,7 +1768,7 @@ impl ConfigPatcher {
                 *config = previous;
                 return Err(e);
             }
-            config.inherit_feishu_intent(&previous);
+            config.inherit_runtime_intents(&previous);
             if let Err(error) = self.withdraw_llm(&previous, &config) {
                 warnings.push(error.to_string());
             }

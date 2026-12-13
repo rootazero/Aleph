@@ -426,6 +426,29 @@ impl Config {
     }
 
     // Call after persistence, with the live configuration write guard held.
+    pub(crate) fn inherit_runtime_intents(&mut self, previous: &Self) {
+        // Deserialization drops in-flight probes. Only the same live backend
+        // and policy can retain a witness across a patch or rollback.
+        self.search_probe_witnesses.clear();
+        if let (Some(old), Some(new)) = (&previous.search, &self.search) {
+            if previous.ssrf.allow_private_network == self.ssrf.allow_private_network
+                && old.timeout_seconds == new.timeout_seconds
+            {
+                for (name, witness) in &previous.search_probe_witnesses {
+                    if new
+                        .backends
+                        .get(name)
+                        .is_some_and(|row| old.backends.get(name) == Some(row))
+                    {
+                        self.search_probe_witnesses
+                            .insert(name.clone(), witness.clone());
+                    }
+                }
+            }
+        }
+        self.inherit_feishu_intent(previous);
+    }
+
     pub(crate) fn inherit_feishu_intent(&mut self, previous: &Self) {
         self.feishu_intent_revisions
             .clone_from(&previous.feishu_intent_revisions);

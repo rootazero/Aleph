@@ -338,6 +338,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn saved_probe_survives_unrelated_config_patch() {
+        use crate::config::{
+            backup::ConfigBackup,
+            patcher::{ConfigPatcher, PatchRequest},
+        };
+        use serde_json::json;
+
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (config, vault) = probe_fixture(&dir);
+        let file = dir.path().join("config.toml");
+        let patcher = ConfigPatcher::new(
+            config.clone(),
+            file,
+            ConfigBackup::new(dir.path().join("backups"), 3),
+        );
+        let enabled = !config.read().await.acp.enabled;
+        let response = test::test_connection(
+            JsonRpcRequest::with_id(
+                "search_config.test",
+                Some(json!({"name":"office", "mode":"saved"})),
+                json!(1),
+            ),
+            config.clone(),
+            vault,
+            async |_, _, _| {
+                patcher
+                    .apply(PatchRequest {
+                        path: "acp.enabled".into(),
+                        patch: json!(enabled),
+                        dry_run: false,
+                        health_check: false,
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(config.read().await.acp.enabled, enabled);
+                SearchTestResult {
+                    success: true,
+                    message: String::new(),
+                    verified: false,
+                }
+            },
+        )
+        .await
+        .result
+        .unwrap();
+        assert_eq!(response["success"], true);
+        assert_eq!(response["verified"], true);
+        assert!(config.read().await.search.as_ref().unwrap().backends["office"].verified);
+    }
+
+    #[tokio::test]
     async fn saved_probe_rejects_temporary_key_only_for_the_tested_backend() {
         use serde_json::json;
 
