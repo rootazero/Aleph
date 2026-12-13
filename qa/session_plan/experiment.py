@@ -199,6 +199,12 @@ def scenarios():
         yield case, 'terminal', 'ui', 1
 
 
+def distinct(left, right, base, candidate):
+    if (left.resolve() == right.resolve() or base['revision'] == candidate['revision']
+            or base['hashes']['aleph-server'] == candidate['hashes']['aleph-server']):
+        raise ValueError('Expected distinct checkouts, revisions and server binaries')
+
+
 def require_control(roots, builds):
     if roots['base'] != roots['candidate'] or builds['base'] != builds['candidate']:
         raise ValueError('B/B requires one checkout and binary, launched in separate processes')
@@ -259,6 +265,8 @@ def main():
     builds = {s: verify_build(root) for s, root in roots.items()}
     if args.mode == 'control':
         require_control(roots, builds)
+    elif args.mode == 'candidate':
+        distinct(roots['base'], roots['candidate'], builds['base'], builds['candidate'])
     for key in ('rust', 'cargo', 'lock', 'flags', 'options'):
         if builds['base'][key] != builds['candidate'][key]:
             raise ValueError(f'Different build settings: {key}')
