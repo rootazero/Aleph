@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
+use super::config::{validate_family, validate_points, TextSize};
 use crate::transcript::SemanticColor;
 
 /// Which colour scheme the Panel shows. `System` follows the OS natively.
@@ -378,7 +379,7 @@ pub enum PixelCompanion {
 ///
 /// Reading goes through [`StoredAppearance`], which also accepts round two's
 /// `mode` / `material` / `accent` fields under the same storage version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", from = "StoredAppearance")]
 pub struct Appearance {
     pub scheme: Scheme,
@@ -386,9 +387,38 @@ pub struct Appearance {
     pub dark: DarkAltitude,
     pub translucency: Translucency,
     pub font_scale: FontScale,
+    /// Legacy `default` follows the OS. Only an explicit 100% needs this bit.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub font_scale_explicit: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<u8>,
     pub roundness: Roundness,
     pub density: Density,
     pub pixel_companion: PixelCompanion,
+}
+
+impl Appearance {
+    #[must_use]
+    pub fn text_size(&self) -> TextSize {
+        match self.font_size {
+            Some(points) => TextSize::Points(points),
+            None if self.font_scale_explicit || self.font_scale != FontScale::Default => {
+                TextSize::Scale(self.font_scale)
+            }
+            None => TextSize::System,
+        }
+    }
+
+    pub(super) fn set_text_size(&mut self, size: TextSize) {
+        self.font_scale_explicit = size == TextSize::Scale(FontScale::Default);
+        (self.font_size, self.font_scale) = match size {
+            TextSize::System => (None, FontScale::Default),
+            TextSize::Scale(scale) => (None, scale),
+            TextSize::Points(points) => (Some(points), FontScale::Default),
+        };
+    }
 }
 
 /// Every field an `appearance` object has ever carried. New fields win over
@@ -408,6 +438,12 @@ struct StoredAppearance {
     translucency: Option<Translucency>,
     #[serde(deserialize_with = "super::lenient")]
     font_scale: Option<FontScale>,
+    #[serde(deserialize_with = "super::lenient")]
+    font_scale_explicit: Option<bool>,
+    #[serde(deserialize_with = "super::lenient")]
+    font_family: Option<String>,
+    #[serde(deserialize_with = "super::lenient")]
+    font_size: Option<u8>,
     #[serde(deserialize_with = "super::lenient")]
     roundness: Option<Roundness>,
     #[serde(deserialize_with = "super::lenient")]
@@ -440,7 +476,7 @@ impl From<StoredAppearance> for Appearance {
         } else {
             DarkAltitude::default()
         };
-        Self {
+        let mut appearance = Self {
             scheme: stored.scheme.unwrap_or(legacy_scheme),
             light: stored.light.unwrap_or_default(),
             dark: stored.dark.unwrap_or(legacy_dark),
@@ -448,11 +484,26 @@ impl From<StoredAppearance> for Appearance {
                 .translucency
                 .or(legacy_translucency)
                 .unwrap_or_default(),
-            font_scale: stored.font_scale.unwrap_or_default(),
+            font_family: stored
+                .font_family
+                .filter(|name| validate_family(name).is_ok()),
             roundness: stored.roundness.unwrap_or_default(),
             density: stored.density.unwrap_or_default(),
             pixel_companion: stored.pixel_companion.unwrap_or_default(),
-        }
+            ..Self::default()
+        };
+        let size = match stored.font_size.filter(|n| validate_points(*n).is_ok()) {
+            Some(points) => TextSize::Points(points),
+            None => match stored.font_scale {
+                Some(FontScale::Default) if stored.font_scale_explicit != Some(true) => {
+                    TextSize::System
+                }
+                Some(scale) => TextSize::Scale(scale),
+                None => TextSize::System,
+            },
+        };
+        appearance.set_text_size(size);
+        appearance
     }
 }
 
