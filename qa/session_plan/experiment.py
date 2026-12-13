@@ -199,18 +199,66 @@ def scenarios():
         yield case, 'terminal', 'ui', 1
 
 
+def require_control(roots, builds):
+    if roots['base'] != roots['candidate'] or builds['base'] != builds['candidate']:
+        raise ValueError('B/B requires one checkout and binary, launched in separate processes')
+
+
+def freeze(metrics):
+    limits = calibrate([{k: v['interval'] for k, v in m.items()} for m in metrics])
+    if any(metrics[0][k]['relative'] != metrics[1][k]['relative'] for k in limits):
+        raise ValueError('Control units differ')
+    return {k: dict(margin=v, relative=metrics[0][k]['relative']) for k, v in limits.items()}
+
+
+def compare(limits, metrics):
+    if len(metrics) != 2 or any(m.keys() != limits.keys() for m in metrics):
+        raise ValueError('Unmatched candidate metrics')
+    results = {}
+    for key, frozen in limits.items():
+        if any(m[key]['relative'] != frozen['relative'] for m in metrics):
+            raise ValueError(f'Different metric units: {key}')
+        limit = frozen['margin']
+        results[key] = dict(**frozen,
+                            gain=all(m[key]['consistent'] and m[key]['interval'][1] < -limit for m in metrics),
+                            regression=all(m[key]['interval'][0] > limit for m in metrics))
+    return results
+
+
+def verdict(metrics, primary):
+    paths = RPC if primary == 'both' else [primary]
+    return (all(metrics[p + '.p95']['gain'] for p in paths)
+            and not any(item['regression'] for item in metrics.values()))
+
+
+def attempt(roots, out, manifest, run=batch):
+    try:
+        return run(roots, out, manifest)
+    except Exception as error:
+        out.mkdir(exist_ok=True)
+        log = out / 'observations.jsonl'
+        rows = [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
+        save(out / 'failure.json', dict(reason=repr(error), recorded=len(rows),
+             errors=sum(bool(row.get('error')) for row in rows),
+             expected=len(schedule_groups()) * len(SIDES) * manifest['trials'] * len(manifest['phases'])))
+        print(out, repr(error), file=sys.stderr, flush=True)
+        return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for side in (*SIDES, 'out'):
         parser.add_argument('--' + side, type=Path, required=True)
     parser.add_argument('--mode', required=True, choices=['control', 'candidate', 'smoke'])
     parser.add_argument('--control', type=Path)
+    parser.add_argument('--primary', choices=['both', *RPC], default='both')
+    parser.add_argument('--full-guards', action='store_true', help='30 trials per pair on guard paths too')
     parser.add_argument('--scenario', choices=['-'.join(s[:3]) for s in scenarios()])
     args = parser.parse_args()
     roots = {s: getattr(args, s).resolve() for s in SIDES}
     builds = {s: verify_build(root) for s, root in roots.items()}
-    if args.mode == 'control' and builds['base'] != builds['candidate']:
-        raise ValueError('Control must use the same build')
+    if args.mode == 'control':
+        require_control(roots, builds)
     for key in ('rust', 'cargo', 'lock', 'flags', 'options'):
         if builds['base'][key] != builds['candidate'][key]:
             raise ValueError(f'Different build settings: {key}')
@@ -223,10 +271,17 @@ def main():
     scripts = {path: digest(qa / path) for path in files}
     args.out.mkdir(parents=True)
     save(args.out / 'builds.json', builds)
+    failed, indicative, regressions = [], [], []
+    primary_pass = False
+    save(args.out / 'intent.json', vars(args) | {k: str(v) for k, v in vars(args).items() if isinstance(v, Path)})
     for case, workload, recovery, trials in scenarios():
         name = '-'.join((case, workload, recovery))
         if args.scenario and name != args.scenario:
             continue
+        if args.full_guards:
+            trials = 30
+        if trials < 30:
+            indicative.append(name)
         ui = workload == 'terminal'
         identity = dict(case=case, workload=workload, recovery=recovery, trials=trials,
                         phases=PTY if ui else RPC, scripts=scripts, base=builds['base'],
@@ -243,19 +298,29 @@ def main():
             manifest = dict(identity, batch=n, mode=args.mode, builds=builds)
             if args.mode == 'smoke':
                 manifest['trials'] = 1
-            metrics.append(batch(roots, folder / str(n), manifest))
+            result = attempt(roots, folder / str(n), manifest)
             if any(verify_build(roots[s]) != builds[s] for s in SIDES):
                 raise ValueError('Build changed during run')
+            if result is None:
+                failed.append([name, n])
+            else:
+                metrics.append(result)
+        if len(metrics) != 2:
+            continue
         if args.mode == 'control':
-            limits = calibrate([{k: v['interval'] for k, v in m.items()} for m in metrics])
-            seal(folder, identity, limits)
+            seal(folder, identity, freeze(metrics))
         if args.mode == 'candidate':
-            decision = {}
-            for key, limit in limits.items():
-                decision[key] = dict(margin=limit,
-                                     gain=all(m[key]['consistent'] and m[key]['interval'][1] < -limit for m in metrics),
-                                     regression=all(m[key]['interval'][0] > limit for m in metrics))
+            decision = compare(limits, metrics)
             save(folder / 'decision.json', decision)
+            if name == '1000-first-legacy':
+                primary_pass = verdict(decision, args.primary)
+            if name not in indicative:
+                regressions.extend([name, key] for key, item in decision.items() if item['regression'])
+    qualified = primary_pass and not (args.scenario or indicative or regressions or failed)
+    save(args.out / 'result.json', dict(primary=args.primary, primary_pass=primary_pass,
+         indicative=indicative, failed=failed, regressions=regressions, qualified_timing=qualified))
+    if failed:
+        raise SystemExit('Incomplete experiments, see result.json')
 
 
 if __name__ == '__main__':
