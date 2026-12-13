@@ -44,7 +44,7 @@ pub(super) async fn confirm_command(
         },
     )
     .await;
-    let outcome = gate.request_at(&action, publication).await.outcome;
+    let outcome = gate.request_approval_at(&action, publication).await.outcome;
     emit_for_ambient_call(
         &command.session_id,
         &command.tool_name,

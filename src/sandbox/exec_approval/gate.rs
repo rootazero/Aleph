@@ -87,10 +87,10 @@ impl ApprovalGate {
     ///
     /// [`TurnContext`]: crate::tools::turn_context::TurnContext
     pub async fn request_approval_for_action(&self, action: &ApprovalAction) -> ApprovalResponse {
-        self.request_at(action, None).await
+        self.request_approval_at(action, None).await
     }
 
-    pub(crate) async fn request_at(
+    pub(crate) async fn request_approval_at(
         &self,
         action: &ApprovalAction,
         publication: Option<&dyn ApprovalPublication>,
