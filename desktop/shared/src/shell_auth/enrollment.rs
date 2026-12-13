@@ -15,6 +15,7 @@ pub fn serve_local_enrollment(
     _release: std::sync::Arc<super::identity::VerifiedRelease>,
     _nonce: [u8; 32],
     _retired: tokio_util::sync::CancellationToken,
+    _expected_generation: std::num::NonZeroU64,
     _intent: NativeEnrollmentIntent,
     _credential: &str,
 ) -> Result<std::num::NonZeroU64, super::identity::IdentityError> {

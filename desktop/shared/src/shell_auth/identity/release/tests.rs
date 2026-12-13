@@ -44,6 +44,7 @@ fn enrollment_rejects_same_process_on_both_ends_before_any_exchange() {
         release,
         [2; 32],
         CancellationToken::new(),
+        std::num::NonZeroU64::MIN,
         intent,
         "fixture-credential",
     );
