@@ -316,7 +316,10 @@ impl ModuleDeclarations {
                         let text = match std::fs::read_to_string(entry.key()) {
                             Ok(text) => text,
                             Err(err) => {
-                                self.incomplete |= err.kind() != std::io::ErrorKind::NotFound;
+                                use std::io::ErrorKind::NotFound;
+                                // A dangling symlink is an unreadable parent, not an absent one.
+                                self.incomplete |= err.kind() != NotFound
+                                    || !matches!(std::fs::symlink_metadata(entry.key()), Err(e) if e.kind() == NotFound);
                                 return false;
                             }
                         };
@@ -1463,16 +1466,6 @@ mod tests {
 
     use super::*;
 
-    /// [`test_text`] against both shapes, on real files in this repo rather
-    /// than on a fixture — the claim it makes is about how THIS tree is laid
-    /// out, and a synthetic parent/child pair would prove only that the
-    /// function reads what the test wrote.
-    ///
-    /// The first assertion is the precondition, and it is the whole reason
-    /// this function exists: `cfg_test_portion` answers "" for a file that is
-    /// entirely tests, so a census asking it for that file's test code is
-    /// handed nothing and skips the file in silence. If that ever stops being
-    /// true, this test says so instead of quietly becoming a tautology.
     #[test]
     fn batch_declarations_follow_the_root_and_refresh_between_scans() {
         let dir = tempfile::tempdir().unwrap();
@@ -1514,6 +1507,29 @@ mod tests {
         check(&mut batch, &late, "");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_parent_outside_the_walk_prevents_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let protocol = dir.path().join("shared/protocol");
+        let root = protocol.join("src");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("sample.rs");
+        let src = "pub const EVENT: &str = \"via.alias\";";
+        std::fs::write(&file, src).unwrap();
+        let scan = || {
+            let mut batch = ModuleDeclarations::default();
+            assert_eq!(batch.sources(&root).len(), 1);
+            (batch.production_text(&file, src), batch.complete())
+        };
+        assert_eq!(scan(), (src.to_owned(), true));
+        let target = protocol.join("declarations.rs");
+        std::os::unix::fs::symlink(&target, protocol.join("src.rs")).unwrap();
+        assert_eq!(scan(), (src.to_owned(), false));
+        std::fs::write(target, "#[cfg(test)]\nmod sample;").unwrap();
+        assert_eq!(scan(), (String::new(), true));
+    }
+
     #[test]
     fn a_leading_bom_cannot_hide_a_test_attribute() {
         for newline in ["\n", "\r\n"] {
@@ -1543,6 +1559,16 @@ mod tests {
         assert!(code.lines().nth(3).unwrap().contains("after"));
     }
 
+    /// [`test_text`] against both shapes, on real files in this repo rather
+    /// than on a fixture — the claim it makes is about how THIS tree is laid
+    /// out, and a synthetic parent/child pair would prove only that the
+    /// function reads what the test wrote.
+    ///
+    /// The first assertion is the precondition, and it is the whole reason
+    /// this function exists: `cfg_test_portion` answers "" for a file that is
+    /// entirely tests, so a census asking it for that file's test code is
+    /// handed nothing and skips the file in silence. If that ever stops being
+    /// true, this test says so instead of quietly becoming a tautology.
     #[test]
     fn test_text_sees_a_whole_file_test_module_that_cfg_test_portion_cannot() {
         let root = repository();
