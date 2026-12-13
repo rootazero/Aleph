@@ -609,6 +609,16 @@ mod tests {
         }
     }
 
+    fn sort_spec(cwd: &std::path::Path) -> ManagedLaunchSpec {
+        let mut spec = spec(system32("sort.exe"), &[], cwd);
+        // Supply the profile path without inheriting the test user's environment.
+        spec.env.insert(
+            "LOCALAPPDATA".into(),
+            std::env::var("LOCALAPPDATA").expect("test user local application data path"),
+        );
+        spec
+    }
+
     fn req() -> NetworkRequest {
         NetworkRequest {
             loopback_ports: vec![5173],
@@ -702,7 +712,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stdin_eof_and_stdout_flow_through_the_pipes() {
         let dir = tempfile::tempdir().unwrap();
-        let s = spec(system32("sort.exe"), &[], dir.path());
+        let s = sort_spec(dir.path());
         let mut proc = tokio::task::spawn_blocking(move || {
             launch(
                 s,
@@ -740,7 +750,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let backend = RecordingBackend::default();
         let events = Arc::clone(&backend.events);
-        let s = spec(system32("sort.exe"), &[], dir.path());
+        let s = sort_spec(dir.path());
         let mut proc = tokio::task::spawn_blocking(move || {
             launch(s, backend, &req(), &TEST_CAPS, Duration::from_secs(10))
         })
