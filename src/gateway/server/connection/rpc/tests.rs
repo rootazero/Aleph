@@ -67,7 +67,13 @@ async fn execute(
 
 #[tokio::test]
 async fn shell_origin_cannot_be_replayed_or_rebound() {
-    assert_shell_origin(false).await;
+    assert_shell_origin(false, false).await;
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn bash_interaction_device_revocation_precedes_pipe_write_and_eof() {
+    assert_shell_origin(false, true).await;
 }
 
 #[cfg(target_os = "linux")]
@@ -75,10 +81,10 @@ async fn shell_origin_cannot_be_replayed_or_rebound() {
 #[ignore = "requires a delegated Linux supervisor subgroup and ALEPH_TEST_FIXED_JSONL_SERVER"]
 async fn paired_shell_approval_reaches_fixed_consumer() {
     assert!(std::env::var_os("ALEPH_TEST_FIXED_JSONL_SERVER").is_some());
-    assert_shell_origin(true).await;
+    assert_shell_origin(true, false).await;
 }
 
-async fn assert_shell_origin(_native: bool) {
+async fn assert_shell_origin(_native: bool, _revoke: bool) {
     use crate::gateway::security::DeviceTokenManager;
     use crate::gateway::server::connection::dispatch::current_paired_shell_origin;
 
@@ -167,7 +173,6 @@ async fn assert_shell_origin(_native: bool) {
     let fallback = invoke(&executor, &panel, request("agent.run", "fallback")).await;
     assert_eq!(fallback["result"]["bound"], false, "{fallback}");
 
-    #[cfg(target_os = "linux")]
     {
         let origin = saved_origin.lock().unwrap().clone().unwrap();
         let guard = origin.try_effect_guard().unwrap();
@@ -175,16 +180,44 @@ async fn assert_shell_origin(_native: bool) {
         assert!(connections.try_write().is_err());
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if _revoke {
+        use crate::gateway::handlers::gateway_devices::{
+            handle_devices_revoke, DevicesHandlerContext,
+        };
+        use crate::gateway::{
+            event_bus::GatewayEventBus, presence::PresenceTracker, security::GatewayAuthorization,
+        };
+        let origin = saved_origin.lock().unwrap().clone().unwrap();
+        let ctx = Arc::new(DevicesHandlerContext {
+            authorization: GatewayAuthorization::from_local_store(store),
+            presence: Arc::new(PresenceTracker::new()),
+            connections,
+            event_bus: Arc::new(GatewayEventBus::new()),
+        });
+        let request = JsonRpcRequest::with_id(
+            "gateway.devices.revoke",
+            Some(json!({"device_id": paired.device_id})),
+            json!(1),
+        );
+        crate::sandbox::assert_revocation_blocks_pipe(&origin, async move {
+            let response = handle_devices_revoke(request, ctx).await;
+            assert_eq!(response.result.unwrap()["revoked"], true);
+        })
+        .await;
+        return;
+    }
+
     let mut table = connections.write().await;
-    let state = table.remove("first").unwrap();
+    let state = super::super::cleanup::detach_connection(&mut table, "first").unwrap();
     table.insert("second".into(), state);
     drop(table);
     let old_origin = saved_origin.lock().unwrap().take().unwrap();
+    assert!(old_origin.disconnected.is_cancelled());
     assert!(!old_origin.still_connected().await);
-    #[cfg(target_os = "linux")]
     assert!(matches!(
         old_origin.try_effect_guard(),
-        Err(crate::sandbox::shell_input::ShellEffectDenied::Stale)
+        Err(crate::sandbox::shell_lifecycle::ShellEffectDenied::Stale)
     ));
     let untrusted = DispatchPeer::legacy(connections.clone(), "second".into(), true);
     let legacy = invoke(&executor, &untrusted, request("chat.send", "legacy")).await;

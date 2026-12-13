@@ -2265,7 +2265,16 @@ impl ZahirFacade {
         crate::sandbox::shell_input::ShellEffectResult,
         crate::sandbox::shell_input::ShellEffectDenied,
     > {
-        use crate::sandbox::shell_input::ShellEffectDenied;
+        self.commit_shell_effect(lease, || attempt.consume())
+    }
+
+    /// Hold the exact built-in lease through one prepared, nonblocking Shell effect.
+    pub(crate) fn commit_shell_effect<T>(
+        &self,
+        lease: &BackendLease,
+        commit: impl FnOnce() -> Result<T, crate::sandbox::shell_lifecycle::ShellEffectDenied>,
+    ) -> Result<T, crate::sandbox::shell_lifecycle::ShellEffectDenied> {
+        use crate::sandbox::shell_lifecycle::ShellEffectDenied;
         let BackendSourceEvidence::Tool {
             canonical_entry,
             provider_generation,
@@ -2289,11 +2298,11 @@ impl ZahirFacade {
         {
             return Err(ShellEffectDenied::UnverifiedPolicy);
         }
-        self.adapter.registry.commit_shell_pipe_attempt(
+        self.adapter.registry.commit_shell_effect(
             canonical_entry,
             &self.tree,
             &Self::binding(lease),
-            attempt,
+            commit,
         )
     }
 

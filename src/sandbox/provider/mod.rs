@@ -27,6 +27,8 @@ use super::managed::{ManagedChild, ManagedExit, ManagedProcess, ManagedStdio};
 use super::shell_lifecycle::ShellLifecycle;
 use super::{SandboxConfig, SandboxError, SandboxOutput};
 
+pub use transport::dialogue::GitLaunch;
+pub(crate) use transport::dialogue::{GitJob, GitSubmission};
 mod transport;
 use transport::{Connection, Job};
 
@@ -79,6 +81,13 @@ pub struct NativeProviderObservation {
 }
 
 impl NativeProviderObservation {
+    fn git_checked(&self) -> bool {
+        self.modes.iter().any(|entry| {
+            entry.mode == ExecutionMode::GitObjectType
+                && entry.preflight == PreflightOutcome::PreconditionsChecked
+        })
+    }
+
     fn new(generation: u64, report: NativePreflight) -> Self {
         Self {
             generation,
@@ -544,8 +553,11 @@ impl SandboxProvider {
     }
 
     fn connection(&self) -> Result<Arc<Connection>, SandboxError> {
-        let owner = self.owner.state();
-        self.admitted(&owner)?;
+        self.admitted_connection(&self.owner.state())
+    }
+
+    fn admitted_connection(&self, owner: &OwnerState) -> Result<Arc<Connection>, SandboxError> {
+        self.admitted(owner)?;
         let connection = owner
             .launch
             .as_ref()
@@ -887,6 +899,65 @@ impl OsSandboxDriverTrait for SandboxProvider {
 
     async fn prepare_execution(&self) -> Result<Option<u64>, SandboxError> {
         self.ensure_ready().await.map(Some)
+    }
+
+    fn can_run_git(&self, _root: &std::path::Path) -> bool {
+        // Do not publish a launch mode without a working native isolation path.
+        if !cfg!(any(target_os = "macos", target_os = "linux")) || !self.is_supported() {
+            return false;
+        }
+        let status = self.status();
+        if status.state == ProviderState::Ready
+            && !status.native.is_some_and(|report| report.git_checked())
+        {
+            return false;
+        }
+        #[cfg(target_os = "macos")]
+        if aleph_sandbox_provider_ipc::git_workspace::trusted_macos_git().is_err() {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use aleph_sandbox_provider_ipc::linux_preflight::{
+                check_immutable_system_executable, BWRAP,
+            };
+            if !self.config.linux.no_new_privs
+                || !self.config.linux.include_platform_defaults
+                || !self.config.deny_read_globs.is_empty()
+                || check_immutable_system_executable(BWRAP).is_err()
+                || !aleph_sandbox_provider_ipc::linux_preflight::landlock_available()
+                || check_immutable_system_executable("/usr/bin/git").is_err()
+                || aleph_sandbox_provider_ipc::protected_paths::check_protected_read_paths(
+                    std::iter::once(_root),
+                    &self.config,
+                )
+                .is_err()
+            {
+                return false;
+            }
+        }
+        let revision = {
+            let owner = self.owner.state();
+            if self.admitted(&owner).is_err() {
+                return false;
+            }
+            owner.selected_revision.clone()
+        };
+        std::env::current_exe().is_ok_and(|server| {
+            crate::gateway::pty::provider_install::resolve_sandbox_provider(
+                &server,
+                revision.as_deref(),
+            )
+            .is_ok()
+        })
+    }
+
+    fn prepare_git(
+        self: Arc<Self>,
+        policy: ExecutionPolicy,
+        timeout: Duration,
+    ) -> Result<GitLaunch, SandboxError> {
+        GitLaunch::prepare(self, policy, timeout)
     }
 
     fn managed_spawn_preflight(&self) -> Result<(), SandboxError> {
@@ -1398,6 +1469,54 @@ mod tests {
         (stop, finish, generation)
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn bash_interaction_rechecks_provider_after_command_confirmation() {
+        let provider = SandboxProvider::new(SandboxConfig::default());
+        let (_, finish, generation) = pending_test_launch(&provider, ProviderState::Ready);
+        let policy = ExecutionPolicy {
+            capabilities: super::super::SandboxCapabilities::strict(),
+            root: tempfile::tempdir().unwrap().path().to_owned(),
+            dispatch_paths: None,
+            provider_generation: Some(generation),
+        };
+        let launch = GitLaunch::prepare(provider.clone(), policy, Duration::from_secs(15)).unwrap();
+        use crate::approval::operator_requester::OperatorApprovalRequester;
+        use crate::exec::manager::ExecApprovalManager;
+        use crate::gateway::event_bus::GatewayEventBus;
+        use crate::sandbox::exec_approval::{ApprovalAction, ApprovalOutcome};
+        let manager = Arc::new(ExecApprovalManager::new());
+        let bus = Arc::new(GatewayEventBus::new());
+        let mut events = bus.subscribe_typed();
+        let requester = OperatorApprovalRequester::for_config_tier(manager.clone(), bus);
+        let card = ApprovalAction::for_shell_effect("Test fixed Git".into());
+        let cancel = CancellationToken::new();
+        let current = provider.connection().unwrap();
+        let publication = launch.approval_guard().unwrap();
+        assert!(current.publication_holds_jobs());
+        drop(publication);
+        launch.check_admission().unwrap();
+        // Registration happens on the first poll, after the earlier check.
+        let request = requester.request_operator_once_guarded(
+            &card,
+            &cancel,
+            Instant::now() + Duration::from_secs(15),
+            || launch.approval_guard().ok(),
+        );
+        let mut disable = std::pin::pin!(provider.apply_selection(false, None));
+        assert!(futures::poll!(&mut disable).is_pending());
+        let mut request = std::pin::pin!(request);
+        assert!(
+            matches!(futures::poll!(&mut request), Poll::Ready(response) if response.outcome == ApprovalOutcome::Denied)
+        );
+        assert!(manager.list_pending().is_empty());
+        assert!(events.try_recv().is_err());
+        assert!(launch.check_admission().is_err());
+        finish.send(Ok(())).unwrap();
+        disable.await.unwrap();
+        assert!(launch.check_admission().is_err());
+    }
+
     #[tokio::test]
     async fn sandbox_stop_timeout_blocks_reenable() {
         let provider = SandboxProvider::new(SandboxConfig::default());
@@ -1497,6 +1616,28 @@ mod tests {
         let status = provider.status();
         assert_eq!(status.selected_revision, "bundled");
         assert_eq!(status.native.unwrap().generation, generation);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn git_discovery_requires_checked_current_mode() {
+        use aleph_sandbox_provider_ipc::PreflightBlocker;
+        for outcome in [
+            PreflightOutcome::PreconditionsChecked,
+            PreflightOutcome::Unknown,
+            PreflightOutcome::Blocked(PreflightBlocker::GitObjectTypePrerequisites),
+        ] {
+            let mut report =
+                NativeProviderObservation::new(1, transport::preflight_fixture(outcome));
+            assert_eq!(
+                report.git_checked(),
+                outcome == PreflightOutcome::PreconditionsChecked
+            );
+            report
+                .modes
+                .retain(|entry| entry.mode != ExecutionMode::GitObjectType);
+            assert!(!report.git_checked());
+        }
     }
 
     #[tokio::test]

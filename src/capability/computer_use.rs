@@ -8,6 +8,7 @@ use std::{
 
 use aleph_desktop::{
     computer_use_ipc::{ProviderCapabilities, ProviderRequest, ProviderResponse},
+    platform::ShellConsentIsolation,
     traits::ax::AxSubmissionGuard,
 };
 use async_trait::async_trait;
@@ -63,6 +64,16 @@ pub trait ComputerUseRuntime: Send + Sync {
         ))
     }
 
+    fn is_native_serving(&self) -> bool {
+        false
+    }
+
+    async fn isolate_shell_consent(&self) -> Result<ShellConsentIsolation, ComputerUseError> {
+        Err(ComputerUseError::Unavailable(
+            "no protected native Shell surface".into(),
+        ))
+    }
+
     fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities::default()
     }
@@ -74,6 +85,9 @@ pub trait ComputerUseRuntime: Send + Sync {
 
 pub(crate) trait GenerationPin: Send + Sync {
     fn claim_submission(&self, commit: &mut dyn FnMut() -> bool) -> bool;
+    fn try_claim_native(&self, _release: &mut dyn FnMut() -> bool) -> bool {
+        false
+    }
 }
 
 pub(crate) type SubmissionClaim = Box<dyn FnOnce() -> bool + Send>;
@@ -128,6 +142,12 @@ impl ComputerUseCall {
 
     pub(crate) fn runtime(&self) -> &dyn ComputerUseRuntime {
         self.runtime.as_ref()
+    }
+
+    pub(crate) fn try_claim_native(&self, release: &mut dyn FnMut() -> bool) -> bool {
+        self.pin
+            .as_ref()
+            .is_some_and(|pin| pin.try_claim_native(release))
     }
 
     fn claim_submission(&self, commit: Option<SubmissionClaim>) -> bool {

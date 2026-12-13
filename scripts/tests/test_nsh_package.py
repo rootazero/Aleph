@@ -4,7 +4,6 @@ The macOS integration tests inspect the signed bundle and archive. The
 Windows regression uses stub tools to exercise installer replacement.
 """
 
-import base64
 import hashlib
 import io
 import json
@@ -17,6 +16,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -331,7 +331,10 @@ fi
             install(dest, 12, entries, 0)
             self.assertFalse((dest / "aleph-providers" / "a2a" / "default-revision").exists())
             # The current manifest may not omit the MCP checksum while retaining its protocol.
-            install(dest, 12, entries[:-1], 1, message="invalid companion checksum entry")
+            # On macOS the next entry is the bridge, which cannot fill a provider slot.
+            missing = (f"unexpected provider asset: aleph-bridge-{triple}" if helper_entry
+                       else "invalid companion checksum entry")
+            install(dest, 12, entries[:-1], 1, message=missing)
             # A pinned release with MCP IPC source cannot omit both metadata entries.
             install(dest, 11, entries[:-1], 1, message="has MCP source but omits its checksum entry")
             # The latest channel always requires MCP, even if the source probe would be unavailable.
@@ -444,6 +447,48 @@ class ReleaseInstallVerification(unittest.TestCase):
 @unittest.skipUnless(shutil.which("nsh") and openssl_pkeyutl_supports_rawin(),
                      "requires NSH and OpenSSL pkeyutl with -rawin for fixture signature verification")
 class ReleaseManifestSelection(unittest.TestCase):
+    def test_member_proof_needs_one_regular_copy_of_each_peer(self):
+        from scripts.verify_nsh_release import peer_digests
+
+        for platform, prefix, suffix in (
+            ("linux-x86_64", "Aleph/", ""),
+            ("macos-aarch64", "Aleph.app/Contents/MacOS/", ""),
+            ("windows-x86_64", "Aleph/", ".exe"),
+        ):
+            for variant in ("valid", "missing", "alias", "empty", "link"):
+                with self.subTest(platform=platform, variant=variant):
+                    members = [(prefix + "Aleph" + suffix, b"host")]
+                    if variant != "missing":
+                        members.append((prefix + "aleph-server" + suffix,
+                                        b"" if variant == "empty" else b"server"))
+                    if variant == "alias":
+                        members.append(("./" + members[0][0], b"other"))
+                    data = io.BytesIO()
+                    if suffix:
+                        with zipfile.ZipFile(data, "w") as bundle:
+                            for name, value in members:
+                                info = zipfile.ZipInfo(name)
+                                info.create_system = 3
+                                info.external_attr = (0o120777 if variant == "link" else 0o100755) << 16
+                                bundle.writestr(info, value)
+                    else:
+                        with tarfile.open(fileobj=data, mode="w:gz") as bundle:
+                            for name, value in members:
+                                info = tarfile.TarInfo(name)
+                                info.size = len(value)
+                                if variant == "link":
+                                    info.type, info.linkname, info.size = tarfile.SYMTYPE, "other", 0
+                                bundle.addfile(info, io.BytesIO(value))
+                    data.seek(0)
+                    if variant == "valid":
+                        self.assertEqual(peer_digests(data, platform), {
+                            "desktop": hashlib.sha256(b"host").hexdigest(),
+                            "core": hashlib.sha256(b"server").hexdigest(),
+                        })
+                    else:
+                        with self.assertRaises(ValueError):
+                            peer_digests(data, platform)
+
     def test_signed_manifest_selects_the_mcp_bundle_by_exact_archive_digest(self):
         with tempfile.TemporaryDirectory(prefix="aleph-mcp-manifest-") as work:
             root = Path(work)
@@ -465,6 +510,8 @@ class ReleaseManifestSelection(unittest.TestCase):
             archive = root / f"Aleph-{VERSION}-linux-x86_64.tar.gz"
             with tarfile.open(archive, "w:gz") as bundle:
                 for name, contents in (
+                    ("Aleph/Aleph", b"linux host"),
+                    ("Aleph/aleph-server", b"linux core"),
                     (f"Aleph/aleph-providers/mcp/{VERSION}/aleph-mcp-provider", b"mcp executable"),
                     (f"Aleph/aleph-providers/mcp/{VERSION}/manifest.json", b'{"protocol":1}'),
                 ):
@@ -472,8 +519,19 @@ class ReleaseManifestSelection(unittest.TestCase):
                     info.size = len(contents)
                     bundle.addfile(info, io.BytesIO(contents))
 
+            mac = out / f"Aleph-{VERSION}-macos-aarch64.tar.gz"
+            with tarfile.open(mac, "w:gz") as bundle:
+                for name in ("Aleph", "aleph-server"):
+                    info = tarfile.TarInfo("Aleph.app/Contents/MacOS/" + name)
+                    info.size = len(name)
+                    bundle.addfile(info, io.BytesIO(name.encode()))
+            windows = out / f"Aleph-{VERSION}-windows-x86_64.zip"
+            with zipfile.ZipFile(windows, "w") as bundle:
+                bundle.writestr("Aleph/Aleph.exe", b"windows fixture")
+                bundle.writestr("Aleph/aleph-server.exe", b"windows core")
             result = subprocess.run(
-                ["bash", str(script), "--out", str(out), "--key", str(key_dir / "fixture-update.secret"), str(archive)],
+                ["bash", str(script), "--out", str(out), "--key", str(key_dir / "fixture-update.secret"),
+                 str(archive), str(mac), str(windows)],
                 cwd=repo, capture_output=True, text=True, check=False,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -484,18 +542,31 @@ class ReleaseManifestSelection(unittest.TestCase):
             self.assertTrue((out / "latest.json.sig").is_file())
             self.assertFalse((out / "latest.json").exists())
 
-            raw_public = base64.b64decode(public_key.read_text())
-            der_public = root / "fixture-update.der"
-            der_public.write_bytes(bytes.fromhex("302a300506032b6570032100") + raw_public)
-            signature = root / "fixture-update.sig"
-            signature.write_bytes(base64.b64decode((out / "latest.json.sig").read_text()))
-            signed_input = root / "fixture-update.manifest"
-            signed_input.write_bytes(b"nsh-updater-manifest\0" + manifest.read_bytes())
-            subprocess.run(
-                ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", str(der_public),
-                 "-keyform", "DER", "-rawin", "-in", str(signed_input), "-sigfile", str(signature)],
-                check=True, capture_output=True, text=True,
-            )
+            verifier = repo / "scripts/verify_nsh_release.py"
+            shutil.copy2(ROOT / "scripts/verify_nsh_release.py", verifier)
+            argv = [sys.executable, str(verifier), str(out)]
+            shutil.copy2(archive, out / archive.name)
+
+            def verify(expected):
+                result = subprocess.run(argv, capture_output=True, text=True)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                if expected == 0:
+                    self.assertEqual(json.loads(result.stdout)["linux-x86_64"]["core"],
+                                     hashlib.sha256(b"linux core").hexdigest())
+
+            verify(0)
+            for path in (out / archive.name, mac, windows):
+                original = path.read_bytes()
+                path.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+                verify(1)
+                path.write_bytes(original)
+            raw = manifest.read_bytes()
+            manifest.write_bytes(raw + b" ")
+            verify(1)
+            manifest.write_bytes(raw)
+            # The repository pin must reject this otherwise valid development signature.
+            argv[1] = str(ROOT / "scripts/verify_nsh_release.py")
+            verify(1)
 
 
 @unittest.skipIf(sys.platform == "win32", "the fixture supplies Unix executable stubs")
@@ -701,19 +772,35 @@ class MacosPackage(unittest.TestCase):
     def test_archive_holds_the_server_and_no_appledouble_files(self):
         with tarfile.open(self.archive()) as tar:
             names = tar.getnames()
+        from scripts.verify_nsh_release import peer_digests
+        with self.archive().open("rb") as stream:
+            digests = peer_digests(stream, "macos-aarch64")
+        for role, basename in (("desktop", "Aleph"), ("core", "aleph-server")):
+            with (self.app / "Contents/MacOS" / basename).open("rb") as executable:
+                self.assertEqual(hashlib.file_digest(executable, "sha256").hexdigest(), digests[role])
         self.assertIn("Aleph.app/Contents/MacOS/aleph-server", names)
         self.assertIn("Aleph.app/Contents/MacOS/AlephBridge", names)
         self.assertFalse([name for name in names if Path(name).name.startswith("._")])
 
     def test_microphone_is_declared(self):
-        plist = (self.app / "Contents" / "Info.plist").read_text()
-        self.assertIn("NSMicrophoneUsageDescription", plist)
-        entitlements = subprocess.run(
-            ["codesign", "-d", "--entitlements", "-", "--xml", str(self.app)],
-            capture_output=True,
-            text=True,
+        with (self.app / "Contents" / "Info.plist").open("rb") as info:
+            usage = plistlib.load(info)["NSMicrophoneUsageDescription"]
+        with (ROOT / "desktop/nsh-shell/macos/Info.plist").open("rb") as info:
+            self.assertEqual(usage, plistlib.load(info)["NSMicrophoneUsageDescription"])
+        self.assertIn("microphone", usage)
+        config = json.loads((ROOT / "desktop/nsh-shell/nsh.json").read_bytes())
+        self.assertNotIn("microphone", config["capabilities"].get("webview", {}).get("media", []))
+        signed = subprocess.run(
+            ["codesign", "-dvv", "--entitlements", "-", "--xml", str(self.app)],
+            capture_output=True, check=True,
         )
-        self.assertIn("com.apple.security.device.audio-input", entitlements.stdout)
+        rights = plistlib.loads(signed.stdout) if signed.stdout else {}
+        flags = next(line.split(b"flags=", 1)[1].split(b"(", 1)[0]
+                     for line in signed.stderr.splitlines() if line.startswith(b"CodeDirectory "))
+        # CS_RUNTIME and App Sandbox require a signed audio exception. A plain
+        # local build keeps the OS consent prompt without any such exception.
+        restricted = bool(int(flags, 16) & 0x10000) or rights.get("com.apple.security.app-sandbox", False)
+        self.assertIs(rights.get("com.apple.security.device.audio-input", False), restricted)
 
     def test_package_carries_the_update_configuration(self):
         config = self.app / "Contents" / "Resources" / "nsh" / "assets" / "nsh-updater.json"

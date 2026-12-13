@@ -9,6 +9,11 @@
     "windows": "icons/aleph.png",
     "linux": "icons/aleph.png"
   },
+  "macos": {
+    "infoPlist": {
+      "NSMicrophoneUsageDescription": "Aleph uses the microphone to record what you say when you start a voice conversation."
+    }
+  },
   "schemes": [
     "aleph"
   ],

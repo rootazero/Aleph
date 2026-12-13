@@ -106,10 +106,17 @@ pub(crate) fn write_atomic_checked(
     Ok(())
 }
 
-/// RAII guard returned by `with_file_lock`. Drops the underlying
-/// `File`, which releases the OS-level fs2 lock.
+/// Holds the advisory lock until the protected operation returns.
 pub struct FileLockGuard {
     _file: File,
+}
+
+#[cfg(unix)]
+impl Drop for FileLockGuard {
+    fn drop(&mut self) {
+        // A concurrent fork can keep the open file description alive until exec.
+        let _ = FileExt::unlock(&self._file);
+    }
 }
 
 /// Acquire an exclusive fs2 advisory lock on `lock_path`, run `f`, and
@@ -144,16 +151,35 @@ pub(crate) fn is_lock_contended(err: &std::io::Error) -> bool {
     err.raw_os_error() == fs2::lock_contended_error().raw_os_error()
 }
 
-/// Acquire an already provisioned lock without waiting or replacing it.
-#[cfg(target_os = "linux")]
-pub(crate) fn try_existing_file_lock(lock_path: &Path) -> std::io::Result<FileLockGuard> {
-    use std::os::unix::fs::OpenOptionsExt;
-
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(lock_path)?;
-    if !file.metadata()?.is_file() {
+/// Use the writer's sidecar even before the first config edit. Never truncate or wait.
+pub(crate) fn try_file_lock(lock_path: &Path) -> std::io::Result<FileLockGuard> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(lock_path)?;
+    let metadata = file.metadata()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes()
+            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+            != 0
+        {
+            return Err(std::io::Error::other("lock path is a reparse point"));
+        }
+    }
+    if !metadata.is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "lock path is not a regular file",
@@ -272,12 +298,29 @@ mod tests {
         assert_eq!(entries, vec!["foo.bin".to_string()]);
     }
 
-    /// The negative half of the retry gate: only fs2's contention error may
-    /// be absorbed into the deadline loop. A permission or not-found error
-    /// from the lock file must surface immediately, not after a 5 s spin —
-    /// otherwise a bad ACL on `<data>/*.lock` would turn every caller into
-    /// a 5 s stall that then reports `TimedOut` with a misleading "peer
-    /// held" message.
+    #[test]
+    fn shell_archive_lock_on_first_use_excludes_writers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml.lock");
+        let first = try_file_lock(&path).unwrap();
+        // A forked child can hold a duplicate until it calls exec.
+        #[cfg(unix)]
+        let _inherited = first._file.try_clone().unwrap();
+        let peer = File::options().write(true).open(&path).unwrap();
+        assert!(is_lock_contended(&peer.try_lock_exclusive().unwrap_err()));
+        drop(first);
+        peer.try_lock_exclusive().unwrap();
+        assert!(is_lock_contended(&try_file_lock(&path).err().unwrap()));
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link");
+            let missing = dir.path().join("missing");
+            std::os::unix::fs::symlink(&missing, &link).unwrap();
+            assert!(try_file_lock(&link).is_err());
+            assert!(!missing.exists());
+        }
+    }
+
     #[test]
     fn is_lock_contended_rejects_non_contention_os_errors() {
         #[cfg(windows)]

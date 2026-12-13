@@ -121,6 +121,19 @@ impl OperatorApprovalRequester {
         cancel: &CancellationToken,
         deadline: tokio::time::Instant,
     ) -> ApprovalResponse {
+        self.request_operator_once_guarded(action, cancel, deadline, || Some(()))
+            .await
+    }
+
+    /// Keep the source's admission guard through registration and notification.
+    /// Only the registration remains live while waiting for the operator.
+    pub(crate) async fn request_operator_once_guarded<G>(
+        &self,
+        action: &ApprovalAction,
+        cancel: &CancellationToken,
+        deadline: tokio::time::Instant,
+        enter: impl FnOnce() -> Option<G>,
+    ) -> ApprovalResponse {
         fn deny() -> ApprovalResponse {
             ApprovalResponse {
                 outcome: ApprovalOutcome::Denied,
@@ -169,33 +182,38 @@ impl OperatorApprovalRequester {
         record.expires_at_ms = record.created_at_ms.saturating_add(remaining_ms);
         let tool_call_id = record.tool_call_id.clone();
         // This registration forces operator_only + once_only + no grant key.
-        // The guard exists before notification and lives across every await.
-        let Some((approval_id, rx, timeout, registration)) =
-            self.manager.register_operator_once(record)
-        else {
-            // A colliding id never replaces another approval or publishes a
-            // notification for it. Fail closed through the existing outcome.
-            return deny();
+        let (approval_id, rx, timeout, registration) = {
+            let Some(_admission) = enter() else {
+                return deny();
+            };
+            let Some((approval_id, rx, timeout, registration)) =
+                self.manager.register_operator_once(record)
+            else {
+                // A colliding id never replaces another approval or publishes a
+                // notification for it. Fail closed through the existing outcome.
+                return deny();
+            };
+            // Check again immediately before notification in case cancellation or
+            // expiry happened during synchronous record construction/registration.
+            if cancel.is_cancelled() || tokio::time::Instant::now() >= deadline {
+                return deny();
+            }
+            if !matches!(
+                self.event_bus.publish_frame(&GatewayEventFrame::ApprovalRequested {
+                    approval_id: approval_id.clone(),
+                    session_key: String::new(),
+                    channel_id,
+                    conversation_id,
+                    tool_call_id,
+                }),
+                Ok(n) if n > 0
+            ) {
+                // Remove only this registration via RAII. Resolving Deny as cleanup could
+                // turn an undelivered notification into a refusal of sibling cards.
+                return deny();
+            }
+            (approval_id, rx, timeout, registration)
         };
-        // Check again immediately before notification in case cancellation or
-        // expiry happened during synchronous record construction/registration.
-        if cancel.is_cancelled() || tokio::time::Instant::now() >= deadline {
-            return deny();
-        }
-        if !matches!(
-            self.event_bus.publish_frame(&GatewayEventFrame::ApprovalRequested {
-                approval_id: approval_id.clone(),
-                session_key: String::new(),
-                channel_id,
-                conversation_id,
-                tool_call_id,
-            }),
-            Ok(n) if n > 0
-        ) {
-            // Remove only this registration via RAII. Resolving Deny as cleanup could
-            // turn an undelivered notification into a refusal of sibling cards.
-            return deny();
-        }
 
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         let timeout = Some(timeout.map_or(remaining, |t| t.min(remaining)));

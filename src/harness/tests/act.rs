@@ -533,11 +533,27 @@ fn capturing_deps(
 async fn fixed_jsonl_calls_project_before_trace_and_replay() {
     use serde_json::json;
 
-    let inputs = [
+    assert_protected_shell_history([
         json!({"process_action":"write_stdin", "process_id":19, "record":"WRITE_CANARY"}),
         json!({"process_action":"write_stdin", "process_id":19, "record":"DENIED_CANARY"}),
         json!({"process_action":"close_stdin", "process_id":19, "record":"MALFORMED_CANARY"}),
-    ];
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn bash_interaction_projects_before_trace_and_replay() {
+    use serde_json::json;
+
+    assert_protected_shell_history([
+        json!({"process_action":"write_stdin", "process_id":19, "prompt_id":"b".repeat(32), "answer":{"line":"ANSWER_CANARY"}}),
+        json!({"native_action":"github_login", "host":"github.com", "account":"LOGIN_CANARY"}),
+        json!({"cmd":"echo MALFORMED_CANARY | sudo -S id"}),
+    ]).await;
+}
+
+async fn assert_protected_shell_history(inputs: [serde_json::Value; 3]) {
+    use serde_json::json;
     let calls = inputs
         .iter()
         .enumerate()
