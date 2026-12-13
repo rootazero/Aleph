@@ -44,7 +44,6 @@ impl Rendezvous {
             peer,
             source,
         } = self;
-        drop(peer);
         tokio::spawn(async move {
             tokio::select! {
                 biased;
@@ -52,6 +51,9 @@ impl Rendezvous {
                 _ = time::sleep_until(deadline) => return,
                 ready = endpoint.read_u8() => if !matches!(ready, Ok(b'R')) { return; },
             }
+            // Keep the descriptor alive across SCM_RIGHTS transfer. On macOS
+            // concurrent child launches can otherwise produce a premature EOF.
+            drop(peer);
             // Never block the runtime or send a permit to a queued worker.
             let Ok(mut endpoint) = endpoint.into_std() else {
                 return;
