@@ -22,6 +22,7 @@ mod regions;
 mod render;
 mod rpc_jobs;
 mod slash;
+pub mod terminal_font;
 mod text_selection;
 pub mod theme;
 mod tool_output;
