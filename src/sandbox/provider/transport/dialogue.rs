@@ -13,8 +13,11 @@ use crate::sandbox::{
     shell_lifecycle::ShellEffectDenied as Denied, ExecutionPolicy, ShellWorkspace,
 };
 use aleph_sandbox_provider_ipc::{git_workspace::WorkspaceIdentity, packet};
+#[cfg(any(test, not(unix)))]
 use std::pin::Pin;
+#[cfg(any(test, not(unix)))]
 use std::task::{Context, Poll, Waker};
+#[cfg(any(test, not(unix)))]
 use tokio::io::AsyncWrite;
 
 pub struct GitLaunch {
@@ -33,6 +36,7 @@ pub(crate) struct GitJob {
     input: AtomicPipe,
 }
 
+#[cfg(any(test, not(unix)))]
 fn submit(wire: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> Result<(), Denied> {
     let mut cx = Context::from_waker(Waker::noop());
     match Pin::new(wire).poll_write(&mut cx, bytes) {
@@ -68,7 +72,26 @@ impl Connection {
         if self.closed.is_cancelled() {
             return Err(Denied::Stale);
         }
+        #[cfg(not(unix))]
         let result = submit(&mut wire.stdin, bytes);
+        // Descriptors have already been handed off. Tokio may still report
+        // Pending for an empty pipe until the reactor observes writability.
+        #[cfg(unix)]
+        let result = {
+            use std::os::fd::AsRawFd;
+            // SAFETY: the exclusive Wire owns a nonblocking pipe, and bytes
+            // remains valid for this single synchronous system call.
+            let written =
+                unsafe { libc::write(wire.stdin.as_raw_fd(), bytes.as_ptr().cast(), bytes.len()) };
+            if written == bytes.len() as isize {
+                Ok(())
+            } else if written < 0 && io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock
+            {
+                Err(Denied::Backpressure)
+            } else {
+                Err(Denied::ReaderGone)
+            }
+        };
         if result == Err(Denied::ReaderGone) {
             // The next packet must never follow an uncertain or partial frame.
             self.closed.cancel();
@@ -196,6 +219,12 @@ impl GitLaunch {
             max_output_bytes: 65536,
         })
         .map_err(|_| Denied::TooLarge)?;
+        #[cfg(unix)]
+        wire.check_packet(bytes.len()).map_err(|e| match e.kind() {
+            io::ErrorKind::WouldBlock => Denied::Backpressure,
+            io::ErrorKind::InvalidInput => Denied::TooLarge,
+            _ => Denied::ReaderGone,
+        })?;
         // A launcher PID does not prove the sandbox initialized or Git started.
         // Commit the reserved null OID under the same guards as launch, before
         // the provider receives either descriptor. Never expose this exchange.
