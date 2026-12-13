@@ -184,6 +184,7 @@ export type ShellAccess = {
   rpc(method: string, params: Record<string, unknown>, voiceBinding?: string): Promise<unknown>;
   generation(): number;
   chatForeground?(): boolean;
+  runAppearanceCommand?(input: string): Promise<string>;
   connection(): ConnectionState;
   navigate(key: string, intent?: Intent, fromWebRoute?: boolean): boolean;
   /** `from` is the module key that asked; an in-place Overview action queues no landing intent. */
@@ -288,6 +289,8 @@ export type PanelSdk = {
   readonly key: string;
   readonly generation: number;
   chatForeground(): boolean;
+  /** Local notice for a directly submitted /config command. */
+  runAppearanceCommand?(input: string): Promise<string>;
   active(): boolean;
   invoke(method: string, params?: Record<string, unknown>): Promise<unknown>;
   /** Stable identity for the live shell connection generation, shared across module remounts. */
@@ -360,6 +363,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     return shell.rpc(method, params, voiceBinding);
   };
   const ownsChat = () => key === CHAT_TAB && current();
+  const runAppearanceCommand = shell.runAppearanceCommand;
   const ownsChatSession = (sessionKey: string | null) => ownsChat() && (!room || sessionKey === room.session_key);
   const ownsObservation = () => current() && (key === CHAT_TAB || key === TEAMS_TAB);
   // A listener registration the SDK releases on `dispose()`.
@@ -377,6 +381,10 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     generation,
     active: current,
     chatForeground: () => current() && (shell.chatForeground?.() ?? false),
+    runAppearanceCommand: key === CHAT_TAB && runAppearanceCommand ? async (input) => {
+      if (!ownsChat()) throw new Error("disposed");
+      return runAppearanceCommand(input);
+    } : undefined,
     connectionScope: () => scopeForConnection(shell, generation),
     async invoke(method, params = {}) {
       if (!current()) throw new Error("disposed");

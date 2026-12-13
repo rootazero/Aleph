@@ -5,6 +5,7 @@ import { Teams } from "../Teams";
 import { mostSalientTask, taskStatusLabel, type TeamTask } from "../teamTasks";
 import { claimBandWorkspace, PanelAction, PanelEmpty, PanelFloat, PanelInput, PanelStatus, PanelTabs, touchLayout } from "../../ui";
 import { WorkspacePane, WorkspaceToggle } from "../../shell/WorkspacePane";
+import { dispatchAppearanceCommand, isAppearanceCommand } from "./appearanceCommand";
 import { TeamDeliverables } from "./TeamDeliverables";
 
 export type TeamConversation = { id: string; name: string; description?: string; status?: string; created_at?: number };
@@ -142,6 +143,8 @@ export function TeamConversationView(props: {
     });
   }
   const draft = signal("");
+  let draftRevision = 0;
+  effect(() => { draft(); ++draftRevision; });
   const selection = signal({ start: 0, end: 0 });
   const focused = signal(false);
   const composing = signal(false);
@@ -244,8 +247,20 @@ export function TeamConversationView(props: {
 
   async function send() {
     const id = teamId;
-    const body = draft().trim();
-    if (!body || pending() || unknown() || run() || !current(id)) return;
+    if (!current(id) || composing()) return;
+    const input = draft();
+    const appearance = dispatchAppearanceCommand(sdk, input, props.chinese());
+    if (appearance) {
+      const revision = draftRevision;
+      const result = await appearance;
+      if (current(id) && revision === draftRevision) {
+        changeDraft("");
+        notice.set(result);
+      }
+      return;
+    }
+    const body = input.trim();
+    if (!body || pending() || unknown() || run()) return;
     pending.set(true);
     notice.set(null);
     settled.clear();
@@ -366,7 +381,7 @@ export function TeamConversationView(props: {
           onFocus={() => focused.set(true)} onBlur={() => focused.set(false)}
           onCompositionChange={({ composing: active }) => composing.set(active)} submitBehavior="submit"
           accessibilityLabel="Message team" placeholder="Message team" onSubmit={() => { if (!composing()) void send(); }} />
-        <PanelAction tone="primary" disabled={pending() || unknown() || Boolean(run()) || !draft().trim()}
+        <PanelAction tone="primary" disabled={!draft().trim() || (!isAppearanceCommand(draft()) && (pending() || unknown() || Boolean(run())))}
           onPress={() => void send()} label="Send to team" />
       </View>
     </View>}>
