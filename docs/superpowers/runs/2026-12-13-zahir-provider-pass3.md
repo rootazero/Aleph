@@ -2,9 +2,9 @@
 
 [设计 / Design](../specs/2026-12-13-zahir-provider-pass3-design.md) · [计划 / Plan](../plans/2026-12-13-zahir-provider-pass3.md) · [上轮结果 / Previous run](2026-12-12-zahir-provider-granularity.md)
 
-本轮交付修复了 Channel 写入成功后可能读不到有效实例、退役入口仍能发送、旧 Search 探测误标同名后端和 MCP 就绪连接继续访问已撤回子项的问题。**未达到 100 倍提速和生产代码减半。** 千项轮换含释放的中位数首轮降低 2.13%，复测升高 0.88%。密集双读的第二个编码线程在复测五对全部变慢。生产 Rust 从 24,828 行增至 26,114 行，增加 5.18%。保留正确性修复，撤回未通过验收的性能方案。
+本轮交付修复了 Channel 写入成功后可能读不到有效实例、退役入口仍能发送、旧 Search 探测误标同名后端和 MCP 就绪连接继续访问已撤回子项的问题。**未达到 100 倍提速和生产代码减半。** 千项轮换含释放的中位数首轮降低 2.13%，复测升高 0.88%。密集双读的第二个编码线程在复测五对全部变慢。生产 Rust 从 24,828 行增至 26,226 行，增加 5.63%。保留正确性修复，撤回未通过验收的性能方案。
 
-This round fixes visibility after acknowledged Channel writes, retired dispatch, stale Search verification after recreation and revoked items on live MCP connections. **Neither the 100× speed target nor halving production code was achieved.** Median thousand-entry rotation including release fell 2.13% initially and rose 0.88% on repeat. The second dense reader encoded more slowly in all five repeat pairs. Production Rust grew 5.18% across the changed paths. Keep correctness fixes and reject the performance trials.
+This round fixes visibility after acknowledged Channel writes, retired dispatch, stale Search verification after recreation and revoked items on live MCP connections. **Neither the 100× speed target nor halving production code was achieved.** Median thousand-entry rotation including release fell 2.13% initially and rose 0.88% on repeat. The second dense reader encoded more slowly in all five repeat pairs. Production Rust grew 5.63% across the changed paths. Keep correctness fixes and reject the performance trials.
 
 基线 A 为开工时本地 main `9ff4ada520ed1d061d9ea7f287ae98c65710f50e`，含 `45f1641730`。以下试验分开标识。原始回执路径相对本工作树的 `.superpowers/pass3/`。每项计时使用本地合成数据，时间单位为毫秒。每组预热 5 次后保留 30 次，分位数取升序第 ceil(n×q) 项。同一组内的预热不计入样本。
 
@@ -104,7 +104,22 @@ Channel success guarantees apply to a mounted source. File, vault and external c
 
 [OwnedDelta::withdraw](../../../src/capability/owned_resource.rs) 替换 Search 单项撤销和析构、[ResourceSet](../../../src/capability/resource_set.rs) 单项撤销和析构、宿主撤回这五处重复构造。Channel 采用标准迭代器分组，保留自身代次比较。MCP 继续按连接持有所有权。重试、别名和连接池均未新增独立管理入口。 / Five identical withdrawal constructors in Search revoke and drop, ResourceSet revoke and drop, and host cleanup now share one constructor. Channel partitions with the standard iterator and retains its own generation test. MCP keeps connection ownership. Retries, aliases and pools gain no separate management surface.
 
-## 最终产品对照 / Integrated comparison
+## 终审修正 / Final review correction
+
+终审发现 [MCP 模板匹配](../../../src/mcp/manager/provider_binding.rs)把路径值和带键名的查询文本直接比较，合法的 `docs://host/a?x=a` 被拒绝。交付修正 `5c7c886d090ecbc1bec2825eca5bc1780ae25fc3` 区分标量、列表与键值映射，先确定元素边界再解码。错误键名、顺序变化、编码逗号与列表分隔符混淆、已撤销模板均有回归断言。[公开工具测试](../../../src/mcp/manager/test_support.rs)核对实际请求及拒绝后的零派发。
+
+The final review reproduced a legal repeated variable rejected across path and exploded query expressions. The correction distinguishes named values from map keys and preserves list order and escaped delimiters. Public tool tests check the dispatched URI and that mismatched or revoked reads send no request.
+
+| 同一组测试 / Identical tests | 通过 / Passed | 失败 / Failed | 忽略 / Ignored |
+|---|---:|---:|---:|
+| 036b531d2b + 回归用例 / regressions · candidateRed9b | 183 | 2 | 5 |
+| 修正后 / Fixed · candidate9 | 185 | 0 | 5 |
+
+首份 candidateRed9 夹具撤权时漏加服务器前缀，不计入对照。改用生产 item_id 后，旧实现分别在匹配器和真实工具调用到达模拟服务前失败。定向复审提出的保留字符与点号展开反例均先复现再通过。额外交叉检查八种运算符的 5,632 个合成组合，零不符。回执见 `candidateRed9b/relevant/`、`candidate9/relevant/`、`candidate9/delivery9/` 和 `logs/cross9`。此修正只影响 MCP 模板与测试，下述 B 的性能、真实双通道和拆分测试均保留原版本归属，未在修正后重跑这些矩阵。
+
+The first fixture omitted the server prefix during revocation and was excluded. With the production item ID, both the matcher and public read reproduced the regression before the fix. Follow-up cases covered reserved input and dotted labels. All 5,632 synthetic combinations across eight operators matched expectations. Performance pairs, live transports and split suites below refer to B before this MCP-only correction. They were not rerun for the correction.
+
+## 终审前产品对照 / Integrated comparison
 
 B 为 `2c1e2e7ef0eb76724918d9816f0dd167e2473da0`。A 的定向程序 `serial5d` 从 `a4e4eee07f` 提取，产品代码与开工 A 一致，补入本轮对称测试夹具。B 的定向程序为 `candidate8`。两侧均按 Cargo 的相同依赖和编译参数构建，仅屏蔽无关测试入口。Linux x86-64，i9-13900H，rustc 1.99.1，调试配置关闭增量编译和调试符号。每侧五个独立进程，交替执行 AB 和 BA，CPU 4、5。每侧每项 150 个计时样本。每轮记录进程 CPU 时间、峰值常驻内存、系统负载和编译进程。
 
@@ -191,8 +206,8 @@ A speed claim requires all paired medians lower, disjoint ranges, non-increasing
 | 服务生命周期筛选 / Server lifecycle filter | B | 2 | 0 | 0 |
 | 投影示例 / Projection example | A | 8 | 0 | 0 |
 | 投影示例 / Projection example | B | 8 | 0 | 0 |
-| 最终复审修正前 / Pre-fix regressions · candidateRed8 | cf9a6fc0b1 + 回归 / regressions | 183 | 2 | 5 |
-| 最终定向 / Focused · candidate8 | B | 185 | 0 | 5 |
+| 前次复审修正前 / Pre-fix regressions · candidateRed8 | cf9a6fc0b1 + 回归 / regressions | 183 | 2 | 5 |
+| 终审前定向 / Focused · candidate8 | B | 185 | 0 | 5 |
 | 扩展分组 / splitGateway | B | 413 | 0 | 10 |
 | 扩展分组 / splitState | B | 601 | 0 | 4 |
 | 扩展分组 / splitModel | B | 762 | 0 | 1 |
@@ -201,7 +216,7 @@ A speed claim requires all paired medians lower, disjoint ranges, non-increasing
 
 Runs overlap and must not be summed. Both native servers and Desktop IPC clients built. The 19 GiB host stopped both full Core test builds and the wider single filtered build below the 2 GiB reserve. Neither arm completed the entire library suite. Split builds reuse Cargo arguments and dependencies, disabling unrelated test attributes in disposable copies. The comparison checked all 33 changed source paths for other edits. Extended splits cover B only. Hosted CI did not run.
 
-最终两例红测分别为 `saved_probe_survives_unrelated_config_patch` 和 `template_operators_cannot_claim_other_paths`。前者要求无关设置变动不能使同一对象的探测失效，后者检查重复模板变量的合法边界。加入了长串、编码、同名服务器和公开工具调用的回归。更多证据见 `candidateRed8/relevant/receipt.json`、`candidate8/relevant/receipt.json` 和各拆分目录的 `extended/summary.json`。各目录的 `ignored-list` 记录逐项忽略名。标记忽略的三项基准另在配对实验执行。保留独立 MCP 计时、真实账户和需要已安装配套程序的环境限制。
+candidateRed8 的两例红测分别为 `saved_probe_survives_unrelated_config_patch` 和 `template_operators_cannot_claim_other_paths`。前者要求无关设置变动不能使同一对象的探测失效，后者检查重复模板变量的合法边界。加入了长串、编码、同名服务器和公开工具调用的回归。更多证据见 `candidateRed8/relevant/receipt.json`、`candidate8/relevant/receipt.json` 和各拆分目录的 `extended/summary.json`。各目录的 `ignored-list` 记录逐项忽略名。标记忽略的三项基准另在配对实验执行。保留独立 MCP 计时、真实账户和需要已安装配套程序的环境限制。
 
 The two red cases checked unrelated config edits during a Search probe and legal variable boundaries during MCP resource admission. Regression coverage includes long strings, encoding, server prefixes and public invocation. The receipts above record results by name. Three ignored benchmarks ran separately in paired trials. A standalone MCP benchmark, real-account cases and installed companion scenarios are outside those trials.
 
@@ -227,17 +242,17 @@ The locator now points to consistent reads, dispatch and delayed probes. Archite
 
 | 分类 / Category | A | B | 新增 / Added | 删除 / Removed | 转入 / Reclassified | 净变化 / Net |
 |---|---:|---:|---:|---:|---:|---:|
-| 生产 Rust / Production | 24,828 | 26,114 | 1,650 | 361 | -3 | 1,286 |
-| 内联测试 / Inline tests | 690 | 1,098 | 405 | 0 | 3 | 408 |
+| 生产 Rust / Production | 24,828 | 26,226 | 1,762 | 361 | -3 | 1,398 |
+| 内联测试 / Inline tests | 690 | 1,156 | 463 | 0 | 3 | 466 |
 | 测试模块 / Test modules | 21,891 | 23,415 | 1,543 | 19 | 0 | 1,524 |
 | 探针 / Probes | 499 | 786 | 377 | 90 | 0 | 287 |
 | 脚本 / Scripts | 764 | 2,816 | 2,220 | 168 | 0 | 2,052 |
-| 文档 / Docs | 10,519 | 12,746 | 2,229 | 2 | 0 | 2,227 |
+| 文档 / Docs | 10,519 | 12,761 | 2,244 | 2 | 0 | 2,242 |
 | 其他 / Other | 24 | 26 | 2 | 0 | 0 | 2 |
 
-[实例快照](../../../src/gateway/channel_registry/instances.rs)的三行从生产移入测试。最大两项生产净增是发布确认 397 行、MCP 准入与模板处理 333 行。T11 复用撤回和分组净删 11 行，未抵消新增。旧的 `finish_legacy_operation` 和 `release_legacy_operation` 由持有预约的 [drive_legacy](../../../src/gateway/channel_registry.rs) 接替。`next_generation` 合入来源受检序号。[Search 探测](../../../src/gateway/handlers/search_config/test.rs)不再通过 `saved_backend` 另取一次配置。旧 Browser 短路、连接器共享和并行试验均未进入生产。
+[实例快照](../../../src/gateway/channel_registry/instances.rs)的三行从生产移入测试。最大两项生产净增是发布确认 397 行、MCP 准入与模板处理 445 行。T11 复用撤回和分组净删 11 行，未抵消新增。旧的 `finish_legacy_operation` 和 `release_legacy_operation` 由持有预约的 [drive_legacy](../../../src/gateway/channel_registry.rs) 接替。`next_generation` 合入来源受检序号。[Search 探测](../../../src/gateway/handlers/search_config/test.rs)不再通过 `saved_backend` 另取一次配置。旧 Browser 短路、连接器共享和并行试验均未进入生产。
 
-Three snapshot lines moved from production to tests. The largest production increases were publication acknowledgement (+397) and MCP admission and URI handling (+333). Shared withdrawal and partitioning removed eleven net lines in T11. The owned Legacy driver replaces separate finish and release functions. Checked source sequencing replaces next_generation. Search captures its saved configuration and witness together. The Browser shortcut, connector sharing and parallel construction remain outside production.
+Three snapshot lines moved from production to tests. The largest production increases were publication acknowledgement (+397) and MCP admission and URI handling (+445). Shared withdrawal and partitioning removed eleven net lines in T11. The owned Legacy driver replaces separate finish and release functions. Checked source sequencing replaces next_generation. Search captures its saved configuration and witness together. The Browser shortcut, connector sharing and parallel construction remain outside production.
 
 按以下命令复核交付版本，使用锁定的 Tree-sitter 依赖。 / Recheck the delivery revision with the pinned Tree-sitter dependencies.
 
@@ -315,7 +330,7 @@ python3 scripts/zahir_transport/run.py pool "$run/B.jsonl" "$run/pool" --cpuset 
 | Pi Durable `8d91521bf` | `packages/durable/src/harness/registry.ts` | 候选校验后整体发布。撤回仍用精确令牌，保护同名后继。 / Validate before publication. Exact tokens protect a same-name successor. |
 | DeepSeek Harness `da0d984253` | `packages/web/web/src/index.ts` | 复用安装与撤回结构，保持一次变更一次发布。 / Reuse install and withdrawal operations within one publication. |
 
-本轮 Aleph 开工图谱有 178,021 个节点、420,709 条边。交付时刷新到 178,472 个节点、421,697 条边。交付时从本机缓存补入 SQL 解析器，开工时的 46 条 SQL 文件跳过警告已消失。PermGuide.swift 第 86 行附近提取不完整，459 个代码文件未提取出符号，关键路径已核对源码。 / Graphify updated the isolated graph from 178,021 nodes and 420,709 edges to 178,472 nodes and 421,697 edges. The cached parser removed the initial SQL skip warning for 46 files. Extraction was partial around PermGuide.swift line 86 and 459 code files yielded no symbols. Critical paths were checked in source.
+本轮 Aleph 开工图谱有 178,021 个节点、420,709 条边。交付时刷新到 178,491 个节点、421,752 条边。交付时从本机缓存补入 SQL 解析器，开工时的 46 条 SQL 文件跳过警告已消失。PermGuide.swift 第 86 行附近提取不完整，459 个代码文件未提取出符号，关键路径已核对源码。 / Graphify updated the isolated graph from 178,021 nodes and 420,709 edges to 178,491 nodes and 421,752 edges. The cached parser removed the initial SQL skip warning for 46 files. Extraction was partial around PermGuide.swift line 86 and 459 code files yielded no symbols. Critical paths were checked in source.
 
 本地分支为 `refactor/zahir-provider-pass3`，工作树为 `.worktrees/zahir-provider-pass3`。验收时另有提交进入 main。按 `f11e6a2c03` 对开工基线比较，两侧改动涉及 13 个相同路径，零上下文差异中有 5 个路径的原行范围或插入点重叠。它们是 `ARCHITECTURE.md`、`measure_resource_discovery.py`、`test_measure_resource_discovery.py`、`resource_discovery_trace.patch` 和 `resource_probe/discovery.rs`。原始区间见 `paths-main.json`。这是路径与区间对照，未尝试合并。没有验证与该 main 组合后的行为。未推送或部署。
 

@@ -65,9 +65,9 @@ Each outbound connection publishes complete catalog revisions for Tools, Resourc
 
 At catalog commit, Resource, template, and prompt descriptors are paired by full capability ID with registration tokens returned by `OwnershipTree`. `describe` lists currently visible entries in publication order. `resolve` looks up the full ID across visible live connections. `validate_lease` locates the issuing `ConnectionKey`, checks live ownership, and compares the full lease. An update announcement withdraws the old revision from reads until the new revision commits. Connection retirement revokes its exact tokens.
 
-出站资源读取和提示词调用在派发前分别检查目录快照和条目准入。连接仍就绪时，撤销条目也会阻止新调用。具体资源按 Provider 实际接收的 URI 查找，匹配到具体资源后不能改走模板绕过撤销。模板本身可以包含服务器同名前缀。已准入的请求持有条目凭证直到结束。
+出站资源读取和提示词调用在派发前分别检查目录快照和条目准入。连接仍就绪时，撤销条目也会阻止新调用。具体资源按 Provider 实际接收的 URI 查找，匹配到具体资源后不能改走模板绕过撤销。模板本身可以包含服务器同名前缀。重复变量按展开值匹配，例如 `docs://host{/x*}{?x*}` 允许 `docs://host/a/b?x=a&x=b`，调换查询项顺序会被拒绝。已准入的请求持有条目凭证直到结束。
 
-Outbound resource reads and prompt calls check both the catalog snapshot and item admission before dispatch. A revoked item blocks new calls even on a ready connection. Concrete resources use the URI delivered to the provider. A matching concrete resource takes precedence over templates even after revocation. A template may itself start with the server prefix. Admitted requests retain their item grant until completion.
+Outbound resource reads and prompt calls check both the catalog snapshot and item admission before dispatch. A revoked item blocks new calls even on a ready connection. Concrete resources use the URI delivered to the provider. A matching concrete resource takes precedence over templates even after revocation. A template may itself start with the server prefix. Repeated variables must agree across expansions. For example, `docs://host{/x*}{?x*}` accepts `docs://host/a/b?x=a&x=b` and rejects the reversed query order. Admitted requests retain their item grant until completion.
 
 - [Dispatch and admission](../../src/mcp/manager/provider_binding.rs) · [Resource publication](../../src/mcp/manager/provider_resources.rs) · [Manager read path](../../src/mcp/manager/handle.rs) · [Verification](../superpowers/runs/2026-12-04-zahir-mcp-catalog-read-verification.md)
 
