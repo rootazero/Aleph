@@ -11,7 +11,7 @@ check_suite() {
 
 SESSION_PLAN_SERVER= SESSION_PLAN_RELEASE_TEST= python3 -S -B -m unittest discover -s qa/session_plan -p 'test_measure.py' -v 2>&1 | tee "$log"
 for name in test_balanced_orders test_grid_rejects_symmetric_loss test_constant_difference test_group_reversal \
-    test_spill_rejects_same_wrong_history test_profile_isolation test_provenance \
+    test_spill_rejects_same_wrong_history test_profile_isolation test_provenance test_candidate_identity \
     test_stale_row_is_not_visible test_frozen_margin test_zero_baseline_uses_absolute_delta \
     test_reject_duplicate_sessions test_control_tamper test_peak_per_child \
     test_peak_is_one_pair_per_process_group test_screen_input_identity test_stage_overlap test_span_identity test_empty_history_probe test_parallel_publish_is_not_attributed test_offload_can_be_direct_or_via_spill \

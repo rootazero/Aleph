@@ -316,6 +316,16 @@ class Measurements(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_plan(None, dict(complete=False, items=[]))
 
+    def test_candidate_identity(self):
+        from candidate import distinct
+        base = dict(revision='B', hashes={'aleph-server': '1'})
+        other = dict(revision='C', hashes={'aleph-server': '2'})
+        a, b = Path('a'), Path('b')
+        for root, build in ((a, other), (b, base), (b, dict(base, revision='C'))):
+            with self.assertRaisesRegex(ValueError, 'distinct'):
+                distinct(a, root, base, build)
+        distinct(a, b, base, other)
+
     def test_provenance(self):
         from provenance import verify_artifacts, verify_processes
         with tempfile.TemporaryDirectory() as out:
