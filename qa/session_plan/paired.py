@@ -33,6 +33,16 @@ def validate(rows, manifest):
             raise ValueError(f'Failed observation at {i}: {observed.get("error")}')
 
 
+def calibrate(batches):
+    if len(batches) != 2 or not batches[0] or batches[0].keys() != batches[1].keys():
+        raise ValueError('Need two matched controls')
+    for batch in batches:
+        for low, high in batch.values():
+            if not (isfinite(low) and isfinite(high) and low <= high):
+                raise ValueError('Invalid interval')
+    return {k: max(abs(x) for batch in batches for x in batch[k]) for k in batches[0]}
+
+
 def quantile(values, q):
     return sorted(values)[ceil(q * len(values)) - 1]
 
@@ -40,7 +50,7 @@ def quantile(values, q):
 def estimate(pairs, metric):
     if [(p['group'], p['launch'], p['first']) for p in pairs] != schedule_groups():
         raise ValueError('Expected four balanced process groups')
-    relative = all(p['base'][metric] != 0 for p in pairs)
+    relative = not metric.startswith('disk_') and all(p['base'][metric] != 0 for p in pairs)
     strata = defaultdict(list)
     differences, raw = [], []
     for p in pairs:
