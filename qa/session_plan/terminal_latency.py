@@ -34,7 +34,7 @@ def run(args):
             logs = out / side
             logs.mkdir(exist_ok=True)
             root = getattr(args, side).resolve() / 'target/release'
-            fixture = stack.enter_context(gateway(root / 'aleph-server', logs, dual=True))
+            fixture = stack.enter_context(gateway(root / 'aleph-server', logs))
             binary = args.tui.resolve() if side == 'candidate' and args.tui else root / 'aleph-tui'
             fixtures[side] = fixture, binary
         with (out / 'samples.jsonl').open('w') as stream:

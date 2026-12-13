@@ -268,12 +268,16 @@ def exercise(url, root, script, out):
 def verify(server, out):
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='qa-plan-', dir='/tmp') as folder:
-        with gateway(server, out, dual=True, root=Path(folder)) as (url, root, script):
+        with gateway(server, out, root=Path(folder)) as (url, root, script):
             last, result = exercise(url, root, script, out)
         restart = out / 'restart'
         restart.mkdir(exist_ok=True)
-        with gateway(server, restart, root=Path(folder)) as (url, _, _), session(url) as owner:
-            restored = rpc(owner, 'chat.history', {'session_key': last['session_key']}, 2)
+        with gateway(server, restart, root=Path(folder)) as (url, root, _), session(url) as owner:
+            params = {'session_key': last['session_key']}
+            restored = rpc(owner, 'chat.history', params, 2)
+            with desktop_rpc(Path((root / 'endpoint').read_text())) as desktop:
+                local = desktop('chat.history', params)
+                check_history(local, restored)
             assert restored['plan'] == last['plan']
             assert restored['plan_stamp']['instance_id'] != last['plan_stamp']['instance_id']
             result['restarted'] = True

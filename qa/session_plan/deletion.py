@@ -12,7 +12,7 @@ from nsh_s2_shell.desktop_ipc import desktop_rpc
 def verify(server):
     actions = [dict(action='set_plan', value='QA objective', items=['A', 'B']),
                dict(action='set_plan', items=['B', 'C'])]
-    with tempfile.TemporaryDirectory() as out, gateway(server, Path(out), dual=True) as (url, root, script):
+    with tempfile.TemporaryDirectory() as out, gateway(server, Path(out)) as (url, root, script):
         key, receipts = turn(url, script, actions, 'delete', None)
         params = {'session_key': key}
         plan = receipts[-1][0]['snapshot']

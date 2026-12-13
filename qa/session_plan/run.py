@@ -48,7 +48,7 @@ def parse_control(receipts, restored, before, after, injection, observed=None):
 
 
 @contextmanager
-def gateway(server, out, *, dual=False, web=None, root=None):
+def gateway(server, out, *, web=None, root=None):
     from gateway_network_access import boot, native_endpoint
     from nsh_s2_shell.run import fixture_port, write_config
     from nsh_s3_chat.fixture_provider import install
@@ -67,9 +67,8 @@ def gateway(server, out, *, dual=False, web=None, root=None):
         home.mkdir(mode=0o700, exist_ok=True)
         port = fixture_port()
         write_config(home, port, web, tls_enabled=False)
-        if dual:
-            config = home / 'config.toml'
-            config.write_text(config.read_text().replace('[gateway]\n', '[gateway]\nnetwork_enabled = true\n', 1))
+        config = home / 'config.toml'
+        config.write_text(config.read_text().replace('[gateway]\n', '[gateway]\nnetwork_enabled = true\n', 1))
         provider = install(home, root / 'ready', root / 'release', root / 'release',
                            out / 'provider.log', tool_turn=step)
         normal_error = provider.handle_error
@@ -80,7 +79,7 @@ def gateway(server, out, *, dual=False, web=None, root=None):
 
         provider.handle_error = report_error
         try:
-            options = ('--desktop-shutdown-stdin', '--desktop-ipc-auto', '--desktop-local') if dual else ()
+            options = ('--desktop-shutdown-stdin', '--desktop-ipc-auto', '--desktop-local')
             with boot(server, home, out, 'gateway', '--bind', '127.0.0.1', '--port', str(port), *options) as (process, log):
                 deadline = time.monotonic() + 60
                 while process.poll() is None and time.monotonic() < deadline:
@@ -91,9 +90,8 @@ def gateway(server, out, *, dual=False, web=None, root=None):
                         time.sleep(.1)
                 else:
                     raise RuntimeError(f'Gateway not ready, see {log}')
-                if dual:
-                    endpoint = native_endpoint(server, home, process)
-                    (root / 'endpoint').write_text(str(endpoint))
+                endpoint = native_endpoint(server, home, process)
+                (root / 'endpoint').write_text(str(endpoint))
                 yield f'ws://127.0.0.1:{port}/ws', root, script
         finally:
             provider.shutdown()
@@ -204,7 +202,7 @@ def control(server, out):
     out.mkdir(exist_ok=True, parents=True)
     actions = [dict(action='set_plan', value='QA objective', items=['QA step 1']),
                dict(action='complete_item', item_index=0)]
-    with gateway(server, out, dual=True) as (url, root, script), (out / 'frames.jsonl').open('w') as frames:
+    with gateway(server, out) as (url, root, script), (out / 'frames.jsonl').open('w') as frames:
         key, results = turn(url, script, actions, 'write', frames)
         initial, final = (row[0]['snapshot'] for row in results)
         if history(url, key) != final:

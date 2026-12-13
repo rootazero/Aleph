@@ -159,7 +159,7 @@ def main():
                 for case in cases:
                     folder = logs / case
                     folder.mkdir(exist_ok=True)
-                    fixture = stack.enter_context(gateway(root / 'target/release/aleph-server', folder, dual=True))
+                    fixture = stack.enter_context(gateway(root / 'target/release/aleph-server', folder))
                     servers[side][case] = fixture
                     warmup.extend(write_samples(fixture, 1, only=case, restore=True))
                 (logs / 'warmup.json').write_text(json.dumps(warmup, indent=2))

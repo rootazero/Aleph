@@ -105,7 +105,7 @@ def verify(root, out):
     ready.unlink(missing_ok=True)
     appended = out / 'web-appended'
     appended.unlink(missing_ok=True)
-    with gateway(release / 'aleph-server', out, dual=True, web=web) as (url, work, script), \
+    with gateway(release / 'aleph-server', out, web=web) as (url, work, script), \
             (out / 'frames.jsonl').open('w') as frames:
         key, _ = turn(url, script, [plan(6)], 'taskBoard', frames)
         origin = url.replace('ws:', 'http:').removesuffix('/ws')
