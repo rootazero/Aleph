@@ -62,20 +62,30 @@ Apply session admission in `event_visibility` and include the topic in `V1_EVENT
 - Subscribe before fetching history. Retain only the latest full event for the pending connection and session. After hydration, discard duplicates, stale revisions, old connections, and foreign sessions. A full snapshot may skip revisions. Reconcile on reported loss, reconnect, or a run ending with uncertain delivery. Avoid polling. Dispose view subscriptions and buffers on switch, deletion, or disconnect.
 - Older servers still use history, tool output, and `RunSummary.plan`. Omission means unavailable. Once version support is established, legacy messages cannot overwrite versioned state. Older clients keep their existing fields. Shared Rust owns ordering and row selection. Each client handles layout and input.
 
+## 稳定编号与中途追加 / Stable numbering and additions
+
+同一清单从 `#1` 顺序编号。用户在执行中补充需求时，已授权运行用现有 `scratchpad.set_plan` 语义提交原有步骤和新增步骤。Core 为新增项依次分配超过该清单历史最大编号的号码。追加不重置当前项、完成状态或旧编号。重复提交同一清单不重复分号。状态变化、展示排序、折叠、切换会话和重启均不改变任务编号。明确清空后新清单从 `#1` 开始。客户端仍只读。
+
+Number a checklist from `#1`. When a user adds requirements during execution, the authorized run submits the existing and added steps through the `scratchpad` tool's `set_plan` action. Core assigns new numbers above the list's previous maximum. Keep existing numbers and progress across retries, status changes, sorting, folding, session switches and restarts. Explicit clear starts a new list at `#1`. Clients remain read-only.
+
+保留 Markdown 复选框以及工具原来的零基 `item_index` 和存储顺序。显示编号独立于工具下标。在 `## Plan` 内用一行可选 Markdown 注释保存编号序列和已分配的最大号，随清单原子写入。旧文件按原顺序赋号，首次成功修改时保存。`PlanItem` 增加可选正整数 `number`。旧 Core 缺编号时按原快照位置展示。整表替换时按去空白后的相同文字逐一匹配，重名按出现顺序继承编号，显式状态优先。无法匹配的改名视为新任务，删除的号码不复用。
+
+Keep Markdown checkboxes, storage order and the tool's zero-based `item_index`. Display numbers are independent. Store the numbers and highest assigned number in one optional Markdown comment under `## Plan`, atomically with the list. Assign legacy rows their original positions starting at one, persisting on the first successful edit. Add an optional positive integer `number` to `PlanItem`. Fall back to source positions for old servers. Match trimmed text once per occurrence in source order, with explicit status taking precedence. Treat unmatched renames as new items and never reuse deleted numbers in a list.
+
 ## 聊天体验 / Chat behavior
 
 ```text
 Todos (1/6)
-├ ✓ 收集样本
-├ ◐ 运行基准
-├ ○ 核对日志
-└ ○ 更新文档
+├ ◐ #2 运行基准
+├ ○ #3 核对日志
+├ ○ #4 更新文档
+└ ○ #5 验证重连
   more 2 条
 ```
 
-有清单时在输入区上方显示全量完成数和总数。默认最多四条任务，标题和展开按钮不占名额。保持原顺序，有进行中项时优先保留它及前一项，再向后填满，末尾不足时向前补。没有进行中项时以首个待办为焦点，全完成时展示最后四条。完成项弱化并保留勾，进行中项高亮，状态可由屏幕阅读器读出。只有目标时保留目标，清空后释放空间。
+有清单时在输入区上方显示全量完成数和总数。新建时按 `#1`、`#2` 依次排列。展示时按 `◐` 进行中、`○` 等待、`✓` 已完成三组排列，组内按编号升序。恢复已有进度时直接应用相同排序。折叠时取排序后的前四项，标题和展开按钮不占名额。上例展开后依次补出 `○ #6` 和 `✓ #1`。此时再追加 `#7`，它排在 `#6` 后、`#1` 前。展开滚动时进行中项固定在顶部，其余行可滚动。完成项弱化，进行中项高亮，状态和编号可由屏幕阅读器读出。只有目标时保留目标，清空后释放空间。
 
-Show totals above the composer. The header and control do not count toward the four collapsed rows. Preserve order. Include the active step, one preceding step when possible, then fill forward and backfill at the end. Fall back to the first pending step or the last four completed steps. Dim completed rows, highlight the active row, and expose accessible status labels. Keep an objective alone visible. Empty lists with no objective take no space.
+Show full counts above the composer. Start in numeric order. Group rows by `◐` in progress, `○` pending, then `✓` completed, ascending by number within each group. Restore directly into this order. Collapse to the first four rows, excluding heading and control. Expanding the example reveals `○ #6` then `✓ #1`. An added `#7` follows `#6` and precedes `#1`. Pin the active row while scrolling the rest. Dim completed rows, highlight the active row and expose status and number to assistive technology. Preserve an objective alone and release space on clear.
 
 超过四条时，点击 `more N 条` 展开全部，点击收起恢复折叠。展开后允许滚动，不能挤掉输入区。TUI 启用鼠标时支持点击，同时提供键盘操作，保留原显隐命令。切会话重置展开状态，同会话更新保留用户选择。窄屏按显示宽度裁切，验证中文和组合字符。复用主题和现有本地化约定。子代理区域独立。
 
@@ -83,10 +93,10 @@ With more than four tasks, activate the remaining count to expand the full scrol
 
 ## 验收与取舍 / Acceptance and tradeoffs
 
-- 先复现失败与竞态，再连线现有 Core、事件及历史，最后改两端显示。覆盖清空写失败、读失败、共享项目并发、重复和乱序、延迟历史、重启、切会话、权限变化、旧版互通及丢帧。真实 Gateway 连接验证两个订阅端与一个无权端。实际 Panel 和 TUI 验证 0、1、4、5、长列表、当前项在末尾、全完成、滚动、点击与键盘。
+- 先复现失败与竞态，再连线现有 Core、事件及历史，最后改两端显示。覆盖清空写失败、读失败、共享项目并发、重复和乱序、延迟历史、重启、切会话、权限变化、旧版互通及丢帧。真实 Gateway 连接验证两个订阅端与一个无权端。实际 Panel 和 TUI 验证 0、1、4、5、长列表、当前项原在末尾、执行中追加、重名、断线恢复编号、全完成、置顶滚动、点击与键盘。
 - 在同一机器上对 `f43154b5c9` 和候选版运行相同发布构建、相同输入的交错重复测量。分开报告清单写入、状态更新到可见、折叠选行和恢复。记录样本、原始日志、p50、p95、分配或字节数及错误率。新功能无旧基线时单列。比较相同职责范围的生产代码增删，测试和文档另计。100 倍和减半是验证目标，未达到就报告实值。
 - 删除被替代的重复选行、状态处理与临时桥接。`scratchpad_registry.rs` 中未被调用的 `persist` 别名和关联的 `allow(dead_code)` 也在清理范围。旧协议兼容代码必须有测试。校对 [功能索引](../../reference/FEATURE_LOCATOR.md) §3.13、§5.13、[子系统路由](../../reference/SUBSYSTEM_ROUTING.md) 及相关协议说明。具体类型名、同步原语、快捷键和测量工具由实施者按当前接口与实测选择。
 
-- Reproduce failure and race scenarios before wiring Core, events, history, and then both views. Cover failed clears and reads, concurrent shared writes, duplicates, reordering, late history, restart, session changes, permission changes, old peers, and dropped frames. Exercise two authorized subscribers and an unauthorized client against a real Gateway. Check both rendered clients with 0, 1, 4, 5, and many rows, the active step last, all complete, scrolling, clicks, and keyboard access.
+- Reproduce failure and race scenarios before wiring Core, events, history, and then both views. Cover failed clears and reads, concurrent shared writes, duplicates, reordering, late history, restart, session changes, permission changes, old peers, and dropped frames. Exercise two authorized subscribers and an unauthorized client against a real Gateway. Check both rendered clients with 0, 1, 4, 5, and many rows, the active step last in storage, additions during execution, duplicate labels, numbers after reconnect, all complete, pinned scrolling, clicks and keyboard access.
 - Compare `f43154b5c9` and the candidate on the same host with matched release builds, identical inputs, and interleaved repetitions. Report writes, update to visibility, window selection, and recovery separately. Record samples, raw logs, p50, p95, allocations or bytes, and errors. Separate new features without a baseline. Compare production lines for equivalent responsibilities. Count tests and docs separately. Report actual results against the 100× and 50% reduction goals.
 - Remove redundant selection, state handling, and temporary bridges. Remove the unused `persist` alias and its `allow(dead_code)` in `scratchpad_registry.rs`. Test retained compatibility paths. Update the feature locator sections 3.13 and 5.13, routing, and protocol references. Builders choose concrete type names, synchronization primitives, key bindings, and measurement tools based on the checkout and measurements.
