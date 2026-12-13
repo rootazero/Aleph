@@ -1287,6 +1287,8 @@ Core 就绪与桌面 IPC 一起建立。每代网络监听单独控制新请求�
 
 Core readiness follows Desktop IPC. Each network generation owns its admission, draining and withdrawal. Disabling ingress stops new connections, gives accepted HTTP requests up to three seconds to drain, and closes that generation's WebSockets with code 1001. A remote caller receives the disable RPC response before its connection closes. `GatewayStart`, `GatewayStop`, Cron and heartbeat follow the Core process lifecycle across network transitions.
 
+网络监听器发送的 `gateway.network.changed` 是全局刷新通知，载荷为 `null`。Panel 收到后按当前身份重新读取设置，读取仍需操作员权限。 / The listener broadcasts `gateway.network.changed` with a `null` payload. Panel refreshes settings under the current identity. Reading those settings still requires operator access.
+
 [Core lifecycle](../../src/gateway/server/mod.rs) · [Network listener](../../src/gateway/server/network_listener.rs) · [Live process replay](../../qa/gateway_network_live.py)
 
 ### Panel recovery / Panel 恢复
