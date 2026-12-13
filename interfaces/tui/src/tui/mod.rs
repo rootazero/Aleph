@@ -24,6 +24,7 @@ mod rpc_jobs;
 mod slash;
 mod text_selection;
 pub mod theme;
+mod console_font;
 mod tool_output;
 mod widgets;
 
