@@ -62,7 +62,7 @@ impl EnrollmentChallenge {
                 && super::proof::github_login(account)
                 && !scopes.is_empty()
                 && scopes.len() <= 32
-                && scopes.iter().all(valid)
+                && scopes.iter().all(|scope| super::proof::github_scope(scope))
                 && scopes.windows(2).all(|pair| pair[0] < pair[1]) =>
             {
                 ()

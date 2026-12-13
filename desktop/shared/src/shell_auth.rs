@@ -140,6 +140,16 @@ pub enum NativeProof {
 
 pub struct VerifiedAccount(NativeTarget);
 
+/// Read the authenticated service and OS credential store independently of CLI status.
+/// Never construct from tool arguments, events, or a WebView payload.
+pub struct GitHubReadback<'a> {
+    pub host: &'a str,
+    pub service_login: &'a str,
+    pub service_scopes: &'a [&'a str],
+    pub protected_profile: Option<[u8; 32]>,
+    pub plaintext_fallback: bool,
+}
+
 /// An unavailable or ambiguous read must never trigger a second external grant.
 pub enum Observation {
     Unknown,
@@ -254,23 +264,38 @@ impl NativeTarget {
                 host.as_str() == "github.com"
                     && proof::github_login(account.as_str())
                     && *profile_digest != [0; 32]
-                    && (1..=32).contains(&scopes.len())
+                    && proof::distinct_scopes(scopes.iter().map(TargetLabel::as_str), 32).is_some()
             }
             NativeRequest::Unlock { .. } => true,
         }
     }
 
-    pub fn account_proof(&self, private_status: &[u8]) -> Option<NativeProof> {
+    pub fn account_proof(
+        &self,
+        private_status: &[u8],
+        readback: &GitHubReadback<'_>,
+    ) -> Option<NativeProof> {
         let NativeRequest::GitHubLogin {
             host,
             account,
             scopes,
-            ..
+            profile_digest,
         } = &self.operation
         else {
             return None;
         };
-        if !self.valid() {
+        if !self.valid()
+            || readback.plaintext_fallback
+            || readback.protected_profile != Some(*profile_digest)
+            || readback.host != host.as_str()
+            || !readback
+                .service_login
+                .eq_ignore_ascii_case(account.as_str())
+        {
+            return None;
+        }
+        let grants = proof::distinct_scopes(readback.service_scopes.iter().copied(), 64)?;
+        if scopes.iter().any(|scope| !grants.contains(scope.as_str())) {
             return None;
         }
         let required: Vec<_> = scopes.iter().map(TargetLabel::as_str).collect();

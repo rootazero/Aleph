@@ -129,6 +129,27 @@ struct Account {
     _refresh_expiry: Option<DateTime<Utc>>,
 }
 
+pub(super) fn github_scope(scope: &str) -> bool {
+    scope.len() <= 64
+        && scope.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && scope
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_:-".contains(&c))
+}
+
+pub(super) fn distinct_scopes<'a>(
+    scopes: impl Iterator<Item = &'a str>,
+    limit: usize,
+) -> Option<std::collections::BTreeSet<&'a str>> {
+    let mut seen = std::collections::BTreeSet::new();
+    for scope in scopes {
+        if seen.len() == limit || !github_scope(scope) || !seen.insert(scope) {
+            return None;
+        }
+    }
+    (!seen.is_empty()).then_some(seen)
+}
+
 pub(super) fn github_login(account: &str) -> bool {
     !account.is_empty()
         && account.len() <= 39
@@ -159,7 +180,10 @@ pub fn verify_account(status: &[u8], host: &str, account: &str, required: &[&str
         && entry
             .token_expires_at
             .is_none_or(|expiry| expiry > Utc::now())
-        && required.iter().all(|wanted| {
-            !wanted.is_empty() && entry.scopes.split(',').any(|s| s.trim() == *wanted)
-        })
+        && distinct_scopes(required.iter().copied(), 32)
+            .zip(distinct_scopes(
+                entry.scopes.split(',').map(|s| s.trim_matches(' ')),
+                64,
+            ))
+            .is_some_and(|(required, reported)| required.is_subset(&reported))
 }
