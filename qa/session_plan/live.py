@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from run import gateway, session, rpc, turn
-from nsh_s2_shell.desktop_ipc import desktop_rpc, desktop_stream
+from nsh_s2_shell.desktop_ipc import desktop_rpc, desktop_stream, read_packet
 from websockets.sync.client import connect
 
 TOPIC = 'chat.plan.changed'
@@ -113,9 +113,7 @@ def without_live_events(endpoint, method, expected):
             body = json.dumps(dict(jsonrpc='2.0', id=request, method=name, params=params)).encode()
             stream.write(len(body).to_bytes(4, 'big') + body)
             stream.flush()
-            size = int.from_bytes(read(4), 'big')
-            assert 0 < size <= 8_388_608, size
-            frame = json.loads(read(size))
+            frame = read_packet(read, name, limit=8_388_608)
             assert frame.get('id') == request, frame
             return frame['result']
 
