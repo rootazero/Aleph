@@ -172,15 +172,30 @@ pub(super) fn github_login(account: &str) -> bool {
 /// Check the private output of gh auth status --active --no-refresh --json hosts.
 /// gh can exit successfully for an empty host map or a failed authentication check.
 pub fn verify_account(status: &[u8], host: &str, account: &str, required: &[&str]) -> bool {
-    if status.len() > 16384 || host != "github.com" || required.is_empty() || !github_login(account)
-    {
-        return false;
+    verified_account_expiry(status, host, account, required, None).is_some()
+}
+
+/// An absent outer value means verification failed. An absent inner value
+/// means gh reported no expiry. Parse the private report exactly once.
+pub(super) fn verified_account_expiry(
+    status: &[u8],
+    host: &str,
+    account: &str,
+    required: &[&str],
+    service: Option<&[&str]>,
+) -> Option<Option<DateTime<Utc>>> {
+    if status.len() > 16384 || host != "github.com" || !github_login(account) {
+        return None;
     }
-    let Ok(report) = serde_json::from_slice::<Report>(status) else {
-        return false;
-    };
+    let report = serde_json::from_slice::<Report>(status).ok()?;
     let [entry] = report.hosts.github;
-    entry.active
+    let reported = distinct_scopes(entry.scopes.split(',').map(|s| s.trim_matches(' ')), 64)?;
+    if let Some(service) = service {
+        if reported != distinct_scopes(service.iter().copied(), 64)? {
+            return None;
+        }
+    }
+    (entry.active
         && entry.state == "success"
         && entry.host == host
         && entry.login.eq_ignore_ascii_case(account)
@@ -188,10 +203,6 @@ pub fn verify_account(status: &[u8], host: &str, account: &str, required: &[&str
         && entry
             .token_expires_at
             .is_none_or(|expiry| expiry > Utc::now())
-        && distinct_scopes(required.iter().copied(), 32)
-            .zip(distinct_scopes(
-                entry.scopes.split(',').map(|s| s.trim_matches(' ')),
-                64,
-            ))
-            .is_some_and(|(required, reported)| required.is_subset(&reported))
+        && distinct_scopes(required.iter().copied(), 32)?.is_subset(&reported))
+    .then_some(entry.token_expires_at)
 }
