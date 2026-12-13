@@ -1,4 +1,4 @@
-import { cleanup, effect, Scroll, signal, Text, View, type Signal } from "nsh";
+import { cleanup, effect, Scroll, signal, Text, untracked, View, type Signal } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
 import { WorkbenchIcon } from "../../shell/WorkbenchIcon";
 import { PanelAction } from "../../ui";
@@ -99,7 +99,8 @@ export function ChatSessionOptions(props: {
 
   effect(() => {
     const request = ++generation;
-    if (opened()) void loadOptions(request);
+    // Loading can update the shared mode catalog. Track only whether the menu is open.
+    if (opened()) untracked(() => { void loadOptions(request); });
   });
 
   async function pick(value: string | null) {
