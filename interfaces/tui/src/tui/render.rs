@@ -42,8 +42,10 @@ fn vertical_budget(height: u16, input_h: u16, tasks_h: u16, agents_h: u16) -> (u
     let mut agents = u16::from(agents_h > 0).min(dock_budget.saturating_sub(tasks));
     let mut budget = avail - tasks - agents;
 
-    // The transcript keeps its comfortable size before the docks spend theirs
-    // on detail rows.
+    if tasks_h > 1 && budget > 1 {
+        tasks += 1;
+        budget -= 1;
+    }
     let mut chat = budget.min(CHAT_MIN_ROWS);
     budget -= chat;
 
@@ -288,89 +290,158 @@ mod tests {
         )
     }
 
-    #[test]
-    fn tasks_panel_three_rows_reaches_the_last_item() {
-        let mut term = Terminal::new(TestBackend::new(60, 3)).unwrap();
-        let mut state = new_state();
-        set_plan(&mut state, long_plan());
-        let draw = |frame: &mut Frame, state: &mut AppState| {
-            render_tasks_panel(frame, &state.plan, &mut state.tasks_panel, frame.area());
-        };
-        term.draw(|frame| draw(frame, &mut state)).unwrap();
-        assert!(buffer_text(&term).contains("more 19"));
-        state
-            .tasks_panel
-            .click(ratatui::layout::Position::new(3, 0));
-        term.draw(|frame| draw(frame, &mut state)).unwrap();
-        state.tasks_panel.scroll(30);
-        term.draw(|frame| draw(frame, &mut state)).unwrap();
-        let screen = buffer_text(&term);
-        assert!(
-            screen.contains("◐ #30") && screen.contains("✓ #1 step one"),
-            "{screen}"
-        );
+    fn checks() -> PlanSnapshot {
+        PlanSnapshot {
+            items: [4, 2, 3, 7, 1, 6, 5]
+                .into_iter()
+                .map(|n| PlanItem {
+                    text: format!("Check {n}"),
+                    number: std::num::NonZeroU32::new(n),
+                    status: match n {
+                        4 => PlanItemStatus::Completed,
+                        2 => PlanItemStatus::InProgress,
+                        _ => PlanItemStatus::Pending,
+                    },
+                })
+                .collect(),
+            ..plan()
+        }
+    }
+
+    fn exact_row(screen: &str, text: &str) -> u16 {
+        screen
+            .lines()
+            .position(|line| line.trim_end() == text)
+            .unwrap_or_else(|| panic!("missing row {text:?}\n{screen}")) as u16
     }
 
     #[test]
     fn tasks_panel_click() {
         use crossterm::event::{MouseButton, MouseEventKind::*};
-        let mut term = Terminal::new(TestBackend::new(60, 24)).unwrap();
+        let mut term = Terminal::new(TestBackend::new(120, 36)).unwrap();
         let mut state = new_state();
-        set_plan(&mut state, long_plan());
+        set_plan(&mut state, checks());
         let input = TextArea::default();
         term.draw(|f| render(f, &mut state, &input)).unwrap();
         let screen = buffer_text(&term);
-        assert!(screen.contains("Todos (1/21)"), "{screen}");
-        assert!(screen.replace(' ', "").contains("◐#30任务e\u{301}测试"));
-        assert!(screen.contains("○ #4 pending 4"));
-        assert!(!screen.contains("#5 pending"));
-        let y = screen
-            .lines()
-            .position(|line| line.contains("more 17"))
-            .unwrap() as u16;
+        let summary = "1/7  ◐ #2 Check 2  6 more";
+        let y = exact_row(&screen, summary);
+        assert_eq!(state.tasks_panel.area.height, 1);
+        assert!(!screen.contains("Check 1"));
         let click = Down(MouseButton::Left);
         state.mouse = false;
-        task_mouse(&mut state, click, 3, y);
+        task_mouse(&mut state, click, 19, y);
         state.mouse = true;
-        task_mouse(&mut state, click, 3, y + 1);
-        task_mouse(&mut state, click, 60, y);
-        let end = match state.locale() {
-            shared_ui_logic::transcript::Locale::Zh => 12,
-            shared_ui_logic::transcript::Locale::En => 9,
-        };
-        task_mouse(&mut state, click, end, y);
+        task_mouse(&mut state, click, 19, y + 1);
+        task_mouse(&mut state, click, 25, y);
         assert!(!state.tasks_panel.expanded);
+        task_mouse(&mut state, click, 19, y);
         term.draw(|f| render(f, &mut state, &input)).unwrap();
-        assert!(buffer_text(&term).contains("more 17"));
-        task_mouse(&mut state, click, 3, y);
-        term.draw(|f| render(f, &mut state, &input)).unwrap();
-        let expanded = state.tasks_panel.expanded;
-        assert!(expanded);
-        let label = match state.locale() {
-            shared_ui_logic::transcript::Locale::Zh => "收起",
-            shared_ui_logic::transcript::Locale::En => "collapse",
+        let header = match state.locale() {
+            // TestBackend pads the second cell of each wide character.
+            shared_ui_logic::transcript::Locale::Zh => "1/7  收 起",
+            shared_ui_logic::transcript::Locale::En => "1/7  Collapse",
         };
-        let row = &term.backend().buffer();
-        let mut x = 2;
-        for c in label.chars() {
-            assert_eq!(row[(x, y)].symbol(), c.to_string());
-            x += unicode_width::UnicodeWidthChar::width(c).unwrap() as u16;
-        }
+        let screen = buffer_text(&term);
+        let top = exact_row(&screen, header);
+        assert_eq!(screen.matches("Check 2").count(), 1);
+        let items: Vec<_> = screen
+            .lines()
+            .skip(usize::from(top) + 1)
+            .take(7)
+            .map(str::trim_end)
+            .collect();
+        assert_eq!(
+            items,
+            [
+                "○ #1 Check 1",
+                "◐ #2 Check 2",
+                "○ #3 Check 3",
+                "✓ #4 Check 4",
+                "○ #5 Check 5",
+                "○ #6 Check 6",
+                "○ #7 Check 7"
+            ]
+        );
         assert!(matches!(
             task_mouse(&mut state, ScrollDown, 3, y + 1),
             crate::tui::app::Action::ScrollDown(_)
         ));
-        for _ in 0..10 {
-            task_mouse(&mut state, ScrollDown, 3, y - 1);
+        task_mouse(&mut state, click, 5, top);
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        assert!(buffer_text(&term).contains(summary));
+    }
+
+    #[test]
+    fn tasks_panel_scrolls_every_item_on_a_short_terminal() {
+        use crossterm::event::MouseEventKind::{ScrollDown, ScrollUp};
+        let mut term = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        let mut state = new_state();
+        set_plan(&mut state, checks());
+        let request = state.agents.begin_snapshot();
+        state
+            .agents
+            .merge_snapshot("agent:s", request, vec![node("n1")]);
+        state.tasks_panel.expand(true);
+        state.mouse = true;
+        let input = TextArea::default();
+        for n in 1..=7 {
+            term.draw(|f| render(f, &mut state, &input)).unwrap();
+            let screen = buffer_text(&term);
+            assert!(screen.contains(&format!("#{n} Check {n}")), "{screen}");
+            assert!(screen.contains("Agents"));
+            if n > 2 {
+                assert!(!screen.contains("Check 2"));
+            }
+            let y = state.tasks_panel.area.y;
+            task_mouse(&mut state, if n == 7 { ScrollUp } else { ScrollDown }, 3, y);
         }
         term.draw(|f| render(f, &mut state, &input)).unwrap();
-        let screen = buffer_text(&term);
-        assert!(screen.contains("◐ #30"));
-        assert!(screen.contains("✓ #1 step one"));
-        assert!(!screen.contains("#2 pending"));
-        task_mouse(&mut state, click, 3, y);
+        exact_row(&buffer_text(&term), "○ #6 Check 6");
+    }
+
+    #[test]
+    fn tasks_panel_without_active_counts_all_items_and_append_keeps_expansion() {
+        use crossterm::event::{MouseButton, MouseEventKind::Down};
+        let mut term = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        let mut state = new_state();
+        state.mouse = true;
+        let mut p = plan();
+        p.items.pop();
+        set_plan(&mut state, p);
+        let input = TextArea::default();
         term.draw(|f| render(f, &mut state, &input)).unwrap();
-        assert!(buffer_text(&term).contains("more 17"));
+        let screen = buffer_text(&term);
+        let y = exact_row(&screen, "1/1  1 more");
+        assert!(!screen.contains("step one"));
+        task_mouse(&mut state, Down(MouseButton::Left), 5, y);
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        assert!(buffer_text(&term).contains("✓ #1 step one"));
+        set_plan(&mut state, plan());
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        assert!(buffer_text(&term).contains("✓ #1 step one"));
+        state.tasks_panel.scroll(1);
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        assert!(buffer_text(&term).contains("◐ #2 step two"));
+    }
+
+    #[test]
+    fn tasks_panel_single_active_summary_is_clickable() {
+        use crossterm::event::{MouseButton, MouseEventKind::Down};
+        let mut term = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        let mut state = new_state();
+        state.mouse = true;
+        let mut p = plan();
+        p.items.remove(0);
+        set_plan(&mut state, p);
+        let input = TextArea::default();
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        let screen = buffer_text(&term);
+        let y = exact_row(&screen, "0/1  ◐ #1 step two");
+        task_mouse(&mut state, Down(MouseButton::Left), 10, y);
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        assert_eq!(state.tasks_panel.area.height, 2);
+        exact_row(&buffer_text(&term), "◐ #1 step two");
     }
 
     #[test]
@@ -401,16 +472,31 @@ mod tests {
     #[test]
     fn tasks_panel_shrink() {
         let mut state = new_state();
-        set_plan(&mut state, long_plan());
-        state.tasks_panel.expand(true);
+        let mut p = long_plan();
+        p.items.last_mut().unwrap().text.push_str(&"长".repeat(30));
+        set_plan(&mut state, p);
         let mut input = TextArea::default();
         input.insert_str("draft");
-        let mut term = Terminal::new(TestBackend::new(17, 18)).unwrap();
+        let mut term = Terminal::new(TestBackend::new(40, 12)).unwrap();
         term.draw(|f| render(f, &mut state, &input)).unwrap();
         let screen = buffer_text(&term);
         assert!(screen.replace(' ', "").contains("任务e\u{301}"), "{screen}");
-        state.tasks_panel.scroll(15);
-        assert!(state.tasks_panel.offset > 0);
+        assert!(screen.contains("…  20 more"));
+        state.mouse = true;
+        let y = state.tasks_panel.area.y;
+        task_mouse(
+            &mut state,
+            crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            38,
+            y,
+        );
+        let mut term = Terminal::new(TestBackend::new(17, 18)).unwrap();
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        state.tasks_panel.scroll(30);
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        let screen = buffer_text(&term);
+        assert!(screen.contains("◐ #30"));
+        assert!(!screen.contains("✓ #1 step one"));
         let mut term = Terminal::new(TestBackend::new(17, 10)).unwrap();
         term.draw(|f| render(f, &mut state, &input)).unwrap();
         let composer = layout(term.backend().buffer().area, &state, &input)[3];
@@ -418,10 +504,10 @@ mod tests {
         assert!(buffer_text(&term).contains("draft"));
         set_plan(&mut state, plan());
         term.draw(|f| render(f, &mut state, &input)).unwrap();
-        let offset = state.tasks_panel.offset;
-        assert_eq!(offset, 0);
-        assert!(state.tasks_panel.expanded);
-        state.mouse = true;
+        exact_row(&buffer_text(&term), "◐ #2 step two");
+        state.tasks_panel.scroll(-1);
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        exact_row(&buffer_text(&term), "✓ #1 step one");
         let last = state.tasks_panel.area.bottom() - 1;
         task_mouse(
             &mut state,
@@ -433,7 +519,7 @@ mod tests {
         state.tasks_panel_visible = false;
         term.draw(|f| render(f, &mut state, &input)).unwrap();
         assert!(state.tasks_panel.area.is_empty());
-        assert!(!buffer_text(&term).contains("Todos"));
+        assert!(!buffer_text(&term).contains("1/2"));
         state.switch_session("other");
         assert!(!state.tasks_panel.expanded);
     }
@@ -518,7 +604,7 @@ mod tests {
         term.draw(|f| render(f, &mut state, &textarea)).unwrap();
         let screen = buffer_text(&term);
         assert!(
-            screen.contains("Todos (1/2)"),
+            screen.contains("1/2  ◐ #2 step two  1 more"),
             "the plan status row is gone:\n{screen}"
         );
         assert!(

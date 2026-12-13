@@ -83,9 +83,11 @@ fn handle_mouse_event(state: &mut AppState, m: MouseEvent) -> Action {
         && matches!(state.focus, Focus::Input | Focus::Chat)
         && state.tasks_panel.area.contains(point)
     {
+        let page = state.tasks_panel.area.height.saturating_sub(1);
+        let step = (WHEEL_LINES as isize).min(page as isize);
         match m.kind {
-            MouseEventKind::ScrollUp => state.tasks_panel.scroll(-(WHEEL_LINES as isize)),
-            MouseEventKind::ScrollDown => state.tasks_panel.scroll(WHEEL_LINES as isize),
+            MouseEventKind::ScrollUp => state.tasks_panel.scroll(-step),
+            MouseEventKind::ScrollDown => state.tasks_panel.scroll(step),
             MouseEventKind::Down(MouseButton::Left) => state.tasks_panel.click(point),
             _ => {}
         }
