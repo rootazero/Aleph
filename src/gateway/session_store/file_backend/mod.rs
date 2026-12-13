@@ -884,6 +884,13 @@ impl SessionStore for FileSessionStore {
 
     async fn delete_session(&self, key: &SessionKey) -> Result<DeleteResult, SessionStoreError> {
         let key_str = key.to_key_string();
+        // Keep the key reserved until the archive move completes.
+        let mut scratchpad =
+            crate::builtin_tools::scratchpad_registry::purge_session_scratchpad(&key_str)
+                .await
+                .map_err(|e| {
+                    SessionStoreError::DatabaseError(format!("Failed to unbind scratchpad: {e}"))
+                })?;
         let mut permit = self.metadata_locks.acquire(&key_str).await;
         self.transcript_indexes.invalidate(&key_str);
         let dir = self.session_dir(&key_str);
@@ -921,13 +928,14 @@ impl SessionStore for FileSessionStore {
             let target = archive_dir.clone();
             // A blocking rename can outlive the RPC future. The closure owns
             // the permit until the filesystem operation has actually returned.
-            let (held, renamed) = tokio::task::spawn_blocking(move || {
+            let (held, reserved, renamed) = tokio::task::spawn_blocking(move || {
                 let renamed = std::fs::rename(source, target);
-                (permit, renamed)
+                (permit, scratchpad, renamed)
             })
             .await
             .map_err(|e| SessionStoreError::DatabaseError(format!("Archive rename task: {e}")))?;
             permit = held;
+            scratchpad = reserved;
             match renamed {
                 Ok(()) => break,
                 Err(error) => match archive_rename_failure(&error, archive_dir.exists()) {
