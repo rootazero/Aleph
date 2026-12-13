@@ -57,6 +57,10 @@ Parse queries and target-specific changes in shared Rust preferences. Retain Des
 | 同机 TUI / Local TUI | 两端。聊天仍走现有 Gateway。跨端需验证本机同用户实例身份，结合现有本地 IPC 与连接实例信息，不能只相信环回地址。 / Both targets when the local same-user instance matches the connection. Keep Gateway chat. A loopback URL alone gives no authority. |
 | Web、远程、身份无法确认 / Web, remote, or uncertain | 只读写本端。Web 的 `desktop` 指当前浏览器 Panel。远程 Desktop 的 `desktop` 指本地窗口，TUI 的 `tui` 指当前终端。 / Current target only. Web edits the browser Panel. Remote Desktop edits its local UI. TUI edits its own local preferences. |
 
+用户确认，同一台机器上使用相同 Aleph 用户目录的同类原生窗口共享设置。远程 Desktop 的本端修改会同步给本机其他 Desktop 窗口。TUI 同理。连接目标决定能否跨端操作，不参与本机偏好的存储键。Web 仍以浏览器的存储范围为界。
+
+The user confirmed that native windows of the same kind sharing one local Aleph home share changes even when connected to different servers. Connection targets limit cross-client operations. They do not partition local settings. Browser storage keeps its existing scope.
+
 每次操作在原生边界复核范围。目标切换或断线时丢弃旧连接的待处理跨端请求。浏览器不得读取本机偏好文件、枚举对端主题或发送远程配置补丁。外观属于用户界面偏好。当前没有对 Agent 或其他系统开放的管理操作。复用现有宿主能力声明和调用白名单。将来若需外部发现和管理，须走 Capability 契约。Gateway 网络能力关闭时本机 Desktop 仍可启动并设置外观。
 
 Check scope at the native boundary. Invalidate queued cross-client edits on disconnect or target changes. Keep browser storage local. Expose no remote config patch, agent command, or peer listing. Use the existing host capability declarations and allowlist. External management would require a Capability contract. Desktop must start and edit preferences with Gateway networking disabled.
@@ -77,6 +81,14 @@ Extend `applyPrefs`, the native scale handlers, and Web host. Verify inheritance
 TUI 默认不发字体指令。宿主按字体和字号分别报告可热切换、需重开或不可控制。只有能验证作用域和恢复条件的适配器才允许热切换。首个启动参数适配目标为本机 Linux foot。提供显式重开操作，使用单窗口参数和现有会话恢复路径，禁止自动关掉旧窗口或在参数中传凭据。仅在能保留未指定字段时应用单项。SSH、复用器、未知终端或无法保留另一字段时，保存并说明限制。按相同标准评估 macOS 和 Windows，逐平台列出验证结果。不得把仅通过配置解析的终端标为已渲染。
 
 The TUI sends no font overrides by default. Report live, reopen-required, or unavailable per field. Require scoped, reversible host support for live changes. Start with single-window launch arguments for Linux foot. An explicit reopen action preserves the session and the old window. Never pass credentials in arguments. Preserve unspecified fields or report the limitation. Save preferences with an explanation on unsupported hosts, SSH, or multiplexers. Apply the same checks on macOS and Windows. Config parsing alone proves no rendering claim.
+
+## 审阅后的设计取舍 / Proposed decisions after review
+
+以下三项由设计者提出，供批准时核对。
+
+- Desktop 固定字号以正文为基准。标题、标签和元信息保持比例，显式固定大小的图标保持原尺寸。验收时比较同屏正文和小字的实际排版。 / Use body text as the Desktop point-size reference. Preserve heading and caption ratios and fixed icon sizes. Verify body and caption layout together.
+- 先验证锁定的 NSH 0.8。优先复用现有主题、样式和宿主接口。当前范围允许修改 Aleph 自有适配层。若平台无法实现某个值，明确返回不支持并保留原有效果，记录未达标项和最小复现。升级 NSH 或修改其第三方源码需另行评估。Windows 本地 IPC 继续遵循现有 Named Pipe 验收门槛。 / Test pinned NSH 0.8 first. Extend Aleph adapters within scope. Report unsupported values and retain the prior rendering with a reproducer for any gap. Assess NSH upgrades or upstream patches separately. Keep the existing Windows Named Pipe acceptance gate.
+- `ALEPH_TUI_THEME` 只影响启动选择。启动后的显式主题命令或更新的主题提交覆盖启动值。字号变更、重读同一版本和焦点恢复不修改主题。再次启动时重新评估环境变量。 / Evaluate `ALEPH_TUI_THEME` at startup. Later explicit theme commands and newer theme selections take effect. Font-only writes, duplicate notifications, and focus refreshes preserve the active theme. Reevaluate the environment on restart.
 
 ## 验收与清理 / Acceptance and cleanup
 
