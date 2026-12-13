@@ -6697,15 +6697,22 @@ test("MCP settings keep rejected edits and reconcile an uncertain save", async (
   let server = { id: "fixture", name: "Fixture MCP", command: "fixture", args: ["a b", ""], enabled: false };
   let completeStaleRead: (value: { servers: Array<typeof server> }) => void = () => {};
   const staleRead = new Promise<{ servers: Array<typeof server> }>(resolve => { completeStaleRead = resolve; });
-  let reads = 0;
+  let holdNextRead: (() => void) | undefined;
+  let observeCapabilityRefresh: (() => void) | undefined;
   let writes = 0;
   const base = gateway({
-    "mcp_config.list": () => ++reads === 2 ? staleRead : { servers: [server] },
+    "mcp_config.list": () => {
+      if (!holdNextRead) return { servers: [server] };
+      holdNextRead();
+      holdNextRead = undefined;
+      return staleRead;
+    },
     "mcp_config.get": () => ({ server }),
   });
-  const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
+  const app = await openPanel({ platform: "web", width: 390, height: 844, clock: {}, host: { handlers: {
     ...base,
     "aleph.rpc": (call: { method: string; params: unknown }) => {
+      if (call.method === "capabilities.settings.list") observeCapabilityRefresh?.();
       if (call.method !== "mcp_config.update") return base["aleph.rpc"](call);
       if (++writes === 1) return { error: { code: -32602, message: "Fixture rejected the definition" } };
       server = { ...server, name: "Committed fixture", command: "committed-fixture" };
@@ -6720,13 +6727,25 @@ test("MCP settings keep rejected edits and reconcile an uncertain save", async (
   expect(app.shows("Edit Fixture MCP")).toBe(true);
   await app.press("Save MCP server");
   await app.waitFor("The MCP change may have reached the Gateway. Refresh to check the saved state.");
+  const nextCapabilityRefresh = () => new Promise<void>(resolve => { observeCapabilityRefresh = resolve; });
+  const staleReadStarted = new Promise<void>(resolve => { holdNextRead = resolve; });
+  const staleEventDelivered = Promise.all([staleReadStarted, nextCapabilityRefresh()]);
   const staleEvent = app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 1 } });
-  await app.waitUntil(() => rpcCalls(app, "mcp_config.list") === 2);
-  const newestEvent = app.host.send("aleph.event", { topic: "config.changed", data: {} });
-  await newestEvent;
-  completeStaleRead({ servers: [{ ...server, name: "Stale fixture" }] });
-  await staleEvent;
+  let newestEvent: Promise<void> | undefined;
+  try {
+    expect(await Promise.race([staleEventDelivered.then(() => true), staleEvent.then(() => false)])).toBe(true);
+    // Both settings models receive config.changed. The capability request witnesses delivery
+    // while the MCP list is still held and its refresh is queued behind that read.
+    const newestEventDelivered = nextCapabilityRefresh();
+    newestEvent = app.host.send("aleph.event", { topic: "config.changed", data: {} });
+    expect(await Promise.race([newestEventDelivered.then(() => true), newestEvent.then(() => false)])).toBe(true);
+    expect(rpcCalls(app, "mcp_config.list")).toBe(2);
+  } finally {
+    completeStaleRead({ servers: [{ ...server, name: "Stale fixture" }] });
+    await Promise.all([staleEvent, newestEvent]);
+  }
   await app.waitFor("Committed fixture");
+  expect(rpcCalls(app, "mcp_config.list")).toBe(3);
   expect(app.shows("Stale fixture")).toBe(false);
   expect(app.shows("Edit Fixture MCP")).toBe(false);
   const writesReceived = rpcParams(app, "mcp_config.update");
@@ -12540,38 +12559,46 @@ test("context separates sent prompt, pre-trim skill and estimated tool results",
 });
 
 test("Context restores trigger focus and ignores replies after closing or changing conversation", async () => {
-  const replies: ((result: unknown) => void)[] = [];
-  const { handlers } = chatGateway({ "context.breakdown": () => new Promise((resolve) => { replies.push(resolve); }) });
-  const app = await openChat(handlers);
   const result = { session_key: "s-1", turn: 7, dynamic_bytes_sent: 0, layers: [], tools: [],
     messages: { tool_results: 0, reasoning: 0, other: 0 } };
-  const waitRequest = (count: number) => app.waitUntil(() => replies.length === count);
-  const close = async () => {
-    await app.press("Close Context");
-    await app.waitFor("Close Context", { state: "gone" });
+  const replies: (() => void)[] = [];
+  let observeRequest: (() => void) | undefined;
+  const { handlers } = chatGateway({ "context.breakdown": () => new Promise((resolve) => {
+    replies.push(() => resolve(result));
+    observeRequest?.();
+  }) });
+  const app = await openChat(handlers);
+  // The app's action promises wait for quiescence, which can depend on the held RPC.
+  // Observe the rendered state without draining the app's tasks.
+  const waitForView = async (label: string, visible: boolean) => {
+    const deadline = Date.now() + 5000;
+    while (app.shows(label) !== visible) {
+      if (Date.now() >= deadline) throw new Error(`Expected ${label} to be ${visible ? "shown" : "gone"}`);
+      await new Promise(resolve => setTimeout(resolve, 16));
+    }
   };
-  const opened = app.press("label:Context");
-  try {
-    await waitRequest(1);
-    await close();
-    replies[0](result);
-    await opened;
-    const reopened = app.keyboard.press("enter");
-    await waitRequest(2);
-    await close();
-    replies[1](result);
-    await reopened;
-    const beforeSwitch = app.keyboard.press("enter");
-    await waitRequest(3);
-    await app.press("label:Start new conversation");
-    await app.waitFor("Close Context", { state: "gone" });
-    replies[2](result);
-    await beforeSwitch;
-  } finally {
-    for (const reply of replies) reply(result);
-    await opened;
-  }
-  expect(app.shows("Last measured request · turn 7")).toBe(false);
+  const discardPendingContext = async (open: () => Promise<void>, dismiss: () => Promise<void>, switched = false) => {
+    const requested = new Promise<boolean>(resolve => { observeRequest = () => resolve(true); });
+    const opening = open();
+    let dismissing: Promise<void> | undefined;
+    try {
+      expect(await Promise.race([requested, opening.then(() => false)])).toBe(true);
+      await waitForView("Close Context", true);
+      dismissing = dismiss();
+      await waitForView("Close Context", false);
+      if (switched) await waitForView("Earlier answer", false);
+    } finally {
+      observeRequest = undefined;
+      for (const reply of replies.splice(0)) reply();
+      await Promise.all([opening, dismissing]);
+    }
+    expect(app.shows("Last measured request · turn 7")).toBe(false);
+  };
+  const close = () => app.press("Close Context");
+  const reopenWithKeyboard = () => app.keyboard.press("enter");
+  await discardPendingContext(() => app.press("label:Context"), close);
+  await discardPendingContext(reopenWithKeyboard, close);
+  await discardPendingContext(reopenWithKeyboard, () => app.press("label:Start new conversation"), true);
   expect(rpcParams(app, "context.breakdown")).toEqual(Array.from({ length: 3 }, () => ({ session_key: "s-1" })));
 });
 
