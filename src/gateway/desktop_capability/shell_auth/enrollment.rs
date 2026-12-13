@@ -25,12 +25,12 @@ use std::time::Duration;
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod wire;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use wire::admit_local_enrollment;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub(crate) async fn admit_local_enrollment(
     _store: Arc<SecurityStore>,
     _endpoint: aleph_desktop::shell_auth::identity::LocalEndpoint<'_>,

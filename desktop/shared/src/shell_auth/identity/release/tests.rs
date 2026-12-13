@@ -1,6 +1,6 @@
 use super::*;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn enrollment_rejects_same_process_on_both_ends_before_any_exchange() {
     use crate::shell_auth::enrollment::{
