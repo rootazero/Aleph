@@ -159,6 +159,10 @@ def diagnostics(path, mounted, *, legacy=False):
             metrics[prefix + '_hold'].append(before - acquired)
             metrics[prefix + '_hits'].append(inspected)
         if modern and case != 'writer':
+            # The channel catalog also contains the unfiltered root declaration.
+            scan_size = CASES['channels'] + 1 if case == 'channels' else matrix['dense/rows'][index_in_case]
+            if inspected != scan_size or any(events[j][8] != 1 for j in range(len(events) - 1)):
+                raise ValueError(f'{path}: incorrect registry inspection count {case} {i}')
             validate_spans(spans[case, i], start, end, ['describe', 'encode'])
             a, b, _ = spans[case, i]['describe']
             if (b - a > matrix[f'{case}/describe'][index_in_case]
@@ -213,6 +217,13 @@ def diagnostics(path, mounted, *, legacy=False):
                     continue
                 metrics[f'{case}/stage_{stage}{suffix}'].append(value)
     if modern and 'reader/window' in matrix:
+        initial = matrix['during_write/committed_revision'][0] - SAMPLES.start - 1
+        for i in SAMPLES:
+            if locks['reader', i][0][1] == locks['reader2', i][0][1]:
+                raise ValueError(f'{path}: readers share a thread {i}')
+            for case in ('dense', 'sparse', 'empty', 'reader', 'reader2'):
+                if any(event[7] != initial for event in locks[case, i].values()):
+                    raise ValueError(f'{path}: unexpected pre-write revision {case} {i}')
         for case, peer, phase in [('reader', 'reader2', 'describe'), ('during_write', 'writer', 'call')]:
             for index, i in enumerate(SAMPLES):
                 a, b, _ = spans[case, i]['describe']

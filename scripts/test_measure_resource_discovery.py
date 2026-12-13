@@ -169,10 +169,12 @@ class Measurement(unittest.TestCase):
             for case, count in timing.CASES.items():
                 rev = i + 2 if case == 'during_write' else 1
                 size = 123 + 1000 * (len(str(rev)) - 1) if count == 1000 else 123
+                thread = 'peer' if case == 'reader2' else 'r'
+                inspected = 129 if case == 'channels' else 1000
                 lines.extend([
                     f'DISCOVERY,{case},{i},{count},{size},10,1',
-                    f'LOCK,{case},{i},1:r,0,browser,21,22,23,24,25,{rev},1,0,0,0,32',
-                    f'LOCK,{case},{i},1:r,1,scan,21,26,27,28,29,{rev},1000,0,0,0,32',
+                    f'LOCK,{case},{i},1:{thread},0,browser,21,22,23,24,25,{rev},1,0,0,0,32',
+                    f'LOCK,{case},{i},1:{thread},1,scan,21,26,27,28,29,{rev},{inspected},0,0,0,32',
                     f'SPAN,{case},{i},0,describe,21,31,0,0,0,0',
                     f'SPAN,{case},{i},1,encode,31,32,0,0,0,0',
                 ])
@@ -193,13 +195,18 @@ class Measurement(unittest.TestCase):
             path.write_text('\n'.join(line for line in lines if not line.startswith('RACE,')))
             with self.subTest('all races removed'), self.assertRaisesRegex(ValueError, 'missing.*race'):
                 diagnostics(path, False)
-            for before, after in [('RACE,during_write,5,7,7,30', 'RACE,during_write,5,7,7,18'),
+            for before, after in [('1:peer,', '1:r,'),
+                                  ('1:peer,1,scan,21,26,27,28,29,1,', '1:peer,1,scan,21,26,27,28,29,999,'),
+                                  ('29,1,1000,', '29,1,0,'), ('29,1,129,', '29,1,128,'),
+                                  ('RACE,during_write,5,7,7,30', 'RACE,during_write,5,7,7,18'),
                                   ('dense,5,1000,123,10,1', 'dense,5,1000,123,1,1'),
                                   ('dense,5,1000,123,10,1', 'dense,5,1000,123,10,0'),
                                   ('tokens,33,34,0,0,1,16', 'tokens,33,34,0,0,0,0'),
                                   ('0,build', '1,build'), ('1:w', '2:w'), ('1,scan,21', '2,scan,21')]:
                 with self.subTest(before=before), self.assertRaises(ValueError):
-                    path.write_text(text.replace(before, after, 1))
+                    mutant = text.replace(before, after, -1 if before == '1:peer,' else 1)
+                    self.assertNotEqual(text, mutant)
+                    path.write_text(mutant)
                     diagnostics(path, False)
 
     def test_impossible_writer_intervals(self):
