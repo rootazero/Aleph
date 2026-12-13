@@ -82,6 +82,11 @@ def native_panel(root, work, out):
                     return labels
                 time.sleep(.15)
         try:
+            deadline = time.monotonic() + 20
+            while not desktop.main_window(proc.pid):
+                if proc.poll() is not None or time.monotonic() > deadline:
+                    raise AssertionError('Native Panel did not open, see desktop.log')
+                time.sleep(.15)
             yield wait
         finally:
             proc.terminate()
@@ -98,6 +103,8 @@ def verify(root, out):
     tui = Path(os.getenv('SESSION_PLAN_TUI', release / 'aleph-tui'))
     ready = out / 'web-ready'
     ready.unlink(missing_ok=True)
+    appended = out / 'web-appended'
+    appended.unlink(missing_ok=True)
     with gateway(release / 'aleph-server', out, dual=True, web=web) as (url, work, script), \
             (out / 'frames.jsonl').open('w') as frames:
         key, _ = turn(url, script, [plan(6)], 'taskBoard', frames)
@@ -127,9 +134,19 @@ def verify(root, out):
                 tmux('send-keys', '/todo collapse', 'Enter')
                 tmux('resize-window', '-x', '40', '-y', '12')
                 screen(tmux, out, 'narrow', lambda s: re.search(r'1/7 +◐ #2 Check 2 +6 more', s))
-                assert panel.wait(timeout=30) == 0
+                deadline = time.monotonic() + 20
+                while not appended.exists():
+                    if panel.poll() is not None or time.monotonic() > deadline:
+                        raise AssertionError('Web did not show the appended task')
+                    time.sleep(.1)
+                tmux('send-keys', 'keep-draft')
+                screen(tmux, out, 'draft', lambda s: 'keep-draft' in s and '1/7' in s)
+                turn(url, script, [dict(action='clear')], 'clearBoard', frames, key)
+                screen(tmux, out, 'cleared', lambda s: 'keep-draft' in s and '1/7' not in s)
+                assert panel.wait(timeout=35) == 0
             finally:
                 if panel.poll() is None:
                     panel.terminate()
                     panel.wait(timeout=10)
-    return {'views': ['desktop-ipc', 'web', 'tui'], 'appended': True}
+    return {'views': ['desktop-ipc', 'web', 'tui'], 'appended': True,
+            'keyboard_collapse': True, 'draft_after_clear': ['web', 'tui']}

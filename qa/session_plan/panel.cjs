@@ -20,6 +20,9 @@ async function verify() {
     await chat.click();
     for (const label of ['1/6', '◐ #2 Check 2', '5 more']) await expect(text(label)).toBeVisible();
     await expect(text('Check 1')).toHaveCount(0);
+    const composer = page.getByPlaceholder('发送消息…', { exact: true });
+    const draft = '检查草稿 #2';
+    await composer.fill(draft);
     await capture('web-closed');
     await text('5 more').click();
     await expect(text('Check 6')).toBeAttached();
@@ -28,13 +31,20 @@ async function verify() {
     fs.writeFileSync(out + '/web-ready', '6');
     await expect(text('1/7')).toBeVisible({ timeout: 50000 });
     await ordered(7);
-    await text('收起').click();
+    await expect(composer).toHaveValue(draft);
+    const collapse = page.getByRole('button', { name: '收起任务', exact: true });
+    await collapse.press('Enter');
     await expect(text('6 more')).toBeVisible();
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(text('◐ #2 Check 2')).toBeVisible();
     await text('◐ #2 Check 2').click();
     await expect(text('Check 1')).toBeVisible();
+    await expect(composer).toHaveValue(draft);
     await capture('web-narrow');
+    fs.writeFileSync(out + '/web-appended', '7');
+    await expect(text('1/7')).toHaveCount(0, { timeout: 30000 });
+    await expect(composer).toHaveValue(draft);
+    await capture('web-cleared');
   } finally {
     fs.writeFileSync(out + '/panel.txt', await page.locator('body').innerText());
     await capture('panel');
