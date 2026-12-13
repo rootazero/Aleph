@@ -79,12 +79,49 @@ class PairedMeasurements(unittest.TestCase):
         self.assertEqual(after['items'][2]['status'], 'in_progress')
         self.assertNotEqual(digest, screen_input(1000)[2])
 
+    def test_empty_history_probe(self):
+        from contextlib import nullcontext
+        from unittest.mock import patch
+        from diagnose import exercise
+
+        def response(*args, sizes):
+            sizes.append('{}')
+            return {'plan': None, 'plan_stamp': {'revision': '1'}}
+
+        def send(*args, meta):
+            meta.update(run_id='run', tool_id='id')
+            return 'key', [({'success': True}, 42, 2)]
+
+        with patch('diagnose.session', return_value=nullcontext()), patch('diagnose.rpc', response), \
+                patch('diagnose.turn', send):
+            empty, = exercise(('url', None, []), 2, '0')
+        self.assertEqual((empty['case'], empty['workload']), ('0', 'first'))
+
     def test_stage_overlap(self):
         from stages import exclusive_ns
         self.assertEqual(exclusive_ns((0, 100), [(10, 50), (40, 70)]), 40)
         for children in [[(10, 101)], [(30, 20)], [(-1, 1)]]:
             with self.assertRaises(ValueError):
                 exclusive_ns((0, 100), children)
+
+    def test_parallel_publish_is_not_attributed(self):
+        from stages import decode_spans
+        rows = decode_spans(['event_value 20 30 1 2 0', 'publish 10 40 1 2 0',
+                             'publish 0 50 2 4 0', 'event_json 51 53 0 0 0'], {})
+        self.assertEqual([r['self_ns'] for r in rows], [10, 30, 50, 2])
+        self.assertEqual(rows[0]['unlinked'], 'ambiguous')
+        self.assertEqual(rows[3]['unlinked'], 'outside')
+
+    def test_span_identity(self):
+        from stages import decode_spans
+        rows = decode_spans(['decode_new 10 80 9 91 32', 'latch 30 60 8 80 0',
+                             'write_hold 0 100 11 130 0', 'commit 0 101 11 130 0'], {'run': 'r'})
+        self.assertEqual(rows[2]['self_ns'], 30)
+        self.assertEqual(rows[0]['parent'], 'write_hold')
+        self.assertIsNone(rows[1]['parent'])
+        self.assertEqual(rows[0]['run'], 'r')
+        with self.assertRaises(ValueError):
+            decode_spans(['markdown 10 11 2 3 4'], {})
 
     def test_control_units(self):
         from experiment import freeze, compare, require_control
