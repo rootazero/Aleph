@@ -107,7 +107,11 @@ def summary(runs, search=False):
             ("all", lambda r: True),
             ("auto", lambda r: r["eligible"]),
             ("fixed", lambda r: not r["eligible"]),
-            ("first", lambda r: r["turn"] == 1 and not r["session"]),
+            ("first", lambda r: r["eligible"] and r["turn"] == 1 and not r["session"]),
+            (
+                "new_session",
+                lambda r: r["eligible"] and r["turn"] == 1 and r["session"],
+            ),
             ("later_auto", lambda r: r["turn"] != 1 and r["eligible"]),
         ]:
             result[key] = compare(select(pred))

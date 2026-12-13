@@ -18,6 +18,12 @@ def unique(items, key):
 
 
 def pair_runs(runs):
+    binaries = {}
+    runs = list(runs)
+    for run in runs:
+        side, digest = run["side"], run.get("exe")
+        if binaries.setdefault(side, digest) != digest:
+            raise ValueError(f"Inconsistent {side} executable in group {run['group']}")
     sides = unique((r for r in runs if r["group"]), lambda r: (r["group"], r["side"]))
     pairs, failed = {}, []
     for group in sorted({k[0] for k in sides}):

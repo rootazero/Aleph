@@ -28,9 +28,9 @@
 由 `src/gateway/execution_engine/run_loop/inner.rs` 推进本请求的 core 集——它注册于 schema 快照**之后**（collapsed-but-unsnapshotted
 类第三成员，见 `default_core_tools` 不变量注释），折叠它会让模型被指向一次必然 miss 的快照查询。
 
-[工具搜索](../../src/tools/tool_search.rs)保留本轮可见的文档，第一次收到可分词的查询才构建 BM25 索引。同一工具实例可重复使用索引。搜索在返回命中前检查取消并提升命中项的可见性。取消不会撤销其他调用的提升。后续派发仍执行权限、审批和沙箱检查。
+[工具搜索](../../src/tools/tool_search.rs)使用本轮工具注册表快照，包含尚未向模型披露的延迟工具，检索前不按允许、拒绝或健康状态过滤。第一次收到可分词的查询才构建 BM25 索引。同一工具实例可重复使用索引。搜索在返回命中前检查取消并提升命中项的可见性。取消不会撤销其他调用的提升。后续派发仍执行权限、审批和沙箱检查。
 
-Tool search retains this turn’s visible documents and builds its BM25 index on the first tokenizable query. Further queries on that instance reuse it. Search checks cancellation before promoting hits for disclosure. Cancellation does not undo another call’s promotions. Dispatch still enforces permissions, approvals and sandbox checks.
+Tool search indexes the per-turn registry snapshot, including deferred tools. It builds the BM25 index on the first tokenizable query. Search does not prefilter by allow lists, deny lists or health. Further queries on that instance reuse it. Search checks cancellation before promoting hits for disclosure. Cancellation does not undo another call’s promotions. Dispatch still enforces permissions, approvals and sandbox checks.
 
 ## 2. 红线定位 (Redline Position)
 

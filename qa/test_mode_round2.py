@@ -114,6 +114,19 @@ class PairedRuns(unittest.TestCase):
         with self.assertRaises(ValueError):
             pair_runs([a])
 
+    def test_rejects_changed_executable_across_measurement_batches(self):
+        first = [run(1, "control", [10], exe="a"), run(1, "candidate", [9], exe="b")]
+        for digest in ("rebuilt", None):
+            later = [
+                run(2, "control", [8], exe="a"),
+                run(2, "candidate", [7], exe=digest),
+            ]
+            with (
+                self.subTest(digest=digest),
+                self.assertRaisesRegex(ValueError, "candidate"),
+            ):
+                pair_runs(first + later)
+
     def test_rejects_changed_tool_view_or_search_output(self):
         for key in ("inventory", "schema", "hits", "saved"):
             with self.subTest(field=key):
@@ -138,6 +151,24 @@ class PairedRuns(unittest.TestCase):
         self.assertEqual(result["control"]["p95"], 2000)
         self.assertEqual(result["ci"]["p95"], [-1000, -1000])
         self.assertEqual(result["ci"]["median"], [-501, -501])
+
+    def test_fresh_session_first_turns_complete_the_auto_partition(self):
+        samples = []
+        for side in ["control", "candidate"]:
+            sample = run(1, side, [30, 12, 10, 20, 11, 9])
+            for i, row in enumerate(sample["rows"]):
+                row.update(
+                    session=i // 3, turn=i % 3 + 1, routing_ms=2, eligible=i % 3 != 2
+                )
+            samples.append(sample)
+        result = runner.summary(samples)
+        for side in ["control", "candidate"]:
+            self.assertEqual(result["new_session"][side]["median"], 20)
+            parts = ["first", "new_session", "later_auto"]
+            self.assertEqual(
+                sum(result[k][side]["count"] for k in parts),
+                result["auto"][side]["count"],
+            )
 
     def test_resamples_intact_process_pairs(self):
         pairs, _ = pair_runs(
