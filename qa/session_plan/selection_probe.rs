@@ -33,10 +33,13 @@ fn measure_session_plan_rows() {
         let (indices, measure) = {
             use shared_ui_logic::session_plan::PlanRows;
             let indices = rows.visible(false).to_vec();
-            assert_eq!(indices.len(), plan.items.len().min(4));
-            if plan.current_step().is_some() {
-                assert_eq!(indices[0], plan.items.len() - 1);
-            }
+            let expected = (0..plan.items.len()).collect::<Vec<_>>();
+            assert_eq!(rows.visible(true), expected);
+            let current = plan
+                .items
+                .iter()
+                .position(|item| item.status == aleph_protocol::plan::PlanItemStatus::InProgress);
+            assert_eq!(indices, current.as_slice());
             (indices, || {
                 [
                     sample("collapsed_selection", 4096, || {

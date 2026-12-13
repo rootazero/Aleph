@@ -2,7 +2,7 @@
 
 import argparse
 from collections import deque
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
@@ -48,8 +48,8 @@ def parse_control(receipts, restored, before, after, injection, observed=None):
 
 
 @contextmanager
-def gateway(server, out):
-    from gateway_network_access import boot
+def gateway(server, out, *, dual=False, web=None, root=None):
+    from gateway_network_access import boot, native_endpoint
     from nsh_s2_shell.run import fixture_port, write_config
     from nsh_s3_chat.fixture_provider import install
     os.environ.setdefault('RUSTUP_HOME', str(Path.home() / '.rustup'))
@@ -60,16 +60,28 @@ def gateway(server, out):
         if 'scratchpad' in tools and script and 'QA_SESSION_PLAN' in json.dumps(messages):
             return script.popleft()
 
-    with tempfile.TemporaryDirectory(prefix='qa-session-plan-') as folder:
+    directory = nullcontext(root) if root is not None else tempfile.TemporaryDirectory(prefix='qa-plan-', dir='/tmp')
+    with directory as folder:
         root = Path(folder)
         home = root / 'home'
-        home.mkdir(mode=0o700)
+        home.mkdir(mode=0o700, exist_ok=True)
         port = fixture_port()
-        write_config(home, port, None, tls_enabled=False)
+        write_config(home, port, web, tls_enabled=False)
+        if dual:
+            config = home / 'config.toml'
+            config.write_text(config.read_text().replace('[gateway]\n', '[gateway]\nnetwork_enabled = true\n', 1))
         provider = install(home, root / 'ready', root / 'release', root / 'release',
                            out / 'provider.log', tool_turn=step)
+        normal_error = provider.handle_error
+
+        def report_error(request, address):
+            if not isinstance(sys.exc_info()[1], (ConnectionResetError, BrokenPipeError)):
+                normal_error(request, address)
+
+        provider.handle_error = report_error
         try:
-            with boot(server, home, out, 'gateway', '--bind', '127.0.0.1', '--port', str(port)) as (process, log):
+            options = ('--desktop-shutdown-stdin', '--desktop-ipc-auto', '--desktop-local') if dual else ()
+            with boot(server, home, out, 'gateway', '--bind', '127.0.0.1', '--port', str(port), *options) as (process, log):
                 deadline = time.monotonic() + 60
                 while process.poll() is None and time.monotonic() < deadline:
                     try:
@@ -79,10 +91,14 @@ def gateway(server, out):
                         time.sleep(.1)
                 else:
                     raise RuntimeError(f'Gateway not ready, see {log}')
+                if dual:
+                    endpoint = native_endpoint(server, home, process)
+                    (root / 'endpoint').write_text(str(endpoint))
                 yield f'ws://127.0.0.1:{port}/ws', root, script
         finally:
             provider.shutdown()
             provider.server_close()
+
 
 
 def rpc(ws, method, params, request):
@@ -145,9 +161,11 @@ def history(url, key):
         return rpc(ws, 'chat.history', {'session_key': key}, 2).get('plan')
 
 
-def write_samples(fixture, trials):
+def write_samples(fixture, trials, *, only=None, restore=False):
     url, _, script = fixture
     for case, plan in snapshots().items():
+        if only is not None and case != only:
+            continue
         expected = [{'text': i['text'], 'status': i['status']} for i in plan['items']]
         action = dict(action='set_plan', items=expected, value=plan['objective'])
         for trial in range(trials):
@@ -169,13 +187,24 @@ def write_samples(fixture, trials):
                 script.clear()
             yield dict(case=case, phase='write_receipt', trial=trial, elapsed_ns=elapsed or time.monotonic_ns() - start,
                        wire_bytes=size, error=error)
+            if restore:
+                start = time.monotonic_ns()
+                if not error:
+                    try:
+                        loaded = history(url, key)
+                        if loaded != (snapshot if expected or plan['objective'] else None):
+                            raise ValueError('Restored plan differs from receipt')
+                    except Exception as exc:
+                        error = f'{type(exc).__name__}: {exc}'
+                yield dict(case=case, phase='reconnect_history', trial=trial,
+                           elapsed_ns=time.monotonic_ns() - start, wire_bytes=0, error=error)
 
 
 def control(server, out):
     out.mkdir(exist_ok=True, parents=True)
     actions = [dict(action='set_plan', value='QA objective', items=['QA step 1']),
                dict(action='complete_item', item_index=0)]
-    with gateway(server, out) as (url, root, script), (out / 'frames.jsonl').open('w') as frames:
+    with gateway(server, out, dual=True) as (url, root, script), (out / 'frames.jsonl').open('w') as frames:
         key, results = turn(url, script, actions, 'write', frames)
         initial, final = (row[0]['snapshot'] for row in results)
         if history(url, key) != final:
@@ -215,10 +244,16 @@ def main():
     parser.add_argument('--root', required=True, type=Path)
     parser.add_argument('--out', required=True, type=Path)
     args = parser.parse_args()
-    if args.case != 'control':
-        parser.error(f'{args.case} requires the integration fixture')
     server = args.root.resolve() / 'target/release/aleph-server'
-    print(json.dumps(control(server, args.out), indent=2))
+    if args.case == 'live':
+        from live import verify
+        result = verify(server, args.out)
+    elif args.case == 'views':
+        from views import verify
+        result = verify(args.root.resolve(), args.out)
+    else:
+        result = control(server, args.out)
+    print(json.dumps(result, indent=2))
 
 
 if __name__ == '__main__':

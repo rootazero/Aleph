@@ -2,6 +2,7 @@
 
 import argparse
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from itertools import chain
 import json
@@ -137,21 +138,32 @@ def main():
         if rev not in probes:
             probes[rev] = build_probe(roots[side], rev, out)
         list(selection(probes[rev], inputs, 1, out / f'{side}-warmup.log'))
+    def timed_writes(entry):
+        case, fixture = entry
+        return list(write_samples(fixture, args.trials, only=case, restore=True))
+
     with ExitStack() as stack:
+        pool = stack.enter_context(ThreadPoolExecutor(max_workers=len(snapshots())))
         servers = {}
         if not args.probe_only:
             for side, root in roots.items():
                 logs = out / side
                 logs.mkdir(exist_ok=True)
-                servers[side] = stack.enter_context(gateway(root / 'target/release/aleph-server', logs))
-                warmup = list(write_samples(servers[side], 1))
+                servers[side] = {}
+                warmup = []
+                for case in snapshots():
+                    folder = logs / case
+                    folder.mkdir(exist_ok=True)
+                    fixture = stack.enter_context(gateway(root / 'target/release/aleph-server', folder, dual=True))
+                    servers[side][case] = fixture
+                    warmup.extend(write_samples(fixture, 1, only=case, restore=True))
                 (logs / 'warmup.json').write_text(json.dumps(warmup, indent=2))
-                if all(row['error'] for row in warmup):
-                    raise RuntimeError(f'All warmup writes failed, see {logs}')
+                if any(row['error'] for row in warmup):
+                    raise RuntimeError(f'Warmup failed, see {logs}')
         for pair, side in schedule(args.pairs):
             rev = revisions[side]
             probe = selection(probes[rev], inputs, args.trials, out / f'{side}-{pair}.log')
-            writes = write_samples(servers[side], args.trials) if servers else ()
+            writes = chain.from_iterable(pool.map(timed_writes, servers[side].items())) if servers else ()
             with (out / f'{side}.jsonl').open('a' if pair else 'w') as stream:
                 for row in chain(probe, writes):
                     row.update(revision=rev, trial=pair * args.trials + row['trial'])
@@ -162,8 +174,9 @@ def main():
         unsupported.append('write_receipt')
     report = dict(revisions=revisions, pairs=args.pairs, trials=args.trials,
                   write_receipt='Gateway stream.tool_start to matching stream.tool_end, bytes of end payload',
-                  unsupported=unsupported,
-                  selection={s: 'legacy window up to eight' if probes[r][1] else 'four sorted indices, active first'
+                  reconnect_history='New WebSocket, connect, history, decode and verify. No rendering.',
+                  concurrent_cases=len(snapshots()) if servers else 0, unsupported=unsupported,
+                  selection={s: 'legacy window up to eight' if probes[r][1] else 'cached active index or empty'
                              for s, r in revisions.items()}, results=compare(samples, args.trials))
     (out / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
 
