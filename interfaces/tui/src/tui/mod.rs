@@ -7,6 +7,7 @@
 // layout into chat area, input area, status bar, and overlays.
 
 mod app;
+mod appearance_scope;
 mod approval;
 mod btw_overlay;
 mod clipboard;
