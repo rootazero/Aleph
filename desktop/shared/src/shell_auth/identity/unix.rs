@@ -1,6 +1,6 @@
 use std::ffi::{CStr, CString};
 use std::fs::File;
-use std::mem::{MaybeUninit, size_of};
+use std::mem::{size_of, MaybeUninit};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::{ffi::OsStrExt, fs::MetadataExt, net::UnixStream};
 use std::path::{Component, Path};

@@ -1,4 +1,4 @@
-use std::ffi::{OsString, c_void};
+use std::ffi::{c_void, OsString};
 use std::fs::{File, OpenOptions};
 use std::mem::size_of;
 use std::os::windows::{
@@ -9,25 +9,25 @@ use std::os::windows::{
 use std::path::{Component, Path, PathBuf};
 
 use windows::{
+    core::PCWSTR,
     Win32::{
-        Foundation::{HANDLE, HLOCAL, HWND, LocalFree},
+        Foundation::{LocalFree, HANDLE, HLOCAL, HWND},
         Security::{
-            ACCESS_ALLOWED_ACE, ACE_HEADER,
             Authorization::{GetSecurityInfo, SE_FILE_OBJECT, SE_KERNEL_OBJECT},
-            DACL_SECURITY_INFORMATION, GetAce, GetLengthSid, INHERIT_ONLY_ACE, IsValidSid,
-            IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSID, WinBuiltinAdministratorsSid,
+            GetAce, GetLengthSid, IsValidSid, IsWellKnownSid, WinBuiltinAdministratorsSid,
             WinLocalSystemSid,
             WinTrust::*,
+            ACCESS_ALLOWED_ACE, ACE_HEADER, DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE,
+            OWNER_SECURITY_INFORMATION, PSID,
         },
         Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
-            GetFileInformationByHandle,
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_SHARE_READ,
         },
         System::Com::CoTaskMemFree,
-        UI::Shell::{FOLDERID_ProgramFiles, KNOWN_FOLDER_FLAG, SHGetKnownFolderPath},
+        UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG},
     },
-    core::PCWSTR,
 };
 
 use crate::shell_auth::identity::IdentityError;
