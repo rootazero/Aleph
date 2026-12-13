@@ -14,7 +14,7 @@ import uuid
 from websockets.asyncio.client import connect as websocket_connect
 
 from gateway_execution import bash_tool_use
-from gateway_startup import Gateway, HOST, Model, configure, connect, socket_port
+from gateway_startup import Gateway, HOST, Model, configure_shell as configure, connect, socket_port
 from interaction_fixture import git_repository
 
 
@@ -297,7 +297,8 @@ async def check_connection_boundary(rpc, operator, model, session, old_input, ob
 
 
 @asynccontextmanager
-async def start_gateway(server, work, config, port, env):
+async def start_gateway(server, work, config, port, env, evidence=None):
+    started = time.monotonic_ns()
     process = await asyncio.create_subprocess_exec(
         str(server), "--config", str(config), "--port", str(port), "start", cwd=work, env=env,
         stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
@@ -306,6 +307,8 @@ async def start_gateway(server, work, config, port, env):
         async with await connect(process, port) as socket:
             operator = Gateway(socket)
             await operator.result("connect", {"client_type": "cli"})
+            if evidence is not None:
+                evidence['gateway_cold_ready_ms'] = (time.monotonic_ns() - started) / 1e6
             try:
                 yield operator, process.pid
             finally:
@@ -330,8 +333,6 @@ async def git_fixture(work):
         port = socket_port()
         config, env = configure(work, port, fixture.sockets[0].getsockname()[1])
         env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
-        if system_path is not None:
-            env["PATH"] = system_path
         settings = config.read_text(encoding="utf-8").replace("[cron]\nenabled = false", "[cron]\nenabled = true")
         config.write_text(settings, encoding="utf-8")
         with git_repository(Path(git).resolve()) as (repo, _, objects):

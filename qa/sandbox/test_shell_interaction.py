@@ -54,6 +54,8 @@ class ShellMeasurementTests(unittest.TestCase):
 
     def test_probe_cannot_download_a_toolchain_into_the_measured_home(self):
         from shell_interaction import configure
+        from gateway_shell_interaction import configure as configure_git
+        self.assertIs(configure_git, configure)
         with tempfile.TemporaryDirectory() as root:
             _, env = configure(Path(root), 45321, 45322)
             self.assertEqual(env.get("RUSTUP_AUTO_INSTALL"), "0")
