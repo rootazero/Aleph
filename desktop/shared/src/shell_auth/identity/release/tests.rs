@@ -1,5 +1,56 @@
 use super::*;
 
+#[cfg(target_os = "macos")]
+#[test]
+fn enrollment_rejects_same_process_on_both_ends_before_any_exchange() {
+    use crate::shell_auth::enrollment::{
+        serve_local_enrollment, BindingAction, EnrollmentChannel, EnrollmentPurpose,
+        NativeEnrollmentIntent,
+    };
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    use tokio_util::sync::CancellationToken;
+
+    // The kernel peer check must reject this endpoint before release members are used.
+    let release = Arc::new(VerifiedRelease {
+        archive: [1; 32],
+        members: vec![],
+    });
+    let (core, mut other) = UnixStream::pair().unwrap();
+    let closed = CancellationToken::new();
+    let result = EnrollmentChannel::open_core(
+        core,
+        Arc::clone(&release),
+        [2; 32],
+        closed.clone(),
+        Instant::now() + Duration::from_secs(2),
+    );
+    assert_eq!(result.err(), Some(IdentityError::EndpointUnverified));
+    assert!(closed.is_cancelled());
+    assert_eq!(other.read(&mut [0; 1]).unwrap(), 0);
+
+    let (host, mut other) = UnixStream::pair().unwrap();
+    let intent = NativeEnrollmentIntent::new(
+        BindingAction::Enroll,
+        "alice".into(),
+        "bob".into(),
+        EnrollmentPurpose::Install,
+    )
+    .unwrap();
+    let result = serve_local_enrollment(
+        host,
+        release,
+        [2; 32],
+        CancellationToken::new(),
+        intent,
+        "fixture-credential",
+    );
+    assert_eq!(result, Err(IdentityError::EndpointUnverified));
+    assert_eq!(other.read(&mut [0; 1]).unwrap(), 0);
+}
+
 #[test]
 fn shell_auth_identity_zip_members_are_exact_and_unique() {
     use std::io::Write;
