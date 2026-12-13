@@ -33,6 +33,7 @@ import type { ReembedJob } from "./reembedJob";
 import type { ConnectionState, PanelSdk } from "./sdk";
 import { type Binding, DENSITY_CLASSES, type DiffViewMode, type Prefs } from "./prefs";
 import { SettingsAppearance } from "./SettingsAppearance";
+import type { FontStatusProps } from "./SettingsFonts";
 import type { LayoutSave, PanelView } from "./view";
 
 import { settingsPage, type SettingsSection } from "./settingsSections";
@@ -44,7 +45,7 @@ export type SettingsNavigationGuard = (action: () => void, stay?: () => void) =>
 
 const CAPABILITY_SECTIONS: readonly SettingsSection[] = ["browser", "execution", "memory", "commands", "capability-groups", "mcp", "acp", "channels", "plugins", "network"];
 
-export function Settings(props: {
+export function Settings(props: FontStatusProps & {
   section: () => SettingsSection;
   belowHeader: boolean;
   chinese: () => boolean;
@@ -53,7 +54,6 @@ export function Settings(props: {
   openSection: (section: SettingsSection) => void;
   guardNavigation: (guard: SettingsNavigationGuard) => () => void;
   prefs: () => Prefs;
-  fontScaleSupported: () => boolean;
   saveFailed: () => boolean;
   onAppearance: (axis: string, value: string) => void;
   resetAppearance: () => void;
@@ -183,7 +183,8 @@ export function Settings(props: {
         </If>
         <If when={shows("appearance")}>
           {() => <SettingsAppearance prefs={props.prefs} chinese={props.chinese}
-            fontScaleSupported={props.fontScaleSupported} change={props.onAppearance}
+            fontScaleSupported={props.fontScaleSupported} fontFamilyStatus={props.fontFamilyStatus}
+            fontSizeStatus={props.fontSizeStatus} change={props.onAppearance}
             reset={props.resetAppearance} changeDiff={props.onDiffViewMode} />}
         </If>
 
