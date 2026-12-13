@@ -15,7 +15,7 @@ mod session_resolve;
 mod tls;
 
 pub use config::{CliConfig, ManifestConfig};
-pub use connection::{AlephClient, StreamContinuity, TopicEvent};
+pub use connection::{AlephClient, LocalGatewayProof, StreamContinuity, TopicEvent};
 pub use connection_target::ConnectionTarget;
 pub use credential::{DeviceCredential, VerifiedIdentity};
 pub use credential_store::{read_shell_keyring_secret, DeviceCredentialStore};
