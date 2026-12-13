@@ -45,11 +45,14 @@ def fixture_env(home):
 
 
 @contextmanager
-def boot(binary, home, evidence, name, *options):
+def boot(binary, home, evidence, name, *options, tmpdir=None):
+    env = fixture_env(home)
+    if tmpdir is not None:
+        env['TMPDIR'] = str(tmpdir)
     log_path = evidence / f'{name}.log'
     with log_path.open('wb') as log, subprocess.Popen(
         [str(binary), '--bundled-content-only', *options, 'start'],
-        env=fixture_env(home), stdin=subprocess.PIPE, stdout=log, stderr=log,
+        env=env, stdin=subprocess.PIPE, stdout=log, stderr=log,
     ) as process:
         try:
             yield process, log_path

@@ -177,7 +177,7 @@ def main():
                     raise RuntimeError(f'Warmup failed, see {logs}')
         for pair, side in schedule(args.pairs):
             rev = revisions[side]
-            probe = selection(probes[rev], inputs, args.trials, out / f'{side}-{pair}.log') if probes else ()
+            probe = list(selection(probes[rev], inputs, args.trials, out / f'{side}-{pair}.log')) if probes else ()
             writes = chain.from_iterable(pool.map(timed_writes, servers[side].items())) if servers else ()
             with (out / f'{side}.jsonl').open('a' if pair else 'w') as stream:
                 for row in chain(probe, writes):
@@ -189,7 +189,7 @@ def main():
         unsupported.extend(['write_receipt', 'reconnect_history'])
     if not probes:
         unsupported.append('collapsed_selection')
-    report = dict(revisions=revisions, pairs=args.pairs, trials=args.trials,
+    report = dict(selection_unit='ns per iteration, batch mean', revisions=revisions, pairs=args.pairs, trials=args.trials,
                   write_receipt='Gateway stream.tool_start to matching stream.tool_end, bytes of end payload',
                   reconnect_history='New WebSocket, connect, history, decode and verify. No rendering.',
                   concurrent_cases=len(cases) if servers else 0, unsupported=unsupported,
