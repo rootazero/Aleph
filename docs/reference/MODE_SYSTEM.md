@@ -28,6 +28,10 @@
 由 `src/gateway/execution_engine/run_loop/inner.rs` 推进本请求的 core 集——它注册于 schema 快照**之后**（collapsed-but-unsnapshotted
 类第三成员，见 `default_core_tools` 不变量注释），折叠它会让模型被指向一次必然 miss 的快照查询。
 
+[工具搜索](../../src/tools/tool_search.rs)保留本轮可见的文档，第一次收到可分词的查询才构建 BM25 索引。同一工具实例可重复使用索引。搜索在返回命中前检查取消并提升命中项的可见性。取消不会撤销其他调用的提升。后续派发仍执行权限、审批和沙箱检查。
+
+Tool search retains this turn’s visible documents and builds its BM25 index on the first tokenizable query. Further queries on that instance reuse it. Search checks cancellation before promoting hits for disclosure. Cancellation does not undo another call’s promotions. Dispatch still enforces permissions, approvals and sandbox checks.
+
 ## 2. 红线定位 (Redline Position)
 
 - **R10 渐进披露例外的标准形状**：不看消息内容的静态分区（用户选择 + 工具名/族前缀），
@@ -78,18 +82,16 @@ The Panel sends draft choices with the first message, patches settings for exist
    `src/gateway/handlers/chat.rs` + `src/gateway/handlers/agent.rs`，双入口 `server_init.rs` 同步）；
 2. 校验+stamp：`build_run_request`（`src/gateway/handlers/agent.rs`，未知 id fail-loud）→
    `RunRequest.metadata[MODE_SESSION_KEY]`；
-3. 每轮解析：`src/gateway/execution_engine/turn_mode.rs::{resolve_turn_mode,resolve_session_mode}`
-   （request > session > global，stamp-on-carry best-effort，malformed fail-soft；无 channel clamp——
-   模式非安全边界）。`slash_command.rs::execute_direct_tool` 在权限检查通过后记录固定模式或 Auto 下的 Chat。缺失模式时停止。 / Direct tools record the fixed mode or Chat for Auto after permission checks. A missing mode stops dispatch.
+3. [每轮解析](../../src/gateway/execution_engine/turn_mode.rs) — `resolve_turn_mode` 通过 [session_preference](../../src/gateway/execution_engine/engine.rs) 解析用户选择。请求和会话均未提供有效值时才读取全局模式。 / Core resolves the request first, then the session. It reads global mode only when neither supplies a valid value. `slash_command.rs::execute_direct_tool` 在权限检查通过后记录固定模式或 Auto 下的 Chat。缺失模式时停止。 / Direct tools record the fixed mode or Chat for Auto after permission checks. A missing mode stops dispatch.
 4. 会话持久：`identity_meta.custom["session_mode"]`；`sessions.patch` 配对校验
    （`src/gateway/handlers/session/db_handlers/modify.rs`，null=清除跟随全局）+ 列表投影 `aleph_protocol::SessionListRow.mode`（2026-09-02 起；alephcore 自己的 `SessionInfo` 已删）
    （`db_handlers/{query,types}.rs`）。
 
 **任务与恢复 / Tasks and recovery**
 
-[执行引擎](../../src/gateway/execution_engine/turn_mode.rs) 为每个新任务依次检查具体声明、显式委派的父轮模式、Chat。任务不读个人偏好，也不调用路由模型。声明只允许已安装的 `chat`、`work`、`code`、`design`。所需模式不可用时运行报错。新派发读取最新声明，已开始的运行及其恢复沿用原模式 ID。没有模式的旧快照按 Chat 处理。
+[执行引擎](../../src/gateway/execution_engine/turn_mode.rs) 为每个新任务依次检查具体声明、显式委派的父轮模式、Chat。任务不读个人偏好，也不调用路由模型。声明只允许已安装的 `chat`、`work`、`code`、`design`。所需模式不可用时运行报错。新派发读取最新声明，已开始的运行及其恢复沿用原模式 ID。没有模式的旧快照按 Chat 处理。[会话快照](../../src/gateway/session_snapshot.rs)隐藏这类兼容回填，真实的 Auto 超时和无效输出仍显示回退原因。恢复时按当前上下文重建工具列表。任务、子代理和无人值守的轮次保留配置工具，不因保存了 Code 就开启交互式编程工具。
 
-For new tasks Core uses a concrete declaration, then an explicitly delegated parent mode, then Chat. Tasks skip personal preferences and inference. Declarations require an installed concrete ID. An unavailable required profile fails visibly. New dispatch reads edits. A resumed run keeps its recorded ID, defaulting to Chat for a legacy snapshot with no mode.
+For new tasks Core uses a concrete declaration, then an explicitly delegated parent mode, then Chat. Tasks skip personal preferences and inference. Declarations require an installed concrete ID. An unavailable required profile fails visibly. New dispatch reads edits. A resumed run keeps its recorded ID, defaulting to Chat for a legacy snapshot with no mode. The session snapshot suppresses that compatibility default and still reports actual Auto timeouts and invalid output. Resume rebuilds the tool view. Task, subagent and unattended contexts keep the configured tools even when the recorded mode is Code.
 
 | 入口 / Entry | 使用方式 / Behavior |
 | --- | --- |
