@@ -179,7 +179,9 @@ impl NativeHandoffs {
                             plan.package.version.as_str()
                         ),
                         format!(
-                            "{} dependencies · {} scripts",
+                            "{} · {} privileges · {} dependencies · {} scripts",
+                            plan.destination.as_str(),
+                            plan.privileges.label(),
                             plan.dependencies.len(),
                             plan.package.scripts.len()
                                 + plan

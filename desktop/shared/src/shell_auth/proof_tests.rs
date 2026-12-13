@@ -19,10 +19,10 @@ fn host_targets_must_match_the_approved_binding_and_fresh_observation() {
         binding: target.binding.clone(),
         purpose: label("fixture")
     }));
-    assert!(target.verifies(&NativeProof::Installed(Box::new(plan()))));
+    assert!(target.verifies(&installed(plan())));
     let mut different = plan();
     different.package.scripts.push([7; 32]);
-    assert!(!target.verifies(&NativeProof::Installed(Box::new(different))));
+    assert!(!target.verifies(&installed(different)));
 }
 
 #[test]
@@ -58,17 +58,13 @@ fn only_confirmed_absence_allows_a_new_operation() {
     );
     assert_eq!(target.preflight(Observation::Absent), Continue(()));
     assert_eq!(
-        target.preflight(Observation::Present(NativeProof::Installed(Box::new(
-            plan()
-        )))),
+        target.preflight(Observation::Present(installed(plan()))),
         Break(NativeStatus::Verified)
     );
     let mut different = plan();
     different.package.version = label("1.3");
     assert_eq!(
-        target.preflight(Observation::Present(NativeProof::Installed(Box::new(
-            different
-        )))),
+        target.preflight(Observation::Present(installed(different))),
         Break(NativeStatus::Unknown)
     );
 }
@@ -83,10 +79,53 @@ fn plan() -> InstallPlan {
     InstallPlan {
         binding: HostBinding::new("host", "operator").unwrap(),
         installer: [1; 32],
+        destination: label("system-volume"),
+        privileges: InstallPrivileges::System,
         source: label("vendor"),
         trust: PackageTrust::Signed([4; 32]),
         package: package("fixture"),
         dependencies: vec![package("library")],
+    }
+}
+
+fn installed(plan: InstallPlan) -> NativeProof {
+    let mut readback = inventory();
+    readback.packages[1].1 = plan.package.version.clone();
+    plan.installed_proof(&readback)
+        .unwrap_or_else(|| panic!("incomplete installation"))
+}
+
+fn inventory() -> InstalledInventory {
+    InstalledInventory {
+        destination: label("system-volume"),
+        privileges: InstallPrivileges::System,
+        packages: vec![
+            (label("library"), label("1.2")),
+            (label("fixture"), label("1.2")),
+        ],
+    }
+}
+
+#[test]
+fn independent_install_readback_must_cover_every_artifact_once() {
+    let approved = plan();
+    assert!(approved.clone().installed_proof(&inventory()).is_some());
+    for change in [
+        (|i: &mut InstalledInventory| {
+            i.packages.clear();
+        }) as fn(&mut InstalledInventory),
+        |i| {
+            i.packages.remove(0);
+        },
+        |i| i.packages[0].1 = label("1.3"),
+        |i| i.packages[0] = i.packages[1].clone(),
+        |i| i.packages.push(i.packages[1].clone()),
+        |i| i.destination = label("other"),
+        |i| i.privileges = InstallPrivileges::CurrentUser,
+    ] {
+        let mut observed = inventory();
+        change(&mut observed);
+        assert!(approved.clone().installed_proof(&observed).is_none());
     }
 }
 
@@ -103,6 +142,8 @@ fn approval_discloses_the_exact_host_transaction_and_access() {
         "vendor",
         "fixture 1.2",
         "library 1.2",
+        "destination system-volume",
+        "privileges system",
         "scripts",
         &"03".repeat(32),
     ] {
@@ -135,7 +176,9 @@ fn approval_discloses_the_exact_host_transaction_and_access() {
 fn install_consent_covers_the_complete_resolved_transaction() {
     let approved = plan();
     assert!(approved.permits(&plan()));
-    let changes: [fn(&mut InstallPlan); 8] = [
+    let changes: [fn(&mut InstallPlan); 10] = [
+        |p| p.destination = label("other-volume"),
+        |p| p.privileges = InstallPrivileges::CurrentUser,
         |p: &mut InstallPlan| p.package.scripts.clear(),
         |p| p.dependencies[0].digest[1] ^= 1,
         |p| p.dependencies.push(p.package.clone()),
