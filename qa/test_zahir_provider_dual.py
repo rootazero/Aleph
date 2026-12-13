@@ -1,9 +1,9 @@
 """Inject a one-read Channel projection lag without a Core or network."""
 import json
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
