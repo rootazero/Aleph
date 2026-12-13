@@ -220,14 +220,17 @@ mod tests {
             objective: Some("Ship auth".to_string()),
             items: vec![
                 PlanItem {
+                    number: None,
                     text: "Design schema".into(),
                     status: PlanItemStatus::Done,
                 },
                 PlanItem {
+                    number: None,
                     text: "Write migration".into(),
                     status: PlanItemStatus::InProgress,
                 },
                 PlanItem {
+                    number: None,
                     text: "Backfill".into(),
                     status: PlanItemStatus::Pending,
                 },

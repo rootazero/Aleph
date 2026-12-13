@@ -15,6 +15,8 @@
 //!
 //! [`default_workspace_root`]: crate::config::agent_resolver::default_workspace_root
 
+mod numbering;
+
 use crate::error::AlephError;
 use std::path::PathBuf;
 use tokio::fs;
@@ -62,6 +64,7 @@ impl PlanItemStatus {
 /// A single plan item parsed from the scratchpad's `## Plan` section.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanItem {
+    pub number: Option<std::num::NonZeroU32>,
     /// Item text (the part after the `- [ ]` / `- [~]` / `- [x]` marker).
     pub text: String,
     /// Lifecycle state of this item.
@@ -69,10 +72,51 @@ pub struct PlanItem {
 }
 
 impl PlanItem {
-    /// A not-yet-started item.
+    /// Explicit edits consume a match too, so duplicate names keep their identity.
+    /// Every occurrence claims a number. Only an omitted status claims an inherited status.
+    pub(crate) fn matching_prior(
+        current: &[Self],
+    ) -> impl FnMut(&str, Option<PlanItemStatus>) -> (Option<std::num::NonZeroU32>, PlanItemStatus) + '_
+    {
+        #[derive(Default)]
+        struct Matches<'a> {
+            items: Vec<&'a PlanItem>,
+            next_number: usize,
+            next_status: usize,
+        }
+        let mut by_name = std::collections::HashMap::<_, Matches>::with_capacity(current.len());
+        for item in current {
+            by_name
+                .entry(item.text.trim())
+                .or_default()
+                .items
+                .push(item);
+        }
+        move |text, explicit| {
+            let mut number = None;
+            let prior = by_name.get_mut(text);
+            let mut status = explicit.unwrap_or(PlanItemStatus::Pending);
+            if let Some(prior) = prior {
+                number = prior
+                    .items
+                    .get(prior.next_number)
+                    .and_then(|old| old.number);
+                prior.next_number += 1;
+                if explicit.is_none() {
+                    if let Some(old) = prior.items.get(prior.next_status) {
+                        status = old.status;
+                        prior.next_status += 1;
+                    }
+                }
+            }
+            (number, status)
+        }
+    }
+
     #[must_use]
     pub fn pending(text: impl Into<String>) -> Self {
         Self {
+            number: None,
             text: text.into(),
             status: PlanItemStatus::Pending,
         }
@@ -373,10 +417,23 @@ impl ScratchpadManager {
     /// Withdrawn per R10 rather than kept as a plausible-looking accessor whose
     /// answer nothing acts on.)
     pub async fn snapshot(&self) -> Result<ScratchpadSnapshot, AlephError> {
-        if !self.exists() {
-            return Ok(ScratchpadSnapshot::default());
+        Self::decode(self.read_optional().await?.as_deref().unwrap_or_default())
+    }
+
+    pub(crate) fn numbered(content: &str) -> Result<(ScratchpadSnapshot, u32), AlephError> {
+        numbering::decode(content)
+    }
+
+    pub(crate) fn decode(content: &str) -> Result<ScratchpadSnapshot, AlephError> {
+        numbering::decode(content).map(|(snapshot, _)| snapshot)
+    }
+
+    pub(crate) async fn read_optional(&self) -> Result<Option<String>, AlephError> {
+        match fs::read_to_string(self.scratchpad_path()).await {
+            Ok(content) => Ok(Some(content)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(AlephError::other(format!("Failed to read scratchpad: {e}"))),
         }
-        Ok(parse_snapshot(&self.read().await?))
     }
 
     /// Read scratchpad content
@@ -388,22 +445,23 @@ impl ScratchpadManager {
 
     /// Write content to scratchpad (creates backup if configured)
     pub async fn write(&self, content: &str) -> Result<(), AlephError> {
-        self.ensure_dir().await?;
+        self.replace(self.read_optional().await?.as_deref(), content)
+            .await
+    }
 
-        // Keep one generation of the previous file beside the live one. The
-        // plan is the only durable record of a multi-step run's progress, and
-        // every mutating action rewrites the whole document.
+    pub(crate) async fn replace(
+        &self,
+        previous: Option<&str>,
+        content: &str,
+    ) -> Result<(), AlephError> {
+        self.ensure_dir().await?;
         let live_path = self.scratchpad_path();
-        match fs::read_to_string(&live_path).await {
-            Ok(existing) => {
-                let backup_path = live_path.with_extension("md.bak");
-                if let Err(e) = fs::write(&backup_path, &existing).await {
-                    tracing::warn!(error = %e, path = %backup_path.display(), "scratchpad backup write failed");
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                tracing::warn!(error = %e, path = %live_path.display(), "scratchpad read for backup failed");
+        if let Some(existing) = previous {
+            let backup_path = live_path.with_extension("md.bak");
+            if let Err(e) =
+                crate::utils::atomic_write::atomic_write_file(&backup_path, existing).await
+            {
+                tracing::warn!(error = %e, path = %backup_path.display(), "scratchpad backup write failed");
             }
         }
 
@@ -459,17 +517,21 @@ impl ScratchpadManager {
     /// `prepend_to_section` self-heals the section instead, so the write
     /// always lands.
     pub async fn append_note(&self, note: &str) -> Result<(), AlephError> {
+        let old = self.read_optional().await?;
+        self.replace(old.as_deref(), &self.with_note(old.as_deref(), note)?)
+            .await
+    }
+
+    pub(crate) fn with_note(&self, old: Option<&str>, note: &str) -> Result<String, AlephError> {
         let note = note.trim();
         if note.is_empty() {
             return Err(AlephError::tool(
                 "Note text is empty: pass the note in `value`.".to_string(),
             ));
         }
-        let content = if self.exists() {
-            self.read().await?
-        } else {
-            generate_scratchpad(None, &self.session_id)
-        };
+        let content = old
+            .map(str::to_owned)
+            .unwrap_or_else(|| generate_scratchpad(None, &self.session_id));
 
         // BT-D-R4-14: cap the number of notes. Each append_note call
         // re-reads the full file, prepends a new bullet, and rewrites
@@ -497,8 +559,7 @@ impl ScratchpadManager {
         let timestamp = chrono::Utc::now().format("%H:%M");
         let content =
             prepend_to_section(&content, NOTES_HEADER, &format!("- [{timestamp}] {note}"));
-        let content = self.update_timestamp(content);
-        self.write(&content).await
+        Ok(self.update_timestamp(content))
     }
 
     /// Update the objective.
@@ -510,6 +571,19 @@ impl ScratchpadManager {
     /// Retiring a plan has a name (`action='clear'`); losing one by passing a
     /// blank string should not be spelled the same way.
     pub async fn set_objective(&self, objective: &str) -> Result<(), AlephError> {
+        let old = self.read_optional().await?;
+        self.replace(
+            old.as_deref(),
+            &self.with_objective(old.as_deref(), objective)?,
+        )
+        .await
+    }
+
+    pub(crate) fn with_objective(
+        &self,
+        old: Option<&str>,
+        objective: &str,
+    ) -> Result<String, AlephError> {
         if objective.trim().is_empty() {
             return Err(AlephError::tool(
                 "Objective is empty. Pass the objective text in `value`, or call \
@@ -517,14 +591,10 @@ impl ScratchpadManager {
                     .to_string(),
             ));
         }
-        let content = if self.exists() {
-            self.read().await?
-        } else {
-            generate_scratchpad(Some(objective), &self.session_id)
-        };
-
-        let content = self.update_timestamp(upsert_section(&content, OBJECTIVE_HEADER, objective));
-        self.write(&content).await
+        let content = old
+            .map(str::to_owned)
+            .unwrap_or_else(|| generate_scratchpad(Some(objective), &self.session_id));
+        Ok(self.update_timestamp(upsert_section(&content, OBJECTIVE_HEADER, objective)))
     }
 
     /// Replace the plan with `items`, **preserving the status each item
@@ -547,11 +617,29 @@ impl ScratchpadManager {
         objective: Option<&str>,
         items: &[PlanItem],
     ) -> Result<usize, AlephError> {
-        let content = if self.exists() {
-            self.read().await?
-        } else {
-            generate_scratchpad(objective, &self.session_id)
-        };
+        let old = self.read_optional().await?;
+        let (before, last) = Self::numbered(old.as_deref().unwrap_or_default())?;
+        let mut prior = PlanItem::matching_prior(&before.items);
+        let mut items = items.to_vec();
+        for item in &mut items {
+            item.number = prior(item.text.trim(), Some(item.status)).0;
+        }
+        let content = self.with_plan(old.as_deref(), objective, &items, last)?;
+        self.replace(old.as_deref(), &content).await?;
+        Ok(items.len())
+    }
+
+    pub(crate) fn with_plan(
+        &self,
+        old: Option<&str>,
+        objective: Option<&str>,
+        items: &[PlanItem],
+        last: u32,
+    ) -> Result<String, AlephError> {
+        let content = old
+            .map(str::to_owned)
+            .unwrap_or_else(|| generate_scratchpad(objective, &self.session_id));
+        let header = numbering::header(last, items)?;
 
         let normalized = normalize_single_in_progress(items);
         let body = if normalized.is_empty() {
@@ -564,15 +652,13 @@ impl ScratchpadManager {
                 .join("\n")
         };
 
-        let content = upsert_section(&content, PLAN_HEADER, &body);
+        let content = upsert_section(&content, PLAN_HEADER, &format!("{header}\n{body}"));
         let content = match objective.map(str::trim).filter(|o| !o.is_empty()) {
             Some(obj) => upsert_section(&content, OBJECTIVE_HEADER, obj),
             None => content,
         };
 
-        let content = self.update_timestamp(content);
-        self.write(&content).await?;
-        Ok(normalized.len())
+        Ok(self.update_timestamp(content))
     }
 
     /// Mark a plan item as complete (`[x]`).
@@ -610,6 +696,20 @@ impl ScratchpadManager {
         status: PlanItemStatus,
     ) -> Result<(), AlephError> {
         let content = self.read().await?;
+        Self::decode(&content)?;
+        self.replace(
+            Some(&content),
+            &self.with_status(&content, item_index, status)?,
+        )
+        .await
+    }
+
+    pub(crate) fn with_status(
+        &self,
+        content: &str,
+        item_index: usize,
+        status: PlanItemStatus,
+    ) -> Result<String, AlephError> {
         let mut out = String::with_capacity(content.len());
         let mut count = 0usize;
         // Maintain the single-in-progress invariant: starting a new item reverts
@@ -632,7 +732,7 @@ impl ScratchpadManager {
         // `section_span` already declares itself the single source for both
         // sides; this writer was the one that never joined. A document with no
         // `## Plan` yields count == 0 and the existing "plan is empty" error.
-        let plan_span = section_span(&content, PLAN_HEADER);
+        let plan_span = section_span(content, PLAN_HEADER);
         let mut offset = 0usize;
 
         for line in content.split_inclusive('\n') {
@@ -640,12 +740,7 @@ impl ScratchpadManager {
             offset += line.len();
             let in_plan = plan_span.is_some_and(|(s, e)| line_start >= s && line_start < e);
             let trimmed = line.trim_start();
-            let body = trimmed.trim_end_matches(['\n', '\r']);
-            let is_item = in_plan
-                && (body.starts_with("- [ ]")
-                    || body.starts_with("- [~]")
-                    || body.starts_with("- [x]"));
-            if is_item && body != "- [ ] ..." {
+            if in_plan && plan_item(line).is_some() {
                 let this = count;
                 count += 1;
                 let indent_len = line.len().saturating_sub(trimmed.len());
@@ -659,7 +754,7 @@ impl ScratchpadManager {
                     out.push_str(status.glyph());
                     out.push_str(after_marker);
                     continue;
-                } else if demote_others && body.starts_with("- [~]") {
+                } else if demote_others && trimmed.starts_with("- [~]") {
                     out.push_str(indent);
                     out.push_str("- ");
                     out.push_str(PlanItemStatus::Pending.glyph());
@@ -685,8 +780,7 @@ impl ScratchpadManager {
             }));
         }
 
-        let out = self.update_timestamp(out);
-        self.write(&out).await
+        Ok(self.update_timestamp(out))
     }
 
     /// Clear scratchpad (reset to empty template)
@@ -849,6 +943,18 @@ fn extract_section<'a>(content: &'a str, header: &str) -> Option<&'a str> {
 ///
 /// Free function (no I/O) so it is trivially unit-testable. Mirrors the
 /// marker conventions [`ScratchpadManager::set_plan`] writes.
+fn plan_item(line: &str) -> Option<(&str, PlanItemStatus)> {
+    let line = line.trim();
+    if let Some(text) = line.strip_prefix("- [ ] ") {
+        return (text.trim() != "...").then_some((text.trim(), PlanItemStatus::Pending));
+    }
+    if let Some(text) = line.strip_prefix("- [~] ") {
+        return Some((text.trim(), PlanItemStatus::InProgress));
+    }
+    line.strip_prefix("- [x] ")
+        .map(|text| (text.trim(), PlanItemStatus::Done))
+}
+
 pub(crate) fn parse_snapshot(content: &str) -> ScratchpadSnapshot {
     let objective = extract_section(content, OBJECTIVE_HEADER)
         .map(str::trim)
@@ -858,21 +964,9 @@ pub(crate) fn parse_snapshot(content: &str) -> ScratchpadSnapshot {
     let items = extract_section(content, PLAN_HEADER)
         .map(|plan| {
             plan.lines()
-                .filter_map(|line| {
-                    let line = line.trim();
-                    if let Some(text) = line.strip_prefix("- [ ] ") {
-                        Some((text.trim(), PlanItemStatus::Pending))
-                    } else if let Some(text) = line.strip_prefix("- [~] ") {
-                        Some((text.trim(), PlanItemStatus::InProgress))
-                    } else if let Some(text) = line.strip_prefix("- [x] ") {
-                        Some((text.trim(), PlanItemStatus::Done))
-                    } else {
-                        None
-                    }
-                })
-                // Drop the default `- [ ] ...` placeholder.
-                .filter(|(text, status)| !(*status == PlanItemStatus::Pending && *text == "..."))
+                .filter_map(plan_item)
                 .map(|(text, status)| PlanItem {
+                    number: None,
                     text: text.to_string(),
                     status,
                 })
@@ -895,9 +989,25 @@ mod tests {
 
     fn item(text: &str, status: PlanItemStatus) -> PlanItem {
         PlanItem {
+            number: None,
             text: text.to_string(),
             status,
         }
+    }
+
+    #[test]
+    fn status_edits_count_only_visible_items() {
+        let dir = tempdir().unwrap();
+        let manager = ScratchpadManager::with_dir(dir.path().into(), "legacy");
+        let content = "## Plan\n- [ ]no-space\n- [ ] ...  \n- [ ] First\n- [ ] Second\n";
+        let edited = manager
+            .with_status(content, 0, PlanItemStatus::Done)
+            .unwrap();
+        let snapshot = ScratchpadManager::decode(&edited).unwrap();
+        assert_eq!(snapshot.items.len(), 2);
+        assert!(snapshot.items[0].is_done());
+        assert!(!snapshot.items[1].is_done());
+        assert!(edited.contains("- [ ]no-space"));
     }
 
     #[test]
@@ -1118,22 +1228,36 @@ mod tests {
     async fn numbers_survive_append_and_restart() {
         let root = tempdir().unwrap();
         let open = || ScratchpadManager::with_dir(root.path().into(), "sess");
-        open().set_plan(Some("Ship"), &pending(&["A", "B", "A"])).await.unwrap();
+        open()
+            .set_plan(Some("Ship"), &pending(&["A", "B", "A"]))
+            .await
+            .unwrap();
         open().complete_item(0).await.unwrap();
         open().start_item(1).await.unwrap();
         let mut items = open().snapshot().await.unwrap().items;
         items.push(PlanItem::pending("D"));
         for _ in 0..2 {
             open().set_plan(None, &items).await.unwrap();
-            assert!(open().read().await.unwrap().contains(r#"<!-- aleph-plan-v1 {"last":4,"numbers":[1,2,3,4]} -->"#));
+            assert!(open()
+                .read()
+                .await
+                .unwrap()
+                .contains(r#"<!-- aleph-plan-v1 {"last":4,"numbers":[1,2,3,4]} -->"#));
             let actual = open().snapshot().await.unwrap();
             assert!(actual.items[0].is_done());
             assert!(actual.items[1].is_in_progress());
             assert!(!actual.render_progress().contains("aleph-plan"));
         }
         open().set_plan(None, &items[..3]).await.unwrap();
-        open().set_plan(None, &pending(&["A", "B", "A", "E"])).await.unwrap();
-        assert!(open().read().await.unwrap().contains(r#""numbers":[1,2,3,5]"#));
+        open()
+            .set_plan(None, &pending(&["A", "B", "A", "E"]))
+            .await
+            .unwrap();
+        assert!(open()
+            .read()
+            .await
+            .unwrap()
+            .contains(r#""numbers":[1,2,3,5]"#));
         open().complete_item(1).await.unwrap();
         assert!(open().snapshot().await.unwrap().items[1].is_done());
         open().clear().await.unwrap();
@@ -1145,10 +1269,16 @@ mod tests {
     async fn invalid_number_metadata_never_rewrites_the_file() {
         let root = tempdir().unwrap();
         let manager = ScratchpadManager::with_dir(root.path().into(), "sess");
-        for metadata in ["bad", r#"{"last":1,"numbers":[0]}"#,r#"{"last":1,"numbers":[2]}"#,r#"{"last":1,"numbers":[1,1]}"#,r#"{"last":4294967295,"numbers":[1]}"#] {
+        for metadata in [
+            "bad",
+            r#"{"last":1,"numbers":[0]}"#,
+            r#"{"last":1,"numbers":[2]}"#,
+            r#"{"last":1,"numbers":[1,1]}"#,
+            r#"{"last":4294967295,"numbers":[1]}"#,
+        ] {
             let content = format!("## Plan\n<!-- aleph-plan-v1 {metadata} -->\n- [ ] A\n");
             manager.write(&content).await.unwrap();
-            assert!(manager.set_plan(None,&pending(&["B"])).await.is_err());
+            assert!(manager.set_plan(None, &pending(&["B"])).await.is_err());
             assert_eq!(manager.read().await.unwrap(), content);
         }
     }

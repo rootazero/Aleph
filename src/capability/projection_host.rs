@@ -1129,6 +1129,7 @@ impl ProjectionHost {
             vec![
                 crate::gateway::network_access::registration(),
                 crate::gateway::security::authorization::registration(),
+                crate::builtin_tools::scratchpad::version::registration(),
             ],
             |_, _| {},
         )?);
@@ -3073,6 +3074,36 @@ mod tests {
         assert!(replacement_facade.validate_lease(&lease).is_err());
         assert!(discover(scope).is_empty());
         reopened.close_and_await().await;
+    }
+
+    #[tokio::test]
+    async fn plan_discovery() {
+        use crate::capability::owned_resource::ResourceAudience;
+        let host =
+            ProjectionHost::mount(ToolHandlerRegistry::new(), Arc::new(OwnershipTree::new()));
+        host.mount_gateway_resources().unwrap();
+        let scope = Scope {
+            namespace: Some("aleph/chat".into()),
+            ..Default::default()
+        };
+        for audience in [ResourceAudience::Member, ResourceAudience::Operator] {
+            let rows = host.describe_owned_resources(&scope, audience).await;
+            assert_eq!(rows.len(), 1);
+            let row = &rows[0];
+            assert_eq!(row.descriptor.id.name, "plan");
+            assert_eq!(
+                row.contract.schema["topic"],
+                aleph_protocol::plan::PLAN_CHANGED_TOPIC
+            );
+            assert_eq!(row.contract.schema["write_scope"], "authorized_run");
+            assert_eq!(
+                row.descriptor.schema.fingerprint,
+                crate::capability::owned_resource::canonical_schema_fingerprint(
+                    row.contract.schema
+                )
+            );
+        }
+        host.close_and_await().await;
     }
 
     #[tokio::test]

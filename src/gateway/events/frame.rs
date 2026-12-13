@@ -21,6 +21,7 @@ use crate::gateway::{ChannelId, ChannelStatus};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum GatewayEventFrame {
+    PlanChanged(aleph_protocol::plan::PlanChanged),
     RunAccepted {
         run_id: String,
         session_key: String,
@@ -801,6 +802,7 @@ impl GatewayEventFrame {
     #[must_use]
     pub fn topic_name(&self) -> String {
         match self {
+            Self::PlanChanged(_) => aleph_protocol::plan::PLAN_CHANGED_TOPIC,
             Self::RunAccepted { .. } => "run.accepted",
             Self::RunQueued { .. } => "run.queued",
             Self::RunJoined { .. } => "run.joined",

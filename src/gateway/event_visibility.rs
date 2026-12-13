@@ -549,6 +549,10 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
         // whole answer: its `running` array is narrowed per connection by
         // [`EventVisibilityIndex::project_for`]. Gating the topic instead would
         // extinguish every member's OWN red dot; see the module doc.
+        aleph_protocol::plan::PLAN_CHANGED_TOPIC => match str_field(data,"session_key") {
+            Some(k) if SessionKey::from_key_string(&k).is_some_and(|key|key.to_key_string()==k) => SessionIdentity::BySessionKey(k),
+            _ => SessionIdentity::Withheld,
+        },
         RUNNING_SET_TOPIC => SessionIdentity::Global,
 
         // Not a `GatewayEventFrame` variant — republished by
@@ -1169,6 +1173,14 @@ impl EventVisibilityIndex {
                 let Some(caller) = caller_user else {
                     return false;
                 };
+                if topic == aleph_protocol::plan::PLAN_CHANGED_TOPIC {
+                    let Some(key) = SessionKey::from_key_string(&session_key) else {
+                        return false;
+                    };
+                    return matches!(store.get_metadata(&key).await, Ok(Some(meta))
+                        if meta.owner_user_id.as_deref().is_some_and(|id| !id.trim().is_empty())
+                            && SessionOwnership::of(&meta).visible_to(caller));
+                }
                 self.session_admits(&session_key, caller, store).await
             }
             SessionIdentity::ByRunId(run_id) => {
@@ -1596,6 +1608,34 @@ mod tests {
     /// connection — the run's own owner included. The frame now names its
     /// session, which both seeds the index (this call) and makes the lookup on
     /// the very next line succeed.
+    #[tokio::test]
+    async fn plan_events_require_explicit_session_ownership() {
+        let (store, _temp) = test_store();
+        let key = SessionKey::main("plan-legacy");
+        store.get_or_create(&key).await.unwrap();
+        assert!(store
+            .get_metadata(&key)
+            .await
+            .unwrap()
+            .unwrap()
+            .owner_user_id
+            .is_none());
+        let store: Arc<dyn SessionStore> = Arc::new(store);
+        let data = serde_json::json!({"session_key":key.to_key_string()});
+        assert!(
+            !EventVisibilityIndex::new()
+                .event_admits(
+                    aleph_protocol::plan::PLAN_CHANGED_TOPIC,
+                    Some(&data),
+                    Some(OWNER_USER_ID),
+                    true,
+                    &store,
+                    None,
+                )
+                .await
+        );
+    }
+
     #[tokio::test]
     async fn a_queued_run_that_never_reached_the_engine_can_still_report_its_failure() {
         let (store, _temp) = test_store();
@@ -3514,6 +3554,7 @@ mod tests {
                 }
                 // Broadcast red-dot spanning every owner's sessions — no
                 // single resolvable owner. See module doc.
+                GatewayEventFrame::PlanChanged(change) => SessionIdentity::BySessionKey(change.session_key.clone()),
                 GatewayEventFrame::RunningSetChanged { .. } => SessionIdentity::Global,
                 GatewayEventFrame::ChannelMessage { .. }
                 | GatewayEventFrame::ChannelTyping { .. }
@@ -3735,6 +3776,14 @@ mod tests {
                 timestamp: "2026-08-10T00:00:00Z".into(),
                 seq: 7,
             },
+            GatewayEventFrame::PlanChanged(aleph_protocol::plan::PlanChanged {
+                session_key: "agent:main:main".into(),
+                plan_stamp: aleph_protocol::plan::PlanStamp {
+                    instance_id: "core".into(),
+                    revision: 1,
+                },
+                plan: None,
+            }),
             GatewayEventFrame::RunningSetChanged {
                 seq: 1,
                 running: vec!["agent:main:main".into()],

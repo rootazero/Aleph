@@ -246,11 +246,17 @@ async fn serve_peer(
                 Writes::<IpcWrite>::queue(MAX_INFLIGHT as usize + CAPTURE_CONTROL_SLOTS + 2);
             let writer = async {
                 while let Some(item) = outgoing.recv().await {
-                    if item.frame.requires_live_peer && peer.snapshot().await.is_none() {
+                    let Some((frame, sent)) = item
+                        .admit(&ctx, &id, &peer, |wire| Some(IpcWrite::without_input_permit(wire)))
+                        .await
+                    else {
+                        continue;
+                    };
+                    if frame.requires_live_peer && peer.snapshot().await.is_none() {
                         return Ok(());
                     }
-                    send(&mut write, &item.frame.text).await?;
-                    let _ = item.sent.send(());
+                    send(&mut write, &frame.text).await?;
+                    let _ = sent.send(());
                 }
                 Ok(())
             };
@@ -379,6 +385,10 @@ async fn serve_requests(
                     let event = match feed.admit(ctx, received).await {
                         None => continue,
                         Some(V1Event::Send(frame)) => IpcWrite::without_input_permit(frame),
+                        Some(V1Event::Plan(wire)) => {
+                            pending_event = Some(writes.enqueue_plan(wire).ok_or_else(queue_full)?);
+                            continue;
+                        }
                         Some(V1Event::ToolPresentation(text)) => IpcWrite {
                             text,
                             requires_live_peer: true,
@@ -494,9 +504,11 @@ async fn serve_requests(
 }
 
 fn enqueue(writes: &Writes<IpcWrite>, frame: IpcWrite) -> io::Result<oneshot::Receiver<()>> {
-    writes
-        .enqueue(frame)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "IPC response queue exceeded"))
+    writes.enqueue(frame).ok_or_else(queue_full)
+}
+
+fn queue_full() -> io::Error {
+    io::Error::new(io::ErrorKind::WouldBlock, "IPC response queue exceeded")
 }
 
 async fn execute(

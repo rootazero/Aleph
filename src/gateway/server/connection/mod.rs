@@ -783,6 +783,7 @@ pub(super) const V1_FEATURES: &[aleph_protocol::system_hello::Feature] = &[
 /// Only [`event_admission::V1EventFeed`] can produce the tool presentation
 /// topic after negotiation. Its raw source topics remain excluded.
 pub(super) const V1_EVENT_TOPICS: &[&str] = &[
+    aleph_protocol::plan::PLAN_CHANGED_TOPIC,
     aleph_protocol::thought::THOUGHT_TRANSLATION_TOPIC,
     "stream.run_accepted",
     "stream.response_chunk",

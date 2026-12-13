@@ -2029,7 +2029,11 @@ impl ZahirFacade {
         }
         let mut rows = self.provider_adapter.registry.map_entries(|entry| {
             let binding = entry.resource_binding.as_ref()?;
-            if binding.contract.audience != audience || !self.owned_resource_visible(entry, scope) {
+            if (binding.contract.audience != audience
+                && binding.contract.audience
+                    != crate::capability::owned_resource::ResourceAudience::MemberAndOperator)
+                || !self.owned_resource_visible(entry, scope)
+            {
                 return None;
             }
             Some(ResourceDescription {
