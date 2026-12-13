@@ -7,7 +7,9 @@ use crate::gateway::security::{
         BindingError, BindingKey, EnrollmentValidity, Purpose, SecurityStore, VerifiedEnrollment,
     },
 };
-use aleph_desktop::shell_auth::enrollment::{EnrollmentChallenge, EnrollmentPurpose, HostProof};
+use aleph_desktop::shell_auth::enrollment::{
+    BindingAction, EnrollmentChallenge, EnrollmentPurpose, HostProof,
+};
 use aleph_desktop::shell_auth::identity::VerifiedLocalPeer;
 use ring::digest;
 #[cfg(test)]
@@ -70,6 +72,7 @@ impl PendingEnrollment {
         generation: u64,
         requester: String,
         purpose: Purpose,
+        operation: BindingAction,
     ) -> Result<LocalEnrollment, BindingError> {
         if principal.connection_id != host.connection() {
             return Err(BindingError::Unauthorized);
@@ -96,44 +99,63 @@ impl PendingEnrollment {
             requester,
             purpose,
         };
-        let pending = Self::issue(&principal.store, key, peer, Instant::now())?;
+        let pending = Self::issue_action(&principal.store, key, peer, operation, Instant::now())?;
         Ok(LocalEnrollment {
             store: principal.store,
             pending,
         })
     }
 
+    #[cfg(test)]
     fn issue(
+        store: &SecurityStore,
+        key: BindingKey,
+        peer: VerifiedPeer,
+        now: Instant,
+    ) -> Result<Self, BindingError> {
+        Self::issue_action(store, key, peer, BindingAction::Enroll, now)
+    }
+
+    fn issue_action(
         store: &SecurityStore,
         mut key: BindingKey,
         peer: VerifiedPeer,
+        operation: BindingAction,
         now: Instant,
     ) -> Result<Self, BindingError> {
         if key.installation != peer.installation() || peer.retired.is_cancelled() {
             return Err(BindingError::Unauthorized);
         }
-        if let Purpose::Login { account, .. } = &mut key.purpose {
+        if let Purpose::Login {
+            account, scopes, ..
+        } = &mut key.purpose
+        {
             account.make_ascii_lowercase();
+            scopes.sort_unstable();
+            scopes.dedup();
         }
-        let epoch = store.begin_enrollment(&key, &peer.operator, &peer.device)?;
+        let epoch = store.begin_enrollment(
+            &key,
+            &peer.operator,
+            &peer.device,
+            operation,
+            &peer.os_account,
+        )?;
         let purpose = match key.purpose {
             Purpose::Install => EnrollmentPurpose::Install,
             Purpose::Unlock(purpose) => EnrollmentPurpose::Unlock { purpose },
             Purpose::Login {
                 host,
                 account,
-                mut scopes,
-            } => {
-                scopes.sort_unstable();
-                scopes.dedup();
-                EnrollmentPurpose::Login {
-                    host,
-                    account,
-                    scopes,
-                }
-            }
+                scopes,
+            } => EnrollmentPurpose::Login {
+                host,
+                account,
+                scopes,
+            },
         };
         let challenge = EnrollmentChallenge {
+            operation,
             nonce: generate_secret(),
             installation: key.installation,
             generation: peer.generation,
@@ -212,6 +234,7 @@ impl PendingEnrollment {
             challenge.operator,
             challenge.os_account,
             EnrollmentValidity {
+                operation: challenge.operation,
                 device: self.peer.device,
                 epoch: self.epoch,
                 deadline: self.issued + Duration::from_secs(60),
@@ -232,8 +255,15 @@ impl LocalEnrollment {
     }
 
     pub(crate) fn finish(self, proof: HostProof) -> Result<Binding, BindingError> {
+        let operation = self.pending.challenge.operation;
         let proof = self.pending.consume(proof, Instant::now())?;
-        self.store.enroll_operator(proof)
+        let binding = match operation {
+            BindingAction::Enroll => self.store.enroll_operator(proof)?,
+            BindingAction::Inspect | BindingAction::Revoke { .. } => {
+                self.store.manage_operator(proof)?
+            }
+        };
+        Ok(binding)
     }
 }
 
@@ -260,6 +290,16 @@ mod tests {
         let algorithm = &ECDSA_P256_SHA256_ASN1_SIGNING;
         let key = EcdsaKeyPair::generate_pkcs8(algorithm, &rng).unwrap();
         let signer = EcdsaKeyPair::from_pkcs8(algorithm, key.as_ref(), &rng).unwrap();
+        signed_action(store, now, &signer, BindingAction::Enroll).unwrap()
+    }
+
+    fn signed_action(
+        store: &SecurityStore,
+        now: Instant,
+        signer: &EcdsaKeyPair,
+        operation: BindingAction,
+    ) -> Result<(PendingEnrollment, HostProof), BindingError> {
+        let rng = SystemRandom::new();
         let peer = VerifiedPeer {
             source: PeerSource::Fixture,
             device: EnrollmentDevice::Fixture,
@@ -276,16 +316,16 @@ mod tests {
             requester: "bob".into(),
             purpose: Purpose::Install,
         };
-        let pending = PendingEnrollment::issue(store, key, peer, now).unwrap();
+        let pending = PendingEnrollment::issue_action(store, key, peer, operation, now)?;
         let signature = signer
             .sign(&rng, &pending.challenge().signing_bytes().unwrap())
             .unwrap();
-        (
+        Ok((
             pending,
             HostProof {
                 signature: signature.as_ref().to_owned(),
             },
-        )
+        ))
     }
 
     #[test]
@@ -327,6 +367,77 @@ mod tests {
             .revoke_operator(&binding.key, binding.generation, "alice")
             .unwrap();
         assert!(issue(fixture(now).0.peer).is_ok());
+    }
+
+    #[test]
+    fn shell_operator_enrollment_proof_cannot_revoke_an_existing_binding() {
+        let store = SecurityStore::in_memory().unwrap();
+        use crate::gateway::security::store::UserRole;
+        store
+            .create_user("alice", "Alice", UserRole::Admin)
+            .unwrap();
+        store.create_user("bob", "Bob", UserRole::Member).unwrap();
+        let now = Instant::now();
+        let (pending, signature) = fixture_for(&store, now);
+        let verified = pending.consume(signature, now).unwrap();
+        let grant = store.enroll_operator(verified).unwrap();
+        let (unrelated, proof) = fixture_for(&store, now);
+        let unrelated = unrelated.consume(proof, now).unwrap();
+        assert_eq!(
+            store.manage_operator(unrelated),
+            Err(BindingError::Unauthorized)
+        );
+        store
+            .revoke_operator(&grant.key, grant.generation, "alice")
+            .unwrap();
+    }
+
+    #[test]
+    fn shell_operator_signed_inspect_and_revoke_are_bound_to_action_and_generation() {
+        use crate::gateway::security::store::UserRole;
+        let store = SecurityStore::in_memory().unwrap();
+        store
+            .create_user("alice", "Alice", UserRole::Admin)
+            .unwrap();
+        store.create_user("bob", "Bob", UserRole::Member).unwrap();
+        let now = Instant::now();
+        let rng = SystemRandom::new();
+        let algorithm = &ECDSA_P256_SHA256_ASN1_SIGNING;
+        let key = EcdsaKeyPair::generate_pkcs8(algorithm, &rng).unwrap();
+        let signer = EcdsaKeyPair::from_pkcs8(algorithm, key.as_ref(), &rng).unwrap();
+        let issue = |op| signed_action(&store, now, &signer, op);
+        let verify = |op| {
+            let (p, s) = issue(op).unwrap();
+            p.consume(s, now).unwrap()
+        };
+        let grant = store
+            .enroll_operator(verify(BindingAction::Enroll))
+            .unwrap();
+        let revoke = BindingAction::Revoke {
+            binding_generation: grant.generation.try_into().unwrap(),
+        };
+        let inspect = BindingAction::Inspect;
+        assert_eq!(store.manage_operator(verify(inspect)).unwrap(), grant);
+        let (mut changed, proof) = issue(inspect).unwrap();
+        changed.challenge.operation = revoke;
+        assert!(matches!(
+            changed.consume(proof, now),
+            Err(BindingError::Unauthorized)
+        ));
+        assert_eq!(
+            store.enroll_operator(verify(revoke)),
+            Err(BindingError::Unauthorized)
+        );
+        let outstanding = verify(revoke);
+        assert_eq!(store.manage_operator(verify(revoke)).unwrap(), grant);
+        assert!(matches!(issue(inspect), Err(BindingError::Stale)));
+        let next = store
+            .enroll_operator(verify(BindingAction::Enroll))
+            .unwrap();
+        assert_ne!(next.generation, grant.generation);
+        assert!(matches!(issue(revoke), Err(BindingError::Stale)));
+        assert_eq!(store.manage_operator(outstanding), Err(BindingError::Stale));
+        assert_eq!(store.manage_operator(verify(inspect)).unwrap(), next);
     }
 
     #[test]

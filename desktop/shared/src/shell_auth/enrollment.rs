@@ -17,9 +17,20 @@ pub enum EnrollmentPurpose {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BindingAction {
+    Enroll,
+    Inspect,
+    Revoke {
+        binding_generation: std::num::NonZeroU64,
+    },
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnrollmentChallenge {
+    pub operation: BindingAction,
     pub nonce: [u8; 32],
     pub installation: [u8; 32],
     pub generation: u64,
@@ -69,7 +80,7 @@ impl EnrollmentChallenge {
             }
             _ => return None,
         }
-        let mut message = b"aleph.shell.enroll.v1\0".to_vec();
+        let mut message = b"aleph.shell.enroll.v2\0".to_vec();
         serde_json::to_writer(&mut message, self).ok()?;
         Some(message)
     }
@@ -89,6 +100,7 @@ mod tests {
 
     fn fixture() -> EnrollmentChallenge {
         EnrollmentChallenge {
+            operation: BindingAction::Enroll,
             nonce: [1; 32],
             installation: [2; 32],
             generation: 3,
@@ -126,8 +138,14 @@ mod tests {
     fn shell_operator_challenge_binds_every_field() {
         let challenge = fixture();
         let bytes = challenge.signing_bytes().unwrap();
-        assert!(bytes.starts_with(b"aleph.shell.enroll.v1\0"));
-        let changes: [fn(&mut EnrollmentChallenge); 9] = [
+        assert!(bytes.starts_with(b"aleph.shell.enroll.v2\0"));
+        let changes: [fn(&mut EnrollmentChallenge); 11] = [
+            |c| c.operation = BindingAction::Inspect,
+            |c| {
+                c.operation = BindingAction::Revoke {
+                    binding_generation: 1.try_into().unwrap(),
+                }
+            },
             |c| c.nonce[0] += 1,
             |c| c.installation[0] += 1,
             |c| c.generation += 1,
