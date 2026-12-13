@@ -15,7 +15,8 @@ for name in test_balanced_orders test_grid_rejects_symmetric_loss test_constant_
     test_stale_row_is_not_visible test_frozen_margin test_zero_baseline_uses_absolute_delta \
     test_reject_duplicate_sessions test_control_tamper test_peak_per_child \
     test_peak_is_one_pair_per_process_group test_screen_input_identity test_stage_overlap \
-    test_control_units test_failed_batch test_no_gain_on_primary_regression; do
+    test_control_units test_failed_batch test_no_gain_on_primary_regression \
+    test_control test_fixed_snapshots test_paired_runs test_percentiles_and_failures; do
     grep -Eq "^$name .* \.\.\. ok$" "$log" || { echo "Missing passing measurement test $name" >&2; exit 1; }
 done
 

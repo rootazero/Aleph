@@ -108,7 +108,11 @@ class PairedMeasurements(unittest.TestCase):
             raise TimeoutError('display')
         with tempfile.TemporaryDirectory() as root:
             out = Path(root) / '0'
-            self.assertIsNone(attempt({}, out, dict(trials=30, phases=['a', 'b']), fail))
+            from contextlib import redirect_stderr
+            from io import StringIO
+            with redirect_stderr(StringIO()) as errors:
+                self.assertIsNone(attempt({}, out, dict(trials=30, phases=['a', 'b']), fail))
+            self.assertIn('display', errors.getvalue())
             failed = json.loads((out / 'failure.json').read_text())
             self.assertEqual((failed['recorded'], failed['errors'], failed['expected']), (1, 1, 2400))
 
