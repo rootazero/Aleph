@@ -1,0 +1,115 @@
+use super::*;
+
+#[test]
+fn shell_auth_identity_zip_members_are_exact_and_unique() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let members = Platform::Windows.members("1.2.3");
+    let archive = |extra: Option<&str>| {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (_, path) in &members {
+            zip.start_file(path, SimpleFileOptions::default()).unwrap();
+            zip.write_all(path.as_bytes()).unwrap();
+        }
+        if let Some(path) = extra {
+            zip.start_file(path, SimpleFileOptions::default()).unwrap();
+            zip.write_all(b"substitute").unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    };
+    let archive_bytes = archive(None);
+    let release = VerifiedRelease {
+        archive: sha256(&archive_bytes),
+        members: read_members(Platform::Windows, "1.2.3", &archive_bytes).unwrap(),
+    };
+    let (_, path) = &members[0];
+    let installed = Path::new("installation").join(path);
+    assert_eq!(
+        release
+            .check_member(PeerRole::Core, &installed, path.as_bytes())
+            .unwrap(),
+        Path::new("installation")
+    );
+    assert_eq!(
+        release.check_member(PeerRole::Core, &installed, &b"replacement"[..]),
+        Err(IdentityError::ImageUnverified)
+    );
+    assert_eq!(
+        release.check_member(PeerRole::Host, &installed, path.as_bytes()),
+        Err(IdentityError::ImageUnverified)
+    );
+    assert!(
+        read_members(
+            Platform::Windows,
+            "1.2.3",
+            &archive(Some("Aleph/ALEPH.exe"))
+        )
+        .is_err()
+    );
+    assert!(
+        read_members(
+            Platform::Windows,
+            "1.2.3",
+            &archive(Some("Aleph/../escape"))
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn shell_auth_identity_tar_rejects_aliased_members_and_missing_helper() {
+    let members = Platform::Mac.members("1.2.3");
+    let archive = |skip_helper: bool, alias_helper: bool| {
+        let zip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut tar = tar::Builder::new(zip);
+        for (role, path) in &members {
+            let mut header = tar::Header::new_gnu();
+            header.set_mode(0o755);
+            if *role == PeerRole::Helper && alias_helper {
+                header.set_entry_type(tar::EntryType::Symlink);
+                header.set_size(0);
+                tar.append_link(&mut header, path, "aleph-computer-use-provider")
+                    .unwrap();
+            } else if *role != PeerRole::Helper || !skip_helper {
+                header.set_size(path.len() as u64);
+                tar.append_data(&mut header, path, path.as_bytes()).unwrap();
+            }
+        }
+        tar.into_inner().unwrap().finish().unwrap()
+    };
+    assert_eq!(
+        read_members(Platform::Mac, "1.2.3", &archive(false, false))
+            .unwrap()
+            .len(),
+        4
+    );
+    assert!(read_members(Platform::Mac, "1.2.3", &archive(true, false)).is_err());
+    assert!(read_members(Platform::Mac, "1.2.3", &archive(false, true)).is_err());
+}
+
+#[test]
+fn shell_auth_identity_release_signature_binds_domain_and_every_byte() {
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    let document = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+    let key = Ed25519KeyPair::from_pkcs8(document.as_ref()).unwrap();
+    let public = STANDARD.encode(key.public_key().as_ref());
+    let manifest = b"{\"id\":\"ai.aleph.desktop\"}";
+    let signed = [b"nsh-updater-manifest\0".as_slice(), manifest].concat();
+    let signature = STANDARD.encode(key.sign(&signed).as_ref());
+    assert!(verify_signature(&public, manifest, signature.as_bytes()).is_ok());
+    let mut modified = manifest.to_vec();
+    modified.push(b' ');
+    assert_eq!(
+        verify_signature(&public, &modified, signature.as_bytes()),
+        Err(IdentityError::ReleaseUnverified)
+    );
+    let wrong_domain = STANDARD.encode(key.sign(manifest).as_ref());
+    assert_eq!(
+        verify_signature(&public, manifest, wrong_domain.as_bytes()),
+        Err(IdentityError::ReleaseUnverified)
+    );
+    assert!(VerifiedRelease::verify(manifest, signature.as_bytes(), b"test archive").is_err());
+}
