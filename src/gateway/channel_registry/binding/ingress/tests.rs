@@ -222,7 +222,7 @@ async fn shell_channel_rechecks_source_while_ordinary_replies_keep_lineage() {
         let BoundRoute::Authorized(context) = receipt.route.as_ref() else {
             panic!()
         };
-        registry.with_shell_ingress(receipt, &context.session_key, || published += 1)
+        registry.with_shell_ingress(receipt, &context.session_key, |_| published += 1)
     };
     for (n, mutation) in ["policy", "replace", "revoke", "stop"]
         .into_iter()
@@ -253,7 +253,7 @@ async fn shell_channel_rechecks_source_while_ordinary_replies_keep_lineage() {
             _ => panic!(),
         }
         assert!(registry
-            .with_shell_ingress(&receipt, &wrong, || panic!())
+            .with_shell_ingress(&receipt, &wrong, |_| panic!())
             .is_none());
         match mutation {
             "policy" => {

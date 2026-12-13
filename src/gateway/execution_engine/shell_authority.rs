@@ -52,7 +52,6 @@ impl ChannelShellPolicy {
 /// This carries no Panel device authority and cannot start an interactive job.
 pub(crate) struct ShellIngress {
     policy: Option<Arc<ChannelShellPolicy>>,
-    agents: Arc<AgentRegistry>,
     agent: Arc<AgentInstance>,
     registry: Option<std::sync::Weak<crate::gateway::channel_registry::ChannelRegistry>>,
     receipt: crate::gateway::channel_registry::binding::ingress::IngressReceipt,
@@ -62,7 +61,6 @@ pub(crate) struct ShellIngress {
 impl ShellIngress {
     pub(super) fn capture(
         policy: Option<Arc<ChannelShellPolicy>>,
-        agents: &Arc<AgentRegistry>,
         agent: &Arc<AgentInstance>,
         session: &SessionKey,
         registry: Option<&Arc<crate::gateway::channel_registry::ChannelRegistry>>,
@@ -70,7 +68,6 @@ impl ShellIngress {
         let receipt = crate::gateway::inbound_router::current_ingress_receipt()?;
         Some(Arc::new(Self {
             policy,
-            agents: agents.clone(),
             agent: agent.clone(),
             registry: registry.map(Arc::downgrade),
             receipt,
@@ -80,12 +77,15 @@ impl ShellIngress {
 
     pub(crate) fn admit<T>(&self, apply: impl FnOnce() -> T) -> Option<T> {
         self.policy.as_ref()?.with_current(|| {
-            let _agent = self.agents.try_shell_agent_guard(&self.agent).ok()?;
             self.registry.as_ref()?.upgrade()?.with_shell_ingress(
                 &self.receipt,
                 &self.session,
-                apply,
-            )
+                |router| {
+                    let agents = router.agent_registry.as_ref()?;
+                    let _agent = agents.try_shell_agent_guard(&self.agent).ok()?;
+                    Some(apply())
+                },
+            )?
         })
     }
 }

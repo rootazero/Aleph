@@ -365,7 +365,7 @@ impl ChannelRegistry {
         &self,
         receipt: &IngressReceipt,
         session: &crate::gateway::router::SessionKey,
-        apply: impl FnOnce() -> T,
+        apply: impl FnOnce(&crate::gateway::inbound_router::InboundMessageRouter) -> T,
     ) -> Option<T> {
         let BoundRoute::Authorized(context) = receipt.route.as_ref() else {
             return None;
@@ -421,7 +421,7 @@ impl ChannelRegistry {
                                 router.channel_policy.with_current(
                                     id.as_str(),
                                     &receipt.policy,
-                                    apply,
+                                    || apply(&router),
                                 )
                             })
                             .ok()?
