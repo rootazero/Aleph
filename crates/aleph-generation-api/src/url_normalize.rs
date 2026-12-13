@@ -5,6 +5,9 @@
 
 use crate::GenerationType;
 
+/// Default base URL shared by the OpenAI TTS and Whisper backends.
+pub const OPENAI_VOICE_DEFAULT_BASE_URL: &str = "https://api.openai.com";
+
 /// Resolved URL — either a standard base that derives endpoints,
 /// or a custom full URL used as-is.
 #[derive(Debug, Clone)]

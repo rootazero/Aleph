@@ -817,23 +817,24 @@ mod tests {
         let home = tempfile::TempDir::new().expect("home");
         let _home_guard = AlephHomeEnvGuard::acquire_and_set(home.path());
 
-        // argv reaching the child is `-s=<key> screenshot --filename <path>`,
-        // so the path is `$4`. The script writes the file the way the real CLI
-        // does — which is the whole point: a fake that created the directory
-        // itself would differ from production on the defect's own dimension
-        // (B19).
-        let cli = tmp.path().join("fake-playwright-cli");
-        std::fs::write(&cli, "#!/bin/sh\nprintf 'PNGDATA' > \"$4\"\n").expect("write fake cli");
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod fake cli");
+        let staged = super::super::playwright_launch::browser_state_dir("cli-screenshots")
+            .expect("resolve the staging dir");
+        assert!(!staged.exists(), "start with a fresh staging directory");
 
-        let driver = Arc::new(PlaywrightCliDriver::new(
-            PlaywrightCliConfig {
-                binary_path: Some(cli.to_string_lossy().into_owned()),
-                ..PlaywrightCliConfig::default()
-            },
-            crate::browser::profile::BrowserRuntimeConfig::default(),
-        ));
+        let driver = Arc::new(super::super::screenshot_test_driver(|| {
+            // The subprocess receives `-s=<key> screenshot --filename <path>`.
+            let cli = tmp.path().join("fake-playwright-cli");
+            std::fs::write(&cli, "#!/bin/sh\nprintf 'PNGDATA' > \"$4\"\n").expect("write fake cli");
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod fake cli");
+            PlaywrightCliDriver::new(
+                PlaywrightCliConfig {
+                    binary_path: Some(cli.to_string_lossy().into_owned()),
+                    ..PlaywrightCliConfig::default()
+                },
+                crate::browser::profile::BrowserRuntimeConfig::default(),
+            )
+        }));
         let backend = PlaywrightCliBackend::new(
             driver,
             "aleph-unit-screenshot-staging",
@@ -850,12 +851,17 @@ mod tests {
             "the CLI's bytes must come back, not an empty payload"
         );
 
-        let staged = super::super::playwright_launch::browser_state_dir("cli-screenshots")
-            .expect("resolve the staging dir");
         assert!(
             staged.is_dir(),
-            "nothing created {} — the resolve-only shape is back",
-            staged.display()
+            "the backend must create the staging directory"
+        );
+        assert!(
+            staged
+                .read_dir()
+                .expect("read staging directory")
+                .next()
+                .is_none(),
+            "the backend must remove the staged screenshot after reading it"
         );
     }
 

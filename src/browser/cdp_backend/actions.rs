@@ -2408,57 +2408,7 @@ mod tests {
     /// seen (判据 §5).
     #[test]
     fn fill_forms_exemption_holds_because_this_backend_does_not_override_it() {
-        use crate::utils::source_scan::{code_text, production_text, rust_sources_under};
-
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/browser/cdp_backend");
-        // `production_text` drops `#[cfg(test)]` items, so this test's own
-        // mention of the name cannot answer the question about it; `code_text`
-        // is lexer-based and additionally removes comment text and literal
-        // payloads, so prose about `fill_form` is not read as an override.
-        let read = |path: &std::path::Path, text: &str| code_text(&production_text(path, text));
-        let defines = |text: &str, name: &str| text.contains(&format!("fn {name}("));
-
-        // The two controls differ by exactly two characters — `// ` — and they
-        // run the same input through the same pipeline as the corpus below.
-        let probe = dir.join("actions.rs");
-        let decl = "pub(super) async fn fill_form(be: &CdpBackend) {}\n";
-        assert!(
-            defines(&read(&probe, decl), "fill_form"),
-            "the recogniser does not see a definition it is looking straight \
-             at, so the green below would only mean the recogniser is broken"
-        );
-        // This one is what makes the filter's presence a checked fact rather
-        // than prophylaxis indistinguishable from its absence: drop `code_text`
-        // from `read` and this reddens (判据 §2).
-        assert!(
-            !defines(&read(&probe, &format!("// {decl}")), "fill_form"),
-            "a `fn fill_form(` written in a COMMENT is being read as a \
-             definition, so this guard reports on prose"
-        );
-
-        let scanned: String = rust_sources_under(&dir)
-            .into_iter()
-            .map(|(rel, text)| read(std::path::Path::new(&rel), &text))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(
-            scanned.contains("impl BrowserBackend for CdpBackend {"),
-            "found no `impl BrowserBackend for CdpBackend {{` under {} — either \
-             the scan is pointed at the wrong tree, or that impl was \
-             reformatted, renamed or moved and this literal needs updating",
-            dir.display()
-        );
-
-        assert!(
-            !defines(&scanned, "fill_form"),
-            "`CdpBackend` now DEFINES `fill_form`, so the reason it was exempt \
-             from the ref gate is FALSE: with an override here, \
-             `BrowserBackend::fill_form`'s shared default no longer runs, and \
-             the per-field `self.fill(..)` calls that each went through \
-             `prepare` no longer happen. Route the new override through \
-             `prepare`/`resolve_target`, or delete this test and say what \
-             replaced it."
-        );
+        crate::browser::source_guards::fill_forms_exemption_holds_because_this_backend_does_not_override_it();
     }
 
     /// A ref whose document the latest capture did not see is refused as

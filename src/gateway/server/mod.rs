@@ -2235,6 +2235,7 @@ mod tests {
 
     #[tokio::test]
     async fn registered_terminal_discovery_and_config_keep_the_provider_cold() {
+        crate::session::in_process::install_test_session_service();
         use crate::capability::provider::ProviderState;
         use crate::gateway::capability_terminal_tests::terminal_tool_domain_with_config;
         use crate::gateway::protocol::JsonRpcRequest;

@@ -70,6 +70,14 @@
 > 一句话 / In one line：**Agent 工具产生「资源」；Gateway 签发并校验一次性 grant、承载 viewer WS；Panel / TUI 只负责呈现。三层之间没有捷径。**
 > Agent tools produce *resources*; the Gateway issues/validates one-shot grants and carries the viewer WS; Panel/TUI only present. No shortcuts between layers.
 
+## 当前 Provider 验证 / Current Provider checks
+
+[授权驱动](../../qa/browser_live/provider_authorization.py) 使用独立的 Gateway、Provider、Chrome 和配对所有者。每种纯控制授权都要在同一目标持续出帧时读回匹配的快照和状态，且全程不收二进制。撤销、直接断开交还、跨文档重连和目标销毁分别验证。见[复跑命令与边界](../superpowers/runs/2026-12-12-browser-provider-verification.md)。 / The driver pairs an owner with an isolated Gateway, Provider and Chrome. Each control-only grant must return matching snapshots and states during a changing frame stream on the same target, with no binary messages. It separately checks revocation, handback on disconnect, reconnection after navigation and target destruction.
+
+同一控制器下的其他查看者离开时，Provider 通过一张仍有效的附件票据发布最新控制状态。Gateway 只接收来自同一 Provider 代次、文档代次、资源、绑定、连接代次和流代次的更新。控制代次只能前进。撤销授权的 RPC 回执只确认凭据失效。Provider 异步释放租约，存活查看者收到新的 State 后再按该代次接管。`Attach` 返回一致的 Snapshot 和 State。画面与释放事件仍按原附件匹配。并发操作仍可能收到 `stale_control`。断开后重新连接需要新授权。
+
+When another viewer leaves, the provider publishes the current state once through a remaining attachment. Gateway accepts newer control epochs across attachments only within the same provider generation, document epoch, resource, binding, connection and stream. A grant revocation acknowledgment confirms credential invalidation. Provider releases the lease asynchronously. Surviving viewers can use the newer State event to take control. Attach returns a consistent snapshot and state. Frames and release remain attachment-specific. Concurrent actions can still receive `stale_control`. Reconnection requires a fresh grant.
+
 ## 1. 三层 / Three layers
 
 | 层 Layer | 位置 Location | 职责 Responsibility |

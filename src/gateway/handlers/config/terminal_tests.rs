@@ -163,9 +163,12 @@ async fn config_get_projects_terminal_status_only_for_full_reads() {
 }
 
 #[tokio::test]
-#[serial_test::serial(spend_global_policy, search_live_handle, subagent_concurrency_cap)]
 async fn terminal_idle_timeout_patches_leave_pending_revision_for_an_intent_retry() {
     use crate::gateway::protocol::INVALID_PARAMS;
+
+    if !crate::utils::test_process::in_fresh_test_process().await {
+        return;
+    }
 
     let (installation, executable, _) = install_metadata();
     let path = installation.path().join("config.toml");

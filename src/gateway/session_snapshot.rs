@@ -94,12 +94,19 @@ pub fn custom_str(meta: &SessionMetadata, key: &str) -> Option<String> {
 #[must_use]
 pub fn snapshot_from_metadata(meta: &SessionMetadata) -> SessionSnapshot {
     use crate::agents::thinking::THINK_LEVEL_SESSION_KEY;
-    use crate::config::types::policies::{ModeChoice, EXEC_TIER_SESSION_KEY, MODE_SESSION_KEY};
+    use crate::config::types::policies::{
+        ModeChoice, SessionMode, EXEC_TIER_SESSION_KEY, MODE_SESSION_KEY,
+    };
     use crate::memory::session_memory_mode::MEMORY_MODE_SESSION_KEY;
     use crate::providers::session_model_handle::{
         MODEL_PIN_PROVIDER_SESSION_KEY, MODEL_PIN_SESSION_KEY,
     };
 
+    // Team metadata may still carry an automatic Work stamp from older builds.
+    // Only a matching run can replace the initial Chat lock.
+    let team = crate::routing::session_key::SessionKey::from_key_string(&meta.key)
+        .as_ref()
+        .is_some_and(crate::teams::run_mode::is_team_session);
     SessionSnapshot {
         session_key: meta.key.clone(),
         agent_id: meta.agent_id.clone(),
@@ -111,11 +118,10 @@ pub fn snapshot_from_metadata(meta: &SessionMetadata) -> SessionSnapshot {
             Some(crate::scope::ScopeId::Project(id)) => Some(id),
             _ => None,
         },
-        mode: custom_str(meta, MODE_SESSION_KEY).filter(|id| ModeChoice::from_id(id).is_some()),
+        mode: custom_str(meta, MODE_SESSION_KEY)
+            .filter(|id| !team && ModeChoice::from_id(id).is_some()),
         default_mode: None,
-        fixed_mode: crate::routing::session_key::SessionKey::from_key_string(&meta.key)
-            .filter(crate::teams::run_mode::is_team_session)
-            .map(|_| crate::teams::run_mode::TEAM_RUN_MODE.id().to_owned()),
+        fixed_mode: team.then(|| SessionMode::Chat.id().to_owned()),
         exec_tier: custom_str(meta, EXEC_TIER_SESSION_KEY),
         think_level: custom_str(meta, THINK_LEVEL_SESSION_KEY),
         memory_mode: custom_str(meta, MEMORY_MODE_SESSION_KEY),
@@ -156,26 +162,56 @@ pub fn last_run_from_events(events: &[SessionEventRecord]) -> LastRunState {
     last_run_from_reduction(reduce_run(events))
 }
 
-pub(crate) fn mode_route_for_run(
+/// The active run may already have changed while history was loading.
+/// Never search past a newer marker for an older run's envelope.
+pub(crate) fn apply_run_modes(
+    snapshot: &mut SessionSnapshot,
     events: &[SessionEventRecord],
-    current: Option<&str>,
-) -> Option<aleph_protocol::ModeRouteSnapshot> {
+    active_run: Option<&str>,
+    last: &LastRunState,
+) {
+    use crate::config::types::policies::SessionMode;
     use crate::session::events::SessionEvent;
-    let (run_id, envelope) = events.iter().rev().find_map(|record| match &record.event {
-        SessionEvent::RunStarted {
-            run_id, envelope, ..
-        } => Some((run_id, envelope.as_ref())),
-        _ => None,
-    })?;
-    if current? != run_id {
-        return None;
+
+    let Some(run_id) = last.run_id.as_deref().filter(|id| !id.is_empty()) else {
+        return;
+    };
+    if active_run.is_some_and(|active| active != run_id) {
+        return;
     }
-    let envelope = envelope?;
-    Some(aleph_protocol::ModeRouteSnapshot {
-        run_id: run_id.clone(),
-        mode: envelope.session_mode.clone()?,
-        reason: envelope.mode_route_reason.clone()?,
-    })
+    for record in events.iter().rev() {
+        let envelope = match &record.event {
+            SessionEvent::RunFinished { run_id: id, .. } if id != run_id => return,
+            SessionEvent::RunStarted {
+                run_id: id,
+                envelope: Some(envelope),
+                ..
+            } if id == run_id => envelope,
+            SessionEvent::RunStarted { .. } => return,
+            _ => continue,
+        };
+        let Some(mode) = envelope
+            .session_mode
+            .as_deref()
+            .and_then(SessionMode::from_id)
+        else {
+            return;
+        };
+        if snapshot.fixed_mode.is_some() {
+            snapshot.fixed_mode = Some(mode.id().to_owned());
+        } else if let Some(reason) = envelope
+            .mode_route_reason
+            .as_ref()
+            .filter(|reason| !super::execution_engine::TaskMode::is_task_reason(reason))
+        {
+            snapshot.mode_route = Some(aleph_protocol::ModeRouteSnapshot {
+                run_id: run_id.to_owned(),
+                mode: mode.id().to_owned(),
+                reason: reason.clone(),
+            });
+        }
+        return;
+    }
 }
 
 pub(crate) fn last_run_from_recovery_events(
@@ -353,28 +389,112 @@ mod last_run_tests {
         }
     }
 
-    #[test]
-    fn mode_route_never_leaks_past_a_new_marker() {
-        let mut start = started("r1");
+    fn started_in(run: &str, mode: &str, reason: Option<&str>) -> SessionEvent {
+        let mut start = started(run);
         if let SessionEvent::RunStarted { envelope, .. } = &mut start {
             *envelope = Some(crate::session::events::RunEnvelopeSnapshot {
-                session_mode: Some("design".into()),
-                mode_route_reason: Some("model".into()),
+                session_mode: Some(mode.into()),
+                mode_route_reason: reason.map(str::to_owned),
                 ..Default::default()
             });
         }
-        let mut events = vec![rec(1, start), rec(2, finished("r1"))];
-        let last = last_run_from_events(&events);
-        assert_eq!(
-            mode_route_for_run(&events, last.run_id.as_deref())
-                .unwrap()
-                .mode,
-            "design"
-        );
-        assert!(mode_route_for_run(&events, Some("r2")).is_none());
+        start
+    }
+
+    fn history_snapshot(
+        meta: &SessionMetadata,
+        events: &[SessionEventRecord],
+        active: Option<&str>,
+    ) -> SessionSnapshot {
+        let mut snapshot = snapshot_from_metadata(meta);
+        let last = last_run_from_events(events);
+        apply_run_modes(&mut snapshot, events, active, &last);
+        snapshot
+    }
+
+    #[test]
+    fn team_snapshot_tracks_matching_run() {
+        use crate::routing::session_key::SessionKey;
+        use crate::teams::run_mode::{TEAM_CHAT_TASK_TYPE, TEAM_TASK_TASK_TYPE};
+
+        for kind in [TEAM_CHAT_TASK_TYPE, TEAM_TASK_TASK_TYPE] {
+            let mut meta = super::tests::meta_with(serde_json::json!({ "session_mode": "work" }));
+            meta.key = SessionKey::task("main", kind, "member").to_key_string();
+            let before = snapshot_from_metadata(&meta);
+            assert_eq!(before.mode, None);
+            assert_eq!(before.fixed_mode.as_deref(), Some("chat"));
+
+            let mut events = vec![
+                rec(1, started_in("old", "work", None)),
+                rec(2, finished("old")),
+            ];
+            let fixed = |events: &[SessionEventRecord], active: Option<&str>| {
+                let snapshot = history_snapshot(&meta, events, active);
+                assert_eq!(snapshot.mode, None);
+                assert_eq!(snapshot.mode_route, None);
+                snapshot.fixed_mode.unwrap()
+            };
+            assert_eq!(fixed(&events, None), "work");
+            assert_eq!(fixed(&events, Some("new")), "chat");
+            events.push(rec(3, started_in("new", "design", None)));
+            assert_eq!(fixed(&events, Some("new")), "design");
+            assert_eq!(fixed(&events, Some("old")), "chat");
+            events.push(rec(4, finished("new")));
+            assert_eq!(fixed(&events, None), "design");
+            events.push(rec(5, finished("other")));
+            assert_eq!(fixed(&events, None), "chat");
+            events.push(rec(6, started("legacy")));
+            assert_eq!(fixed(&events, None), "chat");
+            events.push(rec(7, started_in("invalid", "auto", None)));
+            assert_eq!(fixed(&events, None), "chat");
+            events.push(rec(8, started_in("", "design", None)));
+            assert_eq!(fixed(&events, None), "chat");
+            events.push(rec(9, started_in("routed", "code", Some("model"))));
+            assert_eq!(fixed(&events, Some("routed")), "code");
+        }
+    }
+
+    #[test]
+    fn personal_work_survives_a_different_run_mode() {
+        let meta = super::tests::meta_with(serde_json::json!({ "session_mode": "work" }));
+        let events = [rec(1, started_in("r", "design", None))];
+        let snapshot = history_snapshot(&meta, &events, Some("r"));
+        assert_eq!(snapshot.mode.as_deref(), Some("work"));
+        assert_eq!(snapshot.fixed_mode, None);
+        assert_eq!(snapshot.mode_route, None);
+    }
+
+    #[test]
+    fn task_sources_do_not_appear_as_auto_routes() {
+        let meta = super::tests::meta_with(serde_json::json!({ "session_mode": "auto" }));
+        for reason in ["declared", "inherited", "background"] {
+            let events = [rec(1, started_in("r", "code", Some(reason)))];
+            let snapshot = history_snapshot(&meta, &events, Some("r"));
+            assert_eq!(snapshot.mode.as_deref(), Some("auto"));
+            assert_eq!(snapshot.mode_route, None);
+        }
+    }
+
+    #[test]
+    fn mode_route_never_leaks_past_a_new_marker() {
+        let meta = super::tests::meta_with(serde_json::json!({ "session_mode": "auto" }));
+        let mut events = vec![
+            rec(1, started_in("r1", "design", Some("model"))),
+            rec(2, finished("r1")),
+        ];
+        let last = history_snapshot(&meta, &events, None);
+        assert_eq!(last.mode.as_deref(), Some("auto"));
+        assert_eq!(last.mode_route.unwrap().mode, "design");
+        assert!(history_snapshot(&meta, &events, Some("r2"))
+            .mode_route
+            .is_none());
         events.push(rec(3, started("r2")));
-        assert!(mode_route_for_run(&events, Some("r2")).is_none());
-        assert!(mode_route_for_run(&events, Some("r1")).is_none());
+        assert!(history_snapshot(&meta, &events, Some("r2"))
+            .mode_route
+            .is_none());
+        assert!(history_snapshot(&meta, &events, Some("r1"))
+            .mode_route
+            .is_none());
     }
 
     fn finished(run: &str) -> SessionEvent {
@@ -702,7 +822,7 @@ mod tests {
     use super::*;
     use crate::gateway::session_manager::SessionIdentityMeta;
 
-    fn meta_with(custom: serde_json::Value) -> SessionMetadata {
+    pub(super) fn meta_with(custom: serde_json::Value) -> SessionMetadata {
         let mut identity = SessionIdentityMeta::default();
         if let serde_json::Value::Object(map) = custom {
             for (k, v) in map {

@@ -86,6 +86,66 @@ fn tool_env(path: &OsString) -> HashMap<String, String> {
     env
 }
 
+fn provider_binary() -> PathBuf {
+    if let Some(path) = std::env::var_os("ALEPH_TEST_SANDBOX_PROVIDER") {
+        return path.into();
+    }
+    let build = std::process::Command::new(env!("CARGO"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "build",
+            "--locked",
+            "-p",
+            "aleph-sandbox-provider",
+            "--message-format=json-render-diagnostics",
+        ])
+        .output()
+        .expect("build the native sandbox fixture");
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    String::from_utf8(build.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|artifact| {
+            artifact["target"]["name"] == "aleph-sandbox-provider"
+                && artifact["executable"].is_string()
+        })
+        .map(|artifact| PathBuf::from(artifact["executable"].as_str().unwrap()))
+        .expect("sandbox provider executable")
+}
+
+fn install_provider() -> (tempfile::TempDir, PathBuf) {
+    use crate::gateway::pty::provider_install::resolve_sandbox_provider;
+    use sha2::{Digest, Sha256};
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let root = tempfile::tempdir().unwrap();
+    let server = root.path().join("aleph-server");
+    fs::write(&server, b"test installation anchor").unwrap();
+    let installation = root.path().join("aleph-providers/sandbox");
+    let revision = "26.12.1";
+    let directory = installation.join(revision);
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(installation.join("default-revision"), revision).unwrap();
+    let binary = directory.join("aleph-sandbox-provider");
+    fs::copy(provider_binary(), &binary).unwrap();
+    let manifest = serde_json::json!({
+        "revision": revision,
+        "platform": format!("macos-{}", std::env::consts::ARCH),
+        "protocol": aleph_sandbox_provider_ipc::PROTOCOL_VERSION,
+        "sha256": hex::encode(Sha256::digest(fs::read(&binary).unwrap())),
+    });
+    fs::write(directory.join("manifest.json"), manifest.to_string()).unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o775)).unwrap();
+    assert!(resolve_sandbox_provider(&server, None).is_err());
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+    resolve_sandbox_provider(&server, None).expect("trusted fixture");
+    (root, server)
+}
+
 async fn run(
     program: &Path,
     argv: &[String],
@@ -94,7 +154,8 @@ async fn run(
     cwd: &Path,
     profile: &ExecutionPolicy,
 ) -> SandboxOutput {
-    let provider = SandboxProvider::new(crate::sandbox::SandboxConfig::default());
+    let (_root, server) = install_provider();
+    let provider = SandboxProvider::from_fixture_installation(server);
     let mut profile = profile.clone();
     profile.provider_generation = provider
         .prepare_execution()

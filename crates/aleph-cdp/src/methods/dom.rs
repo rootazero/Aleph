@@ -28,6 +28,9 @@ pub struct Node {
     pub attributes: Vec<String>,
     #[serde(default)]
     pub children: Vec<Node>,
+    /// Number of children, including when the reply was depth-limited.
+    #[serde(default)]
+    pub child_node_count: usize,
     #[serde(default)]
     pub shadow_roots: Vec<Node>,
     #[serde(default)]
@@ -239,6 +242,25 @@ pub async fn describe_node(
     const M: &str = "DOM.describeNode";
     let reply = conn
         .call(session, M, json!({ "backendNodeId": backend_node_id }))
+        .await?;
+    decode(M, field(M, &reply, "node")?.clone())
+}
+
+/// Read a subtree by backend node ID, including shadow roots and in-process frames.
+/// `DOM.describeNode` does not enable the DOM agent or create Runtime objects.
+pub async fn describe_node_tree(
+    conn: &CdpConnection,
+    session: Option<&SessionId>,
+    backend_node_id: i64,
+    depth: i64,
+) -> Result<Node> {
+    const M: &str = "DOM.describeNode";
+    let reply = conn
+        .call(
+            session,
+            M,
+            json!({ "backendNodeId": backend_node_id, "depth": depth, "pierce": true }),
+        )
         .await?;
     decode(M, field(M, &reply, "node")?.clone())
 }

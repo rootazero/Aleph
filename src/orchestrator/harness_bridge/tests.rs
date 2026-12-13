@@ -1228,45 +1228,135 @@ fn parked_countdown_is_rendered_relative_to_now() {
 /// names both markers, and a guard its own prose can satisfy is not a guard.
 #[test]
 fn the_terminal_settle_runs_on_both_arms_of_a_finished_run() {
-    let src = crate::utils::source_scan::production_code_lines(include_str!("runner_impl.rs"));
+    assert!(settles_both_harness_results(include_str!("runner_impl.rs")));
+}
 
-    let settles: Vec<usize> = src
-        .match_indices("cb.on_complete_with_outcome(")
-        .map(|(i, _)| i)
-        .collect();
-    assert_eq!(
-        settles.len(),
-        1,
-        "the terminal frame must have exactly one derivation and one emit site; \
-         a second one means an arm grew its own copy (found {})",
-        settles.len()
+fn settles_both_harness_results(source: &str) -> bool {
+    use syn::visit::{self, Visit};
+    use syn::{Expr, Pat, Stmt};
+
+    fn is_method(call: &syn::ExprMethodCall, receiver: &str, method: &str) -> bool {
+        call.method == method
+            && matches!(&*call.receiver, Expr::Path(path) if path.path.is_ident(receiver))
+    }
+
+    #[derive(Default)]
+    struct Runner<'a>(Option<&'a syn::Block>);
+
+    impl<'ast> Visit<'ast> for Runner<'ast> {
+        fn visit_impl_item_fn(&mut self, method: &'ast syn::ImplItemFn) {
+            if method.sig.ident == "run" {
+                assert!(
+                    self.0.replace(&method.block).is_none(),
+                    "ambiguous harness run body"
+                );
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct Checks {
+        settles: usize,
+        receipts: usize,
+        early_exit: bool,
+    }
+
+    impl<'ast> Visit<'ast> for Checks {
+        fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+            self.settles += usize::from(is_method(call, "cb", "on_complete_with_outcome"));
+            visit::visit_expr_method_call(self, call);
+        }
+
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            if let Expr::Path(path) = &*call.func {
+                self.receipts += usize::from(
+                    path.path
+                        .segments
+                        .last()
+                        .is_some_and(|segment| segment.ident == "record_input_block"),
+                );
+            }
+            visit::visit_expr_call(self, call);
+        }
+
+        fn visit_expr_try(&mut self, _: &'ast syn::ExprTry) {
+            self.early_exit = true;
+        }
+
+        fn visit_expr_return(&mut self, _: &'ast syn::ExprReturn) {
+            self.early_exit = true;
+        }
+
+        fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+    }
+
+    let file = syn::parse_file(source).expect("harness runner parses");
+    let mut runner = Runner::default();
+    runner.visit_file(&file);
+    let Some(body) = runner.0 else { return false };
+    let Some(run) = body.stmts.iter().position(|stmt| {
+        matches!(stmt, Stmt::Local(local) if matches!(&local.pat, Pat::Ident(id) if id.ident == "run_result")
+            && local.init.as_ref().is_some_and(|init| matches!(&*init.expr, Expr::Await(call)
+                if matches!(&*call.base, Expr::MethodCall(method) if is_method(method, "harness", "run")))))
+    }) else {
+        return false;
+    };
+    let Some(settle) = body.stmts.iter().position(|stmt| {
+        matches!(stmt, Stmt::Expr(Expr::MethodCall(call), _) if is_method(call, "cb", "on_complete_with_outcome"))
+    }) else {
+        return false;
+    };
+    if run >= settle {
+        return false;
+    }
+    let mut checks = Checks::default();
+    checks.visit_block(body);
+    let mut before_settle = Checks::default();
+    for stmt in &body.stmts[run + 1..settle] {
+        before_settle.visit_stmt(stmt);
+    }
+    let mut ok_receipt = Checks::default();
+    for stmt in &body.stmts[run + 1..settle] {
+        if let Stmt::Expr(Expr::If(branch), _) = stmt {
+            if matches!(&*branch.cond, Expr::MethodCall(call) if is_method(call, "run_result", "is_ok"))
+            {
+                ok_receipt.visit_block(&branch.then_branch);
+            }
+        }
+    }
+    // Exactly one terminal emission for both outcomes, with no early error
+    // propagation and exactly one receipt under the success-only gate.
+    checks.settles == 1
+        && !before_settle.early_exit
+        && checks.receipts == 1
+        && ok_receipt.receipts == 1
+        && matches!(body.stmts.last(), Some(Stmt::Expr(Expr::MethodCall(call), None))
+            if is_method(call, "run_result", "map"))
+}
+
+#[test]
+fn the_settle_guard_rejects_early_error_propagation_and_ungated_receipts() {
+    let source = include_str!("runner_impl.rs");
+    for (needle, replacement) in [
+        (
+            "let mut run_result = run_result.map_err",
+            "run_result?; let mut run_result = run_result.map_err",
+        ),
+        ("if run_result.is_ok() {", "if run_result.is_err() {"),
+        (
+            "cb.on_complete_with_outcome(&outcome);",
+            "if run_result.is_ok() { cb.on_complete_with_outcome(&outcome); }",
+        ),
+    ] {
+        let changed = source.replacen(needle, replacement, 1);
+        assert_ne!(changed, source);
+        assert!(!settles_both_harness_results(&changed));
+    }
+    let formatted = source.replace(
+        "run_result.map(|()| outcome)",
+        "run_result\n    .map( |()| outcome )",
     );
-
-    let error_return = src.find("if let Err(e) = run_result").unwrap_or_else(|| {
-        panic!(
-            "runner_impl.rs no longer returns the harness error below the settle. \
-             If it went back to `run_result.map_err(..)?` above it, the failure \
-             arm stopped settling — see this test's doc."
-        )
-    });
-
-    assert!(
-        settles[0] < error_return,
-        "cb.on_complete_with_outcome must run BEFORE the harness error is \
-         returned, or a failed run emits no outcome at all (settle at byte {}, \
-         error return at byte {})",
-        settles[0],
-        error_return
-    );
-
-    // The receipt is the one settle duty that is genuinely Ok-only (an input
-    // screen ends the run `Ok` by construction). It used to be gated by the
-    // `?` that is now gone; if that gate disappeared too, every failed run
-    // would start writing a guardrail receipt it never earned.
-    assert!(
-        src.contains("if run_result.is_ok() {"),
-        "record_input_block lost its explicit Ok-only gate"
-    );
+    assert!(settles_both_harness_results(&formatted));
 }
 
 // -- the failure arm settles: end-to-end ---------------------------------

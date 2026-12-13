@@ -1,0 +1,36 @@
+{
+  "base": {
+    "exit": 101,
+    "status": {
+      "browser::cdp_backend::actions::tests::fill_forms_exemption_holds_because_this_backend_does_not_override_it": "FAILED",
+      "browser::cdp_backend::snapshot::engine_arm_census::every_engine_arm_in_the_read_path_reaches_a_fetcher": "FAILED",
+      "browser::engine::registry::tests::engine_handle_is_built_in_exactly_one_production_place": "FAILED",
+      "browser::page_state::build::tests::states_of_reads_no_attribute_outside_this_list": "FAILED",
+      "browser::page_state::census::page_state_has_at_most_one_builder_call_site_outside_the_module": "FAILED",
+      "browser::page_state::fetch_chromium::tests::every_frame_declares_that_this_capture_read_the_live_properties": "FAILED",
+      "browser::page_state::fetch_chromium::tests::only_the_page_state_fetchers_construct_a_raw_dom": "FAILED",
+      "browser::page_state::fetch_chromium::tests::only_the_two_page_state_fetchers_touch_a_sessions_dom_agent": "FAILED",
+      "browser::page_state::roles::tests::no_tag_or_aria_token_is_routed_by_hand_outside_the_tables": "FAILED",
+      "browser::page_state::wire_face::no_wire_field_skips_itself_when_its_value_is_uninteresting": "FAILED",
+      "builtin_tools::browser_tools::tabs::tests::no_browser_tool_formats_a_raw_backend_error": "FAILED",
+      "builtin_tools::browser_tools::tests::the_shape_gate_passes_non_minted_strings_before_any_table_lookup": "FAILED"
+    }
+  },
+  "review": {
+    "exit": 101,
+    "status": {
+      "browser::cdp_backend::actions::tests::fill_forms_exemption_holds_because_this_backend_does_not_override_it": "FAILED",
+      "browser::cdp_backend::snapshot::engine_arm_census::every_engine_arm_in_the_read_path_reaches_a_fetcher": "FAILED",
+      "browser::engine::registry::tests::engine_handle_is_built_in_exactly_one_production_place": "FAILED",
+      "browser::page_state::build::tests::states_of_reads_no_attribute_outside_this_list": "FAILED",
+      "browser::page_state::census::page_state_has_at_most_one_builder_call_site_outside_the_module": "FAILED",
+      "browser::page_state::fetch_chromium::tests::every_frame_declares_that_this_capture_read_the_live_properties": "FAILED",
+      "browser::page_state::fetch_chromium::tests::only_the_page_state_fetchers_construct_a_raw_dom": "FAILED",
+      "browser::page_state::fetch_chromium::tests::only_the_two_page_state_fetchers_touch_a_sessions_dom_agent": "FAILED",
+      "browser::page_state::roles::tests::no_tag_or_aria_token_is_routed_by_hand_outside_the_tables": "FAILED",
+      "browser::page_state::wire_face::no_wire_field_skips_itself_when_its_value_is_uninteresting": "FAILED",
+      "builtin_tools::browser_tools::tabs::tests::no_browser_tool_formats_a_raw_backend_error": "FAILED",
+      "builtin_tools::browser_tools::tests::the_shape_gate_passes_non_minted_strings_before_any_table_lookup": "FAILED"
+    }
+  }
+}

@@ -518,13 +518,13 @@ pub async fn handle_patch_db(
     // table against the constants rather than against a remembered list.
     if let Some(bag) = params.get("metadata").and_then(Value::as_object) {
         use crate::config::types::policies::MODE_SESSION_KEY;
-        use crate::teams::run_mode::{is_team_session, TEAM_RUN_MODE};
+        use crate::teams::run_mode::is_team_session;
 
         if bag.contains_key(MODE_SESSION_KEY) && is_team_session(&session_key) {
             return JsonRpcResponse::error(
                 request.id,
                 INVALID_PARAMS,
-                format!("Team sessions use {} mode", TEAM_RUN_MODE.id()),
+                "Team session mode is controlled by the run and cannot be changed here.",
             );
         }
         // Keys this endpoint must refuse outright, before validation: writing
@@ -1538,6 +1538,11 @@ mod tests {
             };
             let response = handle_patch_db(request, Arc::clone(&store), None).await;
             assert_eq!(response.error.is_none(), allowed, "{:?}", response.error);
+            if key == &team {
+                let error = response.error.as_ref().unwrap();
+                assert_eq!(error.code, INVALID_PARAMS);
+                assert!(!error.message.contains("work"));
+            }
             let meta = store.get_metadata(key).await.unwrap().unwrap();
             let snapshot = crate::gateway::session_snapshot::snapshot_from_metadata(&meta);
             if allowed {

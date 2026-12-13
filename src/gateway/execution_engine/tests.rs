@@ -2101,6 +2101,7 @@ async fn cron_manage_create_is_visible_to_rpc_with_its_creators_scope() {
 fn slash_engine<R: crate::executor::ToolRegistry + 'static>(
     registry: Arc<R>,
 ) -> ExecutionEngine<crate::thinker::SingleProviderRegistry, R> {
+    crate::session::in_process::install_test_session_service();
     ExecutionEngine::new(
         ExecutionEngineConfig::default(),
         Arc::new(crate::thinker::SingleProviderRegistry::new(
@@ -2416,6 +2417,7 @@ async fn operator_slash_command_for_an_ungated_tool_still_fast_paths() {
     let engine = slash_engine(Arc::clone(&registry));
     let emitter = Arc::new(TestEmitter::new());
     let session = SessionKey::main("slash-allow");
+    let _journal = crate::session::in_process::install_test_session_service();
 
     // `search` is a declared pure read; `bash` is dangerous but the hard floor
     // is scoped to untrusted surfaces — a loopback operator is never restricted
@@ -2424,7 +2426,7 @@ async fn operator_slash_command_for_an_ungated_tool_still_fast_paths() {
         let request = slash_request(&session, None);
         let out = engine
             .execute_slash_command_fast_path(
-                "slash-run",
+                &format!("slash-allow-{tool}"),
                 &slash_mode(tool, "hello"),
                 &request,
                 Arc::clone(&agent),
@@ -2433,7 +2435,7 @@ async fn operator_slash_command_for_an_ungated_tool_still_fast_paths() {
             )
             .await
             .unwrap_or_else(|e| panic!("`/{tool}` must fast-path for an operator, got {e:?}"));
-        assert_eq!(out, "ran");
+        assert_eq!(out.0, "ran");
     }
     assert_eq!(registry.calls(), 2);
 }
@@ -2592,6 +2594,7 @@ async fn the_open_batch_is_in_the_log_when_the_tool_body_runs_and_carries_the_ga
 
     let mut request = slash_request(&session, None);
     request.input = "/search hello".to_string();
+    super::turn_mode::mark_user_turn(&mut request.metadata);
     for (key, value) in [
         (EXEC_TIER_SESSION_KEY, ExecTier::Full.id()),
         (MODE_SESSION_KEY, SessionMode::Code.id()),
@@ -2612,7 +2615,8 @@ async fn the_open_batch_is_in_the_log_when_the_tool_body_runs_and_carries_the_ga
         )
         .await
         .expect("an operator's /search fast-paths");
-    assert_eq!(out, "ran");
+    assert_eq!(out.0, "ran");
+    assert_eq!(out.1.mode, SessionMode::Code);
     assert_eq!(registry.calls(), 1);
 
     // The registry observes both the requested call and its committed admission.

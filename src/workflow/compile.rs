@@ -710,6 +710,9 @@ impl WorkflowLowering<'_> {
                     }
                 }
             }
+            if let Some(mode) = step.execution_mode {
+                meta[crate::tasks::coordination::EXECUTION_MODE_KEY] = json!(mode.id());
+            }
             // Per-step pins (from the AWI manifest): model / effort / phase /
             // output-contract, stamped through the ONE carrier so a new pin
             // reaches metadata by adding a field rather than by remembering to
@@ -903,6 +906,7 @@ mod tests {
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_seconds: None,
+            execution_mode: None,
             max_retries: None,
             parallel_group: None,
             collect_from: Vec::new(),
@@ -922,6 +926,7 @@ mod tests {
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_seconds: None,
+            execution_mode: None,
             max_retries: None,
             parallel_group: None,
             collect_from: Vec::new(),
@@ -941,6 +946,7 @@ mod tests {
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_seconds: None,
+            execution_mode: None,
             max_retries: None,
             parallel_group: None,
             collect_from: collect_from.iter().map(|s| (*s).to_string()).collect(),
@@ -1177,6 +1183,29 @@ mod tests {
             .await
             .unwrap()
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn agent_step_lowers_execution_mode() {
+        let store = setup_store().await;
+        let mut def = linear_def();
+        def.steps[0].execution_mode = Some(crate::config::types::policies::SessionMode::Code);
+        let mat = materialize(
+            &def,
+            &RunInputs::from_input("topic"),
+            "team-1",
+            &store,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let task = store.get_task(&mat.task_ids[0]).await.unwrap().unwrap();
+        assert_eq!(task.metadata["execution_mode"], "code");
+        let next = store.get_task(&mat.task_ids[1]).await.unwrap().unwrap();
+        assert!(next.metadata.get("execution_mode").is_none());
     }
 
     #[tokio::test]

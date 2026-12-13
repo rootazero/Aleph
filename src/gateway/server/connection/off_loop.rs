@@ -80,7 +80,6 @@ pub const OFF_LOOP_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::fr
 pub const OFF_LOOP_METHODS: &[&str] = &[
     "extensions.catalog",
     "extensions.installed",
-    "skills.refresh",
     "skills.status",
     "system.info",
 ];
@@ -231,6 +230,7 @@ impl OffLoopRpcs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gateway::lane::Lane;
     use std::time::Duration;
 
     #[test]
@@ -239,6 +239,8 @@ mod tests {
         assert!(dispatches_off_loop("extensions.catalog"));
         assert!(dispatches_off_loop("extensions.installed"));
         assert!(dispatches_off_loop("skills.status"));
+        assert!(!dispatches_off_loop("skills.refresh"));
+        assert_eq!(Lane::for_method("skills.refresh"), Lane::Mutate);
         assert!(dispatches_off_loop("system.info"));
         // Other Query methods are NOT offloaded (no suffix/lane heuristic).
         assert!(!dispatches_off_loop("config.get"));

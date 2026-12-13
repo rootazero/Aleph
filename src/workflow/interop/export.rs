@@ -372,6 +372,9 @@ fn render_agent_call(step: &WorkflowManifestStep) -> String {
         // fault-tolerant synthesis step back into a structurally dead one.
         opts.push("tolerateFailedDeps: true".to_string());
     }
+    if let Some(mode) = step.execution_mode {
+        opts.push(format!("executionMode: {}", js_str(mode.id())));
+    }
     if let Some(t) = step.timeout_secs {
         opts.push(format!("timeoutSecs: {t}"));
     }
@@ -502,6 +505,7 @@ mod tests {
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_secs: None,
+            execution_mode: None,
             max_retries: None,
             parallel_group: None,
             collect_from: Vec::new(),
@@ -533,6 +537,7 @@ mod tests {
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_secs: None,
+            execution_mode: None,
             max_retries: None,
             parallel_group: None,
             collect_from: Vec::new(),
@@ -611,7 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn effort_opt_rendered_and_roundtrips_via_bare_scan() {
+    fn effort_and_execution_mode_roundtrip_via_bare_scan() {
         // `effort` is the reasoning-effort agent-opt from the current dynamic
         // `.workflow.js` vocabulary — it must render as a bare `effort: "…"` and
         // survive even the header-stripped bare-scan re-import (the strictest
@@ -619,12 +624,17 @@ mod tests {
         use crate::workflow::interop::import::parse_workflow_js;
         let mut s = step("a", &[]);
         s.effort = Some("xhigh".into());
+        s.execution_mode = Some(crate::config::types::policies::SessionMode::Design);
         let js = render_workflow_js(&manifest(vec![s]));
         assert!(js.contains("effort: \"xhigh\""), "effort rendered: {js}");
         // Strip the lossless embed header → force the bare scan path.
         let bare: String = js.lines().skip(1).collect::<Vec<_>>().join("\n");
         assert!(!bare.contains(EMBED_PREFIX), "header stripped: {bare}");
         let back = parse_workflow_js(&bare).expect("bare re-import").manifest;
+        assert_eq!(
+            back.steps[0].execution_mode,
+            Some(crate::config::types::policies::SessionMode::Design)
+        );
         assert_eq!(
             back.steps[0].effort.as_deref(),
             Some("xhigh"),

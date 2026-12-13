@@ -239,6 +239,22 @@ impl ProviderFrames {
     }
 }
 
+fn shares_control(
+    own: &ViewerAttachment,
+    current: &BrowserLiveState,
+    source: &ViewerAttachment,
+    next: &BrowserLiveState,
+) -> bool {
+    own.generation == source.generation
+        && own.document_epoch == source.document_epoch
+        && own.binding == source.binding
+        && current.binding == next.binding
+        && current.resource_id == next.resource_id
+        && current.connection_epoch == next.connection_epoch
+        && current.stream_epoch == next.stream_epoch
+        && current.control_epoch < next.control_epoch
+}
+
 impl PreparedProviderViewer {
     pub(super) fn current(&self) -> bool {
         let attachment = &self.transport.attachment;
@@ -325,9 +341,24 @@ impl PreparedProviderViewer {
                 _ = self.transport.lease.wait_closed() => break,
                 event = self.events.recv() => match event {
                     Ok(event) => match event.event {
-                        Event::ViewerState { attachment, state } if attachment == self.transport.attachment => {
-                            if state.binding != self.state.binding || state.resource_id != self.state.resource_id { break; }
-                            self.state = state;
+                        Event::ViewerState { attachment, state } => {
+                            let own = &self.transport.attachment;
+                            if attachment == *own {
+                                if state.binding != self.state.binding || state.resource_id != self.state.resource_id { break; }
+                                if state.control_epoch < self.state.control_epoch { continue; }
+                                self.state = state;
+                            } else if shares_control(own, &self.state, &attachment, &state) {
+                                // Only the controller is shared. Frames and release stay ticket-bound.
+                                self.state.controller = state.controller;
+                                self.state.control_epoch = state.control_epoch;
+                            } else {
+                                continue;
+                            }
+                            self.snapshot.controller = self.state.controller.clone();
+                            self.snapshot.control_epoch = self.state.control_epoch;
+                            self.snapshot.connection_epoch = self.state.connection_epoch;
+                            self.snapshot.stream_epoch = self.state.stream_epoch;
+                            self.snapshot.viewport_css_px = self.state.viewport_css_px.clone();
                             if !self.send(socket, ViewerServerMessage::State { state: self.state.clone() }).await { break; }
                         }
                         Event::ViewerReleased { attachment, .. } if attachment == self.transport.attachment => break,
@@ -415,8 +446,7 @@ mod tests {
 
     use super::*;
 
-    #[tokio::test]
-    async fn provider_bulk_frames_require_frames_permission() {
+    fn fixture() -> (ViewerAttachment, BrowserLiveState) {
         let binding = ViewerBinding {
             principal: IssuerIdentity::User {
                 user_id: "user-1".into(),
@@ -449,6 +479,44 @@ mod tests {
             controller: Controller::Agent,
             control_epoch: 0,
         };
+        (attachment, state)
+    }
+
+    #[test]
+    fn only_newer_control_from_the_same_live_resource_reaches_a_sibling() {
+        let (own, current) = fixture();
+        let mut source = own.clone();
+        source.id = NonZeroU64::new(2).unwrap();
+        let mut next = current.clone();
+        next.control_epoch = 1;
+        assert!(shares_control(&own, &current, &source, &next));
+        assert!(!shares_control(&own, &next, &source, &next));
+        assert!(!shares_control(&own, &next, &source, &current));
+        for change in [
+            |ticket: &mut ViewerAttachment| ticket.generation += 1,
+            |ticket: &mut ViewerAttachment| ticket.document_epoch += 1,
+            |ticket: &mut ViewerAttachment| ticket.binding.target.target_id.push('x'),
+        ] {
+            let mut foreign = source.clone();
+            change(&mut foreign);
+            assert!(!shares_control(&own, &current, &foreign, &next));
+        }
+        for change in [
+            |state: &mut BrowserLiveState| state.resource_id.push('x'),
+            |state: &mut BrowserLiveState| state.binding.task.run_id.push('x'),
+            |state: &mut BrowserLiveState| state.connection_epoch += 1,
+            |state: &mut BrowserLiveState| state.stream_epoch += 1,
+        ] {
+            let mut foreign = next.clone();
+            change(&mut foreign);
+            assert!(!shares_control(&own, &current, &source, &foreign));
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_bulk_frames_require_frames_permission() {
+        let (attachment, state) = fixture();
+        let binding = attachment.binding.clone();
         let jpeg = vec![0xFF, 0xD8, 0xFF, 0xD9];
         use ViewerPermission::{Frames, HumanInput, Navigate};
         let (bulk, _) = broadcast::channel(1);

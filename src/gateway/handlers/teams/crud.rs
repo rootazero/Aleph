@@ -202,9 +202,10 @@ pub async fn handle_delete(
     //    scoped store, but the cascade below reaches four other databases the
     //    team store cannot see, so a denial has to stop here rather than rely
     //    on step 1 erroring out.
-    if let Err(resp) = gate_team(request.id.clone(), &store, &team_id).await {
-        return resp;
-    }
+    let team = match gate_team(request.id.clone(), &store, &team_id).await {
+        Ok(team) => team,
+        Err(resp) => return resp,
+    };
 
     // 1) Authoritative gate + remove team row (disbanded check inside delete_team).
     //    Fail immediately on error — do not cascade to subordinate stores.
@@ -247,7 +248,10 @@ pub async fn handle_delete(
         warn!("teams.delete: event cleanup failed for {team_id}: {e}");
     }
 
-    notify_team_changed(&event_bus, &team_id, ChangeKind::Deleted);
+    let _ = event_bus.publish_team_deleted(
+        &team_id,
+        crate::gateway::event_visibility::SessionOwnership::from(&team),
+    );
     JsonRpcResponse::success(request.id, json!({ "success": true }))
 }
 
@@ -262,12 +266,16 @@ pub async fn handle_delete_basic(
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    if let Err(resp) = gate_team(request.id.clone(), &store, &params.team_id).await {
-        return resp;
-    }
+    let team = match gate_team(request.id.clone(), &store, &params.team_id).await {
+        Ok(team) => team,
+        Err(resp) => return resp,
+    };
     match store.delete_team(&params.team_id).await {
         Ok(()) => {
-            notify_team_changed(&event_bus, &params.team_id, ChangeKind::Deleted);
+            let _ = event_bus.publish_team_deleted(
+                &params.team_id,
+                crate::gateway::event_visibility::SessionOwnership::from(&team),
+            );
             JsonRpcResponse::success(request.id, json!({ "success": true }))
         }
         Err(e) => JsonRpcResponse::error(

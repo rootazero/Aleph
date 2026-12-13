@@ -1,4 +1,39 @@
 pub(crate) mod artifact_paths;
+#[cfg(test)]
+const PROVIDER_SOURCE_ROOT: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/crates/aleph-browser-provider");
+#[cfg(test)]
+#[path = "../../crates/aleph-browser-provider/src/browser/source_guards.rs"]
+pub(crate) mod source_guards;
+
+#[cfg(test)]
+#[test]
+fn snapshot_and_fill_form_use_the_provider_backend() {
+    use crate::utils::source_scan::{code_text, production_prefix};
+
+    let manager = code_text(&production_prefix(include_str!("remote_manager.rs")));
+    let tools = code_text(&production_prefix(include_str!(
+        "../builtin_tools/browser_tools/mod.rs"
+    )));
+    let backend = code_text(&production_prefix(include_str!("remote_backend.rs")));
+    let snapshot = code_text(&production_prefix(include_str!(
+        "../builtin_tools/browser_tools/snapshot.rs"
+    )));
+    let fill_form = code_text(&production_prefix(include_str!(
+        "../builtin_tools/browser_tools/fill_form.rs"
+    )));
+    let dispatch = code_text(&production_prefix(include_str!(
+        "../../crates/aleph-browser-provider/src/dispatch.rs"
+    )));
+    assert!(tools.contains("manager.get_backend(key)"));
+    assert!(manager.contains("Ok(Arc::new(self.remote_backend(key)?))"));
+    assert!(snapshot.contains("backend.snapshot_presented(tab_id, max_chars).await"));
+    assert!(backend.contains("-> PresentedSnapshot => SnapshotPresented"));
+    assert!(dispatch.contains("backend.snapshot_presented(&tab_id, _max_chars).await?"));
+    assert!(fill_form.contains("backend.fill_form(&tab_id, &targets).await"));
+    assert!(backend.contains("fields: &[(ActionTarget, String)]) -> usize => FillForm"));
+    assert!(dispatch.contains("backend.fill_form(&tab_id, &fields).await?"));
+}
 pub mod backend;
 #[cfg(test)]
 pub(crate) mod cdp_backend;
@@ -21,6 +56,12 @@ pub mod playwright_cli;
 #[cfg(test)]
 #[path = "../../crates/aleph-browser-provider/src/browser/playwright_cli_backend.rs"]
 pub(crate) mod playwright_cli_backend;
+#[cfg(all(test, unix))]
+fn screenshot_test_driver(
+    native: impl FnOnce() -> playwright_cli::PlaywrightCliDriver,
+) -> playwright_cli::PlaywrightCliDriver {
+    native()
+}
 #[cfg(test)]
 #[path = "../../crates/aleph-browser-provider/src/browser/playwright_launch.rs"]
 pub mod playwright_launch;

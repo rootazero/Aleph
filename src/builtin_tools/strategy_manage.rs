@@ -332,7 +332,24 @@ mod tests {
 
     #[tokio::test]
     async fn revise_writes_loop_key_when_only_loop_strategy_exists() {
+        use crate::looping::types::{Cadence, LoopState};
+
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
         let (tool, _d) = tool_with_session("sess-loop-only");
+        let registry = crate::looping::LoopRegistry::default();
+        registry.put(LoopState::new(
+            "sess-loop-only",
+            "watch the target",
+            Cadence::Fixed { interval_ms: 1_000 },
+            0,
+        ));
+        crate::looping::init_global(Arc::new(registry));
+        assert!(crate::looping::global()
+            .unwrap()
+            .get_active("sess-loop-only")
+            .is_some());
         let store = tool.store.clone();
         store
             .put(

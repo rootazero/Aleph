@@ -127,48 +127,15 @@ loop {
 
 ## 4. Aleph 的物理实现 (Physical Topology)
 
-### 4.1 重构成果（2026-04-24 P0–P7 dissolution → 2026-07-15 R10 diet 第四轮）
+### 4.1 生产目录与预算 / Production inventory and budget
 
-经 P0–P7 共 8 阶段 dissolution，`src/harness/` 从 **16 文件 / 3712 行** 瘦身到 9 文件。2026-07-04 的跨层收口任务（Tasks 5–8）在此基础上把 `agent.rs` 按 Think/Act/Guardrails/Prompt 拆成 `agent/` 子目录四文件、把 nudge 文案与压缩派发下沉出 harness、把内联测试搬去 `src/harness/tests/`，当前物理边界固化为 **12 文件**（与 [src/harness/CLAUDE.md](../../src/harness/CLAUDE.md) 的硬边界一致）：
+[预算测试](../../src/harness/tests/budget.rs)递归枚举 `src/harness/` 中测试目录之外的 Rust 文件，与 `BUDGETED` 逐项比较。每个文件全文计行，包含测试模块声明和文件中间或末尾的 `#[cfg(test)]`。总行数受 `CEILING` 约束。独立测试实现放在 `src/harness/tests/`。第三项检查限制对具体后端的依赖。
 
-```
-src/harness/                  # 笨循环编排核心 (Thin Core)
-├── mod.rs                    # 导出 AgentHarness
-├── agent.rs                  # AgentHarness struct + run() 顶层循环 + 救援 CAS 槽
-├── deps.rs                   # HarnessDeps: DI 容器
-├── trait_def.rs              # HarnessError + TurnState
-├── callback.rs               # HarnessCallback (编排级事件)
-├── chain_context.rs          # turn 间状态接力
-├── trace.rs                  # 编排 trace 收集（线协议 DTO 已迁出）
-├── trace_sink.rs             # Trace 输出抽象
-└── agent/                    # Task 7 拆分（原 agent.rs 单文件 1713 行）
-    ├── think.rs              # Think：LLM 调用 + 守卫 + 验证（救援簇已迁出）
-    ├── act.rs                # Act：工具执行 + 资源域并行调度
-    ├── guardrails.rs         # 输入/输出/工具调用护栏挂载
-    └── prompt.rs             # 逐轮消息组装
-```
+The [budget suite](../../src/harness/tests/budget.rs) compares Rust sources outside the test tree against `BUDGETED`. It counts complete files against `CEILING`, including test module declarations and lines after test attributes. Test implementations live in `src/harness/tests/`. A separate check limits concrete backend dependencies.
 
-只有这些（+ `src/harness/tests/*` 的内联测试外置，不计入预算）。其它一切搬走。逐文件行数与总数不在这里抄——`src/harness/tests/budget.rs` 实测产出（口径见下）。
+历史上，按测试属性截断会漏计后续生产代码。当前检查没有截断步骤。[共享扫描器](../../src/utils/source_scan.rs)也会拒绝在预算测试中重新引入手写截断。
 
-**口径**：每个文件的行数取"文件开头到该文件内第一个**顶层（第 0 列）** `#[cfg(test)]` 之前"——测试代码不计入 12 文件预算，这也是 Task 7 把 `agent.rs` 内联测试搬到 `src/harness/tests/agent.rs` 的动机。
-
-> ⚠️ **"顶层"二字是口径的全部**。本表上一版写着 `agent.rs (212)` / `TOTAL 5077`，那是**错的**：`agent.rs` 在生产 `impl` 中间挂着一个**缩进的** `#[cfg(test)]`（4 行测试专用取值器），朴素的"第一个 `#[cfg(test)]`"读法在那里截断，静默丢掉 846 行生产代码。当年"超红线 177 行"的结论因此是粉饰过的。**这些数字现在一律由 `src/harness/tests/budget.rs` 实测产出，不再手算**——那个测试就是这些数字的唯一来源。
-
-**已不存在 `loop_callback.rs`**——本节此前记为第 9 个文件（旧 turn 级回调），该类型已在更早的重构中删除/合并进 `callback.rs`，此前的表格是未跟进的过时残留，2026-07-04 一并订正。
-
-**honest 现值：`src/harness/tests/budget.rs` 的 `CEILING`**——实测棘轮，本文**刻意不抄那个数字**（这里此前钉着 2026-07-15 的 `5043`，代码早已走到别处；同一形状在 `src/harness/CLAUDE.md` 也复发过两次，2026-09-03 一并改成指针）。**旧的 ~4900 红线已退休**：它是一次手算口径事故（上方警告所述缩进 `#[cfg(test)]` 截断 `agent.rs`、静默漏计 846 行）的残值，从不是实测地板，循环不再背那个不存在的"137 行债"。红线现在就是**棘轮机制本身**——只减不增，增必答 3 问。
-
-真实 baseline 从来不是 5077（见上方警告），而是 ~5997。四轮棘轮：5997 → 5863 → 5739 → 5593 → 5037 →（+6 `agent.rs`，见 `budget.rs` 批四注）**5043**。第四轮的两次搬迁（−556）搬走的是**依赖**而非仅仅行数：
-
-- **−221 `trace.rs`**：六个 `From<LoopTrace*> for aleph_protocol::AgentTrace*` DTO 转换迁往 `src/gateway/trace_protocol.rs`。战利品不是行数——`rg aleph_protocol src/harness/` 现在返回空，**循环不再依赖 gateway 线协议**。
-- **−335 `src/harness/agent/think.rs`**：反应式压缩救援簇迁往 `src/context/compact/rescue.rs`，缝是 context 层定义、harness 实现的 `RescueHost` / `RescueCx`（P4 依赖倒置；`rg "crate::harness" src/context/` 返回空）。
-
-**Task 8 当年判定此簇 BLOCKED（"依赖读写私有 harness 状态的 `&self` 方法，不是可参数化的 `self.deps.X` 字段"）——这个判断是错的。** 真正需要的把手只有 5 个（LLM 调用 / 救援 CAS 槽 / token 记账 / trace / 终止原因），装进一个 52 行适配器即可；CAS 槽本身留在 `agent.rs` 未动。**教训：「依赖私有状态」不等于不可下沉。先数把手，再宣布 BLOCKED。**
-
-若要进一步瘦身，单文件气味线（~800 行）以上的候选（按价值排序，均未验证；注意这已是**可选优化**，不再是"欠 4900 的债"）：
-1. `agent.rs`（1037 行）——四轮以来从未被审计过，是现在最大的未探区域。
-2. `src/harness/agent/act.rs`（1120 行）——第三轮已取走墙钟，剩余并行调度机件是否全属脚手架待查。
-3. `src/harness/agent/think.rs` 的 `fire_boundary_grace_turn` 及残余 nudge 管线——预期收益较小。
+The former attribute cutoff could hide production code below a test. Full-file counting removes that risk. The [shared scanner](../../src/utils/source_scan.rs) also rejects reintroducing a handwritten cutoff in the budget test.
 
 **下沉目的地（新增代码先看这里，而不是塞回 harness）**：
 - Nudge / 护栏文案 → [`src/thinker/nudges.rs`](../../src/thinker/nudges.rs)（6 个 `GRACE_NUDGE_*` + `SOFT_FAILURE_WARNING` + `MUTATION_EVIDENCE_NUDGE`）——R9「智慧在 prompt 中」的具体落地：面向模型的文案是 prompt 内容，不是调度逻辑。

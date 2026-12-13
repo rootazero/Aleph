@@ -2438,6 +2438,10 @@ mod tests {
         use crate::capability::provider::ProviderState;
         use crate::gateway::browser_provider::BrowserProviderRuntime;
 
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
+
         let tmp = TempDir::new().unwrap();
         let (patcher, config_path, _) = setup_patcher(&tmp);
         let runtime = BrowserProviderRuntime::new(

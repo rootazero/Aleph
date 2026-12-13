@@ -624,39 +624,7 @@ mod wire_face {
     /// clean sheet as one with nothing to find).
     #[test]
     fn no_wire_field_skips_itself_when_its_value_is_uninteresting() {
-        use crate::utils::source_scan::{code_text, production_text, rust_sources_under};
-
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/browser/page_state");
-        let files = rust_sources_under(&root);
-        assert!(
-            files.len() >= 7,
-            "the walk found only {} files under page_state/ — the census \
-             scanned nothing, which is not the same as finding nothing wrong",
-            files.len()
-        );
-
-        let code_of =
-            |rel: &str, text: &str| code_text(&production_text(std::path::Path::new(rel), text));
-
-        let offenders: Vec<&str> = files
-            .iter()
-            .filter(|(rel, text)| code_of(rel, text).contains("skip_serializing_if"))
-            .map(|(rel, _)| rel.as_str())
-            .collect();
-        assert!(
-            offenders.is_empty(),
-            "a wire field skips itself on some values: {offenders:?}. \"we \
-             looked and the answer is no\" and \"nobody looked\" then read \
-             identically to every consumer of the JSON face, and the key list \
-             above cannot see it — it compares key sets, and this moves both."
-        );
-
-        assert!(
-            files.iter().any(|(rel, text)| rel.ends_with("raw.rs")
-                && code_of(rel, text).contains("serde(default)")),
-            "the instrument, not the tree: the scan can no longer see a serde \
-             attribute it is known to contain, so its clean sheet means nothing"
-        );
+        crate::browser::source_guards::no_wire_field_skips_itself_when_its_value_is_uninteresting();
     }
 }
 
@@ -679,62 +647,6 @@ mod census {
     /// than because there is nothing to find (判据 §2).
     #[test]
     fn page_state_has_at_most_one_builder_call_site_outside_the_module() {
-        use crate::utils::source_scan::{code_text, production_text, rust_sources_under};
-
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let sources = rust_sources_under(&root);
-        assert!(
-            sources.len() > 100,
-            "the source walk found only {} files under src/ — the census \
-             scanned nothing, which is not the same as finding nothing wrong",
-            sources.len()
-        );
-
-        // Non-vacuity, anchored on text production code ACTUALLY CONTAINS.
-        // `PageState::build(` never appears inside page_state/: the definition
-        // is `pub fn build(` in an `impl PageState`, every doc mention is
-        // stripped by `code_text`, and every call is `#[cfg(test)]`. Anchoring
-        // on it would make this guard red on its own first run for a reason
-        // that has nothing to do with what it guards (判据 §3).
-        let build_rs = std::fs::read_to_string(root.join("browser/page_state/build.rs"))
-            .expect("page_state/build.rs is readable");
-        let build_prod = production_text(
-            std::path::Path::new("src/browser/page_state/build.rs"),
-            &build_rs,
-        );
-        assert!(
-            build_prod.contains("impl PageState") && build_prod.contains("pub fn build("),
-            "the builder is not where this guard thinks it is — the scan, not \
-             the tree, is what is broken"
-        );
-
-        let mut outside: Vec<String> = Vec::new();
-        for (rel, text) in sources {
-            if rel.starts_with("src/browser/page_state/") {
-                continue;
-            }
-            // `production_text`, not `production_prefix`: a whole-file test
-            // module carries no `#[cfg(test)]` of its own, so the per-file cut
-            // would hand this walk 100% of a test file as production.
-            // `code_text` on top, so a mention inside a string literal or a
-            // doc comment is not a call site.
-            let code = code_text(&production_text(std::path::Path::new(&rel), &text));
-            for _ in 0..code.matches("PageState::build(").count() {
-                outside.push(rel.clone());
-            }
-        }
-
-        assert!(
-            outside.len() <= 1,
-            "a second `PageState::build(` call site appeared: {outside:?}. One \
-             page state comes from one builder; a second derivation is a second \
-             page for the model to disagree with itself about."
-        );
-        if let Some(site) = outside.first() {
-            assert_eq!(
-                site, "src/browser/cdp_backend/snapshot.rs",
-                "the single builder call site moved out of the snapshot path"
-            );
-        }
+        crate::browser::source_guards::page_state_has_at_most_one_builder_call_site_outside_the_module();
     }
 }
