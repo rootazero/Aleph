@@ -1,10 +1,10 @@
 {
   "base": "bf02e5536814030992c75c97425e55f51b6050cc",
-  "candidate": "44b4c1d88b958b7bc9f24d83c7b5a355f51470e6",
+  "candidate": "d54b3ee33f5241f915f9c96ec1716e81a68ada25",
   "added": {
-    "test_rs": 311,
-    "docs": 552,
-    "other_rs": 100
+    "test_rs": 334,
+    "docs": 1992,
+    "other_rs": 103
   },
   "removed": {
     "test_rs": 102,
@@ -19,10 +19,46 @@
         "test_rs": 25
       }
     },
+    "docs/reference/BROWSER_PROVIDER.md": {
+      "removed": {},
+      "added": {
+        "docs": 2
+      }
+    },
+    "docs/reference/FEATURE_LOCATOR.md": {
+      "removed": {},
+      "added": {
+        "docs": 2
+      }
+    },
+    "docs/reference/GATEWAY.md": {
+      "removed": {},
+      "added": {
+        "docs": 9
+      }
+    },
     "docs/superpowers/plans/2026-12-13-core-source-scan-performance.md": {
       "removed": {},
       "added": {
         "docs": 90
+      }
+    },
+    "docs/superpowers/runs/2026-12-13-core-source-scan-performance.md": {
+      "removed": {},
+      "added": {
+        "docs": 159
+      }
+    },
+    "docs/superpowers/runs/2026-12-13-core-source-scan-performance/callers.tsv": {
+      "removed": {},
+      "added": {
+        "docs": 71
+      }
+    },
+    "docs/superpowers/runs/2026-12-13-core-source-scan-performance/compare.py": {
+      "removed": {},
+      "added": {
+        "docs": 100
       }
     },
     "docs/superpowers/runs/2026-12-13-core-source-scan-performance/controls.py": {
@@ -35,6 +71,30 @@
       "removed": {},
       "added": {
         "docs": 100
+      }
+    },
+    "docs/superpowers/runs/2026-12-13-core-source-scan-performance/events-repeat.csv": {
+      "removed": {},
+      "added": {
+        "docs": 23
+      }
+    },
+    "docs/superpowers/runs/2026-12-13-core-source-scan-performance/events-repeat.txt": {
+      "removed": {},
+      "added": {
+        "docs": 4
+      }
+    },
+    "docs/superpowers/runs/2026-12-13-core-source-scan-performance/lines-code.json": {
+      "removed": {},
+      "added": {
+        "docs": 99
+      }
+    },
+    "docs/superpowers/runs/2026-12-13-core-source-scan-performance/measure.py": {
+      "removed": {},
+      "added": {
+        "docs": 117
       }
     },
     "docs/superpowers/runs/2026-12-13-core-source-scan-performance/probe.rs": {
@@ -53,6 +113,48 @@
       "removed": {},
       "added": {
         "docs": 75
+      }
+    },
+    "docs/superpowers/runs/2026-12-13-core-source-scan-performance/profile.txt": {
+      "removed": {},
+      "added": {
+        "docs": 42
+      }
+    },
+    "docs/superpowers/runs/2026-12-13-core-source-scan-performance/results.json": {
+      "removed": {},
+      "added": {
+        "docs": 474
+      }
+    },
+    "docs/superpowers/runs/2026-12-13-core-source-scan-performance/samples.csv": {
+      "removed": {},
+      "added": {
+        "docs": 199
+      }
+    },
+    "docs/superpowers/runs/2026-12-13-core-source-scan-performance/scan.csv": {
+      "removed": {},
+      "added": {
+        "docs": 21
+      }
+    },
+    "docs/superpowers/runs/2026-12-13-core-source-scan-performance/test_compare.py": {
+      "removed": {},
+      "added": {
+        "docs": 39
+      }
+    },
+    "docs/superpowers/runs/2026-12-13-core-source-scan-performance/timings.txt": {
+      "removed": {},
+      "added": {
+        "docs": 38
+      }
+    },
+    "docs/superpowers/runs/2026-12-13-core-source-scan-performance/verify.sh": {
+      "removed": {},
+      "added": {
+        "docs": 41
       }
     },
     "docs/superpowers/specs/2026-12-13-core-source-scan-performance-design.md": {
@@ -83,8 +185,8 @@
         "other_rs": 61
       },
       "added": {
-        "test_rs": 131,
-        "other_rs": 100
+        "test_rs": 154,
+        "other_rs": 103
       }
     },
     "tests/gateway_method_census.rs": {
