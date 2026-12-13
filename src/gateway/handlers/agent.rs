@@ -3,6 +3,7 @@
 //! RPC handlers for agent operations: run, wait, cancel, status.
 
 use crate::sync_primitives::Arc;
+use aleph_protocol::metrics::RunRegistration;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -797,6 +798,20 @@ impl AgentRunManager {
     #[must_use]
     pub fn running_sessions_snapshot(&self) -> (Option<u64>, Vec<String>) {
         self.execution_adapter.running_sessions_snapshot()
+    }
+
+    pub(super) fn running_registrations_snapshot(
+        &self,
+    ) -> Option<(u64, HashMap<String, RunRegistration>)> {
+        self.execution_adapter.running_registrations_snapshot()
+    }
+
+    /// Process-wide snapshot for Core projections. Filter by session visibility before delivery.
+    #[must_use]
+    pub fn running_registrations(&self) -> HashMap<String, RunRegistration> {
+        self.running_registrations_snapshot()
+            .map(|(_, registrations)| registrations)
+            .unwrap_or_default()
     }
 
     /// The run currently in flight on `session_key`, from the same

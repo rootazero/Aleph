@@ -26,6 +26,28 @@ use serde::{Deserialize, Serialize};
 
 use crate::session_thread::LastRunState;
 
+/// Opaque identity of a live terminal event. Keep sequences lossless on JS clients.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutcomeRef {
+    pub generation: String,
+    pub run_id: String,
+    pub seq: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutcomeKind {
+    Completed,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionOutcome {
+    pub result: OutcomeRef,
+    pub kind: OutcomeKind,
+}
+
 /// One conversation, as `sessions.list` reports it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionListRow {
@@ -135,12 +157,46 @@ pub struct SessionListRow {
     /// rather than an empty list that reads as "no calls were lost".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_run: Option<LastRunState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<SessionActivity>,
+}
+
+/// One viewer-scoped badge. A receipt can only refer to a terminal state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SessionActivity {
+    Waiting,
+    Running,
+    Queued,
+    Completed { result: OutcomeRef },
+    Failed { result: OutcomeRef },
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::session_thread::LastRunDisposition;
+
+    #[test]
+    fn activity_outcome_preserves_opaque_ids_and_rejects_user_fields() {
+        let outcome = SessionOutcome {
+            result: OutcomeRef {
+                generation: "lifetime".into(),
+                run_id: "run".into(),
+                seq: "9007199254740993".into(),
+            },
+            kind: OutcomeKind::Failed,
+        };
+        let mut value = serde_json::to_value(&outcome).unwrap();
+        assert_eq!(value["kind"], "failed");
+        assert_eq!(value["result"]["seq"], "9007199254740993");
+        assert_eq!(
+            serde_json::from_value::<SessionOutcome>(value.clone()).unwrap(),
+            outcome
+        );
+        value["result"]["user"] = "bob".into();
+        assert!(serde_json::from_value::<SessionOutcome>(value).is_err());
+    }
 
     /// A row from a server that sends only the two keys the oldest client
     /// needed still parses. Every field carries a default precisely so one

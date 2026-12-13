@@ -12,6 +12,21 @@
 //! deserialises it, and a rename is a compile error on both sides.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// A claimed session waits for capacity until the execution gate admits it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunPhase {
+    Queued,
+    Running,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunRegistration {
+    pub run_id: String,
+    pub phase: RunPhase,
+}
 
 /// The whole `gateway.metrics.run_concurrency` result.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +40,9 @@ pub struct RunConcurrencyMetrics {
     /// live — the two move together or a member's sidebar leaks or lies.
     #[serde(default)]
     pub running_sessions: Vec<String>,
+    /// Run details for the same visible keys and revision, when supported.
+    #[serde(default)]
+    pub registrations: HashMap<String, RunRegistration>,
     /// Registry revision captured with `running_sessions` before visibility filtering.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running_seq: Option<u64>,
@@ -113,6 +131,7 @@ mod tests {
         .expect("parse");
         assert_eq!(m.run_concurrency.global_in_use, 2);
         assert_eq!(m.running_seq, None);
+        assert!(m.registrations.is_empty());
         assert_eq!(m.busy_queue.total_waiting, 0);
         assert!(m.busy_queue.per_session.is_empty());
     }
@@ -155,6 +174,24 @@ mod tests {
     }
 
     #[test]
+    fn activity_registrations_use_lowercase_phases() {
+        let registrations = serde_json::json!({
+            "a": {"run_id":"r1", "phase":"queued"},
+            "b": {"run_id":"r2", "phase":"running"},
+        });
+        let m: RunConcurrencyMetrics = serde_json::from_value(serde_json::json!({
+            "registrations": registrations,
+        }))
+        .unwrap();
+        assert_eq!(m.registrations["a"].phase, RunPhase::Queued);
+        assert_eq!(m.registrations["b"].phase, RunPhase::Running);
+        assert_eq!(
+            serde_json::to_value(m).unwrap()["registrations"],
+            registrations
+        );
+    }
+
+    #[test]
     fn the_envelope_round_trips() {
         let m = RunConcurrencyMetrics {
             run_concurrency: RunConcurrency {
@@ -168,6 +205,7 @@ mod tests {
                 }]),
             },
             running_sessions: vec!["agent:ops:main".into()],
+            registrations: HashMap::new(),
             running_seq: Some(7),
             busy_queue: BusyQueueMetrics {
                 total_waiting: 4,

@@ -30,13 +30,13 @@
 //!   and an UNRECOGNISED receiver fails the census rather than being
 //!   skipped (a scanner that skips what it doesn't recognise reports "all
 //!   classified" over a shrinking sample);
-//! - dynamic first arguments (`registry.register(method, …)`) are legal only
-//!   as the `for method in […]` loops of the phase-1 registry, whose array
-//!   literals ARE scraped; the same shape anywhere else fails the census.
+//! - protocol constants resolve against their production declarations. A
+//!   dynamic method must come from the enclosing registration array.
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::super::method_admin;
+    use super::super::{method_admin, source_census::StrConsts};
+    use aleph_protocol::desktop_capability as desktop;
 
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -106,8 +106,17 @@ pub(crate) mod tests {
         ("artifacts.read_image", Class::Open),
         (aleph_protocol::artifact::READ_CHUNK_METHOD, Class::Open),
         ("artifacts.summary", Class::Open),
+        (aleph_protocol::workspace_tray::METHOD, Class::Open),
         ("behavior_config.get", Class::Admin),
         ("behavior_config.update", Class::Admin),
+        (
+            aleph_protocol::browser_live::DESIGN_PREVIEW_METHOD,
+            Class::Open,
+        ),
+        (
+            aleph_protocol::browser_workspace::BROWSER_WORKSPACE_METHOD,
+            Class::Open,
+        ),
         ("browser.viewer.grant.issue", Class::Open),
         ("browser.viewer.grant.revoke", Class::Open),
         ("browser.viewer.resource.decide", Class::Open),
@@ -128,6 +137,15 @@ pub(crate) mod tests {
         // Existing method_admin treatment only: discovery and UI remain subject
         // to authentication, session/mount ownership and per-resource Policy.
         ("capabilities.describe", Class::Open),
+        (desktop::ACT, Class::Admin),
+        (desktop::BATCH, Class::Admin),
+        (desktop::SCREENSHOT, Class::Admin),
+        (desktop::SESSION_CLOSE, Class::Admin),
+        (desktop::SESSION_OPEN, Class::Admin),
+        (desktop::SNAPSHOT, Class::Admin),
+        (desktop::STATUS, Class::Admin),
+        (desktop::VERIFY, Class::Admin),
+        (desktop::WINDOWS, Class::Admin),
         ("capabilities.settings.list", Class::Admin),
         ("capabilities.settings.set", Class::Admin),
         ("capabilities.terminal.invoke", Class::Admin),
@@ -427,6 +445,7 @@ pub(crate) mod tests {
         ("session.export_html", Class::Open),
         ("session.truncate", Class::Open),
         ("session.usage", Class::Open),
+        ("sessions.acknowledge", Class::Open),
         ("sessions.compaction.branch", Class::Open),
         ("sessions.compaction.list", Class::Open),
         ("sessions.compaction.restore", Class::Open),
@@ -556,35 +575,17 @@ pub(crate) mod tests {
     /// `src/bin/`, which this sweep walks like any other file under `src/`)
     /// — the same fact this module's own guards already trust it for.
     pub(crate) fn sweep_rpc_methods() -> (BTreeMap<String, String>, Vec<String>) {
-        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                return;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    walk(&path, out);
-                } else if path.extension().is_some_and(|e| e == "rs") {
-                    out.push(path);
-                }
-            }
-        }
+        type Sweep = (BTreeMap<String, String>, Vec<String>);
+        static SWEEP: std::sync::OnceLock<Sweep> = std::sync::OnceLock::new();
+        SWEEP.get_or_init(scan_registrations).clone()
+    }
 
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        walk(&root, &mut files);
-
-        let mut swept: BTreeMap<String, String> = BTreeMap::new();
-        let mut unknown: Vec<String> = Vec::new();
-        for file in files {
-            let rel = file
-                .strip_prefix(env!("CARGO_MANIFEST_DIR"))
-                .unwrap_or(&file)
-                .to_string_lossy()
-                .replace('\\', "/");
-            let Ok(text) = std::fs::read_to_string(&file) else {
-                continue;
-            };
+    fn scan_registrations() -> (BTreeMap<String, String>, Vec<String>) {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let constants = StrConsts::protocol();
+        let mut swept = BTreeMap::new();
+        let mut unknown = Vec::new();
+        for (rel, text) in crate::utils::source_scan::rust_sources_under(&root.join("src")) {
             // Test-only files register freely; they are not producers. This
             // used to be `rel.ends_with("/tests.rs")`, which at `f84ad424a`
             // recognised 85 of the 104 file-backed `#[cfg(test)] mod X;`
@@ -592,32 +593,38 @@ pub(crate) mod tests {
             // `drift_tests.rs`, `dispatchable.rs` and 16 more (判据 §5).
             // `production_text` asks the parent instead, which is the fact.
             let prod = crate::utils::source_scan::strip_comment_lines(
-                &crate::utils::source_scan::production_text(&file, &text),
+                &crate::utils::source_scan::production_text(&root.join(&rel), &text),
             );
             let is_handler_registry_file =
                 prod.contains("&mut HandlerRegistry") || rel == "src/gateway/handlers/mod.rs";
-            let has_gateway_handlers_binding = prod.contains("let handlers = self.handlers_mut();");
-
-            // `register_handler!(server, "method"` and `reg!("method"` — both
-            // macro forms always land in the gateway registry; `reg!` exists
-            // only inside `builder/handlers/mcp.rs`.
-            for seg in prod.split("register_handler!(").skip(1) {
-                if let Some(m) = literal_after_paren(seg) {
-                    swept.entry(m).or_insert(rel.clone());
+            let has_gateway_handlers_binding = prod.contains("let handlers = self.handlers_mut();")
+                || prod.contains("handlers: &mut HandlerRegistry");
+            let resolve = |arg: &str| {
+                let arg = arg.trim();
+                if let Some(name) = arg.strip_prefix("wire::") {
+                    if prod.contains("aleph_protocol::desktop_capability::{self as wire,") {
+                        return constants.resolve_str(&format!("desktop_capability::{name}"), &rel);
+                    }
+                    return None;
                 }
-            }
-            for seg in prod.split("reg!(").skip(1) {
-                // Exclude `register_handler!(` which also contains `reg!(` —
-                // the split above already owns it.
-                let Some(m) = literal_after_paren(seg) else {
-                    continue;
-                };
-                if rel != "src/bin/aleph-server/commands/start/builder/handlers/mcp.rs" {
-                    unknown.push(format!(
-                        "{rel}: reg!(\"{m}\") outside builder/handlers/mcp.rs"
-                    ));
-                } else {
-                    swept.entry(m).or_insert(rel.clone());
+                constants.resolve_str(arg, &rel)
+            };
+            for name in ["register_handler!(", "reg!(", "provider_control!("] {
+                for seg in prod.split(name).skip(1) {
+                    let args = if name == "register_handler!(" {
+                        seg.split_once(',').map_or("", |(_, args)| args)
+                    } else if rel == "src/bin/aleph-server/commands/start/builder/handlers/mcp.rs" {
+                        seg
+                    } else {
+                        unknown.push(format!("{rel}: {name} outside builder/handlers/mcp.rs"));
+                        continue;
+                    };
+                    let arg = args.split(',').next().unwrap_or_default();
+                    if let Some(method) = resolve(arg) {
+                        swept.entry(method).or_insert(rel.clone());
+                    } else {
+                        unknown.push(format!("{rel}: unresolved {name} method {arg}"));
+                    }
                 }
             }
 
@@ -645,7 +652,8 @@ pub(crate) mod tests {
                 if tail.contains('$') || seg.trim_start().starts_with('$') {
                     continue;
                 }
-                match literal_after_paren(seg) {
+                let arg = seg.split(',').next().unwrap_or_default().trim();
+                match resolve(arg) {
                     Some(m) => {
                         if receiver_is_rpc {
                             swept.entry(m).or_insert(rel.clone());
@@ -657,66 +665,41 @@ pub(crate) mod tests {
                             ));
                         }
                     }
-                    None => {
-                        // Dynamic first argument: legal only as the phase-1
-                        // `for method in […]` loops, whose arrays are scraped
-                        // separately below.
-                        if receiver_is_rpc && rel != "src/gateway/handlers/mod.rs" {
-                            unknown.push(format!(
-                                "{rel}: dynamic .register( into an RPC registry — only the \
-                                 phase-1 `for method in […]` loops may do that"
-                            ));
+                    None if receiver_is_rpc && arg == "method" => {
+                        let Some(array) = registration_array(before) else {
+                            unknown.push(format!("{rel}: method has no registration array"));
+                            continue;
+                        };
+                        for item in array.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                            if let Some(method) = resolve(item) {
+                                swept.entry(method).or_insert(rel.clone());
+                            } else {
+                                unknown.push(format!("{rel}: unresolved method in array: {item}"));
+                            }
                         }
                     }
-                }
-            }
-
-            // The phase-1 placeholder loops register whole method arrays
-            // (`canvas.*`, `wizard.*`) via a dynamic call — scrape the array
-            // literals so those methods join the census too.
-            if rel == "src/gateway/handlers/mod.rs" {
-                let mut arr_rest = prod.as_str();
-                while let Some(pos) = arr_rest.find("for method in [") {
-                    let seg = &arr_rest[pos + "for method in [".len()..];
-                    arr_rest = &seg[1..];
-                    let Some(close) = seg.find(']') else { continue };
-                    let body = &seg[..close];
-                    let mut b = body;
-                    while let Some(q) = b.find('"') {
-                        let after = &b[q + 1..];
-                        let Some(end) = after.find('"') else { break };
-                        let lit = &after[..end];
-                        if lit.contains('.') {
-                            swept.entry(lit.to_string()).or_insert(rel.clone());
-                        }
-                        b = &after[end + 1..];
+                    None if receiver_is_rpc => {
+                        unknown.push(format!("{rel}: unresolved .register method: {arg}"));
                     }
+                    None => {}
                 }
             }
         }
         (swept, unknown)
     }
 
-    /// The string literal immediately after the opening paren, if the first
-    /// argument is a literal — `None` for composed/dynamic arguments.
-    fn literal_after_paren(seg: &str) -> Option<String> {
-        let trimmed = seg.trim_start();
-        // `register_handler!(server, "…"` carries a receiver ident first.
-        let after_receiver = if let Some(comma) = trimmed.find(',') {
-            // Only strip a receiver when one is there: `register(` starts
-            // with the literal directly.
-            let (head, tail) = trimmed.split_at(comma);
-            if head.chars().all(|c| c.is_alphanumeric() || c == '_') && !head.is_empty() {
-                tail[1..].trim_start()
-            } else {
-                trimmed
-            }
-        } else {
-            trimmed
-        };
-        let rest = after_receiver.strip_prefix('"')?;
-        let close = rest.find('"')?;
-        Some(rest[..close].to_string())
+    fn registration_array(before: &str) -> Option<&str> {
+        let (_, tail) = before.rsplit_once("for method in [")?;
+        let (items, body) = tail.split_once(']')?;
+        let body = body.trim_start().strip_prefix('{')?;
+        (!body.contains(['{', '}'])).then_some(items)
+    }
+
+    #[test]
+    fn registration_arrays_must_enclose_the_call() {
+        let code = "for method in [wire::ACT, wire::BATCH] { handlers";
+        assert_eq!(registration_array(code), Some("wire::ACT, wire::BATCH"));
+        assert_eq!(registration_array(&format!("{code}; }} handlers")), None);
     }
 
     #[test]

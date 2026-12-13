@@ -7,6 +7,79 @@ import type { DraftFile } from "../modules/chat/draftAttachments";
 // No `nsh` import: the shell lends everything through `ShellAccess`, so the
 // rules here are tested on their own (`sdk.test.ts`).
 
+export type ComposerId = { generation: number; target: { session: string } | { draft: string } };
+export function composerKey({ generation, target }: ComposerId): string {
+  return JSON.stringify([generation, "session" in target ? "session" : "draft", "session" in target ? target.session : target.draft]);
+}
+
+type ChatDraftChoice = { draft: string; status: "failed" | "unknown" | "saved" };
+
+export function createChatSends(generation: () => number, connected: () => boolean, changed: () => void) {
+  let nextDraft = 0;
+  let draft = "0";
+  const detached = new Map<string, ChatDraftChoice>();
+  type Pending = { id: ComposerId; pending: boolean; unknown: boolean };
+  const sends = new Map<string, Pending>();
+  const composerId = (key: string | null): ComposerId => ({
+    generation: generation(), target: key === null ? { draft } : { session: key },
+  });
+  return {
+    composerId,
+    chatDrafts: () => [...detached.values()],
+    newChatDraft(restore?: string, saveCurrent = false) {
+      const current = sends.get(composerKey(composerId(null)));
+      if (restore === undefined ? !current : !detached.delete(restore)) return false;
+      if (!current?.pending && (current?.unknown || saveCurrent)) {
+        detached.set(draft, { draft, status: current?.unknown ? "unknown" : "saved" });
+      }
+      draft = restore ?? String(++nextDraft);
+      changed();
+      return true;
+    },
+    beginChatSend(id: ComposerId) {
+      const key = composerKey(id);
+      const prior = sends.get(key);
+      if (!connected() || id.generation !== generation() || prior?.pending) return null;
+      const entry = { id, pending: true, unknown: prior?.unknown ?? false };
+      sends.set(key, entry);
+      changed();
+      return (unknown: boolean, refused = false) => {
+        if (sends.get(key) !== entry || !entry.pending) return;
+        entry.pending = false;
+        entry.unknown ||= unknown;
+        if (!entry.unknown) sends.delete(key);
+        if ("draft" in id.target && id.target.draft !== draft && (entry.unknown || refused)) {
+          detached.set(id.target.draft, { draft: id.target.draft, status: entry.unknown ? "unknown" : "failed" });
+        }
+        changed();
+      };
+    },
+    chatSendPending: (id: ComposerId) => sends.get(composerKey(id))?.pending === true,
+    chatSendUnknown: (id: ComposerId) => sends.get(composerKey(id))?.unknown === true,
+    dismissChatSendUnknown(id: ComposerId) {
+      const key = composerKey(id);
+      const entry = sends.get(key);
+      if (!entry?.unknown) return;
+      entry.unknown = false;
+      if (!entry.pending) sends.delete(key);
+      changed();
+    },
+    reconnect(sameTarget: boolean) {
+      const interrupted = [...sends.values()];
+      sends.clear();
+      if (!sameTarget) detached.clear();
+      else {
+        for (const { id: { target } } of interrupted) {
+          if ("draft" in target && target.draft !== draft) detached.set(target.draft, { draft: target.draft, status: "unknown" });
+          const id = { generation: generation(), target };
+          sends.set(composerKey(id), { id, pending: false, unknown: true });
+        }
+      }
+      changed();
+    },
+  };
+}
+
 export type ConnectionState = {
   native_browser_workspace?: true;
   workspace_tray?: true;
@@ -42,6 +115,7 @@ export type ChatComposerState = {
   text: string;
   files: unknown[];
   workingDirectory?: ChatWorkingDirectory;
+  firstTurn?: { agent: string | null; mode: string | null; tier: string | null };
   revision?: number;
   transferred?: boolean;
   transferFiles?: (files: unknown[]) => void;
@@ -108,6 +182,7 @@ export type CommandSpec = {
 export type ShellAccess = {
   rpc(method: string, params: Record<string, unknown>, voiceBinding?: string): Promise<unknown>;
   generation(): number;
+  chatForeground?(): boolean;
   connection(): ConnectionState;
   navigate(key: string, intent?: Intent, fromWebRoute?: boolean): boolean;
   /** `from` is the module key that asked; an in-place Overview action queues no landing intent. */
@@ -121,10 +196,14 @@ export type ShellAccess = {
   chatAttachmentReservations?(sessionKey: string | null): DraftFile[];
   observationPosition(module: string): ObservationPosition | null;
   rememberObservation(module: string, position: ObservationPosition | null): void;
-  beginChatSend(): ((unknown: boolean) => void) | null;
+  composerId(key: string | null): ComposerId;
+  chatDrafts(): ChatDraftChoice[];
+  newChatDraft(restore?: string): boolean;
+  chatSendPending(id: ComposerId): boolean;
+  beginChatSend(id: ComposerId): ((unknown: boolean, refused?: boolean) => void) | null;
   acquireChatSend(sessionKey: string | null, submitted: { text: string; files: DraftFile[] }): ChatSendLease | null;
-  chatSendUnknown(): boolean;
-  dismissChatSendUnknown(): void;
+  chatSendUnknown(id: ComposerId): boolean;
+  dismissChatSendUnknown(id: ComposerId): void;
   onConnection(listener: (state: ConnectionState) => void): () => void;
   onEvent(listener: (event: PanelEvent) => void): () => void;
   /** Register a shortcut action and return its cleanup. */
@@ -207,6 +286,7 @@ type VoiceRpcParams = {
 export type PanelSdk = {
   readonly key: string;
   readonly generation: number;
+  chatForeground(): boolean;
   active(): boolean;
   invoke(method: string, params?: Record<string, unknown>): Promise<unknown>;
   /** Stable identity for the live shell connection generation, shared across module remounts. */
@@ -236,8 +316,11 @@ export type PanelSdk = {
   observationPosition(): ObservationPosition | null;
   rememberObservation(position: ObservationPosition | null): void;
   sendChat(params: Record<string, unknown>, lease?: ChatSendLease): Promise<ChatSendAcknowledgement>;
-  chatSendUnknown(): boolean;
-  dismissChatSendUnknown(): void;
+  chatDrafts(): ChatDraftChoice[];
+  newChatDraft(restore?: string): boolean;
+  chatSendPending(key: string | null): boolean;
+  chatSendUnknown(key: string | null): boolean;
+  dismissChatSendUnknown(key: string | null): void;
   /** Commands this module offers while it is mounted. */
   commands: {
     /** `id` is local to the module; the shell sees `<tab key>/<id>`. */
@@ -292,6 +375,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     key,
     generation,
     active: current,
+    chatForeground: () => current() && (shell.chatForeground?.() ?? false),
     connectionScope: () => scopeForConnection(shell, generation),
     async invoke(method, params = {}) {
       if (!current()) throw new Error("disposed");
@@ -335,6 +419,8 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
       if (room && (params.session_key !== room.session_key || params.project_id !== room.room_project_id)) {
         throw new Error("Voice send does not match the selected project room");
       }
+      const target = typeof params.session_key === "string" ? params.session_key : null;
+      const id = shell.composerId(target);
       const lane = ownedChatLane(shell, voiceBinding);
       if (lane.waiting) throw new Error("Voice Chat already has a waiting send");
       let sendParams: Record<string, unknown> | undefined = { ...params, run_only: true };
@@ -422,7 +508,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
           release();
           return;
         }
-        const finish = shell.beginChatSend();
+        const finish = shell.beginChatSend(id);
         if (!finish) {
           reject(new Error("A send is already pending"));
           release();
@@ -435,7 +521,8 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
           sendParams = undefined;
           const result = (await sending) as Partial<ChatRunReceipt> | null;
           if (lane.owner !== job) return;
-          if (typeof result?.run_id !== "string" || !result.run_id || typeof result.session_key !== "string" || !result.session_key) {
+          if (typeof result?.run_id !== "string" || !result.run_id || typeof result.session_key !== "string" || !result.session_key ||
+              (target !== null && result.session_key !== target)) {
             throw new Error("Invalid chat.send receipt");
           }
           run = { run_id: result.run_id, session_key: result.session_key };
@@ -535,8 +622,9 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
       else shell.rememberObservation(key, position);
     },
     async sendChat(params, lease) {
-      const legacyFinish = lease ? null : shell.beginChatSend();
-      if (!lease && !legacyFinish) throw new Error("A send is already pending");
+      const target = typeof params.session_key === "string" ? params.session_key : null;
+      const legacyFinish = lease || !ownsChat() ? null : shell.beginChatSend(shell.composerId(target));
+      if (ownsChat() && !lease && !legacyFinish) throw new Error("A send is already pending");
       let outcome: "accepted" | "refused" | "unknown" = "unknown";
       let acknowledgedKey: string | undefined;
       try {
@@ -547,7 +635,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
         }
         const result = (await shell.rpc("chat.send", params)) as ChatSendAcknowledgement | null;
         if (typeof result?.session_key !== "string" || !result.session_key ||
-            typeof result.run_id !== "string" || !result.run_id || (room && result.session_key !== room.session_key)) {
+            typeof result.run_id !== "string" || !result.run_id || (target !== null && result.session_key !== target)) {
           throw new Error("Invalid chat.send acknowledgement");
         }
         if (lease) { outcome = "accepted"; acknowledgedKey = result.session_key; }
@@ -563,9 +651,12 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
         else legacyFinish?.(outcome === "unknown");
       }
     },
-    chatSendUnknown: () => ownsChat() && shell.chatSendUnknown(),
-    dismissChatSendUnknown() {
-      if (ownsChat()) shell.dismissChatSendUnknown();
+    chatDrafts: () => ownsChatSession(null) ? shell.chatDrafts() : [],
+    newChatDraft: (restore) => ownsChatSession(null) && shell.newChatDraft(restore),
+    chatSendPending: (key) => ownsChatSession(key) && shell.chatSendPending(shell.composerId(key)),
+    chatSendUnknown: (key) => ownsChatSession(key) && shell.chatSendUnknown(shell.composerId(key)),
+    dismissChatSendUnknown(key) {
+      if (ownsChatSession(key)) shell.dismissChatSendUnknown(shell.composerId(key));
     },
     commands: {
       register(spec) {

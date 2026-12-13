@@ -786,100 +786,48 @@ impl SessionStore for FileSessionStore {
         &self,
         filter: SessionFilter,
     ) -> Result<Vec<SessionMetadata>, SessionStoreError> {
-        let mut entries = tokio::fs::read_dir(&self.config.base_dir)
-            .await
-            .map_err(|e| SessionStoreError::DatabaseError(format!("Read dir failed: {e}")))?;
-        let mut sessions = Vec::new();
-        while let Some(entry) = entries
-            .next_entry()
-            .await
-            .map_err(|e| SessionStoreError::DatabaseError(format!("Dir entry failed: {e}")))?
-        {
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
-            }
-            let meta_path = path.join("metadata.json");
-            if !meta_path.exists() {
-                continue;
-            }
-            let contents = match tokio::fs::read_to_string(&meta_path).await {
-                Ok(c) => c,
-                // Six lines below, the parse arm says out loud why silence is
-                // expensive here. That argument is true of this arm verbatim, and
-                // this one was the silent half: an unreadable file and a file that
-                // is not there produce the same empty listing, and `rescope`'s
-                // `NothingToMove` receipt asserts the absence.
-                //
-                // NotFound stays silent because it really is an absence -- the
-                // `exists()` check above raced a delete. Every other kind is "I
-                // could not look", which is not the same answer.
-                //
-                // BOUND, so nobody records this half as closed: that argument
-                // leans on `exists()`, which is `metadata(path).is_ok()` and
-                // therefore answers `false` for ANY error, not only for
-                // absence. A session directory this process can stat but not
-                // traverse is skipped at the `exists()` check above and never
-                // reaches either arm here, so the silent half is NARROWED by
-                // this change, not closed. Root CLAUDE.md documents that exact
-                // shape -- "I could not look" answered as "there is nothing
-                // there". Closing it belongs to the `exists()` call, not to
-                // this match.
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => {
-                    tracing::warn!(
-                        path = %meta_path.display(),
-                        error = %e,
-                        "Unreadable session metadata -- this conversation will be \
-                         missing from every listing until the file can be read"
-                    );
+        // Run one scan on a blocking worker. Per-file async reads enqueue one
+        // blocking job per conversation, even for a warm filesystem cache.
+        let base = self.config.base_dir.clone();
+        tokio::task::spawn_blocking(move || -> Result<Vec<SessionMetadata>, SessionStoreError> {
+            use std::io::Read;
+            let entries = std::fs::read_dir(base)
+                .map_err(|e| SessionStoreError::DatabaseError(format!("Read dir failed: {e}")))?;
+            let cutoff = filter.active_minutes.map(|minutes| chrono::Utc::now().timestamp() - i64::from(minutes) * 60);
+            let mut sessions = Vec::new();
+            let mut contents = String::new();
+            for entry in entries {
+                let entry = entry.map_err(|e| SessionStoreError::DatabaseError(format!("Dir entry failed: {e}")))?;
+                let path = entry.path().join("metadata.json");
+                contents.clear();
+                match std::fs::File::open(&path).and_then(|mut file| file.read_to_string(&mut contents)) {
+                    Ok(_) => {}
+                    Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => continue,
+                    Err(error) => {
+                        tracing::warn!(path = %path.display(), %error, "Unreadable session metadata, skipping conversation");
+                        continue;
+                    }
+                }
+                let meta: SessionMetadata = match serde_json::from_str(&contents) {
+                    Ok(meta) => meta,
+                    Err(error) => {
+                        tracing::warn!(path = %path.display(), %error, "Invalid session metadata, skipping conversation");
+                        continue;
+                    }
+                };
+                if filter.agent_id.as_ref().is_some_and(|id| id != &meta.agent_id)
+                    || cutoff.is_some_and(|time| meta.last_active_at < time)
+                    || filter.owner_visible_to.as_deref().is_some_and(|owner| !crate::gateway::visibility::session_visible_to(&meta, owner)) {
                     continue;
                 }
-            };
-            let meta: SessionMetadata = match serde_json::from_str(&contents) {
-                Ok(m) => m,
-                // Skipping is right — one damaged session must not fail the
-                // whole listing — but doing it in silence is what made the
-                // torn-write bug above so expensive to find: every surface
-                // reported the conversation as simply not existing, and
-                // nothing anywhere said why. Say which file, at a level an
-                // operator sees.
-                Err(e) => {
-                    tracing::warn!(
-                        path = %meta_path.display(),
-                        error = %e,
-                        "Unreadable session metadata — this conversation will be \
-                         missing from every listing until the file is repaired or removed"
-                    );
-                    continue;
-                }
-            };
-            if let Some(ref agent_id) = filter.agent_id {
-                if &meta.agent_id != agent_id {
-                    continue;
-                }
+                sessions.push(meta);
             }
-            if let Some(threshold) = filter.active_minutes {
-                let cutoff = chrono::Utc::now().timestamp() - (i64::from(threshold) * 60);
-                if meta.last_active_at < cutoff {
-                    continue;
-                }
+            sessions.sort_by_key(|x| std::cmp::Reverse(x.last_active_at));
+            if let Some(limit) = filter.limit {
+                sessions.truncate(limit);
             }
-            if let Some(ref owner) = filter.owner_visible_to {
-                // `session_visible_to`, not `effective_owner ==`: a project
-                // room's rows belong to their creator but are visible to the
-                // whole roster.
-                if !crate::gateway::visibility::session_visible_to(&meta, owner) {
-                    continue;
-                }
-            }
-            sessions.push(meta);
-        }
-        sessions.sort_by_key(|x| std::cmp::Reverse(x.last_active_at));
-        if let Some(limit) = filter.limit {
-            sessions.truncate(limit);
-        }
-        Ok(sessions)
+            Ok(sessions)
+        }).await.map_err(|e| SessionStoreError::DatabaseError(format!("Session scan failed: {e}")))?
     }
 
     async fn delete_session(&self, key: &SessionKey) -> Result<DeleteResult, SessionStoreError> {
@@ -2493,6 +2441,35 @@ mod default_backend_parity_guards {
         record.id = crate::session::projection::row_id(key_str, 2);
         store.append_message(&key, record).await.unwrap();
         (store, dir, key)
+    }
+
+    #[tokio::test]
+    async fn activity_scan_isolates_damaged_rows_and_applies_filter_before_limit() {
+        let (store, dir, key) = store_with_row("agent:visible:main").await;
+        let other = SessionKey::from_key_string("agent:hidden:main").unwrap();
+        store.get_or_create(&other).await.unwrap();
+        let damaged = dir.path().join("damaged");
+        std::fs::create_dir(&damaged).unwrap();
+        std::fs::write(damaged.join("metadata.json"), b"{").unwrap();
+        std::fs::write(dir.path().join("unrelated"), b"file").unwrap();
+        assert_eq!(
+            store
+                .list_sessions(SessionFilter::default())
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+        let rows = store
+            .list_sessions(SessionFilter {
+                agent_id: Some("visible".into()),
+                limit: Some(1),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].key, key.to_key_string());
     }
 
     async fn stamped_id(store: &FileSessionStore, key_str: &str) -> Option<String> {

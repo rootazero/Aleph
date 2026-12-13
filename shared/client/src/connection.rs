@@ -2289,6 +2289,10 @@ mod wire_contract {
             )),
             other => panic!("expected a live session update: {other:?}"),
         }
+        let receipt = json!({"method":"stream.session_receipt_changed","params":{"type":"session_receipt_changed","session_key":"s"}});
+        assert!(
+            matches!(classify_frame(&receipt.to_string()), Inbound::Event(event) if matches!(&*event, StreamEvent::SessionReceiptChanged { session_key } if session_key == "s"))
+        );
         let running = json!({
             "method": "stream.running_set_changed",
             "params": {"type": "running_set_changed", "seq": 21, "running": ["s"]},
