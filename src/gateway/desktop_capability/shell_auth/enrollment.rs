@@ -1,5 +1,6 @@
 //! Core-side admission for local operator enrollment.
 
+use crate::gateway::security::store::{Binding, EnrollmentDevice};
 use crate::gateway::security::{
     crypto::generate_secret,
     store::{
@@ -7,12 +8,18 @@ use crate::gateway::security::{
     },
 };
 use aleph_desktop::shell_auth::enrollment::{EnrollmentChallenge, EnrollmentPurpose, HostProof};
-use ring::{digest, signature};
+use aleph_desktop::shell_auth::identity::VerifiedLocalPeer;
+use ring::digest;
+#[cfg(test)]
+use ring::signature;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 /// No deserializer. The authenticated desktop transport owns the session lifetime.
-pub(super) struct VerifiedPeer {
+struct VerifiedPeer {
+    source: PeerSource,
+    device: EnrollmentDevice,
     public_key: [u8; 65],
     operator: String,
     os_account: String,
@@ -20,6 +27,12 @@ pub(super) struct VerifiedPeer {
     connection: String,
     generation: u64,
     retired: CancellationToken,
+}
+
+enum PeerSource {
+    Live(Arc<VerifiedLocalPeer>),
+    #[cfg(test)]
+    Fixture,
 }
 
 impl VerifiedPeer {
@@ -48,7 +61,49 @@ pub(super) struct PendingEnrollment {
 }
 
 impl PendingEnrollment {
-    pub(super) fn issue(
+    /// Only the private desktop transport can supply both halves of this operation.
+    /// The paired principal must have authenticated on this exact OS-verified link.
+    pub(crate) fn begin_local(
+        principal: super::super::PairedDesktopPrincipal,
+        host: Arc<VerifiedLocalPeer>,
+        public_key: [u8; 65],
+        generation: u64,
+        requester: String,
+        purpose: Purpose,
+    ) -> Result<LocalEnrollment, BindingError> {
+        if principal.connection_id != host.connection() {
+            return Err(BindingError::Unauthorized);
+        }
+        let retired = host
+            .enrollment_lifetime()
+            .map_err(|_| BindingError::Unauthorized)?;
+        let peer = VerifiedPeer {
+            public_key,
+            operator: principal.user_id,
+            os_account: host.account().to_owned(),
+            session: host.session().to_owned(),
+            connection: principal.connection_id,
+            generation,
+            retired,
+            device: EnrollmentDevice::Paired {
+                token: principal.token_id,
+                device: principal.device_id,
+            },
+            source: PeerSource::Live(host),
+        };
+        let key = BindingKey {
+            installation: peer.installation(),
+            requester,
+            purpose,
+        };
+        let pending = Self::issue(&principal.store, key, peer, Instant::now())?;
+        Ok(LocalEnrollment {
+            store: principal.store,
+            pending,
+        })
+    }
+
+    fn issue(
         store: &SecurityStore,
         mut key: BindingKey,
         peer: VerifiedPeer,
@@ -60,7 +115,7 @@ impl PendingEnrollment {
         if let Purpose::Login { account, .. } = &mut key.purpose {
             account.make_ascii_lowercase();
         }
-        let epoch = store.begin_enrollment(&key, &peer.operator)?;
+        let epoch = store.begin_enrollment(&key, &peer.operator, &peer.device)?;
         let purpose = match key.purpose {
             Purpose::Install => EnrollmentPurpose::Install,
             Purpose::Unlock(purpose) => EnrollmentPurpose::Unlock { purpose },
@@ -117,12 +172,23 @@ impl PendingEnrollment {
             return Err(BindingError::Stale);
         }
         let challenge = self.challenge;
-        let message = challenge
-            .signing_bytes()
-            .ok_or(BindingError::Unauthorized)?;
-        signature::UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_ASN1, self.peer.public_key)
-            .verify(&message, &proof.signature)
-            .map_err(|_| BindingError::Unauthorized)?;
+        match &self.peer.source {
+            PeerSource::Live(host) => host
+                .verify_host_proof(&challenge, self.peer.public_key, &proof)
+                .map_err(|_| BindingError::Unauthorized)?,
+            #[cfg(test)]
+            PeerSource::Fixture => {
+                let message = challenge
+                    .signing_bytes()
+                    .ok_or(BindingError::Unauthorized)?;
+                signature::UnparsedPublicKey::new(
+                    &signature::ECDSA_P256_SHA256_ASN1,
+                    self.peer.public_key,
+                )
+                .verify(&message, &proof.signature)
+                .map_err(|_| BindingError::Unauthorized)?;
+            }
+        }
         let purpose = match challenge.purpose {
             EnrollmentPurpose::Install => Purpose::Install,
             EnrollmentPurpose::Unlock { purpose } => Purpose::Unlock(purpose),
@@ -146,11 +212,28 @@ impl PendingEnrollment {
             challenge.operator,
             challenge.os_account,
             EnrollmentValidity {
+                device: self.peer.device,
                 epoch: self.epoch,
                 deadline: self.issued + Duration::from_secs(60),
                 retired: self.peer.retired,
             },
         )))
+    }
+}
+
+pub(crate) struct LocalEnrollment {
+    store: Arc<SecurityStore>,
+    pending: PendingEnrollment,
+}
+
+impl LocalEnrollment {
+    pub(crate) fn challenge(&self) -> &EnrollmentChallenge {
+        self.pending.challenge()
+    }
+
+    pub(crate) fn finish(self, proof: HostProof) -> Result<Binding, BindingError> {
+        let proof = self.pending.consume(proof, Instant::now())?;
+        self.store.enroll_operator(proof)
     }
 }
 
@@ -178,6 +261,8 @@ mod tests {
         let key = EcdsaKeyPair::generate_pkcs8(algorithm, &rng).unwrap();
         let signer = EcdsaKeyPair::from_pkcs8(algorithm, key.as_ref(), &rng).unwrap();
         let peer = VerifiedPeer {
+            source: PeerSource::Fixture,
+            device: EnrollmentDevice::Fixture,
             public_key: signer.public_key().as_ref().try_into().unwrap(),
             operator: "alice".into(),
             os_account: "uid-1".into(),
