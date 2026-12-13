@@ -74,7 +74,8 @@ pub fn render_tasks_panel(frame: &mut Frame, view: &PlanView, panel: &mut TasksP
         .first()
         .is_some_and(|&i| plan.items[i].status == PlanItemStatus::InProgress);
     let control = rows.total() > 4 && area.height >= 3;
-    let available = usize::from(area.height) - 1 - usize::from(control);
+    let inline = control && area.height == 3;
+    let available = usize::from(area.height) - 1 - usize::from(control && !inline);
     let fixed = usize::from(pinned).min(available);
     if panel.expanded && available > fixed {
         panel.max_offset = indices.len().saturating_sub(available);
@@ -123,8 +124,14 @@ pub fn render_tasks_panel(frame: &mut Frame, view: &PlanView, panel: &mut TasksP
             (UiLocale::En, false) => format!("  more {}", rows.total() - available),
         };
         let button = line(caption, title);
-        panel.control = Rect::new(area.x, area.bottom() - 1, button.width() as u16, 1);
-        lines.push(button);
+        let y = if inline { area.y } else { area.bottom() - 1 };
+        panel.control = Rect::new(area.x, y, button.width() as u16, 1);
+        if inline {
+            let mut header = std::mem::replace(&mut lines[0], button);
+            lines[0].spans.append(&mut header.spans);
+        } else {
+            lines.push(button);
+        }
     }
     frame.render_widget(Paragraph::new(lines), area);
 }
