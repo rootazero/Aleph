@@ -1,8 +1,8 @@
 //! Native-only presentation and one-shot selection of a private enrollment offer.
 
 use aleph_desktop::shell_auth::enrollment::{
-    BindingAction, EnrollmentEndpoint, EnrollmentPurpose, HostEnrollment, NativeEnrollmentIntent,
-    ENROLLMENT_TIMEOUT, MAX_CREDENTIAL,
+    BindingAction, EnrollmentEndpoint, EnrollmentPurpose, HostEnrollment, HostEnrollmentOffer,
+    NativeEnrollmentIntent, MAX_CREDENTIAL,
 };
 use aleph_desktop::shell_auth::identity::{IdentityError, VerifiedRelease};
 use nsh_core::element::desktop::MenuItem;
@@ -14,8 +14,8 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use zeroize::Zeroizing;
 
 /// Input from the private native launcher, with the device credential borrowed
-/// from native pairing storage before constructing this value. The launcher
-/// supplies the Core-authorized scope and offer metadata for this exact stream.
+/// from native pairing storage before constructing this value. The signed Core
+/// sends the scope and provider generation over the authenticated connection.
 /// It must maintain capture and automation isolation through native consent and
 /// retire the link before releasing that isolation or changing scope or session.
 pub struct PrivateEnrollmentLink {
@@ -24,7 +24,6 @@ pub struct PrivateEnrollmentLink {
     pub nonce: [u8; 32],
     pub retired: CancellationToken,
     pub expires: Instant,
-    pub provider_generation: NonZeroU64,
     pub device_credential: Zeroizing<String>,
 }
 
@@ -43,33 +42,42 @@ impl NativeEnrollmentSelection {
         link: PrivateEnrollmentLink,
         intent: NativeEnrollmentIntent,
     ) -> Result<Self, IdentityError> {
-        let retired = link.retired.child_token();
-        let retire_on_drop = retired.clone().drop_guard();
-        let expires = link.expires.min(Instant::now() + ENROLLMENT_TIMEOUT);
-        if expires <= Instant::now() || retired.is_cancelled() {
-            return Err(IdentityError::Retired);
-        }
-        if !(1..=MAX_CREDENTIAL).contains(&link.device_credential.len()) {
-            return Err(IdentityError::InvalidProof);
-        }
-        // Reconstruct the intent through its validator even if it came from a
-        // native protocol decoder, then use the same canonical scope for review and proof.
-        let operator = intent.operator().to_owned();
-        let (action, requester, purpose) = intent.into_scope();
-        let intent = NativeEnrollmentIntent::new(action, operator, requester, purpose)
-            .ok_or(IdentityError::InvalidProof)?;
         let host = HostEnrollment::open(
             link.stream,
-            Arc::clone(&link.release),
+            link.release,
             link.nonce,
-            retired.clone(),
-            expires,
+            link.retired,
+            link.expires,
         )?;
+        let offer = host.prepare()?;
+        if offer.intent() != &intent {
+            return Err(IdentityError::InvalidProof);
+        }
+        Self::from_offer(offer, link.device_credential)
+    }
+
+    /// Keep Core's authenticated scope, generation and endpoint through native selection.
+    pub fn from_authenticated(
+        host: HostEnrollment,
+        device_credential: Zeroizing<String>,
+    ) -> Result<Self, IdentityError> {
+        Self::from_offer(host.prepare()?, device_credential)
+    }
+
+    fn from_offer(
+        offer: HostEnrollmentOffer,
+        device_credential: Zeroizing<String>,
+    ) -> Result<Self, IdentityError> {
+        if !(1..=MAX_CREDENTIAL).contains(&device_credential.len()) {
+            return Err(IdentityError::InvalidProof);
+        }
+        let (retired, expires) = offer.lifetime();
+        let retire_on_drop = retired.clone().drop_guard();
         let review = Review::new(
-            &intent,
-            host.account().to_owned(),
-            hex::encode(link.release.archive_fingerprint()),
-            link.provider_generation,
+            offer.intent(),
+            offer.account().to_owned(),
+            hex::encode(offer.archive_fingerprint()),
+            offer.generation(),
         );
         let selection = Self {
             review,
@@ -77,9 +85,7 @@ impl NativeEnrollmentSelection {
                 retired: retired.clone(),
                 retire_on_drop,
                 expires,
-                execute: Box::new(move || {
-                    host.complete(link.provider_generation, intent, &link.device_credential)
-                }),
+                execute: Box::new(move || offer.complete(&device_credential)),
             }))),
         };
         Ok(selection)

@@ -79,6 +79,10 @@ impl Platform {
         }
     }
 
+    fn asset_name(self, app: &App) -> String {
+        format!("{}-{}-{}", app.name, app.version, self.asset_suffix())
+    }
+
     fn members(self, version: &str) -> Vec<(PeerRole, String)> {
         let (executables, resources, suffix) = match self {
             Self::Mac => (
@@ -125,6 +129,43 @@ struct Member {
 }
 
 impl VerifiedRelease {
+    #[cfg(target_os = "macos")]
+    pub fn from_macos_installation(role: PeerRole) -> Result<Self, IdentityError> {
+        let invalid = IdentityError::ReleaseUnverified;
+        let app: App = serde_json::from_slice(APP_CONFIG).map_err(|_| invalid)?;
+        let platform = Platform::current()?;
+        let root = Path::new(super::macos::INSTALL_ROOT);
+        let executable = platform
+            .members(&app.version)
+            .into_iter()
+            .find(|(member, _)| *member == role)
+            .map(|(_, path)| root.join(path))
+            .ok_or(invalid)?;
+        if std::env::current_exe().map_err(|_| invalid)? != executable {
+            return Err(IdentityError::InstallUntrusted);
+        }
+        let image = super::unix::protected_image(&executable)?;
+        // The signed archive sits beside the application. Placing it inside the
+        // sealed bundle would change the bytes that the manifest authenticates.
+        let evidence = root.join(".aleph-shell-release");
+        let manifest = read_protected(&evidence.join("aleph-update.json"), MAX_MANIFEST)?;
+        let signature = read_protected(&evidence.join("latest.json.sig"), 128)?;
+        let archive = read_protected(&evidence.join(platform.asset_name(&app)), MAX_ARCHIVE)?;
+        let release = Self::verify(&manifest, &signature, &archive)?;
+        if release.check_member(role, &executable, image)? != root {
+            return Err(IdentityError::InstallUntrusted);
+        }
+        Ok(release)
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn untrusted_fixture() -> Self {
+        Self {
+            archive: [1; 32],
+            members: Vec::new(),
+        }
+    }
+
     /// Accept the exact NSH update manifest, its Base64 detached signature, and local archive bytes.
     pub fn verify(
         manifest: &[u8],
@@ -149,12 +190,7 @@ impl VerifiedRelease {
         };
         let archive_digest = sha256(archive);
         let digest_hex = archive_digest.map(|byte| format!("{byte:02x}")).concat();
-        let name = format!(
-            "{}-{}-{}",
-            app.name,
-            manifest.version,
-            platform.asset_suffix()
-        );
+        let name = platform.asset_name(&app);
         if asset.url != name || asset.size != archive.len() as u64 || asset.sha256 != digest_hex {
             return Err(invalid);
         }
@@ -189,6 +225,24 @@ impl VerifiedRelease {
         }
         Ok(root.to_owned())
     }
+}
+
+#[cfg(target_os = "macos")]
+fn read_protected(path: &Path, limit: usize) -> Result<Vec<u8>, IdentityError> {
+    let invalid = IdentityError::ReleaseUnverified;
+    let file = super::unix::protected_image(path)?;
+    let size = file.metadata().map_err(|_| invalid)?.len();
+    if size == 0 || size > limit as u64 {
+        return Err(invalid);
+    }
+    let mut bytes = Vec::new();
+    file.take(size + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| invalid)?;
+    if bytes.len() as u64 != size {
+        return Err(invalid);
+    }
+    Ok(bytes)
 }
 
 impl App {

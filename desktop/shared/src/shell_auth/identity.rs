@@ -7,6 +7,8 @@ mod macos;
 mod release;
 #[cfg(unix)]
 mod unix;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::launch_peer_pid;
 #[cfg(target_os = "windows")]
 mod windows;
 
@@ -148,6 +150,10 @@ impl VerifiedLocalPeer {
     }
     pub fn session(&self) -> &str {
         &self.session
+    }
+
+    pub(crate) fn archive_fingerprint(&self) -> [u8; 32] {
+        self.release.archive_fingerprint()
     }
 
     /// Reread process, installation and desktop evidence after each wait and before a privileged step.

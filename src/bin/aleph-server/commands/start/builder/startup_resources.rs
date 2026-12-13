@@ -299,6 +299,10 @@ impl StartupResources {
         daemon_shutdown: Arc<Notify>,
     ) -> Result<(), GatewayError> {
         let gateway = server.serve_listeners(control, listeners);
+        #[cfg(target_os = "macos")]
+        let enrollment = super::super::shell_enrollment::EnrollmentLaunch::start(
+            args.desktop_enrollment.as_deref(),
+        );
         let request = Arc::new(ShutdownRequest::new(
             shutdown,
             self.policy(),
@@ -324,6 +328,10 @@ impl StartupResources {
                 (result, terminal)
             }
         };
+        #[cfg(target_os = "macos")]
+        if let Some(enrollment) = enrollment {
+            enrollment.shutdown().await;
+        }
         if let Err(error) = terminal {
             tracing::warn!(%error, "Terminal shutdown will be retried in owned cleanup");
         }

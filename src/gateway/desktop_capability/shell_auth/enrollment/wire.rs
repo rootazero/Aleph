@@ -1,48 +1,39 @@
 use super::{admit_verified_enrollment, EnrollmentGeneration};
 use crate::gateway::security::store::{Binding, BindingError, SecurityStore};
 use aleph_desktop::shell_auth::enrollment::{
-    EnrollmentChannel, EnrollmentEndpoint, EnrollmentOffer, ENROLLMENT_TIMEOUT, MAX_CREDENTIAL,
+    EnrollmentChannel, EnrollmentOffer, NativeEnrollmentIntent, ENROLLMENT_TIMEOUT, MAX_CREDENTIAL,
 };
-use aleph_desktop::shell_auth::identity::{IdentityError, VerifiedRelease};
+use aleph_desktop::shell_auth::identity::IdentityError;
 use std::sync::Arc;
 use std::time::Instant;
-use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-/// Admit one enrollment on the dedicated connected stream obtained by the private
-/// launcher. The launcher shares the fresh Core nonce with the host and retires
-/// the supplied token before closing or handing off either endpoint.
+/// Admit one Core-selected scope on the launcher-authenticated connection.
+/// The channel owns the endpoint and original deadline through commit.
 pub(crate) async fn admit_local_enrollment(
     store: Arc<SecurityStore>,
-    stream: EnrollmentEndpoint,
-    release: Arc<VerifiedRelease>,
-    nonce: [u8; 32],
-    retired: CancellationToken,
+    channel: EnrollmentChannel,
+    scope: NativeEnrollmentIntent,
 ) -> Result<Binding, BindingError> {
-    let started = Instant::now();
-    let retired = retired.child_token();
-    let _cancel_waiter = retired.clone().drop_guard();
-    tokio::task::spawn_blocking(move || run(store, stream, release, nonce, retired, started))
+    let _cancel_waiter = channel.cancel_on_drop();
+    tokio::task::spawn_blocking(move || run(store, channel, scope))
         .await
         .map_err(|_| BindingError::Stale)?
 }
 
 fn run(
     store: Arc<SecurityStore>,
-    stream: EnrollmentEndpoint,
-    release: Arc<VerifiedRelease>,
-    nonce: [u8; 32],
-    retired: CancellationToken,
-    started: Instant,
+    mut channel: EnrollmentChannel,
+    scope: NativeEnrollmentIntent,
 ) -> Result<Binding, BindingError> {
-    let mut channel = EnrollmentChannel::open_core(
-        stream,
-        release,
-        nonce,
-        retired,
-        started + ENROLLMENT_TIMEOUT,
-    )
-    .map_err(transport_error)?;
+    let deadline = channel.deadline();
+    let started = deadline
+        .checked_sub(ENROLLMENT_TIMEOUT)
+        .ok_or(BindingError::Stale)?;
+    if Instant::now() >= deadline {
+        return Err(BindingError::Stale);
+    }
+    channel.peer().revalidate().map_err(transport_error)?;
     let provider = crate::config::live_apply::computer_use_provider().ok_or(BindingError::Stale)?;
     let generation = EnrollmentGeneration::acquire(&provider)?;
     let revision_retired = generation.retired.clone();
@@ -53,13 +44,14 @@ fn run(
         exact_generation
             .try_into()
             .map_err(|_| BindingError::Stale)?,
+        scope.clone(),
     );
     channel
         .send_offer(&offer, &is_retired)
         .map_err(transport_error)?;
 
-    let intent = channel
-        .receive_intent(&is_retired)
+    channel
+        .confirm_intent(&scope, &is_retired)
         .map_err(transport_error)?;
     let session = {
         let mut credential = Zeroizing::new([0; MAX_CREDENTIAL]);
@@ -68,13 +60,12 @@ fn run(
             .map_err(transport_error)?;
         admit_verified_enrollment(store, Arc::clone(channel.peer()), generation, credential)?
     };
-    if session.operator != intent.operator() {
+    if session.operator != scope.operator() {
         return Err(BindingError::Unauthorized);
     }
     // This runs on the blocking transport worker. Drain ordinary desktop work
     // only after authenticating both ends and the operator, with no store lock.
-    let _isolation = tokio::runtime::Handle::current()
-        .block_on(session.link.isolate(started + ENROLLMENT_TIMEOUT))?;
+    let _isolation = tokio::runtime::Handle::current().block_on(session.link.isolate(deadline))?;
     session
         .store
         .check_enrollment_device(&session.device, &session.operator)?;
@@ -83,7 +74,7 @@ fn run(
     }
     channel.admit_device(&is_retired).map_err(transport_error)?;
     let public_key = channel.receive_key(&is_retired).map_err(transport_error)?;
-    let enrollment = session.begin(public_key, intent, started)?;
+    let enrollment = session.begin(public_key, scope, started)?;
     channel
         .send_challenge(enrollment.challenge(), &is_retired)
         .map_err(transport_error)?;
