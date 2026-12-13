@@ -120,20 +120,25 @@ def main():
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--pairs', type=int, default=10)
     parser.add_argument('--trials', type=int, default=30)
-    parser.add_argument('--probe-only', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--probe-only', action='store_true')
+    mode.add_argument('--gateway-case', choices=tuple(snapshots()),
+                      help='Run one Gateway workload alone, without selection probes.')
     args = parser.parse_args()
     if min(args.pairs, args.trials) < 1:
         parser.error('pairs and trials must be positive')
     out = args.out.resolve()
     out.mkdir(exist_ok=True, parents=True)
     inputs = out / 'snapshots.json'
-    inputs.write_text(json.dumps(snapshots()))
+    plans = snapshots()
+    cases = [args.gateway_case] if args.gateway_case else list(plans)
+    inputs.write_text(json.dumps({case: plans[case] for case in cases}))
     roots = {side: getattr(args, side).resolve() for side in SIDES}
     revisions = {s: subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
                  for s, root in roots.items()}
     probes = {}
     samples = {side: [] for side in SIDES}
-    for side in SIDES:
+    for side in (() if args.gateway_case else SIDES):
         rev = revisions[side]
         if rev not in probes:
             probes[rev] = build_probe(roots[side], rev, out)
@@ -143,7 +148,7 @@ def main():
         return list(write_samples(fixture, args.trials, only=case, restore=True))
 
     with ExitStack() as stack:
-        pool = stack.enter_context(ThreadPoolExecutor(max_workers=len(snapshots())))
+        pool = stack.enter_context(ThreadPoolExecutor(max_workers=len(cases)))
         servers = {}
         if not args.probe_only:
             for side, root in roots.items():
@@ -151,7 +156,7 @@ def main():
                 logs.mkdir(exist_ok=True)
                 servers[side] = {}
                 warmup = []
-                for case in snapshots():
+                for case in cases:
                     folder = logs / case
                     folder.mkdir(exist_ok=True)
                     fixture = stack.enter_context(gateway(root / 'target/release/aleph-server', folder, dual=True))
@@ -162,7 +167,7 @@ def main():
                     raise RuntimeError(f'Warmup failed, see {logs}')
         for pair, side in schedule(args.pairs):
             rev = revisions[side]
-            probe = selection(probes[rev], inputs, args.trials, out / f'{side}-{pair}.log')
+            probe = selection(probes[rev], inputs, args.trials, out / f'{side}-{pair}.log') if probes else ()
             writes = chain.from_iterable(pool.map(timed_writes, servers[side].items())) if servers else ()
             with (out / f'{side}.jsonl').open('a' if pair else 'w') as stream:
                 for row in chain(probe, writes):
@@ -171,13 +176,15 @@ def main():
                     print(json.dumps(row), file=stream, flush=True)
     unsupported = ['submit_to_visible_row', 'reconnect_to_restored_row']
     if args.probe_only:
-        unsupported.append('write_receipt')
+        unsupported.extend(['write_receipt', 'reconnect_history'])
+    if not probes:
+        unsupported.append('collapsed_selection')
     report = dict(revisions=revisions, pairs=args.pairs, trials=args.trials,
                   write_receipt='Gateway stream.tool_start to matching stream.tool_end, bytes of end payload',
                   reconnect_history='New WebSocket, connect, history, decode and verify. No rendering.',
-                  concurrent_cases=len(snapshots()) if servers else 0, unsupported=unsupported,
+                  concurrent_cases=len(cases) if servers else 0, unsupported=unsupported,
                   selection={s: 'legacy window up to eight' if probes[r][1] else 'cached active index or empty'
-                             for s, r in revisions.items()}, results=compare(samples, args.trials))
+                             for s, r in revisions.items() if r in probes}, results=compare(samples, args.trials))
     (out / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
 
 
