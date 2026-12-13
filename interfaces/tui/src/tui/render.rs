@@ -235,10 +235,12 @@ mod tests {
             items: vec![
                 PlanItem {
                     text: "step one".into(),
+                    number: None,
                     status: PlanItemStatus::Completed,
                 },
                 PlanItem {
                     text: "step two".into(),
+                    number: None,
                     status: PlanItemStatus::InProgress,
                 },
             ],
