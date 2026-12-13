@@ -183,7 +183,6 @@ async fn shell_channel_requires_live_core_at_process_creation() {
             .unwrap()
             .send(RecordKind::Spawn, id, &fd)
             .unwrap();
-        drop(fd);
         provider
             .send(SandboxRequest::ExecuteOnReady {
                 id,
@@ -193,6 +192,7 @@ async fn shell_channel_requires_live_core_at_process_creation() {
         let mut event = [0];
         core.read_exact(&mut event).unwrap();
         assert_eq!(&event, b"R");
+        drop(fd);
         if allowed {
             core.write_all(b"G").unwrap();
             core.read_exact(&mut event).unwrap();
