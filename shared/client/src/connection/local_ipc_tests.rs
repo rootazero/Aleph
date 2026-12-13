@@ -120,6 +120,7 @@ async fn local_client_uses_hello_and_correlates_out_of_order() {
             .unwrap();
         #[cfg(unix)]
         let (client, _events) = AlephClient::connect_local(&endpoint, &hello).await.unwrap();
+        assert!(!client.hello_live_events());
         let (first, second) = tokio::join!(
             client.call::<(), String>("first", None),
             client.call::<(), String>("second", None)
@@ -320,6 +321,7 @@ async fn local_client_delivers_live_events_only_when_requested() {
             )
             .await
             .unwrap();
+            assert!(client.hello_live_events());
             let mut topics = client.take_topic_events().unwrap();
             if granted {
                 assert!(matches!(

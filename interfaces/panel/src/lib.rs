@@ -105,6 +105,11 @@ impl ChatModel {
         self.state.reset(session);
     }
 
+    /// Reconciles session checklist events and returns a render patch or history request.
+    pub fn accept_plan_event(&mut self, generation: u64, event: JsonValue) -> JsonValue {
+        self.state.accept_plan_event(generation, event)
+    }
+
     /// Starts a request for the selected conversation’s child tree.
     pub fn begin_child_snapshot(&mut self) -> u32 {
         self.state.begin_child_snapshot()

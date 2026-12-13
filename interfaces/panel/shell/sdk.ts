@@ -8,6 +8,7 @@ import type { DraftFile } from "../modules/chat/draftAttachments";
 // rules here are tested on their own (`sdk.test.ts`).
 
 export type ConnectionState = {
+  live_events?: boolean;
   native_browser_workspace?: true;
   workspace_tray?: true;
   state: "connecting" | "connected" | "disconnected" | "unavailable";

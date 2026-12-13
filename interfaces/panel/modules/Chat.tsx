@@ -65,6 +65,8 @@ function isRecoverableDraft(value: Partial<RecoverableDraft> | null): value is R
 
 type History = {
   session_key: string;
+  plan?: unknown;
+  plan_stamp?: unknown;
   messages: { role: string; run_id?: string; content?: string; context_tokens?: number; context_window?: number; total_tokens?: number }[];
   active_run?: string | null;
   pending?: QueuedFollowUp[];
@@ -98,7 +100,8 @@ export type ToolRow = {
 export type ChatRow = TextRow | ToolRow;
 type RunState = { activeRun: string | null; missingPrefix: boolean; unconfirmed: boolean; droppedUnconfirmed: boolean; canResume: boolean };
 type VisibleSplice = { remove: string[]; insert: string[]; before?: string };
-type Patch = RunState & {
+type PlanPatch = Partial<Plan> & { planRequest?: number };
+type Patch = RunState & PlanPatch & {
   visibleSplices: VisibleSplice[];
   groupUpsert: Record<string, string[]>;
   groupRemove: string[];
@@ -109,7 +112,6 @@ type Patch = RunState & {
   insertBefore?: string;
   reconcile: boolean;
   terminalRun?: string;
-  plan?: Plan;
   error: string | null;
 };
 export type Scrollback = {
@@ -129,7 +131,6 @@ type Snapshot = RunState & Scrollback & {
   groups: Record<string, string[]>;
   limited: boolean;
   unconfirmedRuns: string[];
-  plan: Plan | null;
 };
 type ChildActivity = { nodes: ChildActivityNode[]; refresh: boolean };
 
@@ -343,6 +344,7 @@ export function Chat(props: {
   const recovering = signal(false);
   const activeRun = signal<string | null>(null);
   const plan = signal<Plan | null>(null);
+  const planExpanded = signal(false);
   const children = signal<ChildActivityNode[]>([]);
   const settling = signal<{ key: string; run: string } | null>(null);
   const pendingReveals = new Set<string>();
@@ -487,7 +489,8 @@ export function Chat(props: {
   let olderRequest = 0;
   let detailRequest = 0;
   let liveRevision = 0;
-  let planRevision = 0;
+  let planGeneration = 0;
+  let stopPlan: (() => void) | undefined;
   let childRequest: { refresh: boolean } | null = null;
   let childNavigation = 0;
   const detailOwners = new Map<string, number>();
@@ -513,7 +516,7 @@ export function Chat(props: {
     canResume.set(state.canResume);
   };
   const replace = (snapshot: Snapshot) => {
-    const { rows: committed, visibleOrder, groups: snapshotGroups, limited: detailLimited, unconfirmedRuns: _, plan: snapshotPlan, ...state } = snapshot;
+    const { rows: committed, visibleOrder, groups: snapshotGroups, limited: detailLimited, unconfirmedRuns: _, ...state } = snapshot;
     const next = committed.map((row) => {
       upsert(row);
       return row.key;
@@ -526,7 +529,6 @@ export function Chat(props: {
       updateGroups([...groups.keys()], snapshotGroups);
       visibleKeys.set(visibleOrder);
       runState(state);
-      plan.set(snapshotPlan ?? null);
       limited.set(detailLimited);
     });
   };
@@ -534,8 +536,57 @@ export function Chat(props: {
     const error = failure as Error;
     if (error.message !== "disposed") notice.set(error.message);
   };
+  const planEvent = (generation: number, event: object) =>
+    model.acceptPlanEvent(generation, event) as PlanPatch | null;
+  const releasePlan = (kind: "deleted" | "disconnected") => {
+    stopPlan?.();
+    stopPlan = undefined;
+    planEvent(planGeneration, { kind });
+    ++planGeneration;
+  };
+  cleanup(() => releasePlan("disconnected"));
+  const renderPlan = (patch: PlanPatch | null) => {
+    if (!patch || patch.plan === undefined) return;
+    const { plan: snapshot, planIndices, planVisible, planTotal, planCompleted, planRetry } = patch as Plan;
+    plan.set(snapshot || planRetry ? { plan: snapshot, planIndices, planVisible, planTotal, planCompleted, planRetry } : null);
+  };
+  const acceptPlan = (generation: number, event: object) => {
+    if (!sdk.active() || generation !== planGeneration) return;
+    const patch = planEvent(generation, event);
+    renderPlan(patch);
+    if (patch?.planRequest) void correctPlan(generation, patch.planRequest);
+  };
+  const finishPlanRead = (generation: number, request: number, history: History) => {
+    const { session_key, plan_stamp, plan } = history;
+    const data = { session_key, plan_stamp, ...(plan === undefined ? {} : { plan }) };
+    acceptPlan(generation, { kind: "history", request, data });
+  };
+  async function correctPlan(generation: number, request: number) {
+    const key = sessionKey();
+    const room = roomProjectId();
+    try {
+      const history = await sdk.invoke("chat.history", {
+        session_key: key, limit: 1, ...(room ? { room_project_id: room } : {}),
+      }) as History;
+      finishPlanRead(generation, request, history);
+    } catch (failure) {
+      if (!sdk.active() || generation !== planGeneration || !key) return;
+      if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) denyHistory(key);
+      else acceptPlan(generation, { kind: "failed", request });
+    }
+  }
+  const retryPlan = () => acceptPlan(planGeneration, { kind: "lost" });
+  const startPlanRead = (key: string) => {
+    if (stopPlan) return planEvent(planGeneration, { kind: "read" })?.planRequest;
+    const generation = ++planGeneration;
+    stopPlan = sdk.on("chat.plan.changed", ({ topic, data }) => {
+      if (topic === "chat.plan.changed" && sessionKey() === key) acceptPlan(generation, { kind: "change", data });
+    });
+    return planEvent(generation, { kind: "bind", session_key: key, live: sdk.connection().live_events === true })?.planRequest;
+  };
   const clearActivity = () => {
     childRequest = null;
+    planExpanded.set(false);
     plan.set(null);
     children.set([]);
   };
@@ -568,6 +619,7 @@ export function Chat(props: {
   const denyHistory = (key: string) => {
     ++childNavigation;
     sdk.rememberObservation(null);
+    releasePlan("deleted");
     model.reset(key);
     projectScope.set(null);
     hasSessionRecord = false;
@@ -636,16 +688,21 @@ export function Chat(props: {
     return history;
   };
 
-  const load = async (terminalRun?: string, preparedHistory?: History) => {
+  const load = async (terminalRun?: string, preparedHistory?: History, correction?: number) => {
     const key = sessionKey();
-    if (!key || settling()) return;
+    if (!key) return;
+    if (settling()) {
+      if (correction) void correctPlan(planGeneration, correction);
+      return;
+    }
     const request = ++historyRequest;
     if (firstMode && firstMode.key === key && firstMode.run === terminalRun) firstMode.finished = true;
     const optionRequest = ++sessionOptionRead;
     const revision = liveRevision;
     const currentQueueRevision = queueRevision;
     const currentRecoveryRevision = recoveryRevision;
-    const currentPlanRevision = planRevision;
+    const planRequest = correction ?? startPlanRead(key);
+    const generation = planGeneration;
     const current = () => sdk.active() && request === historyRequest && key === sessionKey();
     if (recovering() && historyFailed()) {
       notice.set(null);
@@ -656,12 +713,12 @@ export function Chat(props: {
       const position = sdk.observationPosition();
       const cursor = !preparedHistory && position?.target === key ? position.cursor : null;
       let history = preparedHistory ?? await readLatestHistory(key, room, cursor);
-      if (!current()) return;
-      if (cursor && history.run_observation?.status === "resync_required") {
+      if (cursor && current() && history.run_observation?.status === "resync_required") {
         sdk.rememberObservation(null);
         history = await readLatestHistory(key, room, null);
-        if (!current()) return;
       }
+      if (planRequest) finishPlanRead(generation, planRequest, history);
+      if (!current()) return;
       // A committed row has a different key and would discard the live reveal.
       if (settling()) return;
       const messages = history.messages;
@@ -674,7 +731,6 @@ export function Chat(props: {
       const snapshot = model.replaceHistory({
         ...history,
         live_status_stale: liveRevision !== revision,
-        plan_status_stale: planRevision !== currentPlanRevision,
       }, null) as Snapshot | null;
       if (!snapshot) throw new Error("Unable to read conversation history.");
       sdk.rememberObservation(typeof observed?.cursor === "string" ? { target: key, cursor: observed.cursor } : null);
@@ -724,6 +780,7 @@ export function Chat(props: {
         setTimeout(() => { if (current()) void load(); }, COMMIT_REREAD_MS);
       }
     } catch (failure) {
+      if (planRequest) acceptPlan(generation, { kind: "failed", request: planRequest });
       if (current()) {
         if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) denyHistory(key);
         historyFailed.set(true);
@@ -803,12 +860,9 @@ export function Chat(props: {
       });
     }
     runState(patch);
-    if (patch.plan !== undefined) {
-      ++planRevision;
-      plan.set(patch.plan);
-    }
+    renderPlan(patch);
     if (patch.error) notice.set(`The reply failed: ${patch.error}`);
-    if (patch.reconcile) void load(patch.terminalRun);
+    if (patch.reconcile) void load(patch.terminalRun, undefined, patch.planRequest);
   };
 
   function revealCanvas(event: CanvasReveal) {
@@ -920,7 +974,8 @@ export function Chat(props: {
       void refreshTitle();
       flushReveal();
       apply(model.interrupt() as Patch);
-      void load();
+      const correction = planEvent(planGeneration, { kind: "lost" });
+      void load(undefined, undefined, correction?.planRequest);
     }
   });
   void load();
@@ -959,6 +1014,7 @@ export function Chat(props: {
     ++historyRequest;
     ++titleRequest;
     hasSessionRecord = false;
+    releasePlan("deleted");
     model.reset(key ?? "");
     batch(() => {
       clearActivity();
@@ -1041,11 +1097,17 @@ export function Chat(props: {
     const parentFiles = attachments.files();
     const current = () => sdk.active() && request === childNavigation && root === sessionKey() &&
       parentDraft === draft() && parentFiles === attachments.files();
+    let changed = false;
+    const stop = sdk.on("chat.plan.changed", ({ data }) => {
+      if ((data as { session_key?: string } | null)?.session_key === key) changed = true;
+    });
     try {
       const history = await readLatestHistory(key, null, null);
-      if (current()) switchConversation(key, false, { preparedHistory: history });
+      if (current() && switchConversation(key, false, { preparedHistory: history }) && changed) retryPlan();
     } catch {
       if (current()) notice.set("Subagent history is unavailable.");
+    } finally {
+      stop();
     }
   };
 
@@ -1445,8 +1507,19 @@ export function Chat(props: {
       if (key !== result.session_key) {
         sessionTitle.set(null);
         void refreshTitle();
+        releasePlan("deleted");
+        plan.set(null);
+        planExpanded.set(false);
       }
-      apply(model.resolveSend(result.session_key, result.run_id, Date.now()) as Patch);
+      const patch = model.resolveSend(result.session_key, result.run_id, Date.now()) as Patch;
+      if (key !== result.session_key && sdk.connection().live_events) {
+        const request = startPlanRead(result.session_key);
+        if (request) {
+          if (patch.reconcile) patch.planRequest = request;
+          else void correctPlan(planGeneration, request);
+        }
+      }
+      apply(patch);
       const canvas = pendingCanvasEvents?.get(result.run_id);
       if (canvas) revealCanvas(canvas);
       followRequest.update((revision) => revision + 1);
@@ -2205,11 +2278,15 @@ export function Chat(props: {
           </View>
         </If>
         <If when={!fullscreen()}>
-          <Questionnaire state={clarification} fontFactor={props.fontFactor} />
-          <If when={visibleWorkspace() !== "approvals" && historyReady() && !waitingForAdmission() && sessionKey()}>
-            <ExecutionApprovalList state={approvals} />
-          </If>
-          <If when={!wideComposer()}>{pickModel}{pickMode}{pickTier}{pickReasoning}{pickWorkingDirectory}</If>
+          <Scroll class={!wideComposer() && plan() ? "max-h-16 shrink-0" : "shrink-0"} scrollbar>
+            <View class="gap-2">
+              <Questionnaire state={clarification} fontFactor={props.fontFactor} />
+              <If when={visibleWorkspace() !== "approvals" && historyReady() && !waitingForAdmission() && sessionKey()}>
+                <ExecutionApprovalList state={approvals} />
+              </If>
+              <If when={!wideComposer()}>{pickModel}{pickMode}{pickTier}{pickReasoning}{pickWorkingDirectory}</If>
+            </View>
+          </Scroll>
           <View class="gap-1">
             <If when={attachments.files().length > 0}>
               <Text class="text-xs text-muted-foreground">512 KiB per message</Text>
@@ -2236,7 +2313,8 @@ export function Chat(props: {
           </View>
         </If>
         <If when={!fullscreen() && visibleWorkspace() !== "activity" && historyReady() && !waitingForAdmission() ? sessionKey() : null}>
-          <Activity plan={plan} nodes={children} canOpen={canChangeConversation} fontFactor={props.fontFactor} openChild={openChild} />
+          <Activity plan={plan} nodes={children} canOpen={canChangeConversation} fontFactor={props.fontFactor} openChild={openChild}
+            chinese={chinese} planExpanded={planExpanded} togglePlan={() => planExpanded.update((open) => !open)} retryPlan={retryPlan} />
         </If>
         <If when={!fullscreen() && (queuedFollowUps().length > 0 || recoverableDrafts().length > 0)}>
           <PanelFloat inset class="px-3 py-1.5"><Scroll class="max-h-36">
@@ -2363,7 +2441,7 @@ export function Chat(props: {
           <Scroll class="flex-1 min-h-0" scrollbar>
             <View class="gap-2 p-3">
               <Activity plan={plan} nodes={children} canOpen={canChangeConversation}
-                fontFactor={props.fontFactor} expanded openChild={openChild} />
+                fontFactor={props.fontFactor} expanded openChild={openChild} chinese={chinese} retryPlan={retryPlan} />
               <If when={recentTools().length > 0} else={
                 <PanelEmpty text={chinese() ? "暂无近期工具调用" : "No recent tool calls"} />
               }>
