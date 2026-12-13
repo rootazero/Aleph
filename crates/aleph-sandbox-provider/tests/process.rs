@@ -858,6 +858,25 @@ async fn git_object_type_keeps_writer_in_parent_and_drains_on_parent_eof() {
     }
     assert!(other.try_wait().unwrap().is_none());
     other.kill().await.unwrap();
+    // A completed execution ID stays retired even with fresh input descriptors.
+    let descriptors = provider.descriptors.as_ref().unwrap();
+    #[cfg(target_os = "linux")]
+    descriptors
+        .send(RecordKind::Workspace, id, &_workspace)
+        .unwrap();
+    let (replay_reader, replay_writer) =
+        aleph_sandbox_provider_ipc::workspace_fd::git_pipe().unwrap();
+    descriptors
+        .send(RecordKind::GitReader, id, &replay_reader)
+        .unwrap();
+    drop(replay_reader);
+    provider.send(request(id)).await;
+    let replay = timeout(Duration::from_millis(250), provider.event()).await;
+    assert!(
+        replay.is_err(),
+        "completed Git ID produced a replay event: {replay:?}"
+    );
+    drop(replay_writer);
     provider.stop().await;
 
     #[cfg(target_os = "macos")]
