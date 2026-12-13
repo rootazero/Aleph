@@ -101,6 +101,10 @@ class Measurement(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'DISCOVERY,dense,5,999'):
                 path.write_text(text.replace('dense,5,1000', 'dense,5,999'))
                 timing.samples(path, legacy=True)
+            with self.assertRaisesRegex(ValueError, "missing sample .*'dense', '5'"):
+                path.write_text(text.replace('DISCOVERY,dense,5,1000,123,2000000,1', '')
+                                .replace('WRITE,7,23', ''))
+                timing.samples(path, legacy=True)
             for old, new in [('PROBES_OK', ''), ('WRITE,7,23', ''), ('WRITE,7,23', 'WRITE,8,23'),
                              ('ok. 2 passed', 'FAILED. 1 passed'), ('dense,6,1000', 'dense,6,999'),
                              ('1000,123,', '1000,0,'), ('dense,6,1000,123', 'dense,6,1000,121'), ('STAGE', 'STAGE'), ('LOCK', 'LOCK'),

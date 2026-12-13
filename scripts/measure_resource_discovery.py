@@ -47,7 +47,7 @@ def parse_matrix(path, text, mounted, diagnostic, *, legacy=False):
     if not mounted and not diagnostic:
         expected.update(('RESOURCE', str(n)) for n in (1, 2, 100, 1000))
     expected.add(('WRITE',))
-    records = {(*prefix, str(i)): None for prefix in expected for i in SAMPLES}
+    records = {(*prefix, str(i)): None for prefix in sorted(expected) for i in SAMPLES}
 
     def add(key, value):
         result.setdefault(key, []).append(int(value))
