@@ -62,7 +62,12 @@ pub(super) fn persist_legacy(content: &mut String) -> Result<(), AlephError> {
     }
     let (snapshot, last) = decode(content)?;
     if !snapshot.items.is_empty() {
-        let header = header(last, &snapshot.items)?;
+        // Legacy checked ellipses are real rows. Preserve the source text and
+        // persist its positional identities without validating it as new input.
+        let header = encode(Numbers {
+            last,
+            numbers: (1..=last).filter_map(NonZeroU32::new).collect(),
+        })?;
         content.insert_str(start, &format!("{header}\n"));
     }
     Ok(())
@@ -88,6 +93,10 @@ pub(super) fn header(mut last: u32, items: &[PlanItem]) -> Result<String, AlephE
         };
         numbers.push(number);
     }
-    let json = serde_json::to_string(&Numbers { last, numbers }).map_err(|_| invalid())?;
+    encode(Numbers { last, numbers })
+}
+
+fn encode(numbers: Numbers) -> Result<String, AlephError> {
+    let json = serde_json::to_string(&numbers).map_err(|_| invalid())?;
     Ok(format!("{PREFIX}{json} -->"))
 }

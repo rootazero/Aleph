@@ -1795,6 +1795,24 @@ mod history_tests {
     }
 
     #[test]
+    fn tasks_panel_reattaches_after_same_key_is_accepted_again() {
+        let mut state = loaded();
+        let stale = state.plan_request().unwrap();
+        state.plan_deleted();
+        assert_eq!(state.plan_request(), None);
+        state.adopt_canonical_session_key("s");
+        let next = state.plan_request().expect("fresh authorized history");
+        assert_ne!(next.0, stale.0);
+        state.finish_plan_request(stale, Some(&history()));
+        assert!(state.plan.snapshot().is_none());
+        assert_eq!(state.plan_request(), Some(next));
+        state.finish_plan_request(next, Some(&history()));
+        assert!(state.plan.snapshot().is_some());
+        state.adopt_canonical_session_key("s");
+        assert_eq!(state.plan_request(), None);
+    }
+
+    #[test]
     fn current_session_update_clears_deleted_plan_and_rejects_late_history() {
         let mut state = loaded();
         let update = |key: &str| StreamEvent::SessionUpdated {
