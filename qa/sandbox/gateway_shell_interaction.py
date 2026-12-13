@@ -264,6 +264,18 @@ async def check_disconnected_job(rpc, model, session, process_id):
 
 
 async def check_connection_boundary(rpc, operator, model, session, old_input, object_id, seen, phase):
+    if phase == "restarted":
+        # Boot may already be running a turn in this session. Keep the one-turn
+        # model unarmed until that run and the waiting lane have drained.
+        try:
+            async with asyncio.timeout(TURN_TIMEOUT):
+                while True:
+                    state = await rpc.result("chat.history", {"session_key": session, "limit": 1})
+                    if not state["active_run"] and not state["pending"]:
+                        break
+                    await asyncio.sleep(0.05)
+        except TimeoutError:
+            raise GatewayProbeError("restart_session_busy_timeout") from None
     process_id, prompt = await start_git(rpc, model, session, seen, f"{phase}_start")
     check_git_schema(model.schema, model.bash_description)
     old_id = old_input["process_id"]

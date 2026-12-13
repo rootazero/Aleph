@@ -45,6 +45,25 @@ class GatewayGitFixtureTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(GatewayProbeError):
                     await probe.check_hidden_actions(None, model, "s")
 
+    async def test_restart_waits_for_active_and_pending_before_arming_the_model(self):
+        rpc = SimpleNamespace(result=AsyncMock(side_effect=[
+            {"active_run": "boot", "pending": []},
+            {"active_run": None, "pending": [{"run_id": "next"}]},
+            {"active_run": None, "pending": []},
+        ]))
+        with patch.object(probe, "start_git", side_effect=GatewayProbeError("start")) as start:
+            with self.assertRaisesRegex(GatewayProbeError, "^start$"):
+                await probe.check_connection_boundary(rpc, None, None, "s", {}, "", set(), "restarted")
+        self.assertEqual(rpc.result.await_args_list, [call("chat.history", {"session_key": "s", "limit": 1})] * 3)
+        start.assert_awaited_once()
+
+    async def test_stuck_recovery_never_starts_another_turn(self):
+        rpc = SimpleNamespace(result=AsyncMock(return_value={"active_run": "boot", "pending": []}))
+        with patch.object(probe, "TURN_TIMEOUT", 0.01), patch.object(probe, "start_git") as start:
+            with self.assertRaisesRegex(GatewayProbeError, "^restart_session_busy_timeout$"):
+                await probe.check_connection_boundary(rpc, None, None, "s", {}, "", set(), "restarted")
+        start.assert_not_awaited()
+
     async def test_timeout_stage_never_discloses_rpc_details(self):
         from asyncio import get_running_loop
         response = get_running_loop().create_future()
@@ -138,7 +157,8 @@ class GatewayGitFixtureTests(unittest.IsolatedAsyncioTestCase):
 
 class GatewayGitBoundaryTests(unittest.IsolatedAsyncioTestCase):
     async def test_old_write_and_eof_are_denied_between_fresh_start_and_answer(self):
-        panel, operator = object(), object()
+        panel = SimpleNamespace(result=AsyncMock(return_value={"active_run": None, "pending": []}))
+        operator = object()
         model = SimpleNamespace(schema={}, bash_description="QA Bash")
         session, old_job, new_job = "session", 17, 18
         old_prompt, first_prompt, next_prompt = "1" * 32, "2" * 32, "3" * 32
