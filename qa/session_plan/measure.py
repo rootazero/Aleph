@@ -12,11 +12,11 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from paired import SIDES, quantile
 from run import gateway, snapshots, write_samples
 
 HERE = Path(__file__).resolve().parent
 WORK = HERE.parents[1] / 'target/investigation/session-plan'
-SIDES = ('base', 'candidate')
 
 
 def p95(values):
@@ -32,6 +32,7 @@ def summarize(rows):
     return dict(attempts=len(rows), errors=errors, error_rate=errors / len(rows),
                 wire_bytes=sum(row['wire_bytes'] for row in rows),
                 p50_ns=ns[(len(ns) - 1) // 2] if ns else None, p95_ns=p95(ns),
+                p99_ns=quantile(ns, .99) if ns else None,
                 min_ns=min(ns, default=None), max_ns=max(ns, default=None))
 
 

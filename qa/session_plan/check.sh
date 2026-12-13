@@ -9,6 +9,11 @@ check_suite() {
     grep -Eq '^test result: ok. [1-9][0-9]* passed' "$log"
 }
 
+python3 -B -m unittest discover -s qa/session_plan -p 'test_measure.py' -v 2>&1 | tee "$log"
+for name in test_balanced_orders test_grid_rejects_symmetric_loss test_constant_difference test_group_reversal; do
+    grep -Eq "^$name .* \.\.\. ok$" "$log" || { echo "Missing passing measurement test $name" >&2; exit 1; }
+done
+
 core_tests=(
     failed_clear_preserves_session_binding unbound_write_denied_even_with_shared_handle
     numbers_survive_append_and_restart invalid_number_metadata_never_rewrites_the_file

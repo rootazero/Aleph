@@ -9,6 +9,53 @@ import unittest
 HERE = Path(__file__).resolve().parent
 
 
+class PairedMeasurements(unittest.TestCase):
+    def test_balanced_orders(self):
+        from collections import Counter
+        from paired import schedule_groups
+        schedule = schedule_groups()
+        self.assertEqual(sorted(Counter((launch, first) for _, launch, first in schedule).values()), [5]*4)
+        self.assertEqual(Counter(g for g, _, _ in schedule), {g: 5 for g in range(4)})
+        for i in range(1, 20):
+            if i % 5:
+                self.assertNotEqual(schedule[i][2], schedule[i-1][2])
+
+    def test_grid_rejects_symmetric_loss(self):
+        from paired import grid, validate
+        manifest = dict(batch=1, case='1000', phases=['write_receipt', 'reconnect_history'],
+                        workload='first', recovery='legacy', digest='abc', trials=2)
+        rows = [dict(r, error=None, elapsed_ns=1) for r in grid(manifest)]
+        validate(rows, manifest)
+        for invalid in (rows[:-8], rows + rows[-1:], rows[1:] + rows[:1],
+                        [r for r in rows if r['phase'] != 'reconnect_history'],
+                        [dict(rows[0], launch='candidate')] + rows[1:],
+                        [dict(rows[0], error='timeout')] + rows[1:]):
+            with self.assertRaises(ValueError):
+                validate(invalid, manifest)
+
+    def pairs(self):
+        from paired import schedule_groups
+        return [dict(group=g, launch=launch, first=first, base={'p95': 100}, candidate={'p95': 90})
+                for g, launch, first in schedule_groups()]
+
+    def test_constant_difference(self):
+        from paired import estimate
+        result = estimate(self.pairs(), 'p95')
+        self.assertEqual(result['interval'], [-.1, -.1])
+        self.assertEqual(result['wins'], 20)
+        self.assertTrue(result['consistent'])
+
+    def test_group_reversal(self):
+        from paired import estimate
+        pairs = self.pairs()
+        for p in pairs[11:]:
+            p['candidate']['p95'] = 110
+        result = estimate(pairs, 'p95')
+        self.assertLess(result['median'], 0)
+        self.assertGreater(result['leave_out'][0], 0)
+        self.assertFalse(result['consistent'])
+
+
 class Measurements(unittest.TestCase):
     def test_control(self):
         from run import parse_control
