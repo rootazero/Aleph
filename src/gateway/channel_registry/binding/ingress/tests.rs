@@ -204,11 +204,42 @@ async fn shell_channel_rechecks_source_while_ordinary_replies_keep_lineage() {
         ..Default::default()
     };
     policy.set_config(id.as_str(), config.clone());
-    let worker = Arc::new(
+    use crate::gateway::execution_engine::shell_authority::ShellIngress;
+    use crate::gateway::session_store::{
+        file_backend::{FileSessionStore, FileSessionStoreConfig},
+        SessionStore,
+    };
+    use crate::sandbox::context::{with_shell_submission, SHELL_SUBMISSION};
+    let scratch = tempfile::tempdir().unwrap();
+    let store = Arc::new(
+        FileSessionStore::new(FileSessionStoreConfig {
+            base_dir: scratch.path().join("sessions"),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let agents = Arc::new(AgentRegistry::new());
+    agents
+        .register(
+            AgentInstance::new(
+                AgentInstanceConfig {
+                    agent_id: "main".into(),
+                    workspace: scratch.path().join("workspace"),
+                    agent_dir: scratch.path().join("agent"),
+                    ..Default::default()
+                },
+                store.clone(),
+            )
+            .unwrap(),
+        )
+        .await;
+    let agent = agents.get("main").await.unwrap();
+    let mut worker =
         InboundMessageRouter::new(registry.clone(), pairing.clone(), RoutingConfig::default())
             .with_channel_policy(policy.clone())
-            .with_security_store(users),
-    );
+            .with_security_store(users);
+    worker.agent_registry = Some(agents);
+    let worker = Arc::new(worker);
     let mut inbox = registry.open_bound_inbox(&worker).await;
     let old = start(&registry, &id).await;
     let (code, _) = pairing
@@ -218,12 +249,6 @@ async fn shell_channel_rechecks_source_while_ordinary_replies_keep_lineage() {
     pairing.approve(id.as_str(), &code, None).await.unwrap();
     let mut successor = None;
     let mut published = 0;
-    let mut publish = |receipt: &IngressReceipt| {
-        let BoundRoute::Authorized(context) = receipt.route.as_ref() else {
-            panic!()
-        };
-        registry.with_shell_ingress(receipt, &context.session_key, |_| published += 1)
-    };
     for (n, mutation) in ["policy", "replace", "revoke", "stop"]
         .into_iter()
         .enumerate()
@@ -242,10 +267,24 @@ async fn shell_channel_rechecks_source_while_ordinary_replies_keep_lineage() {
             IngressAdmission::Accepted
         );
         let receipt = inbox.try_recv().unwrap().receipt;
-        assert_eq!(publish(&receipt), Some(()));
         let BoundRoute::Authorized(context) = receipt.route.as_ref() else {
             panic!()
         };
+        let session = &context.session_key;
+        store.get_or_create(session).await.unwrap();
+        let (meta, pin) = store.capture_channel_shell_session(session).await.unwrap();
+        assert_eq!(meta.agent_id, agent.id());
+        let source =
+            crate::gateway::inbound_router::with_ingress_receipt(Some(receipt.clone()), async {
+                ShellIngress::capture_for_test(&agent, session, &registry, pin).unwrap()
+            })
+            .await;
+        let mut publish = || {
+            SHELL_SUBMISSION.sync_scope(Some(source.clone()), || {
+                with_shell_submission(|| published += 1)
+            })
+        };
+        assert_eq!(publish(), Some(()));
         let mut wrong = context.session_key.clone();
         match &mut wrong {
             crate::gateway::router::SessionKey::Main { epoch, .. }
@@ -294,7 +333,7 @@ async fn shell_channel_rechecks_source_while_ordinary_replies_keep_lineage() {
             }
             _ => registry.close_channel_admission().await,
         }
-        assert_eq!(publish(&receipt), None, "{mutation}");
+        assert_eq!(publish(), None, "{mutation}");
     }
     assert_eq!(published, 4);
     drop(successor);
