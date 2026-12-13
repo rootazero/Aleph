@@ -19,11 +19,39 @@ pub struct Artifact {
     pub scripts: Vec<[u8; 32]>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallPrivileges {
+    CurrentUser,
+    System,
+}
+
+impl InstallPrivileges {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CurrentUser => "current user",
+            Self::System => "system",
+        }
+    }
+}
+
+/// Independent platform readback of fully installed packages in the transaction.
+/// Pending, failed or ambiguous installation states must be reported as Unknown.
+pub struct InstalledInventory {
+    pub destination: TargetLabel,
+    pub privileges: InstallPrivileges,
+    pub packages: Vec<(TargetLabel, TargetLabel)>,
+}
+
+pub struct VerifiedInstall(pub(super) Box<InstallPlan>);
+
 /// Resolved by the local source. Never deserialize a plan from tool arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstallPlan {
     pub binding: HostBinding,
     pub installer: [u8; 32],
+    /// Stable platform installation target, not a caller-supplied path.
+    pub destination: TargetLabel,
+    pub privileges: InstallPrivileges,
     pub source: TargetLabel,
     pub trust: PackageTrust,
     pub package: Artifact,
@@ -31,6 +59,28 @@ pub struct InstallPlan {
 }
 
 impl InstallPlan {
+    pub fn installed_proof(self, inventory: &InstalledInventory) -> Option<super::NativeProof> {
+        if !self.permits(&self)
+            || inventory.destination != self.destination
+            || inventory.privileges != self.privileges
+            || inventory.packages.len() != self.dependencies.len() + 1
+        {
+            return None;
+        }
+        let mut expected: std::collections::BTreeMap<_, _> = std::iter::once(&self.package)
+            .chain(&self.dependencies)
+            .map(|a| (a.name.as_str(), &a.version))
+            .collect();
+        for (name, version) in &inventory.packages {
+            if expected.remove(name.as_str()) != Some(version) {
+                return None;
+            }
+        }
+        Some(super::NativeProof::Installed(VerifiedInstall(Box::new(
+            self,
+        ))))
+    }
+
     pub fn permits(&self, current: &Self) -> bool {
         let (PackageTrust::SystemRepository(root) | PackageTrust::Signed(root)) = self.trust;
         if self.installer == [0; 32] || root == [0; 32] || self.dependencies.len() > 256 {

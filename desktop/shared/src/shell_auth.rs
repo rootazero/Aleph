@@ -5,7 +5,9 @@ pub mod identity;
 #[cfg(test)]
 mod identity_tests;
 mod proof;
-pub use proof::{verify_account, Artifact, InstallPlan, PackageTrust};
+pub use proof::{
+    verify_account, Artifact, InstallPlan, InstallPrivileges, InstalledInventory, PackageTrust,
+};
 
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -128,7 +130,7 @@ pub struct NativeTarget {
 
 /// The host must complete a fresh observation after release. No process output crosses this seam.
 pub enum NativeProof {
-    Installed(Box<InstallPlan>),
+    Installed(proof::VerifiedInstall),
     Account(VerifiedAccount),
     Unlocked {
         binding: HostBinding,
@@ -166,8 +168,10 @@ impl NativeTarget {
                 };
                 write!(
                     text,
-                    "Install from {} ({kind} {}, installer {}).",
+                    "Install from {} (destination {}, privileges {}, {kind} {}, installer {}).",
                     plan.source.as_str(),
+                    plan.destination.as_str(),
+                    plan.privileges.label(),
                     digest(root),
                     digest(&plan.installer)
                 )
@@ -278,7 +282,7 @@ impl NativeTarget {
         self.valid()
             && match (&self.operation, proof) {
                 (NativeRequest::Install(approved), NativeProof::Installed(actual)) => {
-                    approved.permits(actual)
+                    approved.permits(&actual.0)
                 }
                 (NativeRequest::GitHubLogin { .. }, NativeProof::Account(account)) => {
                     &account.0 == self
