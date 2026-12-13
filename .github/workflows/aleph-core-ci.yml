@@ -7,10 +7,14 @@ on:
       - 'skills'
       - 'plugins'
       - 'interfaces/cli/**'
+      - 'interfaces/tui/**'
+      - 'qa/session_plan/**'
       - 'qa/standalone_memory_delete_ipc.py'
       - 'qa/standalone_generation_probe.py'
       - 'scripts/*check_core_regressions.py'
       - 'docs/superpowers/runs/2026-12-12-browser-provider-verification/core.json'
+      - 'crates/aleph-sandbox-provider*/**'
+      - 'qa/sandbox/**'
       - 'crates/aleph-browser-provider*/**'
       - 'qa/browser_live/*provider_authorization.py'
       - 'qa/browser_live/evaluate_probe.py'
@@ -48,10 +52,14 @@ on:
       - 'skills'
       - 'plugins'
       - 'interfaces/cli/**'
+      - 'interfaces/tui/**'
+      - 'qa/session_plan/**'
       - 'qa/standalone_generation_probe.py'
       - 'qa/standalone_memory_delete_ipc.py'
       - 'scripts/*check_core_regressions.py'
       - 'docs/superpowers/runs/2026-12-12-browser-provider-verification/core.json'
+      - 'crates/aleph-sandbox-provider*/**'
+      - 'qa/sandbox/**'
       - 'crates/aleph-browser-provider*/**'
       - 'qa/browser_live/*provider_authorization.py'
       - 'qa/browser_live/evaluate_probe.py'
@@ -271,12 +279,26 @@ jobs:
         shell: bash
         run: bash scripts/ci_run_with_resource_log.sh bash scripts/test-shared.sh
 
+      - name: Verify the session checklist across Core, protocol and clients
+        shell: bash
+        run: bash qa/session_plan/check.sh "$RUNNER_TEMP/core.log"
+
       - name: Run voice provider tests
         shell: bash
         run: cargo test --locked -p aleph-generation-api -p aleph-voice-provider-ipc -p aleph-voice-provider
 
       - name: Run sandbox tests
         run: cargo test -p alephcore --lib sandbox
+
+      - name: Verify Shell consent and fixed-input provider contracts
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cargo test --locked -p alephcore --lib -- \
+            shell_operator_ shell_auth:: shell_native:: shell_authority:: \
+            shell_effect:: shell_dialogue:: shell_origin_cannot_be_replayed bash_interaction
+          cargo test --locked -p aleph-desktop --lib shell_auth
+          cargo test --locked -p aleph-sandbox-provider-ipc -p aleph-sandbox-provider
 
       # `--lib` does not reach `src/bin/`. Those 94 tests — among them the
       # census that pins boot to installing the spend policy and the spend
@@ -408,6 +430,7 @@ jobs:
           cargo test --locked -p aleph-cli --test memory_delete
           python qa/standalone_generation_probe.py target/debug/aleph-server
           python qa/standalone_memory_delete_ipc.py --server target/debug/aleph-server --cli target/debug/aleph
+          python -m unittest discover -s qa/sandbox -p 'test_*.py'
           python qa/auto_mode_dual.py target/debug/aleph-server "$RUNNER_TEMP/mode-dual"
           python qa/chat_session_activity.py target/debug/aleph-server "$RUNNER_TEMP/chat-activity"
           python qa/auto_mode_gateway.py target/debug/aleph-server "$RUNNER_TEMP/mode-ipc" --interrupts

@@ -22,11 +22,58 @@ type Approval = {
 };
 type Entry = Approval & { deadline_ms: number | null };
 
+const NATIVE_STATES = {
+  needs_operator: "Waiting for the bound desktop operator.",
+  awaiting_consent: "Follow the prompt on the trusted desktop.",
+  verifying: "Verifying the native operation.",
+  verified: "Native operation verified.",
+  denied: "Native authorization declined or canceled.",
+  unavailable: "Native authorization is unavailable on this host.",
+  unknown: "The outcome could not be verified.",
+};
+const NATIVE_OPERATIONS = { install: "Install package", github_login: "Sign in to GitHub", unlock: "Unlock credential use" };
+const NATIVE_ORIGINS = { paired_panel: "Paired Panel", channel: "Channel", local_desktop: "Local desktop" };
+type NativeStatus = keyof typeof NATIVE_STATES;
+type NativeAction = "retry" | "cancel";
+type NativeApproval = {
+  id: string;
+  session_key: string;
+  host: string;
+  operation: keyof typeof NATIVE_OPERATIONS;
+  source: string;
+  scope: string;
+  origin: keyof typeof NATIVE_ORIGINS;
+  status: NativeStatus;
+};
+
+export function readNativeApprovals(records: unknown, session: string | null | undefined): NativeApproval[] {
+  if (session === null || !Array.isArray(records)) return [];
+  return records.filter((card): card is NativeApproval => card !== null && typeof card === "object"
+    && typeof card.id === "string" && card.id.length > 0
+    && typeof card.session_key === "string" && (session === undefined || card.session_key === session)
+    && typeof card.host === "string" && typeof card.source === "string" && typeof card.scope === "string"
+    && typeof card.status === "string" && Object.hasOwn(NATIVE_STATES, card.status)
+    && typeof card.operation === "string" && Object.hasOwn(NATIVE_OPERATIONS, card.operation)
+    && typeof card.origin === "string" && Object.hasOwn(NATIVE_ORIGINS, card.origin));
+}
+
+export function nativeApprovalActions(status: NativeStatus): NativeAction[] {
+  if (status === "needs_operator") return ["retry", "cancel"];
+  return status === "awaiting_consent" ? ["cancel"] : [];
+}
+
 export function createExecutionApprovals(sdk: PanelSdk, sessionKey?: () => string | null) {
   const entries = signal<Entry[]>([]);
+  const nativeEntries = signal<NativeApproval[]>([]);
   const retryKeys = new Map<string, { payload: string; key: string }>();
   const now = signal(Date.now());
-  const clock = setInterval(() => now.set(Date.now()), 1000);
+  let nativeAvailable = false;
+  let fetching = false;
+  let pollTicks = 0;
+  const clock = setInterval(() => {
+    now.set(Date.now());
+    if (++pollTicks % 3 === 0 && nativeAvailable && !fetching && writing() === null) void refresh();
+  }, 1000);
   const loaded = signal(false);
   const failed = signal(false);
   const writing = signal<string | null>(null);
@@ -40,10 +87,13 @@ export function createExecutionApprovals(sdk: PanelSdk, sessionKey?: () => strin
   async function refresh() {
     const session = sessionKey?.();
     const ticket = ++request;
-    if (session === null) return;
+    if (session === null || !current(session)) return;
+    fetching = true;
     try {
       const result = await sdk.invoke("exec.approvals.pending") as {
         pending?: { record: Approval; remaining_ms: number }[];
+        native?: unknown;
+        native_available?: boolean;
       } | null;
       if (!current(session) || ticket !== request) return;
       if (!Array.isArray(result?.pending)) throw new Error("Missing pending approvals");
@@ -54,13 +104,18 @@ export function createExecutionApprovals(sdk: PanelSdk, sessionKey?: () => strin
           ? null : record.expires_at_ms ?? Date.now() + Math.max(0, remaining_ms);
         return [{ ...record, deadline_ms }];
       }));
+      nativeAvailable = result.native_available === true;
+      nativeEntries.set(readNativeApprovals(result.native, session));
       loaded.set(true);
       failed.set(false);
     } catch {
       if (current(session) && ticket === request) {
         entries.set([]);
+        nativeEntries.set([]);
         failed.set(true);
       }
+    } finally {
+      if (ticket === request) fetching = false;
     }
   }
 
@@ -109,11 +164,37 @@ export function createExecutionApprovals(sdk: PanelSdk, sessionKey?: () => strin
     }
   }
 
+  async function controlNative(approval: NativeApproval, action: NativeAction) {
+    const session = sessionKey?.();
+    const selection = generation;
+    const stillSelected = () => selection === generation && current(session);
+    if (writing() || !stillSelected() || !nativeEntries().includes(approval)
+      || !nativeApprovalActions(approval.status).includes(action)) return;
+    writing.set(approval.id);
+    try {
+      const result = await sdk.invoke("exec.native.control", {
+        id: approval.id, action, idempotency_key: newIdempotencyKey(),
+      }) as { ok?: boolean } | null;
+      if (result?.ok !== true) throw new Error("Native control rejected");
+      if (stillSelected()) await refresh();
+    } catch {
+      if (stillSelected()) {
+        await refresh();
+        if (stillSelected()) failed.set(true);
+      }
+    } finally {
+      if (stillSelected()) writing.set(null);
+    }
+  }
+
   effect(() => {
     sessionKey?.();
     untracked(() => {
       ++generation;
       entries.set([]);
+      nativeEntries.set([]);
+      nativeAvailable = false;
+      fetching = false;
       loaded.set(false);
       failed.set(false);
       writing.set(null);
@@ -136,15 +217,18 @@ export function createExecutionApprovals(sdk: PanelSdk, sessionKey?: () => strin
     stopApprovals();
     stopConnection();
   });
-  return { entries, loaded, failed, writing, confirming, denial, refresh, options, resolve, remainingSeconds, expired, showEmpty: !sessionKey };
+  const pendingCount = () => entries().length + nativeEntries().filter((entry) => nativeApprovalActions(entry.status).length > 0).length;
+  return { entries, nativeEntries, pendingCount, loaded, failed, writing, confirming, denial, refresh, options,
+    resolve, controlNative, remainingSeconds, expired, showEmpty: !sessionKey };
 }
 
 export function ExecutionApprovalList(props: { state: ReturnType<typeof createExecutionApprovals>; showEmpty?: boolean }) {
-  const { entries, loaded, failed, writing, confirming, denial, refresh, options, resolve, remainingSeconds, expired, showEmpty } = props.state;
+  const { entries, nativeEntries, loaded, failed, writing, confirming, denial, refresh, options, resolve,
+    controlNative, remainingSeconds, expired, showEmpty } = props.state;
   cleanup(() => { confirming.set(null); denial.set(null); });
   return (
     <View class="gap-1">
-      <If when={(props.showEmpty ?? showEmpty) && !failed() && entries().length === 0}>
+      <If when={(props.showEmpty ?? showEmpty) && !failed() && entries().length === 0 && nativeEntries().length === 0}>
         <PanelStatus message={loaded() ? "No execution approvals waiting." : "Loading execution approvals…"} />
       </If>
       <If when={failed()}>
@@ -153,6 +237,24 @@ export function ExecutionApprovalList(props: { state: ReturnType<typeof createEx
           <PanelAction onPress={() => void refresh()} label="Refresh approvals" />
         </View>
       </If>
+      <Each of={nativeEntries()} key={(entry) => entry.id}>
+        {(entry) => (
+          <PanelSection title="Native authorization">
+            <Text class="whitespace-normal text-base text-foreground">{NATIVE_OPERATIONS[entry().operation]}</Text>
+            <Text class="whitespace-normal text-sm text-foreground">Host: {entry().host}</Text>
+            <Text class="whitespace-normal text-sm text-foreground">Source: {entry().source}</Text>
+            <Text class="whitespace-normal text-sm text-foreground">Scope: {entry().scope}</Text>
+            <Text class="whitespace-normal text-sm text-muted-foreground">Requested via {NATIVE_ORIGINS[entry().origin]}</Text>
+            <PanelStatus message={NATIVE_STATES[entry().status]} />
+            <View class="flex-row flex-wrap gap-2">
+              <Each of={nativeApprovalActions(entry().status)}>
+                {(action) => <PanelAction disabled={writing() !== null} onPress={() => void controlNative(entry(), action())}
+                  label={action() === "retry" ? "Retry on trusted desktop" : "Cancel native authorization"} />}
+              </Each>
+            </View>
+          </PanelSection>
+        )}
+      </Each>
       <Each of={entries()} key={(entry) => entry.id}>
         {(entry) => (
           <PanelSection title="Execution approval">

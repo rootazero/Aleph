@@ -1004,7 +1004,7 @@ export function Shell() {
     approvals: ReturnType<typeof createExecutionApprovals>;
     sdk: PanelSdk;
   } | null>(null);
-  const phoneApprovalCount = () => phoneApprovals()?.approvals.entries().length ?? 0;
+  const phoneApprovalCount = () => phoneApprovals()?.approvals.pendingCount() ?? 0;
   const alertCount = () => alerts().length;
   const alertsAvailable = () => view()?.slots.some((slot) => slot.state === "live") === true && connection().state === "connected";
   const phoneApprovalsEnabled = computed(() =>

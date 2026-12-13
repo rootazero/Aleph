@@ -388,6 +388,8 @@ pub struct RunSummary {
     /// authoritative rather than decorative.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<aleph_protocol::plan::PlanSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_stamp: Option<aleph_protocol::plan::PlanStamp>,
 }
 
 /// Tool execution summary item

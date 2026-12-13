@@ -4,6 +4,31 @@ use aleph_sandbox_provider_ipc::{
 };
 use tokio::io::AsyncWriteExt;
 
+#[test]
+fn git_object_type_uses_a_typed_mode_without_ipc_input() {
+    use aleph_sandbox_provider_ipc::{ExecutionMode, SandboxEvent, SandboxRequest};
+
+    assert_eq!(
+        serde_json::to_value(ExecutionMode::GitObjectType).unwrap(),
+        "git_object_type"
+    );
+    #[cfg(windows)]
+    assert!(!aleph_sandbox_provider_ipc::execution_modes().contains(&ExecutionMode::GitObjectType));
+    assert!(serde_json::from_value::<SandboxRequest>(serde_json::json!({
+        "request": "dialogue_input",
+        "id": {"generation": 2, "sequence": 1},
+        "sequence": 1,
+        "frame": {"kind": "eof"}
+    }))
+    .is_err());
+    assert!(serde_json::from_value::<SandboxEvent>(serde_json::json!({
+        "event": "dialogue_input_written",
+        "id": {"generation": 2, "sequence": 1},
+        "sequence": 1
+    }))
+    .is_err());
+}
+
 #[tokio::test]
 async fn rejects_oversize_and_wrong_generation() {
     let payload = "x".repeat(MAX_PAYLOAD_BYTES as usize - 2);

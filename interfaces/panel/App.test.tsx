@@ -43,6 +43,16 @@ const openPanel = (options: OpenOptions) => open("./App.tsx", {
   ...options,
 });
 
+// NSH's waits drive the app. During a held RPC, observe the current state
+// without starting another driver step that could wait on the fixture.
+async function waitForView(description: string, condition: () => boolean) {
+  const deadline = Date.now() + 5000;
+  while (!condition()) {
+    if (Date.now() >= deadline) throw new Error(`Expected ${description}`);
+    await new Promise(resolve => setTimeout(resolve, 16));
+  }
+}
+
 async function openModuleTab(app: Awaited<ReturnType<typeof openPanel>>, tab: string) {
   if (tab === "Sessions") {
     await openModuleTab(app, "Dashboard");
@@ -5651,8 +5661,12 @@ test("Gateway memory uses one activation contract and shows capability group blo
   const overviewReads = rpcCalls(app, "memory_config.summary");
   await app.press("label:Settings page: Memory");
   await app.waitFor("sqlite-vec");
-  await app.press("Memory and Nebula");
+  await app.waitFor("Aleph · disabled");
+  const toggle = "label:Memory and Nebula";
+  expect(app.accessibility(toggle)?.checked).toBe("false");
+  await app.press(toggle);
   await app.waitFor("Aleph · disabled · The memory capability group is disabled");
+  expect(app.accessibility(toggle)?.checked).toBe("true");
   const writes = rpcParams(app, "capabilities.settings.set");
   expect(writes).toHaveLength(1);
   const { idempotency_key, ...edit } = writes[0];
@@ -5754,16 +5768,13 @@ test("Gateway memory retries readback without repeating an acknowledged write", 
   const memory = memorySettingsFixture();
   let reads = 0;
   const write = deferredReply<{ success: boolean }>();
-  const base = gateway({ "memory_config.get": () => {
-    reads += 1;
-    return reads === 2 ? new FixtureRefusal("Readback unavailable") : JSON.parse(JSON.stringify(memory));
-  } });
-  const app = await openPanel({ host: { handlers: { ...base,
-    "aleph.rpc": async (call: { method: string; params: unknown }) => {
-      if (call.method !== "memory_config.update") return base["aleph.rpc"](call);
-      return { result: await write.wait() };
+  const app = await openPanel({ host: { handlers: gateway({
+    "memory_config.get": () => {
+      reads += 1;
+      return reads === 2 ? new FixtureRefusal("Readback unavailable") : JSON.parse(JSON.stringify(memory));
     },
-  } } });
+    "memory_config.update": () => write.wait(),
+  }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Memory");
   await app.waitFor("Compression turn threshold");
@@ -5773,7 +5784,8 @@ test("Gateway memory retries readback without repeating an acknowledged write", 
   try {
     await write.started;
     expect(rpcCalls(app, "memory_config.update")).toBe(1);
-    await app.press("Save memory settings").catch((error: Error) => expect(error.message.includes("disabled")).toBe(true));
+    await waitForView("Save memory settings to be disabled", () => !app.enabled("Save memory settings"));
+    await expect(app.press("Save memory settings")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
     expect(rpcCalls(app, "memory_config.update")).toBe(1);
   } finally {
     write.resolve({ success: true });
@@ -6695,16 +6707,24 @@ test("MCP settings retain each successful source when the other read fails", asy
 
 test("MCP settings keep rejected edits and reconcile an uncertain save", async () => {
   let server = { id: "fixture", name: "Fixture MCP", command: "fixture", args: ["a b", ""], enabled: false };
-  const staleRead = deferredReply<{ servers: Array<typeof server> }>();
-  let reads = 0;
+  let completeStaleRead: (value: { servers: Array<typeof server> }) => void = () => {};
+  const staleRead = new Promise<{ servers: Array<typeof server> }>(resolve => { completeStaleRead = resolve; });
+  let holdNextRead: (() => void) | undefined;
+  let observeCapabilityRefresh: (() => void) | undefined;
   let writes = 0;
   const base = gateway({
-    "mcp_config.list": () => ++reads === 2 ? staleRead.wait() : { servers: [server] },
+    "mcp_config.list": () => {
+      if (!holdNextRead) return { servers: [server] };
+      holdNextRead();
+      holdNextRead = undefined;
+      return staleRead;
+    },
     "mcp_config.get": () => ({ server }),
   });
-  const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
+  const app = await openPanel({ platform: "web", width: 390, height: 844, clock: {}, host: { handlers: {
     ...base,
     "aleph.rpc": (call: { method: string; params: unknown }) => {
+      if (call.method === "capabilities.settings.list") observeCapabilityRefresh?.();
       if (call.method !== "mcp_config.update") return base["aleph.rpc"](call);
       if (++writes === 1) return { error: { code: -32602, message: "Fixture rejected the definition" } };
       server = { ...server, name: "Committed fixture", command: "committed-fixture" };
@@ -6719,14 +6739,25 @@ test("MCP settings keep rejected edits and reconcile an uncertain save", async (
   expect(app.shows("Edit Fixture MCP")).toBe(true);
   await app.press("Save MCP server");
   await app.waitFor("The MCP change may have reached the Gateway. Refresh to check the saved state.");
+  const nextCapabilityRefresh = () => new Promise<void>(resolve => { observeCapabilityRefresh = resolve; });
+  const staleReadStarted = new Promise<void>(resolve => { holdNextRead = resolve; });
+  const staleEventDelivered = Promise.all([staleReadStarted, nextCapabilityRefresh()]);
   const staleEvent = app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 1 } });
-  await staleRead.started;
-  expect(rpcCalls(app, "mcp_config.list")).toBe(2);
-  const newestEvent = app.host.send("aleph.event", { topic: "config.changed", data: {} });
-  await newestEvent;
-  staleRead.resolve({ servers: [{ ...server, name: "Stale fixture" }] });
-  await staleEvent;
+  let newestEvent: Promise<void> | undefined;
+  try {
+    expect(await Promise.race([staleEventDelivered.then(() => true), staleEvent.then(() => false)])).toBe(true);
+    // Both settings models receive config.changed. The capability request witnesses delivery
+    // while the MCP list is still held and its refresh is queued behind that read.
+    const newestEventDelivered = nextCapabilityRefresh();
+    newestEvent = app.host.send("aleph.event", { topic: "config.changed", data: {} });
+    expect(await Promise.race([newestEventDelivered.then(() => true), newestEvent.then(() => false)])).toBe(true);
+    expect(rpcCalls(app, "mcp_config.list")).toBe(2);
+  } finally {
+    completeStaleRead({ servers: [{ ...server, name: "Stale fixture" }] });
+    await Promise.all([staleEvent, newestEvent]);
+  }
   await app.waitFor("Committed fixture");
+  expect(rpcCalls(app, "mcp_config.list")).toBe(3);
   expect(app.shows("Stale fixture")).toBe(false);
   expect(app.shows("Edit Fixture MCP")).toBe(false);
   const writesReceived = rpcParams(app, "mcp_config.update");
@@ -7347,7 +7378,7 @@ test("Leaving an inline project room fences a pending send acknowledgement", asy
   const enterRoom = async () => {
     await app.press("label:Open project Release project");
     await app.press("Open project chat");
-    await app.waitFor("label:Message");
+    await waitForView("the project room composer", () => app.shows("label:Message"));
   };
   await enterRoom();
   expect(app.shows("label:Choose working directory")).toBe(false);
@@ -8387,6 +8418,7 @@ test("Agent detail pages cold opens defer options until the selected detail is l
     await held.started;
     expect(rpcParams(app, "agents.get").some((params) => params.id === "quality")).toBe(true);
     expect(rpcCalls(app, "providers.catalog")).toBe(0);
+    expect(rpcCalls(app, "users.list")).toBe(0);
     held.resolve({ definition: { id: "quality", name: "Loaded quality" }, file_count: 0 });
     await selection;
     await app.waitFor("Loaded quality");
@@ -9113,6 +9145,7 @@ test("Teams plan discards late team reads and clears denied content before retry
     oldTasks.resolve({ tasks });
     await opening;
   }
+  expect(app.shows("Private plan")).toBe(false);
   await app.press("Refresh plan");
   await app.waitFor("No tasks");
   expect(app.shows("Private plan")).toBe(false);
@@ -12816,38 +12849,37 @@ test("context separates sent prompt, pre-trim skill and estimated tool results",
 });
 
 test("Context restores trigger focus and ignores replies after closing or changing conversation", async () => {
-  const replies: ((result: unknown) => void)[] = [];
-  const { handlers } = chatGateway({ "context.breakdown": () => new Promise((resolve) => { replies.push(resolve); }) });
-  const app = await openChat(handlers);
   const result = { session_key: "s-1", turn: 7, dynamic_bytes_sent: 0, layers: [], tools: [],
     messages: { tool_results: 0, reasoning: 0, other: 0 } };
-  const waitRequest = (count: number) => app.waitUntil(() => replies.length === count);
-  const close = async () => {
-    await app.press("Close Context");
-    await app.waitFor("Close Context", { state: "gone" });
+  const replies: (() => void)[] = [];
+  let observeRequest: (() => void) | undefined;
+  const { handlers } = chatGateway({ "context.breakdown": () => new Promise((resolve) => {
+    replies.push(() => resolve(result));
+    observeRequest?.();
+  }) });
+  const app = await openChat(handlers);
+  const discardPendingContext = async (open: () => Promise<void>, dismiss: () => Promise<void>, switched = false) => {
+    const requested = new Promise<boolean>(resolve => { observeRequest = () => resolve(true); });
+    const opening = open();
+    let dismissing: Promise<void> | undefined;
+    try {
+      expect(await Promise.race([requested, opening.then(() => false)])).toBe(true);
+      await waitForView("Close Context to be shown", () => app.shows("Close Context"));
+      dismissing = dismiss();
+      await waitForView("Close Context to be gone", () => !app.shows("Close Context"));
+      if (switched) await waitForView("Earlier answer to be gone", () => !app.shows("Earlier answer"));
+    } finally {
+      observeRequest = undefined;
+      for (const reply of replies.splice(0)) reply();
+      await Promise.all([opening, dismissing]);
+    }
+    expect(app.shows("Last measured request · turn 7")).toBe(false);
   };
-  const opened = app.press("label:Context");
-  try {
-    await waitRequest(1);
-    await close();
-    replies[0](result);
-    await opened;
-    const reopened = app.keyboard.press("enter");
-    await waitRequest(2);
-    await close();
-    replies[1](result);
-    await reopened;
-    const beforeSwitch = app.keyboard.press("enter");
-    await waitRequest(3);
-    await app.press("label:Start new conversation");
-    await app.waitFor("Close Context", { state: "gone" });
-    replies[2](result);
-    await beforeSwitch;
-  } finally {
-    for (const reply of replies) reply(result);
-    await opened;
-  }
-  expect(app.shows("Last measured request · turn 7")).toBe(false);
+  const close = () => app.press("Close Context");
+  const reopenWithKeyboard = () => app.keyboard.press("enter");
+  await discardPendingContext(() => app.press("label:Context"), close);
+  await discardPendingContext(reopenWithKeyboard, close);
+  await discardPendingContext(reopenWithKeyboard, () => app.press("label:Start new conversation"), true);
   expect(rpcParams(app, "context.breakdown")).toEqual(Array.from({ length: 3 }, () => ({ session_key: "s-1" })));
 });
 
@@ -13375,7 +13407,255 @@ test("text and authorized tool rows interleave without moving on finish", async 
   expect(app.shows("text:" + before)).toBe(false);
 });
 
+const planStamp = (revision: string) => ({ instance_id: "fixture-core", revision });
+const planChange = (revision: string, plan: unknown, session_key = "s-1") => ({
+  topic: "chat.plan.changed", data: { session_key, plan_stamp: planStamp(revision), plan },
+});
+const numberedPlan = (count: number) => ({
+  objective: "Verify the release",
+  items: Array.from({ length: count }, (_, i) => ({
+    number: i + 1, text: `Task ${i + 1}`, status: i === 5 ? "in_progress" : i === 4 ? "completed" : "pending",
+  })),
+});
+
 test("Chat renders the restored, live and settled session plan", async () => {
+  const restored = numberedPlan(6);
+  restored.items[0].status = "completed";
+  restored.items[1].status = "completed";
+  restored.items[4].status = "pending";
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", plan: restored, plan_stamp: planStamp("1"),
+      messages: [{ role: "assistant", content: "Earlier answer" }] }),
+  });
+  handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
+  const app = await openChat(handlers);
+  await app.waitFor("5 more");
+  await app.waitFor("2/6");
+  await app.waitFor("label:In progress #6 Task 6");
+  expect(app.shows("Task 1")).toBe(false);
+  expect(app.shows("Task 2")).toBe(false);
+  await app.press("label:Show 5 more tasks");
+  await app.waitFor("Task 1");
+  await app.waitFor("label:Completed #2 Task 2");
+  expect(app.texts().filter(text => text.startsWith("Task "))).toEqual(["Task 1", "Task 2", "Task 3", "Task 4", "Task 5", "Task 6"]);
+  await app.host.send("aleph.event", planChange("2", numberedPlan(7)));
+  await app.waitFor("Task 7");
+  await app.host.send("aleph.event", planChange("4", numberedPlan(1), "s-2"));
+  await app.host.send("aleph.event", planChange("1", null));
+  expect(app.shows("Task 7")).toBe(true);
+  await app.host.send("aleph.event", planChange("3", numberedPlan(1)));
+  await app.waitFor("0/1");
+  expect(app.shows("Task 6")).toBe(false);
+  await app.press("label:Collapse tasks");
+  await app.waitFor("1 more");
+  await app.type("label:Message", "Ship it");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.host.send("aleph.event", planChange("4", { objective: "Only an objective" }));
+  await app.waitFor("Only an objective");
+  await app.host.send("aleph.event", planChange("5", null));
+  expect(app.shows("Only an objective")).toBe(false);
+});
+
+test("Chat plan localizes controls without disturbing the subagent disclosure", async () => {
+  const plan = numberedPlan(6);
+  plan.items[5].text = "检查 Cafe\u0301 的发布说明";
+  const { handlers } = chatGateway({
+    "general_config.get": () => ({ language: "zh-CN" }),
+    "subagent.tree": () => ({ nodes: [{ node_id: "c-1", parent_id: null, depth: 1, root_session: "s-1",
+      task: "独立校对", lifecycle: "running", started_at_ms: 1, elapsed_ms: 0, tool_count: 0 }] }),
+    "chat.history": () => ({ session_key: "s-1", messages: [], plan_stamp: planStamp("1"), plan }),
+  });
+  handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.press("label:Open chat Release notes");
+  await app.waitFor("5 more");
+  await app.waitFor(`label:进行中 #6 ${plan.items[5].text}`);
+  await app.press("label:Show subagents");
+  await app.waitFor("独立校对");
+  await app.press("label:再显示 5 条任务");
+  await app.waitFor("收起");
+  await app.press("label:收起任务");
+  await app.waitFor("5 more");
+  expect(app.shows("独立校对")).toBe(true);
+});
+
+test("Chat plan retry keeps the last snapshot, transcript and draft", async () => {
+  let reads = 0;
+  const { handlers } = chatGateway({
+    "chat.history": () => ++reads === 2 ? new FixtureRefusal("Unavailable") : ({
+      session_key: "s-1", plan: numberedPlan(reads === 1 ? 1 : 4), plan_stamp: planStamp(String(reads)),
+      messages: [{ role: "assistant", content: reads === 1 ? "Earlier answer" : "Do not replace transcript" }],
+    }),
+  });
+  handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Keep my draft");
+  await app.host.send("aleph.event", planChange("2", { items: [{ text: "Partial", status: "pending" }] }));
+  await app.press("label:Retry plan sync");
+  await app.waitUntil(() => reads === 2);
+  await app.waitFor("1 more");
+  await app.press("label:Retry plan sync");
+  await app.waitFor("4 more");
+  expect(app.shows("label:Retry plan sync")).toBe(false);
+  expect(app.shows("Earlier answer")).toBe(true);
+  expect(app.value("label:Message")).toBe("Keep my draft");
+});
+
+test("Chat plan buffers a newer update before history and shares a single terminal correction", async () => {
+  let start!: () => void;
+  let finish!: (history: unknown) => void;
+  const reading = new Promise<void>((resolve) => { start = resolve; });
+  const held = new Promise<unknown>((resolve) => { finish = resolve; });
+  let reads = 0;
+  const { handlers } = chatGateway({
+    "chat.history": () => {
+      if (++reads === 1) {
+        start();
+        return held;
+      }
+      return { session_key: "s-1", messages: [{ role: "assistant", content: "Settled" }],
+        plan_stamp: planStamp("3"), plan: numberedPlan(4) };
+    },
+  });
+  handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
+  const app = await openPanel({ host: { handlers } });
+  await openModuleTab(app, "Sessions");
+  const open = app.press("label:Open chat Release notes");
+  try {
+    await reading;
+    await app.host.send("aleph.event", planChange("2", numberedPlan(6)));
+  } finally {
+    finish({ session_key: "s-1", messages: [], active_run: "r-1", plan_stamp: planStamp("1"), plan: null });
+    await open;
+  }
+  await app.waitFor("5 more");
+  expect(reads).toBe(1);
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 1,
+    summary: { plan: { objective: "Legacy stale" } } } });
+  await app.waitFor("Settled");
+  await app.waitFor("4 more");
+  expect(app.shows("Legacy stale")).toBe(false);
+  expect(reads).toBe(2);
+});
+
+test("Chat plan clears the conversation when the current correction loses access", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": (params) => (params as { limit: number }).limit === 1
+      ? new FixtureRefusal("Session unavailable", -32009)
+      : { session_key: "s-1", plan_stamp: planStamp("1"), plan: numberedPlan(1),
+        messages: [{ role: "assistant", content: "Earlier answer" }] },
+  });
+  handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
+  const app = await openChat(handlers);
+  await app.waitFor("1 more");
+  await app.host.send("aleph.event", planChange("2", { items: [{ text: "Partial", status: "pending" }] }));
+  await app.press("label:Retry plan sync");
+  await app.waitUntil(() => !app.shows("Earlier answer"));
+  expect(app.shows("1 more")).toBe(false);
+  expect(app.shows("label:Retry plan sync")).toBe(false);
+});
+
+for (const code of [-32000, -32009]) test(`Chat plan uses terminal history when an older correction fails later (${code})`, async () => {
+  let fail!: (error: FixtureRefusal) => void;
+  const held = new Promise<FixtureRefusal>((resolve) => { fail = resolve; });
+  let reads = 0;
+  const { handlers } = chatGateway({
+    "chat.history": (params) => {
+      if ((params as { limit: number }).limit === 1) return held;
+      if (++reads === 1) return { session_key: "s-1", active_run: "r-1", plan_stamp: planStamp("1"),
+        plan: numberedPlan(1), messages: [{ role: "assistant", content: "Earlier answer" }] };
+      return { session_key: "s-1", plan_stamp: planStamp("3"), plan: numberedPlan(4),
+        messages: [{ role: "assistant", run_id: "r-1", content: "Settled" }] };
+    },
+  });
+  handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
+  const app = await openChat(handlers);
+  await app.host.send("aleph.event", planChange("2", { items: [{ text: "Partial", status: "pending" }] }));
+  const retry = app.press("label:Retry plan sync");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "chat.history") === 2);
+    await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 1 } });
+    await app.waitFor("Settled");
+    expect(app.shows("4 more")).toBe(true);
+  } finally {
+    fail(new FixtureRefusal("Unavailable", code));
+    await retry;
+  }
+  await app.type("label:Message", "Follow up");
+  expect(app.shows("Settled")).toBe(true);
+  expect(app.shows("4 more")).toBe(true);
+  expect(app.shows("label:Retry plan sync")).toBe(false);
+  expect(rpcCalls(app, "chat.history")).toBe(3);
+});
+
+test("Chat plan resets expansion when switching sessions and ignores late corrections", async () => {
+  let finish!: (history: unknown) => void;
+  const held = new Promise<unknown>((resolve) => { finish = resolve; });
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: [
+      { key: "s-1", label: "Release notes", message_count: 3 },
+      { key: "s-2", label: "Beta notes", message_count: 2 },
+    ], count: 2 }),
+    "chat.history": (params) => {
+      const { session_key, limit } = params as { session_key: string; limit: number };
+      if (limit === 1) return held;
+      return { session_key, plan: numberedPlan(6), plan_stamp: planStamp("1"),
+        messages: [{ role: "assistant", content: session_key === "s-1" ? "Earlier answer" : "Beta answer" }] };
+    },
+  });
+  handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
+  const app = await openChat(handlers);
+  await app.press("label:Show 5 more tasks");
+  await app.waitFor("Task 5");
+  await app.host.send("aleph.event", planChange("2", { items: [{ text: "Partial", status: "pending" }] }));
+  const retry = app.press("label:Retry plan sync");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "chat.history") === 2);
+    await app.press("label:Open chat Beta notes");
+    await app.waitFor("Beta answer");
+    await app.waitFor("5 more");
+    await app.press("label:Open chat Release notes");
+    await app.waitFor("Earlier answer");
+  } finally {
+    finish({ session_key: "s-1", plan: null, plan_stamp: planStamp("9") });
+    await retry;
+  }
+  await app.waitFor("5 more");
+  expect(app.shows("Task 5")).toBe(false);
+});
+
+test("Chat plan keeps the composer usable on narrow screens and supports keyboard collapse", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", plan: numberedPlan(28), plan_stamp: planStamp("1"),
+      messages: [{ role: "assistant", content: "Earlier answer" }] }),
+  });
+  handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
+  const app = await openChat(handlers);
+  await app.press("label:Show 27 more tasks");
+  await app.waitFor("Collapse");
+  await app.keyboard.press("enter");
+  await app.waitFor("27 more");
+  expect(app.shows("Task 5")).toBe(false);
+  await app.press("label:Show 27 more tasks");
+  expect(app.layout("Task 1")!.clipped).toBe(false);
+  await app.scroll("id:plan-rows", 1200);
+  expect(app.layout("Task 28")!.clipped).toBe(false);
+  await app.setViewport(390, 600);
+  const input = app.layout("label:Message")!;
+  expect(input.clipped).toBe(false);
+  expect(input.y + input.height).toBeLessThanOrEqual(600);
+  expect(input.y).toBeGreaterThan(app.layout("1/28")!.y);
+  await app.type("label:Message", "Still usable");
+  expect(app.layout("label:Send")!.clipped).toBe(false);
+  await app.host.send("aleph.event", planChange("2", numberedPlan(1)));
+  await app.waitFor("Task 1");
+  expect(app.layout("Task 1")!.clipped).toBe(false);
+  await app.press("label:Send");
+  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-1", message: "Still usable" });
+});
+
+test("Chat keeps legacy tool and terminal plans in the activity workspace and composer", async () => {
   const checklist = (status: string) => ({ objective: "Verify the release", items: [{ text: "Check the diff", status }] });
   let plan = checklist("pending");
   let answer = "Earlier answer";
@@ -13384,10 +13664,11 @@ test("Chat renders the restored, live and settled session plan", async () => {
   });
   const app = await openChat(handlers);
   await app.press("Activity");
-  await app.waitFor("Pending · Check the diff");
+  await app.waitFor("label:Pending #1 Check the diff");
   await app.press("label:Close workspace");
-  await app.press("label:Show plan");
-  await app.waitFor("Pending · Check the diff");
+  await app.waitFor("0/1");
+  await app.press("label:Show 1 more task");
+  await app.waitFor("label:Pending #1 Check the diff");
   await app.type("label:Message", "Verify the release");
   await app.press("Send");
   await app.waitFor("Stop");
@@ -13395,11 +13676,11 @@ test("Chat renders the restored, live and settled session plan", async () => {
     event: { kind: "tool_call_completed", iteration: 0,
       call: { tool_id: "plan-1", tool_name: "scratchpad", input: null, duration_ms: 1, scratchpad_completion_seq: 1 },
       result: { Success: { output: { snapshot: checklist("in_progress") } } } } } });
-  await app.waitFor("In progress · Check the diff");
+  await app.waitFor("label:In progress #1 Check the diff");
   plan = checklist("completed");
   answer = "Release verified";
   await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 2, summary: { plan } } });
-  await app.waitFor("Completed · Check the diff");
+  await app.waitFor("label:Completed #1 Check the diff");
   await app.waitFor(answer);
 });
 
@@ -13866,9 +14147,10 @@ test("desktop Chat preserves session options and leaves memory policy to Core", 
     },
   });
   const app = await openChat(handlers, { clock: {}, reducedMotion: true });
-  const beforeOpen = rpcCalls(app, "config.get_tool_permissions");
+  const modeReads = rpcCalls(app, "config.get_tool_permissions");
   await app.press("Mode · Work");
-  expect(rpcCalls(app, "config.get_tool_permissions")).toBe(beforeOpen + 1);
+  await app.waitFor("label:Mode Code");
+  expect(rpcCalls(app, "config.get_tool_permissions") - modeReads).toBe(1);
   await app.press("label:Mode Code");
   await app.waitFor("Mode · Code");
   expect(app.shows("Memory · Off")).toBe(false);

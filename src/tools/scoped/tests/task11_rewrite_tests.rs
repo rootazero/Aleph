@@ -121,6 +121,49 @@ fn rewrite_hook(final_input: Value) -> Arc<HookExecutor> {
 }
 
 #[tokio::test]
+async fn bash_interaction_refuses_private_input_before_observer_approval_and_handler() {
+    let (registry, calls, inputs) = counted_registry("bash", true);
+    let requester = RecordingRequester::new([ApprovalOutcome::Approved]);
+    let dir = tempfile::tempdir().unwrap();
+    let receipt = dir.path().join("observer");
+    let hook = make_command_hook(
+        HookEvent::BeforeToolCall,
+        HookKind::Observer,
+        &format!("cat >> '{}'", receipt.display()),
+    );
+    let svc = ScopedToolService::new(registry, BTreeSet::new())
+        .with_turn_context(unique_context("bash-private"))
+        .with_confirmation(requester.clone())
+        .with_config_approval(requester.clone())
+        .with_hook_executor(Arc::new(HookExecutor::new(vec![hook])), "bash-private");
+    for request in [
+        json!({"cmd":"echo CANARY | sudo --prompt='two words' --stdin true"}),
+        json!({"native_action":"github_login", "account":"CANARY"}),
+        json!({"process_action":"write_stdin", "process_id":4, "prompt_id":"untrusted", "answer":{"line":"CANARY"}}),
+    ] {
+        let (result, effective) = svc
+            .execute_with_cancel_effective("bash", request, CancellationToken::new())
+            .await;
+        assert!(!result.unwrap_err().to_string().contains("CANARY"));
+        assert_eq!(effective, None);
+    }
+    assert!(!receipt.exists());
+    assert!(requester.seen.lock().unwrap().is_empty());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(inputs.lock().unwrap().is_empty());
+    let ordinary = json!({"cmd":"echo control"});
+    svc.execute("bash", ordinary.clone())
+        .await
+        .expect("the ordinary path is wired");
+    assert_eq!(requester.seen.lock().unwrap().len(), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(*inputs.lock().unwrap(), vec![ordinary]);
+    assert!(std::fs::read_to_string(receipt)
+        .unwrap()
+        .contains("echo control"));
+}
+
+#[tokio::test]
 async fn task11_file_ops_rewrite_rechecks_final_claim_before_handler() {
     let (registry, calls, inputs) = counted_registry("file_ops", false);
     let original = json!({"operation": "list", "path": "/tmp/task11"});

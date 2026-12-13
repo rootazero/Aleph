@@ -40,11 +40,12 @@ pub(crate) fn production_prefix(src: &str) -> String {
     ))
 }
 
+use once_cell::sync::OnceCell;
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::utils::source_scan::{
-    code_keeping_literals, production_text, rust_sources_under, strip_visibility,
+    code_keeping_literals, production_text, strip_visibility, ModuleDeclarations,
 };
 
 /// One `TopicEvent::new(<topic>, …)` call in the production half of a file
@@ -72,9 +73,13 @@ const RESOLVE_HOPS: usize = 4;
 /// Constants and their imports are resolved against the production halves
 /// of `src/` and `shared/protocol/src/`.
 pub(crate) fn all_topic_producers() -> Vec<TopicProducer> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let src = production_sources(&root.join("src"));
-    let consts = StrConsts::with_protocol(&src);
+    static TOPICS: OnceCell<Vec<TopicProducer>> = OnceCell::new();
+    inventory(&TOPICS, ROOT, collect_topics, Vec::is_empty)
+}
+
+fn collect_topics(census: &mut Census<'_>, sources: &[(String, String)]) -> Vec<TopicProducer> {
+    let src = census.production(sources);
+    let consts = census.with_protocol(&src);
     let mut out = Vec::new();
     for (rel, code) in &src {
         for expr in topic_event_first_args(code) {
@@ -136,16 +141,61 @@ fn agent_lifecycle_topics() -> Vec<String> {
     crate::utils::source_scan::string_literals_in_fn(&code, "pub const fn topic(&self)").1
 }
 
-/// `(repo-relative path, production code with comments removed and literal
-/// payloads KEPT)` for every `.rs` file under `root`.
-pub(crate) fn production_sources(root: &Path) -> Vec<(String, String)> {
-    rust_sources_under(root)
-        .into_iter()
-        .map(|(rel, text)| {
-            let code = code_keeping_literals(&production_text(Path::new(&rel), &text));
-            (rel, code)
-        })
-        .collect()
+pub(crate) const ROOT: &str = env!("CARGO_MANIFEST_DIR");
+
+pub(crate) struct Census<'a> {
+    root: &'a Path,
+    pub(crate) batch: ModuleDeclarations,
+}
+
+// Only the fixed checkout stays immutable for the lifetime of a test process.
+// Return partial findings to this caller without publishing them to later ones.
+pub(crate) fn inventory<T: Clone>(
+    cell: &OnceCell<T>,
+    root: impl AsRef<Path>,
+    scan: impl FnOnce(&mut Census<'_>, &[(String, String)]) -> T,
+    empty: impl FnOnce(&T) -> bool,
+) -> T {
+    cell.get_or_try_init(|| {
+        let mut census = Census::new(root.as_ref());
+        let sources = census.batch.sources(&census.root.join("src"));
+        let result = scan(&mut census, &sources);
+        if census.batch.complete() && !empty(&result) {
+            Ok(result)
+        } else {
+            Err(result)
+        }
+    })
+    .cloned()
+    .unwrap_or_else(|partial| partial)
+}
+
+impl<'a> Census<'a> {
+    pub(crate) fn new(root: &'a Path) -> Self {
+        Self {
+            root,
+            batch: ModuleDeclarations::default(),
+        }
+    }
+
+    pub(crate) fn production(&mut self, sources: &[(String, String)]) -> Vec<(String, String)> {
+        sources
+            .iter()
+            .map(|(rel, text)| {
+                let code = code_keeping_literals(&self.batch.production_text(Path::new(rel), text));
+                (rel.clone(), code)
+            })
+            .collect()
+    }
+
+    pub(crate) fn with_protocol(&mut self, src: &[(String, String)]) -> StrConsts {
+        let raw = self.batch.sources(&self.root.join("shared/protocol/src"));
+        let mut consts = StrConsts::default();
+        for (rel, code) in src.iter().chain(&self.production(&raw)) {
+            consts.absorb(rel, code);
+        }
+        consts
+    }
 }
 
 /// The first argument of every `TopicEvent::new(` call in `code`, trimmed and
@@ -221,16 +271,6 @@ pub(crate) struct StrConsts {
 }
 
 impl StrConsts {
-    pub(crate) fn with_protocol(src: &[(String, String)]) -> Self {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let protocol = production_sources(&root.join("shared/protocol/src"));
-        let mut consts = Self::default();
-        for (rel, code) in src.iter().chain(&protocol) {
-            consts.absorb(rel, code);
-        }
-        consts
-    }
-
     pub(crate) fn resolve_in(&self, expr: &str, file: &str) -> Option<String> {
         self.resolve(expr, file, RESOLVE_HOPS)
     }
@@ -370,6 +410,60 @@ impl StrConsts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incomplete_sources_are_not_published() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let core = root.join("src");
+        let protocol = root.join("shared/protocol/src");
+        for dir in [&core, &protocol] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let calls = AtomicUsize::new(0);
+        let check = |cell: &OnceCell<Vec<TopicProducer>>| {
+            inventory(
+                cell,
+                root,
+                |census, sources| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    collect_topics(census, sources)
+                },
+                Vec::is_empty,
+            )
+        };
+        let cell = OnceCell::new();
+        assert!(check(&cell).is_empty());
+        assert!(cell.get().is_none());
+        std::fs::write(
+            core.join("one.rs"),
+            r#"fn f() { TopicEvent::new("first", ()); }"#,
+        )
+        .unwrap();
+        assert_eq!(check(&cell).len(), 1);
+        assert!(cell.get().is_none());
+        std::fs::write(protocol.join("topic.rs"), "pub const EVENT: &str = \"ok\";").unwrap();
+        for dir in [&core, &protocol] {
+            let cell = OnceCell::new();
+            let bad = dir.join("bad.rs");
+            std::fs::write(&bad, [0xff]).unwrap();
+            assert_eq!(check(&cell).len(), 1);
+            assert!(cell.get().is_none());
+            std::fs::write(&bad, "").unwrap();
+            let before = calls.load(Ordering::SeqCst);
+            std::thread::scope(|scope| {
+                let other = scope.spawn(|| check(&cell));
+                let recovered = check(&cell);
+                assert_eq!(recovered.len(), 1);
+                assert_eq!(recovered[0].topic.as_deref(), Some("first"));
+                assert_eq!(other.join().unwrap(), recovered);
+                assert_eq!(cell.get(), Some(&recovered));
+            });
+            assert_eq!(calls.load(Ordering::SeqCst), before + 1);
+        }
+    }
 
     #[test]
     fn the_production_prefix_drops_test_code_and_comments() {

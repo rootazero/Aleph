@@ -4,6 +4,18 @@ pub mod provider;
 
 mod dispatch;
 mod session;
+mod shell_auth;
+pub(crate) use shell_auth::enrollment::VerifiedEnrollmentData;
+pub(crate) use shell_auth::{
+    native_cards, native_control, native_request_session, prepare_native, NativeApprovalCard,
+    NativeControl, NativeHandoffRequest, NativeOrigin,
+};
+
+pub(crate) fn shell_host() -> Option<Arc<dyn aleph_desktop::platform::ShellAuthCapability>> {
+    crate::config::live_apply::computer_use_provider()?
+        .shell_host
+        .clone()
+}
 #[cfg(test)]
 mod tests;
 

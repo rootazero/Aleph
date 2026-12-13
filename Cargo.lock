@@ -615,6 +615,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -944,6 +945,7 @@ dependencies = [
  "reqwest 0.12.28",
  "reqwest 0.13.5",
  "reqwest-eventsource",
+ "ring",
  "rpassword",
  "rquickjs",
  "rusqlite",

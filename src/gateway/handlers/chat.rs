@@ -1136,7 +1136,18 @@ pub async fn handle_history(
                 (Some(rm), Some(id)) => rm.run_elapsed_ms(id).await,
                 _ => None,
             };
-            let plan = crate::builtin_tools::scratchpad::session_plan_snapshot(&canonical).await;
+            let change =
+                match crate::builtin_tools::scratchpad::version::read_committed(&canonical).await {
+                    Ok(change) => change,
+                    Err(error) => {
+                        tracing::warn!(%error, "Session plan read failed");
+                        return JsonRpcResponse::error(
+                            request.id,
+                            INTERNAL_ERROR,
+                            "Unable to read the session plan. Retry history.",
+                        );
+                    }
+                };
             // The conversation's own settings — usage mode, exec tier, thinking
             // depth, memory mode, model pin, cumulative tokens, working folder.
             // Same argument as `active_run` and `plan` above, applied to the
@@ -1292,7 +1303,8 @@ pub async fn handle_history(
                     // PRESENCE, the Panel off its value — so widening it into
                     // an object would break both to add one number.
                     "active_run_elapsed_ms": active_run_elapsed_ms,
-                    "plan": plan,
+                    "plan": change.plan,
+                    "plan_stamp": change.plan_stamp,
                     "session": session_snapshot,
             });
             if let Some(empty) = without_reply {
@@ -3732,10 +3744,12 @@ mod tests {
                     Some("Ship auth"),
                     &[
                         crate::memory::scratchpad::PlanItem {
+                            number: None,
                             text: "Design".into(),
                             status: crate::memory::scratchpad::PlanItemStatus::Done,
                         },
                         crate::memory::scratchpad::PlanItem {
+                            number: None,
                             text: "Build".into(),
                             status: crate::memory::scratchpad::PlanItemStatus::InProgress,
                         },
@@ -3755,6 +3769,11 @@ mod tests {
                 )
                 .await;
             let result = resp.result.expect("alice may read her own history");
+            let change = crate::builtin_tools::scratchpad::version::read_committed(&canonical)
+                .await
+                .unwrap();
+            assert_eq!(result["plan_stamp"], json!(change.plan_stamp));
+            assert_eq!(result["plan"], json!(change.plan));
             let plan = &result["plan"];
             assert_eq!(plan["objective"], "Ship auth");
             assert_eq!(plan["items"][0]["status"], "completed");

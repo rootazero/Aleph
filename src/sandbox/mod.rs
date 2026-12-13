@@ -12,6 +12,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod atomic_pipe;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+pub(crate) use atomic_pipe::tests::assert_revocation_blocks_pipe;
 pub mod automation_log;
 pub mod capabilities;
 pub mod command;
@@ -42,7 +46,6 @@ pub(crate) mod shell_input;
 pub mod shell_lifecycle;
 #[cfg(target_os = "linux")]
 pub(crate) mod shell_policy;
-#[cfg(target_os = "linux")]
 pub(crate) mod shell_workspace;
 pub mod summary;
 pub mod workspace;
@@ -59,7 +62,6 @@ pub use hooks::{SandboxHookContext, SandboxHookResult, SandboxHooks};
 pub use live_tail::{LiveSnapshot, LiveStream, LiveTail};
 #[cfg(target_os = "linux")]
 pub use shell_policy::ShellPolicy;
-#[cfg(target_os = "linux")]
 pub use shell_workspace::ShellWorkspace;
 
 pub use summary::{NetworkState, PolicyTier, SandboxSummary};
@@ -125,6 +127,19 @@ pub trait Sandbox: Send + Sync + 'static {
     }
 
     /// Check managed execution support before requesting any approval.
+    fn can_run_git(&self, _root: &std::path::Path) -> bool {
+        false
+    }
+
+    async fn prepare_git(
+        &self,
+        _workspace: &ShellWorkspace,
+        _session: crate::session::service::SessionId,
+        _timeout: std::time::Duration,
+    ) -> Result<workspace::PreparedGit, SandboxError> {
+        Err(SandboxError::Disabled)
+    }
+
     fn managed_preflight(&self) -> Result<(), SandboxError> {
         Err(managed_spawn_unsupported())
     }
