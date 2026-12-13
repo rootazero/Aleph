@@ -56,22 +56,24 @@ pub use std::sync::mpsc;
 
 /// Per-key Tokio mutexes with no strong reference retained by the table.
 #[derive(Debug, Default)]
-pub(crate) struct KeyedAsyncLocks {
-    slots: Mutex<std::collections::HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
+pub(crate) struct KeyedAsyncLocks<T = ()> {
+    slots: Mutex<std::collections::HashMap<String, Weak<tokio::sync::Mutex<T>>>>,
 }
 
 impl KeyedAsyncLocks {
     pub(crate) const PRUNE_AT: usize = 128;
+}
 
-    pub(crate) fn slot(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+impl<T: Default> KeyedAsyncLocks<T> {
+    pub(crate) fn slot(&self, key: &str) -> Arc<tokio::sync::Mutex<T>> {
         let mut slots = self.slots.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(live) = slots.get(key).and_then(Weak::upgrade) {
             return live;
         }
-        if slots.len() >= Self::PRUNE_AT {
+        if slots.len() >= KeyedAsyncLocks::PRUNE_AT {
             slots.retain(|_, weak| weak.strong_count() > 0);
         }
-        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let lock = Arc::new(tokio::sync::Mutex::new(T::default()));
         slots.insert(key.into(), Arc::downgrade(&lock));
         lock
     }

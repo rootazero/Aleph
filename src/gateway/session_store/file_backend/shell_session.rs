@@ -16,7 +16,7 @@ use super::{meta::MetaGuard, FileSessionStore};
 #[derive(Clone)]
 pub struct ShellSessionIdentity {
     key: SessionKey,
-    slot: Arc<tokio::sync::Mutex<()>>,
+    slot: Arc<tokio::sync::Mutex<super::meta::SessionSlot>>,
     directory: Arc<Handle>,
 }
 

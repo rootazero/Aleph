@@ -53,12 +53,58 @@ use crate::gateway::session_store::error::SessionStoreError;
 use crate::gateway::session_store::types::SessionMetadata;
 use crate::sync_primitives::KeyedAsyncLocks;
 
+pub(super) type SessionSlot = Option<Arc<serde_json::Value>>;
+type Permit = tokio::sync::OwnedMutexGuard<SessionSlot>;
+
+/// Pin the same slot used by metadata writers. A later restoration of equal
+/// values never revives the old Arc. No session lock survives an approval wait.
+#[doc(hidden)]
+pub struct ChannelShellSession {
+    slot: Arc<tokio::sync::Mutex<SessionSlot>>,
+    original: Arc<serde_json::Value>,
+}
+
+impl ChannelShellSession {
+    pub(crate) fn try_pin(&self) -> Option<impl Sized + '_> {
+        let held = self.slot.try_lock().ok()?;
+        Arc::ptr_eq(held.as_ref()?, &self.original).then_some(held)
+    }
+}
+
+fn shell_scope(meta: &SessionMetadata) -> Option<serde_json::Value> {
+    use crate::config::types::policies::EXEC_TIER_SESSION_KEY;
+    if meta.state == Some(crate::gateway::session_manager::SessionState::Stopped) {
+        return None;
+    }
+    let identity = meta.identity_meta.as_ref().map(|id| {
+        (
+            &id.role,
+            &id.identity_id,
+            &id.scope,
+            &id.source_channel,
+            id.custom.get(EXEC_TIER_SESSION_KEY),
+            id.custom.get("project_root"),
+        )
+    });
+    serde_json::to_value((
+        &meta.key,
+        &meta.agent_id,
+        meta.created_at,
+        &meta.session_type,
+        &meta.owner_user_id,
+        &meta.scope_id,
+        &meta.status,
+        identity,
+    ))
+    .ok()
+}
+
 /// Per-session-key write locks for `metadata.json`.
 #[derive(Debug, Default)]
-pub(crate) struct MetaLocks(KeyedAsyncLocks);
+pub(crate) struct MetaLocks(KeyedAsyncLocks<SessionSlot>);
 
 impl MetaLocks {
-    fn slot(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+    fn slot(&self, key: &str) -> Arc<tokio::sync::Mutex<SessionSlot>> {
         self.0.slot(key)
     }
 
@@ -66,9 +112,30 @@ impl MetaLocks {
         Self::default()
     }
 
-    /// Exclude metadata and directory mutations for a key, without reading the document.
-    pub(crate) async fn acquire(&self, key: &str) -> tokio::sync::OwnedMutexGuard<()> {
-        self.slot(key).lock_owned().await
+    pub(super) async fn channel_session(
+        &self,
+        key: &str,
+        path: PathBuf,
+    ) -> Option<(SessionMetadata, ChannelShellSession)> {
+        let slot = self.slot(key);
+        let mut permit = slot.clone().lock_owned().await;
+        let meta = read(&path).await.ok()??;
+        if meta.key != key {
+            return None;
+        }
+        let facts = shell_scope(&meta)?;
+        if permit.as_deref() != Some(&facts) {
+            *permit = Some(Arc::new(facts));
+        }
+        let original = permit.as_ref()?.clone();
+        Some((meta, ChannelShellSession { slot, original }))
+    }
+
+    /// Invalidate even if the removal future is cancelled during a filesystem operation.
+    pub(super) async fn acquire_for_removal(&self, key: &str) -> Permit {
+        let mut permit = self.slot(key).lock_owned().await;
+        *permit = None;
+        permit
     }
 
     /// Take the session's write lock and read its metadata under it.
@@ -82,7 +149,7 @@ impl MetaLocks {
         key: &str,
         path: PathBuf,
     ) -> Result<MetaGuard, SessionStoreError> {
-        MetaGuard::read_under(self.acquire(key).await, path).await
+        MetaGuard::read_under(self.slot(key).lock_owned().await, path).await
     }
 
     pub(super) async fn try_lock_existing(
@@ -121,14 +188,11 @@ impl MetaLocks {
 pub(crate) struct MetaGuard {
     path: PathBuf,
     meta: Option<SessionMetadata>,
-    permit: Arc<tokio::sync::OwnedMutexGuard<()>>,
+    permit: Arc<Permit>,
 }
 
 impl MetaGuard {
-    async fn read_under(
-        permit: tokio::sync::OwnedMutexGuard<()>,
-        path: PathBuf,
-    ) -> Result<Self, SessionStoreError> {
+    async fn read_under(permit: Permit, path: PathBuf) -> Result<Self, SessionStoreError> {
         let meta = read(&path).await?;
         Ok(Self {
             path,
@@ -137,7 +201,7 @@ impl MetaGuard {
         })
     }
 
-    pub(super) fn mutex(&self) -> &Arc<tokio::sync::Mutex<()>> {
+    pub(super) fn mutex(&self) -> &Arc<tokio::sync::Mutex<SessionSlot>> {
         tokio::sync::OwnedMutexGuard::mutex(&self.permit)
     }
 
@@ -177,13 +241,13 @@ impl MetaGuard {
     /// caller's own control flow skipped both. The paths that legitimately
     /// write nothing — an already-stopped session, an already-stamped one —
     /// drop the guard instead, and say so where they do it.
-    pub(crate) async fn commit(self) -> Result<SessionMetadata, SessionStoreError> {
+    pub(crate) async fn commit(mut self) -> Result<SessionMetadata, SessionStoreError> {
         let Some(meta) = self.meta else {
             return Err(SessionStoreError::DatabaseError(
                 "commit with no metadata to write".to_string(),
             ));
         };
-        write(&self.path, &meta, self.permit).await?;
+        write(&self.path, &meta, &mut self.permit).await?;
         Ok(meta)
     }
 
@@ -197,7 +261,7 @@ impl MetaGuard {
                 "write_back with no metadata to write".to_string(),
             ));
         };
-        write(&self.path, meta, self.permit.clone()).await
+        write(&self.path, meta, &mut self.permit).await
     }
 }
 
@@ -248,7 +312,7 @@ pub(crate) async fn read(path: &Path) -> Result<Option<SessionMetadata>, Session
 async fn write(
     path: &Path,
     meta: &SessionMetadata,
-    permit: Arc<tokio::sync::OwnedMutexGuard<()>>,
+    permit: &mut Arc<Permit>,
 ) -> Result<(), SessionStoreError> {
     #[cfg(test)]
     if failpoint::take(path) {
@@ -264,10 +328,20 @@ async fn write(
     let contents = serde_json::to_string_pretty(meta).map_err(|e| {
         SessionStoreError::DatabaseError(format!("Failed to serialize metadata: {e}"))
     })?;
+    // The blocking rename may complete after its caller is cancelled. Retire
+    // the old observation first. Never restore it on an ambiguous write.
+    if let Some(original) = permit.as_ref().as_deref() {
+        if shell_scope(meta).as_ref() != Some(original) {
+            let exclusive = Arc::get_mut(permit).ok_or_else(|| {
+                SessionStoreError::DatabaseError("previous metadata write still running".into())
+            })?;
+            **exclusive = None;
+        }
+    }
     crate::utils::atomic_write::atomic_write_bytes_with_rename_guard(
         path,
         contents.as_bytes(),
-        permit,
+        permit.clone(),
     )
     .await
     .map_err(|e| SessionStoreError::DatabaseError(format!("Failed to write metadata: {e}")))
@@ -339,6 +413,56 @@ mod tests {
         drop(guard);
 
         assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn shell_channel_session_fence_survives_title_updates_but_not_authority_restoration() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("metadata.json");
+        let locks = MetaLocks::new();
+        let key = "agent:main:main";
+        let mut original = meta_with_title("one");
+        original.identity_meta = Some(Default::default());
+        let mut initial = locks.lock(key, path.clone()).await.unwrap();
+        initial.insert(original.clone());
+        initial.commit().await.unwrap();
+        for field in [
+            "title",
+            "exec_tier",
+            "project_root",
+            "scope",
+            "owner",
+            "agent",
+            "closed",
+        ] {
+            let (_, live) = locks.channel_session(key, path.clone()).await.unwrap();
+            let mut writer = locks.lock(key, path.clone()).await.unwrap();
+            assert!(live.try_pin().is_none());
+            let row = writer.existing_mut().unwrap();
+            match field {
+                "title" => row.derived_title = None,
+                "scope" => row.scope_id = Some("other".into()),
+                "owner" => row.owner_user_id = Some("other".into()),
+                "agent" => row.agent_id.push('x'),
+                "closed" => {
+                    row.state = Some(crate::gateway::session_manager::SessionState::Stopped)
+                }
+                name => {
+                    row.identity_meta
+                        .as_mut()
+                        .unwrap()
+                        .custom
+                        .insert(name.into(), "changed".into());
+                }
+            }
+            writer.write_back().await.unwrap();
+            writer.insert(original.clone());
+            writer.commit().await.unwrap();
+            assert_eq!(live.try_pin().is_some(), field == "title", "{field}");
+        }
+        let (_, live) = locks.channel_session(key, path.clone()).await.unwrap();
+        drop(locks.acquire_for_removal(key).await);
+        assert!(live.try_pin().is_none());
     }
 
     /// Two concurrent read-modify-writes against the same key both survive.

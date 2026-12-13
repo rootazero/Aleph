@@ -18,6 +18,11 @@ use crate::sandbox::Sandbox;
 use crate::sync_primitives::Arc;
 use tokio::sync::RwLock;
 
+pub(super) struct ChannelShellSnapshot {
+    pub(super) policy: ChannelShellPolicy,
+    pub(super) session: crate::gateway::session_store::file_backend::ChannelShellSession,
+}
+
 pub(super) struct ChannelShellPolicy {
     config: Arc<RwLock<crate::Config>>,
     tier: crate::config::types::policies::ExecTier,
@@ -51,7 +56,7 @@ impl ChannelShellPolicy {
 /// Extra restriction for ordinary Bash calls from an authenticated channel.
 /// This carries no Panel device authority and cannot start an interactive job.
 pub(crate) struct ShellIngress {
-    policy: Option<Arc<ChannelShellPolicy>>,
+    policy: Option<Arc<ChannelShellSnapshot>>,
     agent: Arc<AgentInstance>,
     registry: Option<std::sync::Weak<crate::gateway::channel_registry::ChannelRegistry>>,
     receipt: crate::gateway::channel_registry::binding::ingress::IngressReceipt,
@@ -66,7 +71,7 @@ impl crate::sandbox::context::ShellSubmission for ShellIngress {
 
 impl ShellIngress {
     pub(super) fn capture(
-        policy: Option<Arc<ChannelShellPolicy>>,
+        policy: Option<Arc<ChannelShellSnapshot>>,
         agent: &Arc<AgentInstance>,
         session: &SessionKey,
         registry: Option<&Arc<crate::gateway::channel_registry::ChannelRegistry>>,
@@ -82,7 +87,9 @@ impl ShellIngress {
     }
 
     pub(crate) fn admit<T>(&self, apply: impl FnOnce() -> T) -> Option<T> {
-        self.policy.as_ref()?.with_current(|| {
+        let snapshot = self.policy.as_ref()?;
+        let _session = snapshot.session.try_pin()?;
+        snapshot.policy.with_current(|| {
             self.registry.as_ref()?.upgrade()?.with_shell_ingress(
                 &self.receipt,
                 &self.session,
