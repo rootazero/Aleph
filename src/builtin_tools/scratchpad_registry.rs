@@ -35,14 +35,7 @@ use crate::sync_primitives::Mutex;
 
 type Bindings = HashMap<String, String>;
 
-#[derive(Default)]
-struct Registry {
-    bindings: Bindings,
-    // Retain the project for a durable retry, but hide it from readers and fan-out.
-    pending_purge: std::collections::HashSet<String>,
-}
-
-static ACTIVE: Lazy<Mutex<Registry>> = Lazy::new(Default::default);
+static ACTIVE: Lazy<Mutex<Bindings>> = Lazy::new(Default::default);
 
 static LOCKS: Lazy<crate::sync_primitives::KeyedAsyncLocks> = Lazy::new(Default::default);
 
@@ -69,7 +62,7 @@ pub(crate) async fn lock(
 ) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
     let mut guards = vec![LOCKS.slot(&format!("session:{session}")).lock_owned().await];
     loop {
-        let old = active_lock().bindings.get(session).cloned();
+        let old = active_lock().get(session).cloned();
         let mut paths: Vec<_> = old
             .as_deref()
             .into_iter()
@@ -81,7 +74,7 @@ pub(crate) async fn lock(
         for path in paths {
             guards.push(LOCKS.slot(&path).lock_owned().await);
         }
-        if active_lock().bindings.get(session) == old.as_ref() {
+        if active_lock().get(session) == old.as_ref() {
             return guards;
         }
         guards.truncate(1);
@@ -89,12 +82,7 @@ pub(crate) async fn lock(
 }
 
 pub(crate) fn sharing(project: &str) -> Vec<String> {
-    let map = {
-        let registry = active_lock();
-        let mut map = registry.bindings.clone();
-        map.retain(|session, _| !registry.pending_purge.contains(session));
-        map
-    };
+    let map = active_lock().clone();
     owners(project, map)
 }
 
@@ -126,7 +114,7 @@ fn owners(project: &str, map: Bindings) -> Vec<String> {
 /// pre-persistence behavior); `init_persistence` sets it at boot.
 static STORE_PATH: Lazy<Mutex<Option<PathBuf>>> = Lazy::new(|| Mutex::new(None));
 
-fn active_lock() -> crate::sync_primitives::MutexGuard<'static, Registry> {
+fn active_lock() -> crate::sync_primitives::MutexGuard<'static, Bindings> {
     ACTIVE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -179,18 +167,12 @@ fn commit_binding(
 }
 
 pub(crate) fn try_bind(session: &str, project: Option<&str>) -> std::io::Result<()> {
-    let mut registry = active_lock();
-    if project.is_some() && registry.pending_purge.contains(session) {
-        return Err(std::io::Error::other("Scratchpad deletion pending retry"));
-    }
     commit_binding(
-        &mut registry.bindings,
+        &mut active_lock(),
         store_path().as_deref(),
         session,
         project,
-    )?;
-    registry.pending_purge.remove(session);
-    Ok(())
+    )
 }
 
 /// Enable persistence and reload any bindings written by a prior process.
@@ -206,7 +188,7 @@ pub fn init_persistence(path: PathBuf) {
     }
     let mut map = active_lock();
     for (k, v) in loaded {
-        map.bindings.entry(k).or_insert(v);
+        map.entry(k).or_insert(v);
     }
 }
 
@@ -221,11 +203,7 @@ pub fn active(session_key: &str) -> Option<String> {
     if session_key.is_empty() {
         return None;
     }
-    let registry = active_lock();
-    if registry.pending_purge.contains(session_key) {
-        return None;
-    }
-    registry.bindings.get(session_key).cloned()
+    active_lock().get(session_key).cloned()
 }
 
 #[cfg(test)]
@@ -259,7 +237,7 @@ impl PendingDeletion {
         let Some(project) = self.project.take() else {
             return;
         };
-        let bindings = active_lock().bindings.clone();
+        let bindings = active_lock().clone();
         if owners(&project, bindings).is_empty() {
             let manager =
                 crate::memory::scratchpad::ScratchpadManager::new(&project, &self.session);
@@ -274,14 +252,7 @@ impl PendingDeletion {
 
 pub(crate) async fn prepare_session_deletion(session: &str) -> std::io::Result<PendingDeletion> {
     let guards = lock(session, None).await;
-    let project = {
-        let mut registry = active_lock();
-        let project = registry.bindings.get(session).cloned();
-        if project.is_some() {
-            registry.pending_purge.insert(session.to_owned());
-        }
-        project
-    };
+    let project = active(session);
     try_bind(session, None)?;
     Ok(PendingDeletion {
         session: session.to_owned(),
@@ -295,7 +266,6 @@ pub async fn clear_superseded_epochs(base_key: &str, current_epoch: u32) {
         return;
     }
     let stale: Vec<_> = active_lock()
-        .bindings
         .keys()
         .filter(|key| is_superseded_epoch(key, base_key, current_epoch))
         .cloned()

@@ -49,6 +49,25 @@ pub(super) fn decode(content: &str) -> Result<(ScratchpadSnapshot, u32), AlephEr
     Ok((snapshot, last))
 }
 
+/// Insert only the comment so hand-written Markdown and checkbox positions survive.
+pub(super) fn persist_legacy(content: &mut String) -> Result<(), AlephError> {
+    let Some((start, end)) = super::section_span(content, PLAN_HEADER) else {
+        return Ok(());
+    };
+    if content[start..end]
+        .lines()
+        .any(|line| line.trim_start().starts_with(PREFIX))
+    {
+        return Ok(());
+    }
+    let (snapshot, last) = decode(content)?;
+    if !snapshot.items.is_empty() {
+        let header = header(last, &snapshot.items)?;
+        content.insert_str(start, &format!("{header}\n"));
+    }
+    Ok(())
+}
+
 pub(super) fn header(mut last: u32, items: &[PlanItem]) -> Result<String, AlephError> {
     let mut numbers = Vec::with_capacity(items.len());
     for item in items {
