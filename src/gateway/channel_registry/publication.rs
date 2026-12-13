@@ -79,18 +79,22 @@ impl Publication {
         Ok(self.sequence)
     }
 
-    pub(crate) fn withdraw(&mut self) -> Option<u64> {
-        // Withdrawals still revoke. Do not spend the last revision promised to a replacement.
+    pub(super) fn advance_unreserved(&mut self) -> Option<u64> {
+        // Do not spend the last revision promised to a replacement.
         let next = if self.installing && self.sequence == u64::MAX - 1 {
             Err(ChannelPublishError::Exhausted)
         } else {
             self.advance()
         };
-        next.map_err(|_| {
+        next.map_err(|error| Self::capture_target(Err(error))).ok()
+    }
+
+    pub(crate) fn withdraw(&mut self) -> Option<u64> {
+        let next = self.advance_unreserved();
+        if next.is_none() {
             self.receipt.send_replace(Receipt::Exhausted);
-            self.capture_write();
-        })
-        .ok()
+        }
+        next
     }
 
     pub(crate) fn complete(&mut self, target: ChannelRevision, success: bool) -> bool {
@@ -271,6 +275,9 @@ impl ChannelRegistry {
     }
 
     pub(crate) fn capture_publication(&self) {
+        if WRITES.try_with(|_| ()).is_err() {
+            return;
+        }
         self.channel_instance_declarations
             .lock()
             .unwrap()
@@ -301,9 +308,12 @@ tokio::task_local! { static WRITES: Writes; }
 
 impl Publication {
     pub(super) fn capture_write(&self) {
+        Self::capture_target(self.target());
+    }
+
+    fn capture_target(next: Target) {
         let _ = WRITES.try_with(|writes| {
             let mut target = writes.lock().unwrap();
-            let next = self.target();
             match (*target, next) {
                 (Err(_), _) => (),
                 (Ok(Some(previous)), Ok(Some(current))) if previous.mount != current.mount => {
@@ -387,7 +397,7 @@ impl ChannelPublishError {
 #[cfg(test)]
 mod write_tests {
     use super::*;
-    use crate::gateway::handlers::channel::handle_delete;
+    use crate::gateway::handlers::channel::{handle_delete, handle_stop};
     use crate::gateway::protocol::JsonRpcRequest;
     use serde_json::json;
     use tokio::sync::RwLock;
@@ -400,9 +410,11 @@ mod write_tests {
         Close,
     }
 
-    // Own the publisher ourselves so deletion cannot race the worker.
-    async fn held_delete(finish: Finish) {
-        let _home = crate::utils::paths::IsolatedAlephHome::new();
+    fn mounted_declaration() -> (
+        Arc<ChannelRegistry>,
+        Arc<RwLock<crate::Config>>,
+        ChannelPublisher,
+    ) {
         let registry = Arc::new(ChannelRegistry::new());
         let mut config = crate::Config::default();
         config
@@ -412,9 +424,84 @@ mod write_tests {
         registry.record_channel_instance_declarations(&config);
         let config = Arc::new(RwLock::new(config));
         let publisher = registry.mount_instances().unwrap();
+        let initial = registry.publication_target().unwrap().unwrap();
+        assert!(publisher.commit(initial, || Ok(())).unwrap());
+        (registry, config, publisher)
+    }
+
+    #[tokio::test]
+    async fn stop_waits_for_registration_captured_after_lifecycle_lock() {
+        use crate::gateway::channel_registry::DesiredChannelState;
+        use crate::gateway::interfaces::webhook::{WebhookChannel, WebhookChannelConfig};
+        use futures::FutureExt;
+
+        let registry = Arc::new(ChannelRegistry::new());
+        let publisher = registry.mount_instances().unwrap();
+        let initial = registry.publication_target().unwrap().unwrap();
+        assert!(publisher.commit(initial, || Ok(())).unwrap());
+        let lifecycle = registry.lifecycle_sync.lock().await;
+        let mut stop = Box::pin(handle_stop(
+            JsonRpcRequest::with_id("channel.stop", Some(json!({"channel_id":"late"})), json!(1)),
+            registry.clone(),
+        ));
+        assert!(futures::poll!(&mut stop).is_pending());
+        let id = registry
+            .register(Box::new(WebhookChannel::new(
+                "late",
+                WebhookChannelConfig::default(),
+            )))
+            .now_or_never()
+            .expect("vacant registration does not need the lifecycle lock");
+        drop(lifecycle);
+        let target = registry.publication_target().unwrap().unwrap();
+        assert_ne!(target, initial);
+        assert!(futures::poll!(&mut stop).is_pending());
+        assert_eq!(
+            registry.desired_state.try_read().unwrap().get(&id),
+            Some(&DesiredChannelState::Stopped)
+        );
+        assert!(registry.lifecycle_sync.try_lock().is_ok());
+        assert!(publisher.commit(target, || Ok(())).unwrap());
+        assert!(stop.await.is_success());
+    }
+
+    #[tokio::test]
+    async fn concurrent_delete_waits_for_the_first_removal() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let (registry, config, publisher) = mounted_declaration();
+        let initial = registry.publication_target().unwrap().unwrap();
+        let delete = |id: u64| {
+            Box::pin(handle_delete(
+                JsonRpcRequest::with_id("channel.delete", Some(json!({"id":"held"})), json!(id)),
+                registry.clone(),
+                config.clone(),
+            ))
+        };
+        let (mut first, mut second) = (delete(1), delete(2));
+        // Queue both readers before either can take the config write lock.
+        let guard = config.write().await;
+        assert!(futures::poll!(&mut first).is_pending());
+        assert!(futures::poll!(&mut second).is_pending());
+        drop(guard);
+        // Alternate the existence checks, Feishu checks and final removals.
+        for _ in 0..3 {
+            assert!(futures::poll!(&mut first).is_pending());
+            assert!(futures::poll!(&mut second).is_pending());
+        }
+        assert!(!config.try_write().unwrap().channels.contains_key("held"));
+        let target = registry.publication_target().unwrap().unwrap();
+        assert_ne!(target, initial);
+        assert!(publisher.commit(target, || Ok(())).unwrap());
+        assert!(first.await.is_success());
+        assert!(second.await.is_success());
+    }
+
+    // Own the publisher ourselves so deletion cannot race the worker.
+    async fn held_delete(finish: Finish) {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let (registry, config, publisher) = mounted_declaration();
         let current = || registry.publication_target().unwrap().unwrap();
         let initial = current();
-        assert!(publisher.commit(initial, || Ok(())).unwrap());
         let mut change = registry.subscribe_channel_instances();
         let mut writer = Box::pin(handle_delete(
             JsonRpcRequest::with_id("channel.delete", Some(json!({"id":"held"})), json!(1)),
@@ -551,6 +638,99 @@ mod tests {
             registry.publication_target(),
             Err(ChannelPublishError::Exhausted)
         );
+    }
+
+    #[tokio::test]
+    async fn exhausted_addition_preserves_declarations_and_reserved_publication() {
+        for reserved in [true, false] {
+            let registry = Arc::new(ChannelRegistry::new());
+            let mut config = crate::Config::default();
+            config
+                .channels
+                .insert("kept".into(), serde_json::json!({"type":"telegram"}));
+            registry.record_channel_instance_declarations(&config);
+            let old = registry.channel_instance_snapshot().await;
+            assert_eq!(old.len(), 1);
+            registry
+                .channel_instance_declarations
+                .lock()
+                .unwrap()
+                .publication
+                .sequence = if reserved { u64::MAX - 1 } else { u64::MAX };
+            let publisher = registry.mount_instances().unwrap();
+            let initial = registry.publication_target().unwrap().unwrap();
+            if reserved {
+                assert!(publisher.commit(initial, || Ok(())).unwrap());
+            } else {
+                assert!(publisher.commit(initial, || Err("failed".into())).is_err());
+            }
+            let reservation = reserved.then(|| registry.reserve_installation().unwrap());
+            config
+                .channels
+                .insert("extra".into(), serde_json::json!({"type":"signal"}));
+            let result = confirmed_write(
+                Some(registry.clone()),
+                async {
+                    registry.record_channel_instance_declarations(&config);
+                    registry.capture_publication();
+                },
+                |_| true,
+            )
+            .await;
+            assert_eq!(result, Err(ChannelPublishError::Exhausted));
+            assert!(!old[0].expiry.is_expired());
+            assert_eq!(registry.channel_instance_snapshot().await, old);
+            assert_eq!(registry.publication_target(), Ok(Some(initial)));
+            if let Some(reservation) = reservation {
+                assert_eq!(
+                    registry
+                        .channel_instance_declarations
+                        .lock()
+                        .unwrap()
+                        .publication
+                        .advance(),
+                    Ok(u64::MAX)
+                );
+                drop(reservation);
+                let last = registry.publication_target().unwrap().unwrap();
+                assert!(publisher.commit(last, || Ok(())).unwrap());
+                registry.wait_published(last, deadline()).await.unwrap();
+            } else {
+                assert_eq!(
+                    registry.wait_published(initial, deadline()).await,
+                    Err(ChannelPublishError::Failed)
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn exhausted_withdrawal_revokes_only_removed_declarations() {
+        let registry = Arc::new(ChannelRegistry::new());
+        let _publisher = registry.mount_instances().unwrap();
+        let mut config = crate::Config::default();
+        for id in ["kept", "removed"] {
+            config
+                .channels
+                .insert(id.into(), serde_json::json!({"type":"telegram"}));
+        }
+        registry.record_channel_instance_declarations(&config);
+        let old = registry.channel_instance_snapshot().await;
+        registry
+            .channel_instance_declarations
+            .lock()
+            .unwrap()
+            .publication
+            .sequence = u64::MAX;
+        config.channels.remove("removed");
+        registry.record_channel_instance_declarations(&config);
+        assert_eq!(
+            registry.publication_target(),
+            Err(ChannelPublishError::Exhausted)
+        );
+        assert!(old[1].expiry.is_expired());
+        assert!(!old[0].expiry.is_expired());
+        assert_eq!(registry.channel_instance_snapshot().await, old[..1]);
     }
 
     #[tokio::test]

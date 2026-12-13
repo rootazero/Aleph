@@ -987,7 +987,9 @@ impl ChannelRegistry {
     ) -> Option<ChannelCapture> {
         let _lifecycle = self.lifecycle_sync.lock().await;
         let channels = self.channels.read().await;
-        Some(self.capture_entry(channel_id, channels.get(channel_id)?))
+        let entry = channels.get(channel_id)?;
+        self.capture_publication();
+        Some(self.capture_entry(channel_id, entry))
     }
 
     fn capture_entry(
