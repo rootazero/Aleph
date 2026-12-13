@@ -171,6 +171,10 @@ impl Bm25 {
 pub struct ToolSearchTool {
     docs: Vec<ToolDoc>,
     index: OnceLock<Bm25>,
+    #[cfg(test)]
+    builds: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    yield_before_commit: bool,
     /// The deferred tier, SHARED with the `ScopedToolService` that filters on
     /// it. Every hit this tool returns is promoted out of it, so the tool the
     /// model just read a schema for is actually in the native tool array on the
@@ -187,6 +191,10 @@ impl ToolSearchTool {
         Self {
             docs,
             index: OnceLock::new(),
+            #[cfg(test)]
+            builds: Default::default(),
+            #[cfg(test)]
+            yield_before_commit: false,
             deferred,
         }
     }
@@ -196,7 +204,12 @@ impl ToolSearchTool {
         if q.is_empty() {
             return Vec::new();
         }
-        let index = self.index.get_or_init(|| Bm25::build(&self.docs));
+        let index = self.index.get_or_init(|| {
+            #[cfg(test)]
+            self.builds
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Bm25::build(&self.docs)
+        });
         let mut scored: Vec<(usize, f64)> = (0..self.docs.len())
             .map(|i| (i, index.score(&q, i)))
             .filter(|(_, s)| *s > 0.0)
@@ -295,6 +308,10 @@ impl LoopTool for ToolSearchTool {
             .iter()
             .map(|(i, _)| self.docs[*i].name.clone())
             .collect();
+        #[cfg(test)]
+        if self.yield_before_commit {
+            tokio::task::yield_now().await;
+        }
         // Commit this search's hits before dispatch applies any output hooks.
         if cancel.is_cancelled() {
             return cancelled();
@@ -461,6 +478,40 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn cancellation_after_ranking_preserves_only_the_other_search_hits() {
+        let docs = ["alpha", "beta"].map(|name| ToolDoc {
+            name: name.into(),
+            description: "common".into(),
+            schema: json!({}),
+        });
+        let deferred =
+            crate::tools::scoped::DeferredTools::new(docs.iter().map(|d| d.name.clone()).collect());
+        let mut tool = ToolSearchTool::new(docs.into(), deferred.clone());
+        tool.yield_before_commit = true;
+        let token = CancellationToken::new();
+        let both = tool.execute(json!({"query":"common"}), token.clone());
+        tokio::pin!(both);
+        tokio::select! {
+            biased;
+            _ = &mut both => panic!("search finished before the promotion boundary"),
+            _ = std::future::ready(()) => (),
+        }
+        assert_eq!(deferred.generation(), 0);
+        assert!(tool.index.get().is_some());
+        let other = tool
+            .execute(json!({"query":"alpha"}), CancellationToken::new())
+            .await;
+        assert!(matches!(other, ToolResult::Success { .. }));
+        assert!(!deferred.is_deferred("alpha"));
+        assert!(deferred.is_deferred("beta"));
+        token.cancel();
+        assert!(matches!(both.await, ToolResult::Error { .. }));
+        assert!(!deferred.is_deferred("alpha"));
+        assert!(deferred.is_deferred("beta"));
+        assert_eq!(tool.builds.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn concurrent_searches_rank_ties_by_name_and_promote_only_returned_hits() {
         let docs = ["beta", "alpha"].map(|name| ToolDoc {
@@ -495,6 +546,7 @@ mod tests {
             assert_eq!(output["results"][0]["score"], json!(0.365));
         }
         assert!(tool.index.get().is_some());
+        assert_eq!(tool.builds.load(std::sync::atomic::Ordering::Relaxed), 1);
         assert_eq!(deferred.generation(), 1);
         assert!(deferred.is_deferred("beta"));
     }
