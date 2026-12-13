@@ -12,6 +12,8 @@ pub mod command;
 pub mod config;
 pub mod deny_globs;
 mod framing;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub mod git_workspace;
 pub mod linux_preflight;
 pub mod platform;
 pub mod policy;
@@ -19,13 +21,14 @@ pub mod protected_paths;
 pub mod proxy;
 pub mod queue;
 pub mod safe_regex;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod workspace_fd;
 
-pub use framing::{read_frame, write_frame, MAX_PAYLOAD_BYTES};
+pub use framing::{packet, read_frame, write_frame, MAX_PAYLOAD_BYTES};
 
 pub const PROVIDER_ID: &str = "aleph-sandbox-provider";
-pub const PROTOCOL_VERSION: u16 = 2;
+// v5 binds fixed Git requests to the approved repository directory identity.
+pub const PROTOCOL_VERSION: u16 = 5;
 pub const OBSERVATIONS_ENV: &str = "ALEPH_SANDBOX_OBSERVATIONS";
 pub const MAX_STREAM_BYTES: usize = 64 * 1024;
 pub const QUEUE_FRAMES: usize = 16;
@@ -73,6 +76,7 @@ pub enum ExecutionMode {
     Foreground,
     ControlledShell,
     FixedJsonl,
+    GitObjectType,
     Managed,
 }
 
@@ -164,6 +168,18 @@ pub enum SandboxRequest {
     Execute {
         id: ExecutionId,
         plan: Box<ExecutionPlan>,
+    },
+    /// Fixed Git invocation. Linux supplies `RecordKind::Workspace` before this frame.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    ExecuteGitObjectType {
+        id: ExecutionId,
+        root: PathBuf,
+        identity: git_workspace::WorkspaceIdentity,
+        repository: git_workspace::WorkspaceIdentity,
+        object_id_hex_len: u8,
+        timeout: Duration,
+        expires_at: SystemTime,
+        max_output_bytes: usize,
     },
     Stdin {
         id: ExecutionId,
@@ -297,6 +313,7 @@ pub enum PreflightBlocker {
     BackendUnavailable,
     ManagedPrerequisites,
     FixedJsonlPrerequisites,
+    GitObjectTypePrerequisites,
     DenyReadGlobs,
     AppContainerDisabled,
     RestrictedTokenDisabled,
@@ -365,10 +382,12 @@ pub fn execution_modes() -> &'static [ExecutionMode] {
             ExecutionMode::Foreground,
             ExecutionMode::ControlledShell,
             ExecutionMode::FixedJsonl,
+            ExecutionMode::GitObjectType,
         ],
         "macos" => &[
             ExecutionMode::Foreground,
             ExecutionMode::ControlledShell,
+            ExecutionMode::GitObjectType,
             ExecutionMode::Managed,
         ],
         "windows" => &[ExecutionMode::Foreground, ExecutionMode::ControlledShell],

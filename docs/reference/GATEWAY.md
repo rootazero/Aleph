@@ -49,6 +49,15 @@ The Gateway is Aleph's control plane, providing:
 
 ## JSON-RPC Protocol
 
+### RPC 与事件源码检查 / RPC and event source checks
+
+[RPC 注册](../../src/gateway/method_census.rs)和[事件生产点](../../src/gateway/source_census.rs)各自按需扫描 `src` 与 `shared/protocol/src`。固定检出在一次测试进程内只共享读取完整且非空的结果。读取失败时本次调用仍得到已发现的项，下次调用重扫。修改源码后重新启动测试。显式传入的源码独立处理。
+
+RPC and event tests independently share a nonempty inventory only after both trees have been read successfully. A partial scan returns its findings to the current caller and the next call retries. Start a fresh test process after editing the checkout. Explicit inputs bypass sharing.
+
+- `cargo test --locked -p alephcore --lib -- method_census source_census`
+- `cargo test --locked -p alephcore --features test-helpers --test gateway_method_census`
+
 ### Message Format
 
 **Request (Client → Gateway)**:
@@ -1624,6 +1633,37 @@ Gateway 的步骤批准和拒绝继续使用原来的请求字段及团队可达
 `group_chat.start` 使用 preset 或 inline Persona 创建独立会话。`group_chat.continue`、`mention`、`end` 和 `history` 按圆桌会话 ID 寻址，`list` 按调用者可见性过滤。服务构建环境默认 Provider 后才挂载真实执行器和渠道 `/groupchat`。若执行器不可用，RPC 返回服务不可用。执行器有 StateDatabase 时写入会话和轮次记录。`history` 只读活动会话。`end` 或重启后，数据库仍可保留记录，RPC 返回会话不存在。团队聊天使用 `teams.chat.*` 和 Team ID。 / `group_chat.start` creates a separate session from a preset or inline Persona. `group_chat.continue`, `mention`, `end`, and `history` address the roundtable session ID. `list` filters by caller visibility. Boot mounts the real executor and the channel `/groupchat` path after creating the default provider from the environment. RPC reports unavailable when the executor is absent. A configured StateDatabase records session and turn rows. `history` reads active sessions. After `end` or a restart, the database may still hold the records, and the RPC returns session not found. Team Chat uses `teams.chat.*` and a Team ID. [Roundtable handlers](../../src/gateway/handlers/group_chat.rs) · [Channel path](../../src/gateway/inbound_router/group_chat_handler.rs) · [Owner checks](../../src/gateway/method_visibility.rs)
 
 RPC 启动时默认使用 `rpc:direct`。渠道 `/groupchat` 使用其渠道和会话地址查找活动圆桌。 / By default RPC starts sessions at `rpc:direct`. The channel `/groupchat` path looks up its active roundtable by channel and conversation. [Gateway handlers](../../src/gateway/handlers/group_chat.rs) · [Channel QA](../../qa/team_coordination/persona_webhook.py)
+
+<a id="session-checklist"></a>
+### 会话任务清单 / Session checklist
+
+成员和操作员可用 `capabilities.describe` 查询命名空间 `aleph/chat` 中的 `aleph/chat/plan`。发现资源不授予会话访问权。只有绑定会话的授权运行能调用 `scratchpad` 写入。桌面 Panel 使用 Desktop IPC。Web 与远程客户端通过独立启用的 Gateway 连接到同一个 Core。两条通道都按会话权限交付。
+
+Members and operators can discover `aleph/chat/plan` with `capabilities.describe` in namespace `aleph/chat`. Discovery grants no session access. Only an authorized run bound to the session can write via `scratchpad`. The local Panel uses Desktop IPC. Web and remote clients use the independently enabled Gateway. Both paths serve the same Core and enforce session access.
+
+先订阅 `chat.plan.changed`，再用 `chat.history` 读取 `plan` 和 `plan_stamp`。经典连接通过 `events.subscribe` 订阅。下面是一次提交后的事件正文示例，省略传输封装。
+
+Subscribe to `chat.plan.changed` before reading `plan` and `plan_stamp` from `chat.history`. Classic connections subscribe via `events.subscribe`. A committed event payload without transport framing looks like this.
+
+```json
+{
+  "session_key": "agent:demo:main:s1",
+  "plan_stamp": {"instance_id": "core-a", "revision": "7"},
+  "plan": {
+    "items": [
+      {"number": 1, "text": "Read inputs", "status": "completed"},
+      {"number": 2, "text": "Verify results", "status": "in_progress"}
+    ],
+    "complete": false
+  }
+}
+```
+
+同会话、同 Core 实例内按十进制无符号整数比较 `revision`。拒绝旧快照。清空时事件和历史明确发送 `plan: null`，终态为兼容旧客户端保留空清单。重连、丢帧或实例变化时重新读取历史。旧服务没有版本时沿用工具回执和终态。显示编号从 1 开始。工具 `item_index` 仍按存储顺序从 0 开始，不能用显示编号减一替代。
+
+Compare the decimal string `revision` numerically only within one session and Core instance. Ignore stale snapshots. On clear, events and history carry `plan: null` and the terminal summary retains an empty list for legacy clients. Refresh history after reconnect, frame loss or an instance change. Legacy servers fall back to tool receipts and terminal summaries. Display numbers start at one. Tool `item_index` uses zero-based storage order, which can differ from display order.
+
+[协议 / Protocol](../../shared/protocol/src/plan.rs) · [双通道验证 / Dual transport QA](../../qa/session_plan/live.py)
 
 ### Chat queued drafts / Chat 排队草稿
 

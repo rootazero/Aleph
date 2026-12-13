@@ -81,6 +81,7 @@ export function createChatSends(generation: () => number, connected: () => boole
 }
 
 export type ConnectionState = {
+  live_events?: boolean;
   native_browser_workspace?: true;
   workspace_tray?: true;
   state: "connecting" | "connected" | "disconnected" | "unavailable";

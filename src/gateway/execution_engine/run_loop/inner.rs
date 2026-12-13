@@ -1317,9 +1317,8 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             )
             .with_session_mode(session_mode)
             .with_remote_clarification(chat_cancellation);
-            #[cfg(target_os = "linux")]
             let tool_service = tool_service.with_paired_shell(
-                super::super::shell_effect::PairedShellRoute::for_turn(request, agent.clone()),
+                super::super::shell_authority::PairedShellRoute::for_turn(request, agent.clone()),
             );
             let tool_service: Arc<dyn crate::tools::service::ToolService> =
                 if decision.presentation.includes_code_tools() {

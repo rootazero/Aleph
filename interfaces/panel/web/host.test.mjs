@@ -273,10 +273,15 @@ test("first_frame_is_hello", async () => {
   assert.deepEqual(events.at(-1), {
     name: "aleph.connection",
     data: { state: "connected", endpoint: "https://aleph.test:18790", subject: "0123abcd", pairing: false,
-      voice_binding: "web-v1-x", workspace_tray: true, can_disconnect: true },
+      voice_binding: "web-v1-x", live_events: true, workspace_tray: true, can_disconnect: true },
   });
   socket().close();
   assert.equal((await host.call("aleph.connection")).workspace_tray, undefined);
+  assert.equal((await host.call("aleph.connection")).live_events, undefined);
+  await host.call("aleph.connect", null);
+  socket().open();
+  socket().reply(hello(1, []));
+  assert.equal((await host.call("aleph.connection")).live_events, false);
 });
 
 test("conversation download saves the returned file only on the current connection", async () => {

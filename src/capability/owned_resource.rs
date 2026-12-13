@@ -19,12 +19,14 @@ pub(crate) fn canonical_schema_fingerprint(schema: &Value) -> [u8; 32] {
 pub(crate) enum ResourceAudience {
     Operator,
     Member,
+    MemberAndOperator,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ResourceOrder {
     Network,
     Authorization,
+    SessionPlan,
     Search,
     ChannelInstance,
     ChannelService,

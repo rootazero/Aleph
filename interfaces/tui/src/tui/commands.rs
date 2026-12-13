@@ -556,13 +556,27 @@ pub(super) async fn execute_local_command(
         LocalCommand::Context => execute_context(state, client).await,
         LocalCommand::Todo => {
             state.tasks_panel_visible = !state.tasks_panel_visible;
-            let notice = match (state.tasks_panel_visible, &state.plan) {
+            let notice = match (state.tasks_panel_visible, state.plan.snapshot()) {
                 (true, Some(plan)) if plan.has_content() => "Tasks panel shown.",
                 (true, _) => "Tasks panel shown (it appears once this conversation has a plan).",
                 (false, _) => "Tasks panel hidden. /todo to bring it back.",
             };
             state.add_system_message(notice.to_string());
         }
+        LocalCommand::TodoExpand(expanded) => {
+            state.tasks_panel_visible = true;
+            state.tasks_panel.expand(expanded);
+        }
+        LocalCommand::TodoScroll(delta) => state.tasks_panel.scroll(delta),
+        LocalCommand::TodoRetry => {
+            if state.plan_subscription == Some(false) {
+                state.plan_subscription = None;
+            }
+            if !state.resume_deleted_plan() && state.plan_subscription.is_some() {
+                state.plan_lost();
+            }
+        }
+        LocalCommand::TodoHelp => state.add_system_message("Usage: /todo [expand|collapse|next|prev|retry]".into()),
         LocalCommand::Theme { name } => execute_theme(state, name.as_deref()),
         LocalCommand::Browser { resource_id } => {
             execute_browser(state, client, &resource_id).await;
@@ -1401,11 +1415,10 @@ pub(super) async fn acquire_session_snapshot(
     key: String,
     generation: u64,
     session_options_revision: u64,
-) -> Result<SessionAcquisition, String> {
+) -> CliResult<SessionAcquisition> {
     let history: Value = client
         .call("chat.history", Some(json!({ "session_key": key })))
-        .await
-        .map_err(|e| e.to_string())?;
+        .await?;
     let active_run = active_run_from_history(&history)
         .flatten()
         .map(|active| active.run_id);
@@ -1574,26 +1587,6 @@ fn apply_history_settings(state: &mut AppState, result: &Value, options_are_curr
              showing install defaults."
                 .to_string(),
         ),
-    }
-
-    // The conversation's execution list — the disk markdown is the truth the
-    // model, the prompt layer and the stop guard all read, and this field is
-    // its only cold-load carrier. A THREE-state read (the same one the Panel
-    // does): absent = older gateway, learn nothing; `null` = asked and
-    // answered, no plan; object = the plan. Collapsing absent into "no plan"
-    // would clear a checklist on the say-so of a server that never spoke.
-    match result.get("plan") {
-        None => {}
-        Some(Value::Null) => state.plan = None,
-        Some(v) => {
-            // Unreadable is "I have no answer", not "there is none" — the
-            // failed parse keeps whatever this screen already knew.
-            if let Ok(plan) =
-                serde_json::from_value::<aleph_protocol::plan::PlanSnapshot>(v.clone())
-            {
-                state.plan = Some(plan);
-            }
-        }
     }
 
     // Which run — if any — is in flight on this session right now.

@@ -1,5 +1,7 @@
 pub mod cgroup_v2;
 pub mod driver;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod git;
 pub mod live_tail;
 pub mod managed;
 pub mod platforms;

@@ -5,8 +5,8 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use aleph_protocol::terminal_provider::TERMINAL_PROVIDER_PROTOCOL;
+use ring::digest::{Context, SHA256};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 const METADATA_LIMIT: u64 = 4096;
 const REVISION_LIMIT: usize = 128;
@@ -460,7 +460,7 @@ fn decode_digest(hash: &str) -> Result<[u8; 32], ProviderInstallError> {
 
 fn verify_executable(entry: &VerifiedEntry, digest: [u8; 32]) -> Result<(), ProviderInstallError> {
     platform::validate_executable(&entry.file).map_err(|error| path_error(&entry.path, error))?;
-    let mut hasher = Sha256::new();
+    let mut hasher = Context::new(&SHA256);
     let mut bytes = BufReader::new(&entry.file);
     loop {
         let chunk = bytes
@@ -473,7 +473,7 @@ fn verify_executable(entry: &VerifiedEntry, digest: [u8; 32]) -> Result<(), Prov
         let length = chunk.len();
         bytes.consume(length);
     }
-    if hasher.finalize().as_slice() != digest {
+    if hasher.finish().as_ref() != digest {
         return Err(ProviderInstallError::Digest);
     }
     Ok(())
@@ -585,6 +585,7 @@ impl VerifiedEntry {
 #[cfg(all(test, unix))]
 mod computer_use_tests {
     use super::*;
+    use sha2::{Digest, Sha256};
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -603,11 +604,12 @@ mod computer_use_tests {
         .unwrap();
         let executable = directory.join("aleph-computer-use-provider");
         let helper = directory.join("AlephBridge");
+        let mut payload = vec![0x5a; 256 * 1024 + 1];
         for file in [&executable, &helper] {
-            fs::write(file, b"native executable").unwrap();
+            fs::write(file, &payload).unwrap();
             fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let digest = hex::encode(Sha256::digest(b"native executable"));
+        let digest = hex::encode(Sha256::digest(&payload));
         let mut manifest = serde_json::json!({
             "revision": revision,
             "platform": platform_id(),
@@ -642,7 +644,9 @@ mod computer_use_tests {
         } else {
             executable
         };
-        fs::write(tampered, b"tampered").unwrap();
+        // A same-size replacement must fail even when only the last byte changed.
+        *payload.last_mut().unwrap() ^= 1;
+        fs::write(tampered, payload).unwrap();
         assert!(matches!(
             resolve_computer_use_provider(&server, Some(revision)),
             Err(ProviderInstallError::Digest)

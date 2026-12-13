@@ -185,12 +185,7 @@ pub(crate) async fn retire_side_session_now(
         }
     };
 
-    // 2. The execution plan keyed to the side session, for the same reason
-    //    `SessionManager::delete_session` purges it: it is keyed by the session
-    //    string, so a later session under this key would inherit it.
-    crate::builtin_tools::scratchpad_registry::purge_session_scratchpad(&side_str).await;
-
-    // 3. The row, which carries the incremental seed cursor.
+    // 2–3. Both backends unbind the plan before removing the row and seed cursor.
     match store.delete_session(&side).await {
         Ok(result) if !result.deleted && retired == 0 => {
             // The overwhelmingly common case: this conversation never asked a

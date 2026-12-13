@@ -11,7 +11,23 @@ use tokio_util::sync::CancellationToken;
 use super::SandboxError;
 
 #[cfg(target_os = "linux")]
-use super::shell_input::{ShellEffectDenied, ShellEffectResult, ShellInputAction, ShellPipe};
+use super::shell_input::{ShellEffectResult, ShellInputAction, ShellPipe};
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ShellEffectDenied {
+    Busy,
+    Stale,
+    Expired,
+    NotWritable,
+    TooLarge,
+    Backpressure,
+    ReaderGone,
+    UnverifiedPolicy,
+    PolicyBlocked,
+    ApprovalRequired,
+    #[cfg(target_os = "linux")]
+    JournalUnavailable,
+}
 
 #[derive(Default)]
 struct ShellFence {
@@ -49,6 +65,22 @@ impl ShellLifecycle {
             .unwrap_or_else(|err| err.into_inner());
         self.cancel.cancel();
         fence.discard_input();
+    }
+
+    pub(crate) fn with_live_shell<T>(
+        &self,
+        effect: impl FnOnce() -> Result<T, ShellEffectDenied>,
+    ) -> Result<T, ShellEffectDenied> {
+        let _fence = self
+            .spawn_fence
+            .try_lock()
+            .map_err(|_| ShellEffectDenied::Busy)?;
+        if self.cancellation_requested()
+            || !matches!(self.phase.load(Ordering::Acquire), PREPARING | RUNNING)
+        {
+            return Err(ShellEffectDenied::Stale);
+        }
+        effect()
     }
 
     pub(crate) fn cancellation_requested(&self) -> bool {

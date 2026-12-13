@@ -14,12 +14,10 @@ use crate::gateway::session_store::{RunBill, SessionStore, StampOutcome};
 use crate::sync_primitives::Arc;
 
 pub(crate) mod meta;
-#[cfg(target_os = "linux")]
 mod shell_session;
 mod transcript_index;
 #[cfg(test)]
 mod transcript_index_tests;
-#[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub use shell_session::{ShellSessionGuard, ShellSessionIdentity};
 
@@ -704,7 +702,10 @@ fn new_session_meta(
 
 #[async_trait]
 impl SessionStore for FileSessionStore {
-    #[cfg(target_os = "linux")]
+    fn supports_shell_session_guard(&self) -> bool {
+        true
+    }
+
     async fn prepare_shell_session(
         &self,
         key: &SessionKey,
@@ -832,6 +833,13 @@ impl SessionStore for FileSessionStore {
 
     async fn delete_session(&self, key: &SessionKey) -> Result<DeleteResult, SessionStoreError> {
         let key_str = key.to_key_string();
+        // Keep the key reserved until the archive move completes.
+        let mut scratchpad =
+            crate::builtin_tools::scratchpad_registry::prepare_session_deletion(&key_str)
+                .await
+                .map_err(|e| {
+                    SessionStoreError::DatabaseError(format!("Failed to unbind scratchpad: {e}"))
+                })?;
         let mut permit = self.metadata_locks.acquire(&key_str).await;
         self.transcript_indexes.invalidate(&key_str);
         let dir = self.session_dir(&key_str);
@@ -869,13 +877,17 @@ impl SessionStore for FileSessionStore {
             let target = archive_dir.clone();
             // A blocking rename can outlive the RPC future. The closure owns
             // the permit until the filesystem operation has actually returned.
-            let (held, renamed) = tokio::task::spawn_blocking(move || {
+            let (held, reserved, renamed) = tokio::task::spawn_blocking(move || {
                 let renamed = std::fs::rename(source, target);
-                (permit, renamed)
+                if renamed.is_ok() {
+                    scratchpad.commit_blocking();
+                }
+                (permit, scratchpad, renamed)
             })
             .await
             .map_err(|e| SessionStoreError::DatabaseError(format!("Archive rename task: {e}")))?;
             permit = held;
+            scratchpad = reserved;
             match renamed {
                 Ok(()) => break,
                 Err(error) => match archive_rename_failure(&error, archive_dir.exists()) {
@@ -3016,7 +3028,6 @@ mod archive_tests {
         assert!(recreated.existing().is_some());
     }
 
-    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn shell_session_witness_rechecks_metadata_and_rejects_a_recreated_key() {
         let dir = tempfile::tempdir().unwrap();
@@ -3039,7 +3050,11 @@ mod archive_tests {
             .await
             .unwrap()
             .is_none());
-        drop(guard);
+        let (prepared, ()) = tokio::join!(biased;
+            store.prepare_shell_session(&key, Some(&identity)),
+            async move {tokio::task::yield_now().await; drop(guard);}
+        );
+        assert!(prepared.unwrap().is_some());
 
         assert!(store
             .prepare_shell_session(&key, Some(&identity))

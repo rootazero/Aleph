@@ -395,15 +395,15 @@ fn stored_exec_tier(
 /// Re-derive `bash` permission from the live paired route's guarded facts.
 /// A request tier, channel overlay, skill grant, or plan handoff is not a
 /// durable authority for delivery. The caller excludes those route shapes.
-#[cfg(target_os = "linux")]
 pub(super) fn paired_shell_permission(
     config: &crate::Config,
     session: &crate::gateway::session_store::types::SessionMetadata,
     agent: &AgentInstance,
     role: crate::gateway::security::store::UserRole,
-) -> Result<crate::extension::PermissionAction, crate::sandbox::shell_input::ShellEffectDenied> {
+) -> Result<crate::extension::PermissionAction, crate::sandbox::shell_lifecycle::ShellEffectDenied>
+{
     use crate::config::types::policies::effective_permission;
-    use crate::sandbox::shell_input::ShellEffectDenied;
+    use crate::sandbox::shell_lifecycle::ShellEffectDenied;
 
     let stored = stored_exec_tier(session).map_err(|_| ShellEffectDenied::Stale)?;
     let tier = resolve_exec_tier(

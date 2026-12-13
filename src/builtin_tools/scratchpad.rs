@@ -157,21 +157,16 @@ impl PlanItemArg {
 /// the model sees the demoted glyph in the very next echo.) Claiming positionally
 /// makes N same-text items map one-to-one in order.
 fn resolve_plan_items(args: &[PlanItemArg], current: &[PlanItem]) -> Vec<PlanItem> {
-    let mut claimed = vec![false; current.len()];
+    let mut matching = PlanItem::matching_prior(current);
     args.iter()
         .map(|arg| {
-            let text = arg.text().trim().to_string();
-            let status = arg.explicit_status().unwrap_or_else(|| {
-                current
-                    .iter()
-                    .enumerate()
-                    .find(|(i, existing)| !claimed[*i] && existing.text == text)
-                    .map_or(PlanItemStatus::Pending, |(i, existing)| {
-                        claimed[i] = true;
-                        existing.status
-                    })
-            });
-            PlanItem { text, status }
+            let text = arg.text().trim();
+            let (number, status) = matching(text, arg.explicit_status());
+            PlanItem {
+                text: text.into(),
+                number,
+                status,
+            }
         })
         .collect()
 }
@@ -196,6 +191,7 @@ pub fn plan_snapshot_dto(s: &ScratchpadSnapshot) -> PlanSnapshotDto {
             .items
             .iter()
             .map(|i| PlanItemDto {
+                number: i.number,
                 text: i.text.clone(),
                 status: i.status.into(),
             })
@@ -204,44 +200,21 @@ pub fn plan_snapshot_dto(s: &ScratchpadSnapshot) -> PlanSnapshotDto {
     }
 }
 
-/// Resolve the execution list a session is currently writing to.
-///
-/// **The single "session → plan" resolution point.** Three surfaces need this
-/// answer and they must not each derive it: the prompt layer
-/// (`harness_bridge::context_blocks::active_execution_plan`), the stop guard
-/// (`ScratchpadGoalVerifier`, which additionally needs the raw snapshot for its
-/// veto text), and `chat.history`, which hands the durable list to a client
-/// that just attached. Registry → manager → parse, once.
-///
-/// `None` when the session never bound a scratchpad, the file is gone, or it
-/// cannot be read. Fail-soft on I/O for the same reason the verifier is: a
-/// transient read error must never wedge prompt assembly or a history fetch.
+/// Prompt assembly and the stop guard remain best-effort on I/O errors.
 pub async fn session_plan(session_key: &str) -> Option<ScratchpadSnapshot> {
-    let project_id = scratchpad_registry::active(session_key)?;
-    // The real session key, not a literal: `ScratchpadManager` stamps it into
-    // the file's `_Session:` line on any write, and a reader that passes a
-    // stand-in is one refactor away from becoming a writer that stamps it.
-    let manager = ScratchpadManager::new(&project_id, session_key);
-    if !manager.exists() {
-        return None;
-    }
-    manager.snapshot().await.ok()
+    let _guards = scratchpad_registry::lock(session_key, None).await;
+    read_bound(session_key).await.ok().flatten()
 }
 
-/// [`session_plan`] projected onto the wire shape, for renderers.
-///
-/// Returns `None` for an inert list (no objective *and* no items) so a caller
-/// that hydrates a widget from this never blanks one it did not produce —
-/// the same rule the tool's own read-shaped actions follow.
-pub async fn session_plan_snapshot(session_key: &str) -> Option<PlanSnapshotDto> {
-    let snap = session_plan(session_key).await?;
-    if snap.objective.is_none() && snap.items.is_empty() {
-        return None;
-    }
-    Some(plan_snapshot_dto(&snap))
+/// Read under the session and project guards. A missing bound file is an error.
+async fn read_bound(session: &str) -> Result<Option<ScratchpadSnapshot>> {
+    let Some(project) = scratchpad_registry::active(session) else {
+        return Ok(None);
+    };
+    let content = ScratchpadManager::new(&project, session).read().await?;
+    ScratchpadManager::decode(&content).map(Some)
 }
 
-/// Arguments for the scratchpad tool
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ScratchpadArgs {
     /// Project identifier (AI-assigned name). Optional — when omitted, the
@@ -290,6 +263,8 @@ pub struct ScratchpadOutput {
     /// Structured plan snapshot for the Panel Todo widget (mutating actions only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<PlanSnapshotDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_stamp: Option<aleph_protocol::plan::PlanStamp>,
     /// `request_approval` only: what the human decided —
     /// `approved` / `revise` / `rejected` / `timeout` / `cancelled`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -418,6 +393,7 @@ pub struct ScratchpadTool {
     /// execution list at stop time. `None` → registry binding is skipped
     /// (scratchpad still works; the hook simply stays dormant).
     session_key: Option<Arc<RwLock<String>>>,
+    event_bus: Option<Arc<crate::gateway::GatewayEventBus>>,
     /// Handles for [`ScratchpadAction::RequestApproval`]. `None` → the action
     /// reports that no human gate is wired rather than pretending to ask,
     /// which is the same shape as the headless refusal one layer down.
@@ -435,6 +411,7 @@ impl ScratchpadTool {
     pub const fn new() -> Self {
         Self {
             session_key: None,
+            event_bus: None,
             clarification: None,
             session_store: None,
         }
@@ -487,6 +464,14 @@ impl ScratchpadTool {
     /// process-global and rewritten at every run start, so a concurrent run
     /// of another agent can overwrite it mid-turn and the registry would
     /// bind the project to the wrong session.
+    pub(crate) fn with_event_bus(
+        mut self,
+        bus: Option<Arc<crate::gateway::GatewayEventBus>>,
+    ) -> Self {
+        self.event_bus = bus;
+        self
+    }
+
     async fn current_session_key(&self) -> String {
         if let Some(sk) = crate::tools::turn_context::current_session_key() {
             return sk;
@@ -498,44 +483,8 @@ impl ScratchpadTool {
     }
 }
 
-/// Panel-facing DTO only, with no model-facing echo — for the read-shaped
-/// actions whose `content` is already the raw markdown. Fail-soft to `None`;
-/// an empty plan yields `None` so a read never blanks a widget it did not
-/// produce.
-async fn plan_snapshot(manager: &ScratchpadManager) -> Option<PlanSnapshotDto> {
-    let snap = manager.snapshot().await.ok()?;
-    if snap.objective.is_none() && snap.items.is_empty() {
-        return None;
-    }
-    Some(plan_snapshot_dto(&snap))
-}
-
-/// Read the scratchpad once and produce BOTH the model-facing progress echo
-/// and the Panel-facing structured DTO, so the two never drift. Fail-soft:
-/// `(None, None)` on any read error rather than failing the op.
-///
-/// When the action just finished the objective (every box `[x]`), the echo
-/// becomes a wrap-up completion summary instead of the in-progress checklist —
-/// closing the goal-loop with hermes-agent `mark_done` parity. The summary is
-/// structural (the model's own checkboxes), so the model stays sovereign over
-/// completion (R7); the progress sink mirrors it to the user channel (R5).
-///
-/// Unbounded by design — this is a tool result, one message the model asked
-/// for, backstopped by the generic tool-output budget. The prompt-resident copy
-/// is the one that has to be capped; see `render_progress_bounded`.
-async fn progress_parts(manager: &ScratchpadManager) -> (Option<String>, Option<PlanSnapshotDto>) {
-    match manager.snapshot().await {
-        Ok(s) => {
-            let text = if s.is_objective_complete() {
-                s.render_completion()
-            } else {
-                s.render_progress()
-            };
-            (Some(text), Some(plan_snapshot_dto(&s)))
-        }
-        Err(_) => (None, None),
-    }
-}
+mod commit;
+pub(crate) mod version;
 
 #[async_trait]
 impl AlephTool for ScratchpadTool {
@@ -552,7 +501,7 @@ impl AlephTool for ScratchpadTool {
          step's wording send {text, status} to carry its status over. Exactly \
          one step may be in_progress. \
          action='start_item' / 'complete_item' (0-based item_index) move a \
-         single step and echo the updated list back to you. \
+         single step and echo the updated list back to you. Use the list order, not display numbers. \
          action='request_approval' shows the saved plan to the user and waits; \
          verdict in `decision`/`feedback`. Use before expensive or \
          irreversible work. The scratchpad persists across sessions. While an objective is set and plan items \
@@ -564,246 +513,7 @@ impl AlephTool for ScratchpadTool {
     type Output = ScratchpadOutput;
 
     async fn call(&self, args: Self::Args) -> Result<Self::Output> {
-        // Resolve the effective project id: explicit, else derive from the
-        // live chat session so single-chat todos need no project name.
-        let session_key = self.current_session_key().await;
-        let (project_id, explicit) = match args.project_id.clone() {
-            Some(p) if !p.trim().is_empty() => (p, true),
-            _ => (derive_default_project_id(&session_key), false),
-        };
-
-        info!(
-            project_id = %project_id,
-            action = %args.action,
-            "Scratchpad operation requested"
-        );
-
-        // Validate project_id to prevent path traversal (applies to explicit ids;
-        // derived ids are pre-sanitized and always pass).
-        if project_id.contains("..")
-            || project_id.contains('/')
-            || project_id.contains('\\')
-            || project_id.contains('\0')
-            || project_id.starts_with('.')
-        {
-            return Err(crate::error::AlephError::tool(
-                "Invalid project_id: must not contain path separators, '..', null bytes, or start with '.'".to_string(),
-            ));
-        }
-
-        // Multi-user namespacing (round-5 ⑤, product decision — previously
-        // the answer was given by accident): an EXPLICIT project_id is
-        // model-chosen and used to resolve against one flat, install-global
-        // directory, so any principal could name — and read — another's
-        // named scratchpad. Explicit ids are now namespaced by the asking
-        // actor: the owner (and caller-less legacy paths) keep the flat path
-        // byte-identically, every other principal gets `<id>__<actor>`, the
-        // memory-partition suffix shape. Derived ids need no suffix: they
-        // come from the session key, which already separates personal
-        // sessions, and deliberately shares a room's — matching the room's
-        // shared memory partition.
-        let project_id = if explicit {
-            namespace_explicit_project_id(&project_id)
-        } else {
-            project_id
-        };
-
-        // Registry binding (unchanged semantics, now keyed on resolved id).
-        // BT-D-R4-12: previously this updated the registry BEFORE the file
-        // operation ran. A failed write (disk full, permission denied,
-        // concurrent removal) would leave the registry pointing at a
-        // project whose scratchpad does not exist on disk, and the next
-        // Read or Plan lookup would silently resolve to a missing file.
-        // Capture the intended binding here and only commit it after the
-        // action match returns Ok.
-        let mut pending_registry_bind: Option<(String, String)> = None;
-        if !session_key.is_empty() {
-            match args.action {
-                ScratchpadAction::Read => {}
-                ScratchpadAction::Clear => scratchpad_registry::clear(&session_key),
-                _ => pending_registry_bind = Some((session_key.clone(), project_id.clone())),
-            }
-        }
-
-        // The `_Session:` line the manager stamps into the file is the plan's
-        // only record of who owns it. Passing a literal made every plan on
-        // disk claim the same fictional owner ("tool"), so a plan file could
-        // not name the conversation it belongs to. The live session key is
-        // already resolved above — hand it the real one.
-        let manager = ScratchpadManager::new(&project_id, &session_key);
-
-        // The action match below may return early via `?`. A guard type
-        // would be more idiomatic, but a one-call `pending_registry_bind`
-        // commit at the successful exit keeps the diff local and avoids
-        // a new struct.
-        let result = match args.action {
-            ScratchpadAction::Initialize => {
-                let existed = manager.exists();
-                if !existed {
-                    manager.initialize(args.value.as_deref()).await?;
-                }
-                let content = manager.read().await?;
-                Ok(ScratchpadOutput {
-                    success: true,
-                    message: if existed {
-                        "Scratchpad already exists, returning current content".to_string()
-                    } else {
-                        "Scratchpad initialized".to_string()
-                    },
-                    content: Some(content),
-                    progress: None,
-                    // Read-shaped actions carry the snapshot too, so the Panel
-                    // Todo widget rehydrates on reconnect / a fresh session
-                    // attaching to an existing project — it used to stay hidden
-                    // until the next mutating call.
-                    snapshot: plan_snapshot(&manager).await,
-                    decision: None,
-                    feedback: None,
-                })
-            }
-
-            ScratchpadAction::Read => {
-                if !manager.exists() {
-                    return Ok(ScratchpadOutput {
-                        success: true,
-                        message: "No scratchpad exists for this project".to_string(),
-                        content: None,
-                        progress: None,
-                        snapshot: None,
-                        decision: None,
-                        feedback: None,
-                    });
-                }
-                let content = manager.read().await?;
-                Ok(ScratchpadOutput {
-                    success: true,
-                    message: "Scratchpad content loaded".to_string(),
-                    content: Some(content),
-                    progress: None,
-                    snapshot: plan_snapshot(&manager).await,
-                    decision: None,
-                    feedback: None,
-                })
-            }
-
-            ScratchpadAction::SetObjective => {
-                let value = args.value.unwrap_or_default();
-                manager.set_objective(&value).await?;
-                let (progress, snapshot) = progress_parts(&manager).await;
-                Ok(ScratchpadOutput {
-                    success: true,
-                    message: format!("Objective updated: {value}"),
-                    content: None,
-                    progress,
-                    snapshot,
-                    decision: None,
-                    feedback: None,
-                })
-            }
-
-            ScratchpadAction::SetPlan => {
-                let incoming = args.items.unwrap_or_default();
-                let current = manager.snapshot().await.unwrap_or_default();
-                let items = resolve_plan_items(&incoming, &current.items);
-                let objective = args
-                    .value
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty());
-                let written = manager.set_plan(objective, &items).await?;
-                let (progress, snapshot) = progress_parts(&manager).await;
-                let inert = objective.is_none() && current.objective.is_none() && written > 0;
-                let message = if inert {
-                    format!(
-                        "Plan set with {written} item(s), but no objective is set — so this plan \
-                         is NOT re-surfaced to you next turn and does NOT hold the session open. \
-                         Pass `value` (the objective) on set_plan, or call action='set_objective'."
-                    )
-                } else {
-                    format!("Plan set with {written} item(s)")
-                };
-                Ok(ScratchpadOutput {
-                    success: true,
-                    message,
-                    content: None,
-                    progress,
-                    snapshot,
-                    decision: None,
-                    feedback: None,
-                })
-            }
-
-            ScratchpadAction::StartItem => {
-                let index = require_item_index(args.item_index, "start_item")?;
-                manager.start_item(index).await?;
-                let (progress, snapshot) = progress_parts(&manager).await;
-                Ok(ScratchpadOutput {
-                    success: true,
-                    message: format!("Item {index} marked in progress (current step)"),
-                    content: None,
-                    progress,
-                    snapshot,
-                    decision: None,
-                    feedback: None,
-                })
-            }
-
-            ScratchpadAction::CompleteItem => {
-                let index = require_item_index(args.item_index, "complete_item")?;
-                manager.complete_item(index).await?;
-                let (progress, snapshot) = progress_parts(&manager).await;
-                Ok(ScratchpadOutput {
-                    success: true,
-                    message: format!("Item {index} marked as complete"),
-                    content: None,
-                    progress,
-                    snapshot,
-                    decision: None,
-                    feedback: None,
-                })
-            }
-
-            ScratchpadAction::AppendNote => {
-                let note = args.value.unwrap_or_default();
-                manager.append_note(&note).await?;
-                Ok(ScratchpadOutput {
-                    success: true,
-                    message: "Note appended".to_string(),
-                    content: None,
-                    progress: None,
-                    snapshot: None,
-                    decision: None,
-                    feedback: None,
-                })
-            }
-
-            ScratchpadAction::RequestApproval => {
-                self.request_approval(&manager, args.value.as_deref()).await
-            }
-
-            ScratchpadAction::Clear => {
-                manager.clear().await?;
-                Ok(ScratchpadOutput {
-                    success: true,
-                    message: "Scratchpad cleared".to_string(),
-                    content: None,
-                    progress: None,
-                    snapshot: None,
-                    decision: None,
-                    feedback: None,
-                })
-            }
-        };
-        // BT-D-R4-12: commit the deferred registry binding now that the
-        // file operation completed successfully. If we got here, the
-        // scratchpad file exists (or was just created) for `project_id`,
-        // so the registry can safely point at it. Any error in the action
-        // match above propagated via `?` before reaching this line, so the
-        // binding is only ever written on a verified-Ok path.
-        if let Some((session, project)) = pending_registry_bind {
-            scratchpad_registry::set_active(&session, &project);
-        }
-        result
+        self.commit(args).await
     }
 }
 
@@ -842,11 +552,11 @@ impl ScratchpadTool {
     /// `approved` verdict without one having been chosen off a menu.
     ///
     /// [`ExecTier::Plan`]: crate::config::types::policies::ExecTier::Plan
-    async fn request_approval(
+    async fn approve_snapshot(
         &self,
-        manager: &ScratchpadManager,
+        snapshot: &ScratchpadSnapshot,
         note: Option<&str>,
-    ) -> Result<ScratchpadOutput> {
+    ) -> Result<(String, Option<String>)> {
         use crate::clarification::{
             ClarificationOption, ClarificationQuestion, ClarificationRequest,
         };
@@ -858,7 +568,6 @@ impl ScratchpadTool {
             ));
         };
 
-        let snapshot = manager.snapshot().await?;
         if snapshot.items.is_empty() {
             return Err(crate::error::AlephError::tool(
                 "scratchpad: there is no plan to approve — call action='set_plan' first",
@@ -871,7 +580,7 @@ impl ScratchpadTool {
             .collect();
         let request = ClarificationRequest::new(vec![ClarificationQuestion::select(
             "plan_approval",
-            &render_plan_for_approval(&snapshot, note),
+            &render_plan_for_approval(snapshot, note),
             options,
         )
         .with_header("Plan")])
@@ -889,25 +598,7 @@ impl ScratchpadTool {
             .await
             .map_err(|e| crate::error::AlephError::tool(format!("scratchpad: {e}")))?;
 
-        let (decision, feedback) = verdict_of(&result);
-        // The plan → build handoff. Runs BEFORE the message is built so the
-        // model is told, in the same breath as the verdict, that it may now
-        // act — and runs only for a human `approved` on a turn that actually
-        // has a read-only gate to lift.
-        let handoff = self.release_plan_gate(&decision).await;
-        let message = approval_message(&decision, feedback.as_deref(), handoff.as_deref());
-
-        Ok(ScratchpadOutput {
-            success: true,
-            message,
-            content: None,
-            progress: None,
-            // The reviewed plan itself, so the Panel's todo widget shows
-            // exactly what the verdict was about.
-            snapshot: Some(plan_snapshot_dto(&snapshot)),
-            decision: Some(decision),
-            feedback,
-        })
+        Ok(verdict_of(&result))
     }
 
     /// Turn a human `approved` into the plan → build handoff.
@@ -1131,14 +822,17 @@ mod tests {
             objective: Some("Ship auth".into()),
             items: vec![
                 PlanItem {
+                    number: None,
                     text: "Design".into(),
                     status: PlanItemStatus::Done,
                 },
                 PlanItem {
+                    number: None,
                     text: "Build".into(),
                     status: PlanItemStatus::InProgress,
                 },
                 PlanItem {
+                    number: None,
                     text: "Test".into(),
                     status: PlanItemStatus::Pending,
                 },
@@ -1352,7 +1046,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let manager = ScratchpadManager::with_dir(tmp.path().to_path_buf(), "sess");
         let err = ScratchpadTool::new()
-            .request_approval(&manager, None)
+            .approve_snapshot(&manager.snapshot().await.unwrap(), None)
             .await
             .expect_err("no gate wired must be an error");
         assert!(err.to_string().contains("no human-approval gate"), "{err}");
@@ -1376,7 +1070,7 @@ mod tests {
             .await
             .expect("initialize");
         let err = tool
-            .request_approval(&manager, None)
+            .approve_snapshot(&manager.snapshot().await.unwrap(), None)
             .await
             .expect_err("an empty plan must be refused");
         assert!(err.to_string().contains("no plan to approve"), "{err}");
@@ -1389,14 +1083,17 @@ mod tests {
             objective: Some("Ship auth".into()),
             items: vec![
                 PlanItem {
+                    number: None,
                     text: "Design".into(),
                     status: PlanItemStatus::Done,
                 },
                 PlanItem {
+                    number: None,
                     text: "Build".into(),
                     status: PlanItemStatus::InProgress,
                 },
                 PlanItem {
+                    number: None,
                     text: "Test".into(),
                     status: PlanItemStatus::Pending,
                 },
@@ -1418,6 +1115,7 @@ mod tests {
         let snap = ScratchpadSnapshot {
             objective: Some("X".into()),
             items: vec![PlanItem {
+                number: None,
                 text: "a".into(),
                 status: PlanItemStatus::Done,
             }],
@@ -1472,26 +1170,29 @@ mod tests {
     /// name the conversation it belonged to.
     #[tokio::test]
     async fn plan_file_records_the_owning_session_key() {
-        let _home = crate::utils::paths::IsolatedAlephHome::new();
-        let tool = ScratchpadTool::new().with_session_key_handle(Some(Arc::new(RwLock::new(
-            "agent:main:main:s7".to_string(),
-        ))));
-        let out = tool
-            .call(ScratchpadArgs {
-                project_id: Some("owner-probe".to_string()),
-                action: ScratchpadAction::Initialize,
-                value: Some("Ship auth".to_string()),
-                items: None,
-                item_index: None,
-            })
-            .await
-            .unwrap();
-        let content = out.content.expect("initialize returns content");
-        assert!(
-            content.contains("_Session: agent:main:main:s7_"),
-            "plan file must name its owning session, got:\n{content}"
-        );
-        assert!(!content.contains("_Session: tool_"));
+        admitted("agent:main:main:s7", async {
+            let _home = crate::utils::paths::IsolatedAlephHome::new();
+            let tool = ScratchpadTool::new().with_session_key_handle(Some(Arc::new(RwLock::new(
+                "agent:main:main:s7".to_string(),
+            ))));
+            let out = tool
+                .call(ScratchpadArgs {
+                    project_id: Some("owner-probe".to_string()),
+                    action: ScratchpadAction::Initialize,
+                    value: Some("Ship auth".to_string()),
+                    items: None,
+                    item_index: None,
+                })
+                .await
+                .unwrap();
+            let content = out.content.expect("initialize returns content");
+            assert!(
+                content.contains("_Session: agent:main:main:s7_"),
+                "plan file must name its owning session, got:\n{content}"
+            );
+            assert!(!content.contains("_Session: tool_"));
+        })
+        .await;
     }
 
     fn args(action: ScratchpadAction) -> ScratchpadArgs {
@@ -1513,36 +1214,39 @@ mod tests {
     /// intended step open.
     #[tokio::test]
     async fn an_index_addressed_action_without_an_index_is_refused() {
-        let _home = crate::utils::paths::IsolatedAlephHome::new();
-        let tool = ScratchpadTool::new();
-        tool.call(ScratchpadArgs {
-            value: Some("Ship".into()),
-            items: Some(vec![
-                PlanItemArg::Text("first".into()),
-                PlanItemArg::Text("second".into()),
-            ]),
-            ..args(ScratchpadAction::SetPlan)
-        })
-        .await
-        .unwrap();
+        admitted("agent:index:main", async {
+            let _home = crate::utils::paths::IsolatedAlephHome::new();
+            let tool = ScratchpadTool::new();
+            tool.call(ScratchpadArgs {
+                value: Some("Ship".into()),
+                items: Some(vec![
+                    PlanItemArg::Text("first".into()),
+                    PlanItemArg::Text("second".into()),
+                ]),
+                ..args(ScratchpadAction::SetPlan)
+            })
+            .await
+            .unwrap();
 
-        for action in [ScratchpadAction::StartItem, ScratchpadAction::CompleteItem] {
-            let err = tool.call(args(action)).await.unwrap_err();
+            for action in [ScratchpadAction::StartItem, ScratchpadAction::CompleteItem] {
+                let err = tool.call(args(action)).await.unwrap_err();
+                assert!(
+                    err.to_string().contains("item_index"),
+                    "the refusal must name the missing argument: {err}"
+                );
+            }
+
+            // And nothing was ticked behind the refusal.
+            let snap = session_plan("").await;
+            assert!(snap.is_none(), "no session bound, so no ambient plan");
+            let manager = ScratchpadManager::new("shape-probe", "");
+            let items = manager.snapshot().await.unwrap().items;
             assert!(
-                err.to_string().contains("item_index"),
-                "the refusal must name the missing argument: {err}"
+                items.iter().all(|i| i.status == PlanItemStatus::Pending),
+                "a refused call must not move an item: {items:?}"
             );
-        }
-
-        // And nothing was ticked behind the refusal.
-        let snap = session_plan("").await;
-        assert!(snap.is_none(), "no session bound, so no ambient plan");
-        let manager = ScratchpadManager::new("shape-probe", "");
-        let items = manager.snapshot().await.unwrap().items;
-        assert!(
-            items.iter().all(|i| i.status == PlanItemStatus::Pending),
-            "a refused call must not move an item: {items:?}"
-        );
+        })
+        .await;
     }
 
     /// `content` is the raw markdown, `progress` is the checklist echo. The
@@ -1551,34 +1255,256 @@ mod tests {
     /// `content` would either go unpushed or push a whole markdown file.
     #[tokio::test]
     async fn the_two_output_texts_live_in_their_own_fields() {
+        admitted("agent:echo:main", async {
+            let _home = crate::utils::paths::IsolatedAlephHome::new();
+            let tool = ScratchpadTool::new();
+
+            let mutated = tool
+                .call(ScratchpadArgs {
+                    value: Some("Ship auth".into()),
+                    items: Some(vec![PlanItemArg::Text("Design".into())]),
+                    ..args(ScratchpadAction::SetPlan)
+                })
+                .await
+                .unwrap();
+            assert!(
+                mutated.content.is_none(),
+                "a mutation returns no raw markdown"
+            );
+            let progress = mutated.progress.expect("a mutation echoes the checklist");
+            assert!(progress.contains("Objective: Ship auth"));
+            assert!(progress.contains("- [ ] Design"));
+
+            let read = tool.call(args(ScratchpadAction::Read)).await.unwrap();
+            assert!(
+                read.progress.is_none(),
+                "a read is a pull, not progress — pushing it would dump the file"
+            );
+            let markdown = read.content.expect("a read returns the document");
+            assert!(markdown.starts_with("# Current Task"));
+            // Both shapes still carry the structured snapshot the Panel reads.
+            assert!(read.snapshot.is_some() && mutated.snapshot.is_some());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn plan_history_matches_commit() {
+        use crate::gateway::{GatewayEventBus, GatewayEventFrame};
+        use ScratchpadAction::*;
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let session = "agent:history:main:s1";
+        let bus = Arc::new(GatewayEventBus::new());
+        let mut events = bus.subscribe_typed();
+        let tool = ScratchpadTool::new().with_event_bus(Some(bus));
+        let call = |action| {
+            tool.call(ScratchpadArgs {
+                project_id: None,
+                value: Some("Ship".into()),
+                items: Some(vec![PlanItemArg::Text("A".into())]),
+                ..args(action)
+            })
+        };
+        admitted(session, async {
+            let output = call(SetPlan).await.unwrap();
+            let GatewayEventFrame::PlanChanged(change) = events.try_recv().unwrap() else {
+                panic!("unexpected frame")
+            };
+            assert_eq!(version::read_committed(session).await.unwrap(), change);
+            assert_eq!(Some(change.plan_stamp.clone()), output.plan_stamp);
+            assert_eq!(change.plan, output.snapshot);
+            for action in [Read, AppendNote, SetPlan] {
+                call(action).await.unwrap();
+            }
+            assert!(events.try_recv().is_err());
+            let clear = call(Clear).await.unwrap();
+            let GatewayEventFrame::PlanChanged(empty) = events.try_recv().unwrap() else {
+                panic!("unexpected frame")
+            };
+            assert_eq!(empty.plan, None);
+            assert_eq!(Some(empty.plan_stamp.clone()), clear.plan_stamp);
+            assert_eq!(empty.plan_stamp.revision, change.plan_stamp.revision + 1);
+            assert_eq!(version::read_committed(session).await.unwrap(), empty);
+            let rebound = call(AppendNote).await.unwrap();
+            let GatewayEventFrame::PlanChanged(bound) = events.try_recv().unwrap() else {
+                panic!("expected binding change")
+            };
+            assert_eq!(bound.plan, None);
+            assert_eq!(rebound.snapshot, Some(Default::default()));
+            assert_eq!(rebound.plan_stamp, Some(bound.plan_stamp));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn same_file_concurrent_edits() {
         let _home = crate::utils::paths::IsolatedAlephHome::new();
         let tool = ScratchpadTool::new();
-
-        let mutated = tool
-            .call(ScratchpadArgs {
-                value: Some("Ship auth".into()),
-                items: Some(vec![PlanItemArg::Text("Design".into())]),
+        let (first, second) = ("agent:concurrent:main:s1", "agent:concurrent:main:s2");
+        admitted(
+            first,
+            tool.call(ScratchpadArgs {
+                value: Some("Ship".into()),
+                items: Some(vec![
+                    PlanItemArg::Text("A".into()),
+                    PlanItemArg::Text("B".into()),
+                ]),
                 ..args(ScratchpadAction::SetPlan)
+            }),
+        )
+        .await
+        .unwrap();
+        let done = |index| {
+            tool.call(ScratchpadArgs {
+                item_index: Some(index),
+                ..args(ScratchpadAction::CompleteItem)
             })
-            .await
-            .unwrap();
-        assert!(
-            mutated.content.is_none(),
-            "a mutation returns no raw markdown"
-        );
-        let progress = mutated.progress.expect("a mutation echoes the checklist");
-        assert!(progress.contains("Objective: Ship auth"));
-        assert!(progress.contains("- [ ] Design"));
+        };
+        let (a, b) = tokio::join!(admitted(first, done(0)), admitted(second, done(1)));
+        let mut counts = [
+            a.unwrap().snapshot.unwrap().done_count(),
+            b.unwrap().snapshot.unwrap().done_count(),
+        ];
+        counts.sort_unstable();
+        assert_eq!(counts, [1, 2]);
+        for session in [first, second] {
+            assert_eq!(
+                version::read_committed(session)
+                    .await
+                    .unwrap()
+                    .plan
+                    .unwrap()
+                    .done_count(),
+                2
+            );
+            scratchpad_registry::clear(session);
+        }
+    }
 
-        let read = tool.call(args(ScratchpadAction::Read)).await.unwrap();
-        assert!(
-            read.progress.is_none(),
-            "a read is a pull, not progress — pushing it would dump the file"
+    #[test]
+    fn explicit_edit_preserves_legacy_inheritance_and_duplicate_numbering() {
+        let mut old = [PlanItem::pending("A"), PlanItem::pending("A")];
+        old[0].status = PlanItemStatus::Done;
+        old[0].number = std::num::NonZeroU32::new(4);
+        old[1].number = std::num::NonZeroU32::new(7);
+        let items = resolve_plan_items(
+            &[
+                PlanItemArg::Detailed {
+                    text: "A".into(),
+                    status: Some(PlanItemStatusArg::InProgress),
+                },
+                PlanItemArg::Text(" A ".into()),
+            ],
+            &old,
         );
-        let markdown = read.content.expect("a read returns the document");
-        assert!(markdown.starts_with("# Current Task"));
-        // Both shapes still carry the structured snapshot the Panel reads.
-        assert!(read.snapshot.is_some() && mutated.snapshot.is_some());
+        assert!(items[0].is_in_progress());
+        assert_eq!(items[1].status, PlanItemStatus::Done);
+        assert_eq!(items[0].number, old[0].number);
+        assert_eq!(items[1].number, old[1].number);
+    }
+
+    #[tokio::test]
+    async fn plan_deleted_session_never_reuses_revisions_even_after_clear() {
+        let session = "agent:revision:main:s1";
+        let restored = version::stamp(session);
+        version::forget(session);
+        assert!(version::stamp(session).revision > restored.revision);
+        version::record(None, session, None).unwrap();
+        let old = version::stamp(session);
+        drop(
+            scratchpad_registry::prepare_session_deletion(session)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(version::stamp(session), old);
+        scratchpad_registry::prepare_session_deletion(session)
+            .await
+            .unwrap()
+            .commit_blocking();
+        let fresh = version::stamp(session);
+        assert!(fresh.revision > old.revision);
+        version::record(None, session, None).unwrap();
+        assert!(version::stamp(session).revision > fresh.revision);
+        version::forget(session);
+    }
+
+    async fn admitted<T>(session: &str, f: impl std::future::Future<Output = T>) -> T {
+        use crate::tools::turn_context::{TurnContext, TURN_CONTEXT};
+        TURN_CONTEXT
+            .scope(
+                TurnContext {
+                    session_key: crate::routing::session_key::SessionKey::parse(session).unwrap(),
+                    run_id: "scratchpad-test".into(),
+                    channel_id: String::new(),
+                    conversation_id: String::new(),
+                    caller_role: None,
+                    channel_tool_permissions: None,
+                    unattended: false,
+                    plan_gate: None,
+                    side_question: false,
+                    telecom_authority: None,
+                },
+                f,
+            )
+            .await
+    }
+
+    #[tokio::test]
+    async fn unbound_write_denied_even_with_shared_handle() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let session = "agent:unbound:main";
+        let tool = ScratchpadTool::new()
+            .with_session_key_handle(Some(Arc::new(RwLock::new(session.into()))));
+        use ScratchpadAction::*;
+        for action in [
+            Initialize,
+            SetObjective,
+            SetPlan,
+            StartItem,
+            CompleteItem,
+            AppendNote,
+            Clear,
+            RequestApproval,
+        ] {
+            let input = ScratchpadArgs {
+                value: Some("test".into()),
+                items: Some(vec![PlanItemArg::Text("A".into())]),
+                item_index: Some(0),
+                ..args(action)
+            };
+            assert!(tool
+                .call(input)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("authorized run"));
+            assert_eq!(scratchpad_registry::active(session), None);
+            assert!(!ScratchpadManager::new("shape-probe", session).exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_clear_preserves_session_binding() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let session = "agent:clear-failure:main:s1";
+        let project = derive_default_project_id(session);
+        let path = ScratchpadManager::plan_dir_for(&project);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"not a directory").unwrap();
+        scratchpad_registry::set_active(session, &project);
+        let tool = ScratchpadTool::new()
+            .with_session_key_handle(Some(Arc::new(RwLock::new(session.to_owned()))));
+        admitted(
+            session,
+            tool.call(ScratchpadArgs {
+                project_id: None,
+                ..args(ScratchpadAction::Clear)
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(scratchpad_registry::active(session), Some(project));
+        scratchpad_registry::clear(session);
     }
 
     /// The seam `chat.history` serves: whatever the tool wrote is readable
@@ -1591,35 +1517,44 @@ mod tests {
         let tool = ScratchpadTool::new()
             .with_session_key_handle(Some(Arc::new(RwLock::new(session.to_string()))));
 
-        assert!(
-            session_plan_snapshot(session).await.is_none(),
-            "nothing bound yet"
-        );
+        admitted(session, async {
+            assert!(
+                version::read_committed(session)
+                    .await
+                    .unwrap()
+                    .plan
+                    .is_none(),
+                "nothing bound yet"
+            );
 
-        tool.call(ScratchpadArgs {
-            project_id: None, // derive from the session, the single-chat case
-            action: ScratchpadAction::SetPlan,
-            value: Some("Ship auth".into()),
-            items: Some(vec![
-                PlanItemArg::Detailed {
-                    text: "Design".into(),
-                    status: Some(PlanItemStatusArg::Completed),
-                },
-                PlanItemArg::Text("Build".into()),
-            ]),
-            item_index: None,
-        })
-        .await
-        .unwrap();
-
-        let dto = session_plan_snapshot(session)
+            tool.call(ScratchpadArgs {
+                project_id: None, // derive from the session, the single-chat case
+                action: ScratchpadAction::SetPlan,
+                value: Some("Ship auth".into()),
+                items: Some(vec![
+                    PlanItemArg::Detailed {
+                        text: "Design".into(),
+                        status: Some(PlanItemStatusArg::Completed),
+                    },
+                    PlanItemArg::Text("Build".into()),
+                ]),
+                item_index: None,
+            })
             .await
-            .expect("the durable list is reachable by session key");
-        assert_eq!(dto.objective.as_deref(), Some("Ship auth"));
-        assert_eq!(dto.done_count(), 1);
-        assert_eq!(dto.total(), 2);
-        assert!(!dto.complete);
-        crate::builtin_tools::scratchpad_registry::clear(session);
+            .unwrap();
+
+            let dto = version::read_committed(session)
+                .await
+                .unwrap()
+                .plan
+                .expect("the durable list is reachable by session key");
+            assert_eq!(dto.objective.as_deref(), Some("Ship auth"));
+            assert_eq!(dto.done_count(), 1);
+            assert_eq!(dto.total(), 2);
+            assert!(!dto.complete);
+            crate::builtin_tools::scratchpad_registry::clear(session);
+        })
+        .await;
     }
 
     #[test]
@@ -1739,10 +1674,12 @@ mod tests {
         // must not reset the run's progress.
         let current = vec![
             PlanItem {
+                number: None,
                 text: "Design".into(),
                 status: PlanItemStatus::Done,
             },
             PlanItem {
+                number: None,
                 text: "Build".into(),
                 status: PlanItemStatus::InProgress,
             },
@@ -1765,6 +1702,7 @@ mod tests {
     #[test]
     fn explicit_status_overrides_inheritance() {
         let current = vec![PlanItem {
+            number: None,
             text: "Build".into(),
             status: PlanItemStatus::Done,
         }];
@@ -1782,6 +1720,7 @@ mod tests {
     #[test]
     fn item_text_is_trimmed_so_inheritance_matches() {
         let current = vec![PlanItem {
+            number: None,
             text: "Build".into(),
             status: PlanItemStatus::Done,
         }];
@@ -1837,14 +1776,17 @@ mod tests {
     fn duplicate_texts_inherit_positionally_not_all_from_the_first() {
         let current = vec![
             PlanItem {
+                number: None,
                 text: "Run tests".into(),
                 status: PlanItemStatus::Done,
             },
             PlanItem {
+                number: None,
                 text: "Fix bug".into(),
                 status: PlanItemStatus::Pending,
             },
             PlanItem {
+                number: None,
                 text: "Run tests".into(),
                 status: PlanItemStatus::Pending,
             },
@@ -1873,6 +1815,7 @@ mod tests {
     #[test]
     fn a_reworded_step_starts_pending_and_the_description_says_so() {
         let current = vec![PlanItem {
+            number: None,
             text: "Write migration".into(),
             status: PlanItemStatus::InProgress,
         }];

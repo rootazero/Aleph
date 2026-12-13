@@ -125,6 +125,7 @@ fn default_provider_model(result: &Value) -> Option<String> {
 fn tui_event_subscribe_params() -> Value {
     json!({ "topics": [
         "stream.*",
+        aleph_protocol::plan::PLAN_CHANGED_TOPIC,
         SUBAGENT_TREE_TOPIC,
         BROWSER_LIVE_RESOURCE_TOPIC,
         BROWSER_LIVE_CLOSED_TOPIC,
@@ -296,7 +297,7 @@ pub async fn run(
         );
     }
 
-    let _ = subscribe_tui_events(&client).await;
+    state.plan_subscribed(subscribe_tui_events(&client).await.is_ok());
 
     // 3c. Attach to the named conversation: transcript + the settings that
     // govern it (mode / tier / thinking depth / model / cumulative tokens /
@@ -484,6 +485,89 @@ fn session_options_update_for_session(event: &StreamEvent, state: &mut AppState)
     }
 }
 
+type PlanRead = (rpc_jobs::RpcTag, (u64, u64));
+
+fn finish_history_read(
+    state: &mut AppState,
+    completed: rpc_jobs::RpcResult,
+    plan_read: &mut Option<PlanRead>,
+    session_options_refresh_due: bool,
+) {
+    use aleph_protocol::jsonrpc::{AUTH_REQUIRED, PERMISSION_DENIED, RESOURCE_NOT_FOUND};
+
+    // The loop has checked the connection and session scope. Each read also
+    // has a local generation that can change without switching connections.
+    let ticket = plan_read
+        .take_if(|(tag, _)| tag == &completed.tag)
+        .map(|(_, ticket)| ticket)
+        .filter(|&ticket| Some(ticket) == state.plan_request());
+    let snapshot = completed.tag.method == "session.snapshot";
+    let current = if snapshot {
+        completed.tag.identity == state.transcript_generation.to_string()
+    } else if completed.tag.identity.starts_with("session-options:") {
+        !session_options_refresh_due
+            && completed.tag.identity
+                == format!("session-options:{}", state.session_options_revision)
+    } else {
+        ticket.is_some()
+    };
+    if !current || !state.is_connected {
+        return;
+    }
+
+    let denied = match &completed.result {
+        // The first run can adopt a key before its session row exists.
+        Err(CliError::Rpc {
+            code: RESOURCE_NOT_FOUND,
+            ..
+        }) => !state.session_is_draft || state.plan.snapshot().is_some(),
+        Err(CliError::Rpc {
+            code: PERMISSION_DENIED | AUTH_REQUIRED,
+            ..
+        }) => true,
+        _ => false,
+    };
+    if denied {
+        state.plan_deleted();
+        if snapshot {
+            state.transcript_needs_resync = false;
+            state.add_system_message("This conversation is no longer available.".into());
+        }
+        return;
+    }
+    if let Some(ticket) = ticket {
+        let history = completed.result.as_ref().ok().and_then(|value| {
+            if snapshot {
+                value.get("history")
+            } else {
+                Some(value)
+            }
+        });
+        state.finish_plan_request(ticket, history);
+    }
+    if snapshot {
+        match completed
+            .result
+            .and_then(|v| serde_json::from_value(v).map_err(CliError::from))
+        {
+            Ok(snapshot) => {
+                commands::apply_acquired_session(state, snapshot, AttachMode::Replace);
+            }
+            Err(_) => state.add_system_message(
+                "Conversation recovery failed; keeping the current view and retrying.".into(),
+            ),
+        }
+    } else if ticket.is_none() {
+        if let Some(snapshot) = completed
+            .result
+            .ok()
+            .and_then(commands::session_options_from_history)
+        {
+            state.apply_session_options_snapshot(snapshot);
+        }
+    }
+}
+
 async fn main_loop<'c>(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     state: &mut AppState,
@@ -533,7 +617,7 @@ async fn main_loop<'c>(
     let mut pending_refresh_after = std::time::Instant::now();
     let mut submissions = std::collections::HashMap::<String, interaction::Submission>::new();
     let mut modal_scope: Option<rpc_jobs::RpcScope> = None;
-    let mut event_subscribe_due = false;
+    let mut plan_read: Option<PlanRead> = None;
     let mut side_recovery_due = false;
     let mut rpc_scope = rpc_jobs::RpcScope {
         session_key: state.session_key.clone(),
@@ -728,26 +812,17 @@ async fn main_loop<'c>(
             completed = rpc_jobs.next() => {
                 if completed.tag.scope == rpc_scope {
                     match completed.tag.method {
+                        "events.subscribe" if state.is_connected => state.plan_subscribed(completed.result.is_ok()),
                         "subagent.tree" => {
                             if let (Some(request), Ok(value)) = (children_request.take(), completed.result) {
                                 children_refresh_due |= state.agents.merge_response(&state.session_key, request, value).unwrap_or(false);
                             }
                         }
-                        "chat.history" if completed.tag.identity.starts_with("session-options:") => {
-                            if !session_options_refresh_due && completed.tag.identity == format!("session-options:{}", state.session_options_revision) {
-                                if let Some(snapshot) = completed.result.ok().and_then(commands::session_options_from_history) {
-                                    state.apply_session_options_snapshot(snapshot);
-                                }
+                        "chat.history" | "session.snapshot" => {
+                            if completed.tag.method == "session.snapshot" {
+                                recovery_after = std::time::Instant::now() + Duration::from_secs(5);
                             }
-                        }
-                        "session.snapshot" => {
-                            recovery_after = std::time::Instant::now() + Duration::from_secs(5);
-                            match completed.result.and_then(|v| serde_json::from_value(v).map_err(CliError::from)) {
-                                Ok(snapshot) => {
-                                    commands::apply_acquired_session(state, snapshot, AttachMode::Replace);
-                                }
-                                Err(_) => state.add_system_message("Conversation recovery failed; keeping the current view and retrying.".into()),
-                            }
+                            finish_history_read(state, completed, &mut plan_read, session_options_refresh_due);
                         }
                         "agent.status" => {
                             if let Some(run) = completed.tag.identity.strip_prefix("main:") {
@@ -882,7 +957,16 @@ async fn main_loop<'c>(
                     // was away.
                     state.begin_reattach();
                     state.browser_resources.clear_for_reconnect();
-                    event_subscribe_due = true;
+                    // Topic receivers survive reconnect. Discard the previous socket's
+                    // backlog before subscribing and reading the new baseline.
+                    if let Some(rx) = topic_events.as_mut() {
+                        for _ in 0..rx.len() {
+                            let Ok(queued) = rx.try_recv() else { break };
+                            if queued.topic != aleph_protocol::plan::PLAN_CHANGED_TOPIC {
+                                state.handle_topic_event(&queued.topic, queued.data);
+                            }
+                        }
+                    }
                     side_recovery_due = true;
                     pending_refresh_due = true;
                     children_refresh_due = true;
@@ -907,7 +991,24 @@ async fn main_loop<'c>(
 
         // Recovery is a durable due flag: a full worker queue cannot discard
         // it, and an active run is never spliced with an unwatermarked replay.
+        if plan_read.as_ref().is_some_and(|(tag, ticket)| {
+            tag.scope != rpc_scope || Some(*ticket) != state.plan_request()
+        }) {
+            plan_read = None;
+        }
+        if state.is_connected && state.plan_subscription.is_none() {
+            rpc_jobs.enqueue(
+                client,
+                rpc_jobs::RpcTag {
+                    scope: rpc_scope.clone(),
+                    method: "events.subscribe",
+                    identity: String::new(),
+                },
+                Some(tui_event_subscribe_params()),
+            );
+        }
         if state.transcript_needs_resync
+            && state.plan_subscription.is_some()
             && !state.replaying_trace
             && state.current_run.is_none()
             && !state.session_key.is_empty()
@@ -917,12 +1018,13 @@ async fn main_loop<'c>(
             let key = state.session_key.clone();
             let generation = state.transcript_generation;
             let session_options_revision = state.session_options_revision;
-            rpc_jobs.enqueue_work(
-                rpc_jobs::RpcTag {
-                    scope: rpc_scope.clone(),
-                    method: "session.snapshot",
-                    identity: generation.to_string(),
-                },
+            let tag = rpc_jobs::RpcTag {
+                scope: rpc_scope.clone(),
+                method: "session.snapshot",
+                identity: generation.to_string(),
+            };
+            if rpc_jobs.enqueue_work(
+                tag.clone(),
                 Box::pin(async move {
                     commands::acquire_session_snapshot(
                         client,
@@ -931,10 +1033,30 @@ async fn main_loop<'c>(
                         session_options_revision,
                     )
                     .await
-                    .map_err(CliError::Config)
                     .and_then(|s| serde_json::to_value(s).map_err(CliError::from))
                 }),
-            );
+            ) && plan_read.is_none()
+            {
+                plan_read = state.plan_request().map(|ticket| (tag, ticket));
+            }
+        }
+        // A live run cannot hydrate the transcript. Only read its checklist,
+        // reusing the transcript read above whenever one was just dispatched.
+        if state.is_connected && !state.session_key.is_empty() && plan_read.is_none() {
+            if let Some(ticket) = state.plan_request() {
+                let tag = rpc_jobs::RpcTag {
+                    scope: rpc_scope.clone(),
+                    method: "chat.history",
+                    identity: format!("plan:{}:{}", ticket.0, ticket.1),
+                };
+                if rpc_jobs.enqueue(
+                    client,
+                    tag.clone(),
+                    Some(json!({"session_key":state.session_key, "limit":1})),
+                ) {
+                    plan_read = Some((tag, ticket));
+                }
+            }
         }
         if (pending_refresh_due || state.spinner_frame.is_multiple_of(100))
             && state.is_connected
@@ -1000,19 +1122,6 @@ async fn main_loop<'c>(
                     run_probe_after = std::time::Instant::now() + Duration::from_secs(5);
                 }
             }
-        }
-        if event_subscribe_due
-            && rpc_jobs.enqueue(
-                client,
-                rpc_jobs::RpcTag {
-                    scope: rpc_scope.clone(),
-                    method: "events.subscribe",
-                    identity: String::new(),
-                },
-                Some(tui_event_subscribe_params()),
-            )
-        {
-            event_subscribe_due = false;
         }
 
         // Execute action
@@ -1100,6 +1209,7 @@ async fn main_loop<'c>(
                 let latest_continuity = client.stream_continuity();
                 if latest_continuity != continuity {
                     continuity = latest_continuity;
+                    state.plan_lost();
                     rpc_scope.generation = rpc_scope.generation.wrapping_add(1);
                     state.add_system_message(
                         "Stream continuity changed; recorded conversation and pending requests need recovery.".into()
@@ -1486,6 +1596,7 @@ mod tests {
             tui_event_subscribe_params(),
             serde_json::json!({"topics": [
                 "stream.*",
+                "chat.plan.changed",
                 "run.subagent_tree",
                 "browser.live.resource",
                 "browser.live.closed",
@@ -1640,6 +1751,196 @@ mod reconnect_tests {
             next_backoff(Duration::from_secs(15)),
             Duration::from_secs(15)
         );
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    use aleph_protocol::jsonrpc::{PERMISSION_DENIED, RESOURCE_NOT_FOUND};
+    use rpc_jobs::{RpcResult, RpcScope, RpcTag};
+
+    fn tag(state: &AppState, method: &'static str, identity: String) -> RpcTag {
+        RpcTag {
+            scope: RpcScope {
+                session_key: state.session_key.clone(),
+                generation: 1,
+            },
+            method,
+            identity,
+        }
+    }
+
+    fn denied(tag: RpcTag, code: i32) -> RpcResult {
+        RpcResult {
+            tag,
+            result: Err(CliError::Rpc {
+                code,
+                message: "unavailable".into(),
+                data: None,
+            }),
+        }
+    }
+
+    fn history() -> Value {
+        json!({"plan":{"objective":"ship", "items":[], "complete":false}})
+    }
+
+    fn loaded() -> AppState {
+        let mut state = AppState::new("s".into(), "m".into());
+        state.plan_subscribed(true);
+        state.finish_plan_request(state.plan_request().unwrap(), Some(&history()));
+        assert!(state.plan.snapshot().is_some());
+        state.plan_lost();
+        state
+    }
+
+    #[test]
+    fn tasks_panel_reattaches_after_same_key_is_accepted_again() {
+        let mut state = loaded();
+        let stale = state.plan_request().unwrap();
+        state.plan_deleted();
+        assert_eq!(state.plan_request(), None);
+        state.adopt_canonical_session_key("s");
+        let next = state.plan_request().expect("fresh authorized history");
+        assert_ne!(next.0, stale.0);
+        state.finish_plan_request(stale, Some(&history()));
+        assert!(state.plan.snapshot().is_none());
+        assert_eq!(state.plan_request(), Some(next));
+        state.finish_plan_request(next, Some(&history()));
+        assert!(state.plan.snapshot().is_some());
+        state.adopt_canonical_session_key("s");
+        assert_eq!(state.plan_request(), None);
+    }
+
+    #[test]
+    fn current_session_update_clears_deleted_plan_and_rejects_late_history() {
+        let mut state = loaded();
+        let update = |key: &str| StreamEvent::SessionUpdated {
+            session_key: key.into(),
+            origin_channel: None,
+            origin_run_id: None,
+        };
+        assert!(!session_options_update_for_session(
+            &update("other"),
+            &mut state
+        ));
+        assert!(session_options_update_for_session(&update("s"), &mut state));
+        let ticket = state.plan_request().unwrap();
+        let options = tag(
+            &state,
+            "chat.history",
+            format!("session-options:{}", state.session_options_revision),
+        );
+        finish_history_read(
+            &mut state,
+            denied(options.clone(), RESOURCE_NOT_FOUND),
+            &mut None,
+            true,
+        );
+        assert!(state.plan.snapshot().is_some());
+        finish_history_read(
+            &mut state,
+            RpcResult {
+                tag: options.clone(),
+                result: Err(CliError::Timeout("late".into())),
+            },
+            &mut None,
+            false,
+        );
+        assert!(state.plan.snapshot().is_some());
+        assert_eq!(Some(ticket), state.plan_request());
+        finish_history_read(
+            &mut state,
+            denied(options, RESOURCE_NOT_FOUND),
+            &mut None,
+            false,
+        );
+        state.finish_plan_request(ticket, Some(&history()));
+        assert!(state.plan.snapshot().is_none());
+        assert!(state.plan_request().is_none());
+        assert!(!state.plan.needs_retry());
+    }
+
+    #[test]
+    fn current_plan_and_reconnect_denials_clear_but_timeouts_retain() {
+        for method in ["chat.history", "session.snapshot"] {
+            let mut state = loaded();
+            let request = |state: &AppState| {
+                let ticket = state.plan_request().unwrap();
+                let id = if method == "session.snapshot" {
+                    state.transcript_generation.to_string()
+                } else {
+                    format!("plan:{}:{}", ticket.0, ticket.1)
+                };
+                (tag(state, method, id), ticket)
+            };
+            let (first, ticket) = request(&state);
+            let mut pending = Some((first.clone(), ticket));
+            let timeout = RpcResult {
+                tag: first,
+                result: Err(CliError::Timeout("late".into())),
+            };
+            finish_history_read(&mut state, timeout, &mut pending, false);
+            assert!(state.plan.snapshot().is_some());
+            assert!(state.plan.needs_retry());
+            state.plan_lost();
+            let (retry, ticket) = request(&state);
+            pending = Some((retry.clone(), ticket));
+            finish_history_read(
+                &mut state,
+                denied(retry, PERMISSION_DENIED),
+                &mut pending,
+                false,
+            );
+            assert!(state.plan.snapshot().is_none(), "{method}");
+            assert!(!state.plan.needs_retry());
+        }
+    }
+
+    #[test]
+    fn stale_denials_do_not_clear_a_new_generation_or_a_draft() {
+        let mut state = loaded();
+        let options = tag(
+            &state,
+            "chat.history",
+            format!("session-options:{}", state.session_options_revision),
+        );
+        let snapshot = tag(
+            &state,
+            "session.snapshot",
+            state.transcript_generation.to_string(),
+        );
+        let plan = tag(&state, "chat.history", "plan:old".into());
+        let mut pending = Some((plan.clone(), state.plan_request().unwrap()));
+        state.begin_reattach();
+        state.plan_subscribed(true);
+        let current = state.plan_request();
+        for old in [options, snapshot, plan] {
+            finish_history_read(
+                &mut state,
+                denied(old, RESOURCE_NOT_FOUND),
+                &mut pending,
+                false,
+            );
+            assert_eq!(state.plan_request(), current);
+            assert!(state.plan.snapshot().is_some());
+        }
+        state.switch_session("");
+        state.select_draft_mode(Some("work".into()));
+        state.adopt_canonical_session_key("first-turn");
+        let request = tag(&state, "chat.history", "plan:first".into());
+        let mut pending = Some((request.clone(), state.plan_request().unwrap()));
+        finish_history_read(
+            &mut state,
+            denied(request, RESOURCE_NOT_FOUND),
+            &mut pending,
+            false,
+        );
+        assert!(state.session_is_draft);
+        assert_eq!(state.session_knobs().mode, Some("work"));
+        state.plan_lost();
+        assert!(state.plan_request().is_some());
     }
 }
 

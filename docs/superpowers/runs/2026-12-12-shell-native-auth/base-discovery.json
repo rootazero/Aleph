@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "status": "failed",
+  "build": {
+    "server_sha256": "629f616ea1a405d9493fc3dfaf4fca65f76624368f15c7815f6dd43deddfba68",
+    "sandbox_provider_sha256": "61cbf598a2c0faaf0c07c46051e6ffb25af47102dc0e24d0c4ef9229ae0eed5b",
+    "sandbox_manifest_sha256": "f332da589b6909ce8ec1d482cd94db0ddd9b12922797ba856ade6a2290c2529f"
+  },
+  "paired": true,
+  "phase": "paired_schema",
+  "schema": {
+    "bash_available": true,
+    "git_object_type": false
+  },
+  "failure": "git_mode_not_discovered"
+}

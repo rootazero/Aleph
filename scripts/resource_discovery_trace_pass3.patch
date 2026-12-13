@@ -158,17 +158,23 @@
      /// Commit admission against the exact registration under the tree lock.
 --- a/src/capability/zahir_facade.rs
 +++ b/src/capability/zahir_facade.rs
-@@ -2078,18 +2078,34 @@
+@@ -2028,22 +2028,36 @@
          if self.adapter.registry.is_closed() {
              return Vec::new();
          }
 +        let scan = crate::trace::start();
          let mut rows = self.provider_adapter.registry.map_entries(|entry| {
 -            let binding = entry.resource_binding.as_ref()?;
--            if binding.contract.audience != audience || !self.owned_resource_visible(entry, scope) {
+-            if (binding.contract.audience != audience
+-                && binding.contract.audience
+-                    != crate::capability::owned_resource::ResourceAudience::MemberAndOperator)
+-                || !self.owned_resource_visible(entry, scope)
+-            {
 +            let filter = crate::trace::start();
 +            let binding = entry.resource_binding.as_ref().filter(|b| {
-+                b.contract.audience == audience
++                (b.contract.audience == audience
++                    || b.contract.audience
++                        == crate::capability::owned_resource::ResourceAudience::MemberAndOperator)
 +                    && entry.visibility == scope.visibility
 +                    && ToolBackendAdapter::descriptor_in_scope(&entry.descriptor, scope)
 +            });
@@ -197,7 +203,7 @@
          rows.sort_unstable_by(|a, b| {
              a.contract
                  .order
-@@ -2097,6 +2113,7 @@
+@@ -2051,6 +2065,7 @@
                  .then_with(|| a.descriptor.id.name.cmp(&b.descriptor.id.name))
                  .then_with(|| a.descriptor.id.namespace.cmp(&b.descriptor.id.namespace))
          });

@@ -149,9 +149,8 @@ pub struct ScopedToolService {
     pub(super) turn_context: Option<crate::tools::turn_context::TurnContext>,
     pub(super) desktop_invocation: Option<crate::gateway::desktop_capability::DesktopInvocation>,
     pub(super) remote_clarification: Option<crate::gateway::execution_adapter::ChatRunCancellation>,
-    #[cfg(target_os = "linux")]
     pub(super) paired_shell:
-        Option<crate::gateway::execution_engine::shell_effect::PairedShellRoute>,
+        Option<crate::gateway::execution_engine::shell_authority::PairedShellRoute>,
     /// Layer 2 of the tool-result budget: persists oversized outputs to
     /// disk and replaces them with a compact marker before they enter
     /// the conversation history.
@@ -242,6 +241,18 @@ pub(crate) fn is_pinned_worker_launch() -> bool {
 }
 
 impl ScopedToolService {
+    async fn in_turn_scope<T>(&self, handler: impl std::future::Future<Output = T>) -> T {
+        let Some(turn) = self.turn_context.clone() else {
+            return handler.await;
+        };
+        crate::sandbox::context::SESSION_ID
+            .scope(
+                turn.session_key.clone(),
+                crate::tools::turn_context::TURN_CONTEXT.scope(turn, handler),
+            )
+            .await
+    }
+
     pub(crate) fn into_code_mode_service(mut self) -> Arc<Self> {
         Arc::new_cyclic(|service| {
             self.code_mode_service = service.clone();
@@ -395,13 +406,23 @@ impl ScopedToolService {
 
     fn rewrite_request_definitions(&self, definitions: &mut [ToolDefinition]) {
         self.apply_definition_rewriters(definitions);
-        #[cfg(target_os = "linux")]
         if let Some(bash) = definitions
             .iter_mut()
             .find(|definition| definition.name == "bash")
         {
+            #[cfg(target_os = "linux")]
             if self.can_offer_shell_jsonl() {
                 crate::builtin_tools::bash_jsonl::extend_definition(bash);
+            }
+            if self.can_offer_git_dialogue() {
+                crate::builtin_tools::bash_interaction::extend_definition(bash);
+            }
+            if matches!(
+                self.config_approval_requester,
+                Some(ConfigApprovalRequester::Operator(_))
+            ) && self.turn_context.is_some()
+            {
+                crate::gateway::execution_engine::shell_native::advertise(self, bash);
             }
         }
     }
@@ -529,7 +550,7 @@ impl ToolService for ScopedToolService {
         input: Value,
         cancel: CancellationToken,
     ) -> Result<ToolOutput, ToolError> {
-        let handler = self.dispatch_shell_jsonl(name, input, cancel);
+        let handler = self.in_turn_scope(self.dispatch_protected_shell(name, input, cancel));
         if let Some(parent) = crate::tools::execution_journal::ExecutionJournal::in_handler() {
             return parent.dispatch_child(name, handler).await;
         }
@@ -604,23 +625,9 @@ impl ToolService for ScopedToolService {
         // `self` is consumed by the inner `async move` — `effective_exec_tier`
         // would otherwise read self after self was moved.
         let exec_tier_fallback = self.exec_tier;
-        let turn_for_scope = self.turn_context.clone();
         let turn_for_tier = self.turn_context.clone();
-        let fut = async move {
-            let execution = Box::pin(self.execute_inner(name, input, cancel));
-            match turn_for_scope {
-                Some(turn) => {
-                    let session = turn.session_key.clone();
-                    crate::sandbox::context::SESSION_ID
-                        .scope(
-                            session,
-                            crate::tools::turn_context::TURN_CONTEXT.scope(turn, execution),
-                        )
-                        .await
-                }
-                None => execution.await,
-            }
-        };
+        let execution = Box::pin(self.execute_inner(name, input, cancel));
+        let fut = self.in_turn_scope(execution);
 
         let fut = async move {
             match self.session_mode {
@@ -843,10 +850,7 @@ impl ToolService for ScopedToolService {
         let gen_now = self.cache_generation.load(Ordering::Acquire);
         // The paired route can lose its live authority without a registry or
         // health generation change. Derive its profile from current owners.
-        #[cfg(target_os = "linux")]
         let cacheable = self.paired_shell.is_none();
-        #[cfg(not(target_os = "linux"))]
-        let cacheable = true;
 
         if cacheable {
             if let Some(ref cached) = **self.schema_cache.load() {

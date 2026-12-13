@@ -41,6 +41,8 @@ def validate_spans(spans, start, end, required):
 
 HELD = ('matching descriptors revision tree_wait tree_check tree_commit '
         'tree_release remove overwrite publish').split()
+DELTA_HELD = ('matching descriptors revision tree_prepare tree_wait tree_check tree_commit '
+              'remove overwrite publish tree_release').split()
 
 
 def add_intervals(metrics, spans, writer, reads, elapsed):
@@ -50,7 +52,8 @@ def add_intervals(metrics, spans, writer, reads, elapsed):
     def group(names, left, right):
         return validate_spans({k: spans[k] for k in names if k in spans}, left, right, names)
 
-    if set(spans) != set(HELD + ['build', 'call', 'prepare', 'notify', 'tokens']):
+    held = DELTA_HELD if 'tree_prepare' in spans else HELD
+    if set(spans) != set(held + ['build', 'call', 'prepare', 'notify', 'tokens']):
         raise ValueError('incomplete writer phases')
     group(['build'], 0, start)
     group(['call'], start, end)
@@ -59,11 +62,13 @@ def add_intervals(metrics, spans, writer, reads, elapsed):
     if last - first > elapsed or not first <= request <= after <= last:
         raise ValueError('write outside caller interval')
     group(['prepare'], first, request)
-    residual = group(HELD, acquired, before)
+    residual = group(held, acquired, before)
     group(['notify'], after, last)
     if spans['publish'][1] > commit:
         raise ValueError('commit before publication')
-    exclusive = {k: spans[k][:2] for k in HELD}
+    if 'tree_prepare' in spans and commit > spans['tree_release'][0]:
+        raise ValueError('commit outside tree lock')
+    exclusive = {k: spans[k][:2] for k in held}
     exclusive['release'] = before, after
     covered = 0
     for name, (a, b) in exclusive.items():
@@ -80,9 +85,9 @@ def add_intervals(metrics, spans, writer, reads, elapsed):
         spans[k][1] - spans[k][0] for k in ('prepare', 'notify')))
 
 
-def diagnostics(path, mounted):
+def diagnostics(path, mounted, *, legacy=False):
     text = path.read_text()
-    matrix = parse_matrix(path, text, mounted, diagnostic=True)
+    matrix = parse_matrix(path, text, mounted, diagnostic=True, legacy=legacy)
     cases = set(CASES) - ({'channels'} if mounted else set())
     keys = {(c, i) for c in cases | {'writer'} for i in SAMPLES}
     locks, stages = defaultdict(dict), defaultdict(dict)
@@ -132,7 +137,8 @@ def diagnostics(path, mounted):
     writer_stages = set('prepare write_lock preflight ownership_commit publish held tree_preflight tree_commit'.split())
     if modern:
         reader_stages = {'describe', 'encode'}
-        writer_stages = set(HELD + ['build', 'call', 'prepare', 'notify', 'tokens'])
+        held = DELTA_HELD if 'tree_prepare' in stages['writer', 5] else HELD
+        writer_stages = set(held + ['build', 'call', 'prepare', 'notify', 'tokens'])
         if len({event[1].split(':')[0] for group in locks.values() for event in group.values()}) != 1:
             raise ValueError('multiple processes in a trace')
     for case, i in sorted(keys):
@@ -159,8 +165,15 @@ def diagnostics(path, mounted):
             metrics[prefix + '_hold'].append(before - acquired)
             metrics[prefix + '_hits'].append(inspected)
         if modern and case != 'writer':
+            # The scan records all entries inspected, even when filtering hides them.
+            catalog_size = CASES['channels'] + 20 if case == 'channels' else matrix['dense/rows'][index_in_case]
+            if inspected != catalog_size or any(events[j][8] != 1 for j in range(len(events) - 1)):
+                raise ValueError(f'{path}: incorrect registry inspection count {case} {i}')
             validate_spans(spans[case, i], start, end, ['describe', 'encode'])
             a, b, _ = spans[case, i]['describe']
+            if (b - a > matrix[f'{case}/describe'][index_in_case]
+                    or stages[case, i]['encode'][0] > matrix[f'{case}/serialize'][index_in_case]):
+                raise ValueError(f'{path}: span exceeds measurement {case} {i}')
             if not a <= intervals[0][0] <= after <= b:
                 raise ValueError('registry access outside describe')
         if not modern and case == 'writer':
@@ -209,6 +222,20 @@ def diagnostics(path, mounted):
                 if not modern and case == 'writer' and suffix == '_hits':
                     continue
                 metrics[f'{case}/stage_{stage}{suffix}'].append(value)
+    if modern and 'reader/window' in matrix:
+        initial = matrix['during_write/committed_revision'][0] - SAMPLES.start - 1
+        for i in SAMPLES:
+            if locks['reader', i][0][1] == locks['reader2', i][0][1]:
+                raise ValueError(f'{path}: readers share a thread {i}')
+            for case in ('dense', 'sparse', 'empty', 'reader', 'reader2'):
+                if any(event[7] != initial for event in locks[case, i].values()):
+                    raise ValueError(f'{path}: unexpected pre-write revision {case} {i}')
+        for case, peer, phase in [('reader', 'reader2', 'describe'), ('during_write', 'writer', 'call')]:
+            for index, i in enumerate(SAMPLES):
+                a, b, _ = spans[case, i]['describe']
+                c, d, _ = spans[peer, i][phase]
+                if max(b, d) - min(a, c) > matrix[f'{case}/window'][index]:
+                    raise ValueError(f'{path}: spans exceed race window {case} {i}')
     if any(len(group) != len(SAMPLES) for group in metrics.values()):
         raise ValueError(f'{path}: missing stage')
     metrics['legacy_missing_spans_count'] = [int(not modern)]

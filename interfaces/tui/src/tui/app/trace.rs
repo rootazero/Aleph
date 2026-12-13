@@ -1,20 +1,13 @@
 //! Non-transcript effects of trace frames. The shared Transcript is the only
 //! writer of conversation rows, for both live frames and replay.
 
-use aleph_protocol::{AgentTraceEvent, AgentTraceReplay, AgentTraceToolResult};
+use aleph_protocol::{AgentTraceEvent, AgentTraceReplay};
 
 use super::{Action, AppState, Focus};
 
 impl AppState {
     pub(super) fn apply_agent_trace_event(&mut self, event: &AgentTraceEvent) -> Action {
         match event {
-            AgentTraceEvent::ToolCallCompleted {
-                call,
-                result: AgentTraceToolResult::Success { output },
-                ..
-            } => {
-                self.maybe_apply_plan_from_tool(&call.tool_name, output);
-            }
             AgentTraceEvent::SessionCompleted { total_tokens, .. } => {
                 if !self.current_run_trace_summary_applied && !self.replaying_trace {
                     self.total_tokens = self

@@ -49,6 +49,7 @@
 //! `SandboxError::Other` (surfaced to the model as a clear refusal).
 
 pub mod config;
+pub(crate) mod credential;
 pub mod normalize;
 pub mod rules;
 
@@ -267,10 +268,14 @@ impl CommandPolicy {
         // The original command is unchanged; this only affects what the regexes
         // see. Borrowed (no allocation) when clean.
         let normalized = normalize::normalize_for_matching(windowed);
-        self.evaluate_normalized(&normalized)
+        self.evaluate_normalized(&normalized, || credential::protect(windowed))
     }
 
-    fn evaluate_normalized(&self, scan: &str) -> PolicyEvaluation {
+    fn evaluate_normalized(
+        &self,
+        scan: &str,
+        transports_credentials: impl Fn() -> bool,
+    ) -> PolicyEvaluation {
         let mut eval = PolicyEvaluation::default();
         let mut block_reason: Option<String> = None;
         let mut confirmation_reason: Option<String> = None;
@@ -281,6 +286,9 @@ impl CommandPolicy {
         let hardline_hits = self.hardline.matches(scan);
         for idx in hardline_hits.iter() {
             if let Some(name) = self.hardline_names.get(idx) {
+                if name == "credential_transport" && !transports_credentials() {
+                    continue;
+                }
                 eval.blocked.push(name.clone());
             }
             if let Some(desc) = self.hardline_descriptions.get(idx) {
@@ -335,45 +343,42 @@ impl CommandPolicy {
     }
 }
 
-/// Reconstruct the single string the policy scans: `program`, then each arg
-/// space-joined, then any UTF-8 stdin payload (the `bash -s` large-script
-/// path) on a fresh line. Non-UTF-8 stdin is skipped — the OS sandbox covers
-/// binary payloads; the policy is a text-pattern filter.
-///
-/// Output is capped at `MAX_SCAN_BYTES` * 2 so a sandboxed command cannot
-/// make this function allocate O(stdin.len()) just to feed
-/// [`CommandPolicy::evaluate`], which itself only consumes a
-/// `2 * MAX_SCAN_BYTES`-byte window (head/mid/tail). Pre-truncating here
-/// keeps memory bounded at the same ceiling `evaluate` already assumes,
-/// and the OS sandbox remains the backstop.
-/// The cap is well above any realistic program/args line, so an argv that
-/// genuinely exceeds it would itself be a more interesting incident than
-/// any policy scan missing it.
-///
-/// **What gets dropped is the MIDDLE, never the tail.** `evaluate`'s own
-/// head/mid/tail windowing operates on whatever this function returns, so a
-/// byte discarded here is a byte the hard filter can never see — which is why
-/// "keep the first N" was a bypass rather than a budget.
+/// Bounded preview for approvals. Preserve both ends of oversized UTF-8 stdin
+/// when space permits. Admission must use `complete_command_text` instead.
 #[must_use]
 pub fn command_text(cmd: &SandboxCommand) -> String {
-    const CAP: usize = MAX_COMMAND_TEXT_BYTES;
+    preview(cmd, command_size(cmd).unwrap_or(MAX_COMMAND_TEXT_BYTES))
+}
 
-    let mut s = String::with_capacity(cmd.program.len() + 16);
-    s.push_str(&cmd.program);
-    for arg in &cmd.args {
-        s.push(' ');
-        s.push_str(arg);
+fn command_size(cmd: &SandboxCommand) -> Option<usize> {
+    let mut size = cmd.program.len();
+    for len in cmd
+        .args
+        .iter()
+        .map(String::len)
+        .chain(cmd.stdin.iter().map(Vec::len))
+    {
+        size = size.checked_add(1)?.checked_add(len)?;
+        if size > MAX_COMMAND_TEXT_BYTES {
+            return None;
+        }
     }
-    // Cap BEFORE adding the stdin payload: program/args alone overflowing the
-    // scan window is a separate signal we surface by truncation here. A
-    // malicious 100 MiB `bash -s` payload now allocates at most `CAP` bytes
-    // regardless of `stdin.len()`, closing the O(stdin.len()) allocation a
-    // single command could otherwise use to OOM the daemon.
-    if s.len() >= CAP {
-        // `String::truncate` PANICS off a char boundary, and argv is arbitrary
-        // UTF-8 — so floor to one rather than trusting CAP to land cleanly.
-        s.truncate(floor_boundary(&s, CAP));
-        return s;
+    (size <= MAX_COMMAND_TEXT_BYTES).then_some(size)
+}
+
+fn preview(cmd: &SandboxCommand, capacity: usize) -> String {
+    const CAP: usize = MAX_COMMAND_TEXT_BYTES;
+    let mut s = String::with_capacity(capacity);
+    for (index, part) in std::iter::once(&cmd.program).chain(&cmd.args).enumerate() {
+        if index != 0 {
+            s.push(' ');
+        }
+        let remaining = CAP - s.len();
+        if part.len() >= remaining {
+            s.push_str(&part[..part.floor_char_boundary(remaining)]);
+            return s;
+        }
+        s.push_str(part);
     }
     if let Some(stdin) = &cmd.stdin {
         if let Ok(text) = std::str::from_utf8(stdin) {
@@ -382,78 +387,40 @@ pub fn command_text(cmd: &SandboxCommand) -> String {
             if text.len() <= remaining {
                 s.push_str(text);
             } else {
-                // Keep the head AND the tail.
-                //
-                // This used to keep only the head, arguing that `evaluate`
-                // windows head/mid/tail over the result so a dangerous tail was
-                // still caught. That argument does not hold: `evaluate` windows
-                // over the buffer IT IS GIVEN, and bytes dropped here are not in
-                // it. The tail of a large stdin was therefore unreachable by the
-                // hard filter, which is a bypass with a trivial recipe —
-                // `bash -s` with a megabyte of padding ahead of the payload.
-                //
-                // The two halves are joined by a newline-fenced marker rather
-                // than spliced directly: an abutted head and tail can FORGE a
-                // match that exists in neither (`…of=` + `/dev/sda`), and the
-                // rules treat a newline as a statement boundary. The marker also
-                // makes the elision visible in any log that prints this text.
+                // Separate both ends so elision cannot create a new token.
                 const ELISION: &str = "\n…[stdin truncated]…\n";
-                let budget = remaining.saturating_sub(ELISION.len());
-                let head_len = budget / 2;
-                let head_end = floor_boundary(text, head_len);
-                let tail_start = ceil_boundary(text, text.len().saturating_sub(budget - head_len));
-                if let Some(h) = text.get(..head_end) {
-                    s.push_str(h);
-                }
+                let Some(budget) = remaining.checked_sub(ELISION.len()) else {
+                    return s;
+                };
+                let head = budget / 2;
+                s.push_str(&text[..text.floor_char_boundary(head)]);
                 s.push_str(ELISION);
-                if let Some(t) = text.get(tail_start..) {
-                    s.push_str(t);
-                }
+                s.push_str(&text[text.ceil_char_boundary(text.len() - (budget - head))..]);
             }
         }
     }
     s
 }
 
-/// Largest char boundary `<= i`. `str::floor_char_boundary` is still unstable,
-/// and a raw `&s[..i]` on a multi-byte payload is a panic in the one code path
-/// whose whole job is to survive hostile input.
-fn floor_boundary(s: &str, mut i: usize) -> usize {
-    if i >= s.len() {
-        return s.len();
-    }
-    while i > 0 && !s.is_char_boundary(i) {
-        i -= 1;
-    }
-    i
-}
-
-/// Smallest char boundary `>= i`.
-fn ceil_boundary(s: &str, mut i: usize) -> usize {
-    if i >= s.len() {
-        return s.len();
-    }
-    while i < s.len() && !s.is_char_boundary(i) {
-        i += 1;
-    }
-    i
-}
-
 /// Use the ordinary command-text projection only if it retains every byte.
-#[cfg(target_os = "linux")]
 pub(super) fn complete_command_text(cmd: &SandboxCommand) -> Option<String> {
-    let prefix = cmd.args.iter().try_fold(cmd.program.len(), |len, arg| {
-        len.checked_add(1)?.checked_add(arg.len())
-    })?;
-    let expected = match &cmd.stdin {
-        Some(stdin) => {
-            std::str::from_utf8(stdin).ok()?;
-            // A prefix already at the cap takes the early return in command_text.
-            prefix.checked_add(1)?.checked_add(stdin.len())?
-        }
-        None => prefix,
-    };
-    (expected <= MAX_COMMAND_TEXT_BYTES).then(|| command_text(cmd))
+    let size = command_size(cmd)?;
+    let text = preview(cmd, size);
+    (text.len() == size).then_some(text)
+}
+
+pub(super) fn admission_view(cmd: &SandboxCommand) -> Option<String> {
+    let text = complete_command_text(cmd)?;
+    match normalize::admission_view(&text)? {
+        std::borrow::Cow::Borrowed(_) => Some(text),
+        std::borrow::Cow::Owned(view) => Some(view),
+    }
+}
+
+pub(super) fn incomplete_command() -> SandboxHookResult {
+    SandboxHookResult::Deny {
+        reason: "command policy requires a complete bounded UTF-8 command".into(),
+    }
 }
 
 /// `SandboxBeforeHook` that evaluates each command against a [`CommandPolicy`]
@@ -472,15 +439,21 @@ impl CommandPolicyHook {
 
     #[cfg(target_os = "linux")]
     pub(super) fn evaluate_complete_view(&self, view: &str) -> PolicyEvaluation {
-        self.policy.evaluate_normalized(view)
+        // The fixed jq consumer treats this stream as data. The launch was checked separately.
+        self.policy.evaluate_normalized(view, || false)
     }
 }
 
 #[async_trait]
 impl SandboxBeforeHook for CommandPolicyHook {
     async fn before(&self, ctx: SandboxHookContext<'_>) -> SandboxHookResult {
-        let text = command_text(ctx.command);
-        let eval = self.policy.evaluate(&text);
+        let Some(view) = admission_view(ctx.command) else {
+            return incomplete_command();
+        };
+        let eval = self.policy.evaluate_normalized(&view, || {
+            let cmd = ctx.command;
+            credential::matches_command(&cmd.program, &cmd.args, cmd.stdin.is_some(), &view)
+        });
         if eval.is_clean() {
             return SandboxHookResult::Allow;
         }
@@ -1663,6 +1636,21 @@ mod tests {
     }
 
     #[test]
+    fn command_text_budget_covers_argv_and_elision() {
+        let mut cmd = shell_cmd("");
+        cmd.args.clear();
+        cmd.program = "a".repeat(MAX_COMMAND_TEXT_BYTES - 2);
+        cmd.stdin = Some(vec![b'x'; 100]);
+        assert!(command_text(&cmd).len() <= MAX_COMMAND_TEXT_BYTES);
+        assert!(complete_command_text(&cmd).is_none());
+        cmd.args = vec!["字".repeat(MAX_COMMAND_TEXT_BYTES)];
+        let summary = command_text(&cmd);
+        assert_eq!(summary.len(), MAX_COMMAND_TEXT_BYTES - 1);
+        assert!(summary.capacity() <= MAX_COMMAND_TEXT_BYTES * 2);
+        assert!(complete_command_text(&cmd).is_none());
+    }
+
+    #[test]
     fn command_text_includes_stdin_payload() {
         let mut cmd = shell_cmd("echo hi");
         cmd.args = vec!["-s".into()];
@@ -1750,6 +1738,90 @@ mod tests {
             e.blocked.contains(&"dd_to_block_device".to_string()),
             "dangerous middle slab must be caught: {e:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn secret_delivery_is_denied_even_without_tunable_rules() {
+        let hook = CommandPolicyHook::new(CommandPolicy::hardline_only());
+        for script in [
+            "echo CANARY | sudo -S id",
+            "sudo -u root -kS -- id",
+            "sudo --prompt '' --stdin id",
+            "cat <<EOF\necho $(pwd) '$(tool --password=CANARY)'\nEOF",
+            "printf ok # '\ncat <<EOF\necho $(tool --password=CANARY)\nEOF\n# '",
+            "printf ok # '\ntool --password=CANARY\n# '",
+            "sudo --prompt '--' --stdin id",
+            "s'ud'o --prompt '' --stdin id",
+            "echo <(sudo -S id)",
+            "printf %s >(sudo --stdin id)",
+            "printf %s <(tool --password=CANARY)",
+            "echo <( sudo -S id )",
+            "gh auth refresh --scopes repo",
+            "sudo -p -- -S id",
+            r#"sudo -p "" -S id"#,
+            "printf ok; tool --password=CANARY",
+            "sudo --prompt='two words' --stdin true",
+            "sudo --stdin id",
+            "sudo -A id",
+            "sudo --askpass id",
+            "sshpass -p CANARY ssh example",
+            "gh auth login --with-token",
+            "gh auth token",
+            "gh auth status --show-token",
+            "security find-generic-password -w",
+            "ConvertTo-SecureString CANARY -AsPlainText -Force",
+        ] {
+            let cmd = shell_cmd(script);
+            let SandboxHookResult::Deny { reason } =
+                hook.before(SandboxHookContext::new(&cmd)).await
+            else {
+                panic!("allowed {script}");
+            };
+            assert!(!reason.contains("CANARY"));
+        }
+        for script in [
+            "printf '%s' '--password'",
+            "printf '%s' 'Usage:
+--password=PLACEHOLDER'",
+            r#"print("Usage: --password=PLACEHOLDER")"#,
+            "sudo apt-get install -s ripgrep",
+            "gh auth status --hostname github.com",
+            "git status -S",
+            "sudo git log -S word",
+            "sudo --prompt '-S' id",
+            "printf '%s' sudo -S",
+            r#"printf '%s %s' 'Usage: --password=PLACEHOLDER' "$(pwd)""#,
+            "echo 'Usage: --password=PLACEHOLDER' <(pwd)",
+            "echo $(pwd) '--password=PLACEHOLDER'",
+            "sudo --prompt='help -S label' -l",
+        ] {
+            let cmd = shell_cmd(script);
+            assert!(
+                matches!(
+                    hook.before(SandboxHookContext::new(&cmd)).await,
+                    SandboxHookResult::Allow
+                ),
+                "{script}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn hook_refuses_incomplete_command_views() {
+        let hook = CommandPolicyHook::new(CommandPolicy::hardline_only());
+        let mut cmd = shell_cmd(&"x".repeat(MAX_COMMAND_TEXT_BYTES));
+        assert!(matches!(
+            hook.before(SandboxHookContext::new(&cmd)).await,
+            SandboxHookResult::Deny { .. }
+        ));
+        cmd.args = vec!["-s".into()];
+        for bytes in [vec![0xff], vec![b'a'; MAX_COMMAND_TEXT_BYTES]] {
+            cmd.stdin = Some(bytes);
+            assert!(matches!(
+                hook.before(SandboxHookContext::new(&cmd)).await,
+                SandboxHookResult::Deny { .. }
+            ));
+        }
     }
 
     #[tokio::test]

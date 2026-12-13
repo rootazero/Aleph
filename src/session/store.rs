@@ -3219,6 +3219,10 @@ pub(crate) const SESSION_EVENT_STORE_READERS: &[(&str, &str)] = &[
         "run observation answers `unavailable` without projecting an empty snapshot",
     ),
     (
+        "src/gateway/handlers/session/db_handlers/activity.rs",
+        "Activity omits unread outcomes and acknowledgment returns INTERNAL_ERROR",
+    ),
+    (
         "src/gateway/handlers/session/db_handlers/query.rs",
         "`sessions.list` leaves every row's `last_run` at `None` — \"we did not find out\"",
     ),
