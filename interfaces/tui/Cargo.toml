@@ -24,7 +24,7 @@ path = "src/main.rs"
 # Aleph dependencies
 aleph-client = { path = "../../shared/client" }
 aleph-protocol = { path = "../../shared/protocol" }
-shared-ui-logic = { path = "../../shared/ui_logic", default-features = false }
+shared-ui-logic = { path = "../../shared/ui_logic", default-features = false, features = ["native-prefs"] }
 
 # Async runtime
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "sync", "time", "macros", "io-util", "signal", "net"] }

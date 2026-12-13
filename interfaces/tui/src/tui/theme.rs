@@ -5,7 +5,8 @@
 //! they contain no executable code and are bounded to 128 KiB.
 
 use std::fs;
-use std::io::{self, Read};
+use std::io;
+use shared_ui_logic::prefs::native::read_bounded;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -13,7 +14,7 @@ use ratatui::style::Color;
 pub use shared_ui_logic::prefs::tui_theme::Preset;
 use shared_ui_logic::prefs::tui_theme::{
     builtin_data, parse_palette, validate_name, ChromeData, ColorSpec, PaletteData, BUILTIN_NAMES,
-    LEGACY_NAMES, MAX_THEME_BYTES,
+    LEGACY_NAMES,
 };
 use shared_ui_logic::transcript::{SemanticColor, ALL_SEMANTIC_COLORS};
 
@@ -27,30 +28,7 @@ pub fn spinner_at(tick: usize) -> char {
         .unwrap_or('⠋')
 }
 
-fn read_bounded(path: &Path) -> Result<String, String> {
-    let size = fs::metadata(path)
-        .map_err(|error| format!("cannot read theme file: {error}"))?
-        .len();
-    if size > MAX_THEME_BYTES {
-        return Err("theme file exceeds 128 KiB".to_owned());
-    }
-    let file = fs::File::open(path).map_err(|error| format!("cannot read theme file: {error}"))?;
-    if !file
-        .metadata()
-        .map_err(|error| error.to_string())?
-        .is_file()
-    {
-        return Err("theme path must be a regular file".to_owned());
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_THEME_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("cannot read theme file: {error}"))?;
-    if bytes.len() as u64 > MAX_THEME_BYTES {
-        return Err("theme file exceeds 128 KiB".to_owned());
-    }
-    String::from_utf8(bytes).map_err(|error| format!("theme must be UTF-8: {error}"))
-}
+
 
 /// Load a named built-in or community theme from an Aleph home directory.
 /// Built-ins cannot be shadowed by a community file.

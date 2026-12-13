@@ -19,6 +19,7 @@ qa-service = ["aleph-client/qa-service"]
 packaged-tsx-panel = ["tsx-panel"]
 tsx-panel = [
     "dep:aleph-panel-ui",
+    "dep:shared-ui-logic",
     "dep:base64",
     "dep:tempfile",
     "tokio/fs",
@@ -29,6 +30,7 @@ tsx-panel = [
 ]
 
 [dependencies]
+shared-ui-logic = { path = "../../shared/ui_logic", default-features = false, features = ["native-prefs"], optional = true }
 nsh-core = "=0.8.0"
 nsh-base = { version = "=0.8.0", default-features = false }
 nsh-engine = { version = "=0.8.0", default-features = false }
