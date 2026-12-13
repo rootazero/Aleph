@@ -181,39 +181,77 @@ pub fn serve_local_enrollment(
     intent: NativeEnrollmentIntent,
     credential: &str,
 ) -> Result<NonZeroU64, IdentityError> {
-    let channel = EnrollmentChannel::open(
+    HostEnrollment::open(
         stream,
         release,
         nonce,
-        retired.child_token(),
+        retired,
         Instant::now() + ENROLLMENT_TIMEOUT,
-        PeerRole::Host,
-        PeerRole::Core,
-    )?;
-    if !intent.is_valid() || !(1..=MAX_CREDENTIAL).contains(&credential.len()) {
-        return Err(IdentityError::InvalidProof);
-    }
-    let current = || false;
-    channel
-        .wire
-        .receive_offer(channel.peer.connection(), expected_generation)?;
-    channel.wire.send_json(&intent, &current)?;
-    channel.peer.revalidate()?;
-    channel.wire.send(credential.as_bytes(), &current)?;
-    let key = channel.wire.open_admitted_key(intent.operation, |create| {
-        channel.peer.installation_key(create)
-    })?;
-    channel.wire.send(&key.public_key()?, &current)?;
+    )?
+    .complete(expected_generation, intent, credential)
+}
 
-    let challenge: EnrollmentChallenge = channel.wire.receive_json(&current)?;
-    channel.wire.check(&current)?;
-    if !intent.matches(&challenge, expected_generation.get()) {
-        return Err(IdentityError::InvalidProof);
-    }
-    let proof = key.sign_enrollment(&challenge)?;
-    channel.wire.send(&proof.signature, &current)?;
+/// A private menu offer owns the same verified endpoint and deadline through selection.
+pub struct HostEnrollment(EnrollmentChannel);
 
-    channel.wire.receipt(challenge.operation)
+impl HostEnrollment {
+    pub fn open(
+        stream: EnrollmentEndpoint,
+        release: Arc<VerifiedRelease>,
+        nonce: [u8; 32],
+        retired: CancellationToken,
+        deadline: Instant,
+    ) -> Result<Self, IdentityError> {
+        EnrollmentChannel::open(
+            stream,
+            release,
+            nonce,
+            retired.child_token(),
+            deadline.min(Instant::now() + ENROLLMENT_TIMEOUT),
+            PeerRole::Host,
+            PeerRole::Core,
+        )
+        .map(Self)
+    }
+
+    pub fn account(&self) -> &str {
+        self.0.peer.account()
+    }
+
+    pub fn complete(
+        self,
+        expected_generation: NonZeroU64,
+        intent: NativeEnrollmentIntent,
+        credential: &str,
+    ) -> Result<NonZeroU64, IdentityError> {
+        let channel = self.0;
+        channel.wire.check(&|| false)?;
+        channel.peer.revalidate()?;
+        if !intent.is_valid() || !(1..=MAX_CREDENTIAL).contains(&credential.len()) {
+            return Err(IdentityError::InvalidProof);
+        }
+        let current = || false;
+        channel
+            .wire
+            .receive_offer(channel.peer.connection(), expected_generation)?;
+        channel.wire.send_json(&intent, &current)?;
+        channel.peer.revalidate()?;
+        channel.wire.send(credential.as_bytes(), &current)?;
+        let key = channel.wire.open_admitted_key(intent.operation, |create| {
+            channel.peer.installation_key(create)
+        })?;
+        channel.wire.send(&key.public_key()?, &current)?;
+
+        let challenge: EnrollmentChallenge = channel.wire.receive_json(&current)?;
+        channel.wire.check(&current)?;
+        if !intent.matches(&challenge, expected_generation.get()) {
+            return Err(IdentityError::InvalidProof);
+        }
+        let proof = key.sign_enrollment(&challenge)?;
+        channel.wire.send(&proof.signature, &current)?;
+
+        channel.wire.receipt(challenge.operation)
+    }
 }
 
 struct Wire {
