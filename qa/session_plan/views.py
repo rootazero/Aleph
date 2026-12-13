@@ -1,6 +1,6 @@
 """Exercise a real Panel and terminal against one isolated Gateway."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
@@ -65,7 +65,10 @@ def native_panel(root, work, out):
             deadline = time.monotonic() + 20
             while True:
                 tree = ax('list')
-                labels = [label for row in json.loads(tree) for label in row['labels']]
+                rows = json.loads(tree)
+                # A staged app can expose thousands of menu labels without a window.
+                has_window = any(row['role'] == 'AXWindow' for row in rows)
+                labels = [label for row in rows for label in row['labels']] if has_window else []
                 item = next((s for s in labels if re.search(pattern, s)), None)
                 if not labels and desktop.main_window(proc.pid):
                     desktop.bring_to_front(proc.pid)
@@ -93,7 +96,9 @@ def native_panel(root, work, out):
             proc.wait(timeout=15)
 
 
-def verify(root, out):
+def verify(root, out, *, native=True):
+    from live import change, data
+    from nsh_s2_shell.desktop_ipc import desktop_rpc
     out = out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     release = root / 'target/release'
@@ -105,11 +110,24 @@ def verify(root, out):
     ready.unlink(missing_ok=True)
     appended = out / 'web-appended'
     appended.unlink(missing_ok=True)
-    with gateway(release / 'aleph-server', out, web=web) as (url, work, script), \
-            (out / 'frames.jsonl').open('w') as frames:
-        key, _ = turn(url, script, [plan(6)], 'taskBoard', frames)
+    with (gateway(release / 'aleph-server', out, web=web) as (url, work, script),
+          (out / 'frames.jsonl').open('w') as frames,
+          desktop_rpc(Path((work / 'endpoint').read_text())) as ipc):
+        def commit(action, marker, key=None):
+            session_key, receipts = turn(url, script, [action], marker, frames, key)
+            expected = change(session_key, receipts[0][0])
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                if (event := data(ipc.read_frame(marker))) is not None:
+                    assert event == expected, (event, expected)
+                    (out / f'ipc-{marker}.json').write_text(json.dumps(event))
+                    return session_key
+            raise AssertionError(f'Missing Desktop IPC change for {marker}')
+
+        key = commit(plan(6), 'taskBoard')
         origin = url.replace('ws:', 'http:').removesuffix('/ws')
-        with terminal(tui, work, url, key) as tmux, native_panel(root, work, out) as desktop:
+        panel_host = native_panel(root, work, out) if native else nullcontext()
+        with terminal(tui, work, url, key) as tmux, panel_host as desktop:
             opts = dict(origin=origin, out=str(out))
             panel = subprocess.Popen(['node', Path(__file__).with_name('panel.cjs'), json.dumps(opts)])
             try:
@@ -117,19 +135,21 @@ def verify(root, out):
                 tmux('send-keys', '/todo expand', 'Enter')
                 body = screen(tmux, out, 'expanded', lambda s: '○ #6 Check 6' in s)
                 assert re.findall(r'[✓◐○] #(\d+) Check \1', body) == list('123456')
-                desktop('sessions', r'Open chat S3 scripted', True)
-                labels = desktop('closed', r'再显示 5 条任务|Show 5 more tasks', True)
-                assert any('#2 Check 2' in s for s in labels), labels[-15:]
-                desktop('open', r'#6 Check 6')
+                if desktop:
+                    desktop('sessions', r'Open chat S3 scripted', True)
+                    labels = desktop('closed', r'再显示 5 条任务|Show 5 more tasks', True)
+                    assert any('#2 Check 2' in s for s in labels), labels[-15:]
+                    desktop('open', r'#6 Check 6')
                 deadline = time.monotonic() + 20
                 while not ready.exists():
                     if panel.poll() is not None or time.monotonic() > deadline:
                         raise AssertionError('Web did not expand')
                     time.sleep(.1)
-                turn(url, script, [plan(7)], 'added', frames, key)
-                desktop('appended', r'#7 Check 7')
-                desktop('close', r'^收起任务$|^Collapse tasks$', True)
-                desktop('summary', r'再显示 6 条任务|Show 6 more tasks')
+                commit(plan(7), 'added', key)
+                if desktop:
+                    desktop('appended', r'#7 Check 7')
+                    desktop('close', r'^收起任务$|^Collapse tasks$', True)
+                    desktop('summary', r'再显示 6 条任务|Show 6 more tasks')
                 screen(tmux, out, 'appended', lambda s: '1/7' in s and '○ #7 Check 7' in s)
                 tmux('send-keys', '/todo collapse', 'Enter')
                 tmux('resize-window', '-x', '40', '-y', '12')
@@ -141,12 +161,13 @@ def verify(root, out):
                     time.sleep(.1)
                 tmux('send-keys', 'keep-draft')
                 screen(tmux, out, 'draft', lambda s: 'keep-draft' in s and '1/7' in s)
-                turn(url, script, [dict(action='clear')], 'clearBoard', frames, key)
+                commit(dict(action='clear'), 'clearBoard', key)
                 screen(tmux, out, 'cleared', lambda s: 'keep-draft' in s and '1/7' not in s)
                 assert panel.wait(timeout=35) == 0
             finally:
                 if panel.poll() is None:
                     panel.terminate()
                     panel.wait(timeout=10)
-    return {'views': ['desktop-ipc', 'web', 'tui'], 'appended': True,
+    return {'views': ['desktop-ipc', 'web', 'tui'] if native else ['web', 'tui'],
+            'desktop_ipc_events': [6, 7, 0], 'appended': True,
             'keyboard_collapse': True, 'draft_after_clear': ['web', 'tui']}

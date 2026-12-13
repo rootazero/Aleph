@@ -238,7 +238,7 @@ def control(server, out):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--case', required=True, choices=('control', 'live', 'views'))
+    parser.add_argument('--case', required=True, choices=('control', 'live', 'views', 'web-tui'))
     parser.add_argument('--root', required=True, type=Path)
     parser.add_argument('--out', required=True, type=Path)
     args = parser.parse_args()
@@ -246,9 +246,9 @@ def main():
     if args.case == 'live':
         from live import verify
         result = verify(server, args.out)
-    elif args.case == 'views':
+    elif args.case in ('views', 'web-tui'):
         from views import verify
-        result = verify(args.root.resolve(), args.out)
+        result = verify(args.root.resolve(), args.out, native=args.case == 'views')
     else:
         result = control(server, args.out)
     print(json.dumps(result, indent=2))
