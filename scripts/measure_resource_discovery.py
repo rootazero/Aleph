@@ -4,9 +4,9 @@
 import argparse
 import math
 import os
-from pathlib import Path
 import re
 import subprocess
+from pathlib import Path
 
 
 def probe_environment(root: Path) -> dict[str, str]:
@@ -30,21 +30,26 @@ def probe_environment(root: Path) -> dict[str, str]:
 def delta_samples(text: str, path: Path) -> dict[str, list[int]]:
     expected = {(str(size), mode, str(i)) for size in (1, 100, 1000)
                 for mode in ('noop', 'single', 'all', 'concurrent') for i in range(35)}
+    expected.update((str(size), 'route', str(i)) for size in (2, 100, 1000) for i in range(35))
     groups = {}
     for line in re.findall(r'DELTA,[\w,]+', text):
-        _, size, mode, index, duration, read, builds, revisions, events, errors = line.split(',')
+        (_, size, mode, index, duration, read, turnover, revisions, events,
+         errors, route_changes, release) = line.split(',')
         key = size, mode, index
         if key not in expected:
             raise ValueError(f'{path}: invalid provider sample {key}')
         expected.remove(key)
-        changes = int(size) if mode == 'all' else int(mode != 'noop')
-        if int(errors) or (int(builds), int(revisions), int(events)) != (
+        if int(route_changes) != int(mode == 'route'):
+            raise ValueError(f'{path}: unexpected route change {line}')
+        changes = int(size) if mode == 'all' else int(mode in ('single', 'concurrent'))
+        if int(errors) or (int(turnover), int(revisions), int(events)) != (
                 changes, changes, int(changes > 0)):
             raise ValueError(f'{path}: unexpected provider turnover {line}')
         if int(index) < 5:
             continue
-        metrics = dict(update=int(duration), builds=int(builds), revisions=int(revisions),
-                       events=int(events), errors=int(errors))
+        metrics = {'update': int(duration), 'turnover': int(turnover), 'revisions': int(revisions),
+                       'events': int(events), 'errors': int(errors), 'release': int(release),
+                       'route_changes': int(route_changes)}
         if mode == 'concurrent':
             metrics['three_reads'] = int(read)
         for metric, value in metrics.items():
@@ -138,7 +143,7 @@ def compare(pairs):
         old, new = summarize(a), summarize(b)
         faster = sum(quantile_ns(x, .5) > quantile_ns(y, .5) for x, y in zip(a, b, strict=True))
         timing = name.endswith(('/install', '/replace', '/describe', '/withdraw', '/serialize',
-                                '/update', '/three_reads'))
+                                '/update', '/release', '/three_reads'))
         rates = (rate(a), rate(b)) if timing else ('', '')
         print(name, *old, *new, round(old[0] / new[0], 4) if new[0] else '', faster, *rates, sep=',')
 
