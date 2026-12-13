@@ -1,5 +1,6 @@
-"""Check redacted login claims or reproduce offline gh signed-out behavior."""
+"""Check redacted login claims or read isolated macOS and gh signed-out state."""
 
+import ctypes
 from datetime import datetime, timezone
 import json
 import os
@@ -53,6 +54,29 @@ def check_signed_out_receipt(result, *, json_output):
         raise ProbeError('expected exactly an empty hosts object')
 
 
+def check_missing_keychain(path):
+    """Query public status for an explicit, absent test keychain."""
+    security = ctypes.CDLL('/System/Library/Frameworks/Security.framework/Security')
+    foundation = ctypes.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
+    security.SecKeychainOpen.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
+    security.SecKeychainOpen.restype = ctypes.c_int32
+    security.SecKeychainGetStatus.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+    security.SecKeychainGetStatus.restype = ctypes.c_int32
+    foundation.CFRelease.argtypes = [ctypes.c_void_p]
+    foundation.CFRelease.restype = None
+
+    keychain = ctypes.c_void_p()
+    if security.SecKeychainOpen(os.fsencode(path), ctypes.byref(keychain)) != 0 or not keychain:
+        raise ProbeError('could not open the explicit test keychain reference')
+    try:
+        flags = ctypes.c_uint32()
+        err_sec_no_such_keychain = -25294
+        if security.SecKeychainGetStatus(keychain, ctypes.byref(flags)) != err_sec_no_such_keychain:
+            raise ProbeError('expected the OS to report the test keychain absent')
+    finally:
+        foundation.CFRelease(keychain)
+
+
 def run_self_test():
     if sys.platform != 'darwin' or not SANDBOX.is_file():
         raise ProbeError('macOS sandbox-exec is required for offline isolation')
@@ -66,11 +90,16 @@ def run_self_test():
     real_home = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
     command = [str(SANDBOX), '-D', f'GH={gh}', '-D', f'REAL_HOME={real_home}',
                '-p', MACOS_PROFILE, str(gh), *STATUS_ARGS]
-    with tempfile.TemporaryDirectory(prefix='aleph-gh-status-', dir='/private/tmp') as home:
+    with tempfile.TemporaryDirectory(prefix='aleph-gh-status-', dir='/private/tmp') as temp_dir:
         for label, env in (
             ('empty environment', {}),
-            ('isolated HOME and GH_CONFIG_DIR', {'HOME': home, 'GH_CONFIG_DIR': f'{home}/gh'}),
+            ('isolated HOME and GH_CONFIG_DIR', {'HOME': f'{temp_dir}/explicit-home',
+                                                 'GH_CONFIG_DIR': f'{temp_dir}/explicit-home/gh'}),
         ):
+            home = Path(env.get('HOME', f'{temp_dir}/empty-env'))
+            home.mkdir()
+            test_keychain = home / 'absent.keychain-db'
+            check_missing_keychain(test_keychain)
             for json_output in (False, True):
                 args = [*command, '--json', 'hosts'] if json_output else command
                 result = subprocess.run(args, cwd=home, env=env, stdin=subprocess.DEVNULL,
@@ -80,7 +109,8 @@ def run_self_test():
                 except ProbeError as err:
                     mode = 'JSON' if json_output else 'text'
                     raise ProbeError(f'{label}, {mode}: {err}') from None
-            print(f'PASS ({label}): signed out, text exit 1, JSON exit 0, empty hosts')
+            check_missing_keychain(test_keychain)
+            print(f'PASS ({label}): signed out in two gh processes, test keychain absent before and after')
 
 
 MAX_EVIDENCE_BYTES = 4096
@@ -190,7 +220,7 @@ def native_observation(args):
 
 def main(argv=None):
     parser = ReceiptParser(description=__doc__)
-    add_modes(parser, 'run the offline signed-out gh status comparison')
+    add_modes(parser, 'check offline signed-out gh status and a missing test keychain on macOS')
     parser.add_argument('--account', help='expected GitHub account on github.com')
     parser.add_argument('--require-scope', action='append', help='required GitHub scope (repeatable)')
     parser.add_argument('--evidence-stdin', action='store_true', help='read a redacted QA statement from stdin')
