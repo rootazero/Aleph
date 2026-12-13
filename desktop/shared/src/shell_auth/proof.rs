@@ -39,7 +39,12 @@ impl InstallPrivileges {
 pub struct InstalledInventory {
     pub destination: TargetLabel,
     pub privileges: InstallPrivileges,
-    pub packages: Vec<(TargetLabel, TargetLabel)>,
+    pub installer: [u8; 32],
+    pub source: TargetLabel,
+    pub trust: PackageTrust,
+    /// An OS receipt or verified source record must identify the actual bytes.
+    /// A name/version inventory alone cannot establish successful installation.
+    pub packages: Vec<Artifact>,
 }
 
 pub struct VerifiedInstall(pub(super) Box<InstallPlan>);
@@ -61,6 +66,9 @@ pub struct InstallPlan {
 impl InstallPlan {
     pub fn installed_proof(self, inventory: &InstalledInventory) -> Option<super::NativeProof> {
         if !self.permits(&self)
+            || inventory.installer != self.installer
+            || inventory.source != self.source
+            || inventory.trust != self.trust
             || inventory.destination != self.destination
             || inventory.privileges != self.privileges
             || inventory.packages.len() != self.dependencies.len() + 1
@@ -69,10 +77,10 @@ impl InstallPlan {
         }
         let mut expected: std::collections::BTreeMap<_, _> = std::iter::once(&self.package)
             .chain(&self.dependencies)
-            .map(|a| (a.name.as_str(), &a.version))
+            .map(|a| (a.name.as_str(), a))
             .collect();
-        for (name, version) in &inventory.packages {
-            if expected.remove(name.as_str()) != Some(version) {
+        for artifact in &inventory.packages {
+            if expected.remove(artifact.name.as_str()) != Some(artifact) {
                 return None;
             }
         }

@@ -90,7 +90,7 @@ fn plan() -> InstallPlan {
 
 fn installed(plan: InstallPlan) -> NativeProof {
     let mut readback = inventory();
-    readback.packages[1].1 = plan.package.version.clone();
+    readback.packages[1] = plan.package.clone();
     plan.installed_proof(&readback)
         .unwrap_or_else(|| panic!("incomplete installation"))
 }
@@ -99,10 +99,33 @@ fn inventory() -> InstalledInventory {
     InstalledInventory {
         destination: label("system-volume"),
         privileges: InstallPrivileges::System,
-        packages: vec![
-            (label("library"), label("1.2")),
-            (label("fixture"), label("1.2")),
-        ],
+        installer: [1; 32],
+        source: label("vendor"),
+        trust: PackageTrust::Signed([4; 32]),
+        packages: ["library", "fixture"]
+            .map(|name| Artifact {
+                name: label(name),
+                version: label("1.2"),
+                digest: [2; 32],
+                scripts: vec![[3; 32]],
+            })
+            .into(),
+    }
+}
+
+#[test]
+fn shell_auth_same_version_is_not_an_artifact_identity() {
+    for change in [
+        (|p: &mut InstallPlan| p.package.digest[0] ^= 1) as fn(&mut InstallPlan),
+        |p| p.dependencies[0].digest[0] ^= 1,
+        |p| p.dependencies[0].scripts[0][0] ^= 1,
+        |p| p.source = label("other"),
+        |p| p.trust = PackageTrust::SystemRepository([4; 32]),
+        |p| p.installer[0] ^= 1,
+    ] {
+        let mut changed = plan();
+        change(&mut changed);
+        assert!(changed.installed_proof(&inventory()).is_none());
     }
 }
 
@@ -117,7 +140,7 @@ fn independent_install_readback_must_cover_every_artifact_once() {
         |i| {
             i.packages.remove(0);
         },
-        |i| i.packages[0].1 = label("1.3"),
+        |i| i.packages[0].version = label("1.3"),
         |i| i.packages[0] = i.packages[1].clone(),
         |i| i.packages.push(i.packages[1].clone()),
         |i| i.destination = label("other"),
