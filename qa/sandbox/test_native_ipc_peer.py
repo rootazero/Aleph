@@ -41,6 +41,36 @@ class PipeObservationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'digest'):
                 observe_status_child(command, root, None, '0' * 64)
 
+    @unittest.skipUnless(sys.platform == 'win32', 'requires native Windows named pipes')
+    def test_server_pid_distinguishes_two_instances_of_the_same_image(self):
+        from contextlib import ExitStack
+        from multiprocessing.connection import Client
+
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        digest = sha256(Path(sys.executable))
+        code = (
+            "from multiprocessing.connection import Listener; "
+            "listener = Listener(family='AF_PIPE'); print(listener.address, flush=True); "
+            "peer = listener.accept(); peer.recv_bytes(); peer.close(); listener.close()"
+        )
+        with ExitStack() as stack:
+            servers = []
+            for _ in range(2):
+                child = stack.enter_context(subprocess.Popen(
+                    [sys.executable, '-I', '-c', code], stdout=subprocess.PIPE, text=True))
+                stack.callback(lambda proc=child: proc.kill() if proc.poll() is None else None)
+                endpoint = child.stdout.readline().strip()
+                self.assertTrue(endpoint)
+                peer = stack.enter_context(Client(endpoint, family='AF_PIPE'))
+                servers.append((child, peer))
+            (server, pipe), (other, _) = servers
+            check_pipe_child(kernel, pipe.fileno(), server, digest, server=True)
+            with self.assertRaisesRegex(RuntimeError, 'unexpected peer PID'):
+                check_pipe_child(kernel, pipe.fileno(), other, digest, server=True)
+            for child, peer in servers:
+                peer.send_bytes(b'done')
+                self.assertEqual(child.wait(timeout=10), 0)
+
     def test_pipe_direction_process_and_image(self):
         from unittest.mock import Mock
         image = Path(sys.executable)
