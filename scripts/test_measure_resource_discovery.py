@@ -71,6 +71,15 @@ class Measurement(unittest.TestCase):
             metrics = timing.samples(path)
             self.assertEqual(metrics['during_write/window'], [2000002] * 30)
             self.assertEqual(metrics['during_write/old_count'], [0] * 30)
+            # The revision join must not depend on the order of log lines.
+            reordered = list(lines)
+            first, last = [j for j, row in enumerate(lines)
+                           if row.startswith(('DISCOVERY,during_write,5,', 'DISCOVERY,during_write,34,'))]
+            reordered[first], reordered[last] = reordered[last], reordered[first].replace(',2000000,', ',17,')
+            path.write_text('\n'.join(reordered))
+            observed = timing.samples(path)
+            self.assertEqual(observed['during_write/describe'][0], 17)
+            self.assertEqual(observed['during_write/bytes'], metrics['during_write/bytes'])
             old = text.replace('8,10,10,', '8,9,10,').replace(',8,1000,1123,', ',8,1000,123,')
             path.write_text(old)
             self.assertEqual(sum(timing.samples(path)['during_write/old_count']), 1)

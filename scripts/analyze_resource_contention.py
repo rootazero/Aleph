@@ -88,7 +88,7 @@ def diagnostics(path, mounted):
     locks, stages = defaultdict(dict), defaultdict(dict)
     spans = defaultdict(dict)
     metrics = defaultdict(list)
-    writes = {int(i): int(ns) for i, ns in re.findall(r'WRITE,(\d+),(\d+)', text)}
+    writes = matrix['during_write/replace']
     modern = 'SPAN,' in text
     if modern and ('STAGE,' in text or 'WRITER,' in text):
         raise ValueError('mixed trace formats')
@@ -138,6 +138,7 @@ def diagnostics(path, mounted):
     for case, i in sorted(keys):
         if stages[case, i].keys() != (writer_stages if case == 'writer' else reader_stages):
             raise ValueError(f'{path}: stage mismatch {case} {i}')
+        index_in_case = i - SAMPLES.start
         events = locks[case, i]
         expected = ['write'] if case == 'writer' else sites
         if not modern and case != 'writer' and (stages[case, i]['entry_lock'][1] != len(sites) - 1
@@ -164,7 +165,7 @@ def diagnostics(path, mounted):
                 raise ValueError('registry access outside describe')
         if not modern and case == 'writer':
             held = stages[case, i]['held'][0]
-            if held > before - acquired or after - request > writes[i]:
+            if held > before - acquired or after - request > writes[index_in_case]:
                 raise ValueError('legacy writer interval exceeds its parent')
         metrics[f'{case}/wait'].append(total_wait(intervals))
         if case != 'writer':
@@ -179,11 +180,10 @@ def diagnostics(path, mounted):
             if modern:
                 if stages['writer', i]['tokens'][4] == 0:
                     raise ValueError('old token storage was not released in the cleanup span')
-                add_intervals(metrics, spans['writer', i], writer, intervals, writes[i])
+                add_intervals(metrics, spans['writer', i], writer, intervals, writes[index_in_case])
             if 'during_write/observed_revision' in matrix:
-                index = i - SAMPLES.start
-                if (matrix['during_write/observed_revision'][index] != rev
-                        or matrix['during_write/committed_revision'][index] != writer[7]):
+                if (matrix['during_write/observed_revision'][index_in_case] != rev
+                        or matrix['during_write/committed_revision'][index_in_case] != writer[7]):
                     raise ValueError('revision contradicts trace')
             delta = writer[7] - rev
             if (thread == writer[1] or delta not in (0, 1)
@@ -212,7 +212,7 @@ def diagnostics(path, mounted):
     if any(len(group) != len(SAMPLES) for group in metrics.values()):
         raise ValueError(f'{path}: missing stage')
     metrics['legacy_missing_spans_count'] = [int(not modern)]
-    metrics['writer/elapsed'] = [writes[i] for i in SAMPLES]
+    metrics['writer/elapsed'] = writes
     metrics.update((k, v) for k, v in matrix.items() if k.endswith(('/bytes', '/rows', '_revision', '/window')))
     return metrics
 

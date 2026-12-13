@@ -46,10 +46,7 @@ def parse_matrix(path, text, mounted, diagnostic):
     if not mounted and not diagnostic:
         expected.update(('RESOURCE', str(n)) for n in (1, 2, 100, 1000))
     expected.add(('WRITE',))
-    remaining = {(*prefix, str(i)) for prefix in expected for i in SAMPLES}
-
-    responses = {}
-    writes = {}
+    records = {(*prefix, str(i)): None for prefix in expected for i in SAMPLES}
 
     def add(key, value):
         result.setdefault(key, []).append(int(value))
@@ -57,17 +54,22 @@ def parse_matrix(path, text, mounted, diagnostic):
     for line in re.findall(r'(?:RESOURCE|DISCOVERY|WRITE),[^\r\n]+', text):
         kind, *fields = line.split(',')
         key = (kind, *fields[:1 if kind == 'WRITE' else 2])
-        if key not in remaining:
+        if key not in records or records[key] is not None:
             raise ValueError(f'{path}: invalid sample {key}')
-        remaining.remove(key)
+        records[key] = fields
+
+    # Each case was indexed in sample order, including concurrently emitted rows.
+    for key, fields in records.items():
+        if fields is None:
+            raise ValueError(f'{path}: missing sample {key}')
+        kind = key[0]
         if kind == 'RESOURCE':
             size, _, install, replace, describe, withdraw = fields
             for name, ns in zip(('install', 'replace', 'describe', 'withdraw'),
                                 (install, replace, describe, withdraw), strict=True):
                 add(f'{size}/{name}', ns)
         elif kind == 'DISCOVERY':
-            case, sample, rows, size, describe, encode = fields
-            responses[case, int(sample)] = (int(size), int(describe))
+            case, _, rows, size, describe, encode = fields
             count = CASES[case]
             if int(rows) != count + (4 if mounted and count == 1000 else 0) or int(size) <= 0:
                 raise ValueError(f'{path}: unexpected output {line}')
@@ -76,10 +78,9 @@ def parse_matrix(path, text, mounted, diagnostic):
             add(f'{case}/describe', describe)
             add(f'{case}/serialize', encode)
         else:
-            sample, duration = fields
-            writes[int(sample)] = int(duration)
+            _, duration = fields
             add('during_write/replace', duration)
-    if remaining or any(min(v) < 0 for v in result.values()):
+    if any(min(v) < 0 for v in result.values()):
         raise ValueError(f'{path}: missing samples or invalid durations')
     if 'RACE,' in text:
         races = {}
@@ -93,20 +94,20 @@ def parse_matrix(path, text, mounted, diagnostic):
             raise ValueError(f'{path}: missing or unexpected races')
         initial = races['reader', SAMPLES.start][1]
         observations = []
-        for i in SAMPLES:
+        for index, i in enumerate(SAMPLES):
             for case in ('dense', 'reader', 'reader2'):
-                observations.append((initial, responses[case, i][0]))
+                observations.append((initial, result[f'{case}/bytes'][index]))
             for case in ('reader', 'during_write'):
                 observed, committed, window = races[case, i]
                 write = case == 'during_write'
-                other = writes[i] if write else responses['reader2', i][1]
+                other = result['during_write/replace' if write else 'reader2/describe'][index]
                 if (committed != initial + (i + 1 if write else 0)
                         or committed - observed not in ((0, 1) if write else (0,))
-                        or window <= 0 or window < max(responses[case, i][1], other)):
+                        or window <= 0 or window < max(result[f'{case}/describe'][index], other)):
                     raise ValueError(f'{path}: impossible revision or window {case} {i}')
                 add(f'{case}/window', window)
                 if write:
-                    observations.append((observed, responses[case, i][0]))
+                    observations.append((observed, result[f'{case}/bytes'][index]))
                     add('during_write/observed_revision', observed)
                     add('during_write/committed_revision', committed)
                     add('during_write/old_count', committed - observed)
