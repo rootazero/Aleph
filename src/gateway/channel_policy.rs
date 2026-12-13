@@ -59,8 +59,17 @@ pub struct ChannelPolicyProjection {
 
 #[derive(Default)]
 struct ProjectedChannelPolicy {
-    config: Option<ChannelConfig>,
+    config: Option<Arc<ChannelConfig>>,
     pair_loop: Option<PairLoopGuardConfig>,
+}
+
+impl ProjectedChannelPolicy {
+    fn update(&mut self, config: ChannelConfig) {
+        // A no-op refresh preserves pending calls. Changing back creates a fresh instance.
+        if self.config.as_deref() != Some(&config) {
+            self.config = Some(Arc::new(config));
+        }
+    }
 }
 
 impl ChannelPolicyProjection {
@@ -87,6 +96,20 @@ impl ChannelPolicyProjection {
     }
 
     pub(crate) fn get(&self, id: &str) -> Option<ChannelConfig> {
+        self.capture(id).as_deref().cloned()
+    }
+
+    pub(crate) fn with_current<T>(
+        &self,
+        id: &str,
+        expected: &Arc<ChannelConfig>,
+        apply: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let entries = self.entries.try_read().ok()?;
+        Arc::ptr_eq(entries.get(id)?.config.as_ref()?, expected).then(apply)
+    }
+
+    pub(crate) fn capture(&self, id: &str) -> Option<Arc<ChannelConfig>> {
         self.entries
             .read()
             .unwrap_or_else(|err| err.into_inner())
@@ -108,7 +131,7 @@ impl ChannelPolicyProjection {
             .unwrap_or_else(|err| err.into_inner())
             .entry(id.to_owned())
             .or_default()
-            .config = Some(config);
+            .update(config);
     }
 
     pub(crate) fn set_pair_loop(&self, id: &str, pair_loop: PairLoopGuardConfig) {
@@ -126,16 +149,10 @@ impl ChannelPolicyProjection {
         config: ChannelConfig,
         pair_loop: Option<PairLoopGuardConfig>,
     ) {
-        self.entries
-            .write()
-            .unwrap_or_else(|err| err.into_inner())
-            .insert(
-                id.to_owned(),
-                ProjectedChannelPolicy {
-                    config: Some(config),
-                    pair_loop,
-                },
-            );
+        let mut entries = self.entries.write().unwrap_or_else(|err| err.into_inner());
+        let entry = entries.entry(id.to_owned()).or_default();
+        entry.update(config);
+        entry.pair_loop = pair_loop;
     }
 
     fn continuation_identity(&self, channel: &str, conversation: &str) -> HashMap<String, String> {
@@ -145,6 +162,29 @@ impl ChannelPolicyProjection {
             conversation,
         )
     }
+}
+
+#[test]
+fn shell_channel_policy_retirement_survives_restoration() {
+    let policies = ChannelPolicyProjection::default();
+    let config = ChannelConfig::default();
+    policies.set_config("one", config.clone());
+    let first = policies.capture("one").unwrap();
+    let mut publications = 0;
+    let mut publish = || policies.with_current("one", &first, || publications += 1);
+    assert!(publish().is_some());
+    policies.set_config("other", config.clone());
+    policies.set_activation("one", config.clone(), None);
+    assert!(publish().is_some());
+    let changed = ChannelConfig {
+        require_mention: !config.require_mention,
+        ..config.clone()
+    };
+    policies.set_config("one", changed);
+    assert!(publish().is_none());
+    policies.set_activation("one", config, None);
+    assert!(publish().is_none());
+    assert_eq!(publications, 2);
 }
 
 /// Reduce common policy without inspecting credentials. Use stable error text:

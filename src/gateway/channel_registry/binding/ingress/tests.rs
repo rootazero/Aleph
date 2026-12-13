@@ -189,6 +189,118 @@ fn router(
 }
 
 #[tokio::test]
+async fn shell_channel_rechecks_source_while_ordinary_replies_keep_lineage() {
+    use crate::gateway::channel_policy::ChannelPolicyProjection;
+    use crate::gateway::pairing_store::PairingStore;
+    let registry = Arc::new(ChannelRegistry::new());
+    let tree = Arc::new(OwnershipTree::new());
+    let (id, _peer) = register(&registry, &tree, "shell-source").await;
+    let pairing = Arc::new(SqlitePairingStore::in_memory().unwrap());
+    let users = Arc::new(crate::gateway::security::store::SecurityStore::in_memory().unwrap());
+    users.ensure_bootstrap_owner().unwrap();
+    let policy = Arc::new(ChannelPolicyProjection::default());
+    let config = ChannelConfig {
+        dm_policy: DmPolicy::Open,
+        ..Default::default()
+    };
+    policy.set_config(id.as_str(), config.clone());
+    let worker = Arc::new(
+        InboundMessageRouter::new(registry.clone(), pairing.clone(), RoutingConfig::default())
+            .with_channel_policy(policy.clone())
+            .with_security_store(users),
+    );
+    let mut inbox = registry.open_bound_inbox(&worker).await;
+    let old = start(&registry, &id).await;
+    let (code, _) = pairing
+        .upsert(id.as_str(), "user", Default::default())
+        .await
+        .unwrap();
+    pairing.approve(id.as_str(), &code, None).await.unwrap();
+    let mut successor = None;
+    let mut published = 0;
+    let mut publish = |receipt: &IngressReceipt| {
+        let BoundRoute::Authorized(context) = receipt.route.as_ref() else {
+            panic!()
+        };
+        registry.with_shell_ingress(receipt, &context.session_key, || published += 1)
+    };
+    for (n, mutation) in ["policy", "replace", "revoke", "stop"]
+        .into_iter()
+        .enumerate()
+    {
+        let observation = registry
+            .resolve_bound_channel(
+                registry.capture_bound_channel(&id).await.unwrap(),
+                &VisibilityScope::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            registry
+                .admit_bound_ingress(&observation, event(&id, n.to_string(), "query"))
+                .await,
+            IngressAdmission::Accepted
+        );
+        let receipt = inbox.try_recv().unwrap().receipt;
+        assert_eq!(publish(&receipt), Some(()));
+        let BoundRoute::Authorized(context) = receipt.route.as_ref() else {
+            panic!()
+        };
+        let mut wrong = context.session_key.clone();
+        match &mut wrong {
+            crate::gateway::router::SessionKey::Main { epoch, .. }
+            | crate::gateway::router::SessionKey::DirectMessage { epoch, .. } => *epoch += 1,
+            _ => panic!(),
+        }
+        assert!(registry
+            .with_shell_ingress(&receipt, &wrong, || panic!())
+            .is_none());
+        match mutation {
+            "policy" => {
+                policy.set_config(
+                    id.as_str(),
+                    ChannelConfig {
+                        dm_policy: DmPolicy::Disabled,
+                        ..config.clone()
+                    },
+                );
+                policy.set_config(id.as_str(), config.clone());
+                assert!(receipt.is_live());
+            }
+            "replace" => {
+                let (replacement, peer) = TestTransport::pair(id.as_str());
+                registry
+                    .replace_bound_channel(
+                        &id,
+                        replacement,
+                        contract(),
+                        tree.clone(),
+                        ChannelInitialState::Cold,
+                    )
+                    .await
+                    .unwrap();
+                let next = start(&registry, &id).await;
+                assert!(!next.same_registration(&old));
+                assert!(receipt.is_live());
+                successor = Some(peer);
+            }
+            "revoke" => {
+                pairing.revoke(id.as_str(), "user").await.unwrap();
+                let (code, _) = pairing
+                    .upsert(id.as_str(), "user", Default::default())
+                    .await
+                    .unwrap();
+                pairing.approve(id.as_str(), &code, None).await.unwrap();
+            }
+            _ => registry.close_channel_admission().await,
+        }
+        assert_eq!(publish(&receipt), None, "{mutation}");
+    }
+    assert_eq!(published, 4);
+    drop(successor);
+}
+
+#[tokio::test]
 async fn bound_ingress_full_never_acknowledges() {
     let registry = Arc::new(ChannelRegistry::new());
     let (id, _peer) = register(&registry, &Arc::new(OwnershipTree::new()), "full").await;

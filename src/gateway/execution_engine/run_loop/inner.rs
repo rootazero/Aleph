@@ -1317,6 +1317,12 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             )
             .with_session_mode(session_mode)
             .with_remote_clarification(chat_cancellation);
+            let tool_service = tool_service.with_shell_ingress(
+                super::super::shell_authority::ShellIngress::capture(
+                    &request.session_key,
+                    self.channel_registry.get(),
+                ),
+            );
             let tool_service = tool_service.with_paired_shell(
                 super::super::shell_authority::PairedShellRoute::for_turn(request, agent.clone()),
             );

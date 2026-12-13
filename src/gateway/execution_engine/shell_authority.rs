@@ -18,6 +18,35 @@ use crate::sandbox::Sandbox;
 use crate::sync_primitives::Arc;
 use tokio::sync::RwLock;
 
+/// Extra restriction for ordinary Bash calls from an authenticated channel.
+/// This carries no Panel device authority and cannot start an interactive job.
+pub(crate) struct ShellIngress {
+    registry: Option<std::sync::Weak<crate::gateway::channel_registry::ChannelRegistry>>,
+    receipt: crate::gateway::channel_registry::binding::ingress::IngressReceipt,
+    session: SessionKey,
+}
+
+impl ShellIngress {
+    pub(crate) fn capture(
+        session: &SessionKey,
+        registry: Option<&Arc<crate::gateway::channel_registry::ChannelRegistry>>,
+    ) -> Option<Arc<Self>> {
+        let receipt = crate::gateway::inbound_router::current_ingress_receipt()?;
+        Some(Arc::new(Self {
+            registry: registry.map(Arc::downgrade),
+            receipt,
+            session: session.clone(),
+        }))
+    }
+
+    pub(crate) fn admit<T>(&self, apply: impl FnOnce() -> T) -> Option<T> {
+        self.registry
+            .as_ref()?
+            .upgrade()?
+            .with_shell_ingress(&self.receipt, &self.session, apply)
+    }
+}
+
 /// This is a binding to live owners, not a snapshot granting permission.
 /// In particular no role, session tier, or merged tool permission is cached.
 #[derive(Clone)]
