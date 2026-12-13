@@ -13107,23 +13107,25 @@ const numberedPlan = (count: number) => ({
 });
 
 test("Chat renders the restored, live and settled session plan", async () => {
+  const restored = numberedPlan(6);
+  restored.items[0].status = "completed";
+  restored.items[1].status = "completed";
+  restored.items[4].status = "pending";
   const { handlers } = chatGateway({
-    "chat.history": () => ({ session_key: "s-1", plan: numberedPlan(6), plan_stamp: planStamp("1"),
+    "chat.history": () => ({ session_key: "s-1", plan: restored, plan_stamp: planStamp("1"),
       messages: [{ role: "assistant", content: "Earlier answer" }] }),
   });
   handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
   const app = await openChat(handlers);
   await app.waitFor("more 2");
-  await app.waitFor("Plan · 1/6 completed");
+  await app.waitFor("Plan · 2/6 completed");
   await app.waitFor("label:In progress #6 Task 6");
-  await app.waitFor("Task 1");
-  expect(app.shows("Task 4")).toBe(false);
-  expect(app.shows("Task 5")).toBe(false);
+  expect(app.shows("Task 1")).toBe(false);
+  expect(app.shows("Task 2")).toBe(false);
   await app.press("label:Show 2 more tasks");
   await app.waitFor("Task 1");
-  await app.waitFor("Task 5");
-  await app.waitFor("label:Completed #5 Task 5");
-  expect(app.texts().filter(text => text.startsWith("Task "))).toEqual(["Task 6", "Task 1", "Task 2", "Task 3", "Task 4", "Task 5"]);
+  await app.waitFor("label:Completed #2 Task 2");
+  expect(app.texts().filter(text => text.startsWith("Task "))).toEqual(["Task 6", "Task 3", "Task 4", "Task 5", "Task 1", "Task 2"]);
   await app.host.send("aleph.event", planChange("2", numberedPlan(7)));
   await app.waitFor("Task 7");
   await app.host.send("aleph.event", planChange("4", numberedPlan(1), "s-2"));
@@ -13222,6 +13224,38 @@ test("Chat plan buffers a newer update before history and shares a single termin
   await app.waitFor("Task 4");
   expect(app.shows("Legacy stale")).toBe(false);
   expect(reads).toBe(2);
+});
+
+for (const code of [-32000, -32009]) test(`Chat plan uses terminal history when an older correction fails later (${code})`, async () => {
+  let fail!: (error: FixtureRefusal) => void;
+  const held = new Promise<FixtureRefusal>((resolve) => { fail = resolve; });
+  let reads = 0;
+  const { handlers } = chatGateway({
+    "chat.history": (params) => {
+      if ((params as { limit: number }).limit === 1) return held;
+      if (++reads === 1) return { session_key: "s-1", active_run: "r-1", plan_stamp: planStamp("1"),
+        plan: numberedPlan(1), messages: [{ role: "assistant", content: "Earlier answer" }] };
+      return { session_key: "s-1", plan_stamp: planStamp("3"), plan: numberedPlan(4),
+        messages: [{ role: "assistant", run_id: "r-1", content: "Settled" }] };
+    },
+  });
+  handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
+  const app = await openChat(handlers);
+  await app.host.send("aleph.event", planChange("2", { items: [{ text: "Partial", status: "pending" }] }));
+  const retry = app.press("label:Retry plan sync");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "chat.history") === 2);
+    await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 1 } });
+    await app.waitFor("Settled");
+    expect(app.shows("Task 4")).toBe(true);
+  } finally {
+    fail(new FixtureRefusal("Unavailable", code));
+    await retry;
+  }
+  expect(app.shows("Settled")).toBe(true);
+  expect(app.shows("Task 4")).toBe(true);
+  expect(app.shows("label:Retry plan sync")).toBe(false);
+  expect(rpcCalls(app, "chat.history")).toBe(3);
 });
 
 test("Chat plan resets expansion when switching sessions and ignores late corrections", async () => {
