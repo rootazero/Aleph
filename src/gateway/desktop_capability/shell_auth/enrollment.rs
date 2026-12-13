@@ -30,17 +30,6 @@ mod wire;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 pub(crate) use wire::admit_local_enrollment;
 
-#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-pub(crate) async fn admit_local_enrollment(
-    _store: Arc<SecurityStore>,
-    _endpoint: aleph_desktop::shell_auth::identity::LocalEndpoint<'_>,
-    _release: Arc<aleph_desktop::shell_auth::identity::VerifiedRelease>,
-    _nonce: [u8; 32],
-    _retired: CancellationToken,
-) -> Result<Binding, BindingError> {
-    Err(BindingError::Unauthorized)
-}
-
 struct EnrollmentGeneration {
     call: ComputerUseCall,
     retired: CancellationToken,
