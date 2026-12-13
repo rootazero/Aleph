@@ -1,7 +1,7 @@
 """Measure the existing fixed Git EOF path. No prompts or raw process data are saved."""
 import argparse
 import asyncio
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import asynccontextmanager
 from pathlib import Path
 import subprocess
 import sys
@@ -31,20 +31,20 @@ def rss(pid):
 
 
 @asynccontextmanager
-async def fixture(server, work):
+async def fixture(server, work, evidence):
     async with (
         probe.git_fixture(work) as (config, port, env, model, _),
-        probe.start_gateway(server, work, config, port, env) as (operator, pid),
+        probe.start_gateway(server, work, config, port, env, evidence) as (operator, pid),
         await probe.connect_socket(port) as socket,
     ):
         panel = probe.Gateway(socket)
         enrollment = await operator.result('gateway.ticket.create')
         await probe.paired(panel, bootstrap_ticket=enrollment['ticket'])
         seen = set()
+        session, _ = await probe.turn(panel, model)
+        probe.check_git_schema(model.schema, model.bash_description)
 
         async def trial():
-            session, _ = await probe.turn(panel, model)
-            probe.check_git_schema(model.schema, model.bash_description)
             job, _ = await probe.start_git(panel, model, session, seen, 'start')
             children = await asyncio.to_thread(probe.git_pids, pid)
             probe.require(len(children) == 1, 'native_git_expected')
@@ -66,24 +66,24 @@ async def fixture(server, work):
 
 
 async def run(args, result):
-    async with AsyncExitStack() as stack:
-        gateways = {}
-        for side in ('base', 'candidate'):
-            server = getattr(args, side).resolve(strict=True)
-            result[side] = {'server_sha256': sha256(server), 'samples': [],
-                            'provider_sha256': sha256(installed_provider(server))}
-            probe.require(result[side]['provider_sha256'] == result['base']['provider_sha256'],
-                          'provider_mismatch')
-            directory = stack.enter_context(tempfile.TemporaryDirectory(prefix='aleph-end-'))
-            gateways[side] = await stack.enter_async_context(fixture(server, Path(directory).resolve()))
-        for i in range(args.count + 5):
-            for side in pair_sides(i, 5):
-                result['order'].append([i, side])
-                sample = await gateways[side]()
-                result[side]['samples'].append({'trial': i, 'warmup': i < 5, **sample})
-        for side in gateways:
-            for metric in ('resolve_to_closed_ms', 'core_rss_kib'):
-                result[side][metric] = distribution([s[metric] for s in result[side]['samples'][5:]])
+    servers = {side: getattr(args, side).resolve(strict=True) for side in ('base', 'candidate')}
+    for side, server in servers.items():
+        result[side] = {'server_sha256': sha256(server), 'samples': [],
+                        'provider_sha256': sha256(installed_provider(server))}
+        probe.require(result[side]['provider_sha256'] == result['base']['provider_sha256'],
+                      'provider_mismatch')
+    # A fresh session and process keep long-lived job quotas out of the EOF measurement.
+    for i in range(args.count + 5):
+        for side in pair_sides(i, 5):
+            result['order'].append([i, side])
+            sample = {'trial': i, 'warmup': i < 5}
+            with tempfile.TemporaryDirectory(prefix='aleph-end-') as directory:
+                async with fixture(servers[side], Path(directory).resolve(), sample) as trial:
+                    sample.update(await trial())
+            result[side]['samples'].append(sample)
+    for side in servers:
+        for metric in ('gateway_cold_ready_ms', 'resolve_to_closed_ms', 'core_rss_kib'):
+            result[side][metric] = distribution([s[metric] for s in result[side]['samples'][5:]])
 
 
 if __name__ == '__main__':
