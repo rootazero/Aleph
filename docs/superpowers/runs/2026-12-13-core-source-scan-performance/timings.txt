@@ -1,0 +1,42 @@
+provider complete
+startup complete
+rpc complete
+events complete
+scanner complete
+retirement complete
+provider 0 ms min p50 p95 max, cpu s, rss MiB 547.763 551.671 694.569 694.569 0.55 23.961
+provider 1 ms min p50 p95 max, cpu s, rss MiB 387.652 398.119 428.329 428.329 0.395 24.547
+provider 2 ms min p50 p95 max, cpu s, rss MiB 389.534 394.662 404.769 404.769 0.393 24.32
+provider 0 1 paired ms, MAD, AB, BA 156.979 9.552 160.589 147.717 gain
+provider 0 2 paired ms, MAD, AB, BA 157.631 4.452 161.039 156.901 gain
+provider 1 2 paired ms, MAD, AB, BA 3.634 4.924 2.345 4.922 no gain
+startup 0 ms min p50 p95 max, cpu s, rss MiB 15.181 15.596 26.223 26.223 0.014 32.125
+startup 1 ms min p50 p95 max, cpu s, rss MiB 14.939 15.53 15.817 15.817 0.014 32.172
+startup 2 ms min p50 p95 max, cpu s, rss MiB 14.914 15.959 16.343 16.343 0.014 32.078
+startup 0 1 paired ms, MAD, AB, BA 0.154 0.309 0.281 0.026 no gain
+startup 0 2 paired ms, MAD, AB, BA -0.371 0.512 -0.463 0.762 no gain
+startup 1 2 paired ms, MAD, AB, BA -0.357 0.276 -0.526 0.025 no gain
+rpc 0 ms min p50 p95 max, cpu s, rss MiB 76584.038 77327.867 77985.227 77985.227 77.191 214.039
+rpc 1 ms min p50 p95 max, cpu s, rss MiB 41279.363 41513.846 41869.28 41869.28 41.439 229.375
+rpc 2 ms min p50 p95 max, cpu s, rss MiB 5303.71 5394.38 5526.822 5526.822 5.377 195.141
+rpc 0 1 paired ms, MAD, AB, BA 35749.507 341.296 35746.691 35752.322 gain
+rpc 0 2 paired ms, MAD, AB, BA 71924.612 399.439 71973.987 71875.237 gain
+rpc 1 2 paired ms, MAD, AB, BA 36154.765 79.185 36209.039 36122.915 gain
+events 0 ms min p50 p95 max, cpu s, rss MiB 28003.064 28150.52 30075.587 30075.587 28.088 125.148
+events 1 ms min p50 p95 max, cpu s, rss MiB 12146.628 12353.749 12582.658 12582.658 12.306 139.531
+events 2 ms min p50 p95 max, cpu s, rss MiB 2983.567 3081.861 3166.77 3166.77 3.055 146.273
+events 0 1 paired ms, MAD, AB, BA 15887.379 199.4 15951.772 15755.735 gain
+events 0 2 paired ms, MAD, AB, BA 25062.039 118.12 25217.4 25019.921 gain
+events 1 2 paired ms, MAD, AB, BA 9267.891 53.353 9265.628 9270.155 gain
+scanner 0 ms min p50 p95 max, cpu s, rss MiB 21058.549 21201.965 21653.394 21653.394 21.167 118.305
+scanner 1 ms min p50 p95 max, cpu s, rss MiB 19054.125 19256.218 19375.452 19375.452 19.206 118.227
+scanner 2 ms min p50 p95 max, cpu s, rss MiB 18781.698 19041.766 19169.459 19169.459 18.988 118.352
+scanner 0 1 paired ms, MAD, AB, BA 2015.761 117.236 2042.473 1951.993 gain
+scanner 0 2 paired ms, MAD, AB, BA 2263.759 128.838 2320.348 2052.274 gain
+scanner 1 2 paired ms, MAD, AB, BA 222.328 85.404 230.178 156.87 gain
+retirement 0 ms min p50 p95 max, cpu s, rss MiB 14016.412 14320.788 14908.401 14908.401 13.842 128.086
+retirement 1 ms min p50 p95 max, cpu s, rss MiB 11802.366 12031.537 12987.868 12987.868 11.588 128.469
+retirement 2 ms min p50 p95 max, cpu s, rss MiB 11688.558 11841.227 12665.616 12665.616 11.403 128.578
+retirement 0 1 paired ms, MAD, AB, BA 2203.997 153.962 2035.185 2343.109 gain
+retirement 0 2 paired ms, MAD, AB, BA 2310.933 126.186 2253.309 2690.223 gain
+retirement 1 2 paired ms, MAD, AB, BA 240.449 126.028 218.124 262.774 gain
