@@ -547,8 +547,9 @@ export function Chat(props: {
   cleanup(() => releasePlan("disconnected"));
   const renderPlan = (patch: PlanPatch | null) => {
     if (!patch || patch.plan === undefined) return;
-    const { plan: snapshot, planIndices, planVisible, planTotal, planCompleted, planRetry } = patch as Plan;
-    plan.set(snapshot || planRetry ? { plan: snapshot, planIndices, planVisible, planTotal, planCompleted, planRetry } : null);
+    const next = patch as Plan;
+    if (!next.plan && !next.planRetry) planExpanded.set(false);
+    plan.set(next.plan || next.planRetry ? next : null);
   };
   const acceptPlan = (generation: number, event: object) => {
     if (!sdk.active() || generation !== planGeneration) return;

@@ -74,22 +74,17 @@ Keep Markdown checkboxes, storage order and the tool's zero-based `item_index`. 
 
 ## 聊天体验 / Chat behavior
 
+默认折叠为一行，位于输入区上方。 / Start with one collapsed line above the composer.
+
 ```text
-Todos (1/6)
-├ ◐ #2 运行基准
-├ ○ #3 核对日志
-├ ○ #4 更新文档
-└ ○ #5 验证重连
-  more 2 条
+1/7  ◐ #2 核对结果  6 more
 ```
 
-有清单时在输入区上方显示全量完成数和总数。新建时按 `#1`、`#2` 依次排列。展示时按 `◐` 进行中、`○` 等待、`✓` 已完成三组排列，组内按编号升序。恢复已有进度时直接应用相同排序。折叠时取排序后的前四项，标题和展开按钮不占名额。上例展开后依次补出 `○ #6` 和 `✓ #1`。此时再追加 `#7`，它排在 `#6` 后、`#1` 前。展开滚动时进行中项固定在顶部，其余行可滚动。完成项弱化，进行中项高亮，状态和编号可由屏幕阅读器读出。只有目标时保留目标，清空后释放空间。
+折叠时只显示完成数/总数、正在执行的任务编号和标题，以及未显示的条数。无进行项则省略标题，计数覆盖全部任务。只有一条且正在执行时，点击标题展开，省略 0 more。旧数据有多个活动项时选最小编号。只有目标时保留目标。展开后按编号升序显示全部任务，✓ 已完成、◐ 进行中、○ 等待，状态改变不移动行。清单可滚动，输入区始终可用。切会话重置展开状态，同一清单追加时保留展开。TUI 兼容 /todo 显隐与键盘滚动。
 
-Show full counts above the composer. Start in numeric order. Group rows by `◐` in progress, `○` pending, then `✓` completed, ascending by number within each group. Restore directly into this order. Collapse to the first four rows, excluding heading and control. Expanding the example reveals `○ #6` then `✓ #1`. An added `#7` follows `#6` and precedes `#1`. Pin the active row while scrolling the rest. Dim completed rows, highlight the active row and expose status and number to assistive technology. Preserve an objective alone and release space on clear.
+Show the completed fraction, the active number and title, and the remaining count. With no active item, count all rows as hidden. With only one active task, omit zero and let the title expand the list. Use the lowest active number in legacy data. Preserve a standalone objective. Expansion shows every row in ascending number order with ✓ completed, ◐ active and ○ pending. Status never moves a row. Scroll within the list, keep the composer usable, reset on session switches and preserve expansion on append. Retain /todo visibility and keyboard scrolling.
 
-超过四条时，点击 `more N 条` 展开全部，点击收起恢复折叠。展开后允许滚动，不能挤掉输入区。TUI 启用鼠标时支持点击，同时提供键盘操作，保留原显隐命令。切会话重置展开状态，同会话更新保留用户选择。窄屏按显示宽度裁切，验证中文和组合字符。复用主题和现有本地化约定。子代理区域独立。
-
-With more than four tasks, activate the remaining count to expand the full scrollable list. A collapse action restores the compact view. Keep the composer usable. Support TUI mouse capture and a keyboard alternative. Preserve the existing visibility command. Reset expansion on session switch and preserve it during updates. Clip by display cells and verify CJK and combining characters. Follow existing themes and localization. Keep the subagent area independent.
+本机桌面启动和运行使用 Desktop IPC。开发与验收同时开启独立的 Gateway 网络能力，供 Web 和远程连接使用。 / Use Desktop IPC for local desktop startup and operation. Enable the independent Gateway network capability alongside it for Web and remote clients in development and verification.
 
 ## 验收与取舍 / Acceptance and tradeoffs
 

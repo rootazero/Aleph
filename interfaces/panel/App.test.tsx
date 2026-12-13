@@ -13117,24 +13117,25 @@ test("Chat renders the restored, live and settled session plan", async () => {
   });
   handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
   const app = await openChat(handlers);
-  await app.waitFor("more 2");
-  await app.waitFor("Plan · 2/6 completed");
+  await app.waitFor("5 more");
+  await app.waitFor("2/6");
   await app.waitFor("label:In progress #6 Task 6");
   expect(app.shows("Task 1")).toBe(false);
   expect(app.shows("Task 2")).toBe(false);
-  await app.press("label:Show 2 more tasks");
+  await app.press("label:Show 5 more tasks");
   await app.waitFor("Task 1");
   await app.waitFor("label:Completed #2 Task 2");
-  expect(app.texts().filter(text => text.startsWith("Task "))).toEqual(["Task 6", "Task 3", "Task 4", "Task 5", "Task 1", "Task 2"]);
+  expect(app.texts().filter(text => text.startsWith("Task "))).toEqual(["Task 1", "Task 2", "Task 3", "Task 4", "Task 5", "Task 6"]);
   await app.host.send("aleph.event", planChange("2", numberedPlan(7)));
   await app.waitFor("Task 7");
   await app.host.send("aleph.event", planChange("4", numberedPlan(1), "s-2"));
   await app.host.send("aleph.event", planChange("1", null));
   expect(app.shows("Task 7")).toBe(true);
   await app.host.send("aleph.event", planChange("3", numberedPlan(1)));
-  await app.waitFor("Plan · 0/1 completed");
+  await app.waitFor("0/1");
   expect(app.shows("Task 6")).toBe(false);
-  expect(app.shows("Collapse")).toBe(false);
+  await app.press("label:Collapse tasks");
+  await app.waitFor("1 more");
   await app.type("label:Message", "Ship it");
   await app.press("Send");
   await app.waitFor("Stop");
@@ -13156,14 +13157,14 @@ test("Chat plan localizes controls without disturbing the subagent disclosure", 
   handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
   const app = await openPanel({ storage: {}, host: { handlers } });
   await app.press("label:Open chat Release notes");
-  await app.waitFor("more 2 条");
+  await app.waitFor("5 more");
   await app.waitFor(`label:进行中 #6 ${plan.items[5].text}`);
   await app.press("label:Show subagents");
   await app.waitFor("独立校对");
-  await app.press("label:再显示 2 条任务");
+  await app.press("label:再显示 5 条任务");
   await app.waitFor("收起");
   await app.press("label:收起任务");
-  await app.waitFor("more 2 条");
+  await app.waitFor("5 more");
   expect(app.shows("独立校对")).toBe(true);
 });
 
@@ -13181,9 +13182,9 @@ test("Chat plan retry keeps the last snapshot, transcript and draft", async () =
   await app.host.send("aleph.event", planChange("2", { items: [{ text: "Partial", status: "pending" }] }));
   await app.press("label:Retry plan sync");
   await app.waitUntil(() => reads === 2);
-  await app.waitFor("Task 1");
+  await app.waitFor("1 more");
   await app.press("label:Retry plan sync");
-  await app.waitFor("Task 4");
+  await app.waitFor("4 more");
   expect(app.shows("label:Retry plan sync")).toBe(false);
   expect(app.shows("Earlier answer")).toBe(true);
   expect(app.value("label:Message")).toBe("Keep my draft");
@@ -13216,12 +13217,12 @@ test("Chat plan buffers a newer update before history and shares a single termin
     finish({ session_key: "s-1", messages: [], active_run: "r-1", plan_stamp: planStamp("1"), plan: null });
     await open;
   }
-  await app.waitFor("more 2");
+  await app.waitFor("5 more");
   expect(reads).toBe(1);
   await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 1,
     summary: { plan: { objective: "Legacy stale" } } } });
   await app.waitFor("Settled");
-  await app.waitFor("Task 4");
+  await app.waitFor("4 more");
   expect(app.shows("Legacy stale")).toBe(false);
   expect(reads).toBe(2);
 });
@@ -13235,11 +13236,11 @@ test("Chat plan clears the conversation when the current correction loses access
   });
   handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
   const app = await openChat(handlers);
-  await app.waitFor("Task 1");
+  await app.waitFor("1 more");
   await app.host.send("aleph.event", planChange("2", { items: [{ text: "Partial", status: "pending" }] }));
   await app.press("label:Retry plan sync");
   await app.waitUntil(() => !app.shows("Earlier answer"));
-  expect(app.shows("Task 1")).toBe(false);
+  expect(app.shows("1 more")).toBe(false);
   expect(app.shows("label:Retry plan sync")).toBe(false);
 });
 
@@ -13264,14 +13265,14 @@ for (const code of [-32000, -32009]) test(`Chat plan uses terminal history when 
     await app.waitUntil(() => rpcCalls(app, "chat.history") === 2);
     await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 1 } });
     await app.waitFor("Settled");
-    expect(app.shows("Task 4")).toBe(true);
+    expect(app.shows("4 more")).toBe(true);
   } finally {
     fail(new FixtureRefusal("Unavailable", code));
     await retry;
   }
   await app.type("label:Message", "Follow up");
   expect(app.shows("Settled")).toBe(true);
-  expect(app.shows("Task 4")).toBe(true);
+  expect(app.shows("4 more")).toBe(true);
   expect(app.shows("label:Retry plan sync")).toBe(false);
   expect(rpcCalls(app, "chat.history")).toBe(3);
 });
@@ -13293,7 +13294,7 @@ test("Chat plan resets expansion when switching sessions and ignores late correc
   });
   handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
   const app = await openChat(handlers);
-  await app.press("label:Show 2 more tasks");
+  await app.press("label:Show 5 more tasks");
   await app.waitFor("Task 5");
   await app.host.send("aleph.event", planChange("2", { items: [{ text: "Partial", status: "pending" }] }));
   const retry = app.press("label:Retry plan sync");
@@ -13301,14 +13302,14 @@ test("Chat plan resets expansion when switching sessions and ignores late correc
     await app.waitUntil(() => rpcCalls(app, "chat.history") === 2);
     await app.press("label:Open chat Beta notes");
     await app.waitFor("Beta answer");
-    await app.waitFor("more 2");
+    await app.waitFor("5 more");
     await app.press("label:Open chat Release notes");
     await app.waitFor("Earlier answer");
   } finally {
     finish({ session_key: "s-1", plan: null, plan_stamp: planStamp("9") });
     await retry;
   }
-  await app.waitFor("more 2");
+  await app.waitFor("5 more");
   expect(app.shows("Task 5")).toBe(false);
 });
 
@@ -13319,20 +13320,20 @@ test("Chat plan keeps the composer usable on narrow screens and supports keyboar
   });
   handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
   const app = await openChat(handlers);
-  await app.press("label:Show 24 more tasks");
+  await app.press("label:Show 27 more tasks");
   await app.waitFor("Collapse");
   await app.keyboard.press("enter");
-  await app.waitFor("more 24");
+  await app.waitFor("27 more");
   expect(app.shows("Task 5")).toBe(false);
-  await app.press("label:Show 24 more tasks");
-  const y = app.layout("Task 6")!.y;
+  await app.press("label:Show 27 more tasks");
+  expect(app.layout("Task 1")!.clipped).toBe(false);
   await app.scroll("id:plan-rows", 1200);
-  expect(app.layout("Task 6")!.y).toBe(y);
+  expect(app.layout("Task 28")!.clipped).toBe(false);
   await app.setViewport(390, 600);
   const input = app.layout("label:Message")!;
   expect(input.clipped).toBe(false);
   expect(input.y + input.height).toBeLessThanOrEqual(600);
-  expect(input.y).toBeGreaterThan(app.layout("Task 6")!.y);
+  expect(input.y).toBeGreaterThan(app.layout("1/28")!.y);
   await app.type("label:Message", "Still usable");
   expect(app.layout("label:Send")!.clipped).toBe(false);
   await app.host.send("aleph.event", planChange("2", numberedPlan(1)));

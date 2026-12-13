@@ -50,8 +50,8 @@ fn plan_binding_hydrates_buffered_changes_and_rejects_stale_callbacks() {
     let baseline = json!({"kind":"history", "request":1,"data":{"session_key":"s-1",
         "plan_stamp":{"instance_id":"core","revision":"9007199254740992"},"plan":null}});
     let patch = model.accept_plan_event(3, baseline.clone());
-    assert_eq!(patch["planIndices"], json!([2, 1, 3, 4, 0]));
-    assert_eq!(patch["planVisible"], 4);
+    assert_eq!(patch["planIndices"], json!([1, 3, 4, 0, 2]));
+    assert_eq!(patch["planActive"], 2);
     assert_eq!(patch["planTotal"], 5);
     assert_eq!(patch["planCompleted"], 1);
     assert_eq!(patch["plan"]["items"][2]["number"], 9);

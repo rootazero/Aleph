@@ -294,7 +294,7 @@ impl ChatState {
                     || self.plan.snapshot().is_some() && self.plan.needs_retry();
                 Some(json!({
                     "plan": self.plan.snapshot(), "planIndices": rows.visible(true),
-                    "planVisible": rows.visible(false).len(), "planTotal": rows.total(),
+                    "planActive": rows.visible(false).first(), "planTotal": rows.total(),
                     "planCompleted": rows.done_count(), "planRetry": retry,
                 }))
             }
