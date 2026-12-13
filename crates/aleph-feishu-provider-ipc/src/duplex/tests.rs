@@ -1,5 +1,6 @@
 use super::*;
 use std::{
+    future::Future,
     pin::Pin,
     task::{Context, Poll},
 };
@@ -175,6 +176,102 @@ impl AsyncWrite for PartialWriter {
     fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
         Poll::Ready(Ok(()))
     }
+}
+
+struct TestWriteAdmission(Mutex<bool>);
+
+impl WriteAdmission for TestWriteAdmission {
+    fn submit(&self, write: Box<dyn FnOnce() + '_>) {
+        if *self.0.lock().unwrap() {
+            write();
+        }
+    }
+}
+
+fn send_request(text: &str) -> FeishuSend {
+    FeishuSend {
+        message: aleph_slot_api::channel::OutboundMessage::text("chat", text),
+        attachment: None,
+    }
+}
+
+#[tokio::test]
+async fn queued_shell_send_rechecks_admission_after_the_writer_unblocks() {
+    let (reader, _reader_peer) = duplex(128);
+    let (writer, mut writer_peer) = duplex(1);
+    let (core, _incoming) =
+        Duplex::start(reader, writer, Role::Core, BindingId::fresh(), GENERATION);
+    let first = core.call(snapshot(0), deadline());
+    let mut first = std::pin::pin!(first);
+    assert!(std::future::poll_fn(|cx| Poll::Ready(first.as_mut().poll(cx).is_pending())).await);
+    // Reading one byte proves the first frame occupies the writer while the
+    // second is queued. Its tail cannot fit into the one-byte pipe.
+    use tokio::io::AsyncReadExt;
+    let first_byte = writer_peer.read_u8().await.unwrap();
+    let admission = Arc::new(TestWriteAdmission(Mutex::new(true)));
+    let guarded = core.call_guarded_send(send_request("stale"), deadline(), admission.clone());
+    let mut guarded = std::pin::pin!(guarded);
+    assert!(std::future::poll_fn(|cx| Poll::Ready(guarded.as_mut().poll(cx).is_pending())).await);
+    let mut cancelled = Box::pin(core.call_guarded_send(
+        send_request("cancelled"),
+        deadline(),
+        Arc::new(TestWriteAdmission(Mutex::new(true))),
+    ));
+    assert!(std::future::poll_fn(|cx| Poll::Ready(cancelled.as_mut().poll(cx).is_pending())).await);
+    drop(cancelled);
+    *admission.0.try_lock().unwrap() = false;
+    let mut first_frame = std::io::Cursor::new([first_byte]).chain(&mut writer_peer);
+    assert!(matches!(
+        read_frame(&mut first_frame, FRAME_LIMIT)
+            .await
+            .unwrap()
+            .body,
+        FrameBody::CoreRequest(CoreRequest::Snapshot { .. })
+    ));
+    assert!(matches!(guarded.await, Err(CallError::Unwritten)));
+
+    *admission.0.lock().unwrap() = true;
+    let live = core.call_guarded_send(send_request("live"), deadline(), admission);
+    let mut live = std::pin::pin!(live);
+    let frame = tokio::select! {
+        _ = &mut live => panic!("call returned before write"),
+        frame = read_frame(&mut writer_peer, FRAME_LIMIT) => frame.unwrap(),
+    };
+    match frame.body {
+        FrameBody::CoreRequest(CoreRequest::Send(send)) => assert_eq!(send.message.text, "live"),
+        _ => panic!("expected live outbound send"),
+    }
+}
+
+#[tokio::test]
+async fn shell_send_rechecks_between_partial_writes_and_closes_on_revocation() {
+    let (reader, _reader_peer) = duplex(128);
+    let (writer, mut writer_peer) = duplex(1);
+    let (core, _incoming) =
+        Duplex::start(reader, writer, Role::Core, BindingId::fresh(), GENERATION);
+    let admission = Arc::new(TestWriteAdmission(Mutex::new(true)));
+    let guarded = core.call_guarded_send(send_request("partial"), deadline(), admission.clone());
+    let mut guarded = std::pin::pin!(guarded);
+    assert!(std::future::poll_fn(|cx| Poll::Ready(guarded.as_mut().poll(cx).is_pending())).await);
+    loop {
+        if core
+            .0
+            .state
+            .lock()
+            .unwrap()
+            .pending
+            .values()
+            .any(|pending| pending.status.load(Ordering::Acquire) == WRITING)
+        {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    *admission.0.try_lock().unwrap() = false;
+    use tokio::io::AsyncReadExt;
+    assert!(writer_peer.read_u8().await.is_ok());
+    assert!(matches!(guarded.await, Err(CallError::PossiblyWritten)));
+    assert!(writer_peer.read_u8().await.is_err());
 }
 
 #[tokio::test]

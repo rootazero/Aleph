@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::event::global_bus::LiveDelivery;
 use crate::gateway::event_bus::GatewayEventBus;
 use crate::gateway::events::GatewayEventFrame;
 use crate::sandbox::exec_approval::gate::ApprovalOutcome;
@@ -194,9 +195,21 @@ impl ChannelApprovalBridge {
             return outcome.into();
         }
 
+        let delivery = crate::sandbox::context::shell_submission().map(LiveDelivery::new);
+        if delivery.as_ref().is_some_and(|delivery| {
+            !delivery.matches_channel_destination(channel_id.as_str(), conversation_id.as_str())
+        }) {
+            return ApprovalOutcome::Unavailable.into();
+        }
+
         let tool_name = action.tool_name.as_str();
-        let (request, record_session_key) =
+        let (mut request, record_session_key) =
             build_request(action, channel_id, conversation_id, session_key, originator);
+        if delivery.is_some() {
+            // Each restricted card carries a different live source. An answer
+            // can only release this card's waiter, including during revocation.
+            request.grant_key = None;
+        }
 
         let record = approval_manager.create(&request, timeout_ms);
         // `record.tool_call_id` lives on the wire and on the record but not on
@@ -208,24 +221,37 @@ impl ChannelApprovalBridge {
         // resolver (instant button tap / "/approve" reply) cannot race ahead
         // of registration (resolve-before-register → spurious timeout); see
         // `ExecApprovalManager::register_pending`.
-        let (record_id, rx, wait_timeout) = approval_manager.register_pending(record);
+        let register = || approval_manager.register_pending(record);
+        let (record_id, rx, wait_timeout) = match &delivery {
+            Some(delivery) => match delivery.commit(register) {
+                Some(registered) => registered,
+                None => return ApprovalOutcome::Unavailable.into(),
+            },
+            None => register(),
+        };
 
-        // Mirror the request on the bus so surfaces that did NOT raise it (Panel
-        // approval bell, R5 banner) learn a card is parked. The channel itself
-        // is the user-facing prompt — this is purely a mirror, so a publish
-        // failure is best-effort: logging and continuing is right, denying the
-        // caller is wrong (the Telegram / Discord user may still receive their
-        // button any moment now).
-        self.announce_request(
-            &record_id,
-            &record_session_key,
-            channel_id,
-            conversation_id,
-            tool_call_id,
-        );
+        let announce = || {
+            self.announce_request(
+                &record_id,
+                &record_session_key,
+                channel_id,
+                conversation_id,
+                tool_call_id.clone(),
+            );
+        };
+        // A restricted approval must reach the source channel before it is mirrored.
+        if delivery.is_none() {
+            announce();
+        }
 
         match self
-            .deliver_routed(channel_id, conversation_id, action, &record_id)
+            .deliver_routed(
+                channel_id,
+                conversation_id,
+                action,
+                &record_id,
+                delivery.as_ref(),
+            )
             .await
         {
             Some(true) => {
@@ -240,9 +266,14 @@ impl ChannelApprovalBridge {
                 tracing::warn!(
                     tool = %tool_name,
                     id = %record_id,
-                    "Approval delivery failed — failing closed (the card never reached anyone)"
+                    "Approval delivery did not confirm a send"
                 );
-                return self.close_undelivered(approval_manager, &record_id, &record_session_key);
+                return self.close_undelivered(
+                    approval_manager,
+                    &record_id,
+                    &record_session_key,
+                    delivery.is_none(),
+                );
             }
             None => {
                 tracing::warn!(
@@ -250,8 +281,21 @@ impl ChannelApprovalBridge {
                     id = %record_id,
                     "No channel capability for approval delivery — failing closed"
                 );
-                return self.close_undelivered(approval_manager, &record_id, &record_session_key);
+                return self.close_undelivered(
+                    approval_manager,
+                    &record_id,
+                    &record_session_key,
+                    delivery.is_none(),
+                );
             }
+        }
+
+        if delivery
+            .as_ref()
+            .is_some_and(|delivery| delivery.commit(announce).is_none())
+        {
+            approval_manager.retire_pending(&record_id);
+            return ApprovalOutcome::Unavailable.into();
         }
 
         let resolved = approval_manager
@@ -274,7 +318,19 @@ impl ChannelApprovalBridge {
                 session_key: record_session_key.clone(),
             },
         };
-        self.publish_mirror(&record_id, &frame);
+        let publish = || self.publish_mirror(&record_id, &frame);
+        if let Some(delivery) = &delivery {
+            if delivery.commit(publish).is_none() {
+                return self.close_undelivered(
+                    approval_manager,
+                    &record_id,
+                    &record_session_key,
+                    true,
+                );
+            }
+        } else {
+            publish();
+        }
         let outcome = match resolved.decision {
             // Single decision → outcome mapping
             // (`ApprovalDecisionType::to_outcome_within`), named against the set
@@ -284,7 +340,8 @@ impl ChannelApprovalBridge {
             // which tiers it ever offered.
             Some(decision) => decision.to_outcome_within(&action.allowed_decisions),
             None => {
-                self.send_timeout_notice(channel_id, conversation_id).await;
+                self.send_timeout_notice(channel_id, conversation_id, delivery.as_ref())
+                    .await;
                 ApprovalOutcome::Timeout
             }
         };
@@ -351,15 +408,18 @@ impl ChannelApprovalBridge {
         approval_manager: &crate::exec::manager::ExecApprovalManager,
         record_id: &str,
         record_session_key: &str,
+        mirrored: bool,
     ) -> crate::sandbox::exec_approval::ApprovalResponse {
         approval_manager.retire_pending(record_id);
-        self.publish_mirror(
-            record_id,
-            &GatewayEventFrame::ApprovalExpired {
-                approval_id: record_id.to_string(),
-                session_key: record_session_key.to_string(),
-            },
-        );
+        if mirrored {
+            self.publish_mirror(
+                record_id,
+                &GatewayEventFrame::ApprovalExpired {
+                    approval_id: record_id.to_string(),
+                    session_key: record_session_key.to_string(),
+                },
+            );
+        }
         ApprovalOutcome::Unavailable.into()
     }
 
@@ -431,6 +491,7 @@ impl ChannelApprovalBridge {
         conversation_id: &ConversationId,
         action: &crate::sandbox::exec_approval::ApprovalAction,
         approval_id: &str,
+        delivery: Option<&LiveDelivery>,
     ) -> Option<bool> {
         // A belt-and-braces bound on the summary in the fallback text, so the
         // text-fallback path can never overflow a channel's message limit
@@ -492,13 +553,17 @@ impl ChannelApprovalBridge {
             // the card is still on its way to the user, and their tap would
             // then resolve nothing. The report says which of the two
             // happened: only `Queued` means the queue owns the card.
-            return match timeout(
-                Duration::from_secs(DELIVERY_TIMEOUT_SECS),
-                self.registry.send_reported(
-                    channel_id,
-                    OutboundMessage::text(conversation_id.as_str(), text),
-                ),
-            )
+            let message = OutboundMessage::text(conversation_id.as_str(), text);
+            return match timeout(Duration::from_secs(DELIVERY_TIMEOUT_SECS), async {
+                match delivery {
+                    Some(delivery) => {
+                        self.registry
+                            .send_guarded_reported(channel_id, message, delivery)
+                            .await
+                    }
+                    None => self.registry.send_reported(channel_id, message).await,
+                }
+            })
             .await
             {
                 Ok(report) => match report.result {
@@ -557,10 +622,15 @@ impl ChannelApprovalBridge {
         // `ChannelApprovalCapability` trait — the capability would have to
         // hand the registry a message instead of sending it — which is a
         // public-API change and out of scope here.
-        match timeout(
-            Duration::from_secs(DELIVERY_TIMEOUT_SECS),
-            capability.deliver_approval(conversation_id, &approval_req, approval_id),
-        )
+        let operation = capability.deliver_approval(conversation_id, &approval_req, approval_id);
+        match timeout(Duration::from_secs(DELIVERY_TIMEOUT_SECS), async {
+            match delivery {
+                Some(delivery) => delivery.run(operation).await.unwrap_or(Err(
+                    crate::gateway::channel::ChannelError::DeliveryIndeterminate,
+                )),
+                None => operation.await,
+            }
+        })
         .await
         {
             Ok(Ok(_pending)) => Some(true),
@@ -587,12 +657,27 @@ impl ChannelApprovalBridge {
     /// happened to be reconnecting, and able to overtake queued replies for the
     /// same chat. "Best-effort" is the `let _ =` here, not a reason to bypass
     /// the send path.
-    async fn send_timeout_notice(&self, channel_id: &ChannelId, conversation_id: &ConversationId) {
+    async fn send_timeout_notice(
+        &self,
+        channel_id: &ChannelId,
+        conversation_id: &ConversationId,
+        delivery: Option<&LiveDelivery>,
+    ) {
         let msg = OutboundMessage::text(
             conversation_id.as_str(),
             "\u{23f1} 审批请求已超时，操作被拒绝。",
         );
-        let _ = self.registry.send(channel_id, msg).await;
+        match delivery {
+            Some(delivery) => {
+                let _ = self
+                    .registry
+                    .send_guarded_reported(channel_id, msg, delivery)
+                    .await;
+            }
+            None => {
+                let _ = self.registry.send(channel_id, msg).await;
+            }
+        }
     }
 
     /// Test helper: a bridge that always returns `ApprovalOutcome::Approved`.
@@ -659,6 +744,7 @@ mod tests {
         /// have read. Captured so a test can assert on the OUTBOUND payload
         /// instead of on the bridge's internals.
         last_reason: Arc<Mutex<Option<String>>>,
+        delivery_pause: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
     }
 
     impl StubCapability {
@@ -666,6 +752,7 @@ mod tests {
             Self {
                 last_approval_id: Arc::new(Mutex::new(None)),
                 last_reason: Arc::new(Mutex::new(None)),
+                delivery_pause: None,
             }
         }
     }
@@ -678,6 +765,10 @@ mod tests {
             _request: &crate::exec::approval::types::ApprovalRequest,
             approval_id: &str,
         ) -> ChannelResult<PendingApproval> {
+            if let Some((entered, resume)) = &self.delivery_pause {
+                entered.notify_one();
+                resume.notified().await;
+            }
             let (stub_command, stub_reason) = match _request {
                 crate::exec::approval::types::ApprovalRequest::Command(c) => {
                     (c.command.clone(), c.reason.clone())
@@ -815,6 +906,120 @@ mod tests {
             &serde_json::json!({"operation": "delete", "path": "/tmp/x"}),
             "destructive",
         )
+    }
+
+    struct ApprovalSource(Mutex<bool>);
+
+    impl crate::event::global_bus::DeliveryGuard for ApprovalSource {
+        fn submit(&self, send: Box<dyn FnOnce() + '_>) {
+            if *self.0.lock().unwrap() {
+                send();
+            }
+        }
+
+        fn matches_channel_destination(&self, channel: &str, conversation: &str) -> bool {
+            channel == "stub" && conversation == "c1"
+        }
+    }
+
+    #[tokio::test]
+    async fn native_channel_approval_rechecks_revocation_after_transport_wait() {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
+        let cap = Arc::new(StubCapability {
+            delivery_pause: Some((entered.clone(), resume.clone())),
+            ..StubCapability::new()
+        });
+        let registry = registry_with_stub(cap.clone()).await;
+        let event_bus = Arc::new(GatewayEventBus::new());
+        let mut mirrors = event_bus.subscribe_typed();
+        let bridge = ChannelApprovalBridge::for_test_with_bus(registry, event_bus);
+        let source = Arc::new(ApprovalSource(Mutex::new(true)));
+        let task = tokio::spawn(crate::sandbox::context::SHELL_SUBMISSION.scope(
+            Some(source.clone()),
+            async move {
+                bridge
+                    .request_for_tool(
+                        &ExecApprovalManager::new(),
+                        &ApprovalAction::bare("bash", "approval required"),
+                        &channel_id(),
+                        &conversation_id(),
+                        "telegram:dm:user-1",
+                        Some("user-1"),
+                        10,
+                    )
+                    .await
+                    .outcome
+            },
+        ));
+        entered.notified().await;
+        *source
+            .0
+            .try_lock()
+            .expect("transport wait must release source") = false;
+        resume.notify_one();
+        assert_eq!(task.await.unwrap(), ApprovalOutcome::Unavailable);
+        assert!(cap.last_approval_id.lock().unwrap().is_none());
+        assert!(mirrors.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn retired_shell_approval_cannot_resolve_a_fresh_identical_card() {
+        let registry = registry_with_stub(Arc::new(StubCapability::new())).await;
+        let event_bus = Arc::new(GatewayEventBus::new());
+        let mut mirrors = event_bus.subscribe_typed();
+        let bridge = Arc::new(ChannelApprovalBridge::for_test_with_bus(
+            registry, event_bus,
+        ));
+        let manager = Arc::new(ExecApprovalManager::new());
+        let start = |source: Arc<ApprovalSource>| {
+            let bridge = bridge.clone();
+            let manager = manager.clone();
+            tokio::spawn(crate::sandbox::context::SHELL_SUBMISSION.scope(
+                Some(source),
+                async move {
+                    let mut action = ApprovalAction::bare("bash", "approval required");
+                    action.grant_key = Some("identical-intent".into());
+                    bridge
+                        .request_for_tool(
+                            &manager,
+                            &action,
+                            &channel_id(),
+                            &conversation_id(),
+                            "telegram:dm:user-1",
+                            Some("user-1"),
+                            10_000,
+                        )
+                        .await
+                        .outcome
+                },
+            ))
+        };
+        async fn requested(
+            mirrors: &mut tokio::sync::broadcast::Receiver<GatewayEventFrame>,
+        ) -> String {
+            match timeout(Duration::from_secs(2), mirrors.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                GatewayEventFrame::ApprovalRequested { approval_id, .. } => approval_id,
+                other => panic!("expected approval request, got {other:?}"),
+            }
+        }
+        let old_source = Arc::new(ApprovalSource(Mutex::new(true)));
+        let old = start(old_source.clone());
+        let old_id = requested(&mut mirrors).await;
+        let fresh = start(Arc::new(ApprovalSource(Mutex::new(true))));
+        let fresh_id = requested(&mut mirrors).await;
+        *old_source
+            .0
+            .try_lock()
+            .expect("consent must release source") = false;
+        assert!(manager.resolve(&old_id, ApprovalDecisionType::Deny, None));
+        assert_eq!(old.await.unwrap(), ApprovalOutcome::Unavailable);
+        assert!(manager.resolve(&fresh_id, ApprovalDecisionType::AllowOnce, None));
+        assert_eq!(fresh.await.unwrap(), ApprovalOutcome::Approved);
     }
 
     /// W2 (R2 of the §5.2 deferred list): the channel-bridge path must publish

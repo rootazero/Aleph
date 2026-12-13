@@ -269,6 +269,15 @@ pub(crate) struct FeishuBoundChannel {
 }
 
 impl FeishuBoundChannel {
+    pub(crate) fn send_guarded(
+        &self,
+        message: OutboundMessage,
+        delivery: crate::event::global_bus::LiveDelivery,
+    ) -> SendOperation {
+        let live = self.transport.current();
+        Box::pin(async move { live?.send(message, Some(delivery)).await })
+    }
+
     pub(crate) fn new(
         id: ChannelId,
         projection: FeishuProjection,
@@ -526,7 +535,7 @@ impl Channel for FeishuBoundChannel {
     }
     fn send(&self, message: OutboundMessage) -> SendOperation {
         let live = self.transport.current();
-        Box::pin(async move { live?.send(message).await })
+        Box::pin(async move { live?.send(message, None).await })
     }
 }
 
@@ -576,8 +585,18 @@ impl Staging {
 fn staging_error() -> ChannelError {
     ChannelError::SendFailed("Feishu image staging failed".into())
 }
+impl WriteAdmission for crate::event::global_bus::LiveDelivery {
+    fn submit(&self, write: Box<dyn FnOnce() + '_>) {
+        let _ = self.commit(write);
+    }
+}
+
 impl Live {
-    async fn send(&self, mut message: OutboundMessage) -> ChannelResult<SendResult> {
+    async fn send(
+        &self,
+        mut message: OutboundMessage,
+        delivery: Option<crate::event::global_bus::LiveDelivery>,
+    ) -> ChannelResult<SendResult> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut attachments = std::mem::take(&mut message.attachments);
         if attachments.len() > 1 {
@@ -677,16 +696,23 @@ impl Live {
         if let Some(slot) = slot.take() {
             slot.forget();
         }
-        let response = self
-            .connection
-            .call(
-                FrameBody::CoreRequest(CoreRequest::Send(FeishuSend {
-                    message,
-                    attachment,
-                })),
-                Instant::now() + DELIVERY_TIMEOUT,
-            )
-            .await;
+        let send = FeishuSend {
+            message,
+            attachment,
+        };
+        let deadline = Instant::now() + DELIVERY_TIMEOUT;
+        let response = match delivery {
+            Some(delivery) => {
+                self.connection
+                    .call_guarded_send(send, deadline, Arc::new(delivery))
+                    .await
+            }
+            None => {
+                self.connection
+                    .call(FrameBody::CoreRequest(CoreRequest::Send(send)), deadline)
+                    .await
+            }
+        };
         if matches!(&response, Ok(_) | Err(CallError::Unwritten)) {
             if let Some(path) = retained_path {
                 if tokio::fs::remove_file(path).await.is_ok() {
