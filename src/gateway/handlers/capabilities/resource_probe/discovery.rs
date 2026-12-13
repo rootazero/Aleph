@@ -136,6 +136,91 @@ async fn mixed_catalog_matches_the_rpc_contract() {
     host.close_and_await().await;
 }
 
+#[tokio::test]
+async fn recreated_name_rejects_old_token() {
+    let tree = Arc::new(OwnershipTree::new());
+    let host = ProjectionHost::mount(Default::default(), tree.clone());
+    let facade = host.facade();
+    let replace = |retiring: &[_], installing| {
+        facade
+            .replace_owned_resources(
+                OwnedDelta {
+                    retained: &[],
+                    retiring,
+                    installing,
+                },
+                |_, _| {},
+            )
+            .unwrap()
+    };
+    let old = replace(&[], vec![search(0, SPARSE)]);
+    assert!(tree.registration_generation(&old[0]).is_some());
+    replace(&old, vec![]);
+    assert_eq!(measure(&host, "withdrawn", Some(SPARSE), 0, 0).await, None);
+    let fresh = replace(&[], vec![search(0, SPARSE)]);
+    assert_eq!(old[0].capability(), fresh[0].capability());
+    assert_eq!(tree.registration_generation(&old[0]), None);
+    assert!(tree.registration_generation(&fresh[0]).is_some());
+    assert!(measure(&host, "recreated", Some(SPARSE), 1, 0)
+        .await
+        .is_some());
+    replace(&fresh, vec![]);
+    host.close_and_await().await;
+}
+
+#[tokio::test]
+async fn browser_discovery_respects_scope_without_activation() {
+    use crate::capability::{
+        browser_source::{browser_provider_id, BrowserCapabilitySource},
+        policy::PolicyEngine,
+        special::CapabilityHandlerRegistry,
+    };
+    use crate::gateway::browser_provider::{BrowserProviderDesired, BrowserProviderRuntime};
+    use crate::memory::runtime::{MemoryRuntime, MemoryRuntimeConfig};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let source = BrowserCapabilitySource::new(BrowserProviderRuntime::new(
+        path.join("absent"),
+        path.join("browser"),
+        BrowserProviderDesired::from_config(&Default::default()),
+    ));
+    let before = source.snapshot();
+    let tree = Arc::new(OwnershipTree::new());
+    let memory = MemoryRuntime::new(
+        MemoryRuntimeConfig {
+            metadata_path: path.join("metadata.db"),
+            note_memory_dir: path.join("notes"),
+            retrieval_tuning: Default::default(),
+        },
+        tree.clone(),
+    );
+    let policy = PolicyEngine::with_shared_tree(tree.clone(), Default::default()).unwrap();
+    let host = ProjectionHost::mount_with_runtime_sources(
+        Default::default(),
+        tree,
+        memory,
+        CapabilityHandlerRegistry::new(),
+        Arc::new(policy),
+        Default::default(),
+        false,
+        Some(&source),
+        None,
+        None,
+    );
+    let facade = host.facade();
+    let (desc, status) = facade.describe_browser_provider(&Scope::default()).unwrap();
+    assert_eq!(desc.id, browser_provider_id());
+    assert_eq!(status, before);
+    assert!(facade
+        .describe_browser_provider(&Scope {
+            namespace: Some(SPARSE.into()),
+            ..Default::default()
+        })
+        .is_none());
+    assert_eq!(source.snapshot(), before);
+    host.close_and_await().await;
+}
+
 #[test]
 fn true_empty_is_distinct_from_namespace_miss() {
     for (case, entries) in [("true_empty", 0), ("empty", SIZE)] {
