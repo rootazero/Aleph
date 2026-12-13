@@ -1396,6 +1396,7 @@ Panel 和 TUI 的会话模式命令使用 Core 的模式目录，入口见 §5.1
 - **Git 对象类型 / Git object types** — `stdin_profile: "git_object_type"` 在符合条件的 macOS、Linux 个人配对会话中发布。`src/builtin_tools/bash_interaction.rs` 校验问题和回答，`src/gateway/execution_engine/shell_dialogue.rs` 管理作业，`shell_authority.rs` 在效果发生时复核权限。Core retains the sole writer. The sandboxed Git process receives only its reader. See [the input contract](TOOL_SYSTEM.md#code-execution).
 - **本机授权 / Native consent** — `src/gateway/execution_engine/shell_native.rs` 筛选宿主目标，`src/gateway/desktop_capability/shell_auth.rs` 绑定操作员，`desktop/shared/src/shell_auth/proof.rs` 核验结果。当前默认宿主没有注册安装、解锁或登录执行器。The bundled provider does not advertise these actions without a verified host.
 - **本机登记校验 / Local enrollment checks** — `src/gateway/security/store/shell_operators.rs` 管理绑定与撤销，`src/gateway/desktop_capability/shell_auth/enrollment.rs` 核验一次性证明。`qa/sandbox/native_identity.py` 仅做离线资格检查。Core verifies a one-use proof and rechecks enrollment at release and publication. The offline probe cannot enroll an operator. [验证范围与缺项 / Evidence and gaps](../superpowers/runs/2026-12-13-shell-local-operator.md)
+- **桌面对端实测 / Desktop peer probes** — [Unix](../../qa/nsh_desktop_ipc_smoke.py) 和 [Windows](../../qa/nsh_desktop_ipc_windows.py) 的 `--check-peers` 仅核对本轮启动的子进程、IPC 对端 PID 与程序文件摘要，不签发登记证明。The probes compare the IPC peer PID and image file digest with the child launched by the fixture. They issue no enrollment proof. [平台实测 / Platform results](../superpowers/runs/2026-12-13-shell-pve-replay.md)
 
 #### Historical / 历史记录：Shell 接线重构与对照（2026-08）
 
