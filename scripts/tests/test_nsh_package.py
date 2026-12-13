@@ -726,14 +726,24 @@ class MacosPackage(unittest.TestCase):
         self.assertFalse([name for name in names if Path(name).name.startswith("._")])
 
     def test_microphone_is_declared(self):
-        plist = (self.app / "Contents" / "Info.plist").read_text()
-        self.assertIn("NSMicrophoneUsageDescription", plist)
-        entitlements = subprocess.run(
-            ["codesign", "-d", "--entitlements", "-", "--xml", str(self.app)],
-            capture_output=True,
-            text=True,
+        with (self.app / "Contents" / "Info.plist").open("rb") as info:
+            usage = plistlib.load(info)["NSMicrophoneUsageDescription"]
+        with (ROOT / "desktop/nsh-shell/macos/Info.plist").open("rb") as info:
+            self.assertEqual(usage, plistlib.load(info)["NSMicrophoneUsageDescription"])
+        self.assertIn("microphone", usage)
+        config = json.loads((ROOT / "desktop/nsh-shell/nsh.json").read_bytes())
+        self.assertNotIn("microphone", config["capabilities"].get("webview", {}).get("media", []))
+        signed = subprocess.run(
+            ["codesign", "-dvv", "--entitlements", "-", "--xml", str(self.app)],
+            capture_output=True, check=True,
         )
-        self.assertIn("com.apple.security.device.audio-input", entitlements.stdout)
+        rights = plistlib.loads(signed.stdout) if signed.stdout else {}
+        flags = next(line.split(b"flags=", 1)[1].split(b"(", 1)[0]
+                     for line in signed.stderr.splitlines() if line.startswith(b"CodeDirectory "))
+        # CS_RUNTIME and App Sandbox require a signed audio exception. A plain
+        # local build keeps the OS consent prompt without any such exception.
+        restricted = bool(int(flags, 16) & 0x10000) or rights.get("com.apple.security.app-sandbox", False)
+        self.assertIs(rights.get("com.apple.security.device.audio-input", False), restricted)
 
     def test_package_carries_the_update_configuration(self):
         config = self.app / "Contents" / "Resources" / "nsh" / "assets" / "nsh-updater.json"
