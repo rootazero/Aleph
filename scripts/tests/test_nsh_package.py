@@ -447,6 +447,48 @@ class ReleaseInstallVerification(unittest.TestCase):
 @unittest.skipUnless(shutil.which("nsh") and openssl_pkeyutl_supports_rawin(),
                      "requires NSH and OpenSSL pkeyutl with -rawin for fixture signature verification")
 class ReleaseManifestSelection(unittest.TestCase):
+    def test_member_proof_needs_one_regular_copy_of_each_peer(self):
+        from scripts.verify_nsh_release import peer_digests
+
+        for platform, prefix, suffix in (
+            ("linux-x86_64", "Aleph/", ""),
+            ("macos-aarch64", "Aleph.app/Contents/MacOS/", ""),
+            ("windows-x86_64", "Aleph/", ".exe"),
+        ):
+            for variant in ("valid", "missing", "alias", "empty", "link"):
+                with self.subTest(platform=platform, variant=variant):
+                    members = [(prefix + "Aleph" + suffix, b"host")]
+                    if variant != "missing":
+                        members.append((prefix + "aleph-server" + suffix,
+                                        b"" if variant == "empty" else b"server"))
+                    if variant == "alias":
+                        members.append(("./" + members[0][0], b"other"))
+                    data = io.BytesIO()
+                    if suffix:
+                        with zipfile.ZipFile(data, "w") as bundle:
+                            for name, value in members:
+                                info = zipfile.ZipInfo(name)
+                                info.create_system = 3
+                                info.external_attr = (0o120777 if variant == "link" else 0o100755) << 16
+                                bundle.writestr(info, value)
+                    else:
+                        with tarfile.open(fileobj=data, mode="w:gz") as bundle:
+                            for name, value in members:
+                                info = tarfile.TarInfo(name)
+                                info.size = len(value)
+                                if variant == "link":
+                                    info.type, info.linkname, info.size = tarfile.SYMTYPE, "other", 0
+                                bundle.addfile(info, io.BytesIO(value))
+                    data.seek(0)
+                    if variant == "valid":
+                        self.assertEqual(peer_digests(data, platform), {
+                            "desktop": hashlib.sha256(b"host").hexdigest(),
+                            "core": hashlib.sha256(b"server").hexdigest(),
+                        })
+                    else:
+                        with self.assertRaises(ValueError):
+                            peer_digests(data, platform)
+
     def test_signed_manifest_selects_the_mcp_bundle_by_exact_archive_digest(self):
         with tempfile.TemporaryDirectory(prefix="aleph-mcp-manifest-") as work:
             root = Path(work)
@@ -468,6 +510,8 @@ class ReleaseManifestSelection(unittest.TestCase):
             archive = root / f"Aleph-{VERSION}-linux-x86_64.tar.gz"
             with tarfile.open(archive, "w:gz") as bundle:
                 for name, contents in (
+                    ("Aleph/Aleph", b"linux host"),
+                    ("Aleph/aleph-server", b"linux core"),
                     (f"Aleph/aleph-providers/mcp/{VERSION}/aleph-mcp-provider", b"mcp executable"),
                     (f"Aleph/aleph-providers/mcp/{VERSION}/manifest.json", b'{"protocol":1}'),
                 ):
@@ -477,10 +521,14 @@ class ReleaseManifestSelection(unittest.TestCase):
 
             mac = out / f"Aleph-{VERSION}-macos-aarch64.tar.gz"
             with tarfile.open(mac, "w:gz") as bundle:
-                bundle.addfile(tarfile.TarInfo("Aleph.app/Contents/MacOS/Aleph"))
+                for name in ("Aleph", "aleph-server"):
+                    info = tarfile.TarInfo("Aleph.app/Contents/MacOS/" + name)
+                    info.size = len(name)
+                    bundle.addfile(info, io.BytesIO(name.encode()))
             windows = out / f"Aleph-{VERSION}-windows-x86_64.zip"
             with zipfile.ZipFile(windows, "w") as bundle:
                 bundle.writestr("Aleph/Aleph.exe", b"windows fixture")
+                bundle.writestr("Aleph/aleph-server.exe", b"windows core")
             result = subprocess.run(
                 ["bash", str(script), "--out", str(out), "--key", str(key_dir / "fixture-update.secret"),
                  str(archive), str(mac), str(windows)],
@@ -502,6 +550,9 @@ class ReleaseManifestSelection(unittest.TestCase):
             def verify(expected):
                 result = subprocess.run(argv, capture_output=True, text=True)
                 self.assertEqual(result.returncode, expected, result.stderr)
+                if expected == 0:
+                    self.assertEqual(json.loads(result.stdout)["linux-x86_64"]["core"],
+                                     hashlib.sha256(b"linux core").hexdigest())
 
             verify(0)
             for path in (out / archive.name, mac, windows):
