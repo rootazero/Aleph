@@ -317,7 +317,7 @@ class Measurements(unittest.TestCase):
             verify_plan(None, dict(complete=False, items=[]))
 
     def test_candidate_identity(self):
-        from candidate import distinct
+        from experiment import distinct
         base = dict(revision='B', hashes={'aleph-server': '1'})
         other = dict(revision='C', hashes={'aleph-server': '2'})
         a, b = Path('a'), Path('b')
@@ -325,6 +325,19 @@ class Measurements(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'distinct'):
                 distinct(a, root, base, build)
         distinct(a, b, base, other)
+
+    def test_direct_candidate_rejects_control_as_candidate(self):
+        import experiment
+        from unittest.mock import patch
+        args = ['experiment.py', '--mode', 'candidate', '--base', 'same', '--candidate',
+                'same', '--out', 'unused', '--control', 'unused']
+        same = dict(revision='B', hashes={'aleph-server': '1'}, rust='r', cargo='c',
+                    lock='locked', flags=[], options={})
+        with tempfile.TemporaryDirectory() as root, patch('sys.argv', args), \
+                patch.object(experiment, 'verify_build', return_value=same):
+            args[args.index('--out') + 1] = str(Path(root) / 'trial')
+            with self.assertRaisesRegex(ValueError, 'distinct'):
+                experiment.main()
 
     def test_provenance(self):
         from provenance import verify_artifacts, verify_processes
