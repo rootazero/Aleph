@@ -77,6 +77,21 @@ assert!(!project_arguments("bash", &input).unwrap().to_string().contains("CANARY
 
 ### Task 3: 实时权限与消费 / Live authority and consumption
 
+**2026-12-13 · #26 阶段验收 / Scoped verification**
+
+配对个人 Panel 已补齐逐帧审批发布前与实际提交时的权限复验。等待不持有变更锁。JSONL 发布绑定仍开放的管道与输入前缀，Git 发布绑定活动作业和 Provider，异步等待后重新验证结果接收权。账户停用或角色变化后，恢复原状态也不能复用旧请求。仍拒绝无法完整保护的通道覆盖及社交通道交互。跨通道正向端到端、正式原生授权和全量回归仍未验收。
+
+Paired personal Panel frames now recheck authority at approval publication and commit. No mutation guards span human waits. JSONL checks the open pipe and prefix. Git checks the live job and provider, then revalidates result delivery after waits. Restoring a role or account cannot revive an old request. Unsupported channel overrides and social Shell input remain denied. Positive cross-channel execution, signed consent and full regression remain open.
+
+| 版本与环境 / Revision and platform | 结果 / Result |
+|---|---|
+| macOS · `a2ffd4da42` | Core 定向 / focused 511 passed. InboundRouter + ChannelRegistry 223 passed, 5 ignored (缺少受信飞书组件 / trusted Feishu companion required). |
+| Debian 13 · `36ccd5e87c` | Core 定向 / focused 522 passed. 真实 jq 单独复跑 / separate live jq 5/5. |
+
+`a2ffd4da42` 的真实 jq 清理断言连续失败四次。取消丢弃管道后允许已证实回收的正常退出或已确认终止，仍检查禁止额外写入和显式 EOF。最后一项改动仅涉及 Linux 测试。复跑用 [paired_jsonl_linux.sh](../../../qa/sandbox/paired_jsonl_linux.sh)，将 Core 测试程序置于按安装布局部署的 Provider 旁，使用委托的用户 cgroup。
+
+The live jq cleanup assertion failed four times on `a2ffd4da42`. Dropping the pipe on cancellation allows either a reaped clean exit with exact output or confirmed termination. The test still checks for unauthorized writes and explicit EOF. Only the Linux test changed. Rerun the linked script with the Core test executable beside the staged provider and a delegated user cgroup.
+
 **Files:** `src/gateway/execution_engine/{mod,turn_permissions,shell_effect}.rs`, new `src/gateway/execution_engine/shell_authority.rs`, `src/gateway/{channel_policy,inbound_router/executor,inbound_router/permission,server/connection/dispatch,busy_queue/spawn}.rs`, `src/approval/operator_requester.rs`, `src/sandbox/{shell_policy,shell_input,shell_lifecycle}.rs`.
 
 **Interfaces:** `ShellAuthority::prepare(&self, action: &Interaction) -> Result<Attempt, ShellEffectDenied>` is async. `Attempt` has private fields and no `Clone`, `Serialize` or `Deserialize`. `Attempt::commit<T>(self, effect: impl FnOnce() -> T) -> Result<T, ShellEffectDenied>` consumes one attempt at the live guarded boundary. A native effect is a nonblocking release to the already authenticated, waiting helper. No permit can be queued for later consumption. / 许可不克隆、不序列化。原生提交只唤醒已经认证并就绪的执行方，不能排队迟到执行。 `ShellEffectDenied` and common checks become portable. Linux pipe operations remain platform-specific.
