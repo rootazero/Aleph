@@ -219,6 +219,28 @@ mod tests {
     use super::*;
     use crate::scope::{with_scope, ScopeAttribution};
 
+    #[tokio::test]
+    async fn directory_admission_spawn_keeps_the_reset_revision() {
+        let reset = crate::projects::DirectoryBinding {
+            revision: 17,
+            selection: None,
+        };
+        let carrier = crate::projects::with_directory_binding(None, Some(reset.clone()), async {
+            CarriedAttribution::capture()
+        })
+        .await;
+        let child = tokio::spawn(carrier.reestablish(async {
+            (
+                crate::projects::current_project_root(),
+                crate::projects::current_binding(),
+            )
+        }))
+        .await
+        .unwrap();
+        assert_eq!(child, (None, Some(reset)));
+        assert!(crate::projects::current_binding().is_none());
+    }
+
     /// The property the whole type exists for: a bare `tokio::spawn` loses the
     /// scope, and `capture` + `reestablish` restores exactly it.
     #[tokio::test]

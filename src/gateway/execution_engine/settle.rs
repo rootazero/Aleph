@@ -91,6 +91,115 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
 mod tests {
     use crate::utils::source_scan::{code_text, production_prefix};
 
+    #[tokio::test]
+    async fn directory_admission_pins_queued_runs_and_overrides_across_switch_and_late_settle() {
+        use crate::gateway::{
+            agent_instance::AgentInstanceConfig,
+            busy_queue::workspace_evidence,
+            caller_identity::CALLER_IS_LOOPBACK,
+            event_bus::GatewayEventBus,
+            execution_engine::{tests::test_engine, BusyInputMode},
+            handlers::{
+                agent::build_run_request,
+                session::{checked_selection, read_directory},
+            },
+            session_store::{
+                file_backend::{FileSessionStore, FileSessionStoreConfig},
+                SessionStore,
+            },
+        };
+        use crate::routing::session_key::SessionKey;
+        use crate::session::events::WorkspaceEvidence;
+        use crate::sync_primitives::Arc;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let [a, b, once] = ["A", "B", "once"].map(|name| {
+            let path = root.join(name);
+            std::fs::create_dir(&path).unwrap();
+            path
+        });
+        let store: Arc<dyn SessionStore> = Arc::new(
+            FileSessionStore::new(FileSessionStoreConfig {
+                base_dir: root.join("sessions"),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let key = SessionKey::main("main");
+        let agent = AgentInstanceConfig::default();
+        let run = |id: &str, project_root: Option<&std::path::Path>| {
+            let params = serde_json::from_value(serde_json::json!({
+                "input": "hello", "project_root": project_root
+            }))
+            .unwrap();
+            CALLER_IS_LOOPBACK.scope(
+                true,
+                build_run_request(id.to_owned(), &key, params, None, Some(&store), &agent),
+            )
+        };
+        store.get_or_create(&key).await.unwrap();
+        store
+            .compare_directory(
+                &key,
+                0,
+                Some(checked_selection(a.to_str().unwrap()).unwrap()),
+            )
+            .await
+            .unwrap();
+        let queued = run("queued", None).await.unwrap();
+        let first = run("first", Some(&once)).await.unwrap();
+        assert_eq!(
+            run("ordinary", None).await.unwrap().workspace_path(),
+            Some(a.as_path())
+        );
+        let switched = store
+            .compare_directory(
+                &key,
+                1,
+                Some(checked_selection(b.to_str().unwrap()).unwrap()),
+            )
+            .await
+            .unwrap();
+        let second = run("second", Some(&once)).await.unwrap();
+        let next = run("next", None).await.unwrap();
+        assert_eq!(queued.workspace_path(), Some(a.as_path()));
+        assert_eq!(next.workspace_path(), Some(b.as_path()));
+        for (request, revision) in [(&first, 1), (&second, 2)] {
+            assert_eq!(
+                workspace_evidence(request),
+                WorkspaceEvidence::SessionDefault {
+                    revision,
+                    path: Some(once.display().to_string()),
+                }
+            );
+        }
+        assert_eq!(
+            BusyInputMode::Steer.for_shared_room(false, &second.metadata, &first.metadata),
+            BusyInputMode::Queue
+        );
+
+        let engine = test_engine()
+            .with_session_topic_support(store.clone(), Arc::new(GatewayEventBus::new()));
+        engine.settle_first_message(&queued, true);
+        let settled = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let row = store.get_metadata(&key).await.unwrap().unwrap();
+                if row.topic.is_some() {
+                    break row;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(read_directory(&settled).unwrap(), switched);
+        assert_eq!(
+            run("after", None).await.unwrap().workspace_path(),
+            Some(b.as_path())
+        );
+    }
+
     /// Both terminal arms of `execute()` must settle the first-message stamps.
     ///
     /// Counting call sites is not enough: two calls satisfy a count while both
