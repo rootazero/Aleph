@@ -914,6 +914,10 @@ impl OsSandboxDriverTrait for SandboxProvider {
         self.ensure_ready().await.map(Some)
     }
 
+    fn terminal_adapters(&self) -> Vec<aleph_sandbox_provider_ipc::capabilities::TerminalAdapter> {
+        SandboxProvider::terminal_adapters(self)
+    }
+
     fn can_run_git(&self, _root: &std::path::Path) -> bool {
         // Do not publish a launch mode without a working native isolation path.
         if !cfg!(any(target_os = "macos", target_os = "linux")) || !self.is_supported() {

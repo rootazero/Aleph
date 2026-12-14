@@ -408,6 +408,18 @@ impl ScopedToolService {
 
     fn rewrite_request_definitions(&self, definitions: &mut [ToolDefinition]) {
         self.apply_definition_rewriters(definitions);
+        // Human PTY mutations stay on the operator RPC. AI jobs use the Bash lease.
+        if let Some(terminal) = definitions
+            .iter_mut()
+            .find(|d| d.name == "terminal_capability")
+        {
+            terminal.description = "List the operator's terminal sessions. For AI terminal jobs use bash only when it advertises interactive commands.".into();
+            terminal.input_schema = serde_json::json!({
+                "type": "object", "additionalProperties": false,
+                "properties": {"operation": {"type":"string", "const":"list"}},
+                "required": ["operation"]
+            });
+        }
         if let Some(bash) = definitions
             .iter_mut()
             .find(|definition| definition.name == "bash")
@@ -418,6 +430,12 @@ impl ScopedToolService {
             }
             if self.can_offer_git_dialogue() {
                 crate::builtin_tools::bash_interaction::extend_definition(bash);
+                if let Ok(route) = self.shell_route() {
+                    crate::builtin_tools::bash_interaction::extend_terminal_definition(
+                        bash,
+                        &route.terminal_adapters(),
+                    );
+                }
             }
             if matches!(
                 self.config_approval_requester,

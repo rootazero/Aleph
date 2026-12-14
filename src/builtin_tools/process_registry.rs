@@ -1364,6 +1364,13 @@ static REGISTRY: Lazy<Arc<ProcessRegistry>> =
     Lazy::new(|| Arc::new(ProcessRegistry::new_journaled()));
 
 /// Handle to the shared background-process registry.
+pub(crate) fn attach_terminal_output(
+    id: u64,
+    control: &Arc<ShellLifecycle>,
+) -> Option<TerminalOutput<'static>> {
+    REGISTRY.attach_terminal(id, control)
+}
+
 pub fn process_registry() -> Arc<ProcessRegistry> {
     REGISTRY.clone()
 }

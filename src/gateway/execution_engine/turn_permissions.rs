@@ -375,7 +375,7 @@ pub(super) fn plan_restore_tier(
     )
 }
 
-fn stored_exec_tier(
+pub(super) fn stored_exec_tier(
     meta: &crate::gateway::session_store::types::SessionMetadata,
 ) -> Result<Option<ExecTier>, &serde_json::Value> {
     use crate::config::types::policies::EXEC_TIER_SESSION_KEY;
@@ -399,6 +399,7 @@ fn stored_exec_tier(
 pub(super) fn panel_shell_permission(
     config: &crate::Config,
     ingress: crate::config::types::policies::PanelIngress,
+    effect: crate::config::types::policies::exec_tier::ShellEffect,
     session: &crate::gateway::session_store::types::SessionMetadata,
     agent: &AgentInstance,
     role: crate::gateway::security::store::UserRole,
@@ -419,10 +420,9 @@ pub(super) fn panel_shell_permission(
         &agent.config().tool_permissions(),
     );
     let merged = config.policies.panel_ingress.merge_into(merged, ingress);
-    Ok(effective_permission(
-        Some(&merged),
-        Some(tier),
-        builtin_tool_facts("bash"),
+    Ok(effect.apply(
+        tier,
+        effective_permission(Some(&merged), Some(tier), builtin_tool_facts("bash")),
     ))
 }
 

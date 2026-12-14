@@ -516,6 +516,16 @@ impl ScopedToolService {
             .ok_or(crate::sandbox::shell_lifecycle::ShellEffectDenied::Stale)
     }
 
+    pub(crate) fn shell_effect_permission(
+        &self,
+        effect: crate::config::types::policies::exec_tier::ShellEffect,
+    ) -> crate::extension::PermissionAction {
+        effect.apply(
+            self.effective_exec_tier().unwrap_or_default(),
+            self.original_shell_permission(),
+        )
+    }
+
     pub(crate) fn original_shell_permission(&self) -> crate::extension::PermissionAction {
         self.permission_for("bash")
     }
@@ -558,10 +568,19 @@ impl ScopedToolService {
             name: name.into(),
             reason: reason.into(),
         };
-        if crate::builtin_tools::bash_interaction::has_terminal_fields(&input) {
-            return Err(refuse("No negotiated interactive terminal is available for this Shell operation."));
+        if name == "terminal_capability" {
+            if input["operation"] == "list" {
+                return Err(ToolError::ValidationFailed {
+                    name: name.into(),
+                    cause: "unexpected fields in terminal list".into(),
+                });
+            }
+            return Err(refuse("Human terminals are reserved for the operator. Use bash with an advertised interactive command and its process_id and input_id."));
         }
-        if name != "bash" || input.get("cmd").is_some() || input.get("command").is_some() {
+        if name != "bash"
+            || ((input.get("cmd").is_some() || input.get("command").is_some())
+                && input["interactive"] != true)
+        {
             return Err(refuse("Protected shell arguments cannot be executed as a command. Never request, supply, or print credentials. Use only an advertised native authorization action."));
         }
         use crate::builtin_tools::process_registry::process_registry as registry;
@@ -617,8 +636,14 @@ impl ScopedToolService {
                 },
                 async {
                     let value = match action {
-                        Interaction::Start => Dialogue::start(self, approval, &cancel).await,
-                        Interaction::Answer { .. } | Interaction::Close { .. } => {
+                        Interaction::Start => Dialogue::start(self, approval, &cancel, None).await,
+                        Interaction::TerminalStart { adapter, yield_ms } => {
+                            if !self.shell_route().is_ok_and(|route| route.terminal_adapters().contains(&adapter)) {
+                                return Err(refuse("No negotiated interactive terminal is available for this Shell operation."));
+                            }
+                            Dialogue::start(self, approval, &cancel, Some((adapter, yield_ms))).await
+                        }
+                        Interaction::Input { .. } | Interaction::Observe { .. } | Interaction::Interrupt { .. } | Interaction::Answer { .. } | Interaction::Close { .. } => {
                             dialogue
                                 .ok_or_else(unavailable)?
                                 .interact(self, approval, &cancel, action)
@@ -777,8 +802,13 @@ impl ScopedToolService {
         use crate::sandbox::shell_input::ShellEffectDenied;
         let route = self.paired_shell.as_ref().ok_or(ShellEffectDenied::Stale)?;
         let turn = self.turn_context.clone().ok_or(ShellEffectDenied::Stale)?;
+        let Some(super::ConfigApprovalRequester::Operator(approval)) =
+            self.config_approval_requester.as_ref()
+        else {
+            return Err(ShellEffectDenied::ApprovalRequired);
+        };
         crate::tools::turn_context::TURN_CONTEXT
-            .scope(turn, route.launch(self, timeout, cancel))
+            .scope(turn, route.launch(self, approval, timeout, cancel))
             .await
     }
 

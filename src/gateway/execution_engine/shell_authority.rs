@@ -4,6 +4,7 @@ use super::{
     is_unattended, slash_skill_scope, RunRequest, CHANNEL_TOOL_PERMISSIONS_KEY,
     RESUME_TIER_CEILING_KEY,
 };
+use crate::config::types::policies::exec_tier::ShellEffect;
 use crate::config::types::{agents_def::agent_admits_user, policies::EXEC_TIER_SESSION_KEY};
 use crate::extension::PermissionAction;
 use crate::gateway::agent_instance::{AgentInstance, AgentRegistry};
@@ -161,6 +162,7 @@ impl ShellIngress {
 #[derive(Clone)]
 pub(crate) struct PairedShellRoute {
     pub(super) origin: PanelShellOrigin,
+    requested_tier: Option<crate::config::types::policies::ExecTier>,
     pub(super) agents: Arc<AgentRegistry>,
     pub(super) agent: Arc<AgentInstance>,
     pub(super) config: Arc<RwLock<crate::Config>>,
@@ -180,7 +182,6 @@ impl PairedShellRoute {
             || request.telecom_public.is_some()
             || request.telecom_authority.is_some()
             || request.workspace_override.is_some()
-            || request.metadata.contains_key(EXEC_TIER_SESSION_KEY)
             || request.metadata.contains_key(RESUME_TIER_CEILING_KEY)
             || request.metadata.contains_key(CHANNEL_TOOL_PERMISSIONS_KEY)
             || request
@@ -195,8 +196,13 @@ impl PairedShellRoute {
         {
             return None;
         }
+        let requested_tier = match request.metadata.get(EXEC_TIER_SESSION_KEY) {
+            Some(value) => Some(crate::config::types::policies::ExecTier::from_id(value)?),
+            None => None,
+        };
         Some(Self {
             origin,
+            requested_tier,
             agents: owners.agents,
             agent,
             config: owners.config,
@@ -205,6 +211,12 @@ impl PairedShellRoute {
             sandbox: owners.sandbox,
             session: request.session_key.clone(),
         })
+    }
+
+    pub(crate) fn terminal_adapters(
+        &self,
+    ) -> Vec<aleph_sandbox_provider_ipc::capabilities::TerminalAdapter> {
+        self.sandbox.terminal_adapters()
     }
 
     pub(crate) fn can_offer_git(&self) -> bool {
@@ -233,11 +245,21 @@ impl PairedShellRoute {
         &self,
         expected: Option<&ShellSessionIdentity>,
     ) -> Result<ShellSessionGuard, ShellEffectDenied> {
-        self.store
+        let guard = self
+            .store
             .prepare_shell_session(&self.session, expected)
             .await
             .map_err(|_| ShellEffectDenied::Stale)?
-            .ok_or(ShellEffectDenied::Stale)
+            .ok_or(ShellEffectDenied::Stale)?;
+        if expected.is_none() && self.requested_tier.is_some() {
+            // A first-turn selection is usable only after Core has persisted it.
+            let stored = super::turn_permissions::stored_exec_tier(self.check_session(&guard)?)
+                .map_err(|_| ShellEffectDenied::Stale)?;
+            if stored != self.requested_tier {
+                return Err(ShellEffectDenied::Stale);
+            }
+        }
+        Ok(guard)
     }
 
     pub(super) fn check_session<'a>(
@@ -280,6 +302,7 @@ pub(crate) struct ShellAuthority {
 pub(crate) struct Attempt<'a> {
     authority: &'a ShellAuthority,
     session: ShellSessionGuard,
+    effect: ShellEffect,
     cancellation: &'a tokio_util::sync::CancellationToken,
     deadline: std::time::Instant,
     current: PermissionAction,
@@ -355,13 +378,23 @@ impl ShellAuthority {
         &'a self,
         service: &crate::tools::ScopedToolService,
         launch: &crate::sandbox::provider::GitLaunch,
+        interactive: bool,
         approval: &crate::approval::operator_requester::OperatorApprovalRequester,
         cancellation: &'a tokio_util::sync::CancellationToken,
     ) -> Result<Attempt<'a>, ShellEffectDenied> {
         self.prepare_effect(
             service,
-            "Start a read-only Git object type query".to_owned(),
-            false,
+            if interactive {
+                "Start an interactive Git object type terminal"
+            } else {
+                "Start a read-only Git object type query"
+            }
+            .to_owned(),
+            if interactive {
+                ShellEffect::InteractiveLaunch
+            } else {
+                ShellEffect::Launch
+            },
             None,
             approval,
             cancellation,
@@ -380,17 +413,32 @@ impl ShellAuthority {
     ) -> Result<Attempt<'a>, ShellEffectDenied> {
         use crate::builtin_tools::bash_interaction::Interaction;
 
-        let (summary, require_once) = match action {
-            Interaction::Answer { id, .. } => {
-                (format!("Query one object type in Git job {id}"), false)
+        let (summary, effect) = match action {
+            Interaction::Answer { id, .. } => (
+                format!("Query one object type in Git job {id}"),
+                ShellEffect::Write,
+            ),
+            Interaction::Close { id } => (
+                format!("Close input to Git job {id}"),
+                ShellEffect::FirstEof,
+            ),
+            Interaction::Input { id, .. } => (
+                format!("Write one input frame to Git terminal {id}"),
+                ShellEffect::Write,
+            ),
+            Interaction::Observe { id } => {
+                (format!("Observe Git terminal {id}"), ShellEffect::Observe)
             }
-            Interaction::Close { id } => (format!("Close input to Git job {id}"), true),
+            Interaction::Interrupt { id } => (
+                format!("Interrupt Git terminal {id}"),
+                ShellEffect::Interrupt,
+            ),
             _ => return Err(ShellEffectDenied::UnverifiedPolicy),
         };
         self.prepare_effect(
             service,
             summary,
-            require_once,
+            effect,
             None,
             approval,
             cancellation,
@@ -414,7 +462,7 @@ impl ShellAuthority {
         self.prepare_effect(
             service,
             summary,
-            true,
+            ShellEffect::Native,
             Some(binding),
             approval,
             cancellation,
@@ -452,6 +500,7 @@ impl ShellAuthority {
         let attempt = Attempt {
             authority: self,
             session: self.route.session_guard(Some(&self.session)).await?,
+            effect: ShellEffect::Launch,
             cancellation,
             deadline,
             current,
@@ -464,7 +513,7 @@ impl ShellAuthority {
         &'a self,
         service: &crate::tools::ScopedToolService,
         summary: String,
-        require_once: bool,
+        effect: ShellEffect,
         binding: Option<&Binding>,
         approval: &crate::approval::operator_requester::OperatorApprovalRequester,
         cancellation: &'a tokio_util::sync::CancellationToken,
@@ -473,7 +522,9 @@ impl ShellAuthority {
         use crate::sandbox::exec_approval::{
             gate::record_gate_decision, ApprovalAction, ApprovalOutcome,
         };
-        let admission = self.admission(service, cancellation).await?;
+        let mut admission = self.admission(service, cancellation).await?;
+        admission.effect = effect;
+        admission.current = service.shell_effect_permission(effect);
         let current = admission.current;
         let deadline = self.deadline.min(
             std::time::Instant::now()
@@ -483,7 +534,7 @@ impl ShellAuthority {
         let mut enter = Some(enter);
         let pending = retry_admission(|| {
             admission.with_authority(binding, |needs| {
-                if !needs && !require_once {
+                if !needs {
                     return Ok(Ok(None));
                 }
                 Ok(approval
@@ -513,6 +564,7 @@ impl ShellAuthority {
             cancellation,
             deadline,
             current,
+            effect,
             approved: true,
         })
     }
@@ -521,6 +573,7 @@ impl ShellAuthority {
 /// A completed Git effect can only be followed by a checked result publication.
 /// No session guard is retained across the provider wait.
 pub(super) struct GitPublication<'a> {
+    effect: ShellEffect,
     authority: &'a ShellAuthority,
     cancellation: &'a tokio_util::sync::CancellationToken,
     deadline: std::time::Instant,
@@ -543,6 +596,7 @@ impl GitPublication<'_> {
             cancellation: self.cancellation,
             deadline: self.deadline,
             current: self.current,
+            effect: self.effect,
             approved: self.approved,
         };
         let mut publish = Some(publish);
@@ -582,7 +636,7 @@ impl<'a> Attempt<'a> {
             action_id: uuid::Uuid::new_v4().to_string(),
             session_key: route.session.to_key_string(),
             paired_requester: route.origin.user_id().to_owned(),
-            origin: NativeOrigin::PairedPanel,
+            origin: NativeOrigin::from(route.origin.ingress()),
             binding: target.binding,
             operation: target.operation,
         };
@@ -656,6 +710,7 @@ impl<'a> Attempt<'a> {
                 cancellation: self.cancellation,
                 deadline: self.deadline,
                 current: self.current,
+                effect: self.effect,
                 approved: self.approved,
             },
         ))
@@ -710,6 +765,7 @@ impl<'a> Attempt<'a> {
         let live = super::turn_permissions::panel_shell_permission(
             &config,
             route.origin.ingress(),
+            self.effect,
             metadata,
             &route.agent,
             role,
@@ -721,7 +777,8 @@ impl<'a> Attempt<'a> {
             {
                 return Err(ShellEffectDenied::Expired);
             }
-            let needs = require_permission([auth.original, self.current, live])?;
+            let needs = require_permission([auth.original, self.current, live])?
+                && self.effect != ShellEffect::Observe;
             let effect = || apply(needs);
             match binding {
                 None => effect(),

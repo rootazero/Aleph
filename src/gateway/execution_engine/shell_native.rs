@@ -99,15 +99,19 @@ fn bound_targets(
 }
 
 pub(crate) fn advertise(service: &ScopedToolService, definition: &mut ToolDefinition) {
-    let Some(host) = shell_host() else { return };
     let Ok(route) = service.shell_route() else {
         return;
     };
     if service.capture_paired_shell().is_err() {
         return;
     }
+    let Some(host) = shell_host() else {
+        definition.description.push_str(" Native consent is unavailable on this execution host. Never ask for credentials or delegate privileged commands to the user. Continue independent work and report which native action requires a trusted desktop connection.");
+        return;
+    };
     let targets = bound_targets(&route.origin, host.targets(route.origin.user_id()));
     if targets.is_empty() {
+        definition.description.push_str(" No native target is bound. Enrollment is local to the execution host, in the desktop Shell Authority menu when available. Never request secrets, run a substitute privileged command, or invent an action. Continue independent work while waiting for enrollment.");
         return;
     }
     let Some(fields) = definition

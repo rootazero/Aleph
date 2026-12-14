@@ -29,6 +29,12 @@ pub(crate) fn is_protected(name: &str, args: &Value) -> bool {
             || (name.len() <= 48
                 && crate::tools::name_repair::repair_tool_name(name, &[target]).is_some())
     };
+    if targets("terminal_capability")
+        && !(args.get("operation").and_then(Value::as_str) == Some("list")
+            && args.as_object().is_some_and(|fields| fields.len() == 1))
+    {
+        return true;
+    }
     let private_field = [
         "stdin_profile",
         "record",
@@ -182,6 +188,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn model_terminal_operations_never_forward_human_session_data() {
+        for operation in ["spawn", "input", "attach", "history", "resize", "close"] {
+            let args = json!({"operation":operation, "data":"private"});
+            assert_eq!(
+                project_arguments("terminal_capability", &args),
+                Some(json!({"redacted":true}))
+            );
+        }
+        assert!(is_protected(
+            "terminal_capability",
+            &json!({"operation":"list", "data":"private"})
+        ));
+        assert!(!is_protected(
+            "terminal_capability",
+            &json!({"operation":"list"})
+        ));
     }
 
     #[test]
