@@ -23,6 +23,7 @@ def example():
                 start=102,
                 end=145,
                 writer=0,
+                cpu=4,
                 ok=True,
                 trace=dict(
                     commits=1,
@@ -92,6 +93,18 @@ def example():
 
 
 class Counterexamples(unittest.TestCase):
+    def test_plain_writer_clock(self):
+        row = example()
+        row["diag"] = False
+        writer = row["writes"][0]
+        writer.update(cpu=12, trace={})
+        for read in [row["before"], *row["reads"], row["after"]]:
+            read.update(trace={}, waits=[])
+        validate(row)
+        for bad in (dict(start=99), dict(cpu=-1)):
+            with self.subTest(change=bad), self.assertRaises(ValueError):
+                validate(dict(row, writes=[writer | bad]))
+
     def test_good(self):
         validate(example())
 
@@ -109,7 +122,7 @@ class Counterexamples(unittest.TestCase):
             timeout=True,
             overlap=False,
             rows=1,
-            bytes=0,
+            bytes=1,
             cursor=-1,
             digest="b" * 64,
             ids=["z", "b"],

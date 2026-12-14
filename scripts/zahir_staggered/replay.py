@@ -13,6 +13,15 @@ def check(ok, reason):
         raise ValueError(reason)
 
 
+def parse_json(text):
+    def unique(pairs):
+        result = dict(pairs)
+        check(len(result) == len(pairs), "duplicate JSON key")
+        return result
+
+    return json.loads(text, object_pairs_hook=unique)
+
+
 def union(a, b, intervals):
     total = 0
     end = a
@@ -58,7 +67,8 @@ def validate(row):
         check(
             w["writer"] == 0
             and w["ok"]
-            and old["end"] <= w["start"] < w["end"] <= new["start"],
+            and w.get("cpu", -1) >= 0
+            and old["end"] <= row["epoch"] <= w["start"] < w["end"] <= new["start"],
             "write",
         )
         t = w["trace"]
@@ -117,6 +127,8 @@ def validate(row):
             and all(type(v) is int and v > 0 for v in read["v"]),
             "batch",
         )
+        expected = old if read["v"] == old["v"] else new
+        check(read["bytes"] == expected["bytes"], "batch length")
         if r >= len(reads):
             check(read["reader"] == 9 + r - len(reads), "reference")
             continue
@@ -246,7 +258,7 @@ def verify_trace(row):
             w["start"],
             w["end"],
         )
-        check(w["start"] >= row["epoch"], "early writer")
+
     for r in [row["before"], *row["reads"], row["after"]]:
         t = r["trace"]
         ordered(
@@ -301,12 +313,18 @@ def load(path, mode, count, mount, t):
 
         def parse(line):
             check(line.startswith("R7 "), "expected R7 record")
-            return json.loads(line[3:])
+            return parse_json(line[3:])
 
+        normalized = None
         rows = map(parse, f)
         for row in verify(rows, mode, count, mount == "extra", t):
             check(row["n"] == 1000, "size")
             verify_trace(row)
+            for ref in (row["before"], row["after"]):
+                size = ref["bytes"] - sum(len(str(v)) for v in ref["v"])
+                if normalized is None:
+                    normalized = size
+                check(size == normalized and size > 0, "normalized response length")
             yield row
 
 

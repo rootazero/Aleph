@@ -9,7 +9,8 @@ from pathlib import Path
 from random import Random
 from statistics import median
 
-from replay import check, load, quantiles
+from replay import check, load, quantiles, parse_json
+from streams import LAUNCH, verify
 
 T = {"default": 115761041, "extra": 116369375}
 PAIRS = {"screen": 5, "formal": 20, "repeat": 5}
@@ -97,7 +98,7 @@ def capture(path, mount, mode, count, diagnostic):
         check(frame["diag"] == diagnostic, "instrumentation")
         ref = frame["before"]
         if not frame["i"]:
-            output = (ref["cursor"], ref["digest"], ref["v"][0])
+            output = (ref["cursor"], ref["digest"], ref["v"][0], ref["bytes"])
         if frame["warm"]:
             continue
         for w in frame["writes"]:
@@ -149,14 +150,14 @@ def validate_job(directory, side, job, record, version="plain"):
     check(
         Path(path).name == stem + "-opt"
         and record["rc"] == 0
-        and record["argv"] == [path, "r7"],
+        and record["argv"] in ([path, "r7"], [*LAUNCH, path, "r7"]),
         "command",
     )
     check(len(record["health"]) >= 2, "missing telemetry")
 
 
 def analyze(root, floors, out):
-    meta = json.loads((root / "run.json").read_text())
+    meta = parse_json((root / "run.json").read_text())
     arm, stage = meta["arm"], meta["stage"]
     check(arm in ("B", "C") and stage in PAIRS, "group")
     with floors.open() as f:
@@ -190,7 +191,9 @@ def analyze(root, floors, out):
         job = meta["jobs"][j]
         name = f"{j:03}-{side}-{mount}"
         check(job["name"] == name and job["index"] == i, "order")
-        record = json.loads((root / (name + ".json")).read_text())
+        record = parse_json((root / (name + ".json")).read_text())
+        bound = verify(root, job)
+        check(bound or stage == "screen", "historical RSS has no independent PID")
         validate_job(root.parent, side, job, record)
         environment(record["env"], mount, "stagger", 100)
         samples.extend(record["health"])
