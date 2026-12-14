@@ -218,7 +218,9 @@ fn resolve_program(program: &Path, cwd: &Path, path: Option<&OsString>) -> Optio
     if program.as_os_str().eq_ignore_ascii_case("pwsh")
         || program.as_os_str().eq_ignore_ascii_case("pwsh.exe")
     {
-        return shell_on_path(path, "pwsh.exe");
+        return find_program(Path::new("pwsh.exe"), cwd, path, |path| {
+            (!is_windows_apps_alias(&path) && path.is_file()).then_some(path)
+        });
     }
     find_program(program, cwd, path, |path| {
         if path.is_file() {
@@ -301,17 +303,17 @@ fn account_shell() -> Option<OsString> {
 }
 
 #[cfg(windows)]
+fn is_windows_apps_alias(path: &Path) -> bool {
+    path.components()
+        .any(|component| component.as_os_str().eq_ignore_ascii_case("WindowsApps"))
+}
+
+#[cfg(windows)]
 fn shell_on_path(path: Option<&OsString>, filename: &str) -> Option<PathBuf> {
     path.into_iter()
         .flat_map(std::env::split_paths)
         .map(|dir| dir.join(filename))
-        .find(|path| {
-            path.is_absolute()
-                && !path
-                    .components()
-                    .any(|component| component.as_os_str().eq_ignore_ascii_case("WindowsApps"))
-                && path.is_file()
-        })
+        .find(|path| path.is_absolute() && !is_windows_apps_alias(path) && path.is_file())
 }
 
 #[cfg(windows)]
@@ -376,6 +378,29 @@ mod tests {
             .parse()
             .unwrap();
         assert_eq!(major, 7);
+    }
+
+    #[test]
+    fn shell_policy_windows_explicit_pwsh_uses_launch_cwd_for_relative_path() {
+        let root = tempfile::tempdir().unwrap();
+        for dir in ["WindowsApps", "tools"] {
+            let dir = root.path().join(dir);
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("pwsh.exe"), []).unwrap();
+        }
+        let mut explicit = terminal();
+        explicit.params.cwd = Some(root.path().to_string_lossy().into_owned());
+        explicit
+            .params
+            .env
+            .insert("PATH".into(), "WindowsApps;tools".into());
+        for name in ["pwsh", "PWSH.EXE"] {
+            explicit.params.command = Some(name.into());
+            assert_eq!(
+                Launch::new(&explicit).unwrap().program,
+                root.path().join(r"tools\pwsh.exe")
+            );
+        }
     }
 
     #[test]

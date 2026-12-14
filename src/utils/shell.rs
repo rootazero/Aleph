@@ -125,9 +125,12 @@ pub enum ShellKind {
 /// Read exactly the UTF-8 script prefix, leaving the pipe open for the job.
 /// `-Command -` would parse later input as commands and requires EOF. The
 /// explicit loop also works on Windows PowerShell, which lacks ReadExactly.
+/// Return the script block from a child scope so its reader locals are gone
+/// before the outer call operator runs the script.
 fn powershell_stdin_command(bytes: usize) -> String {
     format!(
-        r#"$ErrorActionPreference = 'Stop'
+        r#"& (& {{
+$ErrorActionPreference = 'Stop'
 $stream = [Console]::OpenStandardInput()
 $scriptBytes = [byte[]]::new({bytes})
 $offset = 0
@@ -136,7 +139,8 @@ while ($offset -lt $scriptBytes.Length) {{
     if ($read -eq 0) {{ throw 'Incomplete PowerShell script' }}
     $offset += $read
 }}
-& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString($scriptBytes)))"#
+[scriptblock]::Create([Text.Encoding]::UTF8.GetString($scriptBytes))
+}})"#
     )
 }
 
@@ -302,6 +306,45 @@ fn is_windows_apps_alias(path: &std::path::Path) -> bool {
     })
 }
 
+/// Inspect the version resource without running a PATH candidate during discovery.
+#[cfg(windows)]
+fn is_powershell_7(path: &std::path::Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FFI_SIGNATURE,
+        VS_FIXEDFILEINFO,
+    };
+
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: name is NUL-terminated. The buffer holds the reported number of
+    // bytes and remains live while the root version record points into it.
+    unsafe {
+        let size = GetFileVersionInfoSizeW(name.as_ptr(), std::ptr::null_mut());
+        if size == 0 {
+            return false;
+        }
+        let mut data = vec![0u8; size as usize];
+        if GetFileVersionInfoW(name.as_ptr(), 0, size, data.as_mut_ptr().cast()) == 0 {
+            return false;
+        }
+        let mut record = std::ptr::null_mut();
+        let mut len = 0;
+        if VerQueryValueW(
+            data.as_ptr().cast(),
+            windows_sys::core::w!("\\"),
+            &mut record,
+            &mut len,
+        ) == 0
+            || record.is_null()
+            || (len as usize) < std::mem::size_of::<VS_FIXEDFILEINFO>()
+        {
+            return false;
+        }
+        let info = record.cast::<VS_FIXEDFILEINFO>().read_unaligned();
+        info.dwSignature == VS_FFI_SIGNATURE as u32 && info.dwFileVersionMS >> 16 == 7
+    }
+}
+
 #[cfg(windows)]
 fn locate_windows(
     kind: ShellKind,
@@ -321,7 +364,12 @@ fn locate_windows(
         .flat_map(std::env::split_paths)
         .map(|dir| dir.join(&filename))
         .chain(std::iter::once(installed))
-        .find(|p| p.is_absolute() && !is_windows_apps_alias(p) && p.is_file())
+        .find(|p| {
+            p.is_absolute()
+                && !is_windows_apps_alias(p)
+                && p.is_file()
+                && (kind != ShellKind::Pwsh || is_powershell_7(p))
+        })
         .map(|program| ResolvedShell::new(kind, program))
 }
 
@@ -582,7 +630,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let alias = root.path().join("WindowsApps");
         std::fs::create_dir(&alias).unwrap();
-        std::fs::write(alias.join("pwsh.exe"), []).unwrap();
+        let seven = &pwsh().unwrap().program;
+        std::fs::copy(seven, alias.join("pwsh.exe")).unwrap();
         std::fs::write(root.path().join("powershell.exe"), []).unwrap();
         let path = std::env::join_paths([alias.as_path(), root.path()]).unwrap();
         let find = |kind| locate_windows(kind, Some(&path), root.path());
@@ -593,11 +642,55 @@ mod tests {
         );
         let installed = root.path().join(r"PowerShell\7\pwsh.exe");
         std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
-        std::fs::write(&installed, []).unwrap();
+        std::fs::copy(seven, &installed).unwrap();
         assert_eq!(find(ShellKind::Pwsh).unwrap().program, installed);
         let portable = root.path().join("pwsh.exe");
-        std::fs::write(&portable, []).unwrap();
+        std::fs::copy(seven, &portable).unwrap();
         assert_eq!(find(ShellKind::Pwsh).unwrap().program, portable);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shell_policy_windows_skips_wrong_major_before_fallback() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first");
+        let later = root.path().join("later");
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&later).unwrap();
+        let path = std::env::join_paths([&first, &later]).unwrap();
+        let find = |kind| locate_windows(kind, Some(&path), root.path());
+        let old = windows_powershell().cloned().or_else(cmd_shell).unwrap();
+        std::fs::copy(&old.program, first.join("pwsh.exe")).unwrap();
+        std::fs::write(first.join("powershell.exe"), []).unwrap();
+        let seven = &pwsh().unwrap().program;
+        let portable = later.join("pwsh.exe");
+        std::fs::copy(seven, &portable).unwrap();
+        assert_eq!(find(ShellKind::Pwsh).unwrap().program, portable);
+        std::fs::write(portable, []).unwrap();
+        assert!(find(ShellKind::Pwsh).is_none());
+        assert_eq!(
+            find(ShellKind::WindowsPowerShell).unwrap().label,
+            "powershell"
+        );
+        let installed = root.path().join(r"PowerShell\7\pwsh.exe");
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        std::fs::copy(seven, &installed).unwrap();
+        assert_eq!(find(ShellKind::Pwsh).unwrap().program, installed);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shell_policy_windows_long_script_isolates_reader_variables() {
+        let script = "if ($stream -or $scriptBytes -or $offset -or $read) { exit 23 }\n'clean'";
+        for shell in [pwsh().unwrap()].into_iter().chain(windows_powershell()) {
+            for size in [0, PWSH_STDIN_THRESHOLD] {
+                let (args, stdin) = shell.invocation(&format!("# {}\n{script}", "x".repeat(size)));
+                assert_eq!(stdin.is_some(), size != 0);
+                let output = run_piped(shell, &args, &stdin.unwrap_or_default());
+                assert_eq!(output.status.code(), Some(0));
+                assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "clean");
+            }
+        }
     }
 
     #[cfg(windows)]
