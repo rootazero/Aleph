@@ -59,6 +59,7 @@ struct Host {
     observation_started: AtomicBool,
     wrong_proof: AtomicBool,
     prompt_cancel: Mutex<Option<CancellationToken>>,
+    proof_lifetime: Mutex<Option<CancellationToken>>,
     requested: AtomicUsize,
     delivered: Arc<AtomicUsize>,
     proof: Arc<Mutex<Option<NativeProof>>>,
@@ -113,6 +114,8 @@ impl ShellAuthCapability for Host {
             binding: operator.binding().clone(),
             operation: request.clone(),
         };
+        let generation_retired = generation_retired.child_token();
+        *self.proof_lifetime.lock().unwrap() = Some(generation_retired.clone());
         let (release, waiting) = target
             .protected_rendezvous(
                 operator,
@@ -399,6 +402,29 @@ async fn native_handoff_routes_recovery_to_requester_and_consent_to_os_operator(
     assert_eq!(host.requested.load(Ordering::SeqCst), 1);
     assert_eq!(host.delivered.load(Ordering::SeqCst), 1);
     assert_eq!(provider.native.cards("u-requester")[0].status, "verified");
+}
+
+#[tokio::test]
+async fn native_handoff_rechecks_private_proof_when_publishing() {
+    let host = Arc::new(Host::default());
+    *host.sessions.lock().unwrap() =
+        vec![OperatorSession::new(request().binding, "first").unwrap()];
+    let provider = provider(host.clone());
+    let mut ready = prepare_for(
+        &provider,
+        request(),
+        Instant::now() + Duration::from_secs(5),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(ready.try_release());
+    let receipt = ready.observe().await.unwrap();
+    host.proof_lifetime.lock().unwrap().take().unwrap().cancel();
+    assert_eq!(receipt.publish(), NativeStatus::Unknown);
+    drop(receipt);
+    assert_eq!(provider.native.cards("u-requester")[0].status, "unknown");
+    assert_eq!(host.delivered.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

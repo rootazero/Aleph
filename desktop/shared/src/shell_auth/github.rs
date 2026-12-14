@@ -224,14 +224,14 @@ impl GitHubGrantReadback<'_> {
 }
 
 impl VerifiedAccount {
-    pub(super) fn matches(&self, target: &NativeTarget, after_release: bool) -> bool {
-        &self.target == target
-            && recent(self.observed_at)
+    pub(super) fn is_current(&self) -> bool {
+        recent(self.observed_at)
             && self.expires_at.is_none_or(|expiry| expiry > Utc::now())
-            && match &self.protection {
-                Some(protection) => after_release && protection.current(),
-                None => !after_release,
-            }
+            && self.protection.as_ref().is_none_or(Protection::current)
+    }
+
+    pub(super) fn matches(&self, target: &NativeTarget, after_release: bool) -> bool {
+        &self.target == target && self.protection.is_some() == after_release && self.is_current()
     }
 }
 

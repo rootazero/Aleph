@@ -144,6 +144,17 @@ pub enum NativeProof {
     Unlocked(protected_use::VerifiedKeyUse),
 }
 
+impl NativeProof {
+    /// Recheck the lifetime of an already matched proof at receipt publication.
+    pub fn is_current(&self) -> bool {
+        match self {
+            Self::Installed(_) => true,
+            Self::Account(account) => account.is_current(),
+            Self::Unlocked(key) => key.is_current(),
+        }
+    }
+}
+
 /// An unavailable or ambiguous read must never trigger a second external grant.
 pub enum Observation {
     Unknown,
@@ -239,13 +250,16 @@ impl NativeTarget {
     }
 
     /// Continue only for a verified target known to require the effect.
-    pub fn preflight(&self, observation: Observation) -> std::ops::ControlFlow<NativeStatus> {
+    pub fn preflight(
+        &self,
+        observation: impl std::borrow::Borrow<Observation>,
+    ) -> std::ops::ControlFlow<NativeStatus> {
         use std::ops::ControlFlow::{Break, Continue};
-        match observation {
+        match observation.borrow() {
             Observation::Present(value) => {
-                let verified = match &value {
+                let verified = match value {
                     NativeProof::Account(account) => account.matches(self, false),
-                    NativeProof::Installed(_) => self.verifies(&value),
+                    NativeProof::Installed(_) => self.verifies(value),
                     NativeProof::Unlocked(_) => false,
                 };
                 Break(if verified {
