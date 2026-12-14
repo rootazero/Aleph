@@ -104,6 +104,37 @@ impl From<io::Error> for DirectoryError {
     }
 }
 
+fn linked_git_directory(marker: &Path) -> bool {
+    fn read_link(path: &Path, prefix: &str) -> Option<PathBuf> {
+        let meta = path.symlink_metadata().ok()?;
+        if !meta.is_file() || meta.len() > 8192 {
+            return None;
+        }
+        let line = std::fs::read_to_string(path).ok()?;
+        let target = line.strip_prefix(prefix)?.trim_end_matches(['\r', '\n']);
+        if target.is_empty() || target.contains(['\r', '\n']) {
+            return None;
+        }
+        Some(path.parent()?.join(target))
+    }
+    let Some(admin) = read_link(marker, "gitdir: ") else {
+        return false;
+    };
+    if !admin.join("HEAD").is_file() {
+        return false;
+    }
+    // Linked worktrees point back to their own marker. Submodules and
+    // separate Git directories can legitimately have no backlink.
+    let backlink = admin.join("gitdir");
+    match backlink.symlink_metadata() {
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        Ok(_) => read_link(&backlink, "")
+            .and_then(|p| p.canonicalize().ok())
+            .is_some_and(|p| p == marker),
+        Err(_) => false,
+    }
+}
+
 pub fn resolve_directory(path: &Path) -> Result<SelectedDirectory, DirectoryError> {
     if !path.is_absolute()
         || path
@@ -129,12 +160,7 @@ pub fn resolve_directory(path: &Path) -> Result<SelectedDirectory, DirectoryErro
             };
             // Empty sandbox mount points do not establish a new working tree.
             (meta.is_dir() && marker.join("HEAD").is_file())
-                || (meta.is_file()
-                    && meta.len() <= 8192
-                    && std::fs::read_to_string(marker).is_ok_and(|s| {
-                        s.strip_prefix("gitdir:")
-                            .is_some_and(|dir| !dir.trim().is_empty())
-                    }))
+                || (meta.is_file() && linked_git_directory(&marker))
         })
         .unwrap_or(&cwd)
         .to_owned();
@@ -173,7 +199,22 @@ mod tests {
         let root = tmp.path().canonicalize().unwrap();
         let child = root.join("中文 project");
         std::fs::create_dir(&child).unwrap();
-        std::fs::write(root.join(".git"), "gitdir: ../metadata").unwrap();
+        let marker = root.join(".git");
+        let admin = root.join("worktree admin");
+        std::fs::write(&marker, "gitdir: worktree admin\n").unwrap();
+        assert_eq!(resolve_directory(&child).unwrap().project_root, child);
+        std::fs::create_dir(&admin).unwrap();
+        assert_eq!(resolve_directory(&child).unwrap().project_root, child);
+        std::fs::write(admin.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(
+            admin.join("gitdir"),
+            root.join("other/.git").to_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(resolve_directory(&child).unwrap().project_root, child);
+        std::fs::write(admin.join("gitdir"), "../.git\n").unwrap();
+        assert_eq!(resolve_directory(&child).unwrap().project_root, root);
+        std::fs::write(&marker, format!("gitdir: {}\r\n", admin.display())).unwrap();
         let selected = resolve_directory(&child).unwrap();
         assert_eq!(selected.cwd, child);
         assert_eq!(selected.project_root, root);
