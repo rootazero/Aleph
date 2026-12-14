@@ -766,15 +766,23 @@ fn read_process(id: Option<u64>, cursor: Option<&str>) -> CodeExecOutput {
         ReadOutcome::View {
             status,
             next_cursor,
+            merged_pty,
             stdout,
             stderr,
-        } => info_output(serde_json::json!({
-            "process_id": id,
-            "status": status,
-            "next_cursor": next_cursor,
-            "stdout": stdout,
-            "stderr": stderr,
-        })),
+        } => {
+            let mut payload = serde_json::json!({
+                "process_id": id,
+                "status": status,
+                "next_cursor": next_cursor,
+                "stdout": stdout,
+            });
+            if merged_pty {
+                payload["merged_pty"] = serde_json::json!(true);
+            } else {
+                payload["stderr"] = serde_json::json!(stderr);
+            }
+            info_output(payload)
+        }
         ReadOutcome::InvalidCursor => {
             error_output("bash: invalid shell cursor; omit it to restart the read")
         }
@@ -1235,18 +1243,29 @@ fn running_payload(
         obj.insert("message".into(), serde_json::json!(msg));
     }
     if let Some(snap) = partial {
+        let merged_pty = process_registry().merged_pty(id);
+        if merged_pty {
+            obj.insert("merged_pty".into(), serde_json::json!(true));
+        }
+        let counts = |stdout: u64, stderr: u64| {
+            if merged_pty {
+                serde_json::json!({ "stdout": stdout })
+            } else {
+                serde_json::json!({ "stdout": stdout, "stderr": stderr })
+            }
+        };
         // Full byte counts, ring-independent: `bytes_so_far` minus what the
         // tail shows is what scrolled past.
         obj.insert(
             "bytes_so_far".into(),
-            serde_json::json!({ "stdout": snap.stdout_total, "stderr": snap.stderr_total }),
+            counts(snap.stdout_total, snap.stderr_total),
         );
         let out_elided = snap.stdout_total.saturating_sub(snap.stdout.len() as u64);
         let err_elided = snap.stderr_total.saturating_sub(snap.stderr.len() as u64);
         if out_elided > 0 || err_elided > 0 {
             obj.insert(
                 "partial_elided_bytes".into(),
-                serde_json::json!({ "stdout": out_elided, "stderr": err_elided }),
+                counts(out_elided, err_elided),
             );
         }
         match partial_output::gate(&snap) {
