@@ -277,6 +277,282 @@ test("Dashboard disconnect uses the current Host and can reconnect", async () =>
   await app.waitFor("Gateway: healthy");
 });
 
+const desktopOffer = { state: "available", revision: 7, version: "2.0.0" };
+
+const desktopEmbeddingProvider = { id: "ollama", name: "Ollama", preset: "ollama", models: ["saved"],
+  api_base: "http://localhost:11434/v1", dimensions: 3, enabled: true, is_active: true };
+
+test("desktop update confirms once, returns focus and preserves a settings draft on failure", async () => {
+  const app = await openPanel({ width: 1320, host: { handlers: {
+    ...gateway({ "embedding_providers.list": () => [desktopEmbeddingProvider] }),
+    "aleph.updateStatus": () => ({ state: "idle", revision: 0 }),
+    "aleph.updateInstall": () => ({ ...desktopOffer, state: "installing", revision: 8 }),
+  } } });
+  const installs = () => app.host.calls().filter(call => call.name === "aleph.updateInstall").map(call => call.data);
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Embedding");
+  const field = "label:Embedding provider models";
+  await app.type(field, ", draft");
+  expect(app.shows("label:Update")).toBe(false);
+  await app.host.send("aleph.update.changed", desktopOffer);
+  expect(app.layout("id:desktop-chat-sidebar >> label:Update")!.width).toBeGreaterThan(48);
+  await app.press("id:desktop-chat-sidebar >> label:Update");
+  await app.waitFor("Update to Aleph 2.0.0?");
+  expect(app.shows("Aleph will install the verified update and restart. You may lose unsaved changes.")).toBe(true);
+  expect(app.shows("Discard unsaved changes?")).toBe(false);
+  await app.press("Cancel");
+  expect(app.value(field)).toBe("saved, draft");
+  await app.keyboard.press("enter");
+  await app.waitFor("Update and restart");
+  await app.keyboard.press("escape");
+  expect(app.shows("Update and restart")).toBe(false);
+  expect(installs()).toEqual([]);
+  await app.keyboard.press("enter");
+  await app.press("Update and restart");
+  await app.keyboard.press("enter");
+  expect(app.enabled("label:Updating…")).toBe(false);
+  expect(installs()).toEqual([{ revision: 7 }]);
+  await app.host.send("aleph.update.changed", { ...desktopOffer, state: "failed", revision: 9 });
+  await app.waitFor("Update failed.");
+  expect(app.value(field)).toBe("saved, draft");
+  await app.press("label:Retry");
+  await app.waitFor("Update to Aleph 2.0.0?");
+  expect(installs()).toEqual([{ revision: 7 }]);
+  await app.press("Update and restart");
+  expect(installs()).toEqual([{ revision: 7 }, { revision: 9 }]);
+});
+
+for (const scenario of ["disconnect first", "failure first", "withdrawn", "replaced", "different endpoint", "different subject", "discard", "no install"]) {
+  test(`desktop update protects the embedding draft on reconnect: ${scenario}`, async () => {
+    const provider = { ...desktopEmbeddingProvider };
+    const app = await openPanel({ width: 1320, host: { handlers: {
+      ...gateway({ "embedding_providers.list": () => [provider] }),
+      "aleph.updateStatus": () => desktopOffer,
+    } } });
+    const field = "label:Embedding provider models";
+    const openEmbedding = async () => {
+      await app.press("label:Settings");
+      await app.press("label:Settings page: Embedding");
+      await app.waitFor(field);
+    };
+    const reconnect = async (target = CONNECTED) => {
+      await app.host.send("aleph.connection", target);
+      await app.waitFor("Connected");
+      await openEmbedding();
+    };
+    const disconnect = () => app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+    await openEmbedding();
+    await app.type(field, ", draft");
+    await app.type("label:Embedding API key", "unsaved-key");
+    const fail = () => app.host.send("aleph.update.changed", { ...desktopOffer, state: "failed", revision: 9 });
+    const endedFirst = scenario === "failure first" || scenario === "withdrawn" || scenario === "replaced";
+    if (scenario === "no install") {
+      await app.host.send("aleph.update.changed", { ...desktopOffer, state: "failed", revision: 6 });
+    } else {
+      await app.host.send("aleph.update.changed", { ...desktopOffer, state: "installing", revision: 8 });
+      if (scenario === "failure first") await fail();
+      if (scenario === "withdrawn") await app.host.send("aleph.update.changed", { state: "idle", revision: 9 });
+      if (scenario === "replaced") await app.host.send("aleph.update.changed", { ...desktopOffer, version: "2.1.0", revision: 9 });
+      if (scenario === "discard") {
+        await app.press("label:Settings page: Model providers");
+        await app.press("Discard changes");
+      }
+    }
+    await disconnect();
+    expect(app.shows(field)).toBe(false);
+    if (scenario !== "no install" && !endedFirst) await fail();
+    provider.name = "Updated elsewhere";
+    const target = scenario === "different endpoint" ? { ...CONNECTED, endpoint: "https://second.test" }
+      : scenario === "different subject" ? { ...CONNECTED, subject: "another-member" } : CONNECTED;
+    await reconnect(target);
+    const recover = scenario === "disconnect first" || endedFirst;
+    expect(app.value(field)).toBe(recover ? "saved, draft" : "saved");
+    expect(app.value("label:Embedding API key")).toBe("");
+    expect(app.value("label:Embedding provider name")).toBe("Updated elsewhere");
+    expect(app.enabled("Save embedding provider")).toBe(recover);
+    if (target !== CONNECTED) {
+      await reconnect();
+      expect(app.value(field)).toBe("saved");
+    }
+    if (scenario === "disconnect first") {
+      await app.host.send("aleph.update.changed", { ...desktopOffer, state: "installing", revision: 10 });
+      await disconnect();
+      await app.host.send("aleph.update.changed", { ...desktopOffer, state: "failed", revision: 11 });
+      await reconnect();
+      expect(app.value(field)).toBe("saved, draft");
+    }
+    if (recover) {
+      await app.press("label:Settings page: Model providers");
+      await app.press("Discard changes");
+      await app.press("label:Settings page: Embedding");
+      await app.waitFor(field);
+      expect(app.value(field)).toBe("saved");
+      await app.type(field, ", unrelated");
+      await disconnect();
+      await reconnect();
+      expect(app.value(field)).toBe("saved");
+    }
+  });
+}
+
+test("desktop update ignores invalid and stale statuses and invalidates an open confirmation", async () => {
+  const app = await openPanel({ host: { handlers: { ...gateway(), "aleph.updateStatus": () => desktopOffer } } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Update");
+  for (const revision of [-1, 6, 8.5, 4294967296]) {
+    await app.host.send("aleph.update.changed", { state: "idle", revision });
+  }
+  await app.host.send("aleph.update.changed", { state: "available", revision: 8, version: "" });
+  expect(app.shows("Update to Aleph 2.0.0?")).toBe(true);
+  await app.host.send("aleph.update.changed", { ...desktopOffer, revision: 8 });
+  expect(app.shows("Update and restart")).toBe(false);
+  await app.keyboard.press("enter");
+  expect(app.shows("Update and restart")).toBe(true);
+  await app.host.send("aleph.update.changed", { state: "idle", revision: 9 });
+  await app.host.send("aleph.update.changed", desktopOffer);
+  expect(app.shows("Update and restart")).toBe(false);
+  expect(app.shows("label:Update")).toBe(false);
+  expect(app.host.calls().filter(call => call.name === "aleph.updateInstall")).toHaveLength(0);
+});
+
+test("desktop update follows the Panel language and remains reachable on compact, offline and remounted sidebars", async () => {
+  const app = await openPanel({ locale: "en-US", host: { handlers: {
+    ...gateway({ "general_config.get": () => ({ language: "zh-CN" }) }),
+    "aleph.updateStatus": () => desktopOffer,
+  } } });
+  await app.waitFor("label:外观与设置");
+  await app.press("label:更新");
+  await app.waitFor("更新到 Aleph 2.0.0？");
+  expect(app.shows("校验通过后将安装并重启 Aleph。未保存的更改可能会丢失。")).toBe(true);
+  expect(app.shows("更新并重启")).toBe(true);
+  await app.press("取消");
+  await app.setViewport(390, 844);
+  expect(app.shows("text:更新")).toBe(true);
+  expect(app.layout("label:更新")!.width).toBeLessThanOrEqual(48);
+  await app.press("label:更新");
+  await app.press("取消");
+  await app.host.send("aleph.update.changed", { ...desktopOffer, state: "failed", revision: 8 });
+  expect(app.shows("text:重试")).toBe(true);
+  expect(app.layout("label:重试")!.width).toBeLessThanOrEqual(48);
+  await app.press("label:重试");
+  await app.press("取消");
+  await app.host.send("aleph.update.changed", { ...desktopOffer, revision: 9 });
+  await app.setViewport(1024, 768);
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.waitFor("Disconnected from Aleph");
+  await app.press("label:Update");
+  await app.press("Cancel");
+  await app.press("label:Hide sidebar");
+  await app.host.send("aleph.update.changed", { ...desktopOffer, version: "2.1.0", revision: 10 });
+  expect(app.shows("label:Update")).toBe(false);
+  await app.press("label:Show sidebar");
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("label:外观与设置");
+  await app.press("label:更新");
+  await app.waitFor("更新到 Aleph 2.1.0？");
+  expect(app.host.calls().filter(call => call.name === "aleph.updateStatus")).toHaveLength(1);
+});
+
+test("desktop update keeps the newer event when a status read arrives late", async () => {
+  const held = deferredReply<void>();
+  let reads = 0;
+  const app = await openPanel({ host: { handlers: {
+    ...gateway(),
+    "aleph.updateStatus": async () => {
+      if (++reads === 1) return desktopOffer;
+      await held.wait();
+      return { state: "idle", revision: 8 };
+    },
+    "aleph.updateInstall": () => { throw new Error("The update offer is no longer available"); },
+  } } });
+  await app.press("label:Update");
+  const confirm = app.press("Update and restart");
+  await held.started;
+  const changed = app.host.send("aleph.update.changed", { ...desktopOffer, revision: 9, version: "2.1.0" });
+  try {
+    await waitForView("the replacement offer before the late read", () => app.shows("label:Update"));
+  } finally {
+    held.resolve();
+    await Promise.all([changed, confirm]);
+  }
+  await app.press("label:Update");
+  await app.waitFor("Update to Aleph 2.1.0?");
+});
+
+test("desktop update refreshes a rejected confirmation and avoids resubmitting it", async () => {
+  let current = desktopOffer;
+  const app = await openPanel({ host: { handlers: {
+    ...gateway(),
+    "aleph.updateStatus": () => current,
+    "aleph.updateInstall": () => {
+      current = { ...desktopOffer, revision: 8, version: "2.1.0" };
+      throw new Error("The update offer is no longer available");
+    },
+  } } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Update");
+  await app.press("Update and restart");
+  await app.press("label:Update");
+  await app.waitFor("Update to Aleph 2.1.0?");
+  expect(app.host.calls().filter(call => call.name === "aleph.updateInstall")).toHaveLength(1);
+});
+
+test("desktop update translates an open confirmation when General finishes refreshing", async () => {
+  const held = deferredReply<void>();
+  let reads = 0;
+  const app = await openPanel({ host: { handlers: {
+    ...gateway({ "general_config.get": async () => {
+      if (++reads === 1) return { language: "en" };
+      await held.wait();
+      return { language: "zh" };
+    } }),
+    "aleph.updateStatus": () => desktopOffer,
+  } } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: General");
+  const refresh = app.press("Refresh general settings");
+  await held.started;
+  const dialog = app.press("label:Update");
+  try {
+    await waitForView("the English confirmation before language change", () => app.shows("Update to Aleph 2.0.0?"));
+  } finally {
+    held.resolve();
+    await Promise.all([dialog, refresh]);
+  }
+  await app.waitFor("更新到 Aleph 2.0.0？");
+  expect(app.shows("label:更新并重启")).toBe(true);
+  await app.press("取消");
+  expect(app.shows("label:更新")).toBe(true);
+});
+
+test("desktop update offers a labelled compact retry after a host refusal", async () => {
+  const app = await openPanel({ width: 390, host: { handlers: {
+    ...gateway(),
+    "aleph.updateStatus": () => desktopOffer,
+    "aleph.updateInstall": () => { throw new Error("The desktop updater is unavailable or busy"); },
+  } } });
+  expect(app.shows("label:Update >> text:↑")).toBe(true);
+  expect(app.layout("label:Update")!.width).toBeLessThanOrEqual(48);
+  await app.press("label:Update");
+  await app.press("Update and restart");
+  expect(app.shows("label:Retry >> text:↻")).toBe(true);
+  await app.press("label:Retry");
+  await app.waitFor("Update to Aleph 2.0.0?");
+  await app.press("Cancel");
+  expect(app.host.calls().filter(call => call.name === "aleph.updateInstall")).toHaveLength(1);
+});
+
+test("desktop update stays hidden on unsupported hosts and ignores Web offers", async () => {
+  const native = await openPanel({ host: { handlers: gateway() } });
+  await native.waitFor("Gateway: healthy");
+  expect(native.shows("label:Update")).toBe(false);
+  const web = await openPanel({ platform: "web", host: { handlers: { ...gateway(), "aleph.updateStatus": () => desktopOffer } } });
+  await web.waitFor("Gateway: healthy");
+  await web.host.send("aleph.update.changed", desktopOffer);
+  expect(web.shows("label:Update")).toBe(false);
+  expect(web.host.calls().filter(call => call.name === "aleph.updateStatus")).toHaveLength(0);
+});
+
 test("Gateway restart uses confirmation and retains status through disconnect", async () => {
   const app = await openPanel({ host: { handlers: {
     ...gateway(),
