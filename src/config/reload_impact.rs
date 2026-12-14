@@ -101,6 +101,7 @@ pub(crate) const LIVE_SECTIONS: &[&str] =
 ///   here: a number in a comment is a list that rots. `PoliciesConfig` has
 ///   ten fields today; `terminal` is the only one this change added, so the
 ///   previous "six" was already wrong before it arrived.)
+/// - `policies.panel_ingress` — per-turn resolution reads the shared config.
 /// - `policies.terminal` — supports explicit live application. Declaration
 ///   alone is not completion: `classify_verified` requires the matching
 ///   `live_applied` target and downgrades missing context, timeout or failure:
@@ -123,6 +124,7 @@ pub(crate) const LIVE_SUBSECTIONS: &[&str] = &[
     "policies.spend",
     "policies.computer_use",
     "policies.terminal",
+    super::live_apply::PANEL_INGRESS_TARGET,
     super::live_apply::BROWSER_POLICY_TARGET,
     super::live_apply::BROWSER_SETTINGS_TARGET,
     super::live_apply::GRAPH_RECOMPUTE_TARGET,
@@ -271,8 +273,8 @@ impl ReloadImpact {
     ///
     /// Conservative by design: anything not known to be live or inert is
     /// reported as [`ReloadImpact::Restart`]. In particular, the bare
-    /// top-level `"policies"` path is `Restart`, not `Live` — only its
-    /// `spend` subsection has live-apply wiring; see [`LIVE_SUBSECTIONS`].
+    /// top-level `"policies"` path requires restart. Only the entries listed
+    /// in [`LIVE_SUBSECTIONS`] have live-apply wiring.
     pub fn classify(config_path: &str) -> Self {
         if live_target_for(config_path).is_some() {
             return Self::Live;
