@@ -193,3 +193,18 @@ Debian 已停用两份 8 GiB 临时交换文件。清理前发现两个仍以本
 初次复审后又检查了就绪探测与重启竞争、取消后重开、受保护存储失败、解锁跨过期限、视图切换与旧结果。窗口隐藏后立即重新显示，以及 Core 在 NSH 截止前先关流，两项定向测试修复前均失败。修复 `a6131d55ef` 后打包 NSH 132/0/0，默认宿主与 NSH 共 146/0/4。打包配置的 16 个逐名门禁全部通过，删除或忽略的 32 个负对照全部被拒绝。默认库和二进制以及打包配置的所有目标分别通过本包 Clippy。包含依赖的检查仍在未修改的 `shared/protocol/src/loop_wakeups.rs:174` 报 `large_enum_variant`，未放宽检查。 / Follow-up reviews covered restart races, cancellation, protected storage failure, delayed unlock and stale view results. Hiding and immediately showing the window and Core closing before the host deadline both failed before `a6131d55ef`. Packaged NSH passed 132/0/0, default host and NSH 146/0/4. All 16 named checks passed and all 32 removal or ignore controls failed as required. Package-only Clippy passed for default library and binaries and all packaged targets. Dependency-inclusive Clippy still reports `large_enum_variant` at unchanged `shared/protocol/src/loop_wakeups.rs:174`. The check remains enabled.
 
 独立复核又指出 NSH 首次报告前的空状态与移动窗口造成的重复更新。新增用例在旧分支以 `first report not received yet` 失败。`553ca6708c` 只订阅可见性变化。首次报告前保留但不发布选择，移动窗口不会重装菜单。NSH 响应式运行时测试通过，打包库 133/0/0，默认宿主与 NSH 147/0/4，门禁 17 项、负对照 34 项。未用真实正式签署窗口验证。 / Independent review identified the unreported initial window state and redundant notifications during motion. The new case failed with `first report not received yet`. In `553ca6708c` only changed visibility updates the menu. Until the first report, offers remain private and unpublished. The NSH reactive runtime passed, packaged library 133/0/0, default host and NSH 147/0/4. All 17 named gates and 34 negative controls behaved as expected. No signed window was exercised.
+
+### Debian 原生复测 / Native Debian reruns
+
+| 提交 / Revision | 实测 / Results |
+|---|---|
+| `a6c2556b6b` | Core 22157/0/46，572.65 s，Linux 原 69 项通过。Shell 和通道交叉筛选 1391/0/4。配对 jq 一次通过，1.06 s。 / Core plus all 69 Linux regressions passed. The filtered selection overlaps the suite. Paired jq passed in 1.06 s. |
+| `553ca6708c` | Desktop 380/0/1，打包 NSH 129/0/0，Host 2/0/0，Provider 与 IPC 187/0/4。未运行正式归档用例。 / Packaged NSH and host ran with the indicated desktop and provider suites. Signed archive acceptance was not run. |
+
+逐名回放当时的 Core 36、客户端 1、Desktop 15、Provider 与 IPC 7、NSH 17。76 项全部匹配，删除与忽略 152 项负对照全部被拒绝。 / The local replay matched all 76 named results across Core, client, Desktop, providers and NSH. All 152 removal and ignore controls were rejected.
+
+### Webhook 进程写入 / Webhook child writes
+
+`4692b13b65` 让独立进程驱动在排队期间保留受限来源。旧驱动在撤权后仍写出 Send，测试子进程收到的第一帧应为编号 1 的 Shutdown。修复后，零提交的取消不占用编号。已提交的帧保留其应答，部分写入中断会结束连接，结果未知，不重放。 / The old driver wrote Send after revocation. The test child expected Shutdown as its first request with ID 1. The updated driver carries authority through the queue. Skipped writes consume no ID. A submitted request owns its reply. Interrupted partial writes retire the stream without replay.
+
+独立复审确认 Tokio 1.53.3 的 Windows 管道可能先接受字节再由后台写入。容量为一的阻塞管道与缓冲写入器在修复前报 `flush finished before pipe drained`。修复 `9e02577345` 后刷新也受撤权与取消约束。macOS 和 Debian 各通过 5 个隔离测试。隔离测试编译实际队列和子进程驱动，安装查找以不可调用的占位函数代替。Windows 实际写入和第三方 HTTP 提交未验证，已交给后台的字节无法承诺撤回。 / Review identified asynchronous Windows pipe submission in Tokio 1.53.3. A buffered writer with a blocked one-byte sink reproduced premature success. Flush now remains guarded. Each Unix host passed five isolated cases using the real queue and child driver, with unreachable installation lookup stubs. Windows writes and external HTTP commits remain unverified. Already submitted bytes may still arrive.
