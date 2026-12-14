@@ -18,6 +18,11 @@ where
 
     let attribution = crate::scope::carried::CarriedAttribution::capture();
     let identity = crate::approval::current_call_identity();
+    // CarriedAttribution restores workspace facts. Only the already admitted
+    // switch call needs access to the one-shot directory change itself.
+    let transition = identity
+        .as_ref()
+        .and_then(crate::tools::directory_transition::for_call);
     let actor = crate::identity::current_actor();
     let turn = turn_context::current_turn_context();
     let tier = turn_context::current_exec_tier();
@@ -36,6 +41,7 @@ where
     let justification = context::current_justification();
     let tail = context::current_live_tail();
     Box::pin(async move {
+        let future = crate::tools::directory_transition::scope(transition, future);
         let future = crate::approval::with_call_identity(identity, future);
         let future = async move {
             match actor {
