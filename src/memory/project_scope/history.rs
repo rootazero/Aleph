@@ -293,6 +293,35 @@ pub(crate) mod tests {
         events
     }
 
+    fn segments(
+        events: impl IntoIterator<Item = SessionEvent>,
+        base: &str,
+        owner: &str,
+    ) -> Vec<Segment> {
+        use crate::session::events::SessionEventRecord;
+        let records = (41..).zip(events).map(|(seq, event)| SessionEventRecord {
+            seq,
+            event,
+            created_at_ms: 0,
+        });
+        super::segments(records.map(|r| r.event), base, owner)
+    }
+
+    fn marker(id: &str, partition: &str, evidence: Option<WorkspaceEvidence>) -> SessionEvent {
+        SessionEvent::RunStarted {
+            run_id: id.to_owned(),
+            at: 2,
+            project_root: None,
+            workspace_evidence: evidence,
+            telecom_provenance:
+                crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::Legacy,
+            envelope: Some(RunEnvelopeSnapshot {
+                memory_partition: Some(partition.into()),
+                ..Default::default()
+            }),
+        }
+    }
+
     fn reply(text: &str) -> SessionEvent {
         SessionEvent::AssistantMessage {
             turn_id: TurnId::new_v4(),
@@ -329,21 +358,16 @@ pub(crate) mod tests {
         };
         let original = reply("answer in A");
         events.push(original.clone());
-        let resume = |id: &str, revision: u64| SessionEvent::RunStarted {
-            run_id: id.to_owned(),
-            at: 2,
-            project_root: None,
-            workspace_evidence: Some(WorkspaceEvidence::SessionDirectory {
-                revision,
-                cwd: "/b".into(),
-                project_root: "/b".into(),
-            }),
-            telecom_provenance:
-                crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::Legacy,
-            envelope: Some(RunEnvelopeSnapshot {
-                memory_partition: Some(b.clone()),
-                ..Default::default()
-            }),
+        let resume = |id: &str, revision: u64| {
+            marker(
+                id,
+                &b,
+                Some(WorkspaceEvidence::SessionDirectory {
+                    revision,
+                    cwd: "/b".into(),
+                    project_root: "/b".into(),
+                }),
+            )
         };
         let mut missing = events.clone();
         for event in &mut missing {
@@ -402,6 +426,91 @@ pub(crate) mod tests {
         );
         assert_eq!(groups[1].partition, b);
         assert_eq!(groups[1].tail(64), "assistant: answer in B");
+    }
+
+    #[test]
+    fn directory_memory_resume_requires_the_open_project_anchor_and_unchanged_binding() {
+        let project = |owner, root: &str| {
+            super::super::project_memory_id("main", Some(owner), Path::new(root))
+        };
+        let a = project("u-alice", "/a");
+        let b = project("u-alice", "/b");
+        let workspace = |root: &str, cwd: &str, revision| WorkspaceEvidence::SessionDirectory {
+            revision,
+            cwd: cwd.into(),
+            project_root: root.into(),
+        };
+        let mut events = run(&a, "question in A", workspace("/a", "/a", 1));
+        let finish = events.pop().unwrap();
+        let SessionEvent::RunFinished { ref run_id, .. } = finish else {
+            unreachable!()
+        };
+        let binding = Some(workspace("/b", "/b/sub", 2));
+        events.push(marker(run_id, &b, binding.clone()));
+        events.push(reply("before crash"));
+        let resume = marker("restart", &b, binding.clone());
+        let attempt = |target| SessionEvent::ResumeAttempted { target, attempt: 1 };
+        let project_tail = |tail: Vec<SessionEvent>| {
+            segments(
+                events
+                    .clone()
+                    .into_iter()
+                    .chain(tail)
+                    .chain([reply("after restart")]),
+                "main",
+                "u-alice",
+            )
+        };
+        // The retained log starts at seq 41. A opened at 43, B at 44.
+        let stamp = attempt(44);
+        let groups = project_tail(vec![stamp.clone(), resume.clone()]);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].partition, a);
+        assert_eq!(groups[0].tail(64), "user: question in A");
+        assert_eq!(groups[1].partition, b);
+        assert_eq!(
+            groups[1].tail(64),
+            "assistant: before crash\nassistant: after restart"
+        );
+
+        // A second interruption targets the new opener at 47.
+        let again = marker("second restart", &b, binding.clone());
+        let twice = project_tail(vec![
+            stamp.clone(),
+            resume.clone(),
+            attempt(47),
+            again.clone(),
+        ]);
+        assert_eq!(twice[1].tail(64), groups[1].tail(64));
+
+        let bob = project("u-bob", "/b");
+        let changed = |partition, root, cwd, revision| {
+            marker("restart", partition, Some(workspace(root, cwd, revision)))
+        };
+        let user = run(&a, "new question", workspace("/a", "/a", 3)).remove(1);
+        for tail in [
+            vec![resume.clone()],
+            vec![attempt(43), resume.clone()],
+            vec![stamp.clone(), attempt(43), resume.clone()],
+            vec![stamp.clone(), resume.clone(), stamp.clone(), again],
+            vec![finish.clone(), stamp.clone(), resume.clone()],
+            vec![stamp.clone(), marker("", &b, binding.clone())],
+            vec![stamp.clone(), marker("restart", &bob, binding.clone())],
+            vec![stamp.clone(), marker("restart", &b, None)],
+            vec![stamp.clone(), changed(&a, "/a", "/a", 2)],
+            vec![stamp.clone(), changed(&b, "/b", "/b/other", 2)],
+            vec![stamp.clone(), changed(&b, "/b", "/b/sub", 3)],
+            vec![stamp.clone(), user, resume.clone()],
+            vec![
+                stamp.clone(),
+                resume.clone(),
+                marker("unrelated", &b, binding.clone()),
+            ],
+        ] {
+            let groups = project_tail(tail);
+            assert_eq!(groups.len(), 2);
+            assert_eq!(groups[1].tail(64), "assistant: before crash");
+        }
     }
 
     #[test]
