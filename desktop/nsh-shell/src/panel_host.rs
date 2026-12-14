@@ -428,6 +428,10 @@ impl Handle {
         }
     }
 
+    pub(crate) fn refresh_appearance(&self) {
+        let _ = self.shared.host.send(appearance::CHANGED, Value::Null);
+    }
+
     pub(crate) fn set_visible(&self, visible: bool) {
         let cancel = {
             let mut link = self.shared.link();
@@ -436,7 +440,6 @@ impl Handle {
             }
             self.shared.publish_visibility(visible);
             if visible {
-                let _ = self.shared.host.send(appearance::CHANGED, Value::Null);
                 None
             } else {
                 link.capture

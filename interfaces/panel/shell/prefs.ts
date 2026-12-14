@@ -249,6 +249,10 @@ export function createPreferences(chinese: () => boolean) {
     status.set(t("Saving appearance…", "正在保存外观…"));
     try {
       if (native) {
+        if (!snapshot()) {
+          await refresh();
+          if (!snapshot()) return false;
+        }
         const next = await host.call("aleph.appearance.edit", mutation.edit) as Snapshot;
         reconcile(next);
       } else if (!mutation.stored || !await keep(mutation.stored)) {
@@ -318,7 +322,9 @@ export function createPreferences(chinese: () => boolean) {
   const reset = async () => {
     if (!await edit({ op: "resetTheme", target: "desktop" })) return;
     if (!await edit({ op: "resetFont", target: "desktop" })) return;
-    await keep(PanelModel.resetAppearance(prefs()!.stored));
+    const defaults = PanelModel.resetAppearance(prefs()!.stored);
+    const latest = snapshot();
+    await keep(latest ? PanelModel.withDesktop(defaults, latest.desktop)! : defaults);
   };
   return { prefs, saveFailed, fontScaleSupported, keep, load, refresh, change, reset, command, picker, select, status, snapshot };
 }
