@@ -50,6 +50,8 @@ impl ToolProgressMode {
 pub enum LocalCommand {
     /// Clear the chat screen without replacing the server session.
     Clear,
+    /// Inspect or change the Core session's working directory.
+    Cwd(String),
     /// Close the current session with an optional topic and start a new epoch.
     New {
         topic: Option<String>,
@@ -239,6 +241,10 @@ const LOCAL_COMMAND_CATALOG: &[(&str, &str)] = &[
         "Start a new session (/new [closing topic]; --help for usage)",
     ),
     ("/detail", "Step detail level: brief|full"),
+    (
+        "/cwd",
+        "Core directory / 工作目录 · [path | --reset | --create | --cancel]",
+    ),
     ("/diff", "Diff layout: auto|unified|split"),
     ("/verbose", "Toggle verbose/debug output"),
     (
@@ -342,6 +348,7 @@ pub fn parse_input(input: &str) -> ParsedInput {
     let cmd_lower = cmd.to_lowercase();
 
     match cmd_lower.as_str() {
+        "/cwd" => ParsedInput::Local(LocalCommand::Cwd(args.to_owned())),
         "/clear" => ParsedInput::Local(LocalCommand::Clear),
         "/new" if matches!(args, "--help" | "-h") => ParsedInput::Local(LocalCommand::NewHelp),
         "/new" => ParsedInput::Local(LocalCommand::New {
@@ -459,6 +466,24 @@ pub fn local_commands() -> &'static [(&'static str, &'static str)] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cwd_command_never_falls_through_to_chat() {
+        for input in [
+            "/cwd",
+            "/CWD --reset",
+            "/cwd \"/work/中文 A\"",
+            "/cwd --create",
+            "/cwd relative",
+        ] {
+            assert!(
+                matches!(parse_input(input), ParsedInput::Local(_)),
+                "{input}"
+            );
+        }
+        assert!(matches!(parse_input("/cwd-extra"), ParsedInput::Gateway(_)));
+        assert_eq!(parse_input("explain /cwd"), ParsedInput::NotSlashCommand);
+    }
 
     #[test]
     fn diff_mode_is_a_local_command() {
