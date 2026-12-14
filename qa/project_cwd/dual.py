@@ -6,12 +6,13 @@
 """Drive an isolated server with its installed sandbox provider over Desktop IPC and paired WSS."""
 import argparse
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 import json
 from pathlib import Path
 import re
 import socket
 import ssl
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -293,6 +294,27 @@ async def finish(call, provider, turn, sent, report):
                                   'results': turn.received, 'times': turn.times}
     report['samples'].update({f'{turn.label}_{k}': v for k, v in turn.times.items()})
     return key
+
+
+def phase_partitions(events, phases):
+    assert [row['type'] for row in events] == ['run_started'] * phases + ['run_finished'], events
+    partitions = [row['envelope'].get('memory_partition') for row in events[:-1]]
+    assert all(p and '__cwd-' in p for p in partitions), partitions
+    assert len(set(partitions)) == phases, partitions
+    return partitions
+
+
+def journal_partitions(home, turns, counts):
+    by_run = {}
+    uri = (home / 'data/sessions.db').as_uri() + '?mode=ro'
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        for event_type, payload in db.execute(
+                "SELECT event_type,payload_json FROM session_events "
+                "WHERE event_type IN ('run_started','run_finished') ORDER BY seq"):
+            row = json.loads(payload)
+            by_run.setdefault(row['run_id'], []).append({**row, 'type': event_type})
+    return {label: phase_partitions(by_run[turns[label]['run_id']], phases)
+            for label, phases in counts.items()}
 
 
 def rss(process):
@@ -577,6 +599,12 @@ async def drive(binary, out, report):
                 again = Turn('restored', write=True, expected_layers=PROJECT_B)
                 await finish(ipc, provider, again, await send(ipc, provider, again, session_key=key), report)
                 again.check_files(root, b)
+                parts = journal_partitions(home, report['turns'], {
+                    'ipc': 1, 'deny': 1, 'continue': 2, 'web': 1, 'restored': 1,
+                })
+                assert parts['ipc'] == parts['deny'] == parts['continue'][:1], parts
+                assert parts['web'] == parts['restored'] == parts['continue'][1:], parts
+                report['phase_counts'] = {name: len(rows) for name, rows in parts.items()}
                 for label in ('vanished', 'restricted'):
                     assert not provider.turns[label].prompts, label
                 assert not list(root.rglob('forbidden-sibling.txt'))

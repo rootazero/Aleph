@@ -124,6 +124,17 @@ class DualTests(unittest.TestCase):
         self.assertTrue(dual.absolute_paths({'event': 'cwd:/tmp/private'}))
         self.assertEqual(dual.absolute_paths({'url': 'https://127.0.0.1/ready'}), [])
 
+    def test_journal_rejects_premature_settlement_and_inherited_partition(self):
+        start = {'type': 'run_started', 'envelope': {'memory_partition': 'main__u-owner__cwd-a'}}
+        end = {'type': 'run_finished'}
+        other = {'type': 'run_started', 'envelope': {'memory_partition': 'main__u-owner__cwd-b'}}
+        a, b = dual.phase_partitions([start, other, end], 2)
+        self.assertNotEqual(a, b)
+        for rows in [[start, end, other, end], [start, start, end], [start, other],
+                     [start, {'type': 'run_started', 'envelope': {}}, end]]:
+            with self.assertRaises(AssertionError):
+                dual.phase_partitions(rows, 2)
+
     def test_unknown_rpc_is_distinct_from_a_crash_or_permission_error(self):
         self.assertTrue(dual.unsupported({'error': {'code': -32601}}))
         self.assertFalse(dual.unsupported({'error': {'code': -32603}}))
