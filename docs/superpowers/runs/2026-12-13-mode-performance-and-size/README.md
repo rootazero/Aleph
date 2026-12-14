@@ -4,7 +4,7 @@
 
 **Keep A.** Across 16 alternating pairs the Auto median fell by 24.585 ms (14.34%, 1.167×). The p95 point estimate fell by 27.10 ms (1.105×) with an interval spanning zero. The first lookup costs about 25 ms more. Final answers after search showed no proven improvement. Changed production files lost 151 lines and retained 96.69%. Both challenge targets remain unmet. B lacked incremental evidence. C had no verified independent step to reschedule.
 
-[设计 / Design](../../specs/2026-12-13-mode-performance-and-size-design.md) · [基线、调用顺序、参考差距 / Baseline, call path and gaps](baseline.md) · [复现与命令 / Reproduction](reproduce.md) · [验收计划 / Plan](../../plans/2026-12-13-mode-performance-and-size.md)
+[设计 / Design](../../specs/2026-12-13-mode-performance-and-size-design.md) · [基线、调用顺序、参考差距 / Baseline, call path and gaps](baseline.md) · [复现与命令 / Reproduction](reproduce.md) · [后续实机验证 / Follow-up native validation](pve.md) · [验收计划 / Plan](../../plans/2026-12-13-mode-performance-and-size.md)
 
 ## A 的端到端结果 / End-to-end A results
 
