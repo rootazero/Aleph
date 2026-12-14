@@ -10,6 +10,11 @@ from time import monotonic_ns as now
 import measure_search_publication as live
 
 
+def interval(mode, iteration):
+    # Keep the ranges disjoint even when a run exceeds 100 rounds.
+    return (200 if mode == "single" else 300) + iteration % 100
+
+
 def validate_cursor(value):
     if type(value) is not int or value < 0:
         raise ValueError("invalid describe cursor")
@@ -89,12 +94,14 @@ async def exercise(clients, rounds):
                 patch = {"max_results": 8 + i % 2}
             if mode == "single":
                 patch = {
-                    "backends": {live.NAMES[idx]: {"min_request_interval_ms": 200 + i}}
+                    "backends": {
+                        live.NAMES[idx]: {"min_request_interval_ms": interval(mode, i)}
+                    }
                 }
             if mode == "all":
                 patch = {
                     "backends": {
-                        name: {"min_request_interval_ms": 300 + i}
+                        name: {"min_request_interval_ms": interval(mode, i)}
                         for name in live.NAMES
                     }
                 }

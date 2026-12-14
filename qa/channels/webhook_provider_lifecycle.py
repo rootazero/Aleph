@@ -309,7 +309,8 @@ def validate_instances(rows, names):
         name = descriptor["provider_status"]["channel_id"]
         fingerprint = hashlib.sha256(f"{CHANNEL_SERVICE}\0{name}".encode()).hexdigest()
         if (name in found or descriptor["id"] != f"{CHANNEL_SERVICE}/{fingerprint}"
-                or descriptor["kind"] != "Resource" or descriptor["revision"] <= 0
+                or descriptor["kind"] != "Resource" or type(descriptor["revision"]) is not int
+                or descriptor["revision"] <= 0
                 or row["schema"]["contract"] != "ChannelInstance"):
             raise ValueError(f"invalid or duplicate channel instance {name}")
         found.add(name)
@@ -318,7 +319,11 @@ def validate_instances(rows, names):
 
 
 async def channel_ids(rpc):
-    return {row["id"] for row in (await rpc.result("channels.list"))["channels"]}
+    rows = (await rpc.result("channels.list"))["channels"]
+    names = {row["id"] for row in rows}
+    if len(names) != len(rows):
+        raise ValueError("duplicate channels.list ID")
+    return names
 
 
 async def exercise_bound(owner, port, fixture_port, fixtures):

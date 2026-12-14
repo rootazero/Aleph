@@ -143,6 +143,43 @@ class Controls(unittest.TestCase):
             provider_replay.cost(10, 90, 20, 99, 30, 70)
 
 
+class ReviewControls(unittest.TestCase):
+    def test_plain_process_rejects_phantom_build(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        row = sample()
+        row.update(diag=False, reverse=False, warm=True, mount=False, n=1)
+        for r in [row["before"], row["after"], *row["reads"]]:
+            r.update(trace={}, rows=1, v=[4])
+        for r in row["reads"]:
+            r["mapped"] = 7
+        row["writes"][0].update(trace={"built": 1}, writer=0)
+        with TemporaryDirectory() as tmp:
+            log = Path(tmp) / "bad.log"
+            log.write_text("R6 " + json.dumps(row) + "\n")
+            with self.assertRaisesRegex(ValueError, "plain trace"):
+                provider_replay.replay(log)
+
+    def test_no_read_regression_before_encoding(self):
+        row = sample()
+        row.update(mode="all", events=1, changed=2)
+        row["writes"][0]["trace"] = {}
+        row["after"]["v"] = [5, 5]
+        for r in row["reads"]:
+            r["mapped"] = 7
+        row["reads"][0].update(mapped=4, v=[5, 5])
+        provider_replay.validate(row, False)
+        row["reads"][1]["start"] = 5
+        with self.assertRaisesRegex(ValueError, "publication order"):
+            provider_replay.validate(row, False)
+
+    def test_incomplete_factory(self):
+        with self.assertRaisesRegex(ValueError, "factory_ns"):
+            provider_replay.require_stages({}, True, True)
+
+
 class Protocol(unittest.TestCase):
     def test_strict(self):
         row = sample()
@@ -163,9 +200,31 @@ class Protocol(unittest.TestCase):
                 ),
             )
         row["writes"][0].update(writer=0)
-        row["writes"][0]["trace"].update(retained=11, input_rows=2)
+        row["writes"][0]["trace"].update(
+            retained=11,
+            input_rows=2,
+            handle_request=2,
+            handle_acquired=2,
+            prepare=2,
+            capture=2,
+            captured=2,
+            compared=2,
+            delta=2,
+            checked=3,
+            tree_done=5,
+            callback=5,
+            published=5,
+            released=6,
+            notified=6,
+        )
         validate = provider_replay.strict
         validate(row, (2, "noop", 0), False)
+        with self.assertRaisesRegex(ValueError, "mount waits"):
+            validate(dict(row, mount=True), (2, "noop", 0), False)
+        bad = copy.deepcopy(row)
+        del bad["writes"][0]["trace"]["capture"]
+        with self.assertRaisesRegex(ValueError, "capture"):
+            validate(bad, (2, "noop", 0), False)
         for kind, field, value in [
             ("reads", "waits", []),
             ("reads", "waits", [["entry", 2, 4]]),
@@ -271,8 +330,9 @@ class Tables(unittest.TestCase):
 
 class Intervals(unittest.TestCase):
     def test_protect_output(self):
-        from tempfile import TemporaryDirectory
         from pathlib import Path
+        from tempfile import TemporaryDirectory
+
         from measure_provider_updates import produce
 
         with TemporaryDirectory() as tmp, self.assertRaises(FileExistsError):
