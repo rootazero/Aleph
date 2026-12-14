@@ -129,6 +129,8 @@ fn initial_menu(
     if owner.is_cancelled() {
         return Err(IdentityError::Retired);
     }
+    // Core may close the verified ready link before the host deadline. No selection
+    // has been sent at this stage. Offer only a new, independently verified exchange.
     NativeEnrollmentSelection::after_ready(match menu {
         Err(IdentityError::Retired) if Instant::now() >= deadline => {
             Err(IdentityError::AccountUnverified)
@@ -146,6 +148,10 @@ fn initial_transport_expiry_keeps_only_a_live_launch_recoverable() {
     assert!(initial_menu(&owner, expired, || Err(IdentityError::InvalidProof)).is_err());
     let group = initial_menu(&owner, expired, transport).expect("explicit retry after wire expiry");
     assert_eq!(group.len(), 1);
+    let closed = initial_menu(&owner, expired + ENROLLMENT_TIMEOUT, || {
+        Err(IdentityError::EndpointUnverified)
+    });
+    assert_eq!(closed.expect("Core closed the ready link first").len(), 1);
     assert!(initial_menu(&owner, expired, || {
         owner.cancel();
         Err(IdentityError::AccountUnverified)
