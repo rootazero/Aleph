@@ -13,7 +13,10 @@ pub(super) struct EnrollmentLaunch {
 }
 
 impl EnrollmentLaunch {
-    pub(super) fn start(endpoint: Option<&Path>) -> Option<Self> {
+    pub(super) fn start(
+        endpoint: Option<&Path>,
+        authorization: alephcore::gateway::security::GatewayAuthorization,
+    ) -> Option<Self> {
         let endpoint = endpoint?.to_owned();
         if !endpoint.is_absolute() {
             return None;
@@ -34,11 +37,22 @@ impl EnrollmentLaunch {
             let Ok(stream) = stream.into_std() else {
                 return;
             };
-            let _ = tokio::task::spawn_blocking(move || {
-                // Only a Core-authorized scope can start a registration.
-                let _ = EnrollmentChannel::open_launched_core(stream, retired, deadline);
+            let Ok(Ok(channel)) = tokio::task::spawn_blocking(move || {
+                EnrollmentChannel::open_launched_core(stream, retired, deadline)
             })
-            .await;
+            .await
+            else {
+                return;
+            };
+            if alephcore::gateway::desktop_capability::admit_local_enrollment(
+                authorization,
+                channel,
+            )
+            .await
+            .is_err()
+            {
+                tracing::debug!("Local Shell enrollment ended without a confirmed binding");
+            }
         });
         Some(Self { lifetime, task })
     }

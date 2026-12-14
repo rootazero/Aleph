@@ -47,25 +47,7 @@ fn resolve_binding(
     target: &NativeTarget,
 ) -> Option<Binding> {
     let (installation, os_account) = target.binding.identity()?;
-    let purpose = match &target.operation {
-        NativeRequest::Install(_) => Purpose::Install,
-        NativeRequest::Unlock { purpose } => Purpose::Unlock(purpose.as_str().to_owned()),
-        NativeRequest::GitHubLogin {
-            host,
-            account,
-            scopes,
-            ..
-        } => {
-            let mut names: Vec<_> = scopes.iter().map(|s| s.as_str().to_owned()).collect();
-            names.sort_unstable();
-            names.dedup();
-            Purpose::Login {
-                host: host.as_str().to_owned(),
-                account: account.as_str().to_ascii_lowercase(),
-                scopes: names,
-            }
-        }
-    };
+    let purpose = Purpose::for_target(target);
     let binding = account
         .operator_binding(&BindingKey {
             installation,

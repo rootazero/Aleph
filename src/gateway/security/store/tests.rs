@@ -32,6 +32,31 @@ fn shell_operator_add_users(store: &SecurityStore) {
 }
 
 #[test]
+fn shell_operator_menu_restricts_existing_binding_to_its_operator_account_and_generation() {
+    use aleph_desktop::shell_auth::enrollment::BindingAction::*;
+    let store = SecurityStore::in_memory().unwrap();
+    shell_operator_add_users(&store);
+    let key = shell_operator_key();
+    let actions = |actor, account| store.enrollment_actions(&key, actor, account).unwrap();
+    let account = "os-account-incarnation";
+    assert_eq!(actions("operator", account), [Enroll]);
+    let binding = store
+        .enroll_operator(shell_operator_test_proof(&store, &key, "operator"))
+        .unwrap();
+    assert!(actions("other-operator", account).is_empty());
+    assert!(actions("operator", "new-os-account").is_empty());
+    assert_eq!(
+        actions("operator", account),
+        [
+            Inspect,
+            Revoke {
+                binding_generation: binding.generation.try_into().unwrap()
+            }
+        ]
+    );
+}
+
+#[test]
 fn shell_operator_account_recreation_retires_binding_and_pending_proof() {
     for id in ["requester", "operator"] {
         let store = SecurityStore::in_memory().unwrap();

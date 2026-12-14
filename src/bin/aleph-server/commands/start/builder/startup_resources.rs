@@ -302,6 +302,7 @@ impl StartupResources {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let enrollment = super::super::shell_enrollment::EnrollmentLaunch::start(
             args.desktop_enrollment.as_deref(),
+            server.authorization().clone(),
         );
         let request = Arc::new(ShutdownRequest::new(
             shutdown,

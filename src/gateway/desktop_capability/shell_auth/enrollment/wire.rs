@@ -1,31 +1,119 @@
-use super::{admit_verified_enrollment, EnrollmentGeneration};
+use super::{admit_verified_enrollment, EnrollmentGeneration, LocalEnrollmentSession};
 use crate::gateway::security::store::{Binding, BindingError, SecurityStore};
+use crate::gateway::security::{
+    store::{BindingKey, Purpose, UserStatus},
+    GatewayAuthorization,
+};
 use aleph_desktop::shell_auth::enrollment::{
     EnrollmentChannel, EnrollmentOffer, NativeEnrollmentIntent, ENROLLMENT_TIMEOUT, MAX_CREDENTIAL,
 };
 use aleph_desktop::shell_auth::identity::IdentityError;
+use aleph_desktop::{
+    platform::ShellAuthCapability,
+    shell_auth::{enrollment::BindingAction, NativeTarget, OperatorSession},
+};
 use std::sync::Arc;
 use std::time::Instant;
 use zeroize::Zeroizing;
 
-/// Admit one Core-selected scope on the launcher-authenticated connection.
-/// The channel owns the endpoint and original deadline through commit.
-pub(crate) async fn admit_local_enrollment(
-    store: Arc<SecurityStore>,
+pub async fn admit_local_enrollment(
+    authorization: GatewayAuthorization,
     channel: EnrollmentChannel,
-    scope: NativeEnrollmentIntent,
 ) -> Result<Binding, BindingError> {
+    let store = authorization.store.ok_or(BindingError::Unauthorized)?;
+    let devices = authorization.devices.ok_or(BindingError::Unauthorized)?;
+    if !Arc::ptr_eq(&store, devices.store()) {
+        return Err(BindingError::Unauthorized);
+    }
     let _cancel_waiter = channel.cancel_on_drop();
-    tokio::task::spawn_blocking(move || run(store, channel, scope))
+    tokio::task::spawn_blocking(move || run(store, channel))
         .await
         .map_err(|_| BindingError::Stale)?
 }
 
-fn run(
-    store: Arc<SecurityStore>,
-    mut channel: EnrollmentChannel,
-    scope: NativeEnrollmentIntent,
-) -> Result<Binding, BindingError> {
+struct Choice {
+    intent: NativeEnrollmentIntent,
+    target: NativeTarget,
+}
+
+fn unique_session<'a>(
+    sessions: &'a [OperatorSession],
+    link: &str,
+    operator: &str,
+) -> Result<&'a OperatorSession, BindingError> {
+    match sessions {
+        [session] if session.session() == link && session.binding().operator() == operator => {
+            Ok(session)
+        }
+        _ => Err(BindingError::Unauthorized),
+    }
+}
+
+fn choices(
+    session: &LocalEnrollmentSession,
+    issuer: &dyn ShellAuthCapability,
+    operator: &OperatorSession,
+    account: &str,
+) -> Result<Vec<Choice>, BindingError> {
+    let mut choices = Vec::new();
+    for user in session
+        .store
+        .list_users()?
+        .into_iter()
+        .filter(|u| u.status == UserStatus::Active)
+    {
+        let targets = issuer.targets(&user.user_id);
+        if targets.len() > 64 {
+            return Err(BindingError::Unauthorized);
+        }
+        for target in targets {
+            if &target.binding != operator.binding()
+                || !target.valid()
+                || target.approval_summary().is_none()
+            {
+                continue;
+            }
+            let purpose = Purpose::for_target(&target);
+            let actions = match target.binding.identity() {
+                Some((installation, owner)) if owner == account => {
+                    session.store.enrollment_actions(
+                        &BindingKey {
+                            installation,
+                            requester: user.user_id.clone(),
+                            purpose: purpose.clone(),
+                        },
+                        &session.operator,
+                        account,
+                    )?
+                }
+                Some(_) => continue,
+                None => vec![BindingAction::Enroll],
+            };
+            for action in actions {
+                let intent = NativeEnrollmentIntent::new(
+                    action,
+                    session.operator.clone(),
+                    user.user_id.clone(),
+                    purpose.clone().enrollment(),
+                )
+                .ok_or(BindingError::Unauthorized)?;
+                if choices.len() == 64 || choices.iter().any(|c: &Choice| c.intent == intent) {
+                    return Err(BindingError::Unauthorized);
+                }
+                choices.push(Choice {
+                    intent,
+                    target: target.clone(),
+                });
+            }
+        }
+    }
+    session
+        .store
+        .check_enrollment_device(&session.device, &session.operator)?;
+    Ok(choices)
+}
+
+fn run(store: Arc<SecurityStore>, mut channel: EnrollmentChannel) -> Result<Binding, BindingError> {
     let deadline = channel.deadline();
     let started = deadline
         .checked_sub(ENROLLMENT_TIMEOUT)
@@ -38,56 +126,139 @@ fn run(
     let generation = EnrollmentGeneration::acquire(&provider)?;
     let revision_retired = generation.retired.clone();
     let is_retired = || revision_retired.is_cancelled();
+    let issuer = provider
+        .shell_host
+        .as_ref()
+        .ok_or(BindingError::Unauthorized)?;
     let exact_generation = generation.call.generation();
-    let offer = EnrollmentOffer::new(
-        channel.peer(),
-        exact_generation
-            .try_into()
-            .map_err(|_| BindingError::Stale)?,
-        scope.clone(),
-    );
     channel
-        .send_offer(&offer, &is_retired)
+        .signal_local_ready(&is_retired)
         .map_err(transport_error)?;
-
-    channel
-        .confirm_intent(&scope, &is_retired)
-        .map_err(transport_error)?;
-    let session = {
+    let mut session = {
         let mut credential = Zeroizing::new([0; MAX_CREDENTIAL]);
         let credential = channel
             .receive_credential(&mut credential, &is_retired)
             .map_err(transport_error)?;
         admit_verified_enrollment(store, Arc::clone(channel.peer()), generation, credential)?
     };
-    if session.operator != scope.operator() {
-        return Err(BindingError::Unauthorized);
+    let runtime = tokio::runtime::Handle::current();
+    let sessions = runtime.block_on(async {
+        tokio::select! {
+            biased;
+            _ = session.link.cancelled() => Err(BindingError::Stale),
+            _ = tokio::time::sleep_until(deadline.into()) => Err(BindingError::Stale),
+            result = issuer.verified_sessions() => result.map_err(|_| BindingError::Unauthorized),
+        }
+    })?;
+    let operator = unique_session(&sessions, channel.peer().session(), &session.operator)?;
+    let offered = choices(
+        &session,
+        issuer.as_ref(),
+        operator,
+        channel.peer().account(),
+    )?;
+    let mut intents = offered.iter().map(|choice| choice.intent.clone());
+    let offer = EnrollmentOffer::new(
+        channel.peer(),
+        exact_generation
+            .try_into()
+            .map_err(|_| BindingError::Stale)?,
+        intents.next().ok_or(BindingError::Unauthorized)?,
+    )
+    .with_choices(intents.collect())
+    .map_err(transport_error)?;
+    channel.peer().revalidate().map_err(transport_error)?;
+    channel
+        .send_offer(&offer, &is_retired)
+        .map_err(transport_error)?;
+    let scope = channel
+        .receive_selection(&offer, &is_retired)
+        .map_err(transport_error)?;
+    let choice = offered
+        .into_iter()
+        .find(|c| c.intent == scope)
+        .ok_or(BindingError::Unauthorized)?;
+    let (_, requester, _) = scope.clone().into_scope();
+    match &mut session.link.source {
+        super::PeerSource::Live { selected, .. } => {
+            *selected = Some(Box::new(super::SelectedOperator {
+                issuer: Arc::clone(issuer),
+                session: operator.clone(),
+                requester: requester.clone(),
+                operation: choice.target.operation.clone(),
+            }));
+        }
+        #[cfg(test)]
+        super::PeerSource::Fixture(_) => return Err(BindingError::Unauthorized),
     }
+    let current = || {
+        let mut candidates = issuer
+            .targets(&requester)
+            .into_iter()
+            .filter(|t| Purpose::for_target(t) == Purpose::for_target(&choice.target));
+        candidates.next().as_ref() == Some(&choice.target)
+            && candidates.next().is_none()
+            && !is_retired()
+            && Instant::now() < deadline
+    };
     // This runs on the blocking transport worker. Drain ordinary desktop work
     // only after authenticating both ends and the operator, with no store lock.
-    let _isolation = tokio::runtime::Handle::current().block_on(session.link.isolate(deadline))?;
+    let _isolation = runtime.block_on(session.link.isolate(deadline))?;
     session
         .store
         .check_enrollment_device(&session.device, &session.operator)?;
-    if !session.link.try_with_current(&mut || true) {
+    if !current() || !session.link.try_with_current(&mut || true) {
         return Err(BindingError::Stale);
     }
     channel.admit_device(&is_retired).map_err(transport_error)?;
     let public_key = channel.receive_key(&is_retired).map_err(transport_error)?;
+    if choice
+        .target
+        .binding
+        .identity()
+        .is_some_and(|(expected, _)| {
+            ring::digest::digest(&ring::digest::SHA256, &public_key).as_ref() != expected
+        })
+        || !current()
+    {
+        return Err(BindingError::Stale);
+    }
     let enrollment = session.begin(public_key, scope, started)?;
     channel
         .send_challenge(enrollment.challenge(), &is_retired)
         .map_err(transport_error)?;
     let binding = enrollment.finish(|link| {
-        channel
+        let proof = channel
             .receive_proof(&|| link.is_retired())
-            .map_err(transport_error)
+            .map_err(transport_error)?;
+        if !current() {
+            return Err(BindingError::Stale);
+        }
+        Ok(proof)
     })?;
     // The store owns the committed result even if the host loses its receipt.
     if let Some(generation) = std::num::NonZeroU64::new(binding.generation) {
         let _ = channel.acknowledge_commit(generation);
     }
     Ok(binding)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aleph_desktop::shell_auth::HostBinding;
+
+    #[test]
+    fn local_enrollment_requires_one_live_session_matching_the_private_link() {
+        let binding = HostBinding::new("desktop", "operator").unwrap();
+        let operator = OperatorSession::new(binding, "login-17").unwrap();
+        let one = std::slice::from_ref(&operator);
+        assert!(unique_session(one, "login-17", "operator").is_ok());
+        assert!(unique_session(one, "login-18", "operator").is_err());
+        assert!(unique_session(one, "login-17", "other").is_err());
+        assert!(unique_session(&[], "login-17", "operator").is_err());
+        assert!(unique_session(&[operator.clone(), operator], "login-17", "operator").is_err());
+    }
 }
 
 fn transport_error(error: IdentityError) -> BindingError {
