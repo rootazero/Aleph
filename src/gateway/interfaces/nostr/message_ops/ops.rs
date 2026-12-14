@@ -409,6 +409,21 @@ mod tests {
 
     #[tokio::test]
     async fn shell_queue_reconnect_keeps_only_the_unsubmitted_relay_head() {
+        for revoke in [false, true] {
+            reconnect(revoke).await;
+        }
+    }
+
+    async fn reconnect(revoke: bool) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Revoked(AtomicBool);
+        impl DeliveryGuard for Revoked {
+            fn submit(&self, write: Box<dyn FnOnce() + '_>) {
+                if !self.0.load(Ordering::Acquire) {
+                    write()
+                }
+            }
+        }
         use futures_util::{SinkExt, StreamExt};
         use tokio::sync::{mpsc, oneshot, watch};
         use tokio_tungstenite::tungstenite::Message;
@@ -453,7 +468,8 @@ mod tests {
             .unwrap();
             assert_eq!(first.next().await.unwrap().unwrap().to_text().unwrap(), "A");
             let (result, mut waiting) = oneshot::channel();
-            let raw = LiveDelivery::new(std::sync::Arc::new(Allowed))
+            let guard = std::sync::Arc::new(Revoked(AtomicBool::new(false)));
+            let raw = LiveDelivery::new(guard.clone())
                 .run(async { QueuedWrite::new("B".into()) })
                 .await
                 .unwrap();
@@ -468,17 +484,39 @@ mod tests {
             drop(tx.reserve().await.unwrap());
             first.close(None).await.unwrap();
             assert!(submitted.await.unwrap().is_err());
+            guard.0.store(revoke, Ordering::Release);
             let mut second = connect().await;
+            let mut revoked = None;
+            let expected = if revoke {
+                let (result, ordinary) = oneshot::channel();
+                tx.send(PublishCommand {
+                    event_id: "C".into(),
+                    raw: QueuedWrite::new("C".into()),
+                    result,
+                })
+                .await
+                .unwrap();
+                revoked = Some(waiting);
+                waiting = ordinary;
+                "C"
+            } else {
+                "B"
+            };
             assert!(matches!(
                 waiting.try_recv(),
                 Err(oneshot::error::TryRecvError::Empty)
             ));
             assert_eq!(
                 second.next().await.unwrap().unwrap().to_text().unwrap(),
-                "B"
+                expected
             );
+            if let Some(revoked) = revoked {
+                assert!(revoked.await.is_err());
+            }
             second
-                .send(Message::Text(r#"["OK","B",true,""]"#.into()))
+                .send(Message::Text(
+                    format!(r#"["OK","{expected}",true,""]"#).into(),
+                ))
                 .await
                 .unwrap();
             waiting.await.unwrap().unwrap();
