@@ -105,6 +105,7 @@ trait InstallPlatform {
         privileges: InstallPrivileges,
         package: &TargetLabel,
         dependencies: &[&TargetLabel],
+        deadline: Instant,
     ) -> Result<Option<InstalledInventory>, InstallFailure>;
     /// Resolve and stage immutable artifacts without locking the destination.
     fn stage(&self, approved: &InstallPlan) -> Result<Box<dyn StagedInstall + '_>, InstallFailure>;
@@ -230,6 +231,7 @@ impl<'a> Execution<'a> {
             approved.privileges,
             &approved.package.name,
             &dependencies,
+            self.attempt.deadline,
         );
         self.authorized(|| match inventory {
             Ok(None) => Observation::Absent,

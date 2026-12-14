@@ -50,6 +50,7 @@ struct Fixture {
     loses_start_reply: bool,
     unsettled: bool,
     settled_until: Cell<Option<Instant>>,
+    inventory_until: Cell<Option<Instant>>,
     steps: RefCell<Vec<Step>>,
 }
 
@@ -106,6 +107,7 @@ impl Fixture {
             loses_start_reply: false,
             unsettled: false,
             settled_until: Cell::new(None),
+            inventory_until: Cell::new(None),
             steps: RefCell::new(Vec::new()),
         }
     }
@@ -173,8 +175,10 @@ impl InstallPlatform for Fixture {
         privileges: InstallPrivileges,
         package: &TargetLabel,
         dependencies: &[&TargetLabel],
+        deadline: Instant,
     ) -> Result<Option<InstalledInventory>, InstallFailure> {
         assert!(!self.guard.get());
+        self.inventory_until.set(Some(deadline));
         let plan = &self.installed_plan;
         assert_eq!(destination, &plan.destination);
         assert_eq!(privileges, plan.privileges);
@@ -328,6 +332,7 @@ fn installation_preserves_the_earlier_core_release_deadline() {
         assert_eq!(waiting.run(), NativeStatus::Verified);
     });
     assert_eq!(fixture.settled_until.get(), Some(deadline));
+    assert_eq!(fixture.inventory_until.get(), Some(deadline));
 }
 
 #[test]
