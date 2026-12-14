@@ -25,7 +25,10 @@ use shared_ui_logic::prefs::appearance::{
     LightAltitude, Roundness,
 };
 use shared_ui_logic::prefs::commands::{resolve_bindings, CommandKey, KeyProblem, KeySource};
-use shared_ui_logic::prefs::{self, Binding, PanelPrefs, PrefsRepair};
+use shared_ui_logic::prefs::{
+    self, AppearancePrefs, Binding, Browse, ConfigAction, DesktopPrefs, Edit, PanelPrefs,
+    PrefsRepair, Surface,
+};
 use shared_ui_logic::transcript::chat_panel::ChatState;
 
 mod canvas;
@@ -483,6 +486,28 @@ fn edit(
 /// only edits the `stored` form it got back from `prefs`.
 fn stored_prefs(stored: &str) -> PanelPrefs {
     prefs::restore(Some(stored)).prefs
+}
+
+const NATIVE_TUI_REQUIRED: &str = "TUI appearance requires a native app";
+
+fn project_edit(stored: &str, edit: Edit, native: bool) -> JsonValue {
+    if edit.target() == Surface::Tui {
+        return if native {
+            json!({ "edit": edit, "target": Surface::Tui })
+        } else {
+            json!({ "error": NATIVE_TUI_REQUIRED })
+        };
+    }
+    let mut panel = stored_prefs(stored);
+    let mut appearance = AppearancePrefs {
+        desktop: DesktopPrefs::from(&panel),
+        ..Default::default()
+    };
+    if let Err(error) = prefs::apply_edit(&mut appearance, edit.clone()) {
+        return json!({ "error": error.to_string() });
+    }
+    appearance.desktop.write_to_panel(&mut panel);
+    json!({ "edit": edit, "target": Surface::Desktop, "stored": panel.to_json() })
 }
 
 /// The canonical keystroke text, or `None` when `text` is not a keystroke.
@@ -1020,6 +1045,10 @@ impl PanelModel {
             PrefsRepair::Corrupt => "corrupt",
             PrefsRepair::UnknownVersion(_) => "unknown_version",
         });
+        let mut theme = theme_tokens(&prefs.appearance, backdrop);
+        if let Some(family) = &prefs.appearance.font_family {
+            theme["cssVars"]["theme"]["font-sans"] = json!(family.as_str());
+        }
         json!({
             "appearance": prefs.appearance,
             "keybindings": prefs.keybindings,
@@ -1029,7 +1058,7 @@ impl PanelModel {
             "typingSpeed": prefs.typing_speed,
             "stored": prefs.to_json(),
             "repair": repair,
-            "theme": theme_tokens(&prefs.appearance, backdrop),
+            "theme": theme,
             "fontFactor": font_factor,
             "density": prefs.appearance.density,
         })
@@ -1062,6 +1091,55 @@ impl PanelModel {
             ..PanelPrefs::default()
         }
         .to_json()
+    }
+
+    /// Only null allows a draft to continue to normal Chat dispatch.
+    pub fn appearance_command(stored: String, text: String, native: bool) -> JsonValue {
+        match prefs::parse_config(&text, Surface::Desktop) {
+            None => JsonValue::Null,
+            Some(Err(error)) => json!({ "error": error.to_string() }),
+            Some(Ok(ConfigAction::Edit(edit))) => project_edit(&stored, edit, native),
+            Some(Ok(ConfigAction::Browse(browse))) => match browse {
+                Browse::Typography(Surface::Tui)
+                | Browse::Size(Surface::Tui)
+                | Browse::Family(Surface::Tui)
+                | Browse::Palette(Surface::Tui)
+                    if !native =>
+                {
+                    json!({ "error": NATIVE_TUI_REQUIRED })
+                }
+                _ => json!({ "browse": browse, "themes": prefs::tui_theme::BUILTIN_NAMES }),
+            },
+            Some(Ok(ConfigAction::ReloadTui)) => json!({ "error": NATIVE_TUI_REQUIRED }),
+        }
+    }
+
+    /// Validate a settings control through the same typed edit used by commands.
+    pub fn appearance_edit(stored: String, edit: JsonValue, native: bool) -> JsonValue {
+        match serde_json::from_value(edit) {
+            Ok(edit) => project_edit(&stored, edit, native),
+            Err(error) => json!({ "error": error.to_string() }),
+        }
+    }
+
+    /// Merge a local snapshot without overwriting unrelated device preferences.
+    pub fn with_desktop(stored: String, desktop: JsonValue) -> Option<String> {
+        let mut panel = stored_prefs(&stored);
+        serde_json::from_value::<DesktopPrefs>(desktop)
+            .ok()?
+            .write_to_panel(&mut panel);
+        Some(panel.to_json())
+    }
+
+    /// Native appearance is owned by the shared store after import.
+    pub fn device_prefs(stored: String) -> String {
+        let mut device = json!(stored_prefs(&stored));
+        if let Some(axes) = device["appearance"].as_object_mut() {
+            for key in ["fontFamily", "fontScale", "scheme", "light", "dark"] {
+                axes.remove(key);
+            }
+        }
+        device.to_string()
     }
 
     /// Set one appearance axis (`scheme`, `light`, `dark`, `translucency`,
@@ -1657,6 +1735,58 @@ mod tests {
 
     fn default_stored() -> String {
         PanelPrefs::default().to_json()
+    }
+
+    #[test]
+    fn appearance_commands_are_closed_local_operations() {
+        let run = |text: &str, native| {
+            PanelModel::appearance_command(default_stored(), text.into(), native)
+        };
+        assert_eq!(run("/themeX", true), JsonValue::Null);
+        assert_eq!(run("/config", false)["browse"]["step"], "root");
+        assert_eq!(run("/theme", true)["browse"]["target"], "desktop");
+        assert!(run("/config bogus", true)["error"].is_string());
+        for args in [
+            "font tui",
+            "font tui size 17",
+            "theme tui jade",
+            "theme tui",
+        ] {
+            let result = run(&format!("/config {args}"), false);
+            assert!(result["error"].is_string());
+            assert!(result.get("edit").is_none());
+        }
+        assert_eq!(
+            run("/config font tui size 17", true)["edit"],
+            json!({"op":"tuiSize","value":17})
+        );
+        let result = run("/theme light sunrise", false);
+        let prefs = stored_prefs(result["stored"].as_str().unwrap());
+        assert_eq!(prefs.appearance.scheme, prefs::Scheme::Light);
+        assert_eq!(prefs.appearance.light, LightAltitude::Sunrise);
+    }
+
+    #[test]
+    fn appearance_font_projection_preserves_specialized_fonts_and_resets() {
+        let run = |stored, text: &str| {
+            PanelModel::appearance_command(stored, text.into(), false)["stored"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let family = run(
+            default_stored(),
+            "/config font desktop family \"Missing 中文\"",
+        );
+        let custom = run(family, "/config font desktop size 23");
+        let view = PanelModel::prefs(Some(custom.clone()), true);
+        assert_eq!(view["fontFactor"], 23.0 / 16.0);
+        let tokens = &view["theme"]["cssVars"]["theme"];
+        assert_eq!(tokens["font-sans"], "Missing 中文");
+        assert!(tokens.get("font-mono").is_none());
+        let reset = PanelModel::prefs(Some(run(custom, "/config font desktop reset")), true);
+        assert_eq!(reset["fontFactor"], JsonValue::Null);
+        assert!(reset["theme"]["cssVars"]["theme"]["font-sans"].is_null());
     }
 
     #[test]

@@ -1,12 +1,12 @@
-import { signal, Text, View } from "nsh";
+import { effect, platform, signal, Text, View, type ViewRef } from "nsh";
 import { PanelModel } from "aleph/panel";
 import {
-  groundGradient, PANEL_PANE_SURFACE, PanelAction, PanelCardChoice, PanelField, PanelInput, PanelSection, PanelSegmented, type CardChoice,
+  groundGradient, PANEL_PANE_SURFACE, PanelAction, PanelCardChoice, PanelField, PanelInput, PanelSection, PanelSheet, PanelSegmented, type CardChoice,
   type SegmentChoice,
 } from "../ui";
-import { ALTITUDE_CHINESE, type Altitude, DENSITY_CLASSES, type DiffViewMode, type Prefs, SCHEMES, TRANSLUCENCIES } from "./prefs";
+import { ALTITUDE_CHINESE, type Altitude, type AppearancePickerState, DENSITY_CLASSES, type DiffViewMode, type Prefs, SCHEMES, TRANSLUCENCIES } from "./prefs";
 
-type AxisKey = keyof Prefs["appearance"];
+type AxisKey = Exclude<keyof Prefs["appearance"], "fontFamily">;
 
 // The ten altitude gradients, light first; the table lives in Rust.
 const ALTITUDES = PanelModel.altitudes() as Altitude[];
@@ -64,6 +64,18 @@ export function SettingsAppearance(props: {
   const t = (en: string, zh: string) => props.chinese() ? zh : en;
   const gap = () => DENSITY_CLASSES[props.prefs().density].gap;
   const appearance = () => props.prefs().appearance;
+  const family = signal("");
+  const size = signal("");
+  const scale = () => appearance().fontScale;
+  const selected = (axis: AxisKey) => {
+    const value = appearance()[axis];
+    return typeof value === "string" ? value : "custom";
+  };
+  effect(() => {
+    family.set(appearance().fontFamily ?? "");
+    const value = scale();
+    size.set(typeof value === "string" ? "" : String(value.custom));
+  });
   return (
     <View class={gap()}>
       <PanelSection gap={gap()}>
@@ -73,6 +85,9 @@ export function SettingsAppearance(props: {
             onPress={props.reset} />
         </View>
         <AppearancePreview t={t} />
+        <Text class="text-xs text-muted-foreground">{appearance().fontFamily
+          ? t("Requested family · host selection unverified", "已请求字体 · 宿主实际选择未验证") : t("System font", "系统字体")}
+          {" · "}{(props.prefs().fontFactor ?? 1) * 100}%</Text>
       </PanelSection>
       <PanelSection title={t("Theme", "主题")} gap={gap()}>
         <PanelSegmented label="Scheme" chineseLabel="深浅" chinese={props.chinese()} choices={SCHEMES}
@@ -90,7 +105,22 @@ export function SettingsAppearance(props: {
             <PanelField label={t(axis().title, axis().chinese)}
               help={axis().key === "fontScale" && !props.fontScaleSupported() ? t("Not supported here", "此平台不支持调整字号") : undefined}>
               <PanelSegmented label={axis().title} chineseLabel={axis().chinese} chinese={props.chinese()} choices={axis().choices}
-                selected={appearance()[axis().key] ?? "default"} change={(value) => props.change(axis().key, value)} />
+                selected={selected(axis().key)} change={(value) => props.change(axis().key, value)} />
+              <If when={axis().key === "fontScale"}>
+                <View class="flex-row items-center gap-2">
+                  <PanelInput class="min-w-0 flex-1" accessibilityLabel={t("Font family", "字族")} placeholder={t("System font", "系统字体")}
+                    value={family()} onChange={({ value }) => family.set(value)} onSubmit={() => props.change("fontFamily", family())} />
+                  <PanelAction label={t("Set family", "设置字族")} onPress={() => props.change("fontFamily", family())} />
+                  <PanelAction label={t("System font", "系统字体")} onPress={() => props.change("fontFamily", "")} />
+                </View>
+                <View class="flex-row items-center gap-2">
+                  <PanelInput class="min-w-0 flex-1" accessibilityLabel={t("Font size", "字号")} placeholder="8–48 px · 16 = 100%"
+                    value={size()} onChange={({ value }) => size.set(value)} onSubmit={() => props.change("size", size())} />
+                  <PanelAction label={t("Set size", "设置字号")} onPress={() => props.change("size", size())} />
+                  <PanelAction label={t("System size", "系统字号")} onPress={() => props.change("size", "")} />
+                </View>
+                <PanelAction tone="quiet" label={t("Reset font", "重置字体")} onPress={() => props.change("resetFont", "")} />
+              </If>
             </PanelField>
           )}
         </Each>
@@ -142,4 +172,76 @@ function AppearancePreview(props: { t: (en: string, zh: string) => string }) {
       </View>
     </View>
   </>);
+}
+
+export function AppearancePicker(props: {
+  state: () => AppearancePickerState;
+  prefs: () => Prefs;
+  tui: () => { family?: string; size?: number; theme: string } | undefined;
+  chinese: () => boolean;
+  select: (command: string | null) => void;
+}) {
+  const t = (en: string, zh: string) => props.chinese() ? zh : en;
+  const browse = () => props.state().browse;
+  const step = () => browse().step;
+  const target = () => {
+    const value = browse();
+    return "target" in value ? value.target : null;
+  };
+  const desktop = () => target() === "desktop";
+  const input = signal("");
+  const cancel = () => props.select(null);
+  let first: ViewRef | undefined;
+  const choices = () => {
+    const value = browse();
+    const choice = (name: string, args: string) => ({ name, command: `/config ${args}` });
+    switch (value.step) {
+      case "root": return [choice(t("Configure font", "设置字体"), "font"), choice(t("Configure theme", "设置主题"), "theme")];
+      case "theme": case "font": return [choice(t("Configure Desktop", "设置桌面"), `${value.step} desktop`),
+        ...(platform.os === "web" ? [] : [choice(t("Configure TUI", "设置 TUI"), `${value.step} tui`)])];
+      case "typography": return [choice(t("Font family", "字族"), `font ${value.target} family`),
+        choice(t("Font size", "字号"), `font ${value.target} size`), choice(t("Reset font", "重置字体"), `font ${value.target} reset`)];
+      case "size": case "family": return [choice(t("System", "系统"), `font ${value.target} ${value.step} system`)];
+      case "palette": return [...(desktop() ? [
+        ...SCHEMES.map(s => choice(t(s.label, s.chinese), `theme desktop ${s.value}`)),
+        ...ALTITUDES.map(a => choice(t(a.name, ALTITUDE_CHINESE[a.id]), `theme desktop ${a.scheme} ${a.id}`)),
+      ] : props.state().themes.map(name => choice(name, `theme tui ${name}`))),
+        choice(t("Reset theme", "重置主题"), `theme ${value.target} reset`)];
+    }
+  };
+  const entry = () => step() === "family" || step() === "size" || (step() === "palette" && !desktop());
+  const submit = () => {
+    if (!input().trim()) return;
+    props.select(step() === "palette" ? `/config theme tui ${input()}` : `/config font ${target()} ${step()} ${input()}`);
+  };
+  const summary = () => {
+    const a = props.prefs().appearance;
+    const system = t("System", "系统");
+    if (!target()) return platform.os === "web" ? t("This browser · Desktop only", "本浏览器 · 仅桌面") : t("Local preferences", "本机偏好");
+    if (desktop()) return `Desktop · ${step() === "palette" ? `${a.scheme} · ${a.light} / ${a.dark}`
+      : `${a.fontFamily ?? system} · ${(props.prefs().fontFactor ?? 1) * 100}% · 8–48 px (16 = 100%)`}`;
+    const tui = props.tui();
+    return `TUI · ${step() === "palette" ? tui?.theme : `${tui?.family ?? system} · ${tui?.size ?? system} · 8–48 px`} · ${t("Check terminal for results", "实际效果请查看终端")}`;
+  };
+  effect(() => {
+    input.set("");
+    if (!entry()) requestAnimationFrame(() => first?.focus());
+  });
+  return (
+    <PanelSheet title={t("Appearance", "外观")} close={cancel}
+      footer={<PanelAction tone="quiet" label={t("Cancel", "取消")} accessibilityLabel={t("Cancel appearance", "取消外观")} onPress={cancel} />}>
+      <Text class="text-xs text-muted-foreground">{summary()}</Text>
+      <If when={entry()}>
+        <View class="flex-row items-center gap-2">
+          <PanelInput autoFocus class="min-w-0 flex-1" value={input()} accessibilityLabel={t("Appearance value", "外观值")}
+            onChange={({ value }) => input.set(value)} onSubmit={submit} />
+          <PanelAction label={t("Save", "保存")} disabled={!input().trim()} onPress={submit} />
+        </View>
+      </If>
+      <Each of={choices()} key={item => item.command}>{(item, index) => (
+        <PanelAction tone="quiet" label={item().name} ref={view => { if (index() === 0) first = view; }}
+          onPress={() => props.select(item().command)} />
+      )}</Each>
+    </PanelSheet>
+  );
 }

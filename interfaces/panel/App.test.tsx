@@ -7,6 +7,7 @@ import { DEVICE_TOKEN_KEY, GATEWAY_TOKEN_KEY } from "./shell/auth";
 import { formatMemoryValue, matchesMemoryValues, memoryPatch, memorySections, readMemoryValues } from "./shell/memorySettings";
 import { bandLayout } from "./ui";
 
+const PREFS_KEY = "aleph.panel.prefs.v1";
 const ENDPOINT = "https://aleph.test";
 const SUBJECT = "0123456789abcdef0123456789abcdef";
 const LAYOUT_KEY = `aleph.panel.layout.v1:${ENDPOINT}:${SUBJECT}`;
@@ -41,6 +42,10 @@ const openPanel = (options: OpenOptions) => open("./App.tsx", {
   platform: "macos", width: 1024, height: 768,
   storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT },
   ...options,
+  host: options.host && options.platform !== "web" && !options.storage?.[PREFS_KEY] ? {
+    ...options.host,
+    handlers: { "aleph.appearance.read": nativeAppearance()["aleph.appearance.read"], ...options.host.handlers },
+  } : options.host,
 });
 
 async function openModuleTab(app: Awaited<ReturnType<typeof openPanel>>, tab: string) {
@@ -1862,7 +1867,7 @@ test("band reacts to window chrome events", async () => {
 });
 
 test("panel reports its scheme to the host", async () => {
-  const app = await openPanel({ host: { handlers: { ...gateway(), "aleph.windowScheme": () => null } } });
+  const app = await openPanel({ host: { handlers: { ...gateway(), ...nativeAppearance(), "aleph.windowScheme": () => null } } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Appearance");
   await app.press("id:Scheme dark");
@@ -3175,9 +3180,8 @@ test("settings general renders native autostart receipts independently of Gatewa
 
 test("legacy glass prefs open as Pleiades", async () => {
   const original = JSON.stringify({ version: 1, appearance: { mode: "glass", material: "aurora", accent: "rose" } });
-  const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: original } });
-  await app.press("label:Settings");
-  await app.press("label:Settings page: Appearance");
+  const app = await openPanel({ platform: "web", host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: original } });
+  await app.host.send("aleph.route.changed", { settings: "appearance" });
   await app.waitFor("Pleiades ✓");
   expect(app.shows("Dark ✓")).toBe(true);
   expect(app.shows("Clear ✓")).toBe(true);
@@ -3185,7 +3189,7 @@ test("legacy glass prefs open as Pleiades", async () => {
   await app.press("id:Light theme sunrise");
   await app.waitFor("Sunrise ✓");
   const saved = JSON.parse((await app.storage())[PREFS_KEY]).appearance;
-  expect(saved).toMatchObject({ scheme: "dark", light: "sunrise", dark: "pleiades", translucency: "clear" });
+  expect(saved).toMatchObject({ scheme: "light", light: "sunrise", dark: "pleiades", translucency: "clear" });
   expect(saved.mode).toBe(undefined);
   expect(saved.accent).toBe(undefined);
   expect(saved.material).toBe(undefined);
@@ -3230,7 +3234,7 @@ test("the sidebar lies flush on the ground and the main pane floats 6 px off it"
 });
 
 test("theme quick toggle cycles system, light and dark", async () => {
-  const app = await openPanel({ host: { handlers: gateway() } });
+  const app = await openPanel({ host: { handlers: { ...gateway(), ...nativeAppearance() } } });
   await openModuleTab(app, "Chat");
   await app.press("label:Panel theme");
   expect(app.shows("id:Panel theme glass")).toBe(false);
@@ -5912,10 +5916,17 @@ test("a hidden module releases its subscriptions", async () => {
   expect(rpcCalls(app, "health")).toBe(mounted + 1);
 });
 
-const PREFS_KEY = "aleph.panel.prefs.v1";
+function nativeAppearance(desktop?: object) {
+  let revision = 1;
+  const snapshot = (revision: number, value: object) => ({ revision, desktop: value, tui: { theme: "amber" }, warnings: [] });
+  return {
+    "aleph.appearance.read": () => snapshot(1, {}),
+    "aleph.appearance.edit": ({ value }: { value: string }) => snapshot(++revision, desktop ?? { scheme: value }),
+  };
+}
 
 test("open appearance settings keep working after the gateway disconnects", async () => {
-  const app = await openPanel({ host: { handlers: gateway() } });
+  const app = await openPanel({ host: { handlers: { ...gateway(), ...nativeAppearance({ scheme: "light" }) } } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
   await app.waitFor("label:Settings page: Appearance");
@@ -5926,12 +5937,12 @@ test("open appearance settings keep working after the gateway disconnects", asyn
   await app.press("label:Settings page: Appearance");
   await app.press("id:Scheme light");
   await app.waitFor("Light ✓");
-  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.scheme).toBe("light");
+  expect(app.host.calls().find(call => call.name === "aleph.appearance.edit")?.data).toEqual({ op: "scheme", value: "light" });
 });
 
 test("settings open while disconnected", async () => {
   const handlers = {
-    ...gateway(),
+    ...gateway(), ...nativeAppearance({ scheme: "dark", dark: "orionNebula" }),
     "aleph.connection": () => ({ state: "disconnected", endpoint: ENDPOINT, subject: SUBJECT, pairing: false }),
   };
   const app = await openPanel({ host: { handlers } });
@@ -5943,7 +5954,9 @@ test("settings open while disconnected", async () => {
   await app.press("id:Corners sharp");
   await app.waitFor("Sharp ✓");
   const stored = JSON.parse((await app.storage())[PREFS_KEY]);
-  expect([stored.appearance.dark, stored.appearance.roundness]).toEqual(["orionNebula", "sharp"]);
+  expect(app.host.calls().find(call => call.name === "aleph.appearance.edit")?.data).toEqual({ op: "dark", value: "orionNebula" });
+  expect(stored.appearance.dark).toBeUndefined();
+  expect(stored.appearance.roundness).toBe("sharp");
   await app.press("label:Back to Settings");
   await app.press("label:Settings page: Tab layout");
   await app.waitFor("Connect to Aleph to arrange the menu.");
@@ -5993,9 +6006,8 @@ test("appearance survives a restart", async () => {
 
 test("appearance offers three light and seven dark altitude cards and persists the chosen dark theme", async () => {
   const stored = JSON.stringify({ version: 1, appearance: { scheme: "dark" } });
-  const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: stored } });
-  await app.press("label:Settings");
-  await app.press("label:Settings page: Appearance");
+  const app = await openPanel({ platform: "web", host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: stored } });
+  await app.host.send("aleph.route.changed", { settings: "appearance" });
   await app.waitFor("Andromeda ✓");
   for (const id of ["sunrise", "cloudLine", "cruising"]) expect(app.shows(`id:Light theme ${id}`)).toBe(true);
   for (const id of ["stratosphere", "karmanLine", "lowOrbit", "pleiades", "orionNebula", "andromeda", "edgeOfLight"]) {
@@ -6013,10 +6025,9 @@ test("appearance exposes a live preview and resets every appearance axis togethe
     scheme: "dark", light: "sunrise", dark: "edgeOfLight", translucency: "clear", fontScale: "large", roundness: "round",
     density: "spacious", pixelCompanion: "off",
   }, typingSpeed: 400, diffViewMode: "split", keybindings: { "shell.quickOpen": "cleared" } };
-  const options = { host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: JSON.stringify(initial) } };
+  const options: OpenOptions = { platform: "web", host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: JSON.stringify(initial) } };
   const app = await openPanel(options);
-  await app.press("label:Settings");
-  await app.press("label:Settings page: Appearance");
+  await app.host.send("aleph.route.changed", { settings: "appearance" });
   await app.waitFor("id:swatch-sunrise");
   await app.waitFor("id:swatch-edgeOfLight");
   await app.waitFor("Edge of Light ✓");
@@ -6035,8 +6046,7 @@ test("appearance exposes a live preview and resets every appearance axis togethe
   expect(result.diffViewMode).toBe("split");
   expect(result.keybindings).toEqual(initial.keybindings);
   const restarted = await openPanel({ ...options, storage: { ...options.storage, [PREFS_KEY]: stored } });
-  await restarted.press("label:Settings");
-  await restarted.press("label:Settings page: Appearance");
+  await restarted.host.send("aleph.route.changed", { settings: "appearance" });
   await restarted.waitFor("Andromeda ✓");
   await restarted.waitFor("Hide ✓");
   await restarted.waitFor("Split ✓");
@@ -6051,7 +6061,7 @@ test("corrupt prefs are repaired on open", async () => {
 });
 
 test("font size reaches the host", async () => {
-  const handlers = { ...gateway(), "aleph.fontScale": () => null };
+  const handlers = { ...gateway(), ...nativeAppearance({ size: "large" }), "aleph.fontScale": () => null };
   const app = await openPanel({ host: { handlers } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
@@ -15346,4 +15356,169 @@ test("Chat refuses an oversized first acknowledgement migration visibly and reta
   await app.press("label:Remove source.bin");
   await app.press("Send");
   await app.waitUntil(() => rpcParams(app, "chat.send").length === 2);
+});
+
+test("appearance commands stay local with queued drafts, force insert and attachments", async () => {
+  const sent: unknown[] = [];
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", queue_controls: true, active_run: "observed",
+      pending: [{ run_id: "waiting", ahead: 0, owned: true, message: "Existing follow-up" }],
+      messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
+    "chat.send": (params) => { sent.push(params); return new FixtureRefusal("Unexpected send"); },
+  });
+  const app = await openChat(handlers);
+  app.onPick(() => [{ name: "note.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+  await app.press("label:Attach files");
+  await app.waitFor("note.txt");
+  await app.type("label:Message", "/config invalid");
+  await app.press("label:Force insert");
+  expect(sent.length).toBe(0);
+  await app.waitFor("expected font or theme");
+  await app.clear("label:Message");
+  await app.type("label:Message", "/theme");
+  await app.press("label:Queue follow-up");
+  await app.waitFor("label:Cancel appearance");
+  await app.press("label:Cancel appearance");
+  expect(app.shows("Existing follow-up")).toBe(true);
+  expect(app.shows("note.txt")).toBe(true);
+  expect(rpcCalls(app, "chat.abort")).toBe(0);
+  expect(sent.length).toBe(0);
+  expect(app.host.calls().filter(call => call.name === "aleph.appearance.edit")).toHaveLength(0);
+  await app.keyboard.press("x");
+  expect(app.value("label:Message")).toBe("/themex");
+});
+
+test("appearance commands stay local during pending questions", async () => {
+  const sent: unknown[] = [];
+  const { handlers } = chatGateway({
+    "clarification.pending": () => ({ pending: [pendingQuestionnaire()] }),
+    "chat.send": (params) => sent.push(params),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Select deployment?");
+  await app.type("label:Message", "/config");
+  await app.submit("label:Message");
+  await app.press("label:Configure font");
+  await app.press("label:Configure Desktop");
+  await app.press("label:Cancel appearance");
+  expect(app.shows("Select deployment?")).toBe(true);
+  expect(questionnaireWrites(app)).toEqual([]);
+  expect(sent.length).toBe(0);
+});
+
+test("appearance · web rejects tui without RPC and offers local slash completion", async () => {
+  const sent: unknown[] = [];
+  const { handlers } = chatGateway({ "chat.send": params => sent.push(params) });
+  const app = await openChat(handlers, { platform: "web" });
+  await app.type("label:Message", "/confi");
+  await app.press("label:/config");
+  expect(app.value("label:Message")?.trim()).toBe("/config");
+  await app.clear("label:Message");
+  await app.type("label:Message", "/CONFIG fond tui size 15");
+  await app.submit("label:Message");
+  await app.waitFor("TUI appearance requires a native app");
+  expect(app.host.calls().filter(call => call.name.startsWith("aleph.appearance."))).toHaveLength(0);
+  expect(rpcCalls(app, "config.patch")).toBe(0);
+  expect(sent.length).toBe(0);
+});
+
+test("appearance · size applies once and a missing family stays unverified on Web", async () => {
+  const sizes: unknown[] = [];
+  const { handlers } = chatGateway();
+  const app = await openChat({ ...handlers, ...{ "aleph.fontScale": (size: unknown) => sizes.push(size) } }, { platform: "web" });
+  for (const command of ["/config font desktop size 23", '/config font desktop family "Missing 字体"', "/theme dark"]) {
+    await app.type("label:Message", command);
+    await app.submit("label:Message");
+    await app.waitUntil(() => app.value("label:Message") === "");
+  }
+  await app.waitFor("Saved in this browser · requested family unverified");
+  expect(sizes.filter(size => size === 23 / 16)).toHaveLength(1);
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance).toMatchObject({
+    fontFamily: "Missing 字体", fontScale: { custom: 23 }, scheme: "dark",
+  });
+  await app.type("label:Message", "/config font desktop reset");
+  await app.submit("label:Message");
+  await app.waitUntil(() => sizes.at(-1) === null);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("late save cannot undo reset or reintroduce imported native appearance", async () => {
+  const initial = { scheme: "dark", light: "cloudLine", dark: "andromeda", family: "Imported", size: "large" };
+  const snapshot = (revision: number, desktop: object) => ({ revision, desktop, tui: { theme: "amber" }, warnings: [] });
+  const delayed = snapshot(2, { ...initial, size: "cozy" });
+  const edits: unknown[] = [];
+  const legacy = JSON.stringify({ version: 1, appearance: { scheme: "dark", fontFamily: "Imported", fontScale: "large" }, typingSpeed: 220 });
+  const app = await openPanel({ storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: legacy }, host: { handlers: {
+    ...gateway(), "aleph.fontScale": () => null,
+    "aleph.appearance.read": () => edits.length ? delayed : snapshot(1, initial),
+    "aleph.appearance.edit": (edit: unknown) => {
+      edits.push(edit);
+      return edits.length === 1 ? delayed : snapshot(3, { ...initial, family: null, size: null });
+    },
+  } } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Appearance");
+  expect(app.value("label:Font family")).toBe("Imported");
+  expect(app.host.calls().find(c => c.name === "aleph.appearance.read")?.data).toMatchObject({ legacy });
+  await app.press("id:Text size cozy");
+  await app.press("label:Reset font");
+  await app.waitUntil(() => edits.length === 2);
+  await app.host.send("aleph.appearance.changed", null);
+  await app.waitUntil(() => app.value("label:Font family") === "");
+  expect(edits).toEqual([{ op: "desktopSize", value: "cozy" }, { op: "resetFont", target: "desktop" }]);
+  const stored = JSON.parse((await app.storage())[PREFS_KEY]);
+  expect(stored.typingSpeed).toBe(220);
+  for (const key of ["scheme", "light", "dark", "fontScale", "fontFamily"]) expect(stored.appearance[key]).toBeUndefined();
+  expect(app.host.calls().filter(c => c.name === "aleph.fontScale").at(-1)?.data).toBe(null);
+});
+
+test("appearance settings validate family and size without writing invalid inputs", async () => {
+  const app = await openPanel({ platform: "web", host: { handlers: { ...gateway(), "aleph.fontScale": () => null } } });
+  await app.host.send("aleph.route.changed", { settings: "appearance" });
+  await app.type("label:Font family", "Test 字体");
+  await app.press("label:Set family");
+  await app.waitFor("Saved in this browser · requested family unverified");
+  await app.type("label:Font size", "24");
+  await app.submit("label:Font size");
+  const saved = app.storage()[PREFS_KEY];
+  expect(JSON.parse(saved).appearance).toMatchObject({ fontFamily: "Test 字体", fontScale: { custom: 24 } });
+  await app.clear("label:Font size");
+  await app.type("label:Font size", "49");
+  await app.press("label:Set size");
+  await app.waitFor("expected system or an integer size from 8 to 48");
+  expect(app.storage()[PREFS_KEY]).toBe(saved);
+  await app.press("label:System font");
+  expect(JSON.parse(app.storage()[PREFS_KEY]).appearance.fontFamily).toBeUndefined();
+  expect(JSON.parse(app.storage()[PREFS_KEY]).appearance.fontScale).toEqual({ custom: 24 });
+});
+
+test("appearance failures preview only on Desktop and never claim TUI application", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat({ ...handlers, ...nativeAppearance(), ...{
+    "aleph.appearance.edit": () => { throw new Error("read only"); },
+    "aleph.fontScale": () => null,
+  } });
+  await app.type("label:Message", "/config font desktop size 18");
+  await app.submit("label:Message");
+  await app.waitUntil(() => app.texts().some(text => text.includes("Preview only")));
+  await app.clear("label:Message");
+  await app.type("label:Message", "/config font tui size 20");
+  await app.submit("label:Message");
+  await app.waitUntil(() => app.texts().some(text => text.includes("TUI appearance not saved")));
+  expect(app.host.calls().filter(call => call.name === "aleph.fontScale").at(-1)?.data).toBe(18 / 16);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("appearance completion stays available after a failed command catalogue read", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers);
+  await app.type("label:Message", "/");
+  await app.type("label:Message", "the");
+  await app.press("label:/theme");
+  await app.submit("label:Message");
+  await app.waitFor("label:Cancel appearance");
+  await app.keyboard.press("Escape");
+  await app.waitFor("label:Cancel appearance", { state: "gone" });
+  expect(app.value("label:Message")).toBe("/theme");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
 });

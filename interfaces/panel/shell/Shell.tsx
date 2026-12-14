@@ -21,7 +21,8 @@ import { VOICE_CAPTURE_HOST_TIMEOUT_MS } from "../modules/voiceHostAudio";
 import { bindCommands, type BindingProblem, type KeyedCommand, menuCommands, resolveKeys, shellCommands, validateBinding } from "./commands";
 import { connectRemote } from "./auth";
 import { PairingForm } from "./PairingForm";
-import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPrefs } from "./prefs";
+import { AppearancePicker } from "./SettingsAppearance";
+import { createPreferences, type Binding, type Prefs, readPrefs } from "./prefs";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
 import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type CommandSpec, type ConnectionState, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, readDashboardSection, type ShellAccess } from "./sdk";
@@ -144,11 +145,10 @@ export function Shell() {
   const settingsOpen = () => settingsSection() !== null;
   const phoneOverlay = signal<PhoneOverlay | null>(null);
   let bandAlerts: "local" | "routed" | null = null;
-  const prefs = signal<Prefs | null>(null);
+  const appearance = createPreferences(chinese);
+  const { prefs, fontScaleSupported, saveFailed: prefsSaveFailed, keep: keepPrefs, change: changeAppearance, reset: resetAppearance } = appearance;
   const typingSpeedDraft = signal<number | null>(null);
   const typingSpeed = computed(() => typingSpeedDraft() ?? (prefs() ?? readPrefs(null)).typingSpeed);
-  const fontScaleSupported = signal(true);
-  const prefsSaveFailed = signal(false);
   const readerMode = signal(false);
   const sidebarOpen = signal(true);
   // Commands the mounted module registered (already prefixed with its key).
@@ -332,6 +332,7 @@ export function Shell() {
   const applyConnection = (state: unknown) => {
     const next = readConnection(state) ?? { ...INITIAL, state: "unavailable" } as const;
     const changed = connectionChanged(connection(), next);
+    if (changed && next.state === "connected" && prefs()) void appearance.refresh();
     batch(() => {
       if (changed) {
         pendingSend?.(true);
@@ -402,6 +403,7 @@ export function Shell() {
   }
 
   const access: ShellAccess = {
+    handleAppearanceCommand: appearance.command,
     rpc,
     generation: () => generation(),
     connection: () => connection(),
@@ -630,31 +632,6 @@ export function Shell() {
     for (const listener of [...eventListeners]) listener(event);
   };
 
-  const showPrefs = async (next: Prefs) => {
-    prefs.set(next);
-    const applied = await applyPrefs(next);
-    fontScaleSupported.set(applied.fontScale === "applied");
-  };
-
-  // An edit shows at once and is then stored; the next edit starts from it,
-  // not from what storage holds yet.
-  const keepPrefs = (stored: string) => {
-    void showPrefs(readPrefs(stored));
-    void persistPrefs(stored).then((saved) => prefsSaveFailed.set(!saved));
-  };
-
-  const changeAppearance = (axis: string, value: string) => {
-    const current = prefs();
-    if (!current) return;
-    const stored = PanelModel.setAppearance(current.stored, axis, value);
-    if (stored) keepPrefs(stored);
-  };
-
-  const resetAppearance = () => {
-    const current = prefs();
-    if (current) keepPrefs(PanelModel.resetAppearance(current.stored));
-  };
-
   const themePicker = {
     scheme: () => prefs()?.appearance.scheme ?? "system" as const,
     chinese,
@@ -682,13 +659,7 @@ export function Shell() {
     typingSpeedDraft.set(null);
   };
 
-  // A stored form that needed repair is written back, but the Panel shows
-  // either way: storage that refuses the write must not leave it blank.
-  void loadStored().then((stored) => {
-    const loaded = readPrefs(stored);
-    void showPrefs(loaded);
-    if (stored !== null && loaded.stored !== stored) keepPrefs(loaded.stored);
-  });
+  void appearance.load();
 
   let settingsGuard: SettingsNavigationGuard | undefined;
   const guardSettingsNavigation = (guard: SettingsNavigationGuard) => {
@@ -909,7 +880,10 @@ export function Shell() {
   };
   if (host.available()) {
     cleanup(host.on<unknown>("aleph.route.changed", receiveWebRoute));
-  cleanup(host.on<unknown>("aleph.connection", applyConnection));
+    if (platform.os !== "web") cleanup(host.on("aleph.appearance.changed", () => {
+      if (prefs()) void appearance.refresh();
+    }));
+    cleanup(host.on<unknown>("aleph.connection", applyConnection));
     cleanup(host.on<PanelEvent>("aleph.event", applyEvent));
     void host.call("aleph.connection", null).then(
       applyInitialConnection,
@@ -1127,6 +1101,14 @@ export function Shell() {
           </If>
           <PaneFrame role="main" column testID="panel-main-pane" class={mainInset()}>
             <LocalRestartNotice restart={localRestart} chinese={chinese} reconnect={reconnect} />
+            <If when={appearance.status()}>
+              <Text class="px-3 py-1 text-xs text-muted-foreground">{appearance.status()}</Text>
+            </If>
+            <If when={appearance.snapshot()?.warnings.length}>
+              <Text class="px-3 py-1 text-xs text-destructive">{appearance.snapshot()?.warnings.join(" · ")}</Text>
+            </If>
+            <If when={appearance.picker()}>{(state) => <AppearancePicker state={state} prefs={() => prefs()!}
+              tui={() => appearance.snapshot()?.tui} chinese={chinese} select={appearance.select} />}</If>
             <If when={!readerMode() && notice()}>
               <Text class="px-3 py-2 text-destructive">{notice()}</Text>
             </If>
