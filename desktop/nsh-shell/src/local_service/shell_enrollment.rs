@@ -98,9 +98,7 @@ impl EnrollmentLaunch {
                 .map_err(|_| IdentityError::AccountUnverified)?
                 .ok_or(IdentityError::AccountUnverified)?;
             let token = zeroize::Zeroizing::new(credential.device_token);
-            if attempt.is_cancelled() || Instant::now() >= deadline {
-                return Err(IdentityError::Retired);
-            }
+            NativeEnrollmentSelection::check_unlock(!attempt.is_cancelled(), deadline)?;
             let offer = host.local_menu(&token)?;
             drop(token);
             Ok(NativeEnrollmentSelection::from_menu(offer))
