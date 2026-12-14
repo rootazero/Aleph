@@ -62,7 +62,10 @@ fn shell_authority_menu_renders_exact_enroll_inspect_and_revoke_scopes() {
         },
         expires,
     );
-    let rendered = format!("{:?}", menu(&[enroll, inspect, revoke], || {}).unwrap());
+    let rendered = format!(
+        "{:?}",
+        menu(&[enroll, inspect, revoke], || {}, || true).unwrap()
+    );
     for label in [
         "Shell Authority",
         "Enroll binding",
@@ -99,7 +102,7 @@ fn shell_authority_menu_selection_is_shared_once_and_hidden_after_use() {
     let second_menu = selection.clone();
     let permit = selection.take().unwrap();
     assert!(second_menu.take().is_none());
-    assert!(menu(&[selection, second_menu], || {}).is_none());
+    assert!(menu(&[selection, second_menu], || {}, || true).is_none());
     assert_eq!(permit().unwrap().get(), 27);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 }
@@ -117,7 +120,7 @@ fn shell_authority_menu_hides_retired_and_expired_offers_and_blocks_stale_clicks
         Instant::now(),
     );
     cancel.cancel();
-    assert!(menu(&[retired.clone(), expired.clone()], || {}).is_none());
+    assert!(menu(&[retired.clone(), expired.clone()], || {}, || true).is_none());
     assert!(retired.take().is_none());
     assert!(expired.take().is_none());
     assert_eq!(calls.load(Ordering::Relaxed), 0);
@@ -146,7 +149,8 @@ fn shell_authority_only_reports_to_the_original_local_view() {
     assert!(selected.take().unwrap()().is_ok());
     assert!(retired.is_cancelled());
     selected.cancel_offer();
-    assert!(callback.can_report());
+    assert!(callback.can_report(true));
+    assert!(!callback.can_report(false));
     selected.retire();
-    assert!(!callback.can_report());
+    assert!(!callback.can_report(true));
 }

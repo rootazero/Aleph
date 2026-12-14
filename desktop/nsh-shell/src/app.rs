@@ -243,6 +243,7 @@ fn window_content(
             }
         });
     }
+    let authority_window = window.clone();
     let hide_window = window.clone();
     let hide = move || {
         #[cfg(feature = "tsx-panel")]
@@ -383,7 +384,10 @@ fn window_content(
                 selection.retire();
             }
         }
-        install_menus(crate::shell_operator::menu(&group, refresh));
+        let owner = authority_window.clone();
+        install_menus(crate::shell_operator::menu(&group, refresh, move || {
+            owner.state().is_some_and(|state| state.visible)
+        }));
     });
     #[cfg(all(target_os = "macos", feature = "embedded-core"))]
     if launch.qa.is_none() {
