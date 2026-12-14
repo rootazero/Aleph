@@ -10,6 +10,7 @@ export type ComposerVoiceScope = {
   projectId: string | null;
   agentId?: string | null;
   turnOptions?: Record<string, unknown>;
+  canSubmit?: () => boolean;
   active: () => boolean;
   onReceipt: (receipt: ChatRunReceipt) => void;
 };
@@ -232,6 +233,7 @@ export function createVoiceTurn(sdk: PanelSdk, audio: VoiceAudio,
   }
 
   async function send(turn: Epoch, text: string) {
+    if (turn.scope?.canSubmit && !turn.scope.canSubmit()) return fail(turn, "send");
     const requestedSession = turn.scope === undefined ? sessionKey : turn.scope.sessionKey;
     let run: ChatRunReceipt;
     try {
