@@ -1,5 +1,7 @@
 # 可信宿主启动与私有登记接线 / Trusted host launch and private enrollment wiring
 
+本文记录 macOS 首次接线时的状态。此后 Linux 已接入自有子进程握手，核验与限制见[续办记录](2026-12-14-shell-authority-followup.md)。 / This report captures the initial macOS wiring. Linux later gained the owned-child handshake. See the [follow-up](2026-12-14-shell-authority-followup.md) for results and limitations.
+
 2026-12-14 · macOS Apple Silicon · `codex/shell-authority-next-host` · #41A、#39、#29 · [已批准计划 / Approved plan](../plans/2026-12-13-shell-authorization-handoff.md) · [前轮记录 / Previous run](2026-12-14-shell-authority-live.md)
 
 ## 实际启动路径 / Production launch path

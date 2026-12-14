@@ -1,6 +1,8 @@
 # Controlled Shell and native authorization Implementation Plan
 
-2026-12-14 · [续办记录 / Follow-up](../runs/2026-12-14-shell-authority-live.md) · T3 已加入逐帧复验、通道回执、会话变更和受保护的 Unix 提交。T6–T8 具备交接、安装和密钥读回契约，仍缺签署助手和生产执行。T9 仅有分项验收。 / T3 covers per-frame checks, channel receipts, session changes and guarded Unix submission. T6–T8 include handoff, installation and key readback contracts. Signed helpers and production execution remain open. T9 has partial evidence.
+2026-12-14 · [续办验证 / Follow-up verification](../runs/2026-12-14-shell-authority-followup.md) · T3 已接通 Unix 进程创建确认、审批通知和回复写入复验。Windows 拒绝需要创建确认的作业。外部服务提交未验。T6–T8 仍缺正式宿主签发和系统执行。 / T3 now checks Unix process creation, approval notices and response writes. Windows refuses jobs requiring launch confirmation. Remote service commits remain unverified. T6–T8 still need production issuance and system execution.
+
+2026-12-14 · [首轮记录 / Initial run](../runs/2026-12-14-shell-authority-live.md) · T3 已加入逐帧复验、通道回执、会话变更和受保护的 Unix 提交。T6–T8 具备交接、安装和密钥读回契约，仍缺签署助手和生产执行。T9 仅有分项验收。 / T3 covers per-frame checks, channel receipts, session changes and guarded Unix submission. T6–T8 include handoff, installation and key readback contracts. Signed helpers and production execution remain open. T9 has partial evidence.
 
 2026-12-13 · [验收记录 / Verification](../runs/2026-12-13-shell-local-operator.md) · 已验证配对 Panel 上的受控 Git。通道权限重验、Windows 隔离进程和原生授权未完成。未勾选的条目包括部分实现或只在特定平台验证的工作。 / Paired Panel Git was verified on macOS. Channel revalidation, isolated Windows Git and native consent remain incomplete. Unchecked items include partial and platform-limited results.
 
