@@ -26,6 +26,9 @@ pub fn serve_local_enrollment(
 }
 
 pub const MAX_ENROLLMENT_CHOICES: usize = 64;
+/// Only wakes the next Unix handshake. It carries no identity or authorization.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub const REOPEN_REQUEST: u8 = 1;
 pub const ENROLLMENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

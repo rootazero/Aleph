@@ -1,7 +1,10 @@
 //! The private rendezvous for an owned packaged Core process.
 
+use crate::shell_operator::NativeEnrollmentSelection;
+use aleph_desktop::shell_auth::enrollment::REOPEN_REQUEST;
 use aleph_desktop::shell_auth::enrollment::{HostEnrollment, ENROLLMENT_TIMEOUT};
 use aleph_desktop::shell_auth::identity::{IdentityError, PeerRole, VerifiedRelease};
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -43,7 +46,7 @@ impl EnrollmentLaunch {
     pub(super) fn start(
         self,
         child: u32,
-        menu: tokio::sync::mpsc::Sender<Vec<crate::shell_operator::NativeEnrollmentSelection>>,
+        menu: tokio::sync::mpsc::Sender<Vec<NativeEnrollmentSelection>>,
     ) -> Option<DropGuard> {
         let retired = CancellationToken::new();
         let lifetime = retired.clone().drop_guard();
@@ -51,44 +54,53 @@ impl EnrollmentLaunch {
         std::thread::Builder::new()
             .name("aleph-shell-enrollment".into())
             .spawn(move || {
-                let Self {
-                    listener,
-                    directory,
-                    release,
-                } = self;
-                let Ok(stream) = accept(&listener, &retired, deadline) else {
-                    return;
-                };
-                drop((listener, directory));
-                let Ok(host) =
-                    HostEnrollment::open_launched(stream, release, child, retired, deadline)
-                        .and_then(HostEnrollment::wait_for_local_menu)
-                else {
-                    return;
-                };
-                let Ok(settings) = crate::shell_host::HostSettings::for_target(
-                    aleph_client::ConnectionTarget::Local,
-                    None,
-                ) else {
-                    return;
-                };
-                let Ok(Some(credential)) =
-                    aleph_client::DeviceCredentialStore::for_gateway(&settings.gateway)
-                        .and_then(|store| store.load_for_connect())
-                else {
-                    return;
-                };
-                let token = zeroize::Zeroizing::new(credential.device_token);
-                let Ok(offer) = host.local_menu(&token) else {
-                    return;
-                };
-                drop(token);
-                let _ = menu.try_send(crate::shell_operator::NativeEnrollmentSelection::from_menu(
-                    offer,
-                ));
+                if let Ok(group) = self.exchange(child, retired, deadline, false) {
+                    let _ = menu.try_send(group);
+                }
             })
             .ok()?;
         Some(lifetime)
+    }
+
+    fn exchange(
+        self,
+        child: u32,
+        owner: CancellationToken,
+        deadline: Instant,
+        reopen: bool,
+    ) -> Result<Vec<NativeEnrollmentSelection>, IdentityError> {
+        let mut stream = accept(&self.listener, &owner, deadline)?;
+        if reopen {
+            stream
+                .write_all(&[REOPEN_REQUEST])
+                .map_err(|_| IdentityError::EndpointUnverified)?;
+        }
+        let host = HostEnrollment::open_launched(
+            stream,
+            self.release.clone(),
+            child,
+            owner.child_token(),
+            deadline,
+        )?
+        .wait_for_local_menu()?;
+        let settings = crate::shell_host::HostSettings::for_target(
+            aleph_client::ConnectionTarget::Local,
+            None,
+        )
+        .map_err(|_| IdentityError::AccountUnverified)?;
+        let credential = aleph_client::DeviceCredentialStore::for_gateway(&settings.gateway)
+            .and_then(|store| store.load_for_connect())
+            .map_err(|_| IdentityError::AccountUnverified)?
+            .ok_or(IdentityError::AccountUnverified)?;
+        let token = zeroize::Zeroizing::new(credential.device_token);
+        let offer = host.local_menu(&token)?;
+        drop(token);
+        let mut group = NativeEnrollmentSelection::from_menu(offer);
+        let first = group.first_mut().ok_or(IdentityError::InvalidProof)?;
+        first.allow_reopen(owner.clone(), move || {
+            self.exchange(child, owner, Instant::now() + ENROLLMENT_TIMEOUT, true)
+        });
+        Ok(group)
     }
 }
 

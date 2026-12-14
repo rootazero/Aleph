@@ -35,6 +35,14 @@ pub struct NativeEnrollmentSelection {
     permit: Arc<Mutex<Option<Permit>>>,
     retired: CancellationToken,
     view_closed: CancellationToken,
+    reopen: Option<Arc<Reopen>>,
+}
+
+type Exchange = Box<dyn FnOnce() -> Result<Vec<NativeEnrollmentSelection>, IdentityError> + Send>;
+
+struct Reopen {
+    owner: CancellationToken,
+    exchange: Mutex<Option<Exchange>>,
 }
 
 impl NativeEnrollmentSelection {
@@ -94,6 +102,7 @@ impl NativeEnrollmentSelection {
                 intent,
                 permit: permit.clone(),
                 view_closed: view_closed.clone(),
+                reopen: None,
                 retired: retired.clone(),
             })
             .collect()
@@ -103,6 +112,45 @@ impl NativeEnrollmentSelection {
         let permit = self.permit.lock().ok()?.take().filter(Permit::is_current)?;
         let intent = self.intent.clone();
         Some(move || permit.run(intent))
+    }
+
+    pub(crate) fn allow_reopen(
+        &mut self,
+        owner: CancellationToken,
+        exchange: impl FnOnce() -> Result<Vec<Self>, IdentityError> + Send + 'static,
+    ) {
+        self.reopen = Some(Arc::new(Reopen {
+            owner,
+            exchange: Mutex::new(Some(Box::new(exchange))),
+        }));
+    }
+
+    fn can_reopen(&self) -> bool {
+        self.retired.is_cancelled()
+            && !self.view_closed.is_cancelled()
+            && self.reopen.as_ref().is_some_and(|slot| {
+                !slot.owner.is_cancelled() && slot.exchange.lock().is_ok_and(|f| f.is_some())
+            })
+    }
+
+    fn take_reopen(&self) -> Option<Exchange> {
+        if !self.can_reopen() {
+            return None;
+        }
+        let slot = self.reopen.as_ref()?;
+        let exchange = slot.exchange.lock().ok()?.take()?;
+        let owner = slot.owner.clone();
+        let closed = self.view_closed.clone();
+        Some(Box::new(move || {
+            if owner.is_cancelled() || closed.is_cancelled() {
+                return Err(IdentityError::Retired);
+            }
+            let fresh = exchange()?;
+            if owner.is_cancelled() || closed.is_cancelled() {
+                return Err(IdentityError::Retired);
+            }
+            Ok(fresh)
+        }))
     }
 
     fn can_report(&self, visible: bool) -> bool {
@@ -165,6 +213,11 @@ impl NativeEnrollmentSelection {
 
     pub(crate) fn retire(&self) {
         self.view_closed.cancel();
+        if let Some(slot) = &self.reopen {
+            if let Ok(mut pending) = slot.exchange.lock() {
+                pending.take();
+            }
+        }
         self.cancel_offer();
     }
 
@@ -175,7 +228,7 @@ impl NativeEnrollmentSelection {
         }
     }
 
-    pub(crate) fn watch(&self, refresh: impl Fn() + 'static) {
+    pub(crate) fn watch(&self, refresh: impl Fn() + Clone + 'static) {
         let Some((retired, expires)) = self.permit.lock().ok().and_then(|pending| {
             pending
                 .as_ref()
@@ -186,6 +239,19 @@ impl NativeEnrollmentSelection {
         let selection = self.clone();
         let view = selection.clone();
         cleanup(move || view.retire());
+        if let Some(slot) = self.reopen.clone() {
+            let refresh = refresh.clone();
+            let view = self.clone();
+            spawn(async move {
+                tokio::select! {
+                    _ = view.view_closed.cancelled() => return,
+                    _ = slot.owner.cancelled() => {
+                        view.retire();
+                        refresh();
+                    }
+                }
+            });
+        }
         spawn(async move {
             tokio::select! {
                 _ = retired.cancelled() => {}
@@ -199,13 +265,51 @@ impl NativeEnrollmentSelection {
 
 pub(crate) fn menu(
     selections: &[NativeEnrollmentSelection],
+    publish: impl Fn(Vec<NativeEnrollmentSelection>) + Clone + 'static,
     refresh: impl Fn() + Clone + 'static,
     visible: impl Fn() -> bool + Clone + 'static,
 ) -> Option<MenuItem> {
-    let items: Vec<_> = selections
+    let mut items: Vec<_> = selections
         .iter()
         .filter_map(|selection| selection.item(refresh.clone(), visible.clone()))
         .collect();
+    if let Some(old) = selections
+        .first()
+        .filter(|old| items.is_empty() && old.can_reopen())
+        .cloned()
+    {
+        items.push(MenuItem::new("Reopen local bindings").on_select(move || {
+            if !visible() {
+                return;
+            }
+            let Some(exchange) = old.take_reopen() else {
+                return;
+            };
+            refresh();
+            let visible = visible.clone();
+            let old = old.clone();
+            let publish = publish.clone();
+            let result = blocking(exchange);
+            spawn(async move {
+                let result = result.await;
+                if !old.can_report(visible()) {
+                    return;
+                }
+                if let Ok(Ok(fresh)) = result {
+                    publish(fresh);
+                } else {
+                    let _ = nsh_base::alert_dialog()
+                        .title("Shell Authority")
+                        .description(
+                            "Could not verify a fresh local connection. No action was replayed.",
+                        )
+                        .action("close", "OK")
+                        .show()
+                        .await;
+                }
+            });
+        }));
+    }
     (!items.is_empty()).then(|| MenuItem::submenu("Shell Authority", items))
 }
 

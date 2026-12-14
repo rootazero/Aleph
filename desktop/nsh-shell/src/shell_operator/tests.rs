@@ -26,6 +26,7 @@ fn fixture(
         ),
         intent,
         view_closed: CancellationToken::new(),
+        reopen: None,
         retired: retired.clone(),
         permit: Arc::new(Mutex::new(Some(Permit {
             retired: retired.clone(),
@@ -64,7 +65,7 @@ fn shell_authority_menu_renders_exact_enroll_inspect_and_revoke_scopes() {
     );
     let rendered = format!(
         "{:?}",
-        menu(&[enroll, inspect, revoke], || {}, || true).unwrap()
+        menu(&[enroll, inspect, revoke], |_| {}, || {}, || true).unwrap()
     );
     for label in [
         "Shell Authority",
@@ -102,7 +103,7 @@ fn shell_authority_menu_selection_is_shared_once_and_hidden_after_use() {
     let second_menu = selection.clone();
     let permit = selection.take().unwrap();
     assert!(second_menu.take().is_none());
-    assert!(menu(&[selection, second_menu], || {}, || true).is_none());
+    assert!(menu(&[selection, second_menu], |_| {}, || {}, || true).is_none());
     assert_eq!(permit().unwrap().get(), 27);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 }
@@ -120,7 +121,7 @@ fn shell_authority_menu_hides_retired_and_expired_offers_and_blocks_stale_clicks
         Instant::now(),
     );
     cancel.cancel();
-    assert!(menu(&[retired.clone(), expired.clone()], || {}, || true).is_none());
+    assert!(menu(&[retired.clone(), expired.clone()], |_| {}, || {}, || true).is_none());
     assert!(retired.take().is_none());
     assert!(expired.take().is_none());
     assert_eq!(calls.load(Ordering::Relaxed), 0);
@@ -153,4 +154,74 @@ fn shell_authority_only_reports_to_the_original_local_view() {
     assert!(!callback.can_report(false));
     selected.retire();
     assert!(!callback.can_report(true));
+}
+
+#[test]
+fn shell_authority_reopen_requires_a_fresh_exchange_and_a_live_local_view() {
+    let (mut old, _, calls) = fixture(
+        BindingAction::Inspect,
+        EnrollmentPurpose::Install,
+        Instant::now() + Duration::from_secs(60),
+    );
+    let owner = CancellationToken::new();
+    let (next, _, fresh_calls) = fixture(
+        BindingAction::Enroll,
+        EnrollmentPurpose::Install,
+        Instant::now() + Duration::from_secs(60),
+    );
+    old.allow_reopen(owner.clone(), move || Ok(vec![next]));
+    assert!(old.take_reopen().is_none());
+    let stale = old.clone();
+    let pending = old.take().unwrap();
+    assert!(old.take_reopen().is_none());
+    pending().unwrap();
+    let reopen = old
+        .take_reopen()
+        .expect("consumed menu must support explicit reopening");
+    assert!(stale.take_reopen().is_none());
+    assert!(stale.take().is_none());
+    let fresh = reopen().unwrap().pop().unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(fresh_calls.load(Ordering::Relaxed), 0);
+    fresh.take().unwrap()().unwrap();
+    assert_eq!(fresh_calls.load(Ordering::Relaxed), 1);
+    for close_view in [true, false] {
+        let (mut old, cancel, _) = fixture(
+            BindingAction::Inspect,
+            EnrollmentPurpose::Install,
+            Instant::now(),
+        );
+        cancel.cancel();
+        old.allow_reopen(owner.clone(), || panic!("stale reopen"));
+        let run = old.take_reopen().unwrap();
+        if close_view {
+            old.retire()
+        } else {
+            owner.cancel()
+        }
+        assert!(matches!(run(), Err(IdentityError::Retired)));
+    }
+}
+
+#[test]
+fn retiring_a_menu_drops_the_idle_rendezvous_even_if_a_stale_callback_survives() {
+    let (mut old, ended, _) = fixture(
+        BindingAction::Inspect,
+        EnrollmentPurpose::Install,
+        Instant::now(),
+    );
+    let owner = CancellationToken::new();
+    let listener = Arc::new(());
+    let held = listener.clone();
+    old.allow_reopen(owner.clone(), move || {
+        drop(held);
+        panic!("must not reconnect")
+    });
+    ended.cancel();
+    let callback = old.clone();
+    assert!(callback.can_reopen());
+    old.retire();
+    assert_eq!(Arc::strong_count(&listener), 1);
+    assert!(!owner.is_cancelled());
+    assert!(!callback.can_reopen());
 }
