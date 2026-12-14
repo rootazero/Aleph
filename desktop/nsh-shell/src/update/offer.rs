@@ -185,14 +185,68 @@ mod tests {
         assert!(offers.begin_install(revision).is_none());
     }
 
+    fn check_during_install(result: Option<Available>, fail_first: bool) -> Offers {
+        let mut offers = Offers::default();
+        let (revision, id) = offer(&mut offers, "a");
+        assert!(offers.begin_check(false));
+        assert_eq!(offers.begin_install(revision), Some(package("a")));
+        if fail_first {
+            offers.failed();
+            offers.checked(Ok(result));
+        } else {
+            let installing = offers.status();
+            assert!(offers.checked(Ok(result)).is_none());
+            assert_eq!(offers.status(), installing);
+            assert!(offers.begin_install(2).is_none());
+            offers.failed();
+        }
+        assert_eq!(offers.notification_revision(&id), None);
+        assert!(offers.begin_install(revision).is_none());
+        offers
+    }
+
     #[test]
-    fn a_late_check_cannot_replace_an_install_and_failure_needs_new_confirmation() {
+    fn withdrawal_before_install_failure_prevents_retry() {
+        let mut offers = check_during_install(None, false);
+        assert_eq!(offers.status(), json!({"state":"idle","revision":3}));
+        assert!(offers.begin_install(3).is_none());
+    }
+
+    #[test]
+    fn withdrawal_after_install_failure_prevents_retry() {
+        let mut offers = check_during_install(None, true);
+        assert_eq!(offers.status(), json!({"state":"idle","revision":4}));
+        assert!(offers.begin_install(3).is_none());
+        assert!(offers.begin_install(4).is_none());
+    }
+
+    #[test]
+    fn same_version_replacement_before_or_after_failure_offers_only_the_new_package() {
+        for (fail_first, revision) in [(false, 3), (true, 4)] {
+            let mut offers = check_during_install(Some(package("b")), fail_first);
+            assert_eq!(offers.status()["state"], "available");
+            assert!(offers.begin_install(revision - 1).is_none());
+            assert_eq!(offers.begin_install(revision), Some(package("b")));
+        }
+    }
+
+    #[test]
+    fn unchanged_offer_before_or_after_failure_allows_retry() {
+        for fail_first in [false, true] {
+            let mut offers = check_during_install(Some(package("a")), fail_first);
+            assert_eq!(offers.status()["state"], "failed");
+            assert_eq!(offers.begin_install(3), Some(package("a")));
+        }
+    }
+
+    #[test]
+    fn a_check_error_cannot_replace_an_install_and_failure_needs_new_confirmation() {
         let mut offers = Offers::default();
         let (revision, id) = offer(&mut offers, "a");
         assert!(offers.begin_check(true));
         assert!(offers.begin_install(revision).is_some());
         assert_eq!(offers.notification_revision(&id), None);
-        assert!(offers.checked(Ok(None)).is_none());
+        assert!(offers.checked(Err("offline".into())).is_none());
         offers.failed();
         assert_eq!(
             offers.status(),
