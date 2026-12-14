@@ -489,6 +489,46 @@ class ReleaseManifestSelection(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             peer_digests(data, platform)
 
+    def test_shell_evidence_requires_the_platform_specific_peers(self):
+        from scripts.verify_nsh_release import peer_digests
+
+        for platform, prefix, suffix, resources, helper in (
+            ("macos-aarch64", "Aleph.app/Contents/MacOS/", "", "Aleph.app/Contents/Resources/", "AlephBridge"),
+            ("windows-x86_64", "Aleph/", ".exe", "Aleph/", None),
+        ):
+            with self.subTest(platform=platform):
+                provider = f"{resources}aleph-providers/computer-use/{VERSION}/"
+                members = [prefix + "Aleph" + suffix, prefix + "aleph-server" + suffix,
+                           provider + "aleph-computer-use-provider" + suffix]
+                if helper:
+                    members.append(provider + helper)
+                data = io.BytesIO()
+                if suffix:
+                    with zipfile.ZipFile(data, "w") as archive:
+                        for name in members:
+                            archive.writestr(name, b"fixture")
+                else:
+                    with tarfile.open(fileobj=data, mode="w:gz") as archive:
+                        for name in members:
+                            info = tarfile.TarInfo(name)
+                            info.size = 7
+                            archive.addfile(info, io.BytesIO(b"fixture"))
+                data.seek(0)
+                proof = peer_digests(data, platform, VERSION)
+                self.assertEqual(set(proof), {"desktop", "core", "provider"} | ({"helper"} if helper else set()))
+                data.seek(0)
+                with self.assertRaises(ValueError):
+                    peer_digests(data, platform, "unrelated-version")
+                if suffix:
+                    for ambiguous in (members[0] + ".", members[1] + " ", "Aleph/Aleph.exe:alias"):
+                        with self.subTest(member=ambiguous):
+                            extra = io.BytesIO(data.getvalue())
+                            with zipfile.ZipFile(extra, "a") as archive:
+                                archive.writestr(ambiguous, b"extra")
+                            extra.seek(0)
+                            with self.assertRaisesRegex(ValueError, "noncanonical member"):
+                                peer_digests(extra, platform, VERSION)
+
     def test_signed_manifest_selects_the_mcp_bundle_by_exact_archive_digest(self):
         with tempfile.TemporaryDirectory(prefix="aleph-mcp-manifest-") as work:
             root = Path(work)
@@ -512,6 +552,8 @@ class ReleaseManifestSelection(unittest.TestCase):
                 for name, contents in (
                     ("Aleph/Aleph", b"linux host"),
                     ("Aleph/aleph-server", b"linux core"),
+                    ("Aleph/aleph-shell-identity", b"broker fixture"),
+                    (f"Aleph/aleph-providers/computer-use/{VERSION}/aleph-computer-use-provider", b"provider fixture"),
                     (f"Aleph/aleph-providers/mcp/{VERSION}/aleph-mcp-provider", b"mcp executable"),
                     (f"Aleph/aleph-providers/mcp/{VERSION}/manifest.json", b'{"protocol":1}'),
                 ):
@@ -555,10 +597,35 @@ class ReleaseManifestSelection(unittest.TestCase):
                                      hashlib.sha256(b"linux core").hexdigest())
 
             verify(0)
+
+            def stage(platform, destination, expected):
+                result = subprocess.run([*argv, "--stage-shell", platform, "--out", str(destination)],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, expected, result.stderr)
+                if expected:
+                    self.assertEqual(set(json.loads(result.stdout)[platform]), {"desktop", "core", "provider", "helper"})
+                else:
+                    self.assertFalse(destination.exists())
+
+            staged = root / "verified"
+            stage("linux-x86_64", staged, True)
+            evidence = staged / ".aleph-shell-release"
+            names = {"aleph-update.json", "latest.json.sig", archive.name}
+            self.assertEqual({path.name for path in evidence.iterdir()}, names)
+            for name in names:
+                self.assertEqual((evidence / name).read_bytes(), (out / name).read_bytes())
+            busy = root / "occupied"
+            busy.mkdir()
+            retry = subprocess.run([*argv, "--stage-shell", "linux-x86_64", "--out", str(busy)], capture_output=True)
+            self.assertNotEqual(retry.returncode, 0)
+            self.assertEqual(list(busy.iterdir()), [])
+            stage("macos-aarch64", root / "missing-peers", False)
             for path in (out / archive.name, mac, windows):
                 original = path.read_bytes()
                 path.write_bytes(bytes([original[0] ^ 1]) + original[1:])
                 verify(1)
+                if path.name == archive.name:
+                    stage("linux-x86_64", root / "modified", False)
                 path.write_bytes(original)
             raw = manifest.read_bytes()
             manifest.write_bytes(raw + b" ")
@@ -567,6 +634,7 @@ class ReleaseManifestSelection(unittest.TestCase):
             # The repository pin must reject this otherwise valid development signature.
             argv[1] = str(ROOT / "scripts/verify_nsh_release.py")
             verify(1)
+            stage("linux-x86_64", root / "wrong-signature", False)
 
 
 @unittest.skipIf(sys.platform == "win32", "the fixture supplies Unix executable stubs")
