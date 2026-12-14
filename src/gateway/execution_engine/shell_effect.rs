@@ -22,7 +22,7 @@ use crate::gateway::agent_instance::{AgentInstance, AgentRegistry};
 #[cfg(test)]
 use crate::gateway::router::SessionKey;
 #[cfg(test)]
-use crate::gateway::server::connection::dispatch::PairedShellOrigin;
+use crate::gateway::server::connection::dispatch::PanelShellOrigin;
 use crate::gateway::session_store::file_backend::{ShellSessionGuard, ShellSessionIdentity};
 #[cfg(test)]
 use crate::gateway::session_store::SessionStore;
@@ -320,8 +320,13 @@ impl ShellInputAuthority {
         metadata: &crate::gateway::session_store::types::SessionMetadata,
         role: crate::gateway::security::store::UserRole,
     ) -> Result<PermissionAction, ShellEffectDenied> {
-        let permission =
-            turn_permissions::paired_shell_permission(config, metadata, &self.route.agent, role)?;
+        let permission = turn_permissions::panel_shell_permission(
+            config,
+            self.route.origin.ingress(),
+            metadata,
+            &self.route.agent,
+            role,
+        )?;
         if !self.route.agent.is_tool_allowed("bash") || permission == PermissionAction::Deny {
             return Err(ShellEffectDenied::Stale);
         }
@@ -473,7 +478,7 @@ impl ShellInputAuthority {
         &self,
         session: ShellSessionGuard,
         effect: impl FnOnce(
-            &crate::gateway::server::connection::dispatch::PairedShellGuard<'_>,
+            &crate::gateway::server::connection::dispatch::PanelShellGuard<'_>,
             PermissionAction,
         ) -> Result<T, ShellEffectDenied>,
     ) -> Result<T, ShellEffectDenied> {
@@ -583,7 +588,7 @@ pub(super) mod tests {
     /// The Panel RPC fixture supplies the origin; the sandbox factory supplies
     /// the policy. The native variant also owns a real Workspace child.
     pub(crate) async fn assert_paired_shell_effect_order(
-        origin: PairedShellOrigin,
+        origin: PanelShellOrigin,
         account_store: &crate::gateway::security::SecurityStore,
         native: bool,
         case: &str,

@@ -86,7 +86,7 @@ async fn paired_shell_approval_reaches_fixed_consumer() {
 
 async fn assert_shell_origin(_native: bool, _revoke: bool) {
     use crate::gateway::security::DeviceTokenManager;
-    use crate::gateway::server::connection::dispatch::current_paired_shell_origin;
+    use crate::gateway::server::connection::dispatch::current_panel_shell_origin;
 
     let store = Arc::new(SecurityStore::in_memory().unwrap());
     store
@@ -123,7 +123,7 @@ async fn assert_shell_origin(_native: bool, _revoke: bool) {
             #[cfg(target_os = "linux")]
             let account_store = account_store.clone();
             async move {
-                let captured = current_paired_shell_origin();
+                let captured = current_panel_shell_origin();
                 if matches!(
                     req.id.as_ref().and_then(Value::as_str),
                     Some("attached" | "legacy")
@@ -157,7 +157,7 @@ async fn assert_shell_origin(_native: bool, _revoke: bool) {
                     None => false,
                 };
                 assert!(
-                    !tokio::spawn(async { current_paired_shell_origin().is_some() })
+                    !tokio::spawn(async { current_panel_shell_origin().is_some() })
                         .await
                         .unwrap()
                 );

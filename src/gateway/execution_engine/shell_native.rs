@@ -79,7 +79,7 @@ fn resolve_binding(
 }
 
 fn bound_targets(
-    origin: &crate::gateway::server::connection::dispatch::PairedShellOrigin,
+    origin: &crate::gateway::server::connection::dispatch::PanelShellOrigin,
     targets: Vec<NativeTarget>,
 ) -> Vec<(Value, NativeTarget, Binding)> {
     let candidates = unique_targets(targets);

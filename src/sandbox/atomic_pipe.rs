@@ -79,7 +79,7 @@ pub(super) mod tests {
     use std::io::Read;
     use std::os::fd::OwnedFd;
     pub(crate) async fn assert_revocation_blocks_pipe(
-        origin: &crate::gateway::server::connection::dispatch::PairedShellOrigin,
+        origin: &crate::gateway::server::connection::dispatch::PanelShellOrigin,
         revoke: impl std::future::Future<Output = ()>,
     ) {
         let (mut reader, writer) = io::pipe().unwrap();
