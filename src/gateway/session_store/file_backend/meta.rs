@@ -62,9 +62,30 @@ type Permit = tokio::sync::OwnedMutexGuard<SessionSlot>;
 pub struct ChannelShellSession {
     slot: Arc<tokio::sync::Mutex<SessionSlot>>,
     original: Arc<serde_json::Value>,
+    owner: Option<String>,
+    scope: Option<String>,
 }
 
 impl ChannelShellSession {
+    pub(crate) fn try_pin_for_panel(&self, user: &str) -> Option<impl Sized + '_> {
+        let session = self.try_pin()?;
+        let membership = match self.scope.as_deref().and_then(crate::scope::ScopeId::parse) {
+            Some(crate::scope::ScopeId::Project(id)) => {
+                Some(crate::projects::roster::try_pin_member(&id, user)?)
+            }
+            _ if crate::gateway::visibility::owner_and_scope_visible_to(
+                self.owner.as_deref(),
+                self.scope.as_deref(),
+                user,
+            ) =>
+            {
+                None
+            }
+            _ => return None,
+        };
+        Some((session, membership))
+    }
+
     pub(crate) fn try_pin(&self) -> Option<impl Sized + '_> {
         let held = self.slot.try_lock().ok()?;
         Arc::ptr_eq(held.as_ref()?, &self.original).then_some(held)
@@ -128,7 +149,13 @@ impl MetaLocks {
             *permit = Some(Arc::new(facts));
         }
         let original = permit.as_ref()?.clone();
-        Some((meta, ChannelShellSession { slot, original }))
+        let session = ChannelShellSession {
+            slot,
+            original,
+            owner: meta.owner_user_id.clone(),
+            scope: meta.scope_id.clone(),
+        };
+        Some((meta, session))
     }
 
     /// Invalidate even if the removal future is cancelled during a filesystem operation.
