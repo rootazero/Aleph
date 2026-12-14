@@ -68,6 +68,13 @@ struct Instructions {
     active: Vec<Handle>,
 }
 
+// A case-insensitive lookup can find a lowercase alias by its uppercase name.
+// Enumerate only when two spellings of the same name both resolve.
+fn exact_spelling(directory: &Path, name: &str) -> bool {
+    std::fs::read_dir(directory)
+        .is_ok_and(|entries| entries.flatten().any(|entry| entry.file_name() == name))
+}
+
 impl Instructions {
     fn add_layer(&mut self, layer: &Path, layers: &[PathBuf]) {
         let mut priority = [usize::MAX; FAMILIES.len()];
@@ -92,6 +99,14 @@ impl Instructions {
                     {
                         continue;
                     }
+                    if names.iter().any(|other| {
+                        other != name
+                            && other.eq_ignore_ascii_case(name)
+                            && directory.join(other).exists()
+                    }) && !exact_spelling(&directory, name)
+                    {
+                        continue;
+                    }
                     priority[family] = priority[family].min(rank);
                     candidates.push((family, rank, path));
                 }
@@ -101,21 +116,11 @@ impl Instructions {
                 rules.extend(glob_rule_files(&rule_dir));
             }
         }
-        let first = self.files.len();
         for (family, rank, path) in candidates {
             if rank == priority[family] {
                 self.files.push(path);
             } else if let Ok(id) = Handle::from_path(path) {
                 self.excluded.insert(id);
-            }
-        }
-        // A lower-priority spelling can name the winning file on a
-        // case-insensitive volume or via a hard link.
-        if !self.excluded.is_empty() {
-            for path in self.files.iter().skip(first) {
-                if let Ok(id) = Handle::from_path(path) {
-                    self.excluded.remove(&id);
-                }
             }
         }
         self.files.extend(rules);
@@ -225,6 +230,14 @@ fn discover_in_layers(root: &Path, workspace: &Path) -> Vec<ProjectInstructionFi
     let mut instructions = Instructions::default();
     for dir in &dirs {
         instructions.add_layer(dir, &dirs);
+    }
+    // An overridden alias can share an inode with a winner in another layer.
+    if !instructions.excluded.is_empty() {
+        for path in &instructions.files {
+            if let Ok(id) = Handle::from_path(path) {
+                instructions.excluded.remove(&id);
+            }
+        }
     }
     for path in std::mem::take(&mut instructions.files) {
         if total >= TOTAL_MAX_CHARS {
@@ -454,6 +467,19 @@ mod tests {
     }
 
     #[test]
+    fn directory_layers_child_override_keeps_a_hardlinked_parent_winner() {
+        let tmp = isolated_ws();
+        let root = tmp.path();
+        let child = root.join("child");
+        write(&root.join("AGENTS.md"), "parent");
+        write(&child.join("AGENTS.override.md"), "child override");
+        fs::hard_link(root.join("AGENTS.md"), child.join("AGENTS.md")).unwrap();
+        let files = load_project_instructions(&child);
+        let contents: Vec<_> = files.iter().map(|f| f.content.as_str()).collect();
+        assert_eq!(contents, ["parent", "child override"]);
+    }
+
+    #[test]
     fn directory_layers_prefer_canonical_names_and_append_child_families() {
         let tmp = isolated_ws();
         let root = tmp.path();
@@ -468,6 +494,8 @@ mod tests {
         let child = root.join("child");
         write(&child.join("claude.md"), "child claude");
         write(&child.join("agent.md"), "lower priority");
+        assert!(exact_spelling(&child, "agent.md"));
+        assert!(!exact_spelling(&child, "AGENT.md"));
         write(&child.join(".Claude/rules/a.md"), "child rule");
         write(&child.join(".agents/AGENTS.md"), "child agents");
         write(&child.join(".agent/AGENT.md"), "child singular");
