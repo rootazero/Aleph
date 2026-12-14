@@ -47,8 +47,18 @@ pub struct FsScope {
 }
 
 impl FsScope {
-    /// Scope for a normal (non-isolated) run: relative paths land in the
-    /// workspace artifact directory, no absolute remap.
+    /// Explicit selections share the command CWD. Unselected sessions keep
+    /// the historical artifact directory, including legacy one-turn overrides.
+    #[must_use]
+    pub fn for_run(workspace: &std::path::Path, selected: bool) -> Self {
+        Self::workspace(if selected {
+            workspace.to_path_buf()
+        } else {
+            workspace.join("output/documents")
+        })
+    }
+
+    /// Resolve relative paths against this base without an absolute remap.
     #[must_use]
     pub const fn workspace(base: PathBuf) -> Self {
         Self { base, rebase: None }
@@ -178,6 +188,18 @@ mod tests {
         assert_eq!(scope.rebase_path(Path::new("/repo-other/x.rs")), None);
         // Paths already inside the worktree are untouched.
         assert_eq!(scope.rebase_path(Path::new("/tmp/wt/src/a.rs")), None);
+    }
+
+    #[test]
+    fn selected_project_uses_the_working_directory_for_relative_files() {
+        let workspace = PathBuf::from("project");
+        let selected = FsScope::for_run(&workspace, true);
+        assert_eq!(
+            selected.base.join("src/lib.rs"),
+            workspace.join("src/lib.rs")
+        );
+        let default = FsScope::for_run(&workspace, false);
+        assert_eq!(default.base, workspace.join("output/documents"));
     }
 
     #[test]
