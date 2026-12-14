@@ -1,6 +1,7 @@
 """Drive a real Aleph TUI in an isolated Windows console (websockets and pywinpty)."""
 import argparse
 import ctypes as ct
+import hashlib
 from ctypes import wintypes as wt
 import json
 import os
@@ -102,8 +103,9 @@ def run(args, log):
             windows = 2 if peer else 1
             wait_for(lambda: log['methods'].count('events.subscribe') == windows or tui.poll() is not None)
             assert tui.poll() is None, tui.returncode
-            wait_for(lambda: kernel.GetNumberOfConsoleInputEvents(stdin, ct.byref(wt.DWORD())))
-            time.sleep(2)
+            # Crossterm disables line and echo input when it takes over the console.
+            mode = wt.DWORD()
+            wait_for(lambda: kernel.GetConsoleMode(stdin, ct.byref(mode)) and not (mode.value & 0x0006))
             enter(f'/config font tui size {size}')
             if args.mode == 'baseline':
                 time.sleep(1)
@@ -125,11 +127,21 @@ def run(args, log):
                 peer.write('\x04')
                 wait_for(lambda: not peer.isalive())
             enter('\x1b/quit' if peer else '/quit')
+            if args.mode == 'baseline':
+                # The old collector checks for shutdown only after another key event.
+                wait_for(lambda: tui.poll() is not None or (
+                    kernel.GetConsoleMode(stdin, ct.byref(mode)) and mode.value & 0x0006))
+                if tui.poll() is None:
+                    enter('')
+                    log['wake_after_raw_mode'] = True
             assert tui.wait(timeout=10) == 0
             log['exit'] = font()
             assert log['exit'] == before
             if args.mode != 'baseline':
                 assert 'chat.send' not in log['methods']
+                outcomes = [{'window': 'conhost', 'outcome': 'applied', 'font': log['applied']},
+                            {'window': 'ConPTY', 'outcome': 'host-controlled'}]
+                (args.out / 'outcomes.json').write_text(json.dumps(outcomes, indent=2), encoding='utf-8')
         finally:
             if peer:
                 peer.close(force=True)
@@ -147,15 +159,19 @@ def main():
     parser.add_argument('--mode', choices=['baseline', 'verify'], default='verify')
     parser.add_argument('--child', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if not __debug__:
+        parser.error('run without -O to enable replay assertions')
     args.out = args.out.resolve()
     report = args.out / 'console.json'
     if not args.child:
         args.out.mkdir(parents=True)
         proc = subprocess.run(['conhost.exe', sys.executable, str(Path(__file__).resolve()),
                                *sys.argv[1:], '--child'], creationflags=subprocess.CREATE_NEW_CONSOLE, timeout=80)
-        print(report.read_text(encoding='utf-8'))
-        sys.exit(proc.returncode)
-    log = {'mode': args.mode}
+        result = json.loads(report.read_text(encoding='utf-8'))
+        print(json.dumps(result, indent=2))
+        # Conhost can return success even when its child raised an exception.
+        sys.exit(proc.returncode or int('error' in result or 'exit' not in result))
+    log = {'mode': args.mode, 'sha256': hashlib.sha256(args.tui.read_bytes()).hexdigest()}
     try:
         run(args, log)
     except Exception:
