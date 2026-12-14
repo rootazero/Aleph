@@ -29,7 +29,7 @@ async function replay(restart) {
   const env = { ...process.env, ALEPH_HOME: home, HOME: home, TERM: 'xterm-256color' };
   delete env.ALEPH_TUI_THEME;
   const child = spawn(path.resolve(binary), ['--server', 'ws://127.0.0.1:' + server.address().port + '/ws'], {
-    cwd: home, cols: term.cols, rows: term.rows, name: env.TERM, useConptyDll: true, env,
+    cwd: home, cols: term.cols, rows: term.rows, name: env.TERM, env,
   });
   let exit;
   child.onExit(event => { exit = event; exits.push(event); });
@@ -96,6 +96,10 @@ async function replay(restart) {
   console.log(JSON.stringify({ platform: process.platform, exits, rpc: [...reads], checks: frames.length }));
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {
   for (const client of server.clients) client.terminate();
-  server.close();
   fs.writeFileSync(path.join(home, 'frames.json'), JSON.stringify({ frames, exits, rpc: [...reads] }));
+  server.close(() => {
+    // node-pty 1.1 retains its Windows output worker after onExit. Only the
+    // runner can still be alive here on success. Preserve any assertion failure.
+    if (process.platform === 'win32') process.exit(process.exitCode ?? 0);
+  });
 });
