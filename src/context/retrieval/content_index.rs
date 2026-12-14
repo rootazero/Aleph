@@ -972,6 +972,121 @@ mod tests {
     /// Session scope every single-session test writes and reads under.
     const SESS: &str = "agent:main:s1";
 
+    fn spill_rows(index: &ContentIndex, session: &str, expected: &[&str]) {
+        let conn = index.lock();
+        for table in ["chunks", "chunks_tri"] {
+            let sql = format!("SELECT body FROM {table} WHERE session_id=?1 ORDER BY chunk_no");
+            let mut stmt = conn.prepare(&sql).unwrap();
+            let rows = stmt
+                .query_map([session], |r| r.get::<_, String>(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert_eq!(rows, expected, "{table}");
+        }
+    }
+
+    #[test]
+    fn spill_unicode_quota_and_atomic_replace() {
+        let index = ContentIndex::open_in_memory().unwrap();
+        let replace =
+            |text: &str| index.index_text(SESS, "scratchpad:12345678", "scratchpad", text);
+        let original = "中文🙂 stalecontent";
+        replace(original).unwrap();
+        let lengths: (usize, usize) = index
+            .lock()
+            .query_row(
+                "SELECT length(body), length(CAST(body AS BLOB)) FROM chunks",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(lengths, (original.chars().count(), original.len()));
+        assert!(lengths.0 < lengths.1);
+        let first = "line\n".repeat(20);
+        let text = format!("{first}freshcontent");
+        for _ in 0..2 {
+            assert_eq!(replace(&text).unwrap().sections, 2);
+            spill_rows(&index, SESS, &[first.trim_end(), "freshcontent"]);
+            assert!(index.search(SESS, "stalecontent", 1).unwrap().is_empty());
+            assert_eq!(index.search(SESS, "freshcontent", 2).unwrap().len(), 1);
+        }
+        assert_eq!(replace("").unwrap().sections, 0);
+        spill_rows(&index, SESS, &[]);
+        assert!(index.search(SESS, "freshcontent", 1).unwrap().is_empty());
+
+        let max_lines = "x\n".repeat(MAX_SECTIONS * DEFAULT_CHUNK_LINES);
+        assert_eq!(replace(&max_lines).unwrap().sections, MAX_SECTIONS);
+        assert!(matches!(
+            replace(&format!("{max_lines}x")),
+            Err(IndexError::TooManySections { .. })
+        ));
+        assert!(matches!(
+            replace(&"x".repeat(MAX_INPUT_BYTES + 1)),
+            Err(IndexError::InputTooLarge { .. })
+        ));
+        assert_eq!(replace("").unwrap().sections, 0);
+
+        // Pin the existing mixed units without changing the quota policy.
+        let limit = MAX_SESSION_INDEX_BYTES / 2;
+        let padding = format!("汉{}", " ".repeat(MAX_INPUT_BYTES - 3));
+        let sources = limit / MAX_INPUT_BYTES;
+        for i in 0..sources {
+            index
+                .index_text(SESS, &format!("other{i}"), "", &padding)
+                .unwrap();
+        }
+        let remaining = limit - sources * padding.chars().count();
+        let exact = "q".repeat(remaining);
+        replace(&exact).unwrap();
+        assert!(matches!(
+            replace(&format!("{exact}q")),
+            Err(IndexError::SessionQuotaExceeded { .. })
+        ));
+        assert_eq!(index.search(SESS, &exact, 1).unwrap()[0].body, exact);
+    }
+
+    #[test]
+    fn spill_failed_index_transaction_rolls_back_both_tables() {
+        for fault in ["readonly", "chunks", "chunks_tri", "commit"] {
+            let index = ContentIndex::open_in_memory().unwrap();
+            let write = |session: &str, body: &str| {
+                index.index_text(session, "scratchpad:12345678", "", body)
+            };
+            write(SESS, "originalword").unwrap();
+            write("other", "unrelatedword").unwrap();
+            let sql = match fault {
+                "readonly" => "PRAGMA query_only=ON".to_string(),
+                // Only COMMIT checks the deferred constraint.
+                "commit" => "PRAGMA foreign_keys=ON;
+                    CREATE TABLE parent(id INTEGER PRIMARY KEY);
+                    CREATE TABLE child(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+                    CREATE TRIGGER defer_failure AFTER INSERT ON chunks_tri_content
+                    BEGIN INSERT INTO child VALUES(1); END;".to_string(),
+                table => format!("CREATE TRIGGER deny_write BEFORE INSERT ON {table}_content
+                    BEGIN SELECT RAISE(ABORT, 'denied'); END;"),
+            };
+            index.lock().execute_batch(&sql).unwrap();
+            let err = write(SESS, "replacementword").unwrap_err();
+            let IndexError::Sqlite(rusqlite::Error::SqliteFailure(code, _)) = err else {
+                panic!("unexpected {fault} error: {err}");
+            };
+            match fault {
+                "readonly" => assert_eq!(code.code, rusqlite::ErrorCode::ReadOnly),
+                "commit" => assert_eq!(
+                    code.extended_code,
+                    rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY
+                ),
+                _ => assert_eq!(code.code, rusqlite::ErrorCode::ConstraintViolation),
+            }
+            assert!(index.lock().is_autocommit());
+            spill_rows(&index, SESS, &["originalword"]);
+            spill_rows(&index, "other", &["unrelatedword"]);
+            assert_eq!(index.search(SESS, "originalword", 1).unwrap().len(), 1);
+            assert!(index.search(SESS, "replacementword", 1).unwrap().is_empty());
+        }
+    }
+
     fn sample_log() -> String {
         let mut s = String::new();
         for i in 0..100 {

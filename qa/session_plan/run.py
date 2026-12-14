@@ -75,15 +75,18 @@ def stop_measured(process, path):
 
 
 @contextmanager
-def gateway(server, out, *, web=None, root=None, measure_peak=False):
+def gateway(server, out, *, web=None, root=None, measure_peak=False, tool_turn=None):
     from gateway_network_access import boot, native_endpoint
     from nsh_s2_shell.run import fixture_port, write_config
     from nsh_s3_chat.fixture_provider import install
     os.environ.setdefault('RUSTUP_HOME', str(Path.home() / '.rustup'))
     os.environ.setdefault('CARGO_HOME', str(Path.home() / '.cargo'))
     script = Script()
+    script.tool_turn = tool_turn
 
     def step(messages, tools):
+        if script.tool_turn is not None:
+            return script.tool_turn(messages, tools)
         if 'scratchpad' in tools and script and 'QA_SESSION_PLAN' in json.dumps(messages):
             return script.popleft()
 
