@@ -332,7 +332,7 @@ jobs:
             sandbox::provider::transport::tests::shell_channel_retired_while_waiting_for_writer_never_queues_an_execute \
             tools::scoped::dispatch::tests::shell_channel_approval_never_fans_out_to_global_observers \
             sandbox::shell_policy::tests::shell_policy_approval_binds_one_frame_and_never_discloses_it
-          cargo test --locked -p aleph-desktop --lib shell_auth | tee "$RUNNER_TEMP/desktop-shell.log"
+          cargo test --locked -p aleph-desktop --lib -- shell_auth platform::enrollment_tests | tee "$RUNNER_TEMP/desktop-shell.log"
           require_shell_tests "$RUNNER_TEMP/desktop-shell.log" \
             shell_auth::enrollment::wire::tests::enrollment_wire_requires_device_admission_before_key_access \
             platform::enrollment_tests::enrollment_keeps_automation_blocked_until_the_platform_closes \

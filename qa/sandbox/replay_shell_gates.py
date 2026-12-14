@@ -24,6 +24,14 @@ def gates():
     for names in output.values():
         if not names or len(names) != len(set(names)) or not all(re.fullmatch(r'[a-z0-9_:]+', n) for n in names):
             raise ValueError('empty, duplicated or malformed Shell gate')
+    desktop = next(line for line in calls.splitlines() if 'tee "$RUNNER_TEMP/desktop-shell.log"' in line)
+    filters = desktop.split('--lib', 1)[1].split('|', 1)[0].split()
+    if filters[:1] == ['--']:
+        filters = filters[1:]
+    if filters:
+        for name in output['desktop-shell.log']:
+            if not any(pattern in name for pattern in filters):
+                raise ValueError(f'Desktop CI filters exclude {name}')
     return function, output
 
 
