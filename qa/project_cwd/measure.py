@@ -37,12 +37,13 @@ def compare(runs):
     for key in metrics:
         sides = {side: summary([r['samples'][key] for r in rows if key in r['samples']])
                  for side, rows in runs.items()}
-        complete = (len(runs['base']) == len(runs['candidate']) and
+        complete = (key.endswith('_ms') and len(runs['base']) == len(runs['candidate']) and
+                    not any(r.get('unsupported') for r in runs['candidate']) and
                     all(not r['errors'] and key in r['samples'] for rows in runs.values() for r in rows))
         base, candidate = sides['base'], sides['candidate']
         speedup = base['p50'] / candidate['p50'] if complete and candidate['p50'] else None
         result[key] = {**sides, 'speedup': speedup,
-                       'reached_100x': speedup >= 100 if speedup is not None and key.endswith('_ms') else None}
+                       'reached_100x': speedup >= 100 if speedup is not None else None}
     return result
 
 
