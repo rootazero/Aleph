@@ -7,7 +7,6 @@ use aleph_webhook_provider_ipc::{
     encode_frame, read_frame, ReplyEnvelope, RequestEnvelope, WebhookFailure, WebhookReply,
     WebhookRequest, PROTOCOL_VERSION,
 };
-use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -273,7 +272,6 @@ async fn drive(
                 return Ok(None);
             }
             // A submitted request owns its reply even if the caller has gone away.
-            output.flush().await?;
             read_reply(&mut input, &frame).await.map(Some)
         };
         let reply = tokio::select! {
