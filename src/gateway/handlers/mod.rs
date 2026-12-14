@@ -418,7 +418,7 @@ impl HandlerRegistry {
 
     /// Create a new handler registry with built-in handlers
     pub fn new() -> Self {
-        let mut registry = Self::empty();
+        let mut registry: HandlerRegistry = Self::empty();
 
         // Register built-in handlers
         registry.register("health", health::handle);
