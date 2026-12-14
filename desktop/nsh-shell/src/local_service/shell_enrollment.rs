@@ -40,7 +40,11 @@ impl EnrollmentLaunch {
         self.directory.path().join("core.sock")
     }
 
-    pub(super) fn start(self, child: u32) -> Option<DropGuard> {
+    pub(super) fn start(
+        self,
+        child: u32,
+        menu: tokio::sync::mpsc::Sender<Vec<crate::shell_operator::NativeEnrollmentSelection>>,
+    ) -> Option<DropGuard> {
         let retired = CancellationToken::new();
         let lifetime = retired.clone().drop_guard();
         let deadline = Instant::now() + ENROLLMENT_TIMEOUT;
@@ -56,8 +60,32 @@ impl EnrollmentLaunch {
                     return;
                 };
                 drop((listener, directory));
-                // Only a separately authorized Core offer can reach the menu.
-                let _ = HostEnrollment::open_launched(stream, release, child, retired, deadline);
+                let Ok(host) =
+                    HostEnrollment::open_launched(stream, release, child, retired, deadline)
+                        .and_then(HostEnrollment::wait_for_local_menu)
+                else {
+                    return;
+                };
+                let Ok(settings) = crate::shell_host::HostSettings::for_target(
+                    aleph_client::ConnectionTarget::Local,
+                    None,
+                ) else {
+                    return;
+                };
+                let Ok(Some(credential)) =
+                    aleph_client::DeviceCredentialStore::for_gateway(&settings.gateway)
+                        .and_then(|store| store.load_for_connect())
+                else {
+                    return;
+                };
+                let token = zeroize::Zeroizing::new(credential.device_token);
+                let Ok(offer) = host.local_menu(&token) else {
+                    return;
+                };
+                drop(token);
+                let _ = menu.try_send(crate::shell_operator::NativeEnrollmentSelection::from_menu(
+                    offer,
+                ));
             })
             .ok()?;
         Some(lifetime)

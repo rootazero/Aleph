@@ -313,71 +313,27 @@ impl HostEnrollment {
         intent: NativeEnrollmentIntent,
         credential: &str,
     ) -> Result<NonZeroU64, IdentityError> {
-        let offer = self.prepare()?;
+        let offer = self.wait_for_local_menu()?.local_menu(credential)?;
         if offer.generation() != expected_generation {
             return Err(IdentityError::Retired);
         }
-        if offer.intent() != &intent {
+        if offer.choices().ne(std::iter::once(&intent)) {
             return Err(IdentityError::InvalidProof);
         }
-        offer.complete(credential)
+        offer.select(intent)
     }
 
-    pub fn wait_for_local_menu(self) -> Result<Self, IdentityError> {
+    pub fn wait_for_local_menu(self) -> Result<ReadyHostEnrollment, IdentityError> {
         let mut ready = [0; 2];
         if self.0.wire.receive(&mut ready, &|| false)? != ready.len() || ready != LOCAL_READY {
             return Err(IdentityError::InvalidProof);
         }
         self.0.peer.revalidate()?;
-        Ok(self)
-    }
-
-    pub fn local_menu(self, credential: &str) -> Result<HostEnrollmentMenu, IdentityError> {
-        if !(1..=MAX_CREDENTIAL).contains(&credential.len()) {
-            return Err(IdentityError::InvalidProof);
-        }
-        self.0.peer.revalidate()?;
-        self.0.wire.send(credential.as_bytes(), &|| false)?;
-        let offer = self.0.wire.receive_offer(self.0.peer.connection())?;
-        self.0.peer.revalidate()?;
-        Ok(HostEnrollmentMenu { host: self, offer })
+        Ok(ReadyHostEnrollment(self))
     }
 
     pub fn lifetime(&self) -> (CancellationToken, Instant) {
         (self.0.wire.retired.clone(), self.0.wire.deadline)
-    }
-
-    pub fn prepare(self) -> Result<HostEnrollmentOffer, IdentityError> {
-        self.0.peer.revalidate()?;
-        let offer = self.0.wire.receive_offer(self.0.peer.connection())?;
-        self.0.peer.revalidate()?;
-        if !offer.alternatives.is_empty() {
-            return Err(IdentityError::InvalidProof);
-        }
-        Ok(HostEnrollmentOffer {
-            host: self,
-            generation: offer.generation,
-            intent: offer.intent,
-        })
-    }
-
-    fn complete_offer(
-        self,
-        generation: NonZeroU64,
-        intent: NativeEnrollmentIntent,
-        credential: &str,
-    ) -> Result<NonZeroU64, IdentityError> {
-        let channel = self.0;
-        channel.wire.check(&|| false)?;
-        channel.peer.revalidate()?;
-        if !intent.is_valid() || !(1..=MAX_CREDENTIAL).contains(&credential.len()) {
-            return Err(IdentityError::InvalidProof);
-        }
-        let current = || false;
-        channel.wire.send_json(&intent, &current)?;
-        channel.peer.revalidate()?;
-        channel.wire.send(credential.as_bytes(), &current)?;
-        Self::sign_admitted(channel, generation, intent)
     }
 
     fn sign_admitted(
@@ -396,6 +352,7 @@ impl HostEnrollment {
         if !intent.matches(&challenge, generation.get()) {
             return Err(IdentityError::InvalidProof);
         }
+        channel.peer.revalidate()?;
         let proof = key.sign_enrollment(&challenge)?;
         channel.wire.send(&proof.signature, &current)?;
 
@@ -435,37 +392,23 @@ impl HostEnrollmentMenu {
     }
 }
 
-/// The Core-issued scope and generation on the connection awaiting native selection.
-pub struct HostEnrollmentOffer {
-    host: HostEnrollment,
-    generation: NonZeroU64,
-    intent: NativeEnrollmentIntent,
-}
+/// Only a verified Core ready frame permits sending a local device credential.
+pub struct ReadyHostEnrollment(HostEnrollment);
 
-impl HostEnrollmentOffer {
-    pub fn account(&self) -> &str {
-        self.host.account()
-    }
-
-    pub fn generation(&self) -> NonZeroU64 {
-        self.generation
-    }
-
-    pub fn intent(&self) -> &NativeEnrollmentIntent {
-        &self.intent
-    }
-
-    pub fn archive_fingerprint(&self) -> [u8; 32] {
-        self.host.0.peer.archive_fingerprint()
-    }
-
-    pub fn lifetime(&self) -> (CancellationToken, Instant) {
-        (self.host.0.wire.retired.clone(), self.host.0.wire.deadline)
-    }
-
-    pub fn complete(self, credential: &str) -> Result<NonZeroU64, IdentityError> {
-        self.host
-            .complete_offer(self.generation, self.intent, credential)
+impl ReadyHostEnrollment {
+    pub fn local_menu(self, credential: &str) -> Result<HostEnrollmentMenu, IdentityError> {
+        let channel = &self.0 .0;
+        if !(1..=MAX_CREDENTIAL).contains(&credential.len()) {
+            return Err(IdentityError::InvalidProof);
+        }
+        channel.peer.revalidate()?;
+        channel.wire.send(credential.as_bytes(), &|| false)?;
+        let offer = channel.wire.receive_offer(channel.peer.connection())?;
+        channel.peer.revalidate()?;
+        Ok(HostEnrollmentMenu {
+            host: self.0,
+            offer,
+        })
     }
 }
 
