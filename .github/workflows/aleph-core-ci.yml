@@ -309,6 +309,8 @@ jobs:
             exec::approval::channel_bridge::tests::native_channel_approval_rechecks_revocation_after_transport_wait \
             exec::approval::channel_bridge::tests::retired_shell_approval_cannot_resolve_a_fresh_identical_card \
             exec::approval::channel_bridge::tests::cancelled_ordinary_delivery_unregisters_before_expiring_the_mirror \
+            gateway::interfaces::queued_write::tests::shell_queue_keeps_revoked_bytes_out_of_the_socket \
+            gateway::interfaces::queued_write::tests::shell_queue_fences_cancelled_stale_and_partial_writes \
             exec::approval::channel_bridge::tests::cancelled_shell_approval_retires_the_mirrored_card \
             gateway::channel_registry::binding::ingress::tests::shell_channel_rechecks_source_while_ordinary_replies_keep_lineage \
             gateway::desktop_capability::shell_auth::enrollment::tests::local_enrollment_drains_automation_and_cancels_before_key_access \
