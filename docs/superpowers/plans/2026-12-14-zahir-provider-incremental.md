@@ -34,13 +34,12 @@
 
 - [ ] 先写负例。Add synthetic frames and mutate the build counter, process, position and waits. Include the following checks.
 
-    `def test_early_wait(self):`
-
-    `    self.assertEqual(costs(0, 100, [(1, 31), (60, 63)], [(5, 30), (62, 72)]), (100, 67, 74))`
-
-    `def test_rank(self):`
-
-    `    self.assertEqual(pct(range(1, 31)), [15, 29, 30])`
+```python
+def test_early_wait(self):
+    self.assertEqual(costs(0, 100, [(1, 31), (60, 63)], [(5, 30), (62, 72)]), (100, 67, 74))
+def test_rank(self):
+    self.assertEqual(pct(range(1, 31)), [15, 29, 30])
+```
 
 - [ ] 运行 python3 -B -m unittest discover -s scripts -p test_provider_updates.py。Expect missing module, then verify rejection of broken fixtures after porting.
 - [ ] 校验每进程 840 行、5 轮预热、8 模式、三个规模，识别挂载和顺序。Validate the complete 30-process grid and emit processes, runs, pooled, pairs and causal TSVs. Rerank after per-request subtraction.
@@ -55,13 +54,12 @@
 
 - [ ] 写失败用例。Assert the following cases with unittest. Use an otherwise valid row for duplicates.
 
-    `expected_versions([10, 10], [12, 10], "single", 0)`
-
-    `self.assertRaises(ValueError, expected_versions, [10, 10], [12, 11], "all", 0)`
-
-    `self.assertRaises(ValueError, validate_instances, [row, row], {"webhook"})`
-
-    `self.assertRaises(ValueError, validate_instances, [], {"webhook"})`
+```python
+expected_versions([10, 10], [12, 10], "single", 0)
+self.assertRaises(ValueError, expected_versions, [10, 10], [12, 11], "all", 0)
+self.assertRaises(ValueError, validate_instances, [row, row], {"webhook"})
+self.assertRaises(ValueError, validate_instances, [], {"webhook"})
+```
 
 - [ ] 执行 python3 -B -m unittest discover -s qa/channels -p 'test_*publication*.py' 并单跑 python3 -B qa/channels/test_provider_updates.py。Expect the new imports to fail initially.
 - [ ] 参照 tools/live.py 与 channel.patch 实现四种补丁、摘要与版本验证，保留旧入口。Match the approved patch values and mode classifier response. Check SHA-256 of service, NUL and channel ID against Resource descriptor ID, schema contract, positive revision and exact names.
