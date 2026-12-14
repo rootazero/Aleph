@@ -889,8 +889,33 @@ impl ExtensionManager {
         if let Some(ScopeKey::Project(root)) = required_scope {
             extra_parents.extend(crate::discovery::ProjectPluginParent::aleph_managed(root));
         }
+        // Watcher reloads also rebuild the declarations for layers discovered
+        // by active sessions. Recheck the canonical location on the blocking pool.
+        let roots: HashSet<_> = self
+            .directory_instances
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter_map(|instance| match &instance.scope {
+                ScopeKey::Project(root) => Some(root.clone()),
+                ScopeKey::Global => None,
+            })
+            .collect();
         crate::skill::run_blocking_fs("ExtensionManager::scan_plugins_blocking", move || {
-            Self::scan_plugins_blocking(&discovery, &adapters, extra_parents)
+            for root in &roots {
+                if root.canonicalize().as_ref().ok() == Some(root) {
+                    extra_parents.extend(crate::discovery::ProjectPluginParent::for_layers(
+                        root, root,
+                    ));
+                }
+            }
+            let mut plan = Self::scan_plugins_blocking(&discovery, &adapters, extra_parents)?;
+            for dir in &mut plan.dirs {
+                if matches!(&dir.found.scope_key, ScopeKey::Project(root) if roots.contains(root)) {
+                    dir.found.needs_directory_grant = true;
+                }
+            }
+            Ok(plan)
         })
         .await
         .ok_or_else(|| {

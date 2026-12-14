@@ -2032,6 +2032,8 @@ mod tests {
         };
         let instance = PluginInstanceKey::new(ScopeKey::project(&root), "unapproved".into());
         manager.ensure_directory_plugins(&run).await.unwrap();
+        // A full watcher reload must retain the unregistered, untrusted row.
+        manager.reload().await.unwrap();
         let registry = manager.plugin_registry.read().await;
         let row = registry
             .get_plugin_instance(&instance)
