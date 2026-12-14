@@ -4,7 +4,7 @@
 
 mod db_handlers;
 pub(crate) use db_handlers::{
-    checked_selection, is_room, personal_key, project_directory, read_directory,
+    checked_selection, commit_directory, is_room, personal_key, project_directory, read_directory,
     switch_model_directory,
 };
 
