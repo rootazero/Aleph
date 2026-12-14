@@ -19,8 +19,21 @@ fn request(store: &AppearanceStore, name: &str, data: Value) -> Result<Value, St
     let snapshot = match name {
         READ => {
             let read: Read = serde_json::from_value(data).map_err(|e| e.to_string())?;
-            let legacy = read.legacy.map(|text| prefs::restore(Some(&text)).prefs);
-            store.snapshot(legacy.as_ref())
+            let legacy = read
+                .legacy
+                .as_deref()
+                .map(|text| prefs::restore(Some(text)));
+            if let Some(repair) = legacy.as_ref().and_then(|restored| restored.repair) {
+                return Err(match repair {
+                    prefs::PrefsRepair::Corrupt => {
+                        "Corrupt Panel preferences. Repair before importing.".into()
+                    }
+                    prefs::PrefsRepair::UnknownVersion(version) => {
+                        format!("Unsupported Panel preferences version {version}. Import skipped.")
+                    }
+                });
+            }
+            store.snapshot(legacy.as_ref().map(|restored| &restored.prefs))
         }
         EDIT => store.commit(serde_json::from_value::<Edit>(data).map_err(|e| e.to_string())?),
         _ => return Err("Unknown appearance request".into()),
@@ -76,6 +89,20 @@ pub(super) fn bind(shared: &Arc<Shared>) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appearance_invalid_legacy_leaves_desktop_importable_after_repair() {
+        for legacy in ["{", r#"{"version":99,"appearance":{"scheme":"dark"}}"#] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = AppearanceStore::open(dir.path().into());
+            let error = request(&store, READ, json!({"legacy":legacy})).unwrap_err();
+            assert!(error.contains("preferences"));
+            assert!(!dir.path().join("appearance-v1.json").exists());
+            let fixed = json!({"version":1,"appearance":{"fontFamily":"Recovered"}});
+            let snapshot = request(&store, READ, json!({"legacy":fixed.to_string()})).unwrap();
+            assert_eq!(snapshot["desktop"]["family"], "Recovered");
+        }
+    }
 
     #[test]
     fn appearance_import_and_reset_preserve_the_other_target() {

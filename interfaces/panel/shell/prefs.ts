@@ -193,6 +193,14 @@ export function createPreferences(chinese: () => boolean) {
   let resizeId = 0;
   let operation = 0;
   let legacy: string | null = null;
+  let repairPending = false;
+  const requireRepair = (loaded: Prefs) => {
+    if (!native || !loaded.repair) return false;
+    repairPending = true;
+    const reason = loaded.repair === "corrupt" ? t("Invalid data", "数据损坏") : t("Unsupported version", "版本不受支持");
+    status.set(`${reason} · ${t("Repair local preferences and retry. Original data preserved.", "请修复本机偏好后重试，原始数据已保留。")}`);
+    return true;
+  };
 
   const show = (next: Prefs) => {
     const resize = prefs()?.fontFactor !== next.fontFactor;
@@ -204,6 +212,8 @@ export function createPreferences(chinese: () => boolean) {
     });
   };
   const write = async (stored: string) => {
+    // Device updates can run even while the Panel is showing temporary defaults.
+    if (repairPending) return false;
     const saved = await persistPrefs(native && snapshot() ? PanelModel.devicePrefs(stored) : stored);
     saveFailed.set(!saved);
     return saved;
@@ -221,7 +231,18 @@ export function createPreferences(chinese: () => boolean) {
     if (stored !== prefs()?.stored) show(readPrefs(stored));
   };
   const refresh = async () => {
-    if (!native || !host.available()) return;
+    if (!native) return;
+    if (repairPending) {
+      // A failed storage read also returns null. Keep the original protected in that case.
+      const restored = await loadStored() ?? legacy;
+      const loaded = readPrefs(restored);
+      if (requireRepair(loaded)) return;
+      legacy = restored;
+      repairPending = false;
+      status.set("");
+      show(loaded);
+    }
+    if (!host.available()) return;
     const initial = !snapshot();
     try {
       const next = await host.call("aleph.appearance.read", initial ? { legacy } : {}) as Snapshot;
@@ -235,9 +256,13 @@ export function createPreferences(chinese: () => boolean) {
   };
   const load = async () => {
     legacy = await loadStored();
+    const loaded = readPrefs(legacy);
+    if (requireRepair(loaded)) {
+      show(loaded);
+      return;
+    }
     await refresh();
     if (snapshot()) return;
-    const loaded = readPrefs(legacy);
     show(loaded);
     if (legacy !== null && loaded.stored !== legacy) await write(loaded.stored);
   };

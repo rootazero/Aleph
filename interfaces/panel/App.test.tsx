@@ -6052,8 +6052,26 @@ test("appearance exposes a live preview and resets every appearance axis togethe
   await restarted.waitFor("Split ✓");
 });
 
-test("corrupt prefs are repaired on open", async () => {
-  const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: "{" } });
+test("native appearance preserves unreadable preferences across device writes and retries", async () => {
+  for (const raw of ["{", JSON.stringify({ version: 99, future: true })]) {
+    const app = await openPanel({ host: { handlers: { ...gateway(), ...nativeAppearance() } },
+      storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: raw } });
+    await app.waitFor("Gateway: healthy");
+    expect(app.storage()[PREFS_KEY]).toBe(raw);
+    await app.press("label:Settings");
+    await app.press("label:Settings page: Appearance");
+    await app.press("id:Corners sharp");
+    await app.waitFor("Sharp ✓");
+    await app.host.send("aleph.appearance.changed", null);
+    await app.press("id:Scheme light");
+    await app.waitUntil(() => app.texts().some(text => text.includes("Repair local preferences")));
+    expect(app.storage()[PREFS_KEY]).toBe(raw);
+    expect(app.host.calls().filter(call => call.name.startsWith("aleph.appearance."))).toEqual([]);
+  }
+});
+
+test("web appearance still repairs corrupt prefs on open", async () => {
+  const app = await openPanel({ platform: "web", host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: "{" } });
   await app.waitFor("Gateway: healthy");
   const repaired = JSON.parse((await app.storage())[PREFS_KEY]);
   expect(repaired.version).toBe(1);
