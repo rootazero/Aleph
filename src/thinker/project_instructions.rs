@@ -437,7 +437,7 @@ mod tests {
         }
         let child = root.join("child");
         write(&child.join("claude.md"), "child claude");
-        write(&child.join("agent.md"), "child agent");
+        write(&child.join("agent.md"), "lower priority");
         write(&child.join(".Claude/rules/a.md"), "child rule");
         write(&child.join(".agents/AGENTS.md"), "child agents");
         write(&child.join(".agent/AGENT.md"), "child singular");
@@ -454,12 +454,53 @@ mod tests {
                 "override",
                 "singular",
                 "child claude",
-                "child agent",
                 "child agents",
                 "child singular",
                 "child rule"
             ]
         );
+    }
+
+    #[test]
+    fn directory_layers_imports_share_physical_identity_across_files_and_rules() {
+        let tmp = isolated_ws();
+        let root = tmp.path();
+        write(&root.join("CLAUDE.md"), "@./AGENTS.md\n@./notes.md");
+        write(&root.join("AGENTS.md"), "one instruction\n@./notes.md");
+        write(&root.join("notes.md"), "one note\n@./back.md");
+        fs::hard_link(root.join("CLAUDE.md"), root.join("back.md")).unwrap();
+        write(&root.join(".aleph/rules/a.md"), "@../../copy.md");
+        fs::hard_link(root.join("notes.md"), root.join("copy.md")).unwrap();
+        let text = load_project_instructions(root)
+            .into_iter()
+            .map(|file| file.content)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(text.matches("one instruction").count(), 1, "{text}");
+        assert_eq!(text.matches("one note").count(), 1, "{text}");
+        assert_eq!(text.matches("(cycle)").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn directory_layers_override_applies_to_resource_dirs_and_recursive_imports() {
+        let tmp = isolated_ws();
+        let root = tmp.path();
+        write(&root.join("AGENTS.override.md"), "replacement");
+        write(&root.join("AGENTS.md"), "suppressed base");
+        write(&root.join(".aleph/AGENTS.md"), "suppressed nested");
+        write(&root.join("CLAUDE.md"), "@./imports.md");
+        write(&root.join("imports.md"), "@./AGENTS.md\n@./alias.md");
+        fs::hard_link(root.join(".aleph/AGENTS.md"), root.join("alias.md")).unwrap();
+        write(&root.join("sub/AGENTS.md"), "child");
+        let files = load_project_instructions(&root.join("sub"));
+        assert!(
+            files
+                .iter()
+                .all(|file| !file.content.contains("suppressed")),
+            "{files:?}"
+        );
+        assert!(files.iter().any(|file| file.content == "replacement"));
+        assert_eq!(files.last().unwrap().content, "child");
     }
 
     #[tokio::test]
