@@ -142,12 +142,17 @@ fn window_content(launch: launch::Launch) -> impl IntoElement {
     if crate::panel_surface::registered() {
         let observed_window = window.clone();
         let last_visible = Cell::new(None);
+        let was_active = Cell::new(false);
         // Native window visibility can also change outside the shell's show action.
         nsh_core::element::effect(move || {
             if let Some(state) = observed_window.state() {
                 let visible = Some(state.visible);
                 if last_visible.replace(visible) != visible {
                     crate::panel_surface::set_voice_visible(state.visible);
+                }
+                let active = state.visible && state.focused;
+                if !was_active.replace(active) && active {
+                    crate::panel_surface::refresh_appearance();
                 }
             }
         });
