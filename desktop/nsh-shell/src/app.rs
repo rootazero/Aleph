@@ -346,19 +346,9 @@ fn window_content(
         selection.watch(refresh);
     }
     let offers = Rc::new(RefCell::new(selections));
-    #[cfg(all(
-        feature = "embedded-core",
-        feature = "tsx-panel",
-        any(target_os = "linux", target_os = "macos")
-    ))]
-    let incoming = offers.clone();
-    #[cfg(all(
-        feature = "embedded-core",
-        feature = "tsx-panel",
-        any(target_os = "linux", target_os = "macos")
-    ))]
-    spawn(async move {
-        while let Some(group) = menu_receiver.recv().await {
+    let publish = {
+        let incoming = offers.clone();
+        move |group: Vec<crate::shell_operator::NativeEnrollmentSelection>| {
             if let Some(first) = group.first() {
                 first.watch(refresh);
             }
@@ -366,6 +356,22 @@ fn window_content(
                 old.retire();
             }
             refresh();
+        }
+    };
+    #[cfg(all(
+        feature = "embedded-core",
+        feature = "tsx-panel",
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    let deliver = publish.clone();
+    #[cfg(all(
+        feature = "embedded-core",
+        feature = "tsx-panel",
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    spawn(async move {
+        while let Some(group) = menu_receiver.recv().await {
+            deliver(group);
         }
     });
     let active_view = switch.view;
@@ -385,9 +391,12 @@ fn window_content(
             }
         }
         let owner = authority_window.clone();
-        install_menus(crate::shell_operator::menu(&group, refresh, move || {
-            owner.state().is_some_and(|state| state.visible)
-        }));
+        install_menus(crate::shell_operator::menu(
+            &group,
+            publish.clone(),
+            refresh,
+            move || owner.state().is_some_and(|state| state.visible),
+        ));
     });
     #[cfg(all(target_os = "macos", feature = "embedded-core"))]
     if launch.qa.is_none() {
