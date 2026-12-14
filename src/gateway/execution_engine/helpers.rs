@@ -77,6 +77,19 @@ pub struct RunContextOccupancy {
     pub model_provider: Option<String>,
 }
 
+impl RunContextOccupancy {
+    // Keep the latest window and route, but account for every completed phase.
+    fn include_previous_phase(&mut self, previous: Self) {
+        self.total_tokens = self.total_tokens.saturating_add(previous.total_tokens);
+        if let Some(cost) = previous.cost_usd {
+            self.cost_usd = Some(self.cost_usd.unwrap_or_default() + cost);
+        }
+        if let Some(coverage) = previous.cost_coverage {
+            self.cost_coverage.get_or_insert_default().merge(&coverage);
+        }
+    }
+}
+
 /// Values produced inside the run and consumed after the session slot is released.
 #[derive(Default)]
 pub(crate) struct RunOutput {
@@ -500,16 +513,16 @@ pub async fn run_dispatch_and_drain_classified(
     // The gauge fields require a real LLM call AND a resolved window; the cost
     // and model only require that tokens moved. A run that spent tokens without
     // a usable window still records its cost — otherwise the session cost would
-    // quietly skip it. A run that did nothing at all leaves the slot untouched,
-    // so the gauge stays hidden. On a provider-fallback retry the last
-    // successful attempt overwrites the slot.
+    // quietly skip it. A run that did nothing at all leaves the slot untouched.
+    // A completed directory phase can precede another successful phase.
+    // Transient attempts return before reaching this slot.
     let spent = outcome.token_breakdown != crate::orchestrator::dispatch::TokenBreakdown::default();
     if (outcome.context_tokens > 0 && outcome.context_window > 0)
         || spent
         || outcome.cost_coverage.is_some()
     {
         if let Ok(mut slot) = occupancy_out.lock() {
-            *slot = Some(RunContextOccupancy {
+            let mut latest = RunContextOccupancy {
                 context_tokens: outcome.context_tokens,
                 context_window: outcome.context_window,
                 total_tokens: u64::from(outcome.total_tokens),
@@ -526,7 +539,11 @@ pub async fn run_dispatch_and_drain_classified(
                 cost_coverage: outcome.cost_coverage.clone(),
                 model: outcome.serving_model.clone(),
                 model_provider: outcome.serving_provider.clone(),
-            });
+            };
+            if let Some(previous) = slot.take() {
+                latest.include_previous_phase(previous);
+            }
+            *slot = Some(latest);
         }
     }
 
@@ -538,6 +555,11 @@ pub async fn run_dispatch_and_drain_classified(
     //    and Panel consumers still observe the run end — with the full
     //    enriched summary instead of an all-zeros placeholder.
     let held = drain.await.ok().flatten();
+    // The same run continues in the newly committed directory. Drain this
+    // phase's tool events, but keep cancellation and terminal emission open.
+    if crate::tools::directory_transition::ready() {
+        return Ok(String::new());
+    }
     // The real harness settles before its durable marker. This also fences
     // runners that produce only a FlowOutcome, with no durable marker.
     if let Some(cancellation) = chat_cancellation {
@@ -1277,6 +1299,24 @@ mod stamp_run_meta_tests {
             model: Some("claude".into()),
             model_provider: Some("anthropic".into()),
         }
+    }
+
+    #[test]
+    fn directory_transition_usage_spans_both_phases_with_last_window() {
+        let mut first = occupancy();
+        first.context_tokens = 7;
+        first.cost_coverage = Some(aleph_protocol::team_usage::UsageCostTotal {
+            usd: Some(0.5),
+            complete_calls: 1,
+            ..Default::default()
+        });
+        let mut last = occupancy();
+        last.cost_coverage = first.cost_coverage.clone();
+        last.include_previous_phase(first);
+        assert_eq!(last.context_tokens, 10);
+        assert_eq!(last.total_tokens, 60);
+        assert_eq!(last.cost_usd, Some(1.0));
+        assert_eq!(last.cost_coverage.unwrap().complete_calls, 2);
     }
 
     /// The effect, read back from the log: a run that produced an assistant
