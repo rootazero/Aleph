@@ -14,6 +14,7 @@ pub(super) struct Counts {
     pub(super) metadata: u64,
     pub(super) canonicalizations: u64,
     pub(super) content_reads: u64,
+    pub(super) content_verifications: u64,
     pub(super) directory_reads: u64,
 }
 

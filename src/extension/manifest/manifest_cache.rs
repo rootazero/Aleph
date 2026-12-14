@@ -22,7 +22,7 @@ fn device_and_inode(_meta: &std::fs::Metadata) -> (u64, u64) {
     (0, 0)
 }
 
-// The inode change time detects writes that restore the original mtime.
+// The inode change time can detect writes that restore the original mtime.
 #[cfg(unix)]
 fn inode_change_time(meta: &std::fs::Metadata) -> Option<SystemTime> {
     use std::os::unix::fs::MetadataExt;
