@@ -7,7 +7,7 @@ import type { Density, DiffViewMode } from "../shell/prefs";
 import { claimBandWorkspace, PanelAction, panelCard, PanelEmpty, PanelFloat, PanelInput, PanelStatus, PanelTabs, touchLayout } from "../ui";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { WorkspacePane, WorkspaceToggle } from "../shell/WorkspacePane";
-import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type ChatWorkingDirectory, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
+import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import type { ComposerVoiceScope } from "./voiceTurn";
 import { readOutcome, type OutcomeRef, type SessionOutcome } from "./chat/SessionActivity";
 import { TranscriptList } from "./chat/TranscriptList";
@@ -39,7 +39,8 @@ import { ChatSessionOptions, readExecutionTierCatalog } from "./chat/ChatSession
 import { modeLabel, modeRouteLabel, readModeCatalog } from "./chat/modeCommands";
 import { modeRouteForTurn, parseModeCommand, resolveModeValue, type ModeCatalog, type ModeCommand, type ModeRoute } from "./chat/sessionModes";
 import { ComposerChoice, ComposerPopover } from "./chat/ComposerPopover";
-import { ComposerProjects } from "./chat/ComposerProjects";
+import { ComposerProjects, DirectoryStatus } from "./chat/ComposerProjects";
+import { createSessionDirectory, directoryPath, parseDirectoryCommand } from "./chat/directory";
 import { Voice, type ComposerVoiceHold } from "./Voice";
 import { createExecutionApprovals, ExecutionApprovalList } from "./chat/ExecutionApprovals";
 import { ATTACHMENT_LIMIT_ERROR, attachmentsWithinLimit, encodedAttachmentsWithinLimit, createDraftAttachments, type DraftFile, draftAttachmentImage, draftAttachmentName, draftAttachmentPayload, withDesignFeedback } from "./chat/draftAttachments";
@@ -406,16 +407,17 @@ export function Chat(props: {
   const draftSelection = signal(0);
   let observedSession = sessionKey();
   let observedComposer = sdk.chatComposer(observedSession);
-  const workingDirectory = signal<ChatWorkingDirectory | null>(observedComposer?.workingDirectory ?? null);
   const firstTurn = observedSession === null ? observedComposer?.firstTurn : undefined;
+  const initialDirectory = signal<string | null>(firstTurn?.directory ?? null);
+  const directory = createSessionDirectory(sdk, () => historyReady() && !recovering() && !projectConversation() ? sessionKey() : null,
+    draft, props.chinese);
   const newChatAgent = signal<string | null>(firstTurn?.agent ?? null);
   const sessionMode = signal<string | null>(firstTurn?.mode ?? null);
   const draftTier = signal<{ value: string; submitted: boolean } | null>(firstTurn?.tier ? { value: firstTurn.tier, submitted: false } : null);
   const rememberComposer = (key: string | null) => {
-    const directory = workingDirectory();
     sdk.rememberChatComposer(key, {
-      text: draft(), files: attachments.files(), ...(directory ? { workingDirectory: directory } : {}),
-      ...(key === null ? { firstTurn: { agent: newChatAgent(), mode: sessionMode(), tier: draftTier()?.value ?? null } } : {}),
+      text: draft(), files: attachments.files(),
+      ...(key === null ? { firstTurn: { agent: newChatAgent(), mode: sessionMode(), tier: draftTier()?.value ?? null, directory: initialDirectory() } } : {}),
     });
   };
   if (observedComposer) {
@@ -431,7 +433,7 @@ export function Chat(props: {
     if (key === observedSession && retained && retained !== observedComposer) {
       batch(() => {
         draft.set(retained.text);
-        workingDirectory.set(retained.workingDirectory ?? null);
+        if (key === null) initialDirectory.set(retained.firstTurn?.directory ?? null);
         if (retained.transferred && retained.transferFiles) attachments.transfer(retained.transferFiles);
         else attachments.restoreSubmitted(retained.files as DraftFile[]);
       });
@@ -1071,7 +1073,7 @@ export function Chat(props: {
       sessionKey.set(key);
       if (changedDraft) draftSelection.update(value => value + 1);
       sessionAgent.set(null);
-      workingDirectory.set(retained?.workingDirectory ?? null);
+      initialDirectory.set(retained?.firstTurn?.directory ?? null);
       attachments.replace((retained?.files as DraftFile[] | undefined) ?? []);
       sessionTitle.set(name);
       settling.set(null);
@@ -1325,7 +1327,7 @@ export function Chat(props: {
     if (await selectSessionOption("session_mode", resolved.value) && isCurrent()) draft.set("");
   };
 
-  const canSubmit = () => sdk.active() && !composing && !sending() && !savingSessionOption() && !attachments.picking() &&
+  const canSubmit = () => sdk.active() && !composing && !sending() && !directory.busy() && !savingSessionOption() && !attachments.picking() &&
     !waitingForAdmission() && !recovering() && !clarification.pending() && !sdk.chatSendUnknown(sessionKey()) &&
     (clearing() === null || clearing() !== sessionKey());
   const hasQueuedWork = () => !!activeRun() || (queueControls() && queuedFollowUps().length > 0);
@@ -1455,8 +1457,7 @@ export function Chat(props: {
 
   const conversationTurnOptions = (): Record<string, unknown> => {
     const options: Record<string, unknown> = {};
-    const directory = workingDirectory();
-    if (directory && !projectConversation()) options.project_root = directory.path;
+    if (sessionKey() === null && !projectConversation() && initialDirectory()) options.initial_directory = initialDirectory();
     const selected = selectedModel();
     if (selected) options.model_override = { kind: "qualified", provider: selected.provider, model: selected.model };
     if (!hasSessionRecord) {
@@ -1551,11 +1552,11 @@ export function Chat(props: {
       if (result.session_key !== sessionKey()) ++conversationEpoch;
       batch(() => {
         if (key === null) {
+          initialDirectory.set(null);
           const retained = sdk.chatComposer(result.session_key);
           if (retained) {
             draft.set(retained.text);
             attachments.replace(retained.files as DraftFile[]);
-            workingDirectory.set(retained.workingDirectory ?? null);
           }
         }
         sessionKey.set(result.session_key);
@@ -1670,7 +1671,36 @@ export function Chat(props: {
       draft.set("");
     }
   };
+  const chooseDirectory = (path: string | null, command?: string) => {
+    if (!sdk.active() || workingDirectoryDisabled() || projectConversation()) return;
+    notice.set(null);
+    if (sessionKey() !== null) {
+      return directory.request(path === null ? { action: "reset" } : { action: "switch", path }, command);
+    }
+    initialDirectory.set(path);
+    if (command) draft.set("");
+  };
   const send = async (insert?: "force_insert") => {
+    const cwdArgument = parseDirectoryCommand(draft());
+    if (cwdArgument !== null) {
+      if (!canSubmit()) return;
+      if (projectConversation()) {
+        notice.set(chinese() ? "项目对话使用固定目录。" : "Project chats use a fixed directory.");
+        return;
+      }
+      if (!cwdArgument) {
+        notice.set(null);
+        if (sessionKey()) return directory.request({ action: "inspect" }, draft());
+        if (!initialDirectory()) notice.set(chinese() ? "智能体默认目录" : "Agent default directory");
+        draft.set("");
+        return;
+      }
+      if (cwdArgument === "--reset") return chooseDirectory(null, draft());
+      const path = directoryPath(cwdArgument);
+      if (path) return chooseDirectory(path, draft());
+      notice.set(chinese() ? "请输入 Core 主机上的绝对路径，或使用 /cwd --reset。" : "Enter an absolute path on the Core host or use /cwd --reset.");
+      return;
+    }
     const text = draft().trim();
     const tier = /^\/tier(?:\s+(.+))?$/is.exec(text);
     if (tier) return runTierCommand(tier[1]);
@@ -1738,7 +1768,7 @@ export function Chat(props: {
   const desktop = () => props.desktop !== undefined && horizontalSizeClass() !== "compact";
   const wideComposer = () => horizontalSizeClass() !== "compact" && (props.desktop !== undefined || platform.os === "web");
   const showCommands = () => desktop() && !fullscreen() && !sending()
-    && draft().trimStart().startsWith("/") && draft() !== dismissedCommandDraft();
+    && draft().trimStart().startsWith("/") && parseDirectoryCommand(draft()) === null && draft() !== dismissedCommandDraft();
   const chinese = props.chinese;
   const openTeam = (selected: TeamConversation) => {
     resetWorkspace();
@@ -1792,17 +1822,21 @@ export function Chat(props: {
       confirmingClear.set(false);
     }
   });
-  const composersBlocked = () => sending() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending() ||
+  const composersBlocked = () => sending() || directory.busy() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending() ||
     (clearing() !== null && clearing() === sessionKey());
-  const workingDirectoryDisabled = () => composersBlocked() || voiceOpen();
+  const workingDirectoryDisabled = () => !canSubmit() || voiceOpen() || directory.snapshot()?.state === "restricted";
+  const selectedDirectory = () => {
+    if (sessionKey() === null) return initialDirectory();
+    const snapshot = directory.snapshot();
+    return snapshot?.state === "default" ? null : snapshot?.cwd;
+  };
   const pickWorkingDirectory = () => <If when={!projectConversation()}>
     <Each of={[sessionKey() ?? ""]}>
       {(key) => <ComposerProjects sdk={sdk} chinese={chinese()} workingDirectory={{
-        selected: workingDirectory(), disabled: workingDirectoryDisabled(),
-        select: (directory) => {
-          if ((sessionKey() ?? "") === key() && sdk.active() && !projectConversation() && !workingDirectoryDisabled()) {
-            workingDirectory.set(directory);
-          }
+        selected: selectedDirectory(),
+        draft: sessionKey() === null, disabled: workingDirectoryDisabled(),
+        select: (path) => {
+          if ((sessionKey() ?? "") === key()) void chooseDirectory(path);
         },
       }} />}
     </Each>
@@ -1825,6 +1859,7 @@ export function Chat(props: {
           sdk.rememberChatComposer(null, null);
           key = receipt.session_key;
           model.reset(key);
+          initialDirectory.set(null);
           sessionKey.set(key);
           sessionTitle.set(null);
           void refreshTitle();
@@ -2327,6 +2362,9 @@ export function Chat(props: {
         <If when={droppedUnconfirmed()}><PanelStatus message="The oldest unconfirmed turn exceeded the preview limit." /></If>
         <If when={limited()}><PanelStatus message="Some earlier tool details are unavailable." /></If>
         <If when={haltLabel()}>{(label) => <PanelStatus message={"Run ended: " + label()} />}</If>
+        <If when={!fullscreen() && !projectConversation()}>
+          <DirectoryStatus state={directory} chinese={chinese()} draftPath={sessionKey() ? null : initialDirectory()} disabled={workingDirectoryDisabled()} />
+        </If>
         <If when={notice()}>{(text) => <PanelStatus error message={text()} />}</If>
         <If when={fullscreen() ? null : turnRoute()}>{(route) =>
           <PanelStatus message={modeRouteLabel(route(), !!activeRun(), chinese())} />
@@ -2349,7 +2387,7 @@ export function Chat(props: {
           </View>
         </If>
         <If when={!fullscreen()}>
-          <Scroll class={!wideComposer() && plan() ? "max-h-16 shrink-0" : "shrink-0"} scrollbar>
+          <Scroll class={!wideComposer() && (plan() || directory.correction()) ? "max-h-16 shrink-0" : "shrink-0"} scrollbar>
             <View class="gap-2">
               <Questionnaire state={clarification} fontFactor={props.fontFactor} />
               <If when={visibleWorkspace() !== "approvals" && historyReady() && !waitingForAdmission() && sessionKey()}>

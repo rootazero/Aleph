@@ -106,17 +106,11 @@ const TEAMS_TAB = "aleph:teams";
 
 export type ObservationPosition = { target: string; cursor: string };
 
-export type ChatWorkingDirectory = { projectId: string; name: string; path: string };
-
-/**
- * The composer a Chat mount leaves behind for the next mount of the same live
- * connection and session, including the draft and turn working directory.
- */
+/** Draft state retained across Chat mounts of the same live connection. */
 export type ChatComposerState = {
   text: string;
   files: unknown[];
-  workingDirectory?: ChatWorkingDirectory;
-  firstTurn?: { agent: string | null; mode: string | null; tier: string | null };
+  firstTurn?: { agent: string | null; mode: string | null; tier: string | null; directory?: string | null };
   revision?: number;
   transferred?: boolean;
   transferFiles?: (files: unknown[]) => void;
