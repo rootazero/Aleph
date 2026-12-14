@@ -288,7 +288,24 @@ async fn shell_channel_rechecks_source_while_ordinary_replies_keep_lineage() {
                 with_shell_submission(|| published += 1)
             })
         };
+        assert!(receipt.shell_delivery().is_none());
+        assert_eq!(source.bind_replies(), Some(()));
+        assert_eq!(source.bind_replies(), Some(()));
         assert_eq!(publish(), Some(()));
+        let answer = |text: &'static str| {
+            registry.send_receipt_reported(
+                &id,
+                OutboundMessage::text("chat", text),
+                receipt.clone(),
+                BoundSendMode::Ordinary,
+            )
+        };
+        let current = answer("tool summary").await;
+        assert!(current.result.is_ok(), "{mutation}: {:?}", current.result);
+        assert_eq!(
+            peers.last_mut().unwrap().sends.try_recv().unwrap().text,
+            "tool summary"
+        );
         use crate::gateway::event_emitter::{
             origin_fanout::OriginFanoutEmitter, CollectingEventEmitter, EventEmitter, RunSummary,
             StreamEvent,
@@ -431,6 +448,9 @@ async fn shell_channel_rechecks_source_while_ordinary_replies_keep_lineage() {
         let rejected = send.await.unwrap();
         assert!(rejected.result.is_err(), "{mutation}");
         assert_eq!(rejected.queue, QueueDisposition::NotQueueable, "{mutation}");
+        let withheld = answer("retired summary").await;
+        assert!(withheld.result.is_err(), "{mutation}");
+        assert_eq!(withheld.queue, QueueDisposition::NotQueueable);
         if let Some(emitter) = emitter {
             emitter.emit(finish("retired completion")).await.unwrap();
         }

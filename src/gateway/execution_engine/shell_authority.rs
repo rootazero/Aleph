@@ -56,10 +56,15 @@ impl ChannelShellPolicy {
 /// Extra restriction for ordinary Bash calls from an authenticated channel.
 /// This carries no Panel device authority and cannot start an interactive job.
 pub(crate) struct ShellIngress {
+    receipt: crate::gateway::channel_registry::binding::ingress::IngressReceipt,
+    scope: Arc<ShellReplyScope>,
+}
+
+// The shared receipt owns only the scope, never another copy of itself.
+pub(crate) struct ShellReplyScope {
     policy: Option<Arc<ChannelShellSnapshot>>,
     agent: Arc<AgentInstance>,
     registry: Option<std::sync::Weak<crate::gateway::channel_registry::ChannelRegistry>>,
-    receipt: crate::gateway::channel_registry::binding::ingress::IngressReceipt,
     session: SessionKey,
 }
 
@@ -106,12 +111,26 @@ impl ShellIngress {
     ) -> Option<Arc<Self>> {
         let receipt = crate::gateway::inbound_router::current_ingress_receipt()?;
         Some(Arc::new(Self {
-            policy,
-            agent: agent.clone(),
-            registry: registry.map(Arc::downgrade),
             receipt,
-            session: session.clone(),
+            scope: Arc::new(ShellReplyScope {
+                policy,
+                agent: agent.clone(),
+                registry: registry.map(Arc::downgrade),
+                session: session.clone(),
+            }),
         }))
+    }
+
+    pub(crate) fn bind_replies(&self) -> Option<()> {
+        let original = self.receipt.shell_scope.get_or_init(|| self.scope.clone());
+        Arc::ptr_eq(original, &self.scope).then_some(())
+    }
+
+    pub(crate) fn for_reply(
+        receipt: crate::gateway::channel_registry::binding::ingress::IngressReceipt,
+        scope: Arc<ShellReplyScope>,
+    ) -> crate::event::global_bus::LiveDelivery {
+        crate::event::global_bus::LiveDelivery::new(Arc::new(Self { receipt, scope }))
     }
 
     pub(crate) fn receipt(
@@ -121,18 +140,18 @@ impl ShellIngress {
     }
 
     pub(crate) fn admit<T>(&self, apply: impl FnOnce() -> T) -> Option<T> {
-        let snapshot = self.policy.as_ref()?;
+        let snapshot = self.scope.policy.as_ref()?;
         let _session = snapshot.session.try_pin()?;
         snapshot.policy.with_current(|| {
-            self.registry.as_ref()?.upgrade()?.with_shell_ingress(
-                &self.receipt,
-                &self.session,
-                |router| {
+            self.scope
+                .registry
+                .as_ref()?
+                .upgrade()?
+                .with_shell_ingress(&self.receipt, &self.scope.session, |router| {
                     let agents = router.agent_registry.as_ref()?;
-                    let _agent = agents.try_shell_agent_guard(&self.agent).ok()?;
+                    let _agent = agents.try_shell_agent_guard(&self.scope.agent).ok()?;
                     Some(apply())
-                },
-            )?
+                })?
         })
     }
 }
