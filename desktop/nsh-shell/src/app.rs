@@ -385,12 +385,17 @@ fn window_content(
                     target: ConnectionTarget::Local
                 }
         );
-        let group = offers.borrow();
         if !local {
-            for selection in group.iter() {
-                selection.retire();
+            let mut group = offers.borrow_mut();
+            let parked = group.first().and_then(|first| first.park());
+            for old in group.drain(..) {
+                old.retire();
             }
+            group.extend(parked);
+            install_menus(None);
+            return;
         }
+        let group = offers.borrow();
         let owner = authority_window.clone();
         install_menus(crate::shell_operator::menu(
             window_owner,

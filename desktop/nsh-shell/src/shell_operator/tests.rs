@@ -190,7 +190,7 @@ fn shell_authority_reopen_requires_a_fresh_exchange_and_a_live_local_view() {
         EnrollmentPurpose::Install,
         Instant::now() + Duration::from_secs(60),
     );
-    old.allow_reopen(owner.clone(), move || Ok(vec![next]));
+    old.allow_reopen(owner.clone(), move |_| Ok(vec![next]));
     assert!(old.take_reopen().is_none());
     let stale = old.clone();
     let pending = old.take().unwrap();
@@ -213,7 +213,7 @@ fn shell_authority_reopen_requires_a_fresh_exchange_and_a_live_local_view() {
             Instant::now(),
         );
         cancel.cancel();
-        old.allow_reopen(owner.clone(), || panic!("stale reopen"));
+        old.allow_reopen(owner.clone(), |_| panic!("stale reopen"));
         let run = old.take_reopen().unwrap();
         if close_view {
             old.retire()
@@ -234,7 +234,7 @@ fn retiring_a_menu_drops_the_idle_rendezvous_even_if_a_stale_callback_survives()
     let owner = CancellationToken::new();
     let listener = Arc::new(());
     let held = listener.clone();
-    old.allow_reopen(owner.clone(), move || {
+    old.allow_reopen(owner.clone(), move |_| {
         drop(held);
         panic!("must not reconnect")
     });
@@ -272,4 +272,52 @@ fn shell_result_lives_through_menu_refresh_and_ends_with_the_window() {
     );
     window.dispose();
     assert!(active.is_cancelled());
+}
+
+#[test]
+fn leaving_during_reopen_cancels_before_loading_the_local_credential() {
+    let (mut old, ended, _) = fixture(
+        BindingAction::Inspect,
+        EnrollmentPurpose::Install,
+        Instant::now(),
+    );
+    let leave = old.clone();
+    let (ready, wait) = std::sync::mpsc::channel();
+    let (resume, go) = std::sync::mpsc::channel();
+    old.allow_reopen(CancellationToken::new(), move |attempt| {
+        ready.send(()).unwrap();
+        go.recv().unwrap();
+        assert!(attempt.is_cancelled(), "transport survived view departure");
+        Err(IdentityError::Retired)
+    });
+    ended.cancel();
+    let action = old.take_reopen().unwrap();
+    let running = std::thread::spawn(action);
+    wait.recv().unwrap();
+    old.retire();
+    resume.send(()).unwrap();
+    assert!(matches!(
+        running.join().unwrap(),
+        Err(IdentityError::Retired)
+    ));
+    assert!(!leave.can_report(true));
+}
+
+#[test]
+fn returning_local_keeps_only_the_right_to_request_a_fresh_exchange() {
+    let (mut old, _, calls) = fixture(
+        BindingAction::Enroll,
+        EnrollmentPurpose::Install,
+        Instant::now() + Duration::from_secs(60),
+    );
+    let owner = CancellationToken::new();
+    old.allow_reopen(owner.clone(), |_| Err(IdentityError::PlatformUnavailable));
+    let returned = old.park().unwrap();
+    assert!(!old.can_report(true));
+    assert!(old.take_reopen().is_none());
+    assert!(old.take().is_none() && returned.take().is_none());
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    assert!(returned.can_reopen());
+    owner.cancel();
+    assert!(returned.take_reopen().is_none());
 }
