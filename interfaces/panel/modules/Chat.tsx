@@ -1544,7 +1544,9 @@ export function Chat(props: {
       const epoch = conversationEpoch;
       const revision = draftRevision;
       const current = () => sdk.active() && epoch === conversationEpoch && revision === draftRevision;
-      if (await sdk.handleAppearanceCommand(raw.trimStart(), () => { if (current()) draft.set(""); })) {
+      // Match JS command boundaries while keeping control characters in arguments for validation.
+      const local = raw.trimStart().replace(/^(\S+)\uFEFF/, "$1 ");
+      if (await sdk.handleAppearanceCommand(local, () => { if (current()) draft.set(""); })) {
         if (sdk.active() && epoch === conversationEpoch) focusComposer();
         return;
       }
