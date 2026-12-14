@@ -346,6 +346,12 @@ fn window_content(
         selection.watch(refresh);
     }
     let offers = Rc::new(RefCell::new(selections));
+    let current = offers.clone();
+    nsh_core::prelude::cleanup(move || {
+        for old in current.take() {
+            old.retire();
+        }
+    });
     let publish = {
         let incoming = offers.clone();
         move |group: Vec<crate::shell_operator::NativeEnrollmentSelection>| {
@@ -363,7 +369,7 @@ fn window_content(
         feature = "tsx-panel",
         any(target_os = "linux", target_os = "macos")
     ))]
-    let deliver = publish.clone();
+    let (deliver, service) = (publish.clone(), switch.service.clone());
     #[cfg(all(
         feature = "embedded-core",
         feature = "tsx-panel",
@@ -371,7 +377,12 @@ fn window_content(
     ))]
     spawn(async move {
         while let Some(group) = menu_receiver.recv().await {
+            let owner = group.first().and_then(|first| first.launch_token());
             deliver(group);
+            if let Some(owner) = owner {
+                service.watch_launch(owner).await;
+                refresh();
+            }
         }
     });
     let active_view = switch.view;

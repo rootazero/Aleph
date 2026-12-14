@@ -5,7 +5,7 @@ use aleph_desktop::shell_auth::enrollment::{
 };
 use aleph_desktop::shell_auth::identity::{IdentityError, VerifiedRelease};
 use nsh_core::element::{desktop::MenuItem, reactive::Owner};
-use nsh_core::prelude::{blocking, cleanup, spawn};
+use nsh_core::prelude::{blocking, spawn};
 use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -188,12 +188,13 @@ impl NativeEnrollmentSelection {
         refresh: impl Fn() + Clone + 'static,
         visible: impl Fn() -> bool + Clone + 'static,
     ) -> Option<MenuItem> {
-        if !self
-            .permit
-            .lock()
-            .ok()?
-            .as_ref()
-            .is_some_and(Permit::is_current)
+        if self.view_closed.is_cancelled()
+            || !self
+                .permit
+                .lock()
+                .ok()?
+                .as_ref()
+                .is_some_and(Permit::is_current)
         {
             return None;
         }
@@ -261,7 +262,16 @@ impl NativeEnrollmentSelection {
         }
     }
 
-    pub(crate) fn watch(&self, refresh: impl Fn() + Clone + 'static) {
+    #[cfg(all(
+        feature = "embedded-core",
+        feature = "tsx-panel",
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    pub(crate) fn launch_token(&self) -> Option<CancellationToken> {
+        Some(self.reopen.as_ref()?.owner.clone())
+    }
+
+    pub(crate) fn watch(&self, refresh: impl Fn() + 'static) {
         let Some((retired, expires)) = self.permit.lock().ok().and_then(|pending| {
             pending
                 .as_ref()
@@ -270,21 +280,6 @@ impl NativeEnrollmentSelection {
             return;
         };
         let selection = self.clone();
-        let view = selection.clone();
-        cleanup(move || view.retire());
-        if let Some(slot) = self.reopen.clone() {
-            let refresh = refresh.clone();
-            let view = self.clone();
-            spawn(async move {
-                tokio::select! {
-                    _ = view.view_closed.cancelled() => return,
-                    _ = slot.owner.cancelled() => {
-                        view.retire();
-                        refresh();
-                    }
-                }
-            });
-        }
         spawn(async move {
             tokio::select! {
                 _ = retired.cancelled() => {}

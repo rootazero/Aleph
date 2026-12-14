@@ -260,7 +260,9 @@ fn shell_result_lives_through_menu_refresh_and_ends_with_the_window() {
         effect(move || {
             if revision.get() == 0 {
                 let result = observed.clone();
-                in_window(window, move || cleanup(move || result.cancel()));
+                in_window(window, move || {
+                    nsh_core::prelude::cleanup(move || result.cancel())
+                });
             }
         });
         revision
