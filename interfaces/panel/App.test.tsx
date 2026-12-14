@@ -15370,7 +15370,7 @@ test("appearance commands stay local with queued drafts, force insert and attach
   app.onPick(() => [{ name: "note.txt", type: "text/plain", data: new Uint8Array([65]) }]);
   await app.press("label:Attach files");
   await app.waitFor("note.txt");
-  await app.type("label:Message", "/config invalid");
+  await app.type("label:Message", "\uFEFF/config invalid");
   await app.press("label:Force insert");
   expect(sent.length).toBe(0);
   await app.waitFor("expected font or theme");
@@ -15472,6 +15472,47 @@ test("late save cannot undo reset or reintroduce imported native appearance", as
   expect(stored.typingSpeed).toBe(220);
   for (const key of ["scheme", "light", "dark", "fontScale", "fontFamily"]) expect(stored.appearance[key]).toBeUndefined();
   expect(app.host.calls().filter(c => c.name === "aleph.fontScale").at(-1)?.data).toBe(null);
+});
+
+test("appearance recovery imports old fields before the first edit", async () => {
+  const legacy = JSON.stringify({ version: 1, appearance: { scheme: "dark", fontFamily: "Imported" } });
+  let healthy = false;
+  let imported = false;
+  const snapshot = (revision: number) => ({ revision, desktop: imported ? { family: "Imported", scheme: "dark" } : {}, tui: {}, warnings: [] });
+  const app = await openPanel({ storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: legacy }, host: { handlers: {
+    ...gateway(), "aleph.fontScale": () => null,
+    "aleph.appearance.read": (request: { legacy?: string }) => {
+      if (!healthy) throw new Error("temporary read failure");
+      imported = request.legacy === legacy;
+      return snapshot(1);
+    },
+    "aleph.appearance.edit": () => snapshot(2),
+  } } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Appearance");
+  healthy = true;
+  await app.press("id:Text size large");
+  await app.waitUntil(() => app.host.calls().some(call => call.name === "aleph.appearance.edit"));
+  await app.press("id:Corners sharp");
+  expect(imported).toBe(true);
+  expect(app.value("label:Font family")).toBe("Imported");
+});
+
+test("appearance reset preserves newer peer changes and unrelated drafts", async () => {
+  let revision = 1;
+  const app = await openPanel({ host: { handlers: {
+    ...gateway(), ...nativeAppearance(), "aleph.fontScale": () => null,
+    "aleph.appearance.edit": () => ({ revision: ++revision, desktop: revision === 3 ? { scheme: "dark" } : {}, tui: {}, warnings: [] }),
+  } } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Appearance");
+  await app.press("label:Reset appearance");
+  await app.waitUntil(() => revision === 3);
+  await app.type("label:Font family", "Draft");
+  await app.press("id:Corners sharp");
+  await app.waitFor("Sharp ✓");
+  expect(app.shows("Dark ✓")).toBe(true);
+  expect(app.value("label:Font family")).toBe("Draft");
 });
 
 test("appearance settings validate family and size without writing invalid inputs", async () => {
