@@ -1,6 +1,6 @@
 const { chromium, expect } = require('@playwright/test');
 const fs = require('node:fs');
-const { origin, out } = JSON.parse(process.argv[2]);
+const { origin, out, observe } = JSON.parse(process.argv[2]);
 
 async function verify() {
   const browser = await chromium.launch({ channel: 'chrome' });
@@ -18,6 +18,26 @@ async function verify() {
     const chat = page.getByText(/S3 scripted/).first();
     await expect(chat).toBeVisible({ timeout: 15000 });
     await chat.click();
+    if (observe) {
+      const input = page.getByPlaceholder('发送消息…', { exact: true });
+      await expect(input).toBeVisible();
+      for await (const line of require('node:readline').createInterface({ input: process.stdin })) {
+        const [op, value] = JSON.parse(line);
+        let result = true;
+        if (op === 'draft') await input.fill(value);
+        else if (op === 'capture') await capture(value);
+        else if (op === 'labels') result = await input.evaluate(el => [
+          ...Array.from(document.querySelectorAll('body *')).filter(node => {
+            if (node.childElementCount || !node.checkVisibility({ visibilityProperty: true })) return false;
+            const r = node.getBoundingClientRect();
+            return r.width && r.height && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
+          }).map(node => node.innerText?.trim()).filter(Boolean), el.value
+        ]);
+        else if (op !== 'open') throw Error(op);
+        console.log(JSON.stringify(result));
+      }
+      return;
+    }
     for (const label of ['1/6', '◐ #2 Check 2', '5 more']) await expect(text(label)).toBeVisible();
     await expect(text('Check 1')).toHaveCount(0);
     const composer = page.getByPlaceholder('发送消息…', { exact: true });
