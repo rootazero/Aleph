@@ -15508,6 +15508,9 @@ test("appearance reset preserves newer peer changes and unrelated drafts", async
   await app.press("label:Settings page: Appearance");
   await app.press("label:Reset appearance");
   await app.waitUntil(() => revision === 3);
+  await app.waitFor("Saved Desktop appearance");
+  const notice = app.layout("Saved Desktop appearance")!;
+  expect(app.layout("id:settings-page-scroll")!.y).toBeGreaterThan(notice.y + notice.height - 1);
   await app.type("label:Font family", "Draft");
   await app.press("id:Corners sharp");
   await app.waitFor("Sharp ✓");
