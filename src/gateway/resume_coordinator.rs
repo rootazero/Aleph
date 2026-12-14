@@ -635,6 +635,8 @@ pub(crate) fn validate_snapshot_model(
 pub(crate) struct ResumePlan {
     /// The project folder to resume in, `None` for the agent's own workspace.
     pub(crate) workspace: Option<std::path::PathBuf>,
+    /// Unanswered seeds have no RunStarted evidence for the submission directory.
+    workspace_proven: bool,
     /// The model pin to replay, after validation.
     pub(crate) model_override: Option<crate::gateway::model_override::ModelOverride>,
     /// Request metadata the resumed run carries: the three replayable knobs
@@ -720,16 +722,22 @@ pub(crate) fn plan_resume(
     plan.telecom_restore = Some(facts.telecom_provenance.restore());
     let mut sentences: Vec<String> = Vec::new();
 
-    // Workspace. A folder that has since been deleted or moved falls back to
-    // the agent's workspace rather than failing the run mid-tool-call — and
-    // says so, because a silent fallback means the recovered run writes its
-    // files somewhere the user is not looking (ruling A9).
+    // Revisioned runs must reach admission with their original path, even if
+    // it vanished. Only legacy runs may degrade to the agent workspace.
     let workspace_evidence = facts.workspace_evidence.clone().unwrap_or_else(|| {
         crate::session::events::WorkspaceEvidence::legacy(facts.project_root.as_deref())
     });
+    plan.workspace_proven = facts.workspace_evidence.is_some() || facts.project_root.is_some();
+    let binding = workspace_evidence.directory_binding();
+    if let Some(binding) = &binding {
+        plan.knobs.insert(
+            crate::projects::DIRECTORY_KEY.into(),
+            serde_json::to_string(binding).expect("workspace evidence contains UTF-8 paths"),
+        );
+    }
     if let Ok(Some(root)) = workspace_evidence.verified_path() {
         let path = std::path::PathBuf::from(root);
-        if dir_exists(&path) {
+        if binding.is_some() || dir_exists(&path) {
             plan.workspace = Some(path);
         } else {
             sentences.push(format!(
@@ -977,6 +985,22 @@ pub(crate) fn resume_metadata(
     metadata
 }
 
+fn require_workspace_proof(
+    plan: &ResumePlan,
+    row: Option<&crate::gateway::session_store::types::SessionMetadata>,
+) -> Result<(), ResumeRefusal> {
+    if !plan.workspace_proven
+        && row
+            .and_then(|row| row.identity_meta.as_ref())
+            .is_some_and(|identity| identity.custom.contains_key(crate::projects::DIRECTORY_KEY))
+    {
+        return Err(ResumeRefusal::WorkspaceUnverified(
+            "The submission directory was not recorded. Submit the message again.".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Map a fire-time verdict onto a resume refusal. Pure, so the two refusal
 /// arms are testable without a coordinator.
 fn resume_authority(verdict: crate::gateway::fire_gate::FireVerdict) -> Result<(), ResumeRefusal> {
@@ -1047,13 +1071,31 @@ where
     // `gate_provenance` call in the boot/manual paths. A run whose origin
     // cannot be proven must never reach (or consume) a fire-time grant.
     let telecom_public = gate_provenance(plan.telecom_restore.as_ref())?;
+    require_workspace_proof(plan, row)?;
 
+    let mut granted = false;
     resume_authority(crate::gateway::fire_gate::authorize_session_run(
-        resolve,
+        |subject| {
+            let authority = resolve(subject);
+            granted = matches!(
+                authority,
+                crate::scope::authority::FireAuthority::Granted(_)
+            );
+            authority
+        },
         multi_user,
         row,
         &mut metadata,
     ))?;
+    crate::gateway::busy_queue::verify_directory_replay(
+        &metadata,
+        workspace_override.as_deref(),
+        session_id,
+        row,
+        granted,
+        crate::gateway::caller_identity::current_caller_is_loopback(),
+    )
+    .map_err(|reason| ResumeRefusal::WorkspaceUnverified(reason.into()))?;
 
     Ok(RunRequest {
         run_id: uuid::Uuid::new_v4().to_string(),
@@ -1952,7 +1994,9 @@ impl ResumeCoordinator {
         // crash-looped runs; it is counted off the intent stamps, so a resume
         // that died before its run's own `RunStarted` still spent one of
         // these. An authority that is unknown or refused spends none.
-        let authority = self.authority_preflight(session_id).await;
+        let Some(authority) = self.authority_preflight(session_id, &plan, report).await else {
+            return;
+        };
         let attempt = match attempt_gate(authority, attempts, self.config.max_attempts) {
             AttemptGate::HoldUnspent(reason) => {
                 self.hold_unspent(session_id, reason, report);
@@ -2497,7 +2541,9 @@ impl ResumeCoordinator {
             telecom_restore: Some(restore),
             ..ResumePlan::default()
         };
-        let authority = self.authority_preflight(session_id).await;
+        let Some(authority) = self.authority_preflight(session_id, &plan, report).await else {
+            return;
+        };
         let attempt = match attempt_gate(authority, attempts, self.config.max_attempts) {
             AttemptGate::HoldUnspent(reason) => {
                 self.hold_unspent(session_id, reason, report);
@@ -2567,16 +2613,33 @@ impl ResumeCoordinator {
     async fn authority_preflight(
         &self,
         session_id: &SessionId,
-    ) -> crate::gateway::fire_gate::FireVerdict {
-        match self.session_store.get_metadata(session_id).await {
-            Err(e) => crate::gateway::fire_gate::FireVerdict::Unknown(format!(
-                "session row unreadable: {e}"
-            )),
-            // A verdict, not a grant: the grant is resolved and applied in
-            // `retrigger`, against the run's final metadata — see
-            // `fire_gate::session_may_act` for why it cannot be computed here.
-            Ok(row) => crate::gateway::fire_gate::session_may_act(row.as_ref()),
+        plan: &ResumePlan,
+        report: &mut ResumeReport,
+    ) -> Option<crate::gateway::fire_gate::FireVerdict> {
+        use crate::gateway::fire_gate::FireVerdict;
+        let row = match self.session_store.get_metadata(session_id).await {
+            Err(e) => return Some(FireVerdict::Unknown(format!("session row unreadable: {e}"))),
+            Ok(row) => row,
+        };
+        let verdict = crate::gateway::fire_gate::session_may_act(row.as_ref());
+        if matches!(verdict, FireVerdict::Proceed) {
+            // Check before boundary repair and attempt stamping. Rebuild again at
+            // dispatch so a grant or project change during repair is observed.
+            let proof = if plan.workspace.is_some()
+                && plan.knobs.contains_key(crate::projects::DIRECTORY_KEY)
+            {
+                self.build_resume_request(session_id, plan)
+                    .await
+                    .map(|_| ())
+            } else {
+                require_workspace_proof(plan, row.as_ref())
+            };
+            if let Err(refusal) = proof {
+                report.refused.push((session_id.clone(), refusal));
+                return None;
+            }
         }
+        Some(verdict)
     }
     /// [`AttemptGate::HoldUnspent`]: report it, write nothing.
     fn hold_unspent(&self, session_id: &SessionId, reason: String, report: &mut ResumeReport) {
@@ -3869,6 +3932,138 @@ mod tests {
         );
         assert!(plan.model_override.is_some());
         assert!(!plan.degraded);
+    }
+
+    #[test]
+    fn directory_admission_unanswered_never_borrows_a_later_selection() {
+        use crate::gateway::session_store::types::SessionMetadata;
+        let plan = ResumePlan {
+            telecom_restore: Some(
+                crate::gateway::telecom::persisted_marker::MarkerRestore::Ordinary,
+            ),
+            ..ResumePlan::default()
+        };
+        let mut row = SessionMetadata::default();
+        let resume = |row: &SessionMetadata| {
+            admit_resume(
+                |_| crate::scope::authority::FireAuthority::Legacy,
+                || false,
+                Some(row),
+                HashMap::new(),
+                &crate::routing::session_key::SessionKey::main("main"),
+                None,
+                None,
+                &plan,
+            )
+        };
+        assert!(resume(&row).is_ok());
+        row.identity_meta
+            .get_or_insert_with(Default::default)
+            .custom
+            .insert(
+                "session_directory".into(),
+                serde_json::json!({"revision": 2, "selection": null}),
+            );
+        assert!(matches!(
+            resume(&row),
+            Err(ResumeRefusal::WorkspaceUnverified(_))
+        ));
+    }
+
+    #[test]
+    fn directory_admission_resume_refuses_changed_projects_and_downgraded_actors() {
+        use crate::gateway::security::store::{SecurityStore, UserRole};
+        use crate::gateway::session_store::types::SessionMetadata;
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        let cwd = root.join("sub");
+        std::fs::create_dir(&cwd).unwrap();
+        let mut start = facts(None, None);
+        start.workspace_evidence = Some(
+            serde_json::from_value(serde_json::json!({
+                "kind": "session_directory", "cwd": cwd, "project_root": root, "revision": 3,
+            }))
+            .unwrap(),
+        );
+        let plan = plan_resume(Some(&start), None, &|path| path.is_dir());
+        let resume = |role| {
+            let users = SecurityStore::in_memory().unwrap();
+            users.create_user("u-alice", "Alice", role).unwrap();
+            let row = SessionMetadata {
+                owner_user_id: Some("u-alice".into()),
+                scope_id: Some("personal:u-alice".into()),
+                ..Default::default()
+            };
+            admit_resume(
+                |s| crate::scope::authority::resolve_with(Some(&users), &s),
+                || true,
+                Some(&row),
+                plan.knobs.clone(),
+                &crate::routing::session_key::SessionKey::main("main"),
+                plan.workspace.clone(),
+                None,
+                &plan,
+            )
+        };
+        assert_eq!(
+            resume(UserRole::Admin).unwrap().workspace_path(),
+            Some(cwd.as_path())
+        );
+        assert!(matches!(
+            resume(UserRole::Member),
+            Err(ResumeRefusal::WorkspaceUnverified(_))
+        ));
+        std::fs::create_dir(cwd.join(".git")).unwrap();
+        assert!(matches!(
+            resume(UserRole::Admin),
+            Err(ResumeRefusal::WorkspaceUnverified(_))
+        ));
+        std::fs::rename(&cwd, root.join("moved")).unwrap();
+        assert!(matches!(
+            resume(UserRole::Admin),
+            Err(ResumeRefusal::WorkspaceUnverified(_))
+        ));
+    }
+
+    #[test]
+    fn directory_admission_resume_preserves_reset_revision() {
+        let mut start = facts(None, None);
+        start.workspace_evidence = Some(
+            serde_json::from_value(serde_json::json!({
+                "kind": "session_default", "path": null, "revision": 18,
+            }))
+            .unwrap(),
+        );
+        let plan = plan_resume(Some(&start), None, &|_| false);
+        assert_eq!(plan.workspace, None);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&plan.knobs["session_directory"]).unwrap(),
+            serde_json::json!({"revision":18,"selection":null})
+        );
+    }
+
+    #[test]
+    fn directory_admission_resume_keeps_pinned_cwd_and_revision_without_envelope() {
+        let mut start = facts(Some("/repo/sub"), None);
+        start.workspace_evidence = Some(serde_json::from_value(serde_json::json!({
+            "kind": "session_directory", "cwd": "/repo/sub", "project_root": "/repo", "revision": 17,
+        })).unwrap());
+        let plan = plan_resume(Some(&start), None, &|_| true);
+        assert_eq!(
+            plan.workspace.as_deref(),
+            Some(std::path::Path::new("/repo/sub"))
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&plan.knobs["session_directory"]).unwrap(),
+            serde_json::json!({"revision":17,"selection":{"cwd":"/repo/sub","project_root":"/repo"}})
+        );
+        let gone = plan_resume(Some(&start), None, &|_| false);
+        assert!(
+            !gone.degraded,
+            "selected directories must never degrade to default"
+        );
+        assert_eq!(gone.workspace, plan.workspace);
     }
 
     /// A project folder that has since gone away degrades to the agent

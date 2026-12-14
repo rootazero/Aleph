@@ -139,6 +139,7 @@ struct Ticket {
 }
 
 struct PanelDraft {
+    workspace: crate::session::events::WorkspaceEvidence,
     issuer: String,
     message: String,
     attachments: Vec<crate::gateway::channel::Attachment>,
@@ -248,6 +249,75 @@ fn push_ticket(
     }
 }
 
+pub(crate) fn workspace_evidence(
+    request: &crate::gateway::execution_engine::RunRequest,
+) -> crate::session::events::WorkspaceEvidence {
+    use crate::session::events::WorkspaceEvidence;
+    let evidence = request.workspace_override.as_ref().map_or(
+        WorkspaceEvidence::NoWorkspace,
+        crate::sandbox::context::ExecWorkspace::workspace_evidence,
+    );
+    match directory_binding(&request.metadata) {
+        Ok(binding) => evidence.with_session_directory(binding.as_ref()),
+        Err(_) => WorkspaceEvidence::Unverified,
+    }
+}
+
+fn directory_binding(
+    metadata: &HashMap<String, String>,
+) -> Result<Option<crate::projects::DirectoryBinding>, &'static str> {
+    metadata
+        .get(crate::projects::DIRECTORY_KEY)
+        .map(|s| serde_json::from_str(s).map_err(|_| "Invalid session directory evidence."))
+        .transpose()
+}
+
+/// Recheck the actor and the frozen project after fire-time role capping.
+/// An absent role represents the owner only with a fresh store grant. Never
+/// infer local transport from a persisted queue record.
+pub(crate) fn verify_directory_replay(
+    metadata: &HashMap<String, String>,
+    workspace: Option<&std::path::Path>,
+    session_key: &crate::routing::session_key::SessionKey,
+    row: Option<&crate::gateway::session_store::types::SessionMetadata>,
+    granted: bool,
+    loopback: bool,
+) -> Result<(), &'static str> {
+    let Some(binding) = directory_binding(metadata)? else {
+        return Ok(());
+    };
+    if binding.selection.is_none() && workspace.is_none() {
+        return Ok(());
+    }
+    use crate::gateway::handlers::session::{checked_selection, is_room, personal_key};
+    let role = metadata
+        .get("caller_role")
+        .map(String::as_str)
+        .or(granted.then_some("operator"));
+    if !personal_key(session_key)
+        || row.is_none_or(is_room)
+        || !crate::gateway::caller_identity::caller_may_choose_directory_as(role, loopback)
+        || (!granted && !loopback)
+    {
+        return Err("Session directory permission could not be verified.");
+    }
+    let actual = workspace
+        .and_then(std::path::Path::to_str)
+        .and_then(|raw| checked_selection(raw).ok());
+    let valid = match binding.selection {
+        Some(selected) => {
+            binding.revision > 0
+                && workspace == Some(selected.cwd.as_path())
+                && actual == Some(selected)
+        }
+        None => actual.is_some(),
+    };
+    if !valid {
+        return Err("The session directory is unavailable or its project changed. Select a directory again.");
+    }
+    Ok(())
+}
+
 /// Join or atomically replace the issuer's pending drafts at the back of the
 /// existing lane. For replacement the caller holds the session admission lock.
 pub(crate) fn register_panel_draft(
@@ -256,6 +326,8 @@ pub(crate) fn register_panel_draft(
     max_per_session: usize,
     force: bool,
 ) -> Result<TicketGuard, &'static str> {
+    let workspace = workspace_evidence(request);
+    workspace.verified_path()?;
     // A leading slash may be parsed later in execute(), even if it did not
     // have a typed command stamp when submitted.
     let command = request.input.trim_start().starts_with('/');
@@ -295,6 +367,11 @@ pub(crate) fn register_panel_draft(
             .filter(|t| own_draft(t))
             .filter_map(|t| t.panel_draft.as_ref())
         {
+            if draft.workspace != workspace {
+                return Err(
+                    "Queued drafts use a different directory or revision. Your drafts were kept.",
+                );
+            }
             if draft.command {
                 return Err("A queued slash command cannot be combined. Your drafts were kept.");
             }
@@ -322,6 +399,7 @@ pub(crate) fn register_panel_draft(
         }
     }
     let draft = PanelDraft {
+        workspace,
         issuer,
         message: request.input.clone(),
         attachments: request.attachments.clone(),
