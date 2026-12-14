@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+from unittest.mock import patch
 
 import dual
 from auto_mode_gateway import start_desktop
@@ -87,7 +88,10 @@ async def exercise(binary, skills, out):
         config.write_text(text + '\n[execution]\nprompt_mode = "full"\n')
         a, b = dual.make_projects(home.parent)
         populate(a, b)
-        with start_desktop(server, home, out) as (local, _):
+        # System cargo/rustc may be rustup shims. Keep their temporary TOML
+        # outside the watched tree while exercising the real extension watcher.
+        tools = {'RUSTUP_HOME': str(home.parent / 'rustup'), 'CARGO_HOME': str(home.parent / 'cargo')}
+        with patch.dict(os.environ, tools), start_desktop(server, home, out) as (local, _):
             async def ipc(method, params):
                 return await asyncio.to_thread(local, method, params)
 
