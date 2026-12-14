@@ -133,9 +133,9 @@ See [approved credential and SSH operations](SECURITY.md#shell-credential-and-ss
 
 ### 通道发起的 Bash / Bash from an inbound channel
 
-Core 只接受已验证的入站回执。普通 Bash 在派发、审批等待前后、写入会话授权缓存和提交给 Provider 时复验来源。等待期间不持有授权锁。Unix 受保护的启动帧必须能在当前管道中直接写入。管道忙或帧过大时拒绝提交，提交结果不确定时禁止重放。此检查止于 Core 的传输提交，Provider 创建进程是后续步骤。Windows 的普通启动仍使用异步队列。
+Core 只接受已验证的入站回执。普通 Bash 在派发、审批等待前后、写入会话授权缓存和提交给 Provider 时复验来源。等待人员审批时不持有授权锁。Unix 受保护的启动帧必须能在当前管道中直接写入。管道忙或帧过大时拒绝提交，提交结果不确定时禁止重放。受限 Unix 作业使用 `ExecuteOnReady`。Provider 在创建进程前通过该作业的专用套接字请求确认。Core 在来源守卫内重新准入并等待创建回执，回执丢失则停用连接。Windows 缺少创建确认机制时拒绝依赖通道来源的启动。无此限制的启动沿用异步队列。
 
-Core requires a verified inbound receipt. Ordinary Bash rechecks the source at dispatch, on both sides of the approval wait, when inserting the session grant and at Provider submission. Authority locks are released during waits. On Unix a guarded launch frame must fit the pipe for immediate submission. A busy pipe or oversized frame stops submission. Do not replay an uncertain write. Process creation follows transport submission. Ordinary Windows launches still use an asynchronous queue.
+Core requires a verified inbound receipt. Ordinary Bash rechecks the source at dispatch, on both sides of the approval wait, when inserting the session grant and at Provider submission. Core releases authority locks while waiting for a human decision. On Unix a guarded launch frame must fit the pipe for immediate submission. A busy pipe or oversized frame stops submission. Do not replay an uncertain write. For restricted Unix jobs, `ExecuteOnReady` adds a per-job socket. The Provider requests confirmation immediately before process creation. Core rechecks the live source and retains the guard through the bounded creation acknowledgement. A lost acknowledgement retires the connection. Windows rejects launches requiring live channel confirmation. Other launches retain the asynchronous queue.
 
 [受控输入与验证范围 / Controlled input and coverage](../superpowers/runs/2026-12-14-shell-authority-live.md)
 

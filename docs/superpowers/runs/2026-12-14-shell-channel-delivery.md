@@ -15,7 +15,7 @@ The Feishu IPC queue carries a live revalidation callback. The writer checks it 
 ## 离线验证 / Offline verification
 
 - 在保留原 IPC 写入行为、仅接入调用入口的对照中，队列阻塞后撤销和部分写入后撤销两个用例均失败。修复后 Feishu IPC 库 10 项通过，两个竞态用例连续复跑 5 轮均通过。 / Both IPC race tests failed with the original writer behavior behind the new entry point. All 10 Feishu IPC library tests passed with the fix. The two race tests passed in five consecutive reruns.
-- 已编写 Core 定向用例，覆盖原生审批传输等待后撤销、旧卡片回复隔离，以及原始入站回执的有效送达、限流重试、撤销、同名替换和 admission 关闭。首次 Core 编译因宿主资源争用被停止，下方 Core 命令尚无定向运行结果。测试通道与 IPC 均使用本地假传输。 / Focused Core cases cover revocation during native approval delivery, isolation between old and fresh cards, and authenticated ingress for live delivery, rate-limit retry, revocation, same-name replacement and admission closure. The initial Core build was stopped during host resource contention. The focused Core test command below has no runtime result yet. Channel and IPC fixtures use local fake transports.
+- 已编写 Core 定向用例，覆盖原生审批传输等待后撤销、旧卡片回复隔离，以及原始入站回执的有效送达、限流重试、撤销、同名替换和 admission 关闭。首次 Core 编译因宿主资源争用被停止。后续 macOS 构建 `efe629ea28` 的通道套件逐名确认了下方三个用例通过。测试通道与 IPC 均使用本地假传输。 / Focused Core cases cover revocation during native approval delivery, isolation between old and fresh cards, and authenticated ingress for live delivery, rate-limit retry, revocation, same-name replacement and admission closure. The initial Core build was stopped during host resource contention. The subsequent macOS channel suite at `efe629ea28` passed all three named tests below. Channel and IPC fixtures use local fake transports.
 
 ```bash
 CARGO_NET_OFFLINE=true cargo test --locked -p aleph-feishu-provider-ipc
@@ -24,6 +24,10 @@ CARGO_NET_OFFLINE=true RUST_MIN_STACK=134217728 cargo test --locked -p alephcore
 
 ## 未覆盖边界 / Remaining boundaries
 
-普通在席 Bash 的工具结果仍通过专用守卫交给模型。模型后续生成的常规回复经过 `src/gateway/reply_emitter/emitter/bound.rs` 的入站回执与流式送达，尚无每条回复对 Shell 来源的绑定。独立后台完成由 `src/gateway/event_emitter/origin_fanout.rs` 携带来源。通用插件的 `PermissionRequest` 和 `Notification` observer 属于更早的独立分发路径。旧版持久队列里的纯文本审批缺少独立标记和实时来源，无法从普通消息准确识别，本轮未迁移清除。已交给 Feishu Provider 或 Telegram HTTP 客户端的请求如何在外部服务提交，需要超出本轮的调用端和服务端证据。本轮没有访问真实通道、账号凭据或外部 API。
+首次使用 Bash 后，这一轮的模型回复、流式快照和结束消息都携带同一来源。后台完成通知沿用原入站回执。受限审批只走带来源的请求器，不再向全局插件发送审批通知。参见[续办记录](2026-12-14-shell-authority-followup.md)。
 
-The live source still protects the ordinary attended Bash tool result when it reaches the model. The model's regular response uses ingress-bound delivery and streaming in `src/gateway/reply_emitter/emitter/bound.rs`. That reply has no Shell source binding. `src/gateway/event_emitter/origin_fanout.rs` carries the source for independent completions. Generic plugin observers for `PermissionRequest` and `Notification` run on an earlier, independent dispatch path. Legacy plain-text approvals in durable storage lack a marker and a live source, so this change leaves existing queue rows in place. Effects already submitted to the Feishu Provider or Telegram HTTP client require further client and service-side evidence to establish remote commitment. This run used no real channel, account credential or external API.
+Once Bash is used, subsequent model replies, snapshots and stream settlement for that turn carry the same source. Background completion retains the original receipt. Restricted approvals use the guarded requester without global plugin fan-out. See the [follow-up report](2026-12-14-shell-authority-followup.md).
+
+旧版持久队列中的纯文本审批缺少独立标记和实时来源，保留原记录。已交给 Feishu Provider 或 Telegram HTTP 客户端的请求，仍需调用端与服务端证据才能确认远端提交。本轮未向真实通道或外部 API 发送消息。
+
+Legacy plain-text approvals lack a marker and a live source. Existing durable rows remain in place. Requests handed to the Feishu Provider or Telegram HTTP client still need client and service evidence of remote commitment. This run sent no real channel messages or external API requests.
