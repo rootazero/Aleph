@@ -190,7 +190,7 @@ pub(super) async fn post_run(
     // ordinary one) in the same critical section as the claim, and hands that
     // origin back. A replaced goal is dropped without a run (its own post-run
     // hook continues it); an untrustworthy origin fails closed.
-    let directory = match crate::gateway::busy_queue::directory_binding(policy_meta) {
+    let directory = match crate::gateway::busy_queue::directory_binding(&policy_meta) {
         Ok(directory) => directory,
         Err(reason) => {
             warn!(session = %session, %reason, "goal pursuit: invalid directory binding");
