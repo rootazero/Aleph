@@ -1634,6 +1634,43 @@ mod tests {
         .unwrap();
         assert!(!allowed);
         assert!(!connection.closed.is_cancelled());
+        // A rejected job does not poison the generation. A later job with a
+        // fresh source can launch, but losing its acknowledgement is terminal.
+        for acknowledge in [true, false] {
+            let active = Arc::new(Source(AtomicBool::new(true)));
+            let next = SHELL_SUBMISSION
+                .scope(Some(active), submit(&connection, deadline, || Ok(())))
+                .await
+                .unwrap();
+            let frame = time::timeout_at(deadline, read_frame(&mut output))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(frame, Some(SandboxRequest::ExecuteOnReady { id, .. }) if id == next.id)
+            );
+            let fd = provider.receive(RecordKind::Spawn, next.id).unwrap();
+            tokio::task::spawn_blocking(move || {
+                use std::io::{Read, Write};
+                let mut peer = std::os::unix::net::UnixStream::from(std::os::fd::OwnedFd::from(fd));
+                assert!(aleph_sandbox_provider_ipc::workspace_fd::request_spawn(
+                    &mut peer,
+                    Duration::from_secs(1),
+                ));
+                if acknowledge {
+                    peer.write_all(b"D").unwrap();
+                    assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+                }
+            })
+            .await
+            .unwrap();
+            if !acknowledge {
+                time::timeout_at(deadline, connection.closed.cancelled())
+                    .await
+                    .expect("missing creation receipt must retire the connection");
+            }
+            assert_eq!(connection.closed.is_cancelled(), !acknowledge);
+        }
         assert_pending(Box::pin(frames.receive()).as_mut()).await;
         child.kill().await.unwrap();
     }
