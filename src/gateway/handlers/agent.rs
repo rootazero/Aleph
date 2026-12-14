@@ -1401,6 +1401,18 @@ pub async fn build_run_request_with_services(
             if !path.is_dir() {
                 return Err(format!("project_root is not a directory: {raw}").into());
             }
+            if personal {
+                // Pin the revision without inheriting or replacing the saved selection.
+                let turn = crate::projects::DirectoryBinding {
+                    revision: binding.revision,
+                    selection: None,
+                };
+                metadata.insert(
+                    crate::projects::DIRECTORY_KEY.into(),
+                    serde_json::to_string(&turn)
+                        .map_err(|_| "invalid session directory".to_owned())?,
+                );
+            }
             metadata.insert("project_root".to_string(), path.display().to_string());
             Some(crate::sandbox::context::ExecWorkspace::Directory(path))
         }
