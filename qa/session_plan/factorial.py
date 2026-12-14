@@ -310,6 +310,15 @@ def stages(path, saved, count, typed, stamp, force, *, warm=False, structured=Fa
     return dict(sums), dict(calls)
 
 
+def window(info, durations, audited):
+    require(info['audited'] is audited, 'Unexpected vocabulary audit')
+    counters = {k: info[k] for k in ('window_ns', 'window_calls', 'window_bytes')}
+    require(all(type(v) is int and v > 0 for v in counters.values()), 'Invalid replay window')
+    if durations:
+        require(durations['through'] >= counters['window_ns'], 'Window exceeds outer span')
+    return counters
+
+
 def check_cell(folder, req, usage, trace=True):
     store = folder/'store'
     info = json.loads((store/'summary.json').read_bytes())
@@ -350,6 +359,7 @@ def check_cell(folder, req, usage, trace=True):
     else:
         require(not (folder/'trace.txt').exists(), 'Unexpected stage log')
         durations, calls = {}, {}
+    durations.update(window(info, durations, req['audit']))
     return dict(shape=info, metrics=durations, calls=calls, process=usage)
 
 
@@ -468,20 +478,22 @@ def initialize(exe, out, base, spill):
     return seeds
 
 
-def logging_pairs(sha):
-    # Counters and clocks remain in both arms. Isolate the incremental cost of writing spans.
-    return [dict(item, trace=trace) for item in schedule('empty_hot', sha)
-            for trace in ((False, True) if item['group'] % 2 == 0 else (True, False))]
+def logging_pairs(sha, state='empty_hot'):
+    # Vary which arm goes first even within the same four-cell order.
+    rows = schedule(state, sha)
+    check_grid(rows, state, sha)
+    return [dict(item, trace=trace) for item in rows
+            for trace in ((False, True) if (item['group'] + item['group']//4) % 2 == 0 else (True, False))]
+
+
+def measured_request(item):
+    return dict(audit=False, warm=STATES[item['state']][1], force=item.get('force', False))
 
 
 def grid(seeds, controls):
     items = []
-    for state, (name, warm) in STATES.items():
-        sha = seeds[name][1]
-        rows = schedule(state, sha)
-        check_grid(rows, state, sha)
-        items.extend(rows)
-    items.extend(logging_pairs(seeds['empty'][1]))
+    for state, (name, _) in STATES.items():
+        items.extend(logging_pairs(seeds[name][1], state))
     for name in controls:
         for force in (False, True):
             for g in range(20):
@@ -497,7 +509,7 @@ def sample(exe, out, items, base, cells, controls, seeds):
     pids = set()
     for seq, item in enumerate(items):
         folder = out/f'{seq:05d}'
-        name, warm = STATES[item['state']]
+        name, _ = STATES[item['state']]
         seed, sha, sections = seeds[name]
         cell = item['cell']
         if 'contrast' in item:
@@ -506,8 +518,7 @@ def sample(exe, out, items, base, cells, controls, seeds):
         else:
             value, context = cells[cell], base
         trace = item.get('trace', True)
-        req = dict(context, receipt=value, audit=not sections and name != 'other' and 'trace' not in item, warm=warm,
-                   sections=sections, force=item.get('force', False))
+        req = dict(context, receipt=value, sections=sections, **measured_request(item))
         row = dict(seq=seq, item=item, request=digest(encode(req)))
         try:
             require(sha == item['db'], 'Seed mismatch')
@@ -577,10 +588,14 @@ def analyze(out, items):
         name = item.get('contrast')
         key = f"{name}-{int(item['force'])}" if name else item['state']
         cell = item['cell']
+        data = observations(row)
         if 'trace' in item:
-            key, cell = 'logging-'+cell, 'AB'[item['trace']]
+            logged = grouped.setdefault(f'logging-{key}-{cell}', [{} for _ in range(20)])
+            logged[item['group']]['AB'[item['trace']]] = data
+            if not item['trace']:
+                key = 'quiet-'+key
         group = grouped.setdefault(key, [{} for _ in range(20)])
-        group[item['group']][cell] = observations(row)
+        group[item['group']][cell] = data
     summary, sensitivity = {}, {}
     for key, groups in grouped.items():
         common = set.intersection(*(set(v) for g in groups for v in g.values()))
@@ -588,7 +603,7 @@ def analyze(out, items):
         sensitivity[key] = {}
         for metric in sorted(common):
             samples = [{c: data[metric] for c, data in g.items()} for g in groups]
-            if key in STATES:
+            if key.removeprefix('quiet-') in STATES:
                 summary[key][metric] = summarize(samples)
                 if not metric.endswith(('_allocated', '_allocs', '_exclusive')):
                     contrasts = [effects(s) for s in samples]
@@ -628,6 +643,13 @@ def main():
     require((pilot/'store/preview.txt').read_bytes() == expected.encode(), 'Different D11 recovery hint')
     save(out/'pilot.json', check)
     cells, controls = plan(out, base, receipt, spill, check['shape']['budget'])
+    # Vocabulary scans run only in separate validation processes.
+    for cell, value in cells.items():
+        if cell == 'D11':
+            continue  # Already checked by the pilot.
+        folder = out/('audit-'+cell)
+        req = dict(base, receipt=value, audit=True)
+        save(out/(cell+'.json'), check_cell(folder, req, invoke(exe, folder, req)))
     seeds = initialize(exe, out, base, spill)
     if args.smoke:
         dry_run(exe, out, cells, base, seeds, controls)

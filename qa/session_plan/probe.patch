@@ -528,10 +528,10 @@ index 0000000000..4346182dbd
 +}
 diff --git a/src/plan_probe/replay.rs b/src/plan_probe/replay.rs
 new file mode 100644
-index 0000000000..3078ed4e03
+index 0000000000..468af406ac
 --- /dev/null
 +++ b/src/plan_probe/replay.rs
-@@ -0,0 +1,331 @@
+@@ -0,0 +1,344 @@
 +//! One process per cell. No changes to a live protocol or persistent user data.
 +use super::span;
 +use crate::builtin_tools::ScratchpadOutput;
@@ -786,6 +786,10 @@ index 0000000000..3078ed4e03
 +    let receipt = &req["receipt"];
 +    let dto = receipt.get("snapshot").map(|_| output(receipt));
 +    let through = span("through", 0);
++    // Independent of trace output. Include child logging, exclude this span's flush.
++    let start = super::now();
++    let calls = super::CALLS.load(super::Relaxed);
++    let bytes = super::BYTES.load(super::Relaxed);
 +    let mut value = match dto.as_ref() {
 +        Some(d) => timed!("receipt_value", serde_json::to_value(d).unwrap()),
 +        None => receipt.clone(),
@@ -811,6 +815,9 @@ index 0000000000..3078ed4e03
 +        );
 +        (result.persisted_path.is_some(), result.text)
 +    };
++    let window_ns = u64::try_from(super::now() - start).unwrap();
++    let window_calls = super::CALLS.load(super::Relaxed) - calls;
++    let window_bytes = super::BYTES.load(super::Relaxed) - bytes;
 +    drop(through);
 +    let sizes: Vec<_> = [
 +        "index.db",
@@ -856,7 +863,13 @@ index 0000000000..3078ed4e03
 +            tokens.push(tokenizer(&db, &columns, tri, req["audit"] == true));
 +        }
 +    }
-+    let summary = json!({"pid":std::process::id(),"sqlite":rusqlite::version(),"tokens":tokens,"sizes":sizes,"columns":columns,"budget":budget,"gate_tokens":estimate_tokens_smart(model),"saved":saved,"reduced":original.is_some()});
++    let summary = json!({
++        "pid":std::process::id(), "sqlite":rusqlite::version(), "tokens":tokens,
++        "sizes":sizes, "columns":columns, "budget":budget,
++        "gate_tokens":estimate_tokens_smart(model), "saved":saved, "reduced":original.is_some(),
++        "window_ns":window_ns, "window_calls":window_calls, "window_bytes":window_bytes,
++        "audited":req["audit"] == true,
++    });
 +    fs::write(
 +        dir.join("summary.json"),
 +        serde_json::to_vec(&summary).unwrap(),
