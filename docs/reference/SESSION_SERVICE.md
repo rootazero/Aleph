@@ -101,25 +101,13 @@ on the session row and in `SessionMetadata.identity_meta.custom`:
 
 | fact | where |
 |---|---|
-| `session_mode` / `exec_tier` / `think_level` / `memory_mode` / `model_pin` / `project_root` | `identity_meta.custom[…]`, written by the `turn_*` resolvers and `sessions.patch` |
+| `session_mode` / `exec_tier` / `think_level` / `memory_mode` / `model_pin` | `identity_meta.custom[…]`, with validated settings in `sessions.patch` and model pinning via `select_model` |
+| `directory` / `project_root` | `identity_meta.custom["session_directory"]` and a legacy path hint. See [Session directory](#session-directory). / 会话绑定与兼容路径提示。 |
 | `model` / `model_provider` / `input_tokens` / `output_tokens` / `total_tokens` / `estimated_cost_usd` | the `sessions` row, accumulated per run when the run's `AssistantRunMeta` lands: `session_projector::fold_run_bill` folds the run's spend, then `SessionStore::stamp_and_bill_in_range` lands the stamp and the bill in one store operation (F10) — tokens from `session::usage_fold::run_usage_totals` over the run's `AssistantMessage.usage` (the meta carries NO token counters since T5a), dollars from the meta's `cost_usd` — or, for a finished run whose meta never landed, by the whole-session heal that synthesizes the stamp at boot (tokens only, never dollars). "Never landed" is read over the live rows PLUS the retired openers and metas (`SessionEventStore::load_retired_run_anchors`, consumed by `session_projector::collect_run_spans`): a `chat.rewind` / `session.truncate` / `/undo` whose cut retires a billed run's meta and closes it again with a `Cancelled` closer does not get that run synthesized and billed a second time (pinned by `a_rewind_inside_a_billed_run_does_not_bill_it_again`). The row is a face of the fold, not a second derivation; the row's dollars and its tokens therefore count different populations until per-call cost rides the message (Phase 2 F). |
 
-All of it has been durable for a long time; until 2026-08-11 **none of it was
-readable by a client attaching to a session by key**. `sessions.list` decoded
-three of the knobs inline (and not `think_level`), and `chat.history` decoded
-none — so a client that reopened a conversation painted the *install* defaults
-over one the run loop was still governing by its own stored values.
+[SessionSnapshot](../../shared/protocol/src/session_thread.rs) 由 Core 生成。`sessions.list` 通过 `list_snapshot` 读取持久化字段，避免遍历会话时访问每个目录。`chat.history` 通过 `snapshot_from_metadata` 为已有绑定补充目录状态。 / Core uses the same stored fields for both projections. The list avoids per-directory filesystem I/O. History adds the optional directory view for a bound session.
 
-`chat.history` now carries a `session` object typed by
-`aleph_protocol::SessionSnapshot`, built by the single decoder
-`gateway::session_snapshot::snapshot_from_metadata` that `sessions.list` also
-uses. It rides on this response, not a new method, for the reason the handler's
-own doc already gives for `active_run` and `plan`: they are **one snapshot**, a
-second call opens a window in which a client holds the transcript but not the
-settings that govern it, and the authorization is free (the handler has already
-resolved the metadata and passed `visibility::session_visible`).
-
-Contract rules for anything added to that snapshot:
+Contract rules for configurable session settings / 可配置的会话设置
 
 - **`None` means "follow the global default", never "off".** The server resolves
   globals per turn from live config; baking today's value into a snapshot would
@@ -131,6 +119,22 @@ Contract rules for anything added to that snapshot:
 - **A field with no client renderer is the defect, not a head start.**
 
 See [FEATURE_LOCATOR §5.23](FEATURE_LOCATOR.md).
+
+<a id="session-directory"></a>
+## 会话目录 / Session directory
+
+个人会话用 `sessions.directory` 查看和更改 Core 主机上的工作目录。Desktop IPC 与已配对的 Gateway 客户端使用[相同处理器](../../src/gateway/handlers/session/db_handlers/directory.rs)。默认目录来自 Agent 配置，通常为 `~/.aleph/workspaces/{agent_id}`。项目房间仍由 `projects.bind_workspace` 管理。 / Desktop IPC and paired Gateway clients use the same handler for personal sessions. Paths are local to the Core host. Agent configuration supplies the default. Rooms use their own binding.
+
+| 请求 / Action | 契约 / Contract |
+|---|---|
+| `inspect` | 传 `session_key`。返回修订号、状态及获准查看的路径。 / Send the session key. The [reply](../../shared/protocol/src/session_directory.rs) carries a revision, state and permitted paths. |
+| `switch`, `reset` | 传 `expected_revision`，切换另传绝对路径 `path`。冲突后核对当前选择。 / Supply the expected revision and an absolute path for a switch. On conflict, check the returned selection before retrying. |
+| `check_create`, `create` | 预检不创建目录。缺少末级时可返回一次性 `confirmation`，确认时带回原路径、会话和修订号。 / Preflight never creates a directory. Confirm one missing child using the offer, original path, session and revision. If creation succeeded and binding failed, inspect before choosing the existing folder. |
+
+- **生效范围 / Effect** — 无会话草稿用 `initial_directory` 首发。已有绑定在重连和重启后继续使用。请求的旧 `project_root` 仅覆盖当轮，历史字符串不会自动授予执行权。旧 `sessions.set_project_root` 复用同一更新路径。`sessions.patch` 不接受目录。 / A draft supplies the initial directory on its first send. A binding survives reconnects and restarts. A legacy request override lasts one turn. Historical hints confer no authority. The legacy setter shares the update path. The general patch RPC excludes directories.
+- **权限 / Access** — `restricted` 隐藏路径。已选目录失效时 `unavailable` 阻止依赖它的运行，需重选或重置。`sessions.directory.changed` 通知只携带会话键和修订信息，客户端收到后重新读取。 / Restricted callers receive no paths. An unavailable binding blocks dependent work until reselected or reset. Authorized clients refresh after a path-free change notification.
+- **资源 / Resources** — `cwd` 决定命令和文件工具的相对路径，`directory.project_root` 标识最近的 Git 工作树或独立目录。从根到当前目录按层读取 `CLAUDE.md`、`AGENTS.md`、`AGENT.md` 及兼容拼写 `claude.md`、`agent.md`。`AGENTS.override.md` 只覆盖同层。 / The CWD anchors commands and file operations. The project root identifies the nearest Git worktree or standalone folder. Instructions load from root to CWD. Overrides apply within a layer.
+- **扩展 / Extensions** — `.aleph`、`.agents`、`.agent`、`.claude` 和 `.Claude` 下发现 `skills/` 与 `plugins/`。项目插件需在 `plugins.toml` 中单独信任。选定工作树的个人记忆按 Agent 和用户隔离。 / These directories support local skills and plugins. Project plugins require explicit trust. Personal project memory is separate per agent, user and worktree.
 
 ## Consumer migration status
 
