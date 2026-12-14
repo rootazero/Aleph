@@ -1326,6 +1326,7 @@ where
                 // post-run decision — lazy token-baseline capture, in-flight
                 // dedupe, cap enforcement, iteration bump — is ONE atomic store
                 // call (`GoalStore::try_claim_continuation`).
+                let request = output.final_request(&request);
                 let owned_worktree = request
                     .workspace_override
                     .as_ref()

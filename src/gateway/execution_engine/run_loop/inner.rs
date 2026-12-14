@@ -732,26 +732,22 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 ));
             }
             let cwd = directory.selection.cwd.clone();
-            let workspace = crate::sandbox::context::ExecWorkspace::Directory(cwd.clone());
-            let fs = crate::tools::fs_scope::FsScope::for_run(&cwd, true);
-            let mut next = request.clone();
-            next.attachments.clear();
-            next.max_iterations_override = transition.remaining_iterations;
-            next.workspace_override = Some(workspace.clone());
-            next.metadata
-                .insert("project_root".into(), cwd.display().to_string());
-            next.metadata.insert(
-                crate::projects::DIRECTORY_KEY.into(),
-                serde_json::to_string(&binding)
-                    .map_err(|_| ExecutionError::Failed("invalid session directory".into()))?,
-            );
+            let next = {
+                let mut runs = self.active_runs.write().await;
+                let active = runs.get_mut(run_id).ok_or(ExecutionError::Cancelled)?;
+                output.start_directory_phase(
+                    active,
+                    request,
+                    &binding,
+                    transition.remaining_iterations,
+                )?
+            };
             // Rebuild every directory-dependent layer. No second authority is minted.
             *hooks =
-                super::PhaseHooks::prepare(extension_manager.as_deref(), Some(directory.clone()))
-                    .await?;
+                super::PhaseHooks::prepare(extension_manager.as_deref(), Some(directory)).await?;
             let phase = self.run_agent_phase(
                 run_id,
-                &next,
+                next,
                 agent,
                 emitter,
                 deadline,
@@ -760,7 +756,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 extension_manager,
                 hooks.executor.clone(),
                 hook_session_id,
-                output,
+                output.clone(),
                 chat_cancellation,
                 &mut state,
             );
@@ -770,14 +766,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 &next.metadata,
                 Box::pin(phase),
             );
-            let files = crate::tools::fs_scope::with_fs_scope(Some(fs), Box::pin(skills));
-            let exec = crate::sandbox::context::with_exec_workspace_binding(
-                Some(workspace),
-                Box::pin(files),
-            );
             scope(
                 turn.clone(),
-                crate::projects::with_run_directory(Some(cwd), Some(directory), Box::pin(exec)),
+                super::with_workspace_context(next, cwd, Some(binding), Box::pin(skills)),
             )
             .await
         }
