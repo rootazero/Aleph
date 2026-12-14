@@ -6,7 +6,24 @@ from measure_provider_updates import expected_versions, validate_cursor
 from webhook_provider_lifecycle import CHANNEL_SERVICE, validate_instances
 
 
+class ListCheck(unittest.IsolatedAsyncioTestCase):
+    async def test_list_duplicate(self):
+        from unittest.mock import AsyncMock
+
+        from webhook_provider_lifecycle import channel_ids
+
+        rpc = AsyncMock()
+        rpc.result.return_value = {"channels": [{"id": "one"}, {"id": "one"}]}
+        with self.assertRaises(ValueError):
+            await channel_ids(rpc)
+
+
 class Updates(unittest.TestCase):
+    def test_disjoint_intervals(self):
+        from measure_provider_updates import interval
+
+        self.assertNotEqual(interval("single", 100), interval("all", 0))
+
     def test_cursor(self):
         validate_cursor(0)
         for value in (None, -1, True, "0"):
@@ -48,6 +65,8 @@ class Updates(unittest.TestCase):
             ("descriptor", "id", "webhook"),
             ("descriptor", "kind", "Service"),
             ("descriptor", "revision", 0),
+            ("descriptor", "revision", True),
+            ("descriptor", "revision", 1.5),
             ("schema", "contract", "Other"),
         ]:
             bad = copy.deepcopy(row)

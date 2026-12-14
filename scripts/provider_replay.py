@@ -3,6 +3,7 @@
 import argparse
 import json
 import re
+from itertools import permutations
 from pathlib import Path
 
 MODES = ("noop", "equiv", "other", "route", "single", "all", "one", "multi")
@@ -168,6 +169,43 @@ def validate(row, diagnostic):
                     "cut",
                 )
 
+    if changed and not diagnostic:
+        # Plain writers have no commit stamps. Try both orders for two writers.
+        observations = [(batches.index(r["v"]), r["start"], r["mapped"]) for r in reads]
+
+        def feasible(order):
+            lower = 0
+            for cut, writer in enumerate(order):
+                lower = max(
+                    [lower, writer["start"]]
+                    + [start for batch, start, _ in observations if batch <= cut]
+                )
+                upper = min(
+                    [writer["end"]]
+                    + [end for batch, _, end in observations if batch > cut]
+                )
+                if lower >= upper:
+                    return False
+            return True
+
+        check(
+            any(feasible(order) for order in permutations(writes)), "publication order"
+        )
+
+
+def require_stages(trace, rebuilt, changed):
+    if changed:
+        check(trace.get("factory_ns", 0) > 0, "factory_ns")
+    keys = "handle_request handle_acquired prepare capture captured compared delta request acquired checked tree_request tree_acquired bound callback published tree_done release released notified"
+    if rebuilt:
+        keys += (
+            " factories prepared partition register gate gate_acquired stored cleaned"
+        )
+    if changed:
+        keys += " tree_checked"
+    for key in keys.split():
+        check(type(trace.get(key)) is int, f"missing stage {key}")
+
 
 def strict(row, expected, rev):
     n, mode, i = expected
@@ -176,6 +214,12 @@ def strict(row, expected, rev):
         "workload order",
     )
     check(row["pid"] > 0 and type(row["mount"]) is bool, "identity")
+    if not row["diag"]:
+        frames = [row["before"], row["after"], *row["reads"], *row["writes"]]
+        check(
+            all(f.get("trace") == {} and not f.get("waits") for f in frames),
+            "plain trace",
+        )
     validate(row, row["diag"])
     for r in row["reads"]:
         check(
@@ -188,7 +232,12 @@ def strict(row, expected, rev):
             check("request" in t and t["sorted"] <= r["mapped"], "mapped response")
             cursor = r["start"]
             waits = r["waits"]
-            check(any(k == "entry" for k, _, _ in waits), "missing early lookup")
+            kinds = (
+                ["entry", "tree", "tree", "tree", "entry", "entry", "tree"]
+                if row["mount"]
+                else ["entry"]
+            )
+            check([k for k, _, _ in waits] == kinds, "mount waits")
             for kind, lo, hi in waits:
                 check(
                     kind in ("entry", "tree") and cursor <= lo <= hi <= r["mapped"],
@@ -209,6 +258,7 @@ def strict(row, expected, rev):
         if row["diag"]:
             t = w["trace"]
             rebuilt = mode not in ("noop", "other", "equiv")
+            require_stages(t, rebuilt, row["changed"])
             check(
                 t["input_rows"] == n and t["retained"] == n + 9 - row["changed"],
                 "retained count",
