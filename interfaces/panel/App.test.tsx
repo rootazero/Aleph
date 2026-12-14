@@ -320,7 +320,7 @@ test("desktop update confirms once, returns focus and preserves a settings draft
   expect(installs()).toEqual([{ revision: 7 }, { revision: 9 }]);
 });
 
-for (const scenario of ["disconnect first", "failure first", "different endpoint", "different subject", "discard", "no install"]) {
+for (const scenario of ["disconnect first", "failure first", "withdrawn", "replaced", "different endpoint", "different subject", "discard", "no install"]) {
   test(`desktop update protects the embedding draft on reconnect: ${scenario}`, async () => {
     const provider = { ...desktopEmbeddingProvider };
     const app = await openPanel({ width: 1320, host: { handlers: {
@@ -333,37 +333,61 @@ for (const scenario of ["disconnect first", "failure first", "different endpoint
       await app.press("label:Settings page: Embedding");
       await app.waitFor(field);
     };
+    const reconnect = async (target = CONNECTED) => {
+      await app.host.send("aleph.connection", target);
+      await app.waitFor("Connected");
+      await openEmbedding();
+    };
+    const disconnect = () => app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
     await openEmbedding();
     await app.type(field, ", draft");
     await app.type("label:Embedding API key", "unsaved-key");
     const fail = () => app.host.send("aleph.update.changed", { ...desktopOffer, state: "failed", revision: 9 });
-    if (scenario !== "no install") {
+    const endedFirst = scenario === "failure first" || scenario === "withdrawn" || scenario === "replaced";
+    if (scenario === "no install") {
+      await app.host.send("aleph.update.changed", { ...desktopOffer, state: "failed", revision: 6 });
+    } else {
       await app.host.send("aleph.update.changed", { ...desktopOffer, state: "installing", revision: 8 });
       if (scenario === "failure first") await fail();
+      if (scenario === "withdrawn") await app.host.send("aleph.update.changed", { state: "idle", revision: 9 });
+      if (scenario === "replaced") await app.host.send("aleph.update.changed", { ...desktopOffer, version: "2.1.0", revision: 9 });
       if (scenario === "discard") {
         await app.press("label:Settings page: Model providers");
         await app.press("Discard changes");
       }
     }
-    await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+    await disconnect();
     expect(app.shows(field)).toBe(false);
-    if (scenario !== "no install" && scenario !== "failure first") await fail();
+    if (scenario !== "no install" && !endedFirst) await fail();
     provider.name = "Updated elsewhere";
     const target = scenario === "different endpoint" ? { ...CONNECTED, endpoint: "https://second.test" }
       : scenario === "different subject" ? { ...CONNECTED, subject: "another-member" } : CONNECTED;
-    await app.host.send("aleph.connection", target);
-    await app.waitFor("Connected");
-    await openEmbedding();
-    const recover = scenario === "disconnect first" || scenario === "failure first";
+    await reconnect(target);
+    const recover = scenario === "disconnect first" || endedFirst;
     expect(app.value(field)).toBe(recover ? "saved, draft" : "saved");
     expect(app.value("label:Embedding API key")).toBe("");
     expect(app.value("label:Embedding provider name")).toBe("Updated elsewhere");
     expect(app.enabled("Save embedding provider")).toBe(recover);
+    if (target !== CONNECTED) {
+      await reconnect();
+      expect(app.value(field)).toBe("saved");
+    }
+    if (scenario === "disconnect first") {
+      await app.host.send("aleph.update.changed", { ...desktopOffer, state: "installing", revision: 10 });
+      await disconnect();
+      await app.host.send("aleph.update.changed", { ...desktopOffer, state: "failed", revision: 11 });
+      await reconnect();
+      expect(app.value(field)).toBe("saved, draft");
+    }
     if (recover) {
       await app.press("label:Settings page: Model providers");
       await app.press("Discard changes");
       await app.press("label:Settings page: Embedding");
       await app.waitFor(field);
+      expect(app.value(field)).toBe("saved");
+      await app.type(field, ", unrelated");
+      await disconnect();
+      await reconnect();
       expect(app.value(field)).toBe("saved");
     }
   });
