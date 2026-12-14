@@ -237,3 +237,31 @@ A subsequent retry through the existing pinned host alias and reviewed deploymen
 本地证据保存在以下目录。 / Local evidence is in `target/shell43-cancel-phase-6bbd/followup-50d533/` including `native-desktop.log`, `launcher35.log`, `native-probe.cs`, `native-probe.log`, `native-probe.exit` and `*.libtest.log`.
 
 清理后独立查询确认本轮进程为 0、任务和目录均不存在，磁盘可用 5,122,412,544 字节。 / An independent check after cleanup found no matching processes, scheduled tasks or directory and 5,122,412,544 bytes available. See `target/shell-evidence/verify36w.log`.
+
+## 2026-12-14 RDP 前提复核 / RDP prerequisite check
+
+在 `codex/shell-win43-rdp` 基线 `9fdc9c0fec` 核对了现有回执。历史 Session 0 样本的 Git 退出码是 `0xC0000142`。延长读取的交互样本收到 Provider 握手，随后服务端报告 `Git sandbox job cleanup is unconfirmed`，客户端得到 `UnexpectedEof`。较新的非提权控制台严格运行 0/6，独立观察在 97.421 秒收到 `Hello` 后关闭 stdin，未发送 `Configure`。另有启动器用例在 libtest 中通过，外层返回 212。事后查无残留证明当时检查时资源已消失，作业终态仍缺独立回执。 [历史桌面对照](2026-12-13-shell-pve-replay.md#windows-桌面对照--windows-desktop-comparison) · [续办汇总](2026-12-14-shell-authority-followup.md#windows-作业--windows-jobs)
+
+The existing receipts were reviewed on `codex/shell-win43-rdp` at baseline `9fdc9c0fec`. The historical Session 0 Git sample exited with `0xC0000142`. The interactive sample with the extended read received the Provider handshake, followed by server-side `Git sandbox job cleanup is unconfirmed` and client-side `UnexpectedEof`. The newer unelevated console run passed zero of six strict cases. The separate observer received `Hello` after 97.421 seconds and closed stdin before sending `Configure`. Another launcher case passed inside libtest and returned 212 from its outer driver. The later cleanup check confirms absence at the time of that check. Independent job terminal evidence remains missing. [Historical desktop comparison](2026-12-13-shell-pve-replay.md#windows-桌面对照--windows-desktop-comparison) · [Follow-up summary](2026-12-14-shell-authority-followup.md#windows-作业--windows-jobs)
+
+[前提探针](../../../qa/sandbox/windows_rdp_preflight.py)只对固定 `Windows-test` 别名发起非交互 SSH。PowerShell 通过 UTF-16LE `-EncodedCommand` 查询 `qwinsta`、采样时刻、观察进程会话号和系统盘可用字节。JSON 仅保留 `zou` 的会话号、传输候选和状态。成功解析快照返回 0，传输、查询或解析失败返回 2。`rdp_candidate` 来自唯一活动 `zou` 行的 `rdp-tcp#` 会话名。所有回执均为 `verified_interactive_context=false`。账户身份、令牌提权、输入桌面、前台窗口归属和可信用户授权需在实际桌面独立确认。探针按英文 `qwinsta` 状态解析，遇到未知格式或状态即返回无效快照。
+
+The [prerequisite probe](../../../qa/sandbox/windows_rdp_preflight.py) uses non-interactive SSH to the pinned `Windows-test` alias. Its UTF-16LE `-EncodedCommand` observes `qwinsta`, observation time, the observer process session and free system-drive bytes. The JSON keeps only `zou` session IDs, transport candidates and states. Exit 0 indicates a parsed snapshot. Exit 2 indicates a transport, query or parsing failure. `rdp_candidate` comes from the `rdp-tcp#` session name on the single active `zou` row. Every receipt has `verified_interactive_context=false`. Account identity, token elevation, input desktop, foreground ownership and trusted user authorization require independent confirmation in the actual desktop. The parser recognizes English `qwinsta` states and treats unfamiliar formats or states as an invalid snapshot.
+
+```bash
+python3 -B -m unittest discover -s qa/sandbox -p 'test_windows_rdp_preflight.py' -v
+python3 -B -m unittest discover -s qa/sandbox -p 'test_*.py'
+python3 -B qa/sandbox/windows_rdp_preflight.py
+```
+
+| 本轮证据 / Current evidence | 结果 / Result |
+| --- | --- |
+| macOS 定向回归 / Focused macOS regressions | 7 通过。覆盖控制台、断线、未知或多活动会话、有效但未验证的 RDP 候选、无效输入、底层查询失败和 SSH 故障。 / 7 passed. Covers console, disconnected, unknown or multiple active sessions, an unverified RDP candidate, invalid input, underlying query failures and SSH failures. |
+| macOS Sandbox QA | 85 项，83 通过、2 跳过。 / 85 cases, 83 passed and 2 skipped. |
+| Windows-test `2026-12-14T09:09:18.417325Z` | SSH 返回 255，探针返回 2，无会话快照。 / SSH exited 255 and the probe exited 2 with no session snapshot. |
+| Windows-test `2026-12-14T09:09:43.703762Z` | SSH 返回 255，报告 `connection_reset`。探针返回 2，无会话快照。 / SSH exited 255 with `connection_reset`. The probe exited 2 with no session snapshot. |
+| Windows-test `2026-12-14T09:11:28.241510Z` | 达到本地 SSH 等待上限 30 秒。探针返回 2，无会话快照。 / The local 30-second SSH wait expired. The probe exited 2 with no session snapshot. |
+
+本轮 #43 仍未达到可信 RDP 终态。当前会话、令牌和磁盘数据均未取得。交互任务、Windows 构建和 Git 执行次数均为 0。生产 Windows 仍只公布 Foreground 和 ControlledShell。真实桌面验证需要将 `Hello`、`Configure`/`Configured`、作业启动与取消、两路 EOF、单一终态、Job 清空和外层进程退出逐项关联，才能证明本次作业独立收束。原始预检 JSON 与 QA 日志保存在本工作树 `target/qa-shell43/`。
+
+The trusted RDP terminal result for #43 is still open. Current session, token and disk data were unavailable. This run launched zero interactive tasks, Windows builds or Git executions. Production Windows advertises Foreground and ControlledShell. A trusted desktop replay needs to correlate `Hello`, `Configure`/`Configured`, job launch and cancellation, both EOFs, a single terminal receipt, an empty Job and the outer process exit to independently prove completion. Raw preflight JSON and the QA log are under `target/qa-shell43/` in this worktree.
