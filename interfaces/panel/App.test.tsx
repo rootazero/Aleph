@@ -277,11 +277,12 @@ test("Dashboard disconnect uses the current Host and can reconnect", async () =>
 
 const desktopOffer = { state: "available", revision: 7, version: "2.0.0" };
 
+const desktopEmbeddingProvider = { id: "ollama", name: "Ollama", preset: "ollama", models: ["saved"],
+  api_base: "http://localhost:11434/v1", dimensions: 3, enabled: true, is_active: true };
+
 test("desktop update confirms once, returns focus and preserves a settings draft on failure", async () => {
-  const provider = { id: "ollama", name: "Ollama", preset: "ollama", models: ["saved"],
-    api_base: "http://localhost:11434/v1", dimensions: 3, enabled: true, is_active: true };
   const app = await openPanel({ width: 1320, host: { handlers: {
-    ...gateway({ "embedding_providers.list": () => [provider] }),
+    ...gateway({ "embedding_providers.list": () => [desktopEmbeddingProvider] }),
     "aleph.updateStatus": () => ({ state: "idle", revision: 0 }),
     "aleph.updateInstall": () => ({ ...desktopOffer, state: "installing", revision: 8 }),
   } } });
@@ -318,6 +319,55 @@ test("desktop update confirms once, returns focus and preserves a settings draft
   await app.press("Update and restart");
   expect(installs()).toEqual([{ revision: 7 }, { revision: 9 }]);
 });
+
+for (const scenario of ["disconnect first", "failure first", "different endpoint", "different subject", "discard", "no install"]) {
+  test(`desktop update protects the embedding draft on reconnect: ${scenario}`, async () => {
+    const provider = { ...desktopEmbeddingProvider };
+    const app = await openPanel({ width: 1320, host: { handlers: {
+      ...gateway({ "embedding_providers.list": () => [provider] }),
+      "aleph.updateStatus": () => desktopOffer,
+    } } });
+    const field = "label:Embedding provider models";
+    const openEmbedding = async () => {
+      await app.press("label:Settings");
+      await app.press("label:Settings page: Embedding");
+      await app.waitFor(field);
+    };
+    await openEmbedding();
+    await app.type(field, ", draft");
+    await app.type("label:Embedding API key", "unsaved-key");
+    const fail = () => app.host.send("aleph.update.changed", { ...desktopOffer, state: "failed", revision: 9 });
+    if (scenario !== "no install") {
+      await app.host.send("aleph.update.changed", { ...desktopOffer, state: "installing", revision: 8 });
+      if (scenario === "failure first") await fail();
+      if (scenario === "discard") {
+        await app.press("label:Settings page: Model providers");
+        await app.press("Discard changes");
+      }
+    }
+    await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+    expect(app.shows(field)).toBe(false);
+    if (scenario !== "no install" && scenario !== "failure first") await fail();
+    provider.name = "Updated elsewhere";
+    const target = scenario === "different endpoint" ? { ...CONNECTED, endpoint: "https://second.test" }
+      : scenario === "different subject" ? { ...CONNECTED, subject: "another-member" } : CONNECTED;
+    await app.host.send("aleph.connection", target);
+    await app.waitFor("Connected");
+    await openEmbedding();
+    const recover = scenario === "disconnect first" || scenario === "failure first";
+    expect(app.value(field)).toBe(recover ? "saved, draft" : "saved");
+    expect(app.value("label:Embedding API key")).toBe("");
+    expect(app.value("label:Embedding provider name")).toBe("Updated elsewhere");
+    expect(app.enabled("Save embedding provider")).toBe(recover);
+    if (recover) {
+      await app.press("label:Settings page: Model providers");
+      await app.press("Discard changes");
+      await app.press("label:Settings page: Embedding");
+      await app.waitFor(field);
+      expect(app.value(field)).toBe("saved");
+    }
+  });
+}
 
 test("desktop update ignores invalid and stale statuses and invalidates an open confirmation", async () => {
   const app = await openPanel({ host: { handlers: { ...gateway(), "aleph.updateStatus": () => desktopOffer } } });
