@@ -208,6 +208,23 @@ fn boot_falls_through_invalid_choices_and_collects_warnings() {
 }
 
 #[test]
+fn missing_saved_theme_is_retried_after_repair_without_overriding_a_valid_environment() {
+    let root = tempfile::tempdir().unwrap();
+    let boot = boot_at(root.path(), None, Some("linen"), true);
+    assert_eq!(boot.applied_revision(7), 0);
+    let env = boot_at(root.path(), Some("tide"), Some("linen"), true);
+    assert_eq!(env.applied_revision(7), 7);
+    custom(
+        root.path(),
+        "linen",
+        r#"{"schemaVersion":1,"name":"linen","extends":"paper"}"#,
+    );
+    let repaired = boot_at(root.path(), None, Some("linen"), true);
+    assert_eq!(repaired.palette.name(), "linen");
+    assert_eq!(repaired.applied_revision(7), 7);
+}
+
+#[test]
 fn valid_legacy_theme_survives_a_failed_migration() {
     let root = tempfile::tempdir().unwrap();
     fs::write(root.path().join("tui-theme"), "jade").unwrap();

@@ -89,3 +89,67 @@ fn theme_picker_renders_choices_and_local_feedback_above_composer() {
     assert!(buffer.content.iter().any(|cell| cell.fg == theme().heading));
     assert_eq!(state.messages.len(), 0);
 }
+
+#[test]
+fn config_is_local_in_every_input_route() {
+    for input in [
+        "/config",
+        "/config fond tui family JetBrains Mono",
+        "/config font tui size 99",
+        "/theme list",
+    ] {
+        for run in [None, Some("running".to_string())] {
+            let mut state = AppState::new("appearance".into(), "model".into());
+            state.current_run = run.clone();
+            let before = state.messages.len();
+            let mut draft = TextArea::default();
+            draft.insert_str(input);
+            let action = keys::handle_terminal_event(
+                &mut state,
+                &mut draft,
+                &TermEvent::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            );
+            assert!(
+                matches!(action, Action::LocalCommand(_)),
+                "{input} must stay local"
+            );
+            assert_eq!(state.messages.len(), before);
+            assert_eq!(state.current_run, run);
+            assert!(state.send_history.is_empty());
+        }
+    }
+    assert!(matches!(
+        super::slash::parse_input("/configuration"),
+        super::slash::ParsedInput::Gateway(_)
+    ));
+}
+
+#[test]
+fn nested_picker_returns_a_scoped_command_without_touching_the_draft() {
+    use super::config_picker::{open, Browse};
+    let mut state = AppState::new("picker".into(), "model".into());
+    let mut draft = TextArea::default();
+    draft.insert_str("unfinished draft");
+    open(&mut state, Browse::Root);
+    let mut key = |code| {
+        keys::handle_terminal_event(
+            &mut state,
+            &mut draft,
+            &TermEvent::Key(KeyEvent::new(code, KeyModifiers::NONE)),
+        )
+    };
+    key(KeyCode::Enter);
+    key(KeyCode::Down);
+    key(KeyCode::Enter);
+    key(KeyCode::Down);
+    key(KeyCode::Enter);
+    key(KeyCode::Char('2'));
+    key(KeyCode::Char('9'));
+    key(KeyCode::Backspace);
+    key(KeyCode::Char('1'));
+    assert!(
+        matches!(key(KeyCode::Enter), Action::LocalCommand(super::slash::LocalCommand::Config(s)) if s == "/config font tui size 21")
+    );
+    assert!(state.theme_picker.is_none());
+    assert_eq!(draft.lines(), &["unfinished draft"]);
+}
