@@ -41,6 +41,7 @@ pub trait WriteAdmission: Send + Sync {
 struct GuardedWrite {
     request_id: RequestId,
     admission: Arc<dyn WriteAdmission>,
+    cancelled: CancellationToken,
 }
 
 struct Write {
@@ -259,13 +260,16 @@ struct CallGuard<'a> {
     shared: &'a Shared,
     id: RequestId,
     status: Arc<AtomicU8>,
-    guarded: bool,
+    writer_cancellation: Option<CancellationToken>,
 }
 
 impl CallGuard<'_> {
     fn failure(&self) -> CallError {
         // A guarded write keeps its first-byte classification under this lock.
-        let _state = self.guarded.then(|| self.shared.state.lock().unwrap());
+        let _state = self
+            .writer_cancellation
+            .as_ref()
+            .map(|_| self.shared.state.lock().unwrap());
         // Only the writer may cross the boundary from QUEUED to WRITING.
         // A cancelled queue entry stays cancelled even if dequeued later.
         if self
@@ -283,7 +287,11 @@ impl CallGuard<'_> {
 impl Drop for CallGuard<'_> {
     fn drop(&mut self) {
         self.failure();
-        self.shared.state.lock().unwrap().pending.remove(&self.id);
+        let mut state = self.shared.state.lock().unwrap();
+        state.pending.remove(&self.id);
+        if let Some(cancelled) = &self.writer_cancellation {
+            cancelled.cancel();
+        }
     }
 }
 
@@ -445,11 +453,16 @@ impl Duplex {
             );
             id
         };
-        let guard = CallGuard {
+        let guarded = admission.map(|admission| GuardedWrite {
+            request_id: id,
+            admission,
+            cancelled: CancellationToken::new(),
+        });
+        let mut guard = CallGuard {
             shared,
             id,
             status: status.clone(),
-            guarded: admission.is_some(),
+            writer_cancellation: guarded.as_ref().map(|write| write.cancelled.clone()),
         };
         let bytes = shared.encode(id, body).map_err(|_| CallError::Unwritten)?;
         queue
@@ -458,14 +471,14 @@ impl Duplex {
                 status: Some(status),
                 deadline: Some(deadline),
                 flushed: None,
-                guarded: admission.map(|admission| GuardedWrite {
-                    request_id: id,
-                    admission,
-                }),
+                guarded,
             })
             .map_err(|_| CallError::Unwritten)?;
         match timeout_at(deadline, wait).await {
-            Ok(Ok(body)) => Ok(body),
+            Ok(Ok(body)) => {
+                guard.writer_cancellation.take();
+                Ok(body)
+            }
             _ => Err(guard.failure()),
         }
     }
@@ -591,7 +604,20 @@ async fn write_loop(
         // after the write deadline also avoids resuming a partial frame.
         let operation = async {
             match &write.guarded {
-                Some(guarded) => write_guarded(&mut writer, &write, guarded, &shared).await,
+                Some(guarded) => tokio::select! {
+                    biased;
+                    // Wake promptly when the caller leaves a parked write or flush.
+                    _ = guarded.cancelled.cancelled() => {
+                        if write.status.as_ref().expect("guarded call has write status")
+                            .load(Ordering::Acquire) == WRITING
+                        {
+                            Err(io::Error::other("Feishu write was cancelled after submission began"))
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    result = write_guarded(&mut writer, &write, guarded, &shared) => result,
+                },
                 None => write_bytes(&mut writer, &write).await,
             }
         };
@@ -662,6 +688,7 @@ async fn write_guarded(
             guarded.admission.submit(Box::new(|| {
                 let state = shared.state.lock().unwrap();
                 if state.closed
+                    || guarded.cancelled.is_cancelled()
                     || !state.pending.contains_key(&guarded.request_id)
                     || status.load(Ordering::Acquire) == ABANDONED
                     || write
@@ -696,7 +723,7 @@ async fn write_guarded(
             None => {
                 return Err(io::Error::other(
                     "Feishu write authorization ended after partial submission",
-                ))
+                ));
             }
         }
     }
@@ -705,7 +732,10 @@ async fn write_guarded(
             "Feishu write authorization ended before flush",
         )));
         guarded.admission.submit(Box::new(|| {
-            outcome = Pin::new(&mut *writer).poll_flush(cx);
+            let state = shared.state.lock().unwrap();
+            if !state.closed && !guarded.cancelled.is_cancelled() {
+                outcome = Pin::new(&mut *writer).poll_flush(cx);
+            }
         }));
         outcome
     })
