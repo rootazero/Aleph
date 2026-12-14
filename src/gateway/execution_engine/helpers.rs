@@ -98,6 +98,80 @@ pub(crate) struct RunOutput {
     pub(super) compaction: std::sync::OnceLock<CompactionTarget>,
     pub(super) directory_turn:
         std::sync::OnceLock<Arc<crate::tools::directory_transition::DirectoryTurn>>,
+    switched_request: std::sync::OnceLock<super::RunRequest>,
+}
+
+impl RunOutput {
+    /// Only a verified model transition changes this run. A manual selection
+    /// in the session store belongs to a later turn.
+    pub(super) fn start_directory_phase(
+        &self,
+        active: &mut super::ActiveRun,
+        initial: &super::RunRequest,
+        binding: &crate::projects::DirectoryBinding,
+        remaining_iterations: Option<u32>,
+    ) -> Result<&super::RunRequest, ExecutionError> {
+        let invalid = || ExecutionError::Failed("invalid session directory transition".into());
+        let cwd = &binding.selection.as_ref().ok_or_else(invalid)?.cwd;
+        if active.owned_worktree || active.request.session_key != initial.session_key {
+            return Err(invalid());
+        }
+        let mut next = initial.clone();
+        next.attachments.clear();
+        next.max_iterations_override = remaining_iterations;
+        next.workspace_override = Some(crate::sandbox::context::ExecWorkspace::Directory(
+            cwd.clone(),
+        ));
+        next.metadata
+            .insert("project_root".into(), cwd.display().to_string());
+        next.metadata.insert(
+            crate::projects::DIRECTORY_KEY.into(),
+            serde_json::to_string(binding).map_err(|_| invalid())?,
+        );
+        self.switched_request.set(next).map_err(|_| invalid())?;
+        let next = self.switched_request.get().ok_or_else(invalid)?;
+        active.request = next.clone();
+        Ok(next)
+    }
+
+    pub(super) fn final_request<'a>(
+        &'a self,
+        initial: &'a super::RunRequest,
+    ) -> &'a super::RunRequest {
+        self.switched_request.get().unwrap_or(initial)
+    }
+}
+
+#[cfg(test)]
+pub(crate) async fn assert_selected_run(
+    request: &super::RunRequest,
+    expected: &crate::projects::DirectoryBinding,
+) {
+    use crate::memory::project_scope::{project_memory_id, session_write_id};
+    let selected = expected.selection.as_ref().unwrap();
+    let directory = crate::gateway::busy_queue::validated_directory(request).unwrap();
+    assert_eq!(directory.as_ref(), Some(expected));
+    super::run_loop::with_workspace_context(
+        request,
+        request.workspace_path().unwrap().to_owned(),
+        directory,
+        async {
+            assert_eq!(
+                crate::sandbox::context::current_exec_workspace().as_ref(),
+                Some(&selected.cwd)
+            );
+            assert_eq!(
+                crate::tools::fs_scope::current().unwrap().base,
+                selected.cwd
+            );
+            assert_eq!(crate::projects::current_binding().as_ref(), Some(expected));
+            assert_eq!(
+                session_write_id("main", false, None),
+                project_memory_id("main", None, &selected.project_root)
+            );
+        },
+    )
+    .await;
 }
 
 #[derive(Clone)]
