@@ -169,6 +169,17 @@ impl LocalService {
         self
     }
 
+    #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
+    pub(crate) async fn watch_launch(&self, owner: tokio_util::sync::CancellationToken) {
+        while self.owns_child() {
+            tokio::select! {
+                _ = owner.cancelled() => return,
+                _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
+            }
+        }
+        owner.cancel();
+    }
+
     pub(crate) fn owns_child(&self) -> bool {
         (self.ownership)()
     }
@@ -365,6 +376,20 @@ mod tests {
             outcome.recv_timeout(Duration::from_secs(5)).unwrap(),
             Err("shutdown failed".into())
         );
+    }
+
+    #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
+    #[tokio::test]
+    async fn losing_an_owned_core_retires_the_parked_menu_without_a_click() {
+        use std::time::Duration;
+        use tokio_util::sync::CancellationToken;
+        let owner = CancellationToken::new();
+        let service = LocalService::new(Box::new(|| Ok(true)), Box::new(|| Ok(true)))
+            .with_ownership(|| false);
+        tokio::time::timeout(Duration::from_secs(2), service.watch_launch(owner.clone()))
+            .await
+            .expect("dead child left an idle menu");
+        assert!(owner.is_cancelled());
     }
 
     #[test]
