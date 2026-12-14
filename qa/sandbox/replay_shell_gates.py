@@ -38,6 +38,8 @@ def gates():
     ]
     output['nsh.log'] = [
         'local_service::tests::a_failed_probe_disables_restart_but_does_not_retire_the_same_live_child',
+        'local_service::tests::a_queued_restart_waits_for_the_status_reader_after_hello',
+        'shell_operator::tests::protected_store_recovery_requires_a_new_explicit_exchange',
         'local_service::tests::a_pending_readiness_check_does_not_retire_the_live_launch',
         'local_service::tests::losing_an_owned_core_retires_the_parked_menu_without_a_click',
         'shell_operator::tests::leaving_during_reopen_cancels_before_loading_the_local_credential',
