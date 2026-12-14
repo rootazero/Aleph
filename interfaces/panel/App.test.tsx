@@ -15526,6 +15526,8 @@ test("desktop composer directory asks Core to confirm a new folder from the sess
   expect(rpcParams(app, "projects.create_blank")).toHaveLength(0);
   const target = { session_key: "s-1", path: "C:\\work\\New folder", expected_revision: 3 };
   expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({ ...target, action: "check_create" });
+  expect(app.shows("Create this folder on the Core host?")).toBe(true);
+  expect(app.shows("Folder not found. Check the path on the Core host.")).toBe(false);
   await app.press("Confirm create folder");
   expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({ ...target, action: "create", confirmation: "grant" });
   expect(app.value("label:Message")).toBe("Keep this draft");
