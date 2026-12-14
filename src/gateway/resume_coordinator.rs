@@ -3450,6 +3450,7 @@ mod tests {
             session_mode: Some("code".to_string()),
             mode_route_reason: None,
             human_turn_id: None,
+            memory_partition: None,
             think_level: Some("high".to_string()),
             memory_mode: Some("off".to_string()),
             model: model.map(str::to_string),

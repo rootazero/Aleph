@@ -452,6 +452,9 @@ pub struct SessionSnapshot {
     /// User-chosen working directory, if the conversation was scoped to one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_root: Option<String>,
+    /// Validated directory state. Older servers only expose the historical hint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<crate::SessionDirectory>,
 
     /// User-facing label, if set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -854,6 +857,19 @@ mod last_run_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn directory_restricted_snapshot_has_no_path() {
+        let snap: super::SessionSnapshot = serde_json::from_value(serde_json::json!({
+            "session_key":"agent:main:main", "directory":{"state":"restricted","revision":4}
+        }))
+        .unwrap();
+        let value = serde_json::to_value(snap).unwrap();
+        assert_eq!(value["directory"]["revision"], 4);
+        assert_eq!(value["directory"]["state"], "restricted");
+        assert!(value["directory"].get("cwd").is_none());
+        assert!(value.get("project_root").is_none());
+    }
+
     use super::*;
 
     #[test]

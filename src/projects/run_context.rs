@@ -22,6 +22,7 @@ use std::path::PathBuf;
 
 tokio::task_local! {
     static CURRENT_PROJECT_ROOT: Option<PathBuf>;
+    static DIRECTORY: Option<super::RunDirectory>;
 }
 
 /// Run `fut` with the given project root visible to [`current`] for the
@@ -31,7 +32,21 @@ pub async fn with_project_root<F, T>(root: Option<PathBuf>, fut: F) -> T
 where
     F: std::future::Future<Output = T>,
 {
-    CURRENT_PROJECT_ROOT.scope(root, fut).await
+    with_run_directory(root, None, fut).await
+}
+
+pub async fn with_run_directory<F: std::future::Future>(
+    root: Option<PathBuf>,
+    directory: Option<super::RunDirectory>,
+    fut: F,
+) -> F::Output {
+    CURRENT_PROJECT_ROOT
+        .scope(root, DIRECTORY.scope(directory, fut))
+        .await
+}
+
+pub fn current_directory() -> Option<super::RunDirectory> {
+    DIRECTORY.try_with(Clone::clone).ok().flatten()
 }
 
 /// Read the active project root, if any. Returns `None` outside a
