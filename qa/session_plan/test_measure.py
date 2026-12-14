@@ -82,6 +82,31 @@ class PairedMeasurements(unittest.TestCase):
         self.assertEqual(outside['unlinked'], 'outside')
         self.assertEqual(linked['request'], 'b')
 
+    def test_matched_prefix_checks_identity_and_bytes(self):
+        from run import matched_prefix, sample_input
+        key = 'agent:main:pre0000'
+        stamp = '2026-12-14T05:44:38.024+00:00'
+        call = dict(call_id='slash-'+'a'*36, delivery_missing=False, duration_ms=0,
+                    name='session_rename', observed_through=24, run_id='slash-'+'b'*36, status='succeeded')
+        answer = '会话主题已更新为: QA'
+        body = json.dumps(dict(message=answer, session_key=key, topic='QA'), ensure_ascii=False, separators=(',', ':'))
+        messages = [dict(role='user', content='/rename QA', timestamp=stamp),
+                    dict(role='tool', content='', timestamp=stamp, tool_call=call),
+                    dict(role='tool', content=body, timestamp=stamp, tool_call=call),
+                    dict(role='assistant', content=answer, timestamp=stamp, run_id=call['run_id'], source_seq=22)]
+        self.assertEqual(matched_prefix(messages, key)['bytes'], 970)
+        for bad in (messages[:3], messages[::-1], messages[:3]+[messages[3] | dict(source_seq=1)],
+                    messages[:3]+[messages[3] | dict(run_id='slash-'+'c'*36)]):
+            with self.assertRaises(ValueError):
+                matched_prefix(bad, key)
+        with self.assertRaises(ValueError):
+            matched_prefix(messages, key[:-1]+'2')
+        for workload in ('first', 'changed', 'identical'):
+            ordinary = sample_input('1000', workload)
+            matched = sample_input('1000', 'matched_'+workload)
+            self.assertEqual(ordinary[1:3], matched[1:3])
+            self.assertNotEqual(ordinary[-1], matched[-1])
+
     def test_prefix_and_disk_controls(self):
         from payload import check_prefix, expected_spill, markdown_body
         from run import snapshots
