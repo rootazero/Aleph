@@ -943,15 +943,41 @@ pub use aleph_protocol::queue::PendingRun;
 /// doc for what keying it on the addressed session costs instead).
 #[must_use]
 pub fn pending_for(session_key: &str) -> Vec<PendingRun> {
-    pending_for_issuer(session_key, None)
+    pending_for_issuer(session_key, None, false)
 }
 
 pub(crate) fn pending_for_caller(session_key: &str) -> Vec<PendingRun> {
     let issuer = crate::gateway::caller_identity::current_session_control_user();
-    pending_for_issuer(session_key, issuer.as_deref())
+    pending_for_issuer(
+        session_key,
+        issuer.as_deref(),
+        crate::gateway::caller_identity::caller_may_choose_directory(),
+    )
 }
 
-fn pending_for_issuer(session_key: &str, issuer: Option<&str>) -> Vec<PendingRun> {
+fn queued_directory(
+    workspace: &crate::session::events::WorkspaceEvidence,
+) -> Option<aleph_protocol::SessionDirectory> {
+    use aleph_protocol::{DirectoryState, SessionDirectory};
+    let binding = workspace.directory_binding()?;
+    let cwd = workspace.verified_path().ok()?.map(str::to_owned);
+    Some(SessionDirectory {
+        revision: binding.revision,
+        state: if cwd.is_some() {
+            DirectoryState::Selected
+        } else {
+            DirectoryState::Default
+        },
+        cwd,
+        project_root: None,
+    })
+}
+
+fn pending_for_issuer(
+    session_key: &str,
+    issuer: Option<&str>,
+    authorized: bool,
+) -> Vec<PendingRun> {
     let map = lock();
     let Some(lane) = map.get(session_key) else {
         return Vec::new();
@@ -969,6 +995,9 @@ fn pending_for_issuer(session_key: &str, issuer: Option<&str>) -> Vec<PendingRun
         out.push(PendingRun {
             run_id: t.run_id.clone(),
             ahead,
+            directory: own_draft
+                .filter(|_| authorized)
+                .and_then(|draft| queued_directory(&draft.workspace)),
             message: own_draft.map(|draft| draft.message.clone()),
             owned: own_draft.filter(|draft| !draft.command).map(|_| true),
         });

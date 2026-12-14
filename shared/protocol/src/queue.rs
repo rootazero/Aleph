@@ -27,4 +27,7 @@ pub struct PendingRun {
     /// The caller may include this ordinary draft in a force insert.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owned: Option<bool>,
+    /// Original submission, visible only to the authorized issuer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<crate::SessionDirectory>,
 }
