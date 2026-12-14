@@ -53,6 +53,7 @@ where
             protocol: PROTOCOL_VERSION,
             generation,
             modes: modes.to_vec(),
+            terminal_adapters: Vec::new(),
             observations,
         },
     )

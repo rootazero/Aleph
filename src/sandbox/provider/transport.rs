@@ -729,6 +729,7 @@ async fn handshake(
             generation: reported,
             modes,
             observations,
+            ..
         }) if provider == PROVIDER_ID
             && protocol == PROTOCOL_VERSION
             && reported == generation
@@ -794,6 +795,7 @@ pub(super) async fn probe(
                 protocol,
                 generation,
                 modes: execution_modes().to_vec(),
+                terminal_adapters: Vec::new(),
                 observations: native.as_ref().map(|_| ObservationVersion::V1),
             },
         )

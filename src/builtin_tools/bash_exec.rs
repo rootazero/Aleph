@@ -410,6 +410,11 @@ impl AlephTool for BashExecTool {
     type Output = super::code_exec::CodeExecOutput;
 
     fn validate_json_args(&self, args: &serde_json::Value) -> Result<()> {
+        if super::bash_interaction::has_terminal_fields(args) {
+            return Err(crate::error::AlephError::Validation(
+                "interactive input requires a negotiated Shell terminal".into(),
+            ));
+        }
         if crate::tools::protected_input::is_protected(Self::NAME, args) {
             return Err(crate::error::AlephError::Validation(
                 "fixed JSONL input requires an eligible paired Bash call".into(),

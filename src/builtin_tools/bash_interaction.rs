@@ -1,6 +1,19 @@
 //! Typed inputs for supervised Bash jobs. Never derive Debug or Serialize on private inputs.
 
+pub(crate) use aleph_sandbox_provider_ipc::{
+    capabilities::TerminalAdapter, TerminalBinding, TerminalFrame, TerminalState,
+};
 use serde_json::Value;
+
+const GIT_COMMAND: &str = "git --no-replace-objects cat-file --batch-check=%(objecttype)";
+const FIXTURE_COMMAND: &str = "example-cli";
+
+pub(crate) fn has_terminal_fields(args: &Value) -> bool {
+    ["interactive", "input_id", "input"]
+        .iter()
+        .any(|key| args.get(*key).is_some())
+        || args.get("process_action").and_then(Value::as_str) == Some("interrupt")
+}
 
 pub(crate) const PROFILE: &str = "git_object_type";
 const INVALID: &str = "invalid protected Bash request";
@@ -8,6 +21,21 @@ const INVALID: &str = "invalid protected Bash request";
 #[derive(PartialEq, Eq)]
 pub(crate) enum Interaction {
     Start,
+    TerminalStart {
+        adapter: TerminalAdapter,
+        yield_ms: Option<u64>,
+    },
+    Input {
+        id: u64,
+        input_id: String,
+        frame: TerminalFrame,
+    },
+    Observe {
+        id: u64,
+    },
+    Interrupt {
+        id: u64,
+    },
     Answer {
         id: u64,
         prompt_id: String,
@@ -64,6 +92,87 @@ impl<F: Copy> Prompt<F> {
         bytes.extend_from_slice(line.as_bytes());
         bytes.push(b'\n');
         Ok(bytes)
+    }
+}
+
+/// One instance per verified job, updated only from private provider events.
+pub(crate) struct TerminalPrompts {
+    id: u64,
+    adapter: TerminalAdapter,
+    last: Option<TerminalBinding>,
+    current: Option<Prompt<TerminalBinding>>,
+}
+
+impl TerminalPrompts {
+    pub(crate) fn new(id: u64, adapter: TerminalAdapter) -> Self {
+        Self {
+            id,
+            adapter,
+            last: None,
+            current: None,
+        }
+    }
+
+    pub(crate) fn update(
+        &mut self,
+        binding: TerminalBinding,
+        state: TerminalState,
+    ) -> Result<(), &'static str> {
+        self.current = None;
+        if binding.consumer == 0
+            || binding.generation == 0
+            || binding.sequence == 0
+            || self.last.is_some_and(|last| {
+                binding.generation < last.generation
+                    || (binding.generation == last.generation
+                        && (binding.consumer != last.consumer || binding.sequence <= last.sequence))
+            })
+        {
+            return Err(INVALID);
+        }
+        self.last = Some(binding);
+        match (self.adapter, state) {
+            (
+                TerminalAdapter::GitObjectType,
+                TerminalState::GitObjectType {
+                    object_id_hex_len: 40 | 64,
+                },
+            )
+            | (
+                TerminalAdapter::DialogueFixture,
+                TerminalState::FixtureBoolean
+                | TerminalState::FixtureColour
+                | TerminalState::FixtureText,
+            ) => {
+                self.current = Some(Prompt::issue(binding));
+            }
+            (_, TerminalState::Protected | TerminalState::Interpreter | TerminalState::Unknown) => {
+            }
+            _ => return Err(INVALID),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn input_id(&self) -> Option<&str> {
+        self.current.as_ref().map(|p| p.id.as_str())
+    }
+
+    pub(crate) fn consume(
+        &mut self,
+        id: u64,
+        input_id: &str,
+        binding: TerminalBinding,
+    ) -> Result<(), &'static str> {
+        if id != self.id
+            || !self
+                .current
+                .as_ref()
+                .is_some_and(|p| p.id == input_id && p.field == binding)
+        {
+            return Err(INVALID);
+        }
+        self.current = None;
+        Ok(())
     }
 }
 
@@ -145,6 +254,29 @@ impl Interaction {
                 .filter(|id| *id > 0)
                 .ok_or(INVALID)
         };
+        if args.get("interactive").is_some() {
+            let command = args
+                .get("command")
+                .or_else(|| args.get("cmd"))
+                .and_then(Value::as_str);
+            let adapter = match command {
+                Some(GIT_COMMAND) => TerminalAdapter::GitObjectType,
+                Some(FIXTURE_COMMAND) => TerminalAdapter::DialogueFixture,
+                _ => return Err(INVALID),
+            };
+            let yield_ms = args
+                .get("yield_ms")
+                .map(|v| {
+                    v.as_u64()
+                        .filter(|ms| (1..=10_000).contains(ms))
+                        .ok_or(INVALID)
+                })
+                .transpose()?;
+            if args["interactive"] != true || n != 2 + usize::from(yield_ms.is_some()) {
+                return Err(INVALID);
+            }
+            return Ok(Self::TerminalStart { adapter, yield_ms });
+        }
         match (
             n,
             args["process_action"].as_str(),
@@ -152,6 +284,26 @@ impl Interaction {
         ) {
             (1, None, None) if args["stdin_profile"] == PROFILE => Ok(Self::Start),
             (2, Some("close_stdin"), None) => Ok(Self::Close { id: id()? }),
+            (2, Some("interrupt"), None) => Ok(Self::Interrupt { id: id()? }),
+            (3 | 4, Some("write_stdin"), None) if args.get("input").is_some() => {
+                let id = id()?;
+                let input = args["input"].as_str().ok_or(INVALID)?;
+                if n == 3 && input.is_empty() {
+                    return Ok(Self::Observe { id });
+                }
+                let input_id = args["input_id"]
+                    .as_str()
+                    .filter(|p| p.len() == 32 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .ok_or(INVALID)?;
+                if input.is_empty() {
+                    return Ok(Self::Observe { id });
+                }
+                Ok(Self::Input {
+                    id,
+                    input_id: input_id.to_owned(),
+                    frame: TerminalFrame::parse(input)?,
+                })
+            }
             (4, Some("write_stdin"), None) => {
                 let prompt_id = args["prompt_id"]
                     .as_str()
@@ -177,6 +329,53 @@ impl Interaction {
             _ => Err(INVALID),
         }
     }
+}
+
+fn terminal_commands(adapters: &[TerminalAdapter]) -> Vec<&'static str> {
+    adapters
+        .iter()
+        .map(|adapter| match adapter {
+            TerminalAdapter::GitObjectType => GIT_COMMAND,
+            TerminalAdapter::DialogueFixture => FIXTURE_COMMAND,
+        })
+        .collect()
+}
+
+pub(crate) fn extend_terminal_definition(
+    definition: &mut crate::tools::service::ToolDefinition,
+    adapters: &[TerminalAdapter],
+) {
+    use serde_json::json;
+    if adapters.is_empty() {
+        return;
+    }
+    let Some(fields) = definition
+        .input_schema
+        .get_mut("properties")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    let commands = terminal_commands(adapters);
+    fields.insert("interactive".into(), json!({"const":true}));
+    fields.insert("command".into(), json!({"type":"string","enum":commands}));
+    fields.insert(
+        "input_id".into(),
+        json!({"type":"string","pattern":"^[0-9a-f]{32}$"}),
+    );
+    fields.insert("input".into(), json!({"type":"string","maxLength":4096}));
+    if let Some(actions) = fields
+        .get_mut("process_action")
+        .and_then(|v| v.get_mut("enum"))
+        .and_then(Value::as_array_mut)
+    {
+        for action in ["write_stdin", "interrupt"] {
+            if !actions.iter().any(|v| v == action) {
+                actions.push(json!(action));
+            }
+        }
+    }
+    definition.description.push_str(" For a registered command only, send interactive=true with command and optional yield_ms. Use write_stdin with process_id, the latest input_id and input (up to 4096 UTF-8 bytes including an optional final LF). Empty input only observes. Use interrupt with process_id alone. Never send secrets or authorization responses. Terminal half-close is unsupported.");
 }
 
 pub(crate) fn extend_definition(definition: &mut crate::tools::service::ToolDefinition) {

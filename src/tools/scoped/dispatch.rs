@@ -558,6 +558,9 @@ impl ScopedToolService {
             name: name.into(),
             reason: reason.into(),
         };
+        if crate::builtin_tools::bash_interaction::has_terminal_fields(&input) {
+            return Err(refuse("No negotiated interactive terminal is available for this Shell operation."));
+        }
         if name != "bash" || input.get("cmd").is_some() || input.get("command").is_some() {
             return Err(refuse("Protected shell arguments cannot be executed as a command. Never request, supply, or print credentials. Use only an advertised native authorization action."));
         }
