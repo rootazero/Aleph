@@ -175,10 +175,14 @@ pub(super) fn segments(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::session::events::{MessageContent, RunEnvelopeSnapshot, RunOutcome, TurnId};
-    fn run(partition: &str, text: &str, workspace: WorkspaceEvidence) -> Vec<SessionEvent> {
+    pub(crate) fn run(
+        partition: &str,
+        text: &str,
+        workspace: WorkspaceEvidence,
+    ) -> Vec<SessionEvent> {
         let id = TurnId::new_v4();
         let mut events = SessionEvent::user_turn(
             id,
@@ -213,15 +217,8 @@ mod tests {
         events
     }
 
-    #[test]
-    fn directory_memory_reset_never_relabels_old_assistant_text() {
-        let id = super::super::project_memory_id("main", Some("u-alice"), Path::new("/a"));
-        let evidence = |cwd: &str| WorkspaceEvidence::SessionDirectory {
-            revision: 1,
-            cwd: cwd.into(),
-            project_root: "/a".into(),
-        };
-        let reply = |text: &str| SessionEvent::AssistantMessage {
+    fn reply(text: &str) -> SessionEvent {
+        SessionEvent::AssistantMessage {
             turn_id: TurnId::new_v4(),
             content: MessageContent {
                 text: text.into(),
@@ -234,6 +231,86 @@ mod tests {
             model: None,
             model_provider: None,
             model_generation: None,
+        }
+    }
+
+    #[test]
+    fn directory_memory_continuation_requires_an_open_human_run_and_the_next_revision() {
+        let a = super::super::project_memory_id("main", Some("u-alice"), Path::new("/a"));
+        let b = super::super::project_memory_id("main", Some("u-alice"), Path::new("/b"));
+        let mut events = run(
+            &a,
+            "question in A",
+            WorkspaceEvidence::SessionDirectory {
+                revision: 1,
+                cwd: "/a".into(),
+                project_root: "/a".into(),
+            },
+        );
+        let finish = events.pop().unwrap();
+        let SessionEvent::RunFinished { ref run_id, .. } = finish else {
+            unreachable!()
+        };
+        events.push(reply("answer in A"));
+        let resume = |id: &str, revision: u64| SessionEvent::RunStarted {
+            run_id: id.to_owned(),
+            at: 2,
+            project_root: None,
+            workspace_evidence: Some(WorkspaceEvidence::SessionDirectory {
+                revision,
+                cwd: "/b".into(),
+                project_root: "/b".into(),
+            }),
+            telecom_provenance:
+                crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::Legacy,
+            envelope: Some(RunEnvelopeSnapshot {
+                memory_partition: Some(b.clone()),
+                ..Default::default()
+            }),
+        };
+        for rejected in [
+            vec![resume("another", 2)],
+            vec![resume(run_id, 1)],
+            vec![resume(run_id, 3)],
+            vec![finish.clone(), resume(run_id, 2)],
+        ] {
+            let groups = segments(
+                events
+                    .clone()
+                    .into_iter()
+                    .chain(rejected)
+                    .chain([reply("unverified")]),
+                "main",
+                "u-alice",
+            );
+            assert_eq!(groups.len(), 1);
+            assert_eq!(
+                groups[0].tail(64),
+                "user: question in A\nassistant: answer in A"
+            );
+        }
+        events.push(resume(run_id, 2));
+        events.push(reply("answer in B"));
+        events.push(finish);
+        events.push(reply("outside"));
+        let groups = segments(events, "main", "u-alice");
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].partition, a);
+        assert_eq!(
+            groups[0].tail(64),
+            "user: question in A\nassistant: answer in A"
+        );
+        assert_eq!(groups[1].partition, b);
+        assert_eq!(groups[1].tail(64), "assistant: answer in B");
+    }
+
+    #[test]
+    fn directory_memory_reset_never_relabels_old_assistant_text() {
+        let id = super::super::project_memory_id("main", Some("u-alice"), Path::new("/a"));
+        let evidence = |cwd: &str| WorkspaceEvidence::SessionDirectory {
+            revision: 1,
+            cwd: cwd.into(),
+            project_root: "/a".into(),
         };
         let mut events = run(&id, "private", evidence("/a/work"));
         events.insert(3, reply("private answer"));
