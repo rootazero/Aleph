@@ -28,7 +28,7 @@ use tokio_util::sync::CancellationToken;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod wire;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-pub(crate) use wire::admit_local_enrollment;
+pub use wire::admit_local_enrollment;
 
 struct EnrollmentGeneration {
     call: ComputerUseCall,
@@ -50,10 +50,18 @@ pub(crate) struct EnrollmentLink {
     retired: CancellationToken,
 }
 
+struct SelectedOperator {
+    issuer: Arc<dyn aleph_desktop::platform::ShellAuthCapability>,
+    session: aleph_desktop::shell_auth::OperatorSession,
+    requester: String,
+    operation: aleph_desktop::shell_auth::NativeRequest,
+}
+
 enum PeerSource {
     Live {
         host: Arc<VerifiedLocalPeer>,
         generation: EnrollmentGeneration,
+        selected: Option<Box<SelectedOperator>>,
     },
     #[cfg(test)]
     Fixture(Option<EnrollmentGeneration>),
@@ -121,6 +129,15 @@ impl EnrollmentLink {
             }
             match &self.source {
                 PeerSource::Live { host, .. } if host.revalidate().is_err() => false,
+                PeerSource::Live {
+                    selected: Some(selected),
+                    ..
+                } => selected.issuer.try_with_operator(
+                    &selected.session,
+                    &selected.requester,
+                    &selected.operation,
+                    effect,
+                ),
                 _ => effect(),
             }
         };
@@ -174,7 +191,11 @@ fn admit_verified_enrollment(
         .enrollment_lifetime()
         .map_err(|_| BindingError::Unauthorized)?;
     let link = EnrollmentLink {
-        source: PeerSource::Live { host, generation },
+        source: PeerSource::Live {
+            host,
+            generation,
+            selected: None,
+        },
         retired,
     };
     let (device, operator) = store.authenticate_enrollment_device(credential)?;
@@ -223,7 +244,12 @@ impl LocalEnrollmentSession {
             },
         };
         let (host, generation) = match &self.link.source {
-            PeerSource::Live { host, generation } => (host, generation),
+            PeerSource::Live {
+                host,
+                generation,
+                selected: Some(_),
+            } => (host, generation),
+            PeerSource::Live { selected: None, .. } => return Err(BindingError::Unauthorized),
             #[cfg(test)]
             PeerSource::Fixture(_) => return Err(BindingError::Unauthorized),
         };
@@ -262,6 +288,11 @@ struct PendingEnrollment {
     epoch: [u8; 32],
 }
 
+fn within_window(start: Instant, now: Instant) -> bool {
+    now.checked_duration_since(start)
+        .is_some_and(|age| age < ENROLLMENT_TIMEOUT)
+}
+
 impl PendingEnrollment {
     #[cfg(test)]
     fn issue(
@@ -280,6 +311,9 @@ impl PendingEnrollment {
         operation: BindingAction,
         now: Instant,
     ) -> Result<Self, BindingError> {
+        if !within_window(now, Instant::now()) {
+            return Err(BindingError::Stale);
+        }
         if key.installation != peer.installation() || !peer.link.try_with_current(&mut || true) {
             return Err(BindingError::Unauthorized);
         }
@@ -298,7 +332,7 @@ impl PendingEnrollment {
             operation,
             &peer.os_account,
         )?;
-        if !peer.link.try_with_current(&mut || true) {
+        if !peer.link.try_with_current(&mut || true) || !within_window(now, Instant::now()) {
             return Err(BindingError::Stale);
         }
         let purpose = match key.purpose {
@@ -346,11 +380,7 @@ impl PendingEnrollment {
         proof: HostProof,
         now: Instant,
     ) -> Result<VerifiedEnrollment, BindingError> {
-        if !now
-            .checked_duration_since(self.issued)
-            .is_some_and(|age| age < ENROLLMENT_TIMEOUT)
-            || self.peer.link.is_retired()
-        {
+        if !within_window(self.issued, now) || self.peer.link.is_retired() {
             return Err(BindingError::Stale);
         }
         let challenge = self.challenge;
@@ -508,6 +538,31 @@ mod tests {
                 signature: signature.as_ref().to_owned(),
             },
         ))
+    }
+
+    #[test]
+    fn shell_operator_never_issues_a_challenge_after_the_launch_deadline() {
+        let pending = fixture(Instant::now()).0;
+        let store = SecurityStore::in_memory().unwrap();
+        use crate::gateway::security::store::UserRole;
+        store
+            .create_user("alice", "Alice", UserRole::Admin)
+            .unwrap();
+        store.create_user("bob", "Bob", UserRole::Member).unwrap();
+        let key = BindingKey {
+            installation: pending.peer.installation(),
+            requester: "bob".into(),
+            purpose: Purpose::Install,
+        };
+        assert!(matches!(
+            PendingEnrollment::issue(
+                &store,
+                key,
+                pending.peer,
+                Instant::now() - ENROLLMENT_TIMEOUT
+            ),
+            Err(BindingError::Stale)
+        ));
     }
 
     #[test]
