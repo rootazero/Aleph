@@ -24,11 +24,12 @@ fn fixture(
             "verified-archive".into(),
             NonZeroU64::new(14).unwrap(),
         ),
+        intent,
         permit: Arc::new(Mutex::new(Some(Permit {
             retired: retired.clone(),
             retire_on_drop: retired.clone().drop_guard(),
             expires,
-            execute: Box::new(move || {
+            execute: Box::new(move |_| {
                 execute.fetch_add(1, Ordering::Relaxed);
                 Ok(NonZeroU64::new(27).unwrap())
             }),
@@ -97,7 +98,7 @@ fn shell_authority_menu_selection_is_shared_once_and_hidden_after_use() {
     let permit = selection.take().unwrap();
     assert!(second_menu.take().is_none());
     assert!(menu(&[selection, second_menu], || {}).is_none());
-    assert_eq!(permit.run().unwrap().get(), 27);
+    assert_eq!(permit().unwrap().get(), 27);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 }
 
@@ -127,6 +128,6 @@ fn shell_authority_menu_hides_retired_and_expired_offers_and_blocks_stale_clicks
     );
     let permit = selected.take().unwrap();
     cancel.cancel();
-    assert_eq!(permit.run(), Err(IdentityError::Retired));
+    assert_eq!(permit(), Err(IdentityError::Retired));
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 }

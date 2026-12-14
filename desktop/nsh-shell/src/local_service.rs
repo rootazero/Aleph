@@ -50,7 +50,17 @@ impl LocalService {
 
     /// The `aleph-server` next to this executable, as the packaged app
     /// ships it; a compatible server already listening is used as it is.
-    pub(crate) fn bundled(mode: BundledMode) -> Self {
+    pub(crate) fn bundled(
+        mode: BundledMode,
+        #[cfg(all(
+            feature = "embedded-core",
+            feature = "tsx-panel",
+            any(target_os = "linux", target_os = "macos")
+        ))]
+        menu: Option<
+            tokio::sync::mpsc::Sender<Vec<crate::shell_operator::NativeEnrollmentSelection>>,
+        >,
+    ) -> Self {
         use aleph_desktop_host::local_server::{ensure_compatible_ready, BundledServer};
 
         #[derive(Default)]
@@ -89,7 +99,7 @@ impl LocalService {
                                         aleph_desktop_host::local_server::ensure_desktop_ready_with_enrollment(
                                             child, hello, || {
                                                 enrollment.take();
-                                                prepared = shell_enrollment::EnrollmentLaunch::prepare();
+                                                prepared = menu.as_ref().and_then(|_| shell_enrollment::EnrollmentLaunch::prepare());
                                                 prepared.as_ref().map(|launch| launch.endpoint())
                                             },
                                         )
@@ -116,8 +126,8 @@ impl LocalService {
                             .is_some_and(|pid| listener_pid.is_none_or(|listener| listener == pid));
                         #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "tsx-panel"))]
                         if let (Some(launch), Some(pid)) = (prepared, listener_pid) {
-                            if Some(pid) == child_pid {
-                                bundled.enrollment = launch.start(pid);
+                            if let Some(menu) = menu.as_ref().filter(|_| Some(pid) == child_pid) {
+                                bundled.enrollment = launch.start(pid, menu.clone());
                             }
                         }
                         Ok(bundled.owns_listener)

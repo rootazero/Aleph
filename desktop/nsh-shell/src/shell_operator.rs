@@ -1,8 +1,7 @@
 //! Native-only presentation and one-shot selection of a private enrollment offer.
 
 use aleph_desktop::shell_auth::enrollment::{
-    BindingAction, EnrollmentEndpoint, EnrollmentPurpose, HostEnrollment, HostEnrollmentOffer,
-    NativeEnrollmentIntent, MAX_CREDENTIAL,
+    BindingAction, EnrollmentEndpoint, EnrollmentPurpose, HostEnrollment, NativeEnrollmentIntent,
 };
 use aleph_desktop::shell_auth::identity::{IdentityError, VerifiedRelease};
 use nsh_core::element::desktop::MenuItem;
@@ -32,6 +31,7 @@ pub struct PrivateEnrollmentLink {
 #[derive(Clone)]
 pub struct NativeEnrollmentSelection {
     review: Review,
+    intent: NativeEnrollmentIntent,
     permit: Arc<Mutex<Option<Permit>>>,
 }
 
@@ -49,11 +49,11 @@ impl NativeEnrollmentSelection {
             link.retired,
             link.expires,
         )?;
-        let offer = host.prepare()?;
-        if offer.intent() != &intent {
+        let selection = Self::from_authenticated(host, link.device_credential)?;
+        if selection.intent != intent {
             return Err(IdentityError::InvalidProof);
         }
-        Self::from_offer(offer, link.device_credential)
+        Ok(selection)
     }
 
     /// Keep Core's authenticated scope, generation and endpoint through native selection.
@@ -61,38 +61,43 @@ impl NativeEnrollmentSelection {
         host: HostEnrollment,
         device_credential: Zeroizing<String>,
     ) -> Result<Self, IdentityError> {
-        Self::from_offer(host.prepare()?, device_credential)
-    }
-
-    fn from_offer(
-        offer: HostEnrollmentOffer,
-        device_credential: Zeroizing<String>,
-    ) -> Result<Self, IdentityError> {
-        if !(1..=MAX_CREDENTIAL).contains(&device_credential.len()) {
+        let menu = host.wait_for_local_menu()?.local_menu(&device_credential)?;
+        if menu.choices().count() != 1 {
             return Err(IdentityError::InvalidProof);
         }
-        let (retired, expires) = offer.lifetime();
-        let retire_on_drop = retired.clone().drop_guard();
-        let review = Review::new(
-            offer.intent(),
-            offer.account().to_owned(),
-            hex::encode(offer.archive_fingerprint()),
-            offer.generation(),
-        );
-        let selection = Self {
-            review,
-            permit: Arc::new(Mutex::new(Some(Permit {
-                retired: retired.clone(),
-                retire_on_drop,
-                expires,
-                execute: Box::new(move || offer.complete(&device_credential)),
-            }))),
-        };
-        Ok(selection)
+        Self::from_menu(menu)
+            .pop()
+            .ok_or(IdentityError::InvalidProof)
     }
 
-    fn take(&self) -> Option<Permit> {
-        self.permit.lock().ok()?.take().filter(Permit::is_current)
+    pub(crate) fn from_menu(
+        menu: aleph_desktop::shell_auth::enrollment::HostEnrollmentMenu,
+    ) -> Vec<Self> {
+        let (retired, expires) = menu.lifetime();
+        let intents: Vec<_> = menu.choices().cloned().collect();
+        let account = menu.account().to_owned();
+        let archive = hex::encode(menu.archive_fingerprint());
+        let generation = menu.generation();
+        let permit = Arc::new(Mutex::new(Some(Permit {
+            retire_on_drop: retired.clone().drop_guard(),
+            retired,
+            expires,
+            execute: Box::new(move |selected| menu.select(selected)),
+        })));
+        intents
+            .into_iter()
+            .map(|intent| Self {
+                review: Review::new(&intent, account.clone(), archive.clone(), generation),
+                intent,
+                permit: permit.clone(),
+            })
+            .collect()
+    }
+
+    fn take(&self) -> Option<impl FnOnce() -> Result<NonZeroU64, IdentityError> + Send + 'static> {
+        let permit = self.permit.lock().ok()?.take().filter(Permit::is_current)?;
+        let intent = self.intent.clone();
+        Some(move || permit.run(intent))
     }
 
     fn item(&self, refresh: impl Fn() + Clone + 'static) -> Option<MenuItem> {
@@ -113,7 +118,7 @@ impl NativeEnrollmentSelection {
             };
             refresh();
             let action = selection.review.action;
-            let result = blocking(move || permit.run());
+            let result = blocking(permit);
             spawn(async move {
                 let message = match result.await {
                     Ok(Ok(generation)) => match action {
@@ -137,6 +142,12 @@ impl NativeEnrollmentSelection {
                     .await;
             });
         }))
+    }
+
+    pub(crate) fn retire(&self) {
+        if let Ok(mut pending) = self.permit.lock() {
+            pending.take();
+        }
     }
 
     pub(crate) fn watch(&self, refresh: impl Fn() + 'static) {
@@ -182,7 +193,7 @@ struct Permit {
     retired: CancellationToken,
     retire_on_drop: DropGuard,
     expires: Instant,
-    execute: Box<dyn FnOnce() -> Result<NonZeroU64, IdentityError> + Send>,
+    execute: Box<dyn FnOnce(NativeEnrollmentIntent) -> Result<NonZeroU64, IdentityError> + Send>,
 }
 
 impl Permit {
@@ -190,7 +201,7 @@ impl Permit {
         !self.retired.is_cancelled() && Instant::now() < self.expires
     }
 
-    fn run(self) -> Result<NonZeroU64, IdentityError> {
+    fn run(self, intent: NativeEnrollmentIntent) -> Result<NonZeroU64, IdentityError> {
         if !self.is_current() {
             return Err(IdentityError::Retired);
         }
@@ -199,7 +210,7 @@ impl Permit {
             execute,
             ..
         } = self;
-        let result = execute();
+        let result = execute(intent);
         drop(retire_on_drop);
         result
     }
