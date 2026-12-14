@@ -10,6 +10,7 @@ mod media;
 mod offline_stt;
 mod permission;
 mod pim;
+pub mod shell_auth;
 mod sleep_inhibitor;
 mod system;
 

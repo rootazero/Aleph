@@ -34,7 +34,24 @@ impl InstallHelper {
         connection_nonce: [u8; 32],
         retired: CancellationToken,
     ) -> Result<Self, NativeStatus> {
-        let platform = signed_installer()?;
+        Self::open_with_platform(
+            endpoint,
+            release,
+            connection_nonce,
+            retired,
+            signed_installer()?,
+        )
+    }
+
+    /// Called inside the signed helper, never by the Core process. The native
+    /// installer remains bound to the same verified Provider connection.
+    pub fn open_with_platform(
+        endpoint: LocalEndpoint<'_>,
+        release: Arc<VerifiedRelease>,
+        connection_nonce: [u8; 32],
+        retired: CancellationToken,
+        platform: Box<dyn InstallPlatform>,
+    ) -> Result<Self, NativeStatus> {
         let peer = VerifiedLocalPeer::verify(
             endpoint,
             release,
@@ -92,7 +109,7 @@ impl InstallPeer for VerifiedLocalPeer {
 }
 
 /// Implement only inside a signed platform helper. Core owns the authorization.
-trait InstallPlatform {
+pub trait InstallPlatform {
     /// Invoke the action synchronously at most once under the live Core request,
     /// paired requester policy, enrollment and operator guard for this plan.
     /// On contention or lost authority, leave it uncalled.
@@ -111,7 +128,7 @@ trait InstallPlatform {
 }
 
 #[derive(Clone, Copy)]
-enum InstallFailure {
+pub enum InstallFailure {
     Denied,
     Unavailable,
     Unknown,
@@ -127,7 +144,7 @@ impl From<InstallFailure> for NativeStatus {
     }
 }
 
-trait StagedInstall {
+pub trait StagedInstall {
     /// Derive the plan from authenticated immutable handles retained by this stage.
     fn plan(&self) -> &InstallPlan;
     /// Open the native consent surface and return before waiting for the operator.
@@ -138,7 +155,7 @@ trait StagedInstall {
     fn try_lock(&mut self) -> Result<Box<dyn LockedInstall + '_>, InstallFailure>;
 }
 
-trait LockedInstall {
+pub trait LockedInstall {
     /// Reread the resolved transaction under the destination lock, including the
     /// exact handles the native installer will use without another resolution.
     fn current_plan(&self) -> Result<InstallPlan, InstallFailure>;
