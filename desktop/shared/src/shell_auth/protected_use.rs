@@ -187,7 +187,11 @@ impl ReleasedProtectedOperation {
 }
 
 impl VerifiedKeyUse {
+    pub(super) fn is_current(&self) -> bool {
+        self.protection.current()
+    }
+
     pub(super) fn matches(&self, target: &NativeTarget) -> bool {
-        &self.target == target && self.protection.current()
+        &self.target == target && self.is_current()
     }
 }

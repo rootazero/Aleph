@@ -10,7 +10,8 @@ use std::{
 use aleph_desktop::{
     platform::{ConsentResponse, ShellAuthCapability, ShellConsentIsolation},
     shell_auth::{
-        resolve_operator, HostBinding, NativeRelease, NativeRequest, NativeStatus, OperatorSession,
+        resolve_operator, HostBinding, NativeProof, NativeRelease, NativeRequest, NativeStatus,
+        Observation, OperatorSession,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -395,15 +396,18 @@ async fn prepare(
     if !operator_current(&call, &*host, &operator, &entry) {
         return Err(NativeStatus::Unavailable);
     }
-    let needs_consent = match target.preflight(observed) {
+    let preflight = match target.preflight(&observed) {
         std::ops::ControlFlow::Break(NativeStatus::Verified) => {
             if !entry.set_status(NativeStatus::Verifying) {
                 return Err(NativeStatus::Denied);
             }
-            false
+            let Observation::Present(proof) = observed else {
+                return Err(NativeStatus::Unknown);
+            };
+            Some(proof)
         }
         std::ops::ControlFlow::Break(status) => return Err(status),
-        std::ops::ControlFlow::Continue(()) => true,
+        std::ops::ControlFlow::Continue(()) => None,
     };
     Ok(PendingConsent {
         ready: ReadyNativeHandoff {
@@ -413,16 +417,15 @@ async fn prepare(
             call,
             retired,
             release: None,
+            preflight,
             attempted: false,
             _isolation: isolation,
         },
-        needs_consent,
     })
 }
 
 pub(crate) struct PendingConsent {
     ready: ReadyNativeHandoff,
-    needs_consent: bool,
 }
 
 pub(crate) struct ConsentWait {
@@ -433,13 +436,10 @@ pub(crate) struct ConsentWait {
 impl PendingConsent {
     /// Only called synchronously inside the live requester and binding transaction.
     pub(crate) fn begin(self) -> Result<ConsentWait, NativeStatus> {
-        let Self {
-            ready,
-            needs_consent,
-        } = self;
+        let ready = self.ready;
         let entry = &ready.entry;
         let mut response = None;
-        if needs_consent {
+        if ready.preflight.is_none() {
             let started = ready.call.try_claim_native(&mut || {
                 let Ok(status) = entry.status.try_lock() else {
                     return false;
@@ -529,6 +529,7 @@ pub(crate) struct ReadyNativeHandoff {
     call: ComputerUseCall,
     retired: CancellationToken,
     release: Option<NativeRelease>,
+    preflight: Option<NativeProof>,
     attempted: bool,
     _isolation: ShellConsentIsolation,
 }
@@ -543,12 +544,12 @@ impl ReadyNativeHandoff {
         self.release.is_some()
     }
 
-    pub(crate) async fn observe(self) -> Option<ObservedNativeHandoff> {
-        use aleph_desktop::shell_auth::{NativeTarget, Observation};
+    pub(crate) async fn observe(mut self) -> Option<ObservedNativeHandoff> {
+        use aleph_desktop::shell_auth::NativeTarget;
         if self.entry.visible_status() != NativeStatus::Verifying || !self.is_current() {
             return None;
         }
-        if self.requires_release() {
+        let proof = if self.requires_release() {
             let target = NativeTarget {
                 binding: self.entry.request.binding.clone(),
                 operation: self.entry.request.operation.clone(),
@@ -559,13 +560,17 @@ impl ReadyNativeHandoff {
                 _ = self.retired.cancelled() => return None,
                 result = timeout_at(self.entry.deadline, self.host.observe(&target)) => result,
             };
-            if !matches!(observation, Ok(Observation::Present(value)) if target.verifies(&value))
-                || !self.is_current()
-            {
+            let Ok(Observation::Present(value)) = observation else {
+                return None;
+            };
+            if !target.verifies(&value) || !self.is_current() {
                 return None;
             }
-        }
-        Some(ObservedNativeHandoff(self))
+            value
+        } else {
+            self.preflight.take()?
+        };
+        Some(ObservedNativeHandoff(self, proof))
     }
 
     /// The caller's live Shell attempt checks its external cancellation token.
@@ -609,7 +614,7 @@ impl ReadyNativeHandoff {
 
 /// Only the live requester commit may turn private evidence into a receipt.
 /// Dropping an uncommitted observation leaves both audiences with Unknown.
-pub(crate) struct ObservedNativeHandoff(ReadyNativeHandoff);
+pub(crate) struct ObservedNativeHandoff(ReadyNativeHandoff, NativeProof);
 
 impl ObservedNativeHandoff {
     pub(crate) fn publish(&self) -> NativeStatus {
@@ -628,7 +633,10 @@ impl ObservedNativeHandoff {
                 &entry.request.paired_requester,
                 &entry.request.operation,
                 &mut || {
-                    if entry.cancel.is_cancelled() || Instant::now() >= entry.deadline {
+                    if entry.cancel.is_cancelled()
+                        || Instant::now() >= entry.deadline
+                        || !self.1.is_current()
+                    {
                         return false;
                     }
                     *status = NativeStatus::Verified;
