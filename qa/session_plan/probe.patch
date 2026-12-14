@@ -437,10 +437,13 @@ index 09030eb618..01288e119e 100644
      for item in items {
 diff --git a/src/plan_probe.rs b/src/plan_probe.rs
 new file mode 100644
-index 0000000000..18e8c46f3a
+index 0000000000..4346182dbd
 --- /dev/null
 +++ b/src/plan_probe.rs
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,85 @@
++#[cfg(test)]
++mod replay;
++
 +use std::alloc::{GlobalAlloc, Layout, System};
 +use std::io::Write;
 +use std::sync::{Mutex, OnceLock};
@@ -522,6 +525,343 @@ index 0000000000..18e8c46f3a
 +            file.lock().unwrap().write_all(line.as_bytes()).unwrap();
 +        }
 +    }
++}
+diff --git a/src/plan_probe/replay.rs b/src/plan_probe/replay.rs
+new file mode 100644
+index 0000000000..3078ed4e03
+--- /dev/null
++++ b/src/plan_probe/replay.rs
+@@ -0,0 +1,331 @@
++//! One process per cell. No changes to a live protocol or persistent user data.
++use super::span;
++use crate::builtin_tools::ScratchpadOutput;
++use crate::context::budget::pressure::estimate_tokens_smart;
++use crate::tool_output::{ingress::clean_for_ingress_of, render::line_preserving};
++use crate::tools::{
++    result_processing::{apply_result_budget, resolve_result_budget, RecoveryTools},
++    result_store::{source_label, ToolResultStore},
++};
++use aleph_protocol::plan::{PlanChanged, PlanSnapshot};
++use rusqlite::{ffi, Connection};
++use serde_json::{json, Value};
++use std::{
++    collections::BTreeMap,
++    ffi::{c_char, c_void},
++    fs,
++    path::PathBuf,
++    ptr,
++    sync::Arc,
++};
++
++macro_rules! timed {
++    ($name:literal,$expr:expr) => {{
++        let _watch = span($name, 0);
++        std::hint::black_box($expr)
++    }};
++}
++
++// A null output map selects the low-overhead counting pass. The validation
++// pass collects the actual terms separately from timing.
++#[derive(Default)]
++struct Terms {
++    n: u64,
++    map: Option<BTreeMap<Vec<u8>, u64>>,
++}
++unsafe extern "C" fn token(
++    ctx: *mut c_void,
++    _flags: i32,
++    p: *const c_char,
++    n: i32,
++    _start: i32,
++    _end: i32,
++) -> i32 {
++    // SAFETY: xTokenize invokes this callback synchronously, with a valid byte range.
++    let out = unsafe { &mut *ctx.cast::<Terms>() };
++    out.n += 1;
++    if let Some(map) = &mut out.map {
++        let term = unsafe { std::slice::from_raw_parts(p.cast::<u8>(), n as usize) };
++        *map.entry(term.to_vec()).or_default() += 1;
++    }
++    ffi::SQLITE_OK
++}
++
++fn tokenizer(db: &Connection, columns: &[String], tri: bool, audit: bool) -> u64 {
++    // SAFETY: use SQLite's documented SELECT fts5(?1) pointer interface. The
++    // connection and strings outlive the statements, tokenizer and callbacks.
++    unsafe {
++        let mut api: *mut ffi::fts5_api = ptr::null_mut();
++        let mut stmt = ptr::null_mut();
++        assert_eq!(
++            ffi::sqlite3_prepare_v2(
++                db.handle(),
++                c"SELECT fts5(?1)".as_ptr(),
++                -1,
++                &mut stmt,
++                ptr::null_mut()
++            ),
++            0
++        );
++        assert_eq!(
++            ffi::sqlite3_bind_pointer(
++                stmt,
++                1,
++                ptr::addr_of_mut!(api).cast(),
++                c"fts5_api_ptr".as_ptr(),
++                None
++            ),
++            0
++        );
++        assert_eq!(ffi::sqlite3_step(stmt), ffi::SQLITE_ROW);
++        assert_eq!(ffi::sqlite3_finalize(stmt), 0);
++        assert!(!api.is_null());
++        let mut ctx = ptr::null_mut();
++        let mut vtable: ffi::fts5_tokenizer = std::mem::zeroed();
++        let name = if tri { c"trigram" } else { c"porter" };
++        assert_eq!(
++            ((*api).xFindTokenizer.unwrap())(api, name.as_ptr(), &mut ctx, &mut vtable),
++            0
++        );
++        let mut arg = c"unicode61".as_ptr();
++        let mut handle = ptr::null_mut();
++        assert_eq!(
++            (vtable.xCreate.unwrap())(ctx, &mut arg, if tri { 0 } else { 1 }, &mut handle),
++            0
++        );
++        let mut result = Terms::default();
++        let run = |out: &mut Terms| {
++            for s in columns {
++                assert_eq!(
++                    (vtable.xTokenize.unwrap())(
++                        handle,
++                        ptr::from_mut(out).cast(),
++                        ffi::FTS5_TOKENIZE_DOCUMENT as i32,
++                        s.as_ptr().cast(),
++                        s.len().try_into().unwrap(),
++                        Some(token)
++                    ),
++                    0
++                );
++            }
++        };
++        {
++            let _watch = span(
++                if tri {
++                    "tokenize_tri"
++                } else {
++                    "tokenize_porter"
++                },
++                columns.len(),
++            );
++            run(&mut result);
++        }
++        if audit {
++            let mut checked = Terms {
++                map: Some(BTreeMap::new()),
++                n: 0,
++            };
++            run(&mut checked);
++            assert_eq!(checked.n, result.n);
++            let table = if tri { "chunks_tri" } else { "chunks" };
++            db.execute_batch(&format!(
++                "CREATE VIRTUAL TABLE temp.v_{table} USING fts5vocab(main,{table},row)"
++            ))
++            .unwrap();
++            let mut q = db
++                .prepare(&format!("SELECT CAST(term AS BLOB),cnt FROM v_{table}"))
++                .unwrap();
++            let actual: BTreeMap<Vec<u8>, u64> = q
++                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
++                .unwrap()
++                .collect::<Result<_, _>>()
++                .unwrap();
++            assert_eq!(actual, checked.map.unwrap());
++        }
++        (vtable.xDelete.unwrap())(handle);
++        result.n
++    }
++}
++
++fn envelope(mut history: Value, mut event: Value, dto: &ScratchpadOutput, out: &std::path::Path) {
++    let plan = timed!("plan_value", serde_json::to_value(&dto.snapshot).unwrap());
++    let stamp = timed!(
++        "stamp_value",
++        serde_json::to_value(&dto.plan_stamp).unwrap()
++    );
++    {
++        let _build = span("history_build", 0);
++        let h = history["result"].as_object_mut().unwrap();
++        h.insert("plan".into(), plan.clone());
++        if dto.plan_stamp.is_some() {
++            h.insert("plan_stamp".into(), stamp.clone());
++        } else {
++            h.remove("plan_stamp");
++        }
++    }
++    let wire = timed!("history_wire", serde_json::to_vec(&history).unwrap());
++    let decoded: Value = timed!("decode_wire", serde_json::from_slice(&wire).unwrap());
++    let snap: PlanSnapshot = timed!(
++        "decode_snapshot",
++        serde_json::from_value(decoded["result"]["plan"].clone()).unwrap()
++    );
++    assert_eq!(Some(&snap), dto.snapshot.as_ref());
++    let data = &mut event["params"]["data"];
++    data["plan"] = plan;
++    if let Some(version) = dto.plan_stamp.as_ref() {
++        data["plan_stamp"] = stamp;
++        let typed = timed!(
++            "event_dto",
++            PlanChanged {
++                session_key: data["session_key"].as_str().unwrap().into(),
++                plan: dto.snapshot.clone(),
++                plan_stamp: version.clone()
++            }
++        );
++        let encoded = timed!("event_typed", serde_json::to_value(&typed).unwrap());
++        for (key, v) in encoded.as_object().unwrap() {
++            assert_eq!(&data[key], v);
++        }
++    } else {
++        data.as_object_mut().unwrap().remove("plan_stamp");
++    }
++    let event_wire = timed!("event_wire", serde_json::to_vec(&event).unwrap());
++    fs::write(out.join("history.json"), wire).unwrap();
++    fs::write(out.join("event.json"), event_wire).unwrap();
++}
++
++fn output(v: &Value) -> ScratchpadOutput {
++    ScratchpadOutput {
++        success: v["success"].as_bool().unwrap(),
++        message: v["message"].as_str().unwrap().into(),
++        progress: v["progress"].as_str().map(String::from),
++        snapshot: serde_json::from_value(v["snapshot"].clone()).unwrap(),
++        plan_stamp: serde_json::from_value(v["plan_stamp"].clone()).unwrap(),
++        content: None,
++        decision: None,
++        feedback: None,
++    }
++}
++
++#[test]
++#[ignore = "Offline synthetic input only"]
++fn replay_session_plan() {
++    let input = PathBuf::from(std::env::var_os("PLAN_REPLAY_INPUT").unwrap());
++    let dir = PathBuf::from(std::env::var_os("PLAN_REPLAY_OUT").unwrap());
++    let req: Value = serde_json::from_slice(&fs::read(input).unwrap()).unwrap();
++    let session = req["session"].as_str().unwrap();
++    let call = req["call"].as_str().unwrap();
++    let tool = "scratchpad";
++    let store = ToolResultStore::for_session(
++        &Arc::new(ToolResultStore::with_dir_for_tests(dir.clone())),
++        session,
++    );
++    let path = dir.join("index.db");
++    if let Some(seed) = req["seed"].as_u64() {
++        assert!(!path.exists());
++        assert_eq!(store.indexed_sections(), 0);
++        for i in 0..seed {
++            let id = if i == 0 && req["replace"] == true {
++                call.to_string()
++            } else {
++                format!("pre{i:08}")
++            };
++            assert!(
++                store
++                    .index_output(&id, tool, req["text"].as_str().unwrap())
++                    .unwrap()
++                    .sections
++                    > 0
++            );
++        }
++        drop(store);
++        assert!(path.is_file());
++        return;
++    }
++    if req["warm"] == true {
++        assert_eq!(
++            store.indexed_sections(),
++            req["sections"].as_u64().unwrap() as usize
++        );
++    }
++    let budget = resolve_result_budget(tool, None).unwrap();
++    let receipt = &req["receipt"];
++    let dto = receipt.get("snapshot").map(|_| output(receipt));
++    let through = span("through", 0);
++    let mut value = match dto.as_ref() {
++        Some(d) => timed!("receipt_value", serde_json::to_value(d).unwrap()),
++        None => receipt.clone(),
++    };
++    let clean = clean_for_ingress_of(tool, &mut value, Some(budget), Some(call));
++    let model = &clean.model_facing;
++    let original = clean.reduced_from.as_deref();
++    let (saved, preview) = if req["force"] == true {
++        let r = line_preserving(original.unwrap_or(model));
++        let marker = timed!("persist", store.persist(call, tool, &r.text).unwrap());
++        let indexed = timed!("index", store.index_output(call, tool, &r.text).unwrap());
++        assert!(indexed.sections > 0);
++        (true, marker)
++    } else {
++        let result = apply_result_budget(
++            call,
++            tool,
++            model,
++            Some(&store),
++            Some(budget),
++            original,
++            RecoveryTools::ALL,
++        );
++        (result.persisted_path.is_some(), result.text)
++    };
++    drop(through);
++    let sizes: Vec<_> = [
++        "index.db",
++        "index.db-wal",
++        "index.db-journal",
++        "index.db-shm",
++    ]
++    .into_iter()
++    .map(|name| fs::metadata(dir.join(name)).map_or(0, |m| m.len()))
++    .collect();
++    drop(store);
++    if let Some(d) = dto {
++        assert_eq!(&serde_json::to_value(&d).unwrap(), receipt);
++        envelope(req["history"].clone(), req["event"].clone(), &d, &dir);
++    }
++    fs::write(dir.join("gate.txt"), model).unwrap();
++    fs::write(dir.join("source.txt"), original.unwrap_or(model)).unwrap();
++    fs::write(dir.join("preview.txt"), preview).unwrap();
++    let mut columns = Vec::new();
++    let mut tokens = vec![];
++    if saved {
++        let db =
++            Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
++        for table in ["chunks", "chunks_tri"] {
++            let mut q=db.prepare(&format!("SELECT title,body FROM {table} WHERE source=? AND session_id=? ORDER BY chunk_no")).unwrap();
++            let mut bodies = vec![];
++            for pair in q
++                .query_map([source_label(tool, call), session.to_owned()], |row| {
++                    Ok([row.get::<_, String>(0)?, row.get(1)?])
++                })
++                .unwrap()
++            {
++                bodies.extend(pair.unwrap());
++            }
++            assert!(!bodies.is_empty());
++            if columns.is_empty() {
++                columns = bodies;
++            } else {
++                assert_eq!(columns, bodies);
++            }
++        }
++        for tri in [false, true] {
++            tokens.push(tokenizer(&db, &columns, tri, req["audit"] == true));
++        }
++    }
++    let summary = json!({"pid":std::process::id(),"sqlite":rusqlite::version(),"tokens":tokens,"sizes":sizes,"columns":columns,"budget":budget,"gate_tokens":estimate_tokens_smart(model),"saved":saved,"reduced":original.is_some()});
++    fs::write(
++        dir.join("summary.json"),
++        serde_json::to_vec(&summary).unwrap(),
++    )
++    .unwrap();
 +}
 diff --git a/src/tool_output/ingress.rs b/src/tool_output/ingress.rs
 index 737090cbdb..27afd10b71 100644
@@ -625,10 +965,21 @@ index 2af552a1ab..4f97ad32c0 100644
      let sections = indexed.as_ref().map(|o| o.sections);
      let hint = match indexed.as_ref().filter(|o| o.sections > 0) {
 diff --git a/src/tools/result_store.rs b/src/tools/result_store.rs
-index c84015952b..7448dbd3ba 100644
+index c84015952b..bad6684748 100644
 --- a/src/tools/result_store.rs
 +++ b/src/tools/result_store.rs
-@@ -532,4 +532,5 @@ impl ToolResultStore {
+@@ -200,4 +200,10 @@ struct StoreInner {
+ impl Drop for StoreInner {
+     fn drop(&mut self) {
++        // A replay owns this exact directory. Close SQLite normally but retain
++        // the seed, evidence and any failure logs after the last handle drops.
++        #[cfg(test)]
++        if std::env::var_os("PLAN_REPLAY_OUT").as_deref() == Some(self.base_dir.as_os_str()) {
++            return;
++        }
+         // Cleanup hangs off the *inner*, not the handle: a session-scoped
+         // handle going out of scope must not delete the root every other live
+@@ -532,4 +538,5 @@ impl ToolResultStore {
              .index
              .get_or_init(|| {
 +                let _open = crate::plan_probe::span("index_open", 0);
