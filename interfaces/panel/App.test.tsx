@@ -15375,7 +15375,7 @@ test("appearance commands stay local with queued drafts, force insert and attach
   expect(sent.length).toBe(0);
   await app.waitFor("expected font or theme");
   await app.clear("label:Message");
-  await app.type("label:Message", "/theme");
+  await app.type("label:Message", "/theme\uFEFF");
   await app.press("label:Queue follow-up");
   await app.waitFor("label:Cancel appearance");
   await app.press("label:Cancel appearance");
@@ -15387,7 +15387,7 @@ test("appearance commands stay local with queued drafts, force insert and attach
   // Composer focus returns on the next animation frame after the sheet closes.
   await app.clock!.runFor(32);
   await app.keyboard.press("x");
-  expect(app.value("label:Message")).toBe("/themex");
+  expect(app.value("label:Message")).toBe("/theme\uFEFFx");
 });
 
 test("appearance commands stay local during pending questions", async () => {
@@ -15513,6 +15513,10 @@ test("appearance reset preserves newer peer changes and unrelated drafts", async
   await app.waitFor("Sharp ✓");
   expect(app.shows("Dark ✓")).toBe(true);
   expect(app.value("label:Font family")).toBe("Draft");
+  await app.type("label:Font size", "42");
+  await app.press("label:Reset font");
+  expect(app.value("label:Font family")).toBe("");
+  expect(app.value("label:Font size")).toBe("");
 });
 
 test("appearance settings validate family and size without writing invalid inputs", async () => {
