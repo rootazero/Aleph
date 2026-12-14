@@ -68,20 +68,38 @@ fn agent_run_request(state: &AppState, message: &str) -> AgentRunRequest {
     }
 }
 
-/// Fire a message to the agent via `agent.run`.
+/// The composer clears on Enter. Restore its text if Core declines the
+/// initial binding, so the user can correct it without a duplicate turn.
+pub(super) async fn submit_message(
+    state: &mut AppState,
+    textarea: &mut TextArea<'_>,
+    client: &AlephClient,
+    message: String,
+) {
+    state.ctrl_c_count = 0;
+    state.push_send_history(message.clone());
+    if state.directory.draft().is_some() {
+        send_to_agent(state, client, &message, "Send error").await;
+        if state.directory.draft().is_some() {
+            textarea.insert_str(&message);
+            return;
+        }
+        state.add_user_message(message, vec![]);
+    } else {
+        state.add_user_message(message.clone(), vec![]);
+        send_to_agent(state, client, &message, "Send error").await;
+    }
+}
+
+/// Send through `agent.run` or bind a new draft's directory with `chat.send`.
 ///
 /// This is the single `agent.run` call site shared by every sender
 /// (SendMessage, GatewayCommand, the palette-confirm gateway path, and
 /// `/retry`). Callers keep their own transcript/history bookkeeping and delegate
 /// only the RPC + failure notice here.
 ///
-/// The request is **built from [`AgentRunRequest`]**, not from a hand-written
-/// `json!` literal. It used to be a literal sending `{"session_key", "message"}`
-/// — and `agent.run` takes `input` (`message` is `chat.send`'s key), so every
-/// send this TUI ever made came back `INVALID_PARAMS`. Nothing went red: this
-/// crate cannot depend on `alephcore`, so the literal had nothing to disagree
-/// with. Sharing the type makes a rename a compile error here and a red
-/// reconciliation test in the crate that depends on both sides.
+/// Both calls serialize [`AgentRunRequest`]. Only a first `chat.send` adds
+/// the directory, leaving the regular `agent.run` request unchanged.
 ///
 /// The gateway's reply carries the **canonical** session key it actually routed
 /// to, which is not always the one we asked for (an unparseable key makes
@@ -98,10 +116,30 @@ pub(super) async fn send_to_agent(
     let session_key_before_send = state.session_key.clone();
     let generation_before_send = state.transcript_generation;
     let request = agent_run_request(state, message);
-    match client
-        .call::<_, AgentRunAccepted>("agent.run", Some(request))
-        .await
+    let result = if let Some(path) = state
+        .directory
+        .draft()
+        .filter(|_| request.session_key.is_none())
     {
+        #[derive(serde::Serialize)]
+        struct FirstSend<'a> {
+            #[serde(flatten)]
+            request: AgentRunRequest,
+            initial_directory: &'a str,
+        }
+        client
+            .call::<_, AgentRunAccepted>(
+                "chat.send",
+                Some(FirstSend {
+                    request,
+                    initial_directory: path,
+                }),
+            )
+            .await
+    } else {
+        client.call("agent.run", Some(request)).await
+    };
+    match result {
         Ok(accepted) => {
             // The key in this reply is the one the gateway ROUTED to, resolved
             // before the engine runs — so for a `/btw` it is the main
@@ -498,6 +536,7 @@ pub(super) async fn execute_local_command(
                 )),
             }
         }
+        LocalCommand::Cwd(args) => super::directory::execute(state, client, &args).await,
         LocalCommand::Diff { mode } => {
             use shared_ui_logic::transcript::DiffViewMode;
             if let Some(mode) = DiffViewMode::parse(&mode) {
@@ -3360,7 +3399,11 @@ mod tests {
             s.write_all(&frame).await.is_ok()
         }
 
-        async fn run_gateway(listener: TcpListener, script: Script, log: Log) {
+        async fn run_gateway(
+            listener: TcpListener,
+            mut reply_to: impl FnMut(&str, &Value) -> Result<Value, &'static str>,
+            log: Log,
+        ) {
             let Ok((mut s, _)) = listener.accept().await else {
                 return;
             };
@@ -3408,14 +3451,9 @@ mod tests {
                             .to_string();
                         let params = request.get("params").cloned().unwrap_or(Value::Null);
                         let id = request.get("id").cloned().unwrap_or(Value::Null);
-                        push(
-                            &log,
-                            Event::Rpc {
-                                method: method.clone(),
-                                params,
-                            },
-                        );
-                        let reply = match script.reply(&method) {
+                        let response = reply_to(&method, &params);
+                        push(&log, Event::Rpc { method, params });
+                        let reply = match response {
                             Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
                             Err(message) => json!({
                                 "jsonrpc": "2.0",
@@ -3447,10 +3485,16 @@ mod tests {
         }
 
         async fn harness(script: Script) -> Harness {
+            scripted_gateway(move |method, _| script.reply(method)).await
+        }
+
+        async fn scripted_gateway(
+            reply: impl FnMut(&str, &Value) -> Result<Value, &'static str> + Send + 'static,
+        ) -> Harness {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("ws://{}", listener.local_addr().unwrap());
             let log: Log = Arc::default();
-            let server = tokio::spawn(run_gateway(listener, script, log.clone()));
+            let server = tokio::spawn(run_gateway(listener, reply, log.clone()));
             let config = aleph_client::CliConfig {
                 device_name: "launch-flow-test".to_string(),
                 ..aleph_client::CliConfig::default()
@@ -3462,6 +3506,146 @@ mod tests {
                 _events: events,
                 server,
             }
+        }
+
+        async fn cwd(state: &mut AppState, h: &Harness, args: &str) {
+            let slash::ParsedInput::Local(cmd) = slash::parse_input(&format!("/cwd {args}")) else {
+                panic!("/cwd must be handled locally")
+            };
+            let mut textarea = TextArea::default();
+            textarea.insert_str("draft to keep");
+            execute_local_command(state, &mut textarea, &h.client, cmd).await;
+            assert_eq!(textarea.lines(), ["draft to keep"]);
+        }
+
+        #[tokio::test]
+        async fn cwd_command_requires_confirmation_and_preserves_revision() {
+            let h = scripted_gateway(|method, p| match method {
+                "connect" => Ok(json!({"role":"operator"})),
+                "sessions.directory" => match p["action"].as_str().unwrap() {
+                    "inspect" => Ok(json!({"revision":2,"state":"default","cwd":"/old"})),
+                    "switch" => Ok(json!({"revision":2,"state":"default","cwd":"/old","error":"missing","confirmation":"opaque","suggestions":["/1","/2","/3","/4","/5","/6"]})),
+                    "create" => Ok(json!({"revision":3,"state":"selected","cwd":"/work/新 A","project_root":"/work"})),
+                    "reset" => Ok(json!({"revision":4,"state":"default","cwd":"/old"})),
+                    _ => Err("unexpected action"),
+                },
+                _ => Err("unexpected method"),
+            }).await;
+            let mut s = AppState::new("s".into(), "m".into());
+            for arg in [
+                "relative",
+                "'/bad",
+                "\"/bad'",
+                "/bad\nname",
+                "~/project",
+                "--create",
+            ] {
+                cwd(&mut s, &h, arg).await;
+            }
+            assert!(rpcs(&h.log, "sessions.directory").is_empty());
+            cwd(&mut s, &h, "").await;
+            cwd(&mut s, &h, "\"/work/新 A\"").await;
+            let transcript = notices(&s).join("\n");
+            for part in ["/old", "--create", "/work/新 A", "/5"] {
+                assert!(transcript.contains(part), "{transcript}");
+            }
+            assert!(!transcript.contains("/6") && !transcript.contains("opaque"));
+            assert_eq!(rpcs(&h.log, "sessions.directory").len(), 2);
+            cwd(&mut s, &h, "--create").await;
+            cwd(&mut s, &h, "--create").await;
+            cwd(&mut s, &h, "--reset").await;
+            assert_eq!(
+                rpcs(&h.log, "sessions.directory"),
+                vec![
+                    json!({"session_key":"s","action":"inspect"}),
+                    json!({"session_key":"s","action":"switch","path":"/work/新 A","expected_revision":2}),
+                    json!({"session_key":"s","action":"create","path":"/work/新 A","expected_revision":2,"confirmation":"opaque"}),
+                    json!({"session_key":"s","action":"reset","expected_revision":3}),
+                ]
+            );
+            assert!(rpcs(&h.log, "agent.run").is_empty());
+            assert!(rpcs(&h.log, "chat.send").is_empty());
+        }
+
+        #[tokio::test]
+        async fn cwd_command_restricted_and_interrupted_confirmations_cannot_create() {
+            let h = scripted_gateway(|method, p| match method {
+                "connect" => Ok(json!({"role":"operator"})),
+                "sessions.directory" if p["session_key"] == "other" => Ok(json!({
+                    "revision":0, "state":"restricted", "cwd":"/secret", "project_root":"/private",
+                    "error":"denied /secret", "confirmation":"token", "suggestions":["/hidden"]
+                })),
+                "sessions.directory" => Ok(json!({"revision":1,"state":"default","cwd":"/old","error":"missing","confirmation":"token"})),
+                _ => Err("unexpected method"),
+            }).await;
+            let mut s = AppState::new("s".into(), "m".into());
+            cwd(&mut s, &h, "").await;
+            cwd(&mut s, &h, "/new").await;
+            assert!(notices(&s).join("\n").contains("--create"));
+            s.handle_topic_event(
+                "sessions.directory.changed",
+                json!({"session_key":"s", "revision":2}),
+            );
+            cwd(&mut s, &h, "--create").await;
+            s.switch_session("other");
+            cwd(&mut s, &h, "").await;
+            cwd(&mut s, &h, "--create").await;
+            cwd(&mut s, &h, "/wrong").await;
+            assert!(!rpcs(&h.log, "sessions.directory")
+                .iter()
+                .any(|p| p["session_key"] == "other" && p["action"] == "switch"));
+            let shown = notices(&s).join("\n");
+            for forbidden in ["/secret", "/private", "/hidden", "token"] {
+                assert!(!shown.contains(forbidden), "{shown}");
+            }
+            assert!(!rpcs(&h.log, "sessions.directory")
+                .iter()
+                .any(|p| p["action"] == "create"));
+        }
+
+        #[tokio::test]
+        async fn cwd_command_draft_survives_declined_send_and_binds_only_once() {
+            let mut first = true;
+            let h = scripted_gateway(move |method, _| match method {
+                "connect" => Ok(json!({"role":"operator"})),
+                "chat.send" if first => {
+                    first = false;
+                    Err("directory unavailable")
+                }
+                "chat.send" | "agent.run" => Ok(json!({"session_key":"s","run_id":"r"})),
+                _ => Err("unexpected method"),
+            })
+            .await;
+            let mut state = AppState::new(String::new(), "m".into());
+            state.select_draft_mode(Some("plan".into()));
+            cwd(&mut state, &h, r"C:\work\hello world").await;
+            state.on_disconnected();
+            state.begin_reattach();
+            assert!(state
+                .directory
+                .label()
+                .is_some_and(|label| label.contains(r"C:\work\hello world")));
+            let mut textarea = TextArea::default();
+            submit_message(&mut state, &mut textarea, &h.client, "first".into()).await;
+            assert_eq!(textarea.lines(), ["first"]);
+            assert!(last_user_message(&state).is_none());
+            for text in ["retry", "ordinary"] {
+                submit_message(&mut state, &mut TextArea::default(), &h.client, text.into()).await;
+                assert_eq!(last_user_message(&state).as_deref(), Some(text));
+            }
+            let sent = rpcs(&h.log, "chat.send");
+            assert_eq!(sent.len(), 2);
+            for (p, text) in sent.into_iter().zip(["first", "retry"]) {
+                assert_eq!(p["input"], text);
+                assert_eq!(p["initial_directory"], r"C:\work\hello world");
+                assert_eq!(p["mode"], "plan");
+                assert_eq!(p["channel"], "cli:tui");
+            }
+            let regular = rpcs(&h.log, "agent.run");
+            assert_eq!(regular.len(), 1);
+            assert_eq!(regular[0]["session_key"], "s");
+            assert!(regular[0].get("initial_directory").is_none());
+            assert!(rpcs(&h.log, "sessions.directory").is_empty());
         }
 
         // ---- fixtures ----
