@@ -23,10 +23,30 @@ pub(super) enum FontOutcome {
     Unchanged,
 }
 
+#[derive(Debug)]
+enum Change {
+    Verified(Font),
+    Pending(Font),
+}
+
+impl Change {
+    fn matches(&self, actual: &Font) -> bool {
+        match self {
+            Self::Verified(font) => font == actual,
+            Self::Pending(request) => {
+                // Conhost computes the width when the request specifies zero.
+                let mut expected = request.clone();
+                expected.width = actual.width;
+                expected == *actual
+            }
+        }
+    }
+}
+
 pub(super) struct ConsoleFont {
     device: Option<Box<dyn Device>>,
     baseline: Option<Font>,
-    owned: Option<Font>,
+    owned: Option<Change>,
 }
 
 impl std::fmt::Debug for ConsoleFont {
@@ -97,7 +117,11 @@ impl ConsoleFont {
             Ok(x) => x,
             Err(e) => return FontOutcome::Failed(e),
         };
-        if self.owned.as_ref() != Some(&current) {
+        if !self
+            .owned
+            .as_ref()
+            .is_some_and(|change| change.matches(&current))
+        {
             self.baseline = Some(current.clone());
             self.owned = None;
         }
@@ -115,11 +139,14 @@ impl ConsoleFont {
         if let Err(e) = device.set(&next) {
             return FontOutcome::Failed(e);
         }
-        let actual = match device.read() {
+        let actual = match device.read().or_else(|_| device.read()) {
             Ok(x) => x,
-            Err(e) => return FontOutcome::Failed(format!("Font readback failed: {e}")),
+            Err(e) => {
+                self.owned = Some(Change::Pending(next));
+                return FontOutcome::Failed(format!("Font readback failed: {e}"));
+            }
         };
-        self.owned = Some(actual.clone());
+        self.owned = Some(Change::Verified(actual.clone()));
         let value = format!("{} {}", actual.face, actual.height);
         if !actual.face.eq_ignore_ascii_case(&next.face) || actual.height != next.height {
             if let FontOutcome::Failed(e) = self.restore() {
@@ -138,7 +165,7 @@ impl ConsoleFont {
         };
         match device.read() {
             Err(e) => return FontOutcome::Failed(e),
-            Ok(current) if current != *owned => {
+            Ok(current) if !owned.matches(&current) => {
                 self.owned = None;
                 return FontOutcome::Unchanged;
             }
@@ -269,6 +296,58 @@ mod tests {
             index: 0,
         })))
     }
+    #[test]
+    fn regression_explicit_retry_applies_after_host_edit() {
+        use crate::tui::{
+            app::AppState,
+            appearance::{execute_parsed, initialize},
+        };
+        use shared_ui_logic::prefs::{parse_config, Surface};
+        let root = tempfile::tempdir().unwrap();
+        let h = host();
+        let mut state = AppState::new("test".into(), "model".into());
+        state.appearance.console = Some(ConsoleFont::new(h.clone()));
+        initialize(&mut state, Some(root.path().into()), None);
+        for _ in 0..2 {
+            execute_parsed(
+                &mut state,
+                parse_config("/config font tui size 22", Surface::Tui).unwrap(),
+            );
+            assert_eq!(h.read().unwrap().height, 22);
+            h.0.lock().unwrap().height = 27;
+        }
+    }
+
+    #[test]
+    fn regression_readback_failure_can_restore_only_our_change() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Flaky(Host, AtomicUsize);
+        impl Device for Flaky {
+            fn read(&self) -> Result<Font, String> {
+                if (1..=2).contains(&self.1.fetch_add(1, Ordering::Relaxed)) {
+                    return Err("transient".into());
+                }
+                self.0.read()
+            }
+            fn set(&self, font: &Font) -> Result<(), String> {
+                self.0.set(font)
+            }
+        }
+        for external in [false, true] {
+            let h = host();
+            let mut guard = ConsoleFont::new(Flaky(h.clone(), AtomicUsize::new(0)));
+            assert!(matches!(
+                guard.apply(None, Some(22)),
+                FontOutcome::Failed(_)
+            ));
+            if external {
+                h.0.lock().unwrap().height = 27;
+            }
+            drop(guard);
+            assert_eq!(h.read().unwrap().height, if external { 27 } else { 16 });
+        }
+    }
+
     #[test]
     fn pseudoconsole_is_unsupported() {
         assert!(!direct_console(true, false, "ConsoleWindowClass"));

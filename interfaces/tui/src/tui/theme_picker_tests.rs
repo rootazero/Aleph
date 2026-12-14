@@ -142,6 +142,60 @@ fn isolated(home: &std::path::Path, env: Option<&str>) -> AppState {
 }
 
 #[test]
+fn regression_reset_theme_is_distinct_from_the_reset_action() {
+    let root = tempfile::tempdir().unwrap();
+    let themes = root.path().join("themes");
+    std::fs::create_dir(&themes).unwrap();
+    std::fs::write(
+        themes.join("reset.json"),
+        r#"{"schemaVersion":1,"name":"reset","extends":"paper"}"#,
+    )
+    .unwrap();
+    let mut state = isolated(root.path(), None);
+    local(&mut state, "/theme reset");
+    assert_eq!(current_theme_name(), "reset");
+    local(&mut state, "/config theme tui reset");
+    assert_eq!(current_theme_name(), "amber");
+    let picker = state.theme_picker.as_mut().unwrap();
+    assert_eq!(
+        picker
+            .names
+            .iter()
+            .filter(|n| n.as_str() == "reset")
+            .count(),
+        1
+    );
+    picker.selected = picker.names.iter().position(|n| n == "reset").unwrap();
+    super::appearance::confirm(&mut state);
+    assert_eq!(current_theme_name(), "reset");
+}
+
+#[test]
+fn regression_repaired_theme_applies_even_when_repaired_to_default() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("appearance-v1.json");
+    let mut state = isolated(root.path(), None);
+    for name in ["amber", "jade"] {
+        local(&mut state, "/theme tide");
+        std::fs::write(&file, r#"{"tui":{"theme":42,"size":96}}"#).unwrap();
+        super::appearance::reconcile(&mut state);
+        assert_eq!(current_theme_name(), "tide");
+        let store = AppearanceStore::open(root.path().into());
+        let ConfigAction::Edit(edit) = parse_config(&format!("/theme {name}"), Surface::Tui)
+            .unwrap()
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let saved = store.commit(edit).unwrap();
+        assert_eq!(saved.warnings, store.snapshot(None).unwrap().warnings);
+        assert_eq!(saved.warnings.len(), 1);
+        super::appearance::refresh_appearance(&mut state, saved);
+        assert_eq!(current_theme_name(), name);
+    }
+}
+
+#[test]
 fn nested_picker_edits_only_the_chosen_field_and_reconciles_on_focus() {
     use KeyCode::{Backspace, Char, Down, Enter};
     let root = tempfile::tempdir().unwrap();
