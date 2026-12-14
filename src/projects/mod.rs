@@ -39,3 +39,10 @@ pub use run_context::{
 };
 pub(crate) use run_context::{current_binding, with_directory_binding};
 pub use store::{Project, ProjectError, ProjectStatus, ProjectStore};
+
+#[cfg(test)]
+pub(crate) fn mark_git_root(path: &std::path::Path) {
+    let git = path.join(".git");
+    std::fs::create_dir(&git).unwrap();
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+}
