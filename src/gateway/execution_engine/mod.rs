@@ -840,7 +840,6 @@ mod shared_room_lane_tests {
         )
     }
 
-    /// The rule itself: another member's run is not yours to steer or kill.
     #[test]
     fn directory_admission_never_steers_or_interrupts_a_different_revision() {
         let mut first = std::collections::HashMap::new();
@@ -862,6 +861,7 @@ mod shared_room_lane_tests {
         }
     }
 
+    /// The rule itself: another member's run is not yours to steer or kill.
     #[test]
     fn a_room_mates_run_forces_queue_whatever_the_knob_says() {
         let incoming = turn(Some("project:p-1"), Some("u-bob"));

@@ -7,9 +7,7 @@
 //! user a receipt* — that rule lives with [`DeliveryOutcome`], and this is its
 //! one implementation for stream surfaces.
 
-use super::{
-    deliver_with_ticket, durable, register_run, BusyQueueConfig, DeliveryOutcome, TicketGuard,
-};
+use super::{durable, register_run, BusyQueueConfig, DeliveryOutcome, TicketGuard};
 use crate::gateway::agent_instance::{AgentInstance, AgentRegistry};
 use crate::gateway::execution_engine::{ExecutionError, RunRequest};
 use crate::gateway::handlers::agent::{AgentRunManager, QueuedChatRun};
@@ -281,6 +279,8 @@ fn spawn_registered_run<P, R, E>(
         }
     }
 
+    // The transport grant belongs only to this live submission, never the journal.
+    let loopback = crate::gateway::caller_identity::current_caller_is_loopback();
     tokio::spawn(async move {
         let delivery = async {
             match ticket {
@@ -295,29 +295,51 @@ fn spawn_registered_run<P, R, E>(
                         run_id.clone(),
                         session_key.clone(),
                     );
-                    if let Some(run) = &managed {
-                        let token = run.cancellation.token();
-                        let mut attempt = || {
-                            engine.execute_with_chat_cancellation(
-                                request.clone(),
-                                agent.clone(),
-                                emitter.clone(),
-                                Some(&run.cancellation),
-                            )
-                        };
-                        super::deliver::deliver_with_cancellation(
-                            ticket,
-                            cfg,
-                            &mut attempt,
-                            &mut report,
-                            Some(&token),
+                    let cancellation = managed.as_ref().map(|run| &run.cancellation);
+                    let token = cancellation.map(|c| c.token());
+                    let mut attempt = || async {
+                        let mut next = request.clone();
+                        if let Err(error) = super::check_pending_directory(
+                            &mut next,
+                            &agent,
+                            super::PendingDirectory::Live { loopback },
                         )
                         .await
-                    } else {
-                        let mut attempt =
-                            || engine.execute(request.clone(), agent.clone(), emitter.clone());
-                        deliver_with_ticket(ticket, cfg, &mut attempt, &mut report).await
-                    }
+                        {
+                            let result = match cancellation {
+                                Some(c) => c.finish(Err(error)),
+                                None => Err(error),
+                            };
+                            if let Err(error) = &result {
+                                engine
+                                    .emit_pre_admission_run_error(
+                                        emitter.as_ref(),
+                                        &run_id,
+                                        &next.session_key,
+                                        &next,
+                                        error,
+                                    )
+                                    .await;
+                            }
+                            return result;
+                        }
+                        engine
+                            .execute_with_chat_cancellation(
+                                next,
+                                agent.clone(),
+                                emitter.clone(),
+                                cancellation,
+                            )
+                            .await
+                    };
+                    super::deliver::deliver_with_cancellation(
+                        ticket,
+                        cfg,
+                        &mut attempt,
+                        &mut report,
+                        token.as_ref(),
+                    )
+                    .await
                 }
             }
         };
