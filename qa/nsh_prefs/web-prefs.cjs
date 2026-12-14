@@ -180,6 +180,17 @@ async function verify(page, report, methods, shot) {
   await text('实时预览').waitFor();
   await checked(page, 'Scheme dark').waitFor();
   await screenshot('zh-390');
+  const visibleBounds = async item => item.evaluate(node => {
+    const { left, top, right, bottom, width } = node.getBoundingClientRect();
+    const visible = (x, y) => node.contains(document.elementFromPoint(x, y));
+    return width > 0 && visible(left + width / 2, bottom - 3) && visible(right - 4, (top + bottom) / 2);
+  });
+  await label('字号').scrollIntoViewIfNeeded();
+  await screenshot('zh-font-390');
+  assert.ok((await label('字族').boundingBox()).width >= 120, 'usable font input on a narrow panel');
+  await text('实时预览').scrollIntoViewIfNeeded();
+  assert.ok(await visibleBounds(label('样例次按钮')), 'preview action is fully visible');
+  assert.ok(await visibleBounds(text('样例标签')), 'preview tag is fully visible');
   await select('Scheme light');
   await waitFields({ ...axes, scheme: 'light' });
   await page.setViewportSize({ width: 1440, height: 760 });

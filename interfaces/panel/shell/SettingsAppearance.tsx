@@ -64,12 +64,18 @@ export function SettingsAppearance(props: {
   const t = (en: string, zh: string) => props.chinese() ? zh : en;
   const gap = () => DENSITY_CLASSES[props.prefs().density].gap;
   const appearance = () => props.prefs().appearance;
+  const width = signal(0);
+  const compact = () => width() < 360 * (props.prefs().fontFactor ?? 1);
   const family = signal("");
   const size = signal("");
   const scale = () => appearance().fontScale;
   const selected = (axis: AxisKey) => {
     const value = appearance()[axis];
     return typeof value === "string" ? value : "custom";
+  };
+  const resetInputs = () => {
+    family.set("");
+    size.set("");
   };
   let lastFamily: string | undefined;
   let lastSize: string | undefined;
@@ -81,14 +87,14 @@ export function SettingsAppearance(props: {
     if (lastSize !== pixels) size.set(lastSize = pixels);
   });
   return (
-    <View class={gap()}>
+    <View class={gap()} onLayout={({ bounds }) => width.set(bounds.size.width)}>
       <PanelSection gap={gap()}>
         <View class="flex-row items-center justify-between gap-2">
           <Text class="text-sm font-medium text-card-foreground">{t("Live preview", "实时预览")}</Text>
           <PanelAction tone="quiet" accessibilityLabel={t("Reset appearance", "重置外观")} label={t("Reset appearance", "重置外观")}
-            onPress={props.reset} />
+            onPress={() => { resetInputs(); props.reset(); }} />
         </View>
-        <AppearancePreview t={t} />
+        <AppearancePreview t={t} compact={compact} />
         <Text class="text-xs text-muted-foreground">{appearance().fontFamily
           ? t("Requested family · host selection unverified", "已请求字体 · 宿主实际选择未验证") : t("System font", "系统字体")}
           {" · "}{(props.prefs().fontFactor ?? 1) * 100}%</Text>
@@ -111,19 +117,19 @@ export function SettingsAppearance(props: {
               <PanelSegmented label={axis().title} chineseLabel={axis().chinese} chinese={props.chinese()} choices={axis().choices}
                 selected={selected(axis().key)} change={(value) => props.change(axis().key, value)} />
               <If when={axis().key === "fontScale"}>
-                <View class="flex-row items-center gap-2">
-                  <PanelInput class="min-w-0 flex-1" accessibilityLabel={t("Font family", "字族")} placeholder={t("System font", "系统字体")}
+                <View class="flex-row flex-wrap items-center gap-2">
+                  <PanelInput class={compact() ? "w-full" : "min-w-0 flex-1"} accessibilityLabel={t("Font family", "字族")} placeholder={t("System font", "系统字体")}
                     value={family()} onChange={({ value }) => family.set(value)} onSubmit={() => props.change("fontFamily", family())} />
                   <PanelAction label={t("Set family", "设置字族")} onPress={() => props.change("fontFamily", family())} />
-                  <PanelAction label={t("System font", "系统字体")} onPress={() => props.change("fontFamily", "")} />
+                  <PanelAction label={t("System font", "系统字体")} onPress={() => { family.set(""); props.change("fontFamily", ""); }} />
                 </View>
-                <View class="flex-row items-center gap-2">
-                  <PanelInput class="min-w-0 flex-1" accessibilityLabel={t("Font size", "字号")} placeholder="8–48 px · 16 = 100%"
+                <View class="flex-row flex-wrap items-center gap-2">
+                  <PanelInput class={compact() ? "w-full" : "min-w-0 flex-1"} accessibilityLabel={t("Font size", "字号")} placeholder="8–48 px · 16 = 100%"
                     value={size()} onChange={({ value }) => size.set(value)} onSubmit={() => props.change("size", size())} />
                   <PanelAction label={t("Set size", "设置字号")} onPress={() => props.change("size", size())} />
-                  <PanelAction label={t("System size", "系统字号")} onPress={() => props.change("size", "")} />
+                  <PanelAction label={t("System size", "系统字号")} onPress={() => { size.set(""); props.change("size", ""); }} />
                 </View>
-                <PanelAction tone="quiet" label={t("Reset font", "重置字体")} onPress={() => props.change("resetFont", "")} />
+                <PanelAction tone="quiet" label={t("Reset font", "重置字体")} onPress={() => { resetInputs(); props.change("resetFont", ""); }} />
               </If>
             </PanelField>
           )}
@@ -145,28 +151,30 @@ export function SettingsAppearance(props: {
  * column lying on it, and a pane floating over it with a field and both
  * kinds of action, so every choice above shows where it lands.
  */
-function AppearancePreview(props: { t: (en: string, zh: string) => string }) {
+function AppearancePreview(props: { compact: () => boolean; t: (en: string, zh: string) => string }) {
   const t = props.t;
   const sample = signal("");
   const saved = signal(false);
   return (<>
     {/* style-guard-exempt bordered-box: The miniature intentionally draws its own window frame. */}
-    <View class="h-36 flex-row gap-2 overflow-hidden rounded-(--radius) border border-(--edge) p-2"
+    <View class="min-h-36 flex-row gap-2 overflow-hidden rounded-(--radius) border border-(--edge) p-2"
       style={{ backgroundImage: groundGradient() }}>
-      <View accessibilityElementsHidden class="w-24 gap-1 pt-1">
-        <View class="h-5 rounded-sm bg-(--pane-raised)" />
-        <View class="h-1.5 w-16 rounded-full bg-muted" />
-        <View class="h-1.5 w-12 rounded-full bg-muted" />
-        <View class="h-1.5 w-14 rounded-full bg-muted" />
-      </View>
+      <If when={!props.compact()}>
+        <View accessibilityElementsHidden class="w-24 gap-1 pt-1">
+          <View class="h-5 rounded-sm bg-(--pane-raised)" />
+          <View class="h-1.5 w-16 rounded-full bg-muted" />
+          <View class="h-1.5 w-12 rounded-full bg-muted" />
+          <View class="h-1.5 w-14 rounded-full bg-muted" />
+        </View>
+      </If>
       <View class={`${PANEL_PANE_SURFACE} min-w-0 flex-1 gap-2 p-3`}>
-        <View class="flex-row items-center gap-2">
+        <View class="flex-row flex-wrap items-center gap-2">
           <Text class="text-sm font-semibold text-foreground">{t("Sample card", "样例卡片")}</Text>
           <Text class="rounded-full bg-accent px-2 py-0.5 text-2xs text-accent-foreground">{t("Sample tag", "样例标签")}</Text>
         </View>
         <PanelInput value={sample()} placeholder={t("Sample input", "样例输入")} accessibilityLabel={t("Sample input", "样例输入")}
           onChange={({ value }) => { sample.set(value); saved.set(false); }} />
-        <View class="flex-row items-center gap-2">
+        <View class="flex-row flex-wrap items-center gap-2">
           <PanelAction tone="primary" accessibilityLabel={t("Sample primary action", "样例主按钮")} label={t("Save", "保存")}
             onPress={() => saved.set(true)} />
           <PanelAction tone="neutral" accessibilityLabel={t("Sample secondary action", "样例次按钮")} label={t("Clear", "清空")}
