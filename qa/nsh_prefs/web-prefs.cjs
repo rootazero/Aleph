@@ -109,8 +109,13 @@ async function verify(page, report, methods, shot) {
     await choice(page, id).click();
     await checked(page, id).waitFor();
   };
-  const size = async px => {
-    await page.waitForFunction(value => document.documentElement.style.fontSize === value, px);
+  const size = async expected => {
+    await page.waitForFunction(value => {
+      const root = document.documentElement;
+      if (typeof value === 'string') return root.style.fontSize === value;
+      const body = parseFloat(getComputedStyle(root).fontSize) * 15 / 16;
+      return Math.abs(body - value * 96 / 72) < 0.1;
+    }, expected);
     return text('Sample card').evaluate(node => {
       const style = getComputedStyle(node);
       return { font: style.fontFamily, size: parseFloat(style.fontSize), height: node.getBoundingClientRect().height };
@@ -147,19 +152,19 @@ async function verify(page, report, methods, shot) {
   await composer.waitFor();
   const start = methods.length;
   await command('/config font desktop size 23');
-  await waitFields({ fontScale: { custom: 23 } });
+  await waitFields({ fontSize: 23 });
   await command('/config font desktop family "Missing 字体 QA"');
   await waitFields({ fontFamily: 'Missing 字体 QA' });
   await command('/theme dark');
   await waitFields({ ...axes, scheme: 'dark' });
   await command('/CONFIG fond tui size 15');
-  await text('TUI appearance requires a native app').waitFor();
+  await text('TUI requires a local Desktop connection').waitFor();
   assert.ok(!methods.slice(start).includes('config.patch'));
   await route(page, 'settings/appearance');
-  await page.getByText(/Requested family · host selection unverified/).first().waitFor();
+  await page.getByText(/Font unavailable|Font availability could not be verified/).first().waitFor();
   assert.equal(await label('Font family').inputValue(), 'Missing 字体 QA');
-  assert.equal(await label('Font size').inputValue(), '23');
-  report.customMetrics = await size('23px');
+  assert.equal(await label('Font size (pt)').inputValue(), '23');
+  report.customMetrics = await size(23);
   assert.ok(report.customMetrics.height > report.presetMetrics.height);
   await screenshot('en-1440');
   report.saved = await prefs();
@@ -167,7 +172,7 @@ async function verify(page, report, methods, shot) {
   await page.reload();
   await connected(page);
   await checked(page, 'Scheme dark').waitFor();
-  assert.deepEqual(await size('23px'), report.customMetrics);
+  assert.deepEqual(await size(23), report.customMetrics);
   assert.equal(await label('Font family').inputValue(), 'Missing 字体 QA');
   report.restored = await prefs();
   assert.deepEqual(report.restored, report.saved);
@@ -185,9 +190,9 @@ async function verify(page, report, methods, shot) {
     const visible = (x, y) => node.contains(document.elementFromPoint(x, y));
     return width > 0 && visible(left + width / 2, bottom - 3) && visible(right - 4, (top + bottom) / 2);
   });
-  await label('字号').scrollIntoViewIfNeeded();
+  await label('字号（磅）').scrollIntoViewIfNeeded();
   await screenshot('zh-font-390');
-  assert.ok((await label('字族').boundingBox()).width >= 120, 'usable font input on a narrow panel');
+  assert.ok((await label('界面字体').boundingBox()).width >= 120, 'usable font input on a narrow panel');
   await text('实时预览').scrollIntoViewIfNeeded();
   assert.ok(await visibleBounds(label('样例次按钮')), 'preview action is fully visible');
   assert.ok(await visibleBounds(text('样例标签')), 'preview tag is fully visible');
@@ -198,8 +203,10 @@ async function verify(page, report, methods, shot) {
   await page.getByRole('button', { name: '英语', exact: true }).click();
   await text('Language saved').waitFor();
   await route(page, 'settings/appearance');
-  await label('Reset font').click();
-  await waitFields({ ...axes, scheme: 'light', fontFamily: null, fontScale: 'default' });
+  await route(page, 'chat');
+  await command('/config font desktop reset');
+  await waitFields({ ...axes, scheme: 'light', fontFamily: null, fontSize: null, fontScale: 'default' });
+  await route(page, 'settings/appearance');
   const reset = await size('');
   assert.equal(reset.size, report.defaultMetrics.size);
   assert.equal(reset.height, report.defaultMetrics.height);

@@ -131,8 +131,14 @@ def run(args, log):
                  'TERM_PROGRAM', 'WEZTERM_PANE', 'ConEmuPID', 'ANSICON', 'ALEPH_TUI_THEME'):
         env.pop(name, None)
     log['before'] = before = font()
-    size = 22 if before['height'] != 22 else 20
-    path = home / 'appearance-v1.json'
+    kernel.GetConsoleWindow.restype = wt.HWND
+    user = ct.WinDLL('user32')
+    user.GetDpiForWindow.argtypes = [wt.HWND]
+    dpi = user.GetDpiForWindow(kernel.GetConsoleWindow()) or 96
+    size = 15 if before['height'] != (15 * dpi + 36) // 72 else 18
+    expected = (size * dpi + 36) // 72
+    log.update(points=size, dpi=dpi, expected_height=expected)
+    path = home / 'appearance' / 'tui.json'
     with local_rpc(log) as url:
         command = [str(args.tui.resolve()), '--server', url]
         tui = subprocess.Popen(command, env=env)
@@ -151,8 +157,8 @@ def run(args, log):
                 time.sleep(1)
                 assert not path.exists() and font() == before
             else:
-                wait_for(lambda: path.exists() and json.loads(path.read_text(encoding='utf-8'))['tui'].get('size') == size)
-                wait_for(lambda: font()['height'] == size)
+                wait_for(lambda: path.exists() and json.loads(path.read_text(encoding='utf-8')).get('size') == {'kind': 'points', 'value': size})
+                wait_for(lambda: font()['height'] == expected)
                 wait_for(lambda: 'terminal profile' in ''.join(output).lower())
                 log['peer'] = 'ConPTY: host-controlled'
             log['applied'] = font()
@@ -163,7 +169,7 @@ def run(args, log):
                 wait_for(lambda: font() == before)
                 log['reset'] = font()
                 peer.write(f'/config font tui size {size}\r')
-                wait_for(lambda: font()['height'] == size)
+                wait_for(lambda: font()['height'] == expected)
                 peer.write('\x04')
                 wait_for(lambda: not peer.isalive())
             enter('\x1b/quit' if peer else '/quit')

@@ -1,12 +1,11 @@
 //! Single-use authority handoff for the fixed Linux JSONL reader.
 
+use super::atomic_pipe::AtomicPipe;
 use std::fs::File;
 use std::io::{self, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::FileTypeExt;
 use std::time::Instant;
 
-use crate::approval::operator_requester::OperatorApprovalRequester;
+use crate::approval::operator_requester::{OperatorApprovalRequester, PendingOperatorApproval};
 use crate::sync_primitives::Arc;
 use tokio_util::sync::CancellationToken;
 
@@ -61,28 +60,9 @@ impl JsonlFrame {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum ShellEffectResult {
-    Written(usize),
-    Closed,
-    AlreadyClosed,
-    Ambiguous,
-}
+pub(crate) use super::atomic_pipe::Delivery as ShellEffectResult;
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum ShellEffectDenied {
-    Busy,
-    Stale,
-    Expired,
-    NotWritable,
-    TooLarge,
-    Backpressure,
-    ReaderGone,
-    UnverifiedPolicy,
-    PolicyBlocked,
-    ApprovalRequired,
-    JournalUnavailable,
-}
+pub(crate) use super::shell_lifecycle::ShellEffectDenied;
 
 /// This sealed operation has no arbitrary callback and holds the exact live
 /// controller in memory. It is consumed once; delivery is never retried.
@@ -96,12 +76,17 @@ pub(crate) struct ShellPipeAttempt {
 }
 
 impl ShellPipeAttempt {
-    pub(crate) async fn prepare(
+    pub(crate) async fn prepare<'a>(
         job: Arc<ShellLifecycle>,
         job_id: u64,
         policy: &ShellPolicy,
         launch: &SandboxCommand,
-        approval: &OperatorApprovalRequester,
+        publish: impl FnOnce(
+            &ApprovalAction,
+            usize,
+            CancellationToken,
+            tokio::time::Instant,
+        ) -> Result<PendingOperatorApproval<'a>, ShellEffectDenied>,
         deadline: Instant,
         cancel: CancellationToken,
         action: ShellInputAction,
@@ -147,9 +132,13 @@ impl ShellPipeAttempt {
             // Final delivery cannot outlive the operator's approval window.
             let deadline = deadline.min(Instant::now() + OperatorApprovalRequester::ONCE_WINDOW);
             // Require a human's literal AllowOnce, not an automatic or widened grant.
-            let decision = approval
-                .request_operator_once(&approval_action, &cancel, deadline.into())
-                .await;
+            let pending = publish(
+                &approval_action,
+                prefix.len(),
+                cancel.clone(),
+                deadline.into(),
+            )?;
+            let decision = pending.wait().await;
             if decision.outcome != ApprovalOutcome::Approved {
                 return Err(if cancel.is_cancelled() || Instant::now() >= deadline {
                     ShellEffectDenied::Expired
@@ -230,33 +219,14 @@ pub(crate) fn nonblocking_test_pipe() -> (File, File) {
 }
 
 pub(super) struct ShellPipe {
-    writer: Option<File>,
-    atomic_limit: usize,
+    pipe: AtomicPipe,
     prefix: Vec<u8>,
 }
 
 impl ShellPipe {
-    /// The driver must supply its sole writer for a pipe whose only reader is
-    /// the supervised consumer. Duplicated writer/read handles are not allowed.
     pub(super) fn new(writer: File) -> io::Result<Self> {
-        let fd = writer.as_raw_fd();
-        // SAFETY: the owned descriptor stays open throughout these queries.
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        let native_limit = unsafe { libc::fpathconf(fd, libc::_PC_PIPE_BUF) };
-        if flags < 0
-            || flags & libc::O_ACCMODE != libc::O_WRONLY
-            || flags & libc::O_NONBLOCK == 0
-            || native_limit <= 0
-            || !writer.metadata()?.file_type().is_fifo()
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "expected a nonblocking pipe writer",
-            ));
-        }
         Ok(Self {
-            writer: Some(writer),
-            atomic_limit: MAX_FRAME.min(native_limit as usize),
+            pipe: AtomicPipe::new(writer)?,
             prefix: Vec::with_capacity(MAX_PREFIX),
         })
     }
@@ -266,7 +236,7 @@ impl ShellPipe {
     }
 
     pub(super) fn is_closed(&self) -> bool {
-        self.writer.is_none()
+        self.pipe.is_closed()
     }
 
     pub(super) fn apply(
@@ -281,38 +251,18 @@ impl ShellPipe {
                     Err(ShellEffectDenied::Stale)
                 };
             }
-            ShellInputAction::Close => {
-                return Ok(if self.writer.take().is_some() {
-                    ShellEffectResult::Closed
-                } else {
-                    ShellEffectResult::AlreadyClosed
-                });
-            }
+            ShellInputAction::Close => return self.pipe.apply(None),
             ShellInputAction::Write(frame) => frame,
         };
         let frame = frame.bytes();
-        if frame.len() > self.atomic_limit || frame.len() > MAX_PREFIX - self.prefix.len() {
+        if frame.len() > MAX_FRAME || frame.len() > MAX_PREFIX - self.prefix.len() {
             return Err(ShellEffectDenied::TooLarge);
         }
-        let writer = self.writer.as_mut().ok_or(ShellEffectDenied::NotWritable)?;
-        match writer.write(frame) {
-            Ok(n) if n == frame.len() => {
-                self.prefix.extend_from_slice(frame);
-                Ok(ShellEffectResult::Written(n))
-            }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                Err(ShellEffectDenied::Backpressure)
-            }
-            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
-                Err(ShellEffectDenied::ReaderGone)
-            }
-            _ => {
-                // Do not add an uncertain frame to the authorized prefix or
-                // keep serving a stream that may now contain a partial record.
-                self.writer.take();
-                Ok(ShellEffectResult::Ambiguous)
-            }
+        let result = self.pipe.apply(Some(frame))?;
+        if matches!(result, ShellEffectResult::Written(_)) {
+            self.prefix.extend_from_slice(frame);
         }
+        Ok(result)
     }
 }
 
@@ -349,6 +299,49 @@ mod tests {
         ));
         let multiline = JsonlFrame::from_record(&serde_json::json!("one\ntwo")).unwrap();
         assert_eq!(multiline.bytes(), b"\"one\\ntwo\"\n");
+    }
+
+    #[test]
+    fn shell_effect_stale_snapshot_never_publishes_an_approval() {
+        for change in ["write", "eof", "retire"] {
+            let (mut reader, writer) = nonblocking_test_pipe();
+            let job = Arc::new(ShellLifecycle::default());
+            job.spawn(|| Ok(())).unwrap();
+            job.ready_with_input(writer).unwrap();
+            let (prefix, _) = job.input_snapshot().unwrap();
+            match change {
+                "write" => {
+                    let frame = JsonlFrame::from_record(&serde_json::Value::Null).unwrap();
+                    assert_eq!(
+                        attempt(&job, 0, ShellInputAction::Write(frame)).consume(),
+                        Ok(ShellEffectResult::Written(5))
+                    );
+                }
+                "eof" => assert_eq!(
+                    attempt(&job, 0, ShellInputAction::Close).consume(),
+                    Ok(ShellEffectResult::Closed)
+                ),
+                _ => job.retire_input(),
+            }
+            let mut prompts = 0;
+            let approval = job.with_pending_input(prefix.len(), || {
+                prompts += 1;
+                Ok(())
+            });
+            assert_eq!(prompts, 0, "{change}");
+            assert!(approval.is_err());
+            job.retire_input();
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes).unwrap();
+            assert_eq!(
+                bytes.as_slice(),
+                if change == "write" {
+                    &b"null\n"[..]
+                } else {
+                    &[]
+                }
+            );
+        }
     }
 
     #[test]

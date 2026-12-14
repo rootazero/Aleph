@@ -630,7 +630,6 @@ pub struct AgentRegistry {
         Arc<RwLock<Option<Arc<dyn crate::memory::store::raw_memory::RawMemoryStore>>>>,
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) struct ShellAgentGuard<'a> {
     _agents: tokio::sync::RwLockReadGuard<'a, HashMap<String, AgentEntry>>,
 }
@@ -638,12 +637,11 @@ pub(crate) struct ShellAgentGuard<'a> {
 impl AgentRegistry {
     /// Authorize only the exact running Agent instance. Holding this guard
     /// orders replacement or removal against the caller's bounded effect.
-    #[cfg(target_os = "linux")]
     pub(crate) fn try_shell_agent_guard(
         &self,
         expected: &Arc<AgentInstance>,
-    ) -> Result<ShellAgentGuard<'_>, crate::sandbox::shell_input::ShellEffectDenied> {
-        use crate::sandbox::shell_input::ShellEffectDenied;
+    ) -> Result<ShellAgentGuard<'_>, crate::sandbox::shell_lifecycle::ShellEffectDenied> {
+        use crate::sandbox::shell_lifecycle::ShellEffectDenied;
         let agents = self
             .agents
             .try_read()

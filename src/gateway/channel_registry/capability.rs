@@ -12,7 +12,50 @@ use std::sync::LazyLock;
 const CONTRACT_VERSION: u32 = 1;
 pub(crate) const CHANNEL_NAMESPACE: &str = "aleph/gateway";
 pub(crate) const CHANNEL_NAME: &str = "channels";
+pub(crate) const CHANNEL_TYPE_NAMESPACE: &str = "aleph/gateway/channel-types";
 pub(crate) const CHANNEL_INSTANCE_NAMESPACE: &str = "aleph/gateway/channels";
+
+/// Only inspect factory names. Constructing adapters here could touch credentials.
+pub(crate) fn supported_types() -> Vec<CapabilityId> {
+    use crate::gateway::interfaces::{plugin, register_channel_plugins};
+    use aleph_protocol::channels::{CONFIGURABLE_CHANNEL_TYPES, FACTORY_TABLE_BYPASS};
+
+    register_channel_plugins();
+    let factories = plugin::channel_types();
+    CONFIGURABLE_CHANNEL_TYPES
+        .iter()
+        .copied()
+        .filter(|name| FACTORY_TABLE_BYPASS.contains(name) || factories.contains(name))
+        .map(|name| CapabilityId {
+            namespace: CHANNEL_TYPE_NAMESPACE.into(),
+            name: name.into(),
+        })
+        .collect()
+}
+
+pub(crate) fn type_registration(id: CapabilityId) -> OwnedResource {
+    use aleph_protocol::channels::{FEISHU, IMESSAGE, WEBHOOK};
+    static SCHEMA: LazyLock<Value> = LazyLock::new(|| {
+        json!({
+            "contract": "ChannelType", "contract_version": CONTRACT_VERSION,
+            "settings": ["capabilities.settings.list", "capabilities.settings.set"]
+        })
+    });
+    static CONTRACT: LazyLock<ResourceContract> =
+        LazyLock::new(|| ResourceContract::operator(&SCHEMA, ResourceOrder::ChannelService));
+    let transports: &[&str] = match id.name.as_str() {
+        FEISHU => &["websocket", "webhook"],
+        WEBHOOK => &["http"],
+        IMESSAGE if cfg!(target_os = "macos") => &["bluebubbles", "local"],
+        IMESSAGE => &["bluebubbles"],
+        _ => &[],
+    };
+    let mut status = json!({"configurable": true});
+    if !transports.is_empty() {
+        status["transports"] = json!(transports);
+    }
+    OwnedResource::new(id, &CONTRACT, ResourceSource::Status(status.into()))
+}
 
 pub(crate) fn instance_id(channel_id: &crate::gateway::channel::ChannelId) -> CapabilityId {
     let mut hash = Sha256::new();

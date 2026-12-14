@@ -99,39 +99,48 @@ async fn main() -> CliResult<()> {
 
     let server_url = args.server.clone().unwrap_or_else(|| config.server.clone());
 
-    if args.pair {
-        // Prompt BEFORE connecting: a non-TTY / blank / cancelled prompt never
-        // touches the network, and never falls back to `run` / `--paired`.
-        let credential = pairing::prompt_bootstrap_credential().await?;
-        aleph_tui::run_with_device_credential(
-            &server_url,
-            credential,
-            args.session.as_deref(),
-            args.continue_last,
-            &config,
-            args.verbose,
-        )
+    let launch = (
+        server_url.clone(),
+        args.config.clone(),
+        args.pair || args.paired,
+    );
+    aleph_tui::tui::terminal_font::LAUNCH
+        .scope(launch, async {
+            if args.pair {
+                // Prompt BEFORE connecting: a non-TTY / blank / cancelled prompt never
+                // touches the network, and never falls back to `run` / `--paired`.
+                let credential = pairing::prompt_bootstrap_credential().await?;
+                aleph_tui::run_with_device_credential(
+                    &server_url,
+                    credential,
+                    args.session.as_deref(),
+                    args.continue_last,
+                    &config,
+                    args.verbose,
+                )
+                .await
+            } else if args.paired {
+                aleph_tui::run_with_stored_device_credential(
+                    &server_url,
+                    args.session.as_deref(),
+                    args.continue_last,
+                    &config,
+                    args.verbose,
+                )
+                .await
+            } else {
+                aleph_tui::run(
+                    &server_url,
+                    None,
+                    args.session.as_deref(),
+                    args.continue_last,
+                    &config,
+                    args.verbose,
+                )
+                .await
+            }
+        })
         .await
-    } else if args.paired {
-        aleph_tui::run_with_stored_device_credential(
-            &server_url,
-            args.session.as_deref(),
-            args.continue_last,
-            &config,
-            args.verbose,
-        )
-        .await
-    } else {
-        aleph_tui::run(
-            &server_url,
-            None,
-            args.session.as_deref(),
-            args.continue_last,
-            &config,
-            args.verbose,
-        )
-        .await
-    }
 }
 
 #[cfg(test)]

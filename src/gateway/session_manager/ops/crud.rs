@@ -795,26 +795,36 @@ impl SessionManager {
     /// Delete a session entirely
     pub async fn delete_session(&self, key: &SessionKey) -> Result<bool, SessionManagerError> {
         let key_str = key.to_key_string();
+        // Persist the unbind before the stable key can be reused. Keep the
+        // session lock through deletion to prevent an intervening rebind.
+        let mut scratchpad =
+            crate::builtin_tools::scratchpad_registry::prepare_session_deletion(&key_str)
+                .await
+                .map_err(|e| {
+                    SessionManagerError::DatabaseError(format!("Failed to unbind scratchpad: {e}"))
+                })?;
         let delete_key = key_str.clone();
         let deleted = self.query_blocking(move |conn| {
+            let db_error = |e: rusqlite::Error| SessionManagerError::DatabaseError(e.to_string());
+            let tx = conn.transaction().map_err(db_error)?;
             let key_str = delete_key;
 
             // Sync FTS5: remove entries before deleting messages
-            conn.execute(
+            tx.execute(
                 "DELETE FROM messages_fts WHERE rowid IN (SELECT id FROM messages WHERE session_key = ?)",
                 params![&key_str],
             )
             .ok();
 
             // Delete messages first
-            conn.execute(
+            tx.execute(
                 "DELETE FROM messages WHERE session_key = ?",
                 params![&key_str],
             )
-            .ok();
+            .map_err(db_error)?;
 
             // Capture the deleted row's attribution atomically with deletion.
-            conn.query_row(
+            let deleted = tx.query_row(
                 "DELETE FROM sessions WHERE key = ? RETURNING owner_user_id, scope_id",
                 params![&key_str],
                 |row| {
@@ -825,18 +835,14 @@ impl SessionManager {
                 },
             )
             .optional()
-            .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))
+            .map_err(db_error)?;
+            if deleted.is_some() {
+                tx.commit().map_err(db_error)?;
+                scratchpad.commit_blocking();
+            }
+            Ok(deleted)
         })
         .await?;
-
-        // The transcript is gone; the working memory it produced must go with
-        // it. The scratchpad plan file sits beside the resume snapshot the
-        // delete handler already purges: both are keyed by the *stable*
-        // session key, so a session re-created under that key would otherwise
-        // inherit the deleted conversation's execution list — and the
-        // goal-loop would keep vetoing stop until the new session worked
-        // through someone else's plan.
-        crate::builtin_tools::scratchpad_registry::purge_session_scratchpad(&key_str).await;
 
         debug!("Deleted session: {}", key_str);
 

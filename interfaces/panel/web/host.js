@@ -15,6 +15,7 @@
 //   "aleph.connection" { state, endpoint, subject, pairing, voice_binding? }
 //   "aleph.route.changed" { section } | null — browser history changed
 //   "aleph.voice.visibility" { visible }
+//   "aleph.chat.foreground" boolean
 //   "aleph.event"      { topic, data } — a live frame the Gateway pushed after
 //                      `live_events` was negotiated: `stream.<type>` frames
 //                      carry the event as `data`, `event` frames their own
@@ -406,7 +407,15 @@ export async function createHost(player, env = globalThis) {
     }
   }
 
+  const publishForeground = () => {
+    if (typeof env.document?.hasFocus === "function") {
+      player.hostEvent("aleph.chat.foreground", isVisible() && env.document.hasFocus());
+    }
+  };
+  env.addEventListener?.("focus", publishForeground);
+  env.addEventListener?.("blur", publishForeground);
   const publishVisibility = (reason) => {
+    publishForeground();
     const visible = isVisible();
     if (!visible) {
       dropQueuedMedia();
@@ -430,6 +439,7 @@ export async function createHost(player, env = globalThis) {
     if (state.state !== "connected") {
       delete state.voice_binding;
       delete state.workspace_tray;
+      delete state.live_events;
       delete state.can_disconnect;
     }
     player.hostEvent("aleph.connection", state);
@@ -530,13 +540,13 @@ export async function createHost(player, env = globalThis) {
       maxPayload = Math.min(DEFAULT_MAX_PAYLOAD, message.result.limits.max_message_bytes);
       maxInflight = Math.max(1, message.result.limits.max_inflight_requests);
       const features = message.result.features;
-      toolPresentationGranted = Array.isArray(features) &&
-        features.includes("live_events") && features.includes("chat_transcript");
+      const live_events = Array.isArray(features) && features.includes("live_events");
+      toolPresentationGranted = live_events && features.includes("chat_transcript");
       const connectionId = message.result.connection_id;
       // Gateway v1 issues a fresh ID per socket. This binding never enters RPC params.
       const voiceBinding = typeof connectionId === "string" && connectionId ? { voice_binding: connectionId } : {};
       const workspaceTray = Array.isArray(features) && features.includes("workspace_tray") ? { workspace_tray: true } : {};
-      publish({ state: "connected", subject: message.result.subject ?? null, pairing: false, ...voiceBinding, ...workspaceTray, can_disconnect: true });
+      publish({ state: "connected", subject: message.result.subject ?? null, pairing: false, live_events, ...voiceBinding, ...workspaceTray, can_disconnect: true });
       pump();
       return;
     }
@@ -749,22 +759,59 @@ export async function createHost(player, env = globalThis) {
   // The initial query reports that state; do not emit a synthetic event.
   if (supported) connect(true);
 
-  // The Panel's text size: the player reads it from the root element's font
-  // size (16px is 100%), so set that and ask the player to report it again.
-  // `null` goes back to the browser's own size.
-  const setFontScale = (scale) => {
+  // NSH 0.8 divides the computed root size by 16 and rounds to hundredths.
+  // MessageBody renders nsh-base TextView (BODY_SIZE = 15). Scale its body
+  // to the requested CSS points, leaving other text sizes proportional.
+  const chatBodyPx = 15;
+  const genericFace = /^(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-(?:serif|sans-serif|monospace|rounded)|math|emoji|fangsong|-apple-system|BlinkMacSystemFont)$/i;
+  let fontStyle;
+  const setFontScale = async (data) => {
     const root = env.document?.documentElement;
-    if (!root) return Promise.reject(new Error("text size is not supported here"));
-    if (scale === null) {
-      root.style.fontSize = "";
-    } else if (typeof scale === "number" && scale >= 0.5 && scale <= 3) {
-      root.style.fontSize = `${16 * scale}px`;
-    } else {
-      // The same bounds as the Desktop host (desktop/nsh-shell/src/panel_surface.rs).
-      return Promise.reject(new Error("font scale must be a number from 0.5 to 3"));
+    if (!root) throw new Error("text size is not supported here");
+    const settings = data !== null && typeof data === "object";
+    const { family, points, factor } = settings ? data : { family: null, points: null, factor: data };
+    if (family !== null && (typeof family !== "string" || !family.trim() || /["'\\,;{}\p{Cc}]/u.test(family))) {
+      throw new Error("expected a single font family");
     }
+    if (points !== null && (!Number.isInteger(points) || points < 6 || points > 72)) {
+      throw new Error("font size must be 6 to 72 whole points");
+    }
+    if (factor !== null && (!Number.isFinite(factor) || factor < 0.5 || factor > 3)) {
+      throw new Error("font scale must be a number from 0.5 to 3");
+    }
+    if (factor !== null && points !== null) throw new Error("choose a font scale or a point size");
+
+    // Only supply defaults. NSH sets explicit faces (including monospace)
+    // on measured text runs and input wrappers via the shared theme.
+    const bodySize = points !== null ? `${points}pt` : settings && factor !== null ? `${chatBodyPx * factor}px` : null;
+    if (family !== null || bodySize !== null) {
+      const face = genericFace.test(family) ? family : `"${family}"`;
+      if (!fontStyle) {
+        fontStyle = env.document.createElement("style");
+        env.document.head.append(fontStyle);
+      }
+      fontStyle.textContent = `:where(body) {
+        ${family === null ? "" : `font-family: ${face}, system-ui, sans-serif;`}
+        ${bodySize === null ? "" : `font-size: ${bodySize};`}
+      }
+      :where(input, textarea, select, button) {
+        ${family === null ? "" : "font-family: inherit;"}
+        ${bodySize === null ? "" : "font-size: inherit;"}
+      }`;
+    } else {
+      fontStyle?.remove();
+      fontStyle = undefined;
+    }
+    root.style.fontSize = points !== null ? `calc(${points}pt * 16 / ${chatBodyPx})` : factor === null ? "" : `${16 * factor}px`;
     player.environmentChanged?.();
-    return Promise.resolve(null);
+    if (!settings) return null;
+    const pixels = parseFloat(env.getComputedStyle?.(root).fontSize) || 16;
+    // FontFaceSet.check also succeeds for an unavailable local font.
+    return {
+      factor: Math.round(pixels / 16 * 100) / 100,
+      family: family === null ? "inherited" : "unverified",
+      size: bodySize === null ? "inherited" : "applied",
+    };
   };
 
   const openChat = (replace = false) => {
@@ -812,6 +859,7 @@ export async function createHost(player, env = globalThis) {
           disconnect();
           return Promise.resolve(null);
         case "aleph.connection":
+          publishForeground();
           return Promise.resolve(state);
         case "aleph.initialRoute":
           return Promise.resolve(currentRoute());

@@ -291,7 +291,6 @@ impl ProviderHandle {
         read(&lifecycle)
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn try_lifecycle_guard(
         &self,
     ) -> Option<std::sync::MutexGuard<'_, ProviderLifecycle>> {

@@ -235,6 +235,9 @@ pub enum StreamEvent {
         total_tokens: u64,
     },
 
+    /// Invalidate only this viewer's sidebar entry. No run or transcript mutation.
+    SessionReceiptChanged { session_key: String },
+
     /// A conversation was renamed, deleted, or completed a run. The optional
     /// run id lets Panel listeners ignore run traffic when watching edits.
     SessionUpdated {
@@ -724,6 +727,7 @@ impl StreamEvent {
             // an empty run id is what every run-keyed consumer already treats
             // as "not mine".
             Self::ClarificationEnded { .. } => "",
+            Self::SessionReceiptChanged { .. } => "",
             Self::SessionUpdated { origin_run_id, .. } => origin_run_id.as_deref().unwrap_or(""),
             // Session-keyed for the same structural reason: the run that
             // produced this row belongs to somebody else, which is precisely
@@ -851,6 +855,9 @@ pub struct RunSummary {
     /// exactly as they do for tool rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<crate::plan::PlanSnapshot>,
+    /// Version committed for this session when the run ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_stamp: Option<crate::plan::PlanStamp>,
 }
 
 /// Lightweight view of `alephcore::orchestrator::dispatch::TokenBreakdown`
@@ -923,6 +930,17 @@ pub fn peer_message_is_renderable(author_user_id: &str, viewer_user_id: Option<&
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_summary_plan_stamp_round_trips_without_changing_legacy_frames() {
+        let mut wire = serde_json::json!({"total_tokens":0,"tool_calls":0,"loops":0,"context_tokens":0,"context_window":0});
+        let legacy: RunSummary = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(legacy).unwrap(), wire);
+        wire["plan_stamp"] =
+            serde_json::json!({"instance_id":"core", "revision":"18446744073709551615"});
+        let summary: RunSummary = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(summary).unwrap(), wire);
+    }
 
     #[test]
     fn cache_hit_ratio_matches_core_rollup_formula() {

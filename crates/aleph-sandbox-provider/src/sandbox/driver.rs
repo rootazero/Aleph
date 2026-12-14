@@ -72,6 +72,9 @@ pub trait OsSandboxDriverTrait: Send + Sync + 'static {
             return PreflightOutcome::Blocked(PreflightBlocker::BackendUnavailable);
         }
         match mode {
+            ExecutionMode::GitObjectType if !self.git_object_type_preflight() => {
+                PreflightOutcome::Blocked(PreflightBlocker::GitObjectTypePrerequisites)
+            }
             ExecutionMode::Managed if self.managed_spawn_preflight().is_err() => {
                 PreflightOutcome::Blocked(PreflightBlocker::ManagedPrerequisites)
             }
@@ -81,6 +84,25 @@ pub trait OsSandboxDriverTrait: Send + Sync + 'static {
             }
             _ => PreflightOutcome::PreconditionsChecked,
         }
+    }
+
+    fn git_object_type_preflight(&self) -> bool {
+        false
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn spawn_git_object_type(
+        &self,
+        _root: &Path,
+        _repository: &std::fs::File,
+        _stdin: std::fs::File,
+        _lifecycle: &super::shell_lifecycle::ShellLifecycle,
+    ) -> Result<super::managed::ManagedChild, SandboxError> {
+        Err(SandboxError::UnsupportedPolicy {
+            platform: self.platform(),
+            feature: "git_object_type".into(),
+            reason: "fixed Git isolation is unavailable".into(),
+        })
     }
 
     fn profile_for(

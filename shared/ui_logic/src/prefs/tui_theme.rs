@@ -1,12 +1,10 @@
-//! Pure validation and semantic color resolution for TUI palettes.
-
+//! Shared native theme parser. Rendering stays in the terminal client.
 use crate::transcript::{SemanticColor, ALL_SEMANTIC_COLORS};
 use serde::Deserialize;
-
+use std::{fs, io::Read, path::Path};
 pub const MAX_THEME_BYTES: u64 = 128 * 1024;
 pub const BUILTIN_NAMES: &[&str] = &["amber", "tide", "jade", "iris", "paper"];
 pub const LEGACY_NAMES: &[&str] = &["dark", "light", "terminal"];
-
 /// The named built-in palettes and compatibility aliases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Preset {
@@ -420,21 +418,75 @@ pub fn validate_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Resolve a community document against a shipped palette without any file I/O.
-pub fn parse_palette(name: &str, json: &str) -> Result<PaletteData, String> {
-    validate_name(name)?;
-    if Preset::parse(name).is_some() {
-        return Err(format!("reserved built-in theme name {name:?}"));
+pub fn read_bounded(path: &Path) -> Result<String, String> {
+    let meta = fs::metadata(path).map_err(|error| format!("cannot read theme file: {error}"))?;
+    if !meta.is_file() {
+        return Err("theme path must be a regular file".into());
     }
-    if json.len() as u64 > MAX_THEME_BYTES {
+    let size = meta.len();
+    if size > MAX_THEME_BYTES {
         return Err("theme file exceeds 128 KiB".to_owned());
     }
-    let document = parse_document(json, name)?;
-    let extends = document.extends.as_deref().unwrap_or("amber");
-    validate_name(extends)?;
-    let base_name = Preset::parse(extends)
+    let file = fs::File::open(path).map_err(|error| format!("cannot read theme file: {error}"))?;
+    if !file
+        .metadata()
+        .map_err(|error| error.to_string())?
+        .is_file()
+    {
+        return Err("theme path must be a regular file".to_owned());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_THEME_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("cannot read theme file: {error}"))?;
+    if bytes.len() as u64 > MAX_THEME_BYTES {
+        return Err("theme file exceeds 128 KiB".to_owned());
+    }
+    String::from_utf8(bytes).map_err(|error| format!("theme must be UTF-8: {error}"))
+}
+
+/// Load a named built-in or community theme from an Aleph home directory.
+/// Built-ins cannot be shadowed by a community file.
+pub fn load_data(root: &Path, name: &str) -> Result<(Preset, Option<PaletteData>), String> {
+    validate_name(name)?;
+    if let Some(preset) = Preset::parse(name) {
+        if preset == Preset::Terminal {
+            return Ok((preset, None));
+        }
+        if let Some(builtin) = preset.builtin_name() {
+            let data = builtin_data(builtin)?;
+            return Ok((preset, Some(data)));
+        }
+    }
+    if LEGACY_NAMES.contains(&name) || BUILTIN_NAMES.contains(&name) {
+        return Err(format!("reserved built-in theme name {name:?}"));
+    }
+    let path = root.join("themes").join(format!("{name}.json"));
+    let text = read_bounded(&path)?;
+    let document = parse_document(&text, name)?;
+    let extends = document
+        .extends
+        .clone()
+        .unwrap_or_else(|| "amber".to_owned());
+    validate_name(&extends)?;
+    let base_name = Preset::parse(&extends)
         .and_then(Preset::builtin_name)
         .ok_or_else(|| format!("theme {name:?} may extend only a built-in theme"))?;
     let base = builtin_data(base_name)?;
-    resolve_document(document, Some(&base))
+    let data = resolve_document(document, Some(&base))?;
+    Ok((Preset::Custom, Some(data)))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_loadable_themes_pass() {
+        let home = std::path::Path::new(".");
+        for name in ["amber", "terminal", "jade", "light"] {
+            assert!(load_data(home, name).is_ok());
+        }
+        for name in ["../jade", "missing-test-theme", "reload"] {
+            assert!(load_data(home, name).is_err());
+        }
+    }
 }

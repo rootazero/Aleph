@@ -50,23 +50,27 @@ pub(in crate::commands::start) fn register_oauth_handlers(
     oauth_state: &oauth_handlers::SharedOAuthState,
     config: &Arc<tokio::sync::RwLock<alephcore::Config>>,
     vault: &Arc<alephcore::gateway::security::SharedTokenManager>,
+    registry: Option<Arc<alephcore::MultiProviderRegistry>>,
     daemon: bool,
 ) {
+    let registry = Arc::new(registry);
     register_handler!(
         server,
         "providers.oauthLogin",
-        oauth_handlers::handle_oauth_login,
+        oauth_handlers::handle_oauth_login_live,
         oauth_state,
         config,
-        vault
+        vault,
+        registry
     );
     register_handler!(
         server,
         "providers.oauthLogout",
-        oauth_handlers::handle_oauth_logout,
+        oauth_handlers::handle_oauth_logout_live,
         oauth_state,
         config,
-        vault
+        vault,
+        registry
     );
     register_handler!(
         server,

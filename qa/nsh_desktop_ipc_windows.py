@@ -5,7 +5,6 @@ import argparse
 import ctypes
 from ctypes import wintypes
 from contextlib import contextmanager
-import hashlib
 import json
 import msvcrt
 import os
@@ -17,6 +16,7 @@ import tempfile
 import time
 import uuid
 
+from nsh_desktop_ipc_smoke import check_pipe_child, sha256
 from memory_lifecycle.windows_console import (
     deliver_control_event,
     prepare_console_parent,
@@ -34,11 +34,6 @@ INVALID_HANDLE = ctypes.c_void_p(-1).value
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
-
-
-def sha256(path):
-    with path.open('rb') as handle:
-        return hashlib.file_digest(handle, 'sha256').hexdigest()
 
 
 def run(argv, root, env):
@@ -198,8 +193,57 @@ def require_capacity(pipe):
     print('PASS eight native handles occupied the pipe; the ninth returned ERROR_PIPE_BUSY', flush=True)
 
 
+def observe_status_child(argv, root, env, expected):
+    """Observe only a fresh status child on a dedicated local pipe, without forwarding data."""
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    create = kernel.CreateNamedPipeW
+    create.argtypes = [wintypes.LPCWSTR, *([wintypes.DWORD] * 6), ctypes.c_void_p]
+    create.restype = wintypes.HANDLE
+    connect = kernel.ConnectNamedPipe
+    connect.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    connect.restype = wintypes.BOOL
+    close = kernel.CloseHandle
+    close.argtypes = [wintypes.HANDLE]
+    close.restype = wintypes.BOOL
+    pipe = rf'\\.\pipe\aleph-s1b-{uuid.uuid4()}'
+    # First instance, duplex, reject remote clients, nonblocking, one connection.
+    handle = create(pipe, 0x80003, 0x9, 1, 4096, 4096, 0, None)
+    if handle == INVALID_HANDLE:
+        raise ctypes.WinError(ctypes.get_last_error())
+    caller = None
+    try:
+        if not connect(handle, None) and ctypes.get_last_error() != 536:
+            raise ctypes.WinError(ctypes.get_last_error())
+        caller = subprocess.Popen([*argv, pipe], cwd=root, env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + 10
+        while not connect(handle, None):
+            error = ctypes.get_last_error()
+            if error == 535:  # ERROR_PIPE_CONNECTED
+                break
+            if error != 536:  # ERROR_PIPE_LISTENING
+                raise ctypes.WinError(error)
+            require(caller.poll() is None and time.monotonic() < deadline, 'status client did not connect')
+            time.sleep(0.01)
+        check_pipe_child(kernel, handle, caller, expected, server=False)
+        require(close(handle), 'could not close status fixture pipe')
+        handle = INVALID_HANDLE
+        output, _ = caller.communicate(timeout=10)
+        require(caller.returncode != 0 and not output, 'unexpected success without hello')
+    finally:
+        if handle != INVALID_HANDLE:
+            close(handle)
+        if caller is not None:
+            if caller.poll() is None:
+                caller.kill()
+            caller.wait(timeout=10)
+            caller.stdout.close()
+
+
 @contextmanager
-def pipe_connection(pipe, timeout=5):
+def pipe_connection(pipe, timeout=5, *, child=None, expected=None):
+    if expected is not None and child is None:
+        raise ValueError('expected a pipe server process for identity checks')
     if not pipe.startswith('\\\\.\\pipe\\'):
         raise ValueError('expected a local Desktop IPC pipe')
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
@@ -218,6 +262,9 @@ def pipe_connection(pipe, timeout=5):
                 raise
             time.sleep(.01)
     with os.fdopen(msvcrt.open_osfhandle(handle, os.O_BINARY), 'r+b', buffering=0) as stream:
+        if expected is not None:
+            check_pipe_child(kernel, handle, child, expected, server=True)
+
         def read_exact(size):
             deadline = time.monotonic() + timeout
             data = bytearray()
@@ -249,8 +296,8 @@ def pipe_connection(pipe, timeout=5):
 
 
 @contextmanager
-def established_peer(pipe):
-    with pipe_connection(pipe) as (stream, read_exact, require_eof):
+def established_peer(pipe, child, expected):
+    with pipe_connection(pipe, child=child, expected=expected) as (stream, read_exact, require_eof):
         hello = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'system.hello', 'params': {
             'protocol': {'major': 1, 'minor': 0},
             'client': {'name': 'windows-fixture', 'version': '1', 'platform': 'windows',
@@ -266,7 +313,7 @@ def established_peer(pipe):
         yield require_eof
 
 
-def smoke(server, host, root, pipe, env, log, *, local_only):
+def smoke(server, host, root, pipe, env, log, *, local_only, digests=None):
     argv = [host, '--desktop-ipc-status', pipe]
     for command, environment, diagnostic in [
         (argv + ['--connect', 'http://127.0.0.1:1'], env, 'expected only'),
@@ -287,15 +334,18 @@ def smoke(server, host, root, pipe, env, log, *, local_only):
         require(not Path(env['ALEPH_HOME']).exists(), 'endpoint refusal touched the profile')
     print('PASS both real opt-in commands refused a remote namespace before profile creation',
           flush=True)
+    if digests:
+        observe_status_child([host, '--desktop-ipc-status'], root, env, digests['host_sha256'])
     port = nondefault_loopback_port()
     write_config(Path(env['ALEPH_HOME']), port)
     require(prepare_console_parent(), 'cannot enable the isolated console Ctrl-C path')
     for attempt in range(2):
-        gateway_round(server, argv, root, pipe, env, log, port, attempt, local_only=local_only)
+        gateway_round(server, argv, root, pipe, env, log, port, attempt, local_only=local_only,
+                      expected=digests['server_sha256'] if digests else None)
     print('PASS fresh Gateway rebound the same retired pipe', flush=True)
 
 
-def gateway_round(server, argv, root, pipe, env, log, port, attempt, *, local_only):
+def gateway_round(server, argv, root, pipe, env, log, port, attempt, *, local_only, expected):
     child = subprocess.Popen(
         [server, '--bind', '127.0.0.1', '--port', str(port), '--bundled-content-only',
          '--desktop-ipc', pipe, 'start'],
@@ -334,7 +384,7 @@ def gateway_round(server, argv, root, pipe, env, log, port, attempt, *, local_on
                     'NSH did not refuse an absent local endpoint')
             require(child.poll() is None, 'Gateway stopped during the negative probes')
             print('PASS NSH refused an absent pipe while Gateway remained available', flush=True)
-        with established_peer(pipe) as require_peer_eof:
+        with established_peer(pipe, child, expected) as require_peer_eof:
             delivery = deliver_control_event(child.pid)
             require(delivery.get('generated'), 'owned console Ctrl-C was not delivered')
             require(child.wait(timeout=45) == 0, 'Gateway did not exit normally')
@@ -358,17 +408,18 @@ def main():
     parser.add_argument('host', type=Path)
     parser.add_argument('--gateway-log', type=Path, help='exclusive new file for the smoke process log')
     parser.add_argument('--local-only', action='store_true', help='run smoke without the SMB control pair')
+    parser.add_argument('--check-peers', action='store_true', help='compare child PIDs and file digests')
     args = parser.parse_args()
     if sys.platform != 'win32':
         parser.error('this fixture requires native Windows')
     if args.mode == 'smoke' and args.gateway_log is None:
         parser.error('smoke requires --gateway-log')
-    if args.local_only and args.mode != 'smoke':
-        parser.error('--local-only requires smoke')
+    if (args.local_only or args.check_peers) and args.mode != 'smoke':
+        parser.error('--local-only and --check-peers require smoke')
     server = args.server.resolve(strict=True)
     host = args.host.resolve(strict=True)
-    print(json.dumps({'server_sha256': sha256(server), 'host_sha256': sha256(host),
-                      'platform': sys.platform, 'mode': args.mode,
+    digests = {'server_sha256': sha256(server), 'host_sha256': sha256(host)}
+    print(json.dumps({**digests, 'check_peers': args.check_peers, 'platform': sys.platform, 'mode': args.mode,
                       'local_only': args.local_only}), flush=True)
     with tempfile.TemporaryDirectory(prefix='aleph-s1b-') as directory:
         root = Path(directory)
@@ -386,7 +437,10 @@ def main():
             refuse_baseline(server, host, root, pipe, env)
         else:
             with args.gateway_log.open('xb') as log:
-                smoke(server, host, root, pipe, env, log, local_only=args.local_only)
+                smoke(server, host, root, pipe, env, log, local_only=args.local_only,
+                      digests=digests if args.check_peers else None)
+                if args.check_peers:
+                    print('PASS both pipe peers match launched child PIDs and pre-launch file digests')
 
 
 if __name__ == '__main__':

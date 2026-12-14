@@ -161,7 +161,7 @@ def exercise_interrupts(call, calls, chunks, started, release):
 
 
 @contextmanager
-def desktop_core(server, output, reply, observe=None, *, timed_turns=None, web=False, cron=False):
+def desktop_profile(output, reply, *, web=False, cron=False):
     output.mkdir(parents=True, exist_ok=True)
     failures = []
 
@@ -186,40 +186,51 @@ def desktop_core(server, output, reply, observe=None, *, timed_turns=None, web=F
         release.touch()
         provider = install(home, root / 'ready', release, release, output / 'provider.log', reply_for=checked_reply)
         try:
-            if web:
-                from model_usage_gateway import paired_web_rpc
-                env = fixture_env(home)
-                with (output / 'web.log').open('wb') as log:
-                    gateway = Gateway(server, root, env, port, log)
-                    try:
-                        gateway.start(graceful_shutdown=True)
-                        with paired_web_rpc(server, root, env, home, port, 'u-owner', observe_event=observe) as call:
-                            yield call, home, gateway.child, port
-                    finally:
-                        if gateway.child is not None:
-                            code = gateway.stop()
-                    assert code == 0, code
-                if timed_turns is not None:
-                    attach_route_timings(home, timed_turns)
-                return
-            with boot(server, home, output, 'desktop', '--desktop-ipc-auto', '--desktop-local',
-                      '--desktop-shutdown-stdin') as (process, _):
-                try:
-                    endpoint = native_endpoint(server, home, process)
-                    with desktop_rpc(endpoint, name='auto-mode-qa', observe_event=observe) as call:
-                        wait_state(call, 'disabled')
-                        yield call, home, process, port
-                    assert process.poll() is None, 'Core exited before the desktop shutdown request'
-                finally:
-                    if process.poll() is None:
-                        stop_core(process)
-                if timed_turns is not None:
-                    attach_route_timings(home, timed_turns)
+            yield home, port
         finally:
             provider.shutdown()
             provider.server_close()
             if failures:
                 raise failures[0]
+
+
+@contextmanager
+def start_desktop(server, home, output, observe=None, *, name='desktop', tmpdir=None):
+    with boot(server, home, output, name, '--desktop-ipc-auto', '--desktop-local',
+              '--desktop-shutdown-stdin', tmpdir=tmpdir) as (process, _):
+        try:
+            endpoint = native_endpoint(server, home, process)
+            with desktop_rpc(endpoint, name='auto-mode-qa', observe_event=observe) as call:
+                wait_state(call, 'disabled')
+                yield call, process
+            assert process.poll() is None, 'Core exited before the desktop shutdown request'
+        finally:
+            if process.poll() is None:
+                stop_core(process)
+
+
+@contextmanager
+def desktop_core(server, output, reply, observe=None, *, timed_turns=None, web=False, cron=False):
+    with desktop_profile(output, reply, web=web, cron=cron) as (home, port):
+        if web:
+            from model_usage_gateway import paired_web_rpc
+            root = home.parent
+            env = fixture_env(home)
+            with (output / 'web.log').open('wb') as log:
+                gateway = Gateway(server, root, env, port, log)
+                try:
+                    gateway.start(graceful_shutdown=True)
+                    with paired_web_rpc(server, root, env, home, port, 'u-owner', observe_event=observe) as call:
+                        yield call, home, gateway.child, port
+                finally:
+                    if gateway.child is not None:
+                        code = gateway.stop()
+                assert code == 0, code
+        else:
+            with start_desktop(server, home, output, observe) as (call, process):
+                yield call, home, process, port
+        if timed_turns is not None:
+            attach_route_timings(home, timed_turns)
 
 
 def run(server, output, baseline, interrupts, *, timed_turns=None, web=False):

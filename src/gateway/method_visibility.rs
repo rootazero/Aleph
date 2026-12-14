@@ -574,6 +574,7 @@ pub const SCOPED_METHODS: &[(&str, Treatment)] = &[
     ("sessions.set_project_root", Treatment::KeyChecked),
     // Cross-user WRITE: the topic is the title the victim's own sidebar
     // renders. Gated 2026-08-07 with `handle_truncate_db`'s block verbatim.
+    ("sessions.acknowledge", Treatment::KeyChecked),
     ("sessions.set_topic", Treatment::KeyChecked),
     // Gated 2026-08-07 via `existing_session_is_visible` (a not-yet-created
     // session is not a denial); denial reuses the handler's own `null`.
@@ -638,6 +639,7 @@ pub const SCOPED_METHODS: &[(&str, Treatment)] = &[
     // `SessionIdentity::OperatorOnly`.
     ("exec.approvals.pending", Treatment::ListFiltered),
     ("exec.approval.resolve", Treatment::KeyChecked),
+    ("exec.native.control", Treatment::KeyChecked),
     // The standing-grant face of the same gate (2026-08-11). The list filters
     // per row on the grant's OWN `session_key`; the revoke resolves the grant
     // first and checks that same key before touching the store, answering a

@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { type ConnectionState, createSdk, type PanelEvent, type ShellAccess } from "../shell/sdk";
+import { type ConnectionState, createChatSends, createSdk, type PanelEvent, type ShellAccess } from "../shell/sdk";
 import { createVoiceTurn, type ComposerVoiceScope, type VoiceAudio, type VoiceCaptureResult, type VoiceSynthesis } from "./voiceTurn";
 
 function deferred<T>() {
@@ -29,7 +29,6 @@ function fixture({ delayAbort = false, composerScope }: { delayAbort?: boolean; 
   const events = new Set<(event: PanelEvent) => void>();
   const calls: { method: string; params: Record<string, unknown>; reply: ReturnType<typeof deferred<unknown>> }[] = [];
   const shell: ShellAccess = {
-    handleAppearanceCommand: async () => false,
     rpc(method, params, voiceBinding) {
       expect(voiceBinding).toBe(VOICE_BINDING);
       const reply = deferred<unknown>();
@@ -49,9 +48,7 @@ function fixture({ delayAbort = false, composerScope }: { delayAbort?: boolean; 
     acquireChatSend: () => null,
     observationPosition: () => null,
     rememberObservation: () => {},
-    beginChatSend: () => () => {},
-    chatSendUnknown: () => false,
-    dismissChatSendUnknown: () => {},
+    ...createChatSends(() => generation, () => state.state === "connected", () => {}),
     onConnection(listener) { connections.add(listener); return () => { connections.delete(listener); }; },
     onEvent(listener) { events.add(listener); return () => { events.delete(listener); }; },
     registerCommand: () => () => {},

@@ -1,0 +1,872 @@
+//! Live owners for authenticated Shell effects. No route is reconstructed from tool arguments.
+
+use super::{
+    is_unattended, slash_skill_scope, RunRequest, CHANNEL_TOOL_PERMISSIONS_KEY,
+    RESUME_TIER_CEILING_KEY,
+};
+use crate::config::types::{agents_def::agent_admits_user, policies::EXEC_TIER_SESSION_KEY};
+use crate::extension::PermissionAction;
+use crate::gateway::agent_instance::{AgentInstance, AgentRegistry};
+use crate::gateway::busy_queue::paired_shell_owners_for_run;
+use crate::gateway::router::SessionKey;
+use crate::gateway::security::store::Binding;
+use crate::gateway::server::connection::dispatch::PairedShellOrigin;
+use crate::gateway::session_store::file_backend::{ShellSessionGuard, ShellSessionIdentity};
+use crate::gateway::session_store::SessionStore;
+use crate::sandbox::shell_lifecycle::ShellEffectDenied;
+use crate::sandbox::Sandbox;
+use crate::sync_primitives::Arc;
+use tokio::sync::RwLock;
+
+pub(super) struct ChannelShellSnapshot {
+    pub(super) policy: ChannelShellPolicy,
+    pub(super) session: crate::gateway::session_store::file_backend::ChannelShellSession,
+}
+
+pub(super) struct ChannelShellPolicy {
+    config: Arc<RwLock<crate::Config>>,
+    tier: crate::config::types::policies::ExecTier,
+    permissions: crate::config::types::policies::ToolPermissionsConfig,
+}
+
+impl ChannelShellPolicy {
+    pub(super) fn new(
+        config: &Arc<RwLock<crate::Config>>,
+        tier: crate::config::types::policies::ExecTier,
+        permissions: crate::config::types::policies::ToolPermissionsConfig,
+    ) -> Self {
+        Self {
+            config: config.clone(),
+            tier,
+            permissions,
+        }
+    }
+
+    fn with_current<T>(&self, apply: impl FnOnce() -> Option<T>) -> Option<T> {
+        let config = self.config.try_read().ok()?;
+        if config.policies.exec_tier != self.tier
+            || config.policies.tool_permissions != self.permissions
+        {
+            return None;
+        }
+        apply()
+    }
+}
+
+/// Extra restriction for ordinary Bash calls from an authenticated channel.
+/// This carries no Panel device authority and cannot start an interactive job.
+pub(crate) struct ShellIngress {
+    receipt: crate::gateway::channel_registry::binding::ingress::IngressReceipt,
+    scope: Arc<ShellReplyScope>,
+}
+
+// The shared receipt owns only the scope, never another copy of itself.
+pub(crate) struct ShellReplyScope {
+    policy: Option<Arc<ChannelShellSnapshot>>,
+    agent: Arc<AgentInstance>,
+    registry: Option<std::sync::Weak<crate::gateway::channel_registry::ChannelRegistry>>,
+    session: SessionKey,
+}
+
+impl crate::sandbox::context::ShellSubmission for ShellIngress {
+    fn submit(&self, send: Box<dyn FnOnce() + '_>) {
+        let _ = self.admit(send);
+    }
+
+    fn matches_channel_destination(&self, channel: &str, conversation: &str) -> bool {
+        let crate::gateway::inbound_router::BoundRoute::Authorized(context) =
+            self.receipt.route.as_ref()
+        else {
+            return false;
+        };
+        context.reply_route.channel_id.as_str() == channel
+            && context.reply_route.conversation_id.as_str() == conversation
+    }
+}
+
+impl ShellIngress {
+    #[cfg(test)]
+    pub(crate) fn capture_for_test(
+        agent: &Arc<AgentInstance>,
+        session: &SessionKey,
+        registry: &Arc<crate::gateway::channel_registry::ChannelRegistry>,
+        pin: crate::gateway::session_store::file_backend::ChannelShellSession,
+    ) -> Option<Arc<Self>> {
+        let config = crate::Config::default();
+        let tier = config.policies.exec_tier;
+        let permissions = config.policies.tool_permissions.clone();
+        let policy = ChannelShellPolicy::new(&Arc::new(RwLock::new(config)), tier, permissions);
+        let snapshot = Arc::new(ChannelShellSnapshot {
+            policy,
+            session: pin,
+        });
+        Self::capture(Some(snapshot), agent, session, Some(registry))
+    }
+
+    pub(super) fn capture(
+        policy: Option<Arc<ChannelShellSnapshot>>,
+        agent: &Arc<AgentInstance>,
+        session: &SessionKey,
+        registry: Option<&Arc<crate::gateway::channel_registry::ChannelRegistry>>,
+    ) -> Option<Arc<Self>> {
+        let receipt = crate::gateway::inbound_router::current_ingress_receipt()?;
+        Some(Arc::new(Self {
+            receipt,
+            scope: Arc::new(ShellReplyScope {
+                policy,
+                agent: agent.clone(),
+                registry: registry.map(Arc::downgrade),
+                session: session.clone(),
+            }),
+        }))
+    }
+
+    pub(crate) fn bind_replies(&self) -> Option<()> {
+        let original = self.receipt.shell_scope.get_or_init(|| self.scope.clone());
+        Arc::ptr_eq(original, &self.scope).then_some(())
+    }
+
+    pub(crate) fn for_reply(
+        receipt: crate::gateway::channel_registry::binding::ingress::IngressReceipt,
+        scope: Arc<ShellReplyScope>,
+    ) -> crate::event::global_bus::LiveDelivery {
+        crate::event::global_bus::LiveDelivery::new(Arc::new(Self { receipt, scope }))
+    }
+
+    pub(crate) fn receipt(
+        &self,
+    ) -> &crate::gateway::channel_registry::binding::ingress::IngressReceipt {
+        &self.receipt
+    }
+
+    pub(crate) fn admit<T>(&self, apply: impl FnOnce() -> T) -> Option<T> {
+        let snapshot = self.scope.policy.as_ref()?;
+        let _session = snapshot.session.try_pin()?;
+        snapshot.policy.with_current(|| {
+            self.scope
+                .registry
+                .as_ref()?
+                .upgrade()?
+                .with_shell_ingress(&self.receipt, &self.scope.session, |router| {
+                    let agents = router.agent_registry.as_ref()?;
+                    let _agent = agents.try_shell_agent_guard(&self.scope.agent).ok()?;
+                    Some(apply())
+                })?
+        })
+    }
+}
+
+/// This is a binding to live owners, not a snapshot granting permission.
+/// In particular no role, session tier, or merged tool permission is cached.
+#[derive(Clone)]
+pub(crate) struct PairedShellRoute {
+    pub(super) origin: PairedShellOrigin,
+    pub(super) agents: Arc<AgentRegistry>,
+    pub(super) agent: Arc<AgentInstance>,
+    pub(super) config: Arc<RwLock<crate::Config>>,
+    pub(super) agent_manager: Arc<crate::AgentManager>,
+    pub(super) store: Arc<dyn SessionStore>,
+    pub(super) sandbox: Arc<dyn Sandbox>,
+    pub(super) session: SessionKey,
+}
+
+impl PairedShellRoute {
+    pub(super) fn for_turn(request: &RunRequest, agent: Arc<AgentInstance>) -> Option<Self> {
+        let (origin, owners) = paired_shell_owners_for_run(request)?;
+        // Overlays and project overrides have additional mutable owners.
+        // An otherwise valid origin does not establish authority over them.
+        if request.is_resume()
+            || is_unattended(&request.metadata)
+            || request.telecom_public.is_some()
+            || request.telecom_authority.is_some()
+            || request.workspace_override.is_some()
+            || request.metadata.contains_key(EXEC_TIER_SESSION_KEY)
+            || request.metadata.contains_key(RESUME_TIER_CEILING_KEY)
+            || request.metadata.contains_key(CHANNEL_TOOL_PERMISSIONS_KEY)
+            || request
+                .metadata
+                .contains_key(crate::gateway::btw::BTW_METADATA_KEY)
+            || !slash_skill_scope::pregrant_from_metadata(&request.metadata).is_empty()
+            || !matches!(request.session_key, SessionKey::Main { .. })
+            || request.session_key.agent_id() != agent.id()
+            || super::run_loop::request_scope(request)
+                != Some(crate::scope::ScopeAttribution::personal(origin.user_id()))
+            || !Arc::ptr_eq(&owners.sessions, &agent.session_store())
+        {
+            return None;
+        }
+        Some(Self {
+            origin,
+            agents: owners.agents,
+            agent,
+            config: owners.config,
+            agent_manager: owners.agent_manager,
+            store: owners.sessions,
+            sandbox: owners.sandbox,
+            session: request.session_key.clone(),
+        })
+    }
+
+    pub(crate) fn can_offer_git(&self) -> bool {
+        self.store.supports_shell_session_guard()
+            && self.sandbox.can_run_git(self.agent.workspace())
+            && self
+                .agent
+                .workspace()
+                .join(".git")
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_dir())
+    }
+
+    pub(super) fn same_owners(&self, current: &Self) -> bool {
+        self.origin.same_connection(&current.origin)
+            && Arc::ptr_eq(&self.agents, &current.agents)
+            && Arc::ptr_eq(&self.agent, &current.agent)
+            && Arc::ptr_eq(&self.config, &current.config)
+            && Arc::ptr_eq(&self.agent_manager, &current.agent_manager)
+            && Arc::ptr_eq(&self.store, &current.store)
+            && Arc::ptr_eq(&self.sandbox, &current.sandbox)
+            && self.session == current.session
+    }
+
+    pub(super) async fn session_guard(
+        &self,
+        expected: Option<&ShellSessionIdentity>,
+    ) -> Result<ShellSessionGuard, ShellEffectDenied> {
+        self.store
+            .prepare_shell_session(&self.session, expected)
+            .await
+            .map_err(|_| ShellEffectDenied::Stale)?
+            .ok_or(ShellEffectDenied::Stale)
+    }
+
+    pub(super) fn check_session<'a>(
+        &self,
+        session: &'a ShellSessionGuard,
+    ) -> Result<&'a crate::gateway::session_store::types::SessionMetadata, ShellEffectDenied> {
+        let metadata = session.metadata().ok_or(ShellEffectDenied::Stale)?;
+        let user = self.origin.user_id();
+        let scope = crate::scope::ScopeAttribution::from_persisted(
+            metadata.owner_user_id.as_deref(),
+            metadata.scope_id.as_deref(),
+        );
+        if metadata.agent_id != self.agent.id()
+            || scope != Some(crate::scope::ScopeAttribution::personal(user))
+            || !crate::gateway::visibility::session_visible_to(metadata, user)
+            || !agent_admits_user(self.agent.config().allowed_users.as_deref(), Some(user))
+            || metadata
+                .identity_meta
+                .as_ref()
+                .is_some_and(|identity| identity.custom.contains_key("project_root"))
+        {
+            return Err(ShellEffectDenied::Stale);
+        }
+        Ok(metadata)
+    }
+}
+
+/// Owners are pinned once at job creation and compared with each later turn.
+pub(crate) struct ShellAuthority {
+    route: PairedShellRoute,
+    session: ShellSessionIdentity,
+    workspace: crate::sandbox::ShellWorkspace,
+    facade: Arc<crate::capability::zahir_facade::ZahirFacade>,
+    lease: crate::capability::facade::BackendLease,
+    original: PermissionAction,
+    deadline: std::time::Instant,
+}
+
+/// Not transferable beyond the current action or its approval deadline.
+pub(crate) struct Attempt<'a> {
+    authority: &'a ShellAuthority,
+    session: ShellSessionGuard,
+    cancellation: &'a tokio_util::sync::CancellationToken,
+    deadline: std::time::Instant,
+    current: PermissionAction,
+    approved: bool,
+}
+
+pub(super) struct WorkspaceRule<'a> {
+    pub(super) authority: &'a ShellAuthority,
+    pub(super) service: &'a crate::tools::ScopedToolService,
+    pub(super) cancel: &'a tokio_util::sync::CancellationToken,
+}
+
+#[async_trait::async_trait]
+impl crate::sandbox::exec_approval::gate::ApprovalPublication for WorkspaceRule<'_> {
+    async fn publish<'a>(&'a self, send: Box<dyn FnOnce() + Send + 'a>) {
+        let Ok(attempt) = self.authority.admission(self.service, self.cancel).await else {
+            return;
+        };
+        let mut send = Some(send);
+        let _ = retry_admission(|| {
+            attempt.with_authority(None, |_| {
+                send.take().expect("one workspace confirmation")();
+                Ok(Ok(()))
+            })
+        })
+        .await;
+    }
+}
+
+impl ShellAuthority {
+    pub(crate) async fn bind(
+        service: &crate::tools::ScopedToolService,
+        deadline: std::time::Instant,
+    ) -> Result<Self, ShellEffectDenied> {
+        let route = service.shell_route()?.clone();
+        let (facade, lease) = service.capture_paired_shell()?;
+        let original = service.original_shell_permission();
+        let path = route.agent.workspace().to_owned();
+        let workspace =
+            tokio::task::spawn_blocking(move || crate::sandbox::ShellWorkspace::pin(&path))
+                .await
+                .map_err(|_| ShellEffectDenied::Stale)?
+                .map_err(|_| ShellEffectDenied::Stale)?;
+        let session = route.session_guard(None).await?;
+        route.check_session(&session)?;
+        let identity = session.identity().clone();
+        drop(session);
+        Ok(Self {
+            route,
+            session: identity,
+            workspace,
+            facade,
+            lease,
+            original,
+            deadline,
+        })
+    }
+
+    pub(super) fn same_route(&self, service: &crate::tools::ScopedToolService) -> bool {
+        service
+            .shell_route()
+            .is_ok_and(|current| self.route.same_owners(current))
+    }
+
+    pub(crate) fn workspace(&self) -> &crate::sandbox::ShellWorkspace {
+        &self.workspace
+    }
+    pub(crate) fn sandbox(&self) -> &Arc<dyn Sandbox> {
+        &self.route.sandbox
+    }
+
+    pub(super) async fn prepare_start<'a>(
+        &'a self,
+        service: &crate::tools::ScopedToolService,
+        launch: &crate::sandbox::provider::GitLaunch,
+        approval: &crate::approval::operator_requester::OperatorApprovalRequester,
+        cancellation: &'a tokio_util::sync::CancellationToken,
+    ) -> Result<Attempt<'a>, ShellEffectDenied> {
+        self.prepare_effect(
+            service,
+            "Start a read-only Git object type query".to_owned(),
+            false,
+            None,
+            approval,
+            cancellation,
+            || launch.approval_guard().ok(),
+        )
+        .await
+    }
+
+    pub(super) async fn prepare<'a, G>(
+        &'a self,
+        service: &crate::tools::ScopedToolService,
+        action: &crate::builtin_tools::bash_interaction::Interaction,
+        enter: impl FnOnce() -> Option<G>,
+        approval: &crate::approval::operator_requester::OperatorApprovalRequester,
+        cancellation: &'a tokio_util::sync::CancellationToken,
+    ) -> Result<Attempt<'a>, ShellEffectDenied> {
+        use crate::builtin_tools::bash_interaction::Interaction;
+
+        let (summary, require_once) = match action {
+            Interaction::Answer { id, .. } => {
+                (format!("Query one object type in Git job {id}"), false)
+            }
+            Interaction::Close { id } => (format!("Close input to Git job {id}"), true),
+            _ => return Err(ShellEffectDenied::UnverifiedPolicy),
+        };
+        self.prepare_effect(
+            service,
+            summary,
+            require_once,
+            None,
+            approval,
+            cancellation,
+            enter,
+        )
+        .await
+    }
+
+    pub(super) async fn authorize_native(
+        &self,
+        service: &crate::tools::ScopedToolService,
+        host: &Arc<dyn aleph_desktop::platform::ShellAuthCapability>,
+        target: aleph_desktop::shell_auth::NativeTarget,
+        binding: &Binding,
+        approval: &crate::approval::operator_requester::OperatorApprovalRequester,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<aleph_desktop::shell_auth::NativeStatus, ShellEffectDenied> {
+        let summary = target
+            .approval_summary()
+            .ok_or(ShellEffectDenied::UnverifiedPolicy)?;
+        self.prepare_effect(
+            service,
+            summary,
+            true,
+            Some(binding),
+            approval,
+            cancellation,
+            || Some(()),
+        )
+        .await?
+        .native(host, target, binding)
+        .await
+    }
+
+    /// Check hard denials before either a sandbox rule or a tool permission can ask.
+    pub(super) async fn check_before_approval(
+        &self,
+        service: &crate::tools::ScopedToolService,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<bool, ShellEffectDenied> {
+        let attempt = self.admission(service, cancellation).await?;
+        retry_admission(|| attempt.with_authority(None, |needs| Ok(Ok(needs)))).await
+    }
+
+    async fn admission<'a>(
+        &'a self,
+        service: &crate::tools::ScopedToolService,
+        cancellation: &'a tokio_util::sync::CancellationToken,
+    ) -> Result<Attempt<'a>, ShellEffectDenied> {
+        if !self.route.same_owners(service.shell_route()?) {
+            return Err(ShellEffectDenied::Stale);
+        }
+        let (facade, lease) = service.capture_paired_shell()?;
+        if !Arc::ptr_eq(&self.facade, &facade) || self.lease != lease {
+            return Err(ShellEffectDenied::Stale);
+        }
+        let current = service.original_shell_permission();
+        let deadline = self.deadline;
+        let attempt = Attempt {
+            authority: self,
+            session: self.route.session_guard(Some(&self.session)).await?,
+            cancellation,
+            deadline,
+            current,
+            approved: false,
+        };
+        Ok(attempt)
+    }
+
+    async fn prepare_effect<'a, G>(
+        &'a self,
+        service: &crate::tools::ScopedToolService,
+        summary: String,
+        require_once: bool,
+        binding: Option<&Binding>,
+        approval: &crate::approval::operator_requester::OperatorApprovalRequester,
+        cancellation: &'a tokio_util::sync::CancellationToken,
+        enter: impl FnOnce() -> Option<G>,
+    ) -> Result<Attempt<'a>, ShellEffectDenied> {
+        use crate::sandbox::exec_approval::{
+            gate::record_gate_decision, ApprovalAction, ApprovalOutcome,
+        };
+        let admission = self.admission(service, cancellation).await?;
+        let current = admission.current;
+        let deadline = self.deadline.min(
+            std::time::Instant::now()
+                + crate::approval::operator_requester::OperatorApprovalRequester::ONCE_WINDOW,
+        );
+        let card = ApprovalAction::for_shell_effect(summary);
+        let mut enter = Some(enter);
+        let pending = retry_admission(|| {
+            admission.with_authority(binding, |needs| {
+                if !needs && !require_once {
+                    return Ok(Ok(None));
+                }
+                Ok(approval
+                    .begin_operator_once(
+                        &card,
+                        cancellation.clone(),
+                        deadline.into(),
+                        enter.take().expect("one approval publication"),
+                    )
+                    .map(Some)
+                    .map_err(|_| ShellEffectDenied::ApprovalRequired))
+            })
+        })
+        .await?;
+        let Some(pending) = pending else {
+            return Ok(admission);
+        };
+        drop(admission);
+        let decision = pending.wait().await;
+        if decision.outcome != ApprovalOutcome::Approved {
+            return Err(ShellEffectDenied::ApprovalRequired);
+        }
+        record_gate_decision(&card, &decision).await;
+        Ok(Attempt {
+            authority: self,
+            session: self.route.session_guard(Some(&self.session)).await?,
+            cancellation,
+            deadline,
+            current,
+            approved: true,
+        })
+    }
+}
+
+/// A completed Git effect can only be followed by a checked result publication.
+/// No session guard is retained across the provider wait.
+pub(super) struct GitPublication<'a> {
+    authority: &'a ShellAuthority,
+    cancellation: &'a tokio_util::sync::CancellationToken,
+    deadline: std::time::Instant,
+    current: PermissionAction,
+    approved: bool,
+}
+
+impl GitPublication<'_> {
+    pub(super) async fn publish<T>(
+        self,
+        publish: impl FnOnce() -> Result<T, ShellEffectDenied>,
+    ) -> Result<T, ShellEffectDenied> {
+        let authority = self.authority;
+        let attempt = Attempt {
+            authority,
+            session: authority
+                .route
+                .session_guard(Some(&authority.session))
+                .await?,
+            cancellation: self.cancellation,
+            deadline: self.deadline,
+            current: self.current,
+            approved: self.approved,
+        };
+        let mut publish = Some(publish);
+        retry_admission(|| {
+            attempt.check_and_apply(None, || Ok(publish.take().expect("single publication")()))
+        })
+        .await
+    }
+}
+
+impl<'a> Attempt<'a> {
+    /// Drop the session lock while the local operator responds. Neither the original
+    /// approval nor this later handoff survives the original deadline.
+    async fn native(
+        self,
+        host: &Arc<dyn aleph_desktop::platform::ShellAuthCapability>,
+        target: aleph_desktop::shell_auth::NativeTarget,
+        binding: &Binding,
+    ) -> Result<aleph_desktop::shell_auth::NativeStatus, ShellEffectDenied> {
+        use crate::gateway::desktop_capability::{
+            prepare_native, NativeHandoffRequest, NativeOrigin,
+        };
+        let Self {
+            authority,
+            cancellation,
+            deadline,
+            current,
+            approved,
+            ..
+        } = self;
+        let route = &authority.route;
+        if !approved || !target.valid() {
+            return Err(ShellEffectDenied::UnverifiedPolicy);
+        }
+        self.commit_native(binding, || Ok(()))?;
+        let request = NativeHandoffRequest {
+            action_id: uuid::Uuid::new_v4().to_string(),
+            session_key: route.session.to_key_string(),
+            paired_requester: route.origin.user_id().to_owned(),
+            origin: NativeOrigin::PairedPanel,
+            binding: target.binding,
+            operation: target.operation,
+        };
+        use aleph_desktop::shell_auth::NativeStatus;
+        let recheck = || async {
+            Ok::<_, ShellEffectDenied>(Self {
+                authority,
+                session: route.session_guard(Some(&authority.session)).await?,
+                cancellation,
+                deadline,
+                current,
+                approved,
+            })
+        };
+        let pending =
+            match prepare_native(host, request, deadline.into(), cancellation.clone()).await {
+                Ok(ready) => ready,
+                Err(status) => return Ok(status),
+            };
+        let waiting = match recheck()
+            .await?
+            .commit_native(binding, || Ok(pending.begin()))?
+        {
+            Ok(waiting) => waiting,
+            Err(status) => return Ok(status),
+        };
+        let mut ready = match waiting.wait().await {
+            Ok(ready) => ready,
+            Err(status) => return Ok(status),
+        };
+        if ready.requires_release() {
+            recheck().await?.commit_native(binding, || {
+                ready
+                    .try_release()
+                    .then_some(())
+                    .ok_or(ShellEffectDenied::Stale)
+            })?;
+        }
+        let Some(proof) = ready.observe().await else {
+            return Ok(NativeStatus::Unknown);
+        };
+        // Publish under the same authority that allows the requester to resume.
+        let result = recheck()
+            .await
+            .and_then(|current| current.commit_native(binding, || Ok(proof.publish())));
+        Ok(result.unwrap_or(NativeStatus::Unknown))
+    }
+
+    /// Consume the exclusive session reservation before the next host await.
+    fn commit_native<T>(
+        self,
+        binding: &Binding,
+        effect: impl FnOnce() -> Result<T, ShellEffectDenied>,
+    ) -> Result<T, ShellEffectDenied> {
+        self.check_and_apply(Some(binding), effect)
+    }
+
+    pub(super) async fn commit_git<T>(
+        self,
+        effect: impl FnOnce() -> Result<T, ShellEffectDenied>,
+    ) -> Result<(T, GitPublication<'a>), ShellEffectDenied> {
+        let mut effect = Some(effect);
+        let value = retry_admission(|| {
+            self.check_and_apply(None, || Ok(effect.take().expect("one effect")()))
+        })
+        .await?;
+        Ok((
+            value,
+            GitPublication {
+                authority: self.authority,
+                cancellation: self.cancellation,
+                deadline: self.deadline,
+                current: self.current,
+                approved: self.approved,
+            },
+        ))
+    }
+
+    fn check_and_apply<T>(
+        &self,
+        binding: Option<&Binding>,
+        effect: impl FnOnce() -> Result<T, ShellEffectDenied>,
+    ) -> Result<T, ShellEffectDenied> {
+        self.with_authority(binding, |needs| {
+            if needs && !self.approved {
+                return Err(ShellEffectDenied::ApprovalRequired);
+            }
+            effect()
+        })
+    }
+
+    fn with_authority<T>(
+        &self,
+        binding: Option<&Binding>,
+        apply: impl FnOnce(bool) -> Result<T, ShellEffectDenied>,
+    ) -> Result<T, ShellEffectDenied> {
+        let auth = self.authority;
+        let route = &auth.route;
+        let metadata = route.check_session(&self.session)?;
+        let _archive = route
+            .agent_manager
+            .try_workspace_archive_guard()
+            .map_err(|error| {
+                if crate::utils::atomic_io::is_lock_contended(&error) {
+                    ShellEffectDenied::Busy
+                } else {
+                    ShellEffectDenied::Stale
+                }
+            })?;
+        let config = route
+            .config
+            .try_read()
+            .map_err(|_| ShellEffectDenied::Busy)?;
+        let _agent = route.agents.try_shell_agent_guard(&route.agent)?;
+        if !route.agent.is_tool_allowed("bash")
+            || !auth
+                .workspace
+                .is_current(route.agent.workspace())
+                .unwrap_or(false)
+        {
+            return Err(ShellEffectDenied::Stale);
+        }
+        let account = route.origin.try_effect_guard()?;
+        let role = account.role_at_effect().ok_or(ShellEffectDenied::Expired)?;
+        let live = super::turn_permissions::paired_shell_permission(
+            &config,
+            metadata,
+            &route.agent,
+            role,
+        )?;
+        auth.facade.commit_shell_effect(&auth.lease, || {
+            if self.cancellation.is_cancelled()
+                || std::time::Instant::now() >= self.deadline
+                || account.role_at_effect().is_none()
+            {
+                return Err(ShellEffectDenied::Expired);
+            }
+            let needs = require_permission([auth.original, self.current, live])?;
+            let effect = || apply(needs);
+            match binding {
+                None => effect(),
+                Some(binding) => account
+                    .account()
+                    .try_with_binding(binding, effect)
+                    .map_err(|_| ShellEffectDenied::Stale)?,
+            }
+        })
+    }
+}
+
+// Only retry lock acquisition. The inner result means the effect closure was
+// entered, so even Busy from the actual operation is final.
+async fn retry_admission<T>(
+    mut check: impl FnMut() -> Result<Result<T, ShellEffectDenied>, ShellEffectDenied>,
+) -> Result<T, ShellEffectDenied> {
+    for delay in [1, 2, 4, 8] {
+        match check() {
+            Err(ShellEffectDenied::Busy) => {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await
+            }
+            other => return other?,
+        }
+    }
+    check()?
+}
+
+fn require_permission(policies: [PermissionAction; 3]) -> Result<bool, ShellEffectDenied> {
+    if policies.contains(&PermissionAction::Deny) {
+        return Err(ShellEffectDenied::PolicyBlocked);
+    }
+    Ok(policies.contains(&PermissionAction::Ask))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_channel_rechecks_global_policy_under_the_change_lock() {
+        use crate::config::types::policies::ExecTier;
+        let config = Arc::new(RwLock::new(crate::Config::default()));
+        let expected = {
+            let mut current = config.try_write().unwrap();
+            current.policies.exec_tier = ExecTier::Auto;
+            ChannelShellPolicy::new(
+                &config,
+                ExecTier::Auto,
+                current.policies.tool_permissions.clone(),
+            )
+        };
+        assert_eq!(
+            expected.with_current(|| Some(config.try_write().is_err())),
+            Some(true)
+        );
+        {
+            let mut current = config.try_write().unwrap();
+            assert!(expected.with_current::<()>(|| panic!()).is_none());
+            current.policies.exec_tier = ExecTier::Plan;
+        }
+        assert!(expected.with_current::<()>(|| panic!()).is_none());
+        {
+            let mut current = config.try_write().unwrap();
+            current.policies.exec_tier = ExecTier::Auto;
+            current
+                .policies
+                .tool_permissions
+                .overrides
+                .insert("bash".into(), PermissionAction::Deny);
+        }
+        assert!(expected.with_current::<()>(|| panic!()).is_none());
+    }
+
+    #[tokio::test]
+    async fn shell_authority_rechecks_only_before_effect_entry() {
+        use ShellEffectDenied::*;
+        for denied in [Busy, Stale, PolicyBlocked] {
+            let mut checks = 0;
+            let mut calls = 0;
+            let expected = usize::from(denied == Busy);
+            let mut denied = Some(denied);
+            let result = retry_admission(|| {
+                checks += 1;
+                if let Some(reason) = denied.take() {
+                    return Err(reason);
+                }
+                calls += 1;
+                Ok(Err::<(), _>(Busy))
+            })
+            .await;
+            assert!(result.is_err());
+            assert_eq!(calls, expected);
+            assert_eq!(checks, expected + 1);
+        }
+    }
+
+    #[test]
+    fn shell_authority_denial_always_precedes_prompt() {
+        use PermissionAction::*;
+        for original in [Deny, Ask, Allow] {
+            for current in [Deny, Ask, Allow] {
+                for live in [Deny, Ask, Allow] {
+                    let policies = [original, current, live];
+                    let mut prompts = 0;
+                    let mut writes = 0;
+                    for approved in [false, true] {
+                        match require_permission(policies) {
+                            Ok(true) if !approved => prompts += 1,
+                            Ok(_) => writes += 1,
+                            Err(ShellEffectDenied::PolicyBlocked) => (),
+                            other => panic!("unexpected result {other:?}"),
+                        }
+                    }
+                    let expected = if policies.contains(&Deny) {
+                        (0, 0)
+                    } else if policies.contains(&Ask) {
+                        (1, 1)
+                    } else {
+                        (0, 2)
+                    };
+                    assert_eq!((prompts, writes), expected, "{policies:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shell_authority_preserves_both_policy_decisions() {
+        use PermissionAction::*;
+        for (original, live, approved, allowed) in [
+            (Deny, Allow, true, false),
+            (Allow, Deny, true, false),
+            (Deny, Ask, true, false),
+            (Ask, Deny, true, false),
+            (Ask, Allow, false, false),
+            (Allow, Ask, false, false),
+            (Ask, Ask, false, false),
+            (Ask, Ask, true, true),
+            (Allow, Allow, false, true),
+        ] {
+            let mut writes = 0;
+            if require_permission([original, Allow, live]).is_ok_and(|needs| !needs || approved) {
+                writes += 1;
+            }
+            assert_eq!(writes, usize::from(allowed));
+        }
+    }
+}

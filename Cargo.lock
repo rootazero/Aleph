@@ -290,6 +290,7 @@ dependencies = [
  "dirs 7.0.0",
  "dispatch2",
  "enigo",
+ "flate2",
  "image",
  "libc",
  "objc2",
@@ -298,8 +299,10 @@ dependencies = [
  "objc2-core-media",
  "objc2-foundation",
  "objc2-screen-capture-kit",
+ "ring",
  "serde",
  "serde_json",
+ "tar",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -309,6 +312,8 @@ dependencies = [
  "windows-collections 0.3.2",
  "x11rb 0.14.0",
  "xcap",
+ "zbus",
+ "zip",
 ]
 
 [[package]]
@@ -522,12 +527,14 @@ name = "aleph-nsh-shell"
 version = "0.1.0"
 dependencies = [
  "aleph-client",
+ "aleph-desktop",
  "aleph-desktop-host",
  "aleph-panel-ui",
  "aleph-protocol",
  "base64 0.23.1",
  "dispatch2",
  "futures-util",
+ "hex",
  "log",
  "native-tls",
  "nsh-base",
@@ -549,8 +556,10 @@ dependencies = [
  "tokio",
  "tokio-native-tls",
  "tokio-tungstenite 0.28.0",
+ "tokio-util",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -616,6 +625,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -946,6 +956,7 @@ dependencies = [
  "reqwest 0.12.28",
  "reqwest 0.13.5",
  "reqwest-eventsource",
+ "ring",
  "rpassword",
  "rquickjs",
  "rusqlite",

@@ -1,4 +1,4 @@
-import { cleanup, effect, Scroll, signal, Text, View, type Signal } from "nsh";
+import { cleanup, effect, Scroll, signal, Text, untracked, View, type Signal } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
 import { WorkbenchIcon } from "../../shell/WorkbenchIcon";
 import { PanelAction } from "../../ui";
@@ -99,7 +99,8 @@ export function ChatSessionOptions(props: {
 
   effect(() => {
     const request = ++generation;
-    if (opened()) void loadOptions(request);
+    // Loading can update the shared mode catalog. Track only whether the menu is open.
+    if (opened()) untracked(() => { void loadOptions(request); });
   });
 
   async function pick(value: string | null) {
@@ -109,8 +110,8 @@ export function ChatSessionOptions(props: {
   return (
     <ComposerPopover open={opened()} change={(next) => { if (!next || (!props.disabled && !props.fixed)) opened.set(next); }}
       trigger={
-        <PanelAction class="self-start flex-row gap-1" disabled={props.disabled || props.fixed}>
-          <Text class="text-xs text-foreground">{title()} · {triggerName()}{props.fixed ? (props.chinese ? "（固定）" : " (fixed)") : ""}</Text>
+        <PanelAction class="self-start max-w-full flex-row gap-1" disabled={props.disabled || props.fixed}>
+          <Text class="min-w-0 shrink text-xs text-foreground">{title()} · {triggerName()}{props.fixed ? (props.chinese ? "（固定）" : " (fixed)") : ""}</Text>
           <If when={!props.fixed}><WorkbenchIcon name={opened() ? "expand" : "collapse"} color="muted-foreground" /></If>
         </PanelAction>
       }>

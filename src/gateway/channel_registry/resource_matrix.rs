@@ -18,11 +18,15 @@ use super::test_support::{
 use super::{ChannelId, ChannelRegistry, OwnershipTree, VisibilityScope};
 use crate::capability::ownership::{BindingValidationError, OwnerRef, RunId};
 use crate::capability::provider::ProviderState;
-use crate::gateway::channel::Channel;
+use crate::gateway::channel::{
+    Channel, ChannelInfo, ChannelResult, ChannelState, ChannelStatus, MessageId,
+    OutboundDeliveryPolicy, OutboundMessage, SendOperation, SendResult,
+};
 use crate::gateway::interfaces::webhook::{WebhookChannel, WebhookChannelConfig};
 use crate::sync_primitives::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
 
 async fn send_once(registry: &Arc<ChannelRegistry>, id: &ChannelId, text: &str) {
     let capture = registry.capture_bound_channel(id).await.unwrap();
@@ -91,6 +95,97 @@ async fn active_webhook(
     .await;
     registry.start_channel(&id).await.unwrap();
     id
+}
+
+#[tokio::test]
+async fn channel_types_match_boot_paths() {
+    use crate::capability::facade::{Scope, Zahir};
+    use crate::capability::owned_resource::{ResourceAudience, ResourceSource};
+    use crate::capability::projection_host::ProjectionHost;
+    use crate::gateway::interfaces::{plugin, register_channel_plugins};
+    use crate::tools::registry::ToolHandlerRegistry;
+    use std::collections::BTreeSet;
+
+    register_channel_plugins();
+    let mut supported_boot_types: BTreeSet<_> = plugin::channel_types()
+        .into_iter()
+        .map(String::from)
+        .collect();
+    assert_eq!(supported_boot_types.len(), 16);
+    supported_boot_types.extend(["feishu", "imessage", "webhook"].map(String::from));
+    let registry = Arc::new(ChannelRegistry::new());
+    let (receipts, _ticks) = PollingReceipts::new();
+    let directory = tempfile::TempDir::new().unwrap();
+    registry
+        .register(Box::new(PollingSocketChannel::new(
+            "cold",
+            "127.0.0.1:1".parse().unwrap(),
+            directory.path().join("cold.sqlite3"),
+            receipts.clone(),
+        )))
+        .await;
+    let host = ProjectionHost::mount(ToolHandlerRegistry::new(), Arc::new(OwnershipTree::new()));
+    let facade = host.facade();
+    let scope = Scope {
+        namespace: Some("aleph/gateway/channel-types".into()),
+        ..Scope::default()
+    };
+    let before = facade.provider_revision_for_test();
+    host.mount_channels(registry).await.unwrap();
+    assert_eq!(facade.provider_revision_for_test(), before + 1);
+    let initial = facade.describe(Scope::default()).capabilities;
+    let service = initial
+        .iter()
+        .find(|row| row.id == super::capability::channel_service_id())
+        .unwrap();
+    let instance = initial
+        .iter()
+        .find(|row| row.id == super::capability::instance_id(&ChannelId::new("cold")))
+        .unwrap();
+    assert_eq!(service.revision, instance.revision);
+    let rows = host
+        .describe_owned_resources(&scope, ResourceAudience::Operator)
+        .await;
+    let types = rows
+        .iter()
+        .map(|row| row.descriptor.id.name.clone())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(types, supported_boot_types);
+    assert_eq!(rows.len(), 19);
+    for row in rows {
+        assert_eq!(row.descriptor.revision, service.revision);
+        let ResourceSource::Status(status) = row.source else {
+            panic!("missing channel support status")
+        };
+        assert_eq!(status["configurable"], true);
+        match row.descriptor.id.name.as_str() {
+            "feishu" => assert_eq!(
+                status["transports"],
+                serde_json::json!(["websocket", "webhook"])
+            ),
+            "webhook" => assert_eq!(status["transports"], serde_json::json!(["http"])),
+            "imessage" => {
+                let transports = status["transports"].as_array().unwrap();
+                assert!(transports.iter().any(|v| v == "bluebubbles"));
+                assert_eq!(
+                    transports.iter().any(|v| v == "local"),
+                    cfg!(target_os = "macos")
+                );
+            }
+            _ => assert!(status.get("transports").is_none()),
+        }
+    }
+    assert!(host
+        .describe_owned_resources(&scope, ResourceAudience::Member)
+        .await
+        .is_empty());
+    let (starts, sends) = (
+        receipts.count(TCP_CONNECT_ATTEMPT),
+        receipts.count(SEND_ATTEMPT),
+    );
+    assert_eq!((starts, sends), (0, 0));
+    host.close_and_await().await;
+    assert!(facade.describe(scope).capabilities.is_empty());
 }
 
 #[tokio::test]
@@ -360,6 +455,273 @@ async fn legacy_queue_row_cannot_deliver_to_bound_webhook() {
     assert_eq!(store.recent_dead_letters(10).unwrap().len(), 1);
     registry.stop_channel(&id).await.unwrap();
     peer.task.await.unwrap();
+}
+
+// Keep the transport callable after stop so a stale registry submission is observable.
+#[derive(Clone, Default)]
+struct TelecomProbe {
+    events: ResourceProbe,
+    submitted: Arc<tokio::sync::Notify>,
+    ack: Arc<tokio::sync::Notify>,
+}
+
+struct TelecomChannel {
+    info: ChannelInfo,
+    state: ChannelState,
+    probe: TelecomProbe,
+}
+
+impl TelecomProbe {
+    async fn install(&self, registry: &ChannelRegistry) -> ChannelId {
+        let state = ChannelState::new(1);
+        state.set_status(ChannelStatus::Connected).await;
+        registry
+            .register(Box::new(TelecomChannel {
+                info: ChannelInfo {
+                    id: ChannelId::new("telecom"),
+                    name: "Telecom".into(),
+                    channel_type: "test".into(),
+                    status: ChannelStatus::Connected,
+                    capabilities: Default::default(),
+                },
+                state,
+                probe: self.clone(),
+            }))
+            .await
+    }
+}
+
+#[async_trait::async_trait]
+impl Channel for TelecomChannel {
+    fn info(&self) -> &ChannelInfo {
+        &self.info
+    }
+
+    fn state(&self) -> &ChannelState {
+        &self.state
+    }
+
+    fn outbound_delivery_policy(&self) -> OutboundDeliveryPolicy {
+        OutboundDeliveryPolicy::ExplicitOnly
+    }
+
+    async fn start(&mut self) -> ChannelResult<()> {
+        Ok(())
+    }
+
+    async fn stop(&mut self) -> ChannelResult<()> {
+        Ok(())
+    }
+
+    fn send(&self, _: OutboundMessage) -> SendOperation {
+        let probe = self.probe.clone();
+        Box::pin(async move {
+            probe.events.record(SEND_ATTEMPT);
+            probe.submitted.notify_one();
+            probe.ack.notified().await;
+            probe.events.record(SEND_COMPLETED);
+            Ok(SendResult {
+                message_id: MessageId::new("original-ack"),
+                timestamp: chrono::Utc::now(),
+            })
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum TelecomPath {
+    Direct,
+    Cancellable,
+    Legacy,
+}
+
+impl TelecomPath {
+    async fn send(
+        self,
+        registry: &ChannelRegistry,
+        id: &ChannelId,
+        cancel: &CancellationToken,
+    ) -> ChannelResult<Option<SendResult>> {
+        let message = OutboundMessage::text("c", "reply");
+        match self {
+            Self::Direct => registry.send_public_telecom(id, message).await.map(Some),
+            Self::Cancellable => {
+                registry
+                    .send_public_telecom_if_not_cancelled(id, message, cancel)
+                    .await
+            }
+            Self::Legacy => {
+                let report = registry.send_reported(id, message).await;
+                if report.result.is_ok() {
+                    assert_eq!(report.policy, Some(OutboundDeliveryPolicy::ExplicitOnly));
+                    assert_eq!(report.queue, super::QueueDisposition::Delivered);
+                }
+                report.result.map(Some)
+            }
+        }
+    }
+}
+
+async fn send_during_retirement<T>(
+    registry: &ChannelRegistry,
+    id: &ChannelId,
+    send: impl std::future::Future<Output = T>,
+) -> T {
+    let handle = registry.get(id).await.unwrap();
+    let held = handle.write().await;
+    tokio::pin!(send);
+    assert!(futures::poll!(&mut send).is_pending());
+    // Queue stop behind the reader. Retirement has begun, but the adapter and
+    // its transport lease are still live when the reader acquires the lock.
+    let mut retire = std::pin::pin!(registry.unregister(id));
+    assert!(futures::poll!(&mut retire).is_pending());
+    drop(held);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let (result, _) = tokio::join!(biased; send, retire);
+        assert!(!registry.contains(id).await);
+        result
+    })
+    .await
+    .expect("send and unregister must both settle")
+}
+
+async fn assert_retired_telecom(path: TelecomPath) {
+    let registry = ChannelRegistry::new();
+    let probe = TelecomProbe::default();
+    let id = probe.install(&registry).await;
+    probe.ack.notify_one();
+    let cancel = CancellationToken::new();
+    let result = send_during_retirement(&registry, &id, path.send(&registry, &id, &cancel)).await;
+    assert_eq!(probe.events.count(SEND_ATTEMPT), 0, "{path:?}");
+    assert!(result.is_err(), "{path:?}");
+}
+
+#[tokio::test]
+async fn retired_telecom_never_submits() {
+    assert_retired_telecom(TelecomPath::Direct).await;
+}
+
+#[tokio::test]
+async fn retired_telecom_cancellable_never_submits() {
+    assert_retired_telecom(TelecomPath::Cancellable).await;
+}
+
+#[tokio::test]
+async fn retired_telecom_legacy_never_submits() {
+    assert_retired_telecom(TelecomPath::Legacy).await;
+}
+
+#[tokio::test]
+async fn retired_telecom_approved_never_submits() {
+    let registry = ChannelRegistry::new();
+    let (sms, _transport, lease, peer) =
+        crate::gateway::interfaces::sms::test_private_channel("binding").await;
+    let id = registry.register(Box::new(sms)).await;
+    let cancel = CancellationToken::new();
+    let send = registry.send_approved_public_telecom(
+        &id,
+        OutboundMessage::text("+15550000001", "approved"),
+        &lease,
+        &cancel,
+        &|body| body == "approved",
+    );
+    let result = send_during_retirement(&registry, &id, send).await;
+    assert_eq!(peer.submissions().len(), 0);
+    assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn retired_telecom_cancellation_before_submit_returns_none() {
+    let registry = ChannelRegistry::new();
+    let probe = TelecomProbe::default();
+    let id = probe.install(&registry).await;
+    let handle = registry.get(&id).await.unwrap();
+    let held = handle.write().await;
+    let cancel = CancellationToken::new();
+    let mut send = std::pin::pin!(TelecomPath::Cancellable.send(&registry, &id, &cancel));
+    assert!(futures::poll!(&mut send).is_pending());
+    let mut retire = std::pin::pin!(registry.unregister(&id));
+    assert!(futures::poll!(&mut retire).is_pending());
+    cancel.cancel();
+    assert!(tokio::time::timeout(Duration::from_secs(2), send)
+        .await
+        .expect("cancellation must interrupt the lock wait")
+        .unwrap()
+        .is_none());
+    drop(held);
+    tokio::time::timeout(Duration::from_secs(2), retire)
+        .await
+        .unwrap();
+    assert!(!registry.contains(&id).await);
+    assert_eq!(probe.events.count(SEND_ATTEMPT), 0);
+}
+
+#[tokio::test]
+async fn retired_telecom_cannot_follow_recreation() {
+    use TelecomPath::*;
+    for path in [Legacy, Cancellable, Direct] {
+        let registry = ChannelRegistry::new();
+        let old = TelecomProbe::default();
+        let next = TelecomProbe::default();
+        let id = old.install(&registry).await;
+        let handle = registry.get(&id).await.unwrap();
+        let held = handle.write().await;
+        let cancel = CancellationToken::new();
+        old.ack.notify_one();
+        next.ack.notify_one();
+        // Queue the replacement writer first so the waiting reader resumes
+        // after publication, when the old entry's retirement marker is gone.
+        let result = tokio::time::timeout(Duration::from_secs(2), async {
+            let mut replace = std::pin::pin!(next.install(&registry));
+            assert!(futures::poll!(&mut replace).is_pending());
+            let mut send = std::pin::pin!(path.send(&registry, &id, &cancel));
+            let early = futures::poll!(&mut send);
+            drop(held);
+            replace.await;
+            assert!(!Arc::ptr_eq(&handle, &registry.get(&id).await.unwrap()));
+            match early {
+                std::task::Poll::Ready(result) => result,
+                std::task::Poll::Pending => send.await,
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(old.events.count(SEND_ATTEMPT), 0, "{path:?}");
+        assert_eq!(next.events.count(SEND_ATTEMPT), 0, "{path:?}");
+        assert!(result.is_err(), "{path:?}");
+    }
+}
+
+#[tokio::test]
+async fn admitted_telecom_finishes_once() {
+    use TelecomPath::*;
+    for path in [Direct, Cancellable, Legacy] {
+        let registry = ChannelRegistry::new();
+        let probe = TelecomProbe::default();
+        let id = probe.install(&registry).await;
+        let cancel = CancellationToken::new();
+        let mut send = std::pin::pin!(path.send(&registry, &id, &cancel));
+        tokio::select! {
+            result = &mut send => panic!("{path:?} settled before ACK: {result:?}"),
+            submitted = tokio::time::timeout(Duration::from_secs(2), probe.submitted.notified()) => submitted.unwrap(),
+        }
+        assert_eq!(probe.events.count(SEND_ATTEMPT), 1, "{path:?}");
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(2), registry.unregister(&id))
+            .await
+            .expect("waiting for the ACK must not hold the adapter lock");
+        assert!(!registry.contains(&id).await);
+        assert!(futures::poll!(&mut send).is_pending());
+        probe.ack.notify_one();
+        let receipt = tokio::time::timeout(Duration::from_secs(2), send)
+            .await
+            .unwrap()
+            .unwrap()
+            .expect("post-submit cancellation preserves the ACK");
+        assert_eq!(receipt.message_id.as_str(), "original-ack");
+        assert_eq!(probe.events.count(SEND_ATTEMPT), 1, "{path:?}");
+        assert_eq!(probe.events.count(SEND_COMPLETED), 1, "{path:?}");
+    }
 }
 
 /// Resources owned by one polling incarnation, derived only from construction
@@ -2137,4 +2499,142 @@ async fn failed_stop_preserves_real_residual_until_owner_drop() {
         0,
         "no request was ever closed"
     );
+}
+
+#[cfg(test)]
+mod consistent_reads {
+    use super::*;
+    use crate::capability::facade::Scope;
+    use crate::capability::owned_resource::ResourceAudience::{Member, Operator};
+    use crate::capability::projection_host::ProjectionHost;
+    use crate::gateway::channel_registry::{publication_deadline, ChannelPublishError};
+
+    fn declaration(name: &str) -> crate::Config {
+        let mut config = crate::Config::default();
+        config.channels.clear();
+        config.channels.insert(
+            name.into(),
+            serde_json::json!({"type":"telegram", "enabled":false}),
+        );
+        config
+    }
+
+    #[tokio::test]
+    async fn revoke_during_join_filters_instance() {
+        let registry = Arc::new(ChannelRegistry::new());
+        registry.record_channel_instance_declarations(&declaration("telegram.first"));
+        let tree = Arc::new(OwnershipTree::new());
+        let host = ProjectionHost::mount(Default::default(), tree.clone());
+        host.mount_channels(registry.clone()).await.unwrap();
+        let scope = Scope {
+            namespace: Some(super::super::capability::CHANNEL_INSTANCE_NAMESPACE.into()),
+            ..Default::default()
+        };
+        let rows = host
+            .describe_owned_consistent(&scope, Operator, publication_deadline())
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        let held = registry.channels.write().await;
+        let mut read = std::pin::pin!(host.describe_owned_consistent(
+            &scope,
+            Operator,
+            publication_deadline()
+        ));
+        assert!(futures::poll!(&mut read).is_pending());
+        assert!(tree.revoke(&rows[0].descriptor.id));
+        drop(held);
+        assert!(read.await.unwrap().is_empty());
+        host.clone().close_and_await().await;
+    }
+
+    #[tokio::test]
+    async fn second_write_during_join_restarts_read() {
+        let registry = Arc::new(ChannelRegistry::new());
+        registry.record_channel_instance_declarations(&declaration("telegram.first"));
+        let host = ProjectionHost::mount(Default::default(), Arc::new(OwnershipTree::new()));
+        host.mount_channels(registry.clone()).await.unwrap();
+        let scope = Scope {
+            namespace: Some(super::super::capability::CHANNEL_INSTANCE_NAMESPACE.into()),
+            ..Default::default()
+        };
+        // The old revision is already applied. Block the live join on the map,
+        // then replace the declaration without yielding to the worker.
+        let held = registry.channels.write().await;
+        let mut read = std::pin::pin!(host.describe_owned_consistent(
+            &scope,
+            Operator,
+            publication_deadline()
+        ));
+        assert!(futures::poll!(&mut read).is_pending());
+        registry.record_channel_instance_declarations(&declaration("telegram.second"));
+        drop(held);
+        assert!(futures::poll!(&mut read).is_pending());
+        let rows = read.await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].status.as_ref().unwrap().id.as_str(),
+            "telegram.second"
+        );
+        let mut empty = crate::Config::default();
+        empty.channels.clear();
+        registry.record_channel_instance_declarations(&empty);
+        let mut deleting = std::pin::pin!(host.describe_owned_consistent(
+            &scope,
+            Operator,
+            publication_deadline()
+        ));
+        assert!(futures::poll!(&mut deleting).is_pending());
+        assert!(deleting.await.unwrap().is_empty());
+        host.clone().close_and_await().await;
+    }
+
+    #[tokio::test]
+    async fn restricted_queries_skip_channel_wait() {
+        let registry = Arc::new(ChannelRegistry::new());
+        let host = ProjectionHost::mount(Default::default(), Arc::new(OwnershipTree::new()));
+        host.mount_channels(registry.clone()).await.unwrap();
+        registry.record_channel_instance_declarations(&declaration("telegram.pending"));
+        let expired = tokio::time::Instant::now();
+        assert!(host
+            .describe_owned_consistent(&Scope::default(), Member, expired)
+            .await
+            .unwrap()
+            .is_empty());
+        let unrelated = Scope {
+            namespace: Some("aleph/gateway/channel-types".into()),
+            ..Default::default()
+        };
+        let rows = host
+            .describe_owned_consistent(&unrelated, Operator, expired)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 19);
+        assert!(matches!(
+            host.describe_owned_consistent(&Scope::default(), Operator, expired)
+                .await,
+            Err(ChannelPublishError::Timeout)
+        ));
+        host.close_and_await().await;
+    }
+
+    #[tokio::test]
+    async fn churn_cannot_extend_read_deadline() {
+        let registry = Arc::new(ChannelRegistry::new());
+        let host = ProjectionHost::mount(Default::default(), Arc::new(OwnershipTree::new()));
+        host.mount_channels(registry.clone()).await.unwrap();
+        let held = registry.channels.write().await;
+        registry.record_channel_instance_declarations(&declaration("telegram.one"));
+        let scope = Scope::default();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(100);
+        let mut read = std::pin::pin!(host.describe_owned_consistent(&scope, Operator, deadline));
+        assert!(futures::poll!(&mut read).is_pending());
+        registry.record_channel_instance_declarations(&declaration("telegram.two"));
+        let result = tokio::time::timeout(Duration::from_secs(2), read)
+            .await
+            .unwrap();
+        assert!(matches!(result, Err(ChannelPublishError::Timeout)));
+        drop(held);
+        host.clone().close_and_await().await;
+    }
 }

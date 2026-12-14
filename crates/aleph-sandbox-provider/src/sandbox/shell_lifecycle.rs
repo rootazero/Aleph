@@ -10,6 +10,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::SandboxError;
 
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod launch_tests;
+
 const PREPARING: u8 = 0;
 const SPAWNED: u8 = 1;
 const RUNNING: u8 = 2;
@@ -35,6 +38,8 @@ pub struct Reports {
 pub struct ShellLifecycle {
     cancel: CancellationToken,
     spawn_fence: Mutex<()>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    confirmation: OnceLock<Mutex<Option<std::os::unix::net::UnixStream>>>,
     phase: AtomicU8,
     reports: Option<Reports>,
     native: OnceLock<NativeExecutionEvidence>,
@@ -82,14 +87,17 @@ impl ShellLifecycle {
         self.cancel.cancelled().await;
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn require_spawn_confirmation(&self, endpoint: std::os::unix::net::UnixStream) {
+        self.confirmation
+            .set(Mutex::new(Some(endpoint)))
+            .expect("one endpoint per lifecycle");
+    }
+
     pub fn spawn<T>(
         &self,
         spawn: impl FnOnce() -> Result<T, SandboxError>,
     ) -> Result<T, SandboxError> {
-        let _fence = self
-            .spawn_fence
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
         if self.cancellation_requested() {
             return Err(self.cancel_before_spawn());
         }
@@ -105,7 +113,60 @@ impl ShellLifecycle {
                 drain_incomplete: false,
             });
         }
-        let child = spawn()?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let mut confirmation = if let Some(slot) = self.confirmation.get() {
+            let denied = || SandboxError::CapabilityDenied {
+                reason: "live Shell source did not confirm process creation".into(),
+            };
+            let mut endpoint = slot
+                .lock()
+                .map_err(|_| denied())?
+                .take()
+                .ok_or_else(denied)?;
+            let remaining = self.remaining(std::time::Duration::from_millis(250));
+            let expires = std::time::Instant::now() + remaining;
+            if !aleph_sandbox_provider_ipc::workspace_fd::request_spawn(&mut endpoint, remaining) {
+                return Err(denied());
+            }
+            Some((endpoint, expires))
+        } else {
+            None
+        };
+        // Cancellation may win while Core checks the live source. Acknowledge
+        // even a cancelled attempt so the connection can serve the next job.
+        let _fence = self
+            .spawn_fence
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some((endpoint, expires)) = &mut confirmation {
+            use std::io::Read;
+            // A grant can expire or its issuer can disappear while we wait
+            // for the fence. Only a live, otherwise silent socket is valid.
+            if endpoint.set_nonblocking(true).is_err()
+                || !matches!(endpoint.read(&mut [0]), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+                || std::time::Instant::now() >= *expires
+            {
+                return Err(SandboxError::CapabilityDenied {
+                    reason: "live Shell confirmation retired before process creation".into(),
+                });
+            }
+        }
+        let result = if self.cancellation_requested()
+            || self.reports.as_ref().is_some_and(|r| {
+                r.disconnected.is_cancelled() || tokio::time::Instant::now() >= r.deadline
+            }) {
+            Err(self.cancel_before_spawn())
+        } else {
+            spawn()
+        };
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some((mut endpoint, _)) = confirmation {
+            // An acknowledgement failure must never drop a successfully created child.
+            use std::io::Write;
+            let _ = endpoint.write_all(b"D");
+        }
+        let child = result?;
         self.phase.store(SPAWNED, Ordering::Release);
         Ok(child)
     }

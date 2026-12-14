@@ -2,6 +2,8 @@
 
 [设计 / Design](../specs/2026-12-14-independent-appearance-design.md) · [计划 / Plan](../plans/2026-12-14-independent-appearance.md) · [命令 / Commands](../../reference/TUI_THEMES.md) · [回放驱动 / Driver](../../../qa/nsh_prefs/appearance.py)
 
+> 本文记录合并前的分支实测。合并后以[当前外观说明](../../reference/DESKTOP_SHELL.md#panel-appearance)为准。字号使用磅，远程原生客户端仅可修改自身类型的偏好。复现本文的旧协议请使用提交 `691ea8f53e` 的脚本和对应产物。 / These measurements predate integration. The [current appearance contract](../../reference/DESKTOP_SHELL.md#panel-appearance) uses points and limits remote native clients to their own surface. For the original protocol, use the scripts at `691ea8f53e` with matching artifacts.
+
 ## 环境和范围 / Environment and scope
 
 在 Windows 11 10.0.28000 上对照 `dc13659a00` 与交付版本 `ea7725e4f8`，另保留中间版本 `f01e54e572` 的测量。旧版在仅增加设计和计划的 `926dab1049` 构建。两次均使用 debug Rust 二进制和打包的 Web 资源，NSH 0.8.0，Chromium 159.0.8154.6，Node 26.13.1，Python 3.14.7。各客户端使用独立资料目录，只有原生 Panel 和配对的 TUI 使用同一临时 Aleph 主目录。TUI 连接测试用回环 WebSocket，两个 Panel 各连接真实 Gateway。

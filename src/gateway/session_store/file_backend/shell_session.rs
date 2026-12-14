@@ -1,7 +1,6 @@
 //! File-store witness for the paired Shell input effect.
 
-use std::fs::{File, OpenOptions};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use same_file::Handle;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -17,10 +16,8 @@ use super::{meta::MetaGuard, FileSessionStore};
 #[derive(Clone)]
 pub struct ShellSessionIdentity {
     key: SessionKey,
-    slot: Arc<tokio::sync::Mutex<()>>,
-    _directory: Arc<File>,
-    device: u64,
-    inode: u64,
+    slot: Arc<tokio::sync::Mutex<super::meta::SessionSlot>>,
+    directory: Arc<Handle>,
 }
 
 /// Holds the existing file-store mutation boundary through input commit.
@@ -69,40 +66,25 @@ impl FileSessionStore {
             return Ok(None);
         }
 
-        let Some((directory, device, inode)) =
-            open_session_directory(self.session_dir(&label)).await?
-        else {
+        let Some(directory) = open_session_directory(self.session_dir(&label)).await? else {
             return Ok(None);
         };
-        if expected.is_some_and(|identity| identity.device != device || identity.inode != inode) {
+        if expected.is_some_and(|identity| identity.directory.as_ref() != &directory) {
             return Ok(None);
         }
         let identity = ShellSessionIdentity {
             key: key.clone(),
             slot: guard.mutex().clone(),
-            _directory: Arc::new(directory),
-            device,
-            inode,
+            directory: Arc::new(directory),
         };
         Ok(Some(ShellSessionGuard { guard, identity }))
     }
 }
 
-async fn open_session_directory(
-    path: PathBuf,
-) -> Result<Option<(File, u64, u64)>, SessionStoreError> {
-    tokio::task::spawn_blocking(move || {
-        let directory = match OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(path)
-        {
-            Ok(file) => file,
-            Err(_) => return None,
-        };
-        let metadata = directory.metadata().ok()?;
-        Some((directory, metadata.dev(), metadata.ino()))
-    })
-    .await
-    .map_err(|error| SessionStoreError::DatabaseError(format!("Session identity task: {error}")))
+async fn open_session_directory(path: PathBuf) -> Result<Option<Handle>, SessionStoreError> {
+    tokio::task::spawn_blocking(move || crate::sandbox::ShellWorkspace::open(&path).ok())
+        .await
+        .map_err(|error| {
+            SessionStoreError::DatabaseError(format!("Session identity task: {error}"))
+        })
 }

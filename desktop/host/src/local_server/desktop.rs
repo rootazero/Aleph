@@ -94,15 +94,26 @@ pub async fn ensure_desktop_ready(
     owned: &mut Option<BundledServer>,
     hello: &HelloParams,
 ) -> Result<u32, String> {
+    ensure_desktop_ready_with_enrollment(owned, hello, || None).await
+}
+
+/// Prepare a private enrollment listener only when this host starts Core.
+/// Adoption and ordinary readiness cannot supply an enrollment endpoint.
+pub async fn ensure_desktop_ready_with_enrollment(
+    owned: &mut Option<BundledServer>,
+    hello: &HelloParams,
+    enrollment: impl FnMut() -> Option<PathBuf>,
+) -> Result<u32, String> {
     let binary =
         bundled_daemon_binary().ok_or("could not locate the bundled aleph-server binary")?;
-    ensure(&binary, owned, hello).await
+    ensure(&binary, owned, hello, enrollment).await
 }
 
 async fn ensure(
     binary: &Path,
     owned: &mut Option<BundledServer>,
     hello: &HelloParams,
+    mut enrollment: impl FnMut() -> Option<PathBuf>,
 ) -> Result<u32, String> {
     let deadline = Instant::now() + READY_TIMEOUT;
     let mut attempted = match owned.as_mut() {
@@ -139,7 +150,11 @@ async fn ensure(
                 }
             }
         } else {
-            *owned = Some(BundledServer::spawn(binary, BundledMode::DesktopIpc)?);
+            *owned = Some(BundledServer::spawn(
+                binary,
+                BundledMode::DesktopIpc,
+                enrollment().as_deref(),
+            )?);
             attempted = true;
         }
         if time::timeout_at(deadline, time::sleep(POLL_INTERVAL))
@@ -260,7 +275,11 @@ echo '{"pid":123,"endpoint_verified":true}'
         };
         let mut owned = None;
         assert_eq!(
-            ensure(&binary, &mut owned, &hello).await.unwrap_err(),
+            ensure(&binary, &mut owned, &hello, || panic!(
+                "Core already exists"
+            ))
+            .await
+            .unwrap_err(),
             NO_IPC
         );
         assert!(owned.is_none());
@@ -350,8 +369,8 @@ enabled = false
         };
         let (mut first, mut second) = (StopOwned(None), StopOwned(None));
         let (a, b) = tokio::join!(
-            ensure(&wrapper, &mut first.0, &hello),
-            ensure(&wrapper, &mut second.0, &hello)
+            ensure(&wrapper, &mut first.0, &hello, || None),
+            ensure(&wrapper, &mut second.0, &hello, || None)
         );
         let pid = a.expect("first desktop can connect");
         assert_eq!(b.expect("second desktop can connect"), pid);
@@ -374,7 +393,14 @@ enabled = false
         drop((first.0.take(), second.0.take()));
 
         let mut adopted = None;
-        assert_eq!(ensure(&wrapper, &mut adopted, &hello).await.unwrap(), pid);
+        assert_eq!(
+            ensure(&wrapper, &mut adopted, &hello, || panic!(
+                "Core already exists"
+            ))
+            .await
+            .unwrap(),
+            pid
+        );
         assert!(adopted.is_none());
         let output = Command::new(&wrapper).arg("stop").output().unwrap();
         assert!(

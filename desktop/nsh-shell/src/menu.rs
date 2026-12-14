@@ -27,7 +27,7 @@ fn item(label: &str, command: &Command) -> MenuItem {
 }
 
 impl Commands {
-    pub(crate) fn tray(&self) -> Vec<MenuItem> {
+    pub(crate) fn tray(&self, shell_authority: Option<MenuItem>) -> Vec<MenuItem> {
         let mut items = vec![
             item("Show Aleph", &self.show),
             item("Open in Browser", &self.open_in_browser),
@@ -36,6 +36,7 @@ impl Commands {
         if let Some(check) = &self.check_for_updates {
             items.push(item("Check for Updates…", check));
         }
+        items.extend(shell_authority);
         items.extend([
             item("Reload Panel", &self.reload),
             item("Enable Notifications", &self.enable_notifications),
@@ -50,10 +51,13 @@ impl Commands {
     /// the standard app, Edit and Window items too; without Edit the Panel's
     /// text fields lose copy and paste.
     #[cfg(target_os = "macos")]
-    pub(crate) fn menu_bar(&self) -> Vec<MenuItem> {
+    pub(crate) fn menu_bar(&self, shell_authority: Option<MenuItem>) -> Vec<MenuItem> {
         let mut app = vec![MenuItem::role(MenuRole::About), MenuItem::separator()];
         if let Some(check) = &self.check_for_updates {
             app.extend([item("Check for Updates…", check), MenuItem::separator()]);
+        }
+        if let Some(shell_authority) = shell_authority {
+            app.extend([shell_authority, MenuItem::separator()]);
         }
         app.extend([
             MenuItem::role(MenuRole::Hide),
@@ -95,5 +99,46 @@ impl Commands {
             MenuItem::submenu("View", view),
             MenuItem::submenu("Window", window),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn commands() -> Commands {
+        let noop: Command = Rc::new(|| {});
+        Commands {
+            show: noop.clone(),
+            open_in_browser: noop.clone(),
+            connect: noop.clone(),
+            check_for_updates: None,
+            reload: noop.clone(),
+            enable_notifications: noop.clone(),
+            quit_and_stop: noop,
+        }
+    }
+
+    #[test]
+    fn shell_authority_is_hidden_without_a_native_menu() {
+        let commands = commands();
+        assert!(!format!("{:?}", commands.tray(None)).contains("Shell Authority"));
+        #[cfg(target_os = "macos")]
+        assert!(!format!("{:?}", commands.menu_bar(None)).contains("Shell Authority"));
+    }
+
+    #[test]
+    fn shell_authority_uses_native_tray_and_application_menu() {
+        let commands = commands();
+        let entry = MenuItem::submenu("Shell Authority", [MenuItem::new("Inspect binding")]);
+        let tray = format!("{:?}", commands.tray(Some(entry.clone())));
+        assert!(tray.contains("Shell Authority"));
+        assert!(tray.contains("Inspect binding"));
+        #[cfg(target_os = "macos")]
+        {
+            let menu = format!("{:?}", commands.menu_bar(Some(entry)));
+            assert!(menu.contains("Shell Authority"));
+            assert!(menu.contains("Inspect binding"));
+        }
     }
 }

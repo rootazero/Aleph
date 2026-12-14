@@ -24,6 +24,8 @@ use crate::credential::{ensure_credential_transport, DeviceCredential, VerifiedI
 use crate::error::{CliError, CliResult};
 use crate::tls;
 
+mod local_gateway;
+pub use local_gateway::LocalGatewayProof;
 mod panel_voice;
 mod requests;
 use requests::RequestState;
@@ -102,6 +104,7 @@ impl SocketWriter {
 
 /// The writer and request table are never repointed to a different socket.
 struct Socket {
+    peer: Option<std::net::SocketAddr>,
     write: Mutex<Option<SocketWriter>>,
     requests: Arc<RequestState>,
     retain_sent_requests: bool,
@@ -110,20 +113,22 @@ struct Socket {
 
 impl Socket {
     fn split(stream: WsStream) -> (Arc<Self>, SocketReader) {
+        let peer = stream.get_ref().get_ref().peer_addr().ok();
         let (write, read) = stream.split();
         (
-            Self::new(SocketWriter::WebSocket(write)),
+            Self::new(SocketWriter::WebSocket(write), peer),
             SocketReader::WebSocket(read),
         )
     }
 
-    fn new(write: SocketWriter) -> Arc<Self> {
+    fn new(write: SocketWriter, peer: Option<std::net::SocketAddr>) -> Arc<Self> {
         let retain_sent_requests = match &write {
             SocketWriter::WebSocket(_) => false,
             #[cfg(any(unix, windows))]
             SocketWriter::Local(_) => true,
         };
         Arc::new(Self {
+            peer,
             write: Mutex::new(Some(write)),
             requests: Arc::new(RequestState::new()),
             retain_sent_requests,
@@ -483,6 +488,7 @@ pub struct AlephClient {
     /// The opaque per-user subject from a Desktop IPC `system.hello`. Set once:
     /// an IPC connection is never reconnected in place.
     hello_subject: std::sync::OnceLock<String>,
+    hello_live_events: std::sync::OnceLock<bool>,
     hello_workspace_tray: std::sync::OnceLock<bool>,
     /// Keep concurrent reconnect attempts from each installing a candidate.
     reconnect_lock: Mutex<()>,
@@ -626,7 +632,7 @@ impl AlephClient {
         #[cfg(windows)]
         let (read, write) =
             tokio::io::split(local_ipc::windows::connect_for_pid(endpoint, expected_pid).await?);
-        let socket = Socket::new(SocketWriter::Local(write));
+        let socket = Socket::new(SocketWriter::Local(write), None);
         let live_events = hello.features.contains(&Feature::LiveEvents);
         let (grant_tx, chat_grant) = tokio::sync::oneshot::channel();
         let (client, events) = Self::with_socket(
@@ -671,10 +677,9 @@ impl AlephClient {
         {
             return Err(CliError::Disconnected("IPC closed during handshake".into()));
         }
-        let _ = grant_tx.send(
-            result.features.contains(&Feature::LiveEvents)
-                && result.features.contains(&Feature::ChatTranscript),
-        );
+        let live_events = result.features.contains(&Feature::LiveEvents);
+        let _ = client.hello_live_events.set(live_events);
+        let _ = grant_tx.send(live_events && result.features.contains(&Feature::ChatTranscript));
         let _ = client
             .hello_workspace_tray
             .set(result.features.contains(&Feature::WorkspaceTray));
@@ -843,6 +848,7 @@ impl AlephClient {
             credential: Arc::new(std::sync::Mutex::new(None)),
             identity: Arc::new(std::sync::Mutex::new(None)),
             hello_subject: std::sync::OnceLock::new(),
+            hello_live_events: std::sync::OnceLock::new(),
             hello_workspace_tray: std::sync::OnceLock::new(),
             reconnect_lock: Mutex::new(()),
         };
@@ -980,10 +986,13 @@ impl AlephClient {
             }
             Inbound::Topic(event) => {
                 delivery.with_current(socket, |continuity| {
-                    let is_running_set = event.topic == RUNNING_SET_TOPIC;
+                    let needs_recovery = matches!(
+                        event.topic.as_str(),
+                        RUNNING_SET_TOPIC | aleph_protocol::plan::PLAN_CHANGED_TOPIC
+                    );
                     if let Err(mpsc::error::TrySendError::Full(_)) = delivery.topic.try_send(event)
                     {
-                        continuity.dropped_events += u64::from(is_running_set);
+                        continuity.dropped_events += u64::from(needs_recovery);
                     }
                 });
             }
@@ -1277,6 +1286,10 @@ impl AlephClient {
     #[must_use]
     pub fn hello_subject(&self) -> Option<String> {
         self.hello_subject.get().cloned()
+    }
+
+    pub fn hello_live_events(&self) -> bool {
+        self.hello_live_events.get().copied().unwrap_or(false)
     }
 
     pub fn hello_workspace_tray(&self) -> bool {
@@ -1629,6 +1642,12 @@ mod tests {
                     .await
                     .unwrap();
             }
+            let plan = serde_json::json!({"method": "event", "params": {
+                "topic": aleph_protocol::plan::PLAN_CHANGED_TOPIC, "data": {}
+            }});
+            ws.send(Message::Text(plan.to_string().into()))
+                .await
+                .unwrap();
             let snapshot = serde_json::json!({
                 "method": RUNNING_SET_TOPIC,
                 "params": { "type": "running_set_changed", "seq": 2, "running": [] }
@@ -1665,7 +1684,7 @@ mod tests {
         assert_eq!(response["alive"], true);
         let after = client.stream_continuity();
         assert_eq!(after.generation, before.generation);
-        assert_eq!(after.dropped_events, before.dropped_events + 2);
+        assert_eq!(after.dropped_events, before.dropped_events + 3);
         assert_eq!(
             client.take_topic_events().unwrap().len(),
             TOPIC_EVENT_BUFFER
@@ -2289,6 +2308,10 @@ mod wire_contract {
             )),
             other => panic!("expected a live session update: {other:?}"),
         }
+        let receipt = json!({"method":"stream.session_receipt_changed","params":{"type":"session_receipt_changed","session_key":"s"}});
+        assert!(
+            matches!(classify_frame(&receipt.to_string()), Inbound::Event(event) if matches!(&*event, StreamEvent::SessionReceiptChanged { session_key } if session_key == "s"))
+        );
         let running = json!({
             "method": "stream.running_set_changed",
             "params": {"type": "running_set_changed", "seq": 21, "running": ["s"]},

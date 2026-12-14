@@ -1669,6 +1669,79 @@ async fn voice_turn_ipc_reads_cancel_and_eof_during_partial_reply_write() {
 }
 
 #[tokio::test]
+async fn desktop_ipc_drops_plan_revoked_behind_blocked_writer() {
+    use aleph_protocol::plan::PLAN_CHANGED_TOPIC;
+    use tokio::io::{duplex, split, AsyncReadExt};
+    use tokio_util::sync::CancellationToken;
+
+    let root = tempfile::tempdir().unwrap();
+    let sessions = Arc::new(
+        FileSessionStore::new(FileSessionStoreConfig {
+            base_dir: root.path().join("sessions"),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let key = SessionKey::main("blocked-plan");
+    with_scope(
+        Some(ScopeAttribution::personal(OWNER_USER_ID)),
+        sessions.get_or_create(&key),
+    )
+    .await
+    .unwrap();
+    let mut gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+    gateway.set_security_store(Arc::new(SecurityStore::in_memory().unwrap()));
+    gateway.set_session_store(sessions.clone());
+    let bus = gateway.event_bus.clone();
+    let state = gateway.build_shared_state();
+    const BUFFER: usize = 64;
+    let (mut client, server) = duplex(BUFFER);
+    let (read, write) = split(server);
+    let mut cleanup = None;
+    let peer = super::serve_peer(read, write, state, CancellationToken::new(), &mut cleanup);
+    let exchange = async move {
+        let mut request = hello(1, 1);
+        request["params"]["features"] = json!(["live_events"]);
+        write_frame(&mut client, &request.to_string())
+            .await
+            .unwrap();
+        let reply = parse_payload(&read_frame(&mut client).await.unwrap().unwrap()).unwrap();
+        assert_eq!(reply["result"]["features"], json!(["live_events"]));
+        let plan = json!({"topic": PLAN_CHANGED_TOPIC, "data": {
+            "session_key": key.to_key_string(), "plan_stamp": {"instance_id":"core", "revision":"1"}, "plan":null
+        }});
+        bus.publish(plan.to_string());
+        let live = parse_payload(&read_frame(&mut client).await.unwrap().unwrap()).unwrap();
+        assert_eq!(live["params"]["data"], plan["data"]);
+
+        let ordinary =
+            |id| json!({"jsonrpc":"2.0","method":"fixture.unmounted","id":id}).to_string();
+        write_frame(&mut client, &ordinary("x".repeat(2 * BUFFER)))
+            .await
+            .unwrap();
+        let len = client.read_u32().await.unwrap() as usize;
+        assert!(len > BUFFER);
+        bus.publish(plan.to_string());
+        let barrier = "y".repeat(2 * BUFFER);
+        write_frame(&mut client, &ordinary(barrier.clone()))
+            .await
+            .unwrap();
+        assert!(sessions.delete_session(&key).await.unwrap().deleted);
+        client.read_exact(&mut vec![0; len]).await.unwrap();
+        let reply = parse_payload(&read_frame(&mut client).await.unwrap().unwrap()).unwrap();
+        assert_eq!(reply["id"], barrier, "{reply}");
+        bus.publish(super::super::overflow_warning_frame(1, 1));
+        let event = parse_payload(&read_frame(&mut client).await.unwrap().unwrap()).unwrap();
+        assert_eq!(event["params"]["topic"], "connection.warning");
+    };
+    let (result, ()) = timeout(super::WRITE_TIMEOUT, async { tokio::join!(peer, exchange) })
+        .await
+        .expect("a dropped plan must release the live event slot");
+    result.unwrap();
+    cleanup.unwrap().finish().await;
+}
+
+#[tokio::test]
 async fn desktop_ipc_delivers_lag_warning_despite_ready_malformed_requests() {
     use std::task::Poll;
     use tokio::io::duplex;

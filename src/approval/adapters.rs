@@ -161,7 +161,23 @@ impl FallbackApprovalRequester {
 
 #[async_trait]
 impl ApprovalRequester for FallbackApprovalRequester {
+    async fn request_guarded(
+        &self,
+        action: &ApprovalAction,
+        publication: &dyn crate::sandbox::exec_approval::gate::ApprovalPublication,
+    ) -> ApprovalResponse {
+        // Only the existing human route can synchronously publish a guarded command.
+        if self.channel.can_reach_user().await {
+            return ApprovalOutcome::Unavailable.into();
+        }
+        self.operator.request_guarded(action, publication).await
+    }
+
     async fn request_approval(&self, action: &ApprovalAction) -> ApprovalResponse {
+        // A Shell source binds the approval to its original channel destination.
+        if crate::sandbox::context::shell_submission().is_some() {
+            return self.channel.request_approval(action).await;
+        }
         if self.channel.can_reach_user().await {
             let response = self.channel.request_approval(action).await;
             if response.outcome != ApprovalOutcome::Unavailable {

@@ -41,6 +41,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
+use aleph_protocol::{OutcomeRef, SessionOutcome};
 use async_trait::async_trait;
 use rusqlite::{params, Connection, OptionalExtension};
 use tokio::sync::Mutex;
@@ -56,6 +57,8 @@ use crate::session::tool_execution::{
     self, ToolExecutionEvidence, ToolExecutionKey, ToolExecutionState,
 };
 
+mod activity;
+pub(crate) use activity::standalone_abandonment;
 mod observation;
 pub use observation::{RunObservation, RunObservationCut};
 
@@ -137,6 +140,28 @@ pub trait SessionEventStore: Send + Sync + 'static {
         retire: Option<Retire>,
         durability: Durability,
     ) -> Result<(), SessionError>;
+
+    /// A split closes the recovery bracket without ending the logical turn.
+    async fn append_batch_with_effect(
+        &self,
+        session_id: &SessionId,
+        first_seq: EventSeq,
+        events: &[(SessionEvent, i64)],
+        effect: Option<BatchEffect>,
+        durability: Durability,
+    ) -> Result<(), SessionError> {
+        let retire = match effect {
+            Some(BatchEffect::SplitClose) => {
+                return Err(SessionError::Storage(
+                    "atomic split close unavailable".into(),
+                ))
+            }
+            Some(BatchEffect::Retire(retire)) => Some(retire),
+            None => None,
+        };
+        self.append_batch(session_id, first_seq, events, retire, durability)
+            .await
+    }
 
     /// Write a conditional admission or settlement at Barrier durability.
     async fn append_tool_execution(
@@ -416,6 +441,33 @@ pub trait SessionEventStore: Send + Sync + 'static {
     /// session's slice `Err` ([`MarkerSlice`]) and leaves every other
     /// session's slice whole. The outer `Err` is the query itself failing.
     async fn load_run_markers(&self) -> Result<Vec<(SessionId, MarkerSlice)>, SessionError>;
+
+    /// Project only the authorized marker slices supplied by the caller.
+    async fn unread_outcomes(
+        &self,
+        _user: &str,
+        _markers: &HashMap<String, MarkerSlice>,
+    ) -> Result<HashMap<String, SessionOutcome>, SessionError> {
+        Err(SessionError::Storage("session outcomes unavailable".into()))
+    }
+
+    async fn unread_outcome(
+        &self,
+        _user: &str,
+        _key: &str,
+    ) -> Result<Option<SessionOutcome>, SessionError> {
+        Err(SessionError::Storage("session outcomes unavailable".into()))
+    }
+
+    /// True only for a newly committed receipt matching the current result.
+    async fn acknowledge_outcome(
+        &self,
+        _user: &str,
+        _key: &str,
+        _result: &OutcomeRef,
+    ) -> Result<bool, SessionError> {
+        Err(SessionError::Storage("session receipts unavailable".into()))
+    }
 
     /// Every live row of one session, decoded one at a time, in `seq` order.
     ///
@@ -766,6 +818,7 @@ pub fn migrate_add_session_events(conn: &Connection) -> Result<(), AlephError> {
         )
         .and_then(|()| add_retired_at_column(conn))
         .and_then(|()| migrate_replay_cursor_dispatches(conn))
+        .and_then(|()| activity::migrate(conn))
         .and_then(|()| {
             conn.execute_batch(
                 "CREATE INDEX IF NOT EXISTS idx_session_events_live_run_boundary
@@ -927,6 +980,12 @@ pub fn migrate_add_session_events_fts(conn: &Connection) -> Result<(), AlephErro
 /// `gateway::session_manager`, `resilience::database::state_database`).
 pub struct SqliteEventStore {
     conn: Arc<Mutex<Connection>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum BatchEffect {
+    Retire(Retire),
+    SplitClose,
 }
 
 impl SqliteEventStore {
@@ -1383,7 +1442,7 @@ fn bump_retire_generation(
          ON CONFLICT(session_id) DO UPDATE SET generation = generation + 1",
         params![session_key],
     )?;
-    Ok(())
+    activity::retire(tx, session_key)
 }
 
 /// Run `f` with `PRAGMA synchronous=FULL` in force, then put the connection
@@ -1419,7 +1478,7 @@ fn write_batch(
     conn: &mut Connection,
     session_key: &str,
     rows: &[EncodedRow],
-    retire: Option<Retire>,
+    effect: Option<BatchEffect>,
     at: i64,
     tracked: &[&ToolExecutionKey],
 ) -> Result<(), SessionError> {
@@ -1433,7 +1492,7 @@ fn write_batch(
         }
     }
     // Retire FIRST so the batch's own rows, appended after, stay live.
-    if let Some(r) = retire {
+    if let Some(BatchEffect::Retire(r)) = effect {
         let retired = retire_in_txn(&tx, session_key, r, at)
             .map_err(|e| SessionError::Storage(e.to_string()))?;
         // The head-side condition (see `Retire::Through`): checked inside the
@@ -1512,6 +1571,7 @@ fn write_batch(
         }
     }
     insert_event_rows(&tx, session_key, rows)?;
+    activity::record_batch(&tx, session_key, rows, effect)?;
     commit_event_write(tx)
 }
 
@@ -1724,7 +1784,25 @@ impl SessionEventStore for SqliteEventStore {
         retire: Option<Retire>,
         durability: Durability,
     ) -> Result<(), SessionError> {
-        if events.is_empty() && retire.is_none() {
+        self.append_batch_with_effect(
+            session_id,
+            first_seq,
+            events,
+            retire.map(BatchEffect::Retire),
+            durability,
+        )
+        .await
+    }
+
+    async fn append_batch_with_effect(
+        &self,
+        session_id: &SessionId,
+        first_seq: EventSeq,
+        events: &[(SessionEvent, i64)],
+        effect: Option<BatchEffect>,
+        durability: Durability,
+    ) -> Result<(), SessionError> {
+        if events.is_empty() && effect.is_none() {
             return Err(SessionError::Other(
                 "append_batch: empty batch with nothing to retire".into(),
             ));
@@ -1744,14 +1822,43 @@ impl SessionEventStore for SqliteEventStore {
         // Direct store callers must also persist the tracking fence at FULL.
         if durability == Durability::Barrier || !tracked.is_empty() {
             with_synchronous_full(&mut conn, |c| {
-                write_batch(c, &session_key, &rows, retire, at, &tracked)
+                write_batch(c, &session_key, &rows, effect, at, &tracked)
             })??;
         } else {
-            write_batch(&mut conn, &session_key, &rows, retire, at, &tracked)?;
+            write_batch(&mut conn, &session_key, &rows, effect, at, &tracked)?;
         }
 
         index_event_rows(&conn, &session_key, &rows);
         Ok(())
+    }
+
+    async fn unread_outcomes(
+        &self,
+        user: &str,
+        markers: &HashMap<String, MarkerSlice>,
+    ) -> Result<HashMap<String, SessionOutcome>, SessionError> {
+        activity::unread(&*self.conn.lock().await, user, markers)
+    }
+
+    async fn unread_outcome(
+        &self,
+        user: &str,
+        key: &str,
+    ) -> Result<Option<SessionOutcome>, SessionError> {
+        activity::current(&*self.conn.lock().await, user, key)
+    }
+
+    async fn acknowledge_outcome(
+        &self,
+        user: &str,
+        key: &str,
+        result: &OutcomeRef,
+    ) -> Result<bool, SessionError> {
+        let mut conn = self.conn.lock().await;
+        let tx = begin_event_write(&mut conn)?;
+        let changed = activity::acknowledge(&tx, user, key, result)?;
+        commit_event_write(tx)?;
+        Ok(changed)
     }
 
     async fn claim_replay_call(
@@ -3110,6 +3217,10 @@ pub(crate) const SESSION_EVENT_STORE_READERS: &[(&str, &str)] = &[
     (
         "src/gateway/handlers/observation.rs",
         "run observation answers `unavailable` without projecting an empty snapshot",
+    ),
+    (
+        "src/gateway/handlers/session/db_handlers/activity.rs",
+        "Activity omits unread outcomes and acknowledgment returns INTERNAL_ERROR",
     ),
     (
         "src/gateway/handlers/session/db_handlers/query.rs",

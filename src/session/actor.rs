@@ -12,12 +12,12 @@ use tokio::time::{Duration, Instant};
 
 use crate::session::boundary_repair::repair_event;
 use crate::session::events::{
-    batch_durability, now_ms, EventSeq, Retire, SessionEvent, SessionEventRecord, TurnId,
+    batch_durability, now_ms, EventSeq, SessionEvent, SessionEventRecord, TurnId,
 };
 use crate::session::observer::SessionEventObserver;
 use crate::session::reduction::{reduce_recovery_run, DanglingProvenance};
 use crate::session::service::{SessionError, SessionId};
-use crate::session::store::{RepairWrite, SessionEventStore, ToolExecutionAppend};
+use crate::session::store::{BatchEffect, RepairWrite, SessionEventStore, ToolExecutionAppend};
 use crate::session::tool_execution::{ToolExecutionCommit, ToolExecutionState};
 
 /// How long an idle actor survives before self-terminating.
@@ -25,13 +25,13 @@ pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 pub enum ActorCommand {
     /// Append `events` at consecutive seqs and apply
-    /// `retire` in ONE store transaction. The reply carries every seq
+    /// the optional `effect` in ONE store transaction. The reply carries every seq
     /// allocated, in batch order (empty when the batch only retires). A
     /// single event is a batch of one — there is no separate single-event
     /// arm, so one writer cannot drift from another.
     EmitBatch {
         events: Vec<SessionEvent>,
-        retire: Option<Retire>,
+        effect: Option<BatchEffect>,
         reply: oneshot::Sender<Result<Vec<EventSeq>, SessionError>>,
     },
     CommitToolExecution {
@@ -139,13 +139,13 @@ impl SessionActor {
     async fn write_batch(
         &mut self,
         events: &[(SessionEvent, i64)],
-        retire: Option<Retire>,
+        effect: Option<BatchEffect>,
     ) -> Result<EventSeq, SessionError> {
         let durability = batch_durability(events.iter().map(|(e, _)| e));
         let mut first = self.head_seq + 1;
         let mut result = self
             .store
-            .append_batch(&self.id, first, events, retire, durability)
+            .append_batch_with_effect(&self.id, first, events, effect, durability)
             .await;
         if matches!(&result, Err(SessionError::AppendOutcomeUnknown(_))) {
             return result.map(|()| first);
@@ -156,7 +156,7 @@ impl SessionActor {
                 first = stored_head + 1;
                 result = self
                     .store
-                    .append_batch(&self.id, first, events, retire, durability)
+                    .append_batch_with_effect(&self.id, first, events, effect, durability)
                     .await;
             }
         }
@@ -174,10 +174,10 @@ impl SessionActor {
     async fn handle_emit_batch(
         &mut self,
         events: Vec<SessionEvent>,
-        retire: Option<Retire>,
+        effect: Option<BatchEffect>,
         reply: oneshot::Sender<Result<Vec<EventSeq>, SessionError>>,
     ) -> bool {
-        if events.is_empty() && retire.is_none() {
+        if events.is_empty() && effect.is_none() {
             let _ = reply.send(Err(SessionError::Other(
                 "emit_batch: empty batch with nothing to retire".into(),
             )));
@@ -185,7 +185,7 @@ impl SessionActor {
         }
         let at = now_ms();
         let pairs: Vec<(SessionEvent, i64)> = events.into_iter().map(|e| (e, at)).collect();
-        match self.write_batch(&pairs, retire).await {
+        match self.write_batch(&pairs, effect).await {
             Ok(first) => {
                 // Derive each row's seq ONCE; the reply and the per-row
                 // finish read the same list (criterion #12).
@@ -345,8 +345,8 @@ impl SessionActor {
                     // started, regardless of how many emits happened in
                     // between — see severed-wire-2026-09-05-modules2
                     // session I-1.
-                    Some(ActorCommand::EmitBatch { events, retire, reply }) => {
-                        if self.handle_emit_batch(events, retire, reply).await {
+                    Some(ActorCommand::EmitBatch { events, effect, reply }) => {
+                        if self.handle_emit_batch(events, effect, reply).await {
                             idle_deadline = Instant::now() + self.idle_timeout;
                         }
                     }
@@ -396,8 +396,8 @@ impl SessionActor {
                             // just like the hot arm does, so it needs the
                             // same self-heal — and sharing the handler is
                             // what keeps it from being forgotten here.
-                            ActorCommand::EmitBatch { events, retire, reply } => {
-                                self.handle_emit_batch(events, retire, reply).await;
+                            ActorCommand::EmitBatch { events, effect, reply } => {
+                                self.handle_emit_batch(events, effect, reply).await;
                             }
                             ActorCommand::CommitToolExecution { event, reply } => {
                                 self.handle_commit_tool_execution(event, reply).await;
@@ -476,7 +476,7 @@ mod tests {
                 trigger: TurnTrigger::UserMessage,
                 at: now_ms(),
             }],
-            retire: None,
+            effect: None,
             reply: rtx,
         })
         .await
@@ -532,7 +532,7 @@ mod tests {
                 synthetic: false,
                 author_user_id: None,
             }],
-            retire: None,
+            effect: None,
             reply: rtx,
         })
         .await
@@ -578,7 +578,7 @@ mod tests {
                 trigger: TurnTrigger::UserMessage,
                 at,
             }],
-            retire: None,
+            effect: None,
             reply: rtx,
         })
         .await
@@ -638,7 +638,7 @@ mod tests {
                 trigger: TurnTrigger::UserMessage,
                 at,
             }],
-            retire: None,
+            effect: None,
             reply: rtx,
         })
         .await
@@ -708,7 +708,7 @@ mod tests {
             _id: &SessionId,
             first_seq: EventSeq,
             events: &[(SessionEvent, i64)],
-            _retire: Option<Retire>,
+            _retire: Option<crate::session::events::Retire>,
             _durability: Durability,
         ) -> Result<(), SessionError> {
             let n = {
@@ -828,7 +828,7 @@ mod tests {
         let (rtx, rrx) = oneshot::channel();
         tx.send(ActorCommand::EmitBatch {
             events: two_turn_starts(),
-            retire: None,
+            effect: None,
             reply: rtx,
         })
         .await
@@ -874,7 +874,7 @@ mod tests {
         let (rtx, rrx) = oneshot::channel();
         tx.send(ActorCommand::EmitBatch {
             events: two_turn_starts(),
-            retire: None,
+            effect: None,
             reply: rtx,
         })
         .await
@@ -909,7 +909,7 @@ mod tests {
         let (rtx, rrx) = oneshot::channel();
         tx.send(ActorCommand::EmitBatch {
             events: two_turn_starts(),
-            retire: None,
+            effect: None,
             reply: rtx,
         })
         .await
@@ -943,7 +943,7 @@ mod tests {
         let (rtx, rrx) = oneshot::channel();
         tx.send(ActorCommand::EmitBatch {
             events: vec![],
-            retire: None,
+            effect: None,
             reply: rtx,
         })
         .await

@@ -19,7 +19,6 @@ qa-service = ["aleph-client/qa-service"]
 packaged-tsx-panel = ["tsx-panel"]
 tsx-panel = [
     "dep:aleph-panel-ui",
-    "dep:shared-ui-logic",
     "dep:base64",
     "dep:tempfile",
     "tokio/fs",
@@ -30,7 +29,6 @@ tsx-panel = [
 ]
 
 [dependencies]
-shared-ui-logic = { path = "../../shared/ui_logic", default-features = false, features = ["native-prefs"], optional = true }
 nsh-core = "=0.8.0"
 nsh-base = { version = "=0.8.0", default-features = false }
 nsh-engine = { version = "=0.8.0", default-features = false }
@@ -38,9 +36,10 @@ aleph-client = { path = "../../shared/client" }
 aleph-desktop-host = { path = "../host", features = ["gateway-admission"], optional = true }
 aleph-panel-ui = { path = "../../interfaces/panel", optional = true }
 aleph-protocol = { path = "../../shared/protocol" }
+shared-ui-logic = { path = "../../shared/ui_logic", default-features = false }
 base64 = { workspace = true, optional = true }
 tempfile = { version = "3.8", optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util", "fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["std"] }
 uuid = { workspace = true }
@@ -53,6 +52,12 @@ tokio-native-tls = "0.3"
 # HTTP is the app's own (reqwest, as aleph-desktop-host uses it).
 nsh-updater = "=0.8.0"
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "http2", "system-proxy"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "linux", windows))'.dependencies]
+aleph-desktop = { path = "../shared" }
+hex = { workspace = true }
+tokio-util = { workspace = true }
+zeroize = "1.8"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nsh-platform-macos = { version = "=0.8.0", default-features = false }

@@ -54,8 +54,12 @@ async fn describe_mounted(
         });
     }
     use crate::capability::owned_resource::ResourceAudience;
-    let member = crate::gateway::caller_identity::caller_is_member();
-    if !member {
+    let audience = if crate::gateway::caller_identity::caller_is_member() {
+        ResourceAudience::Member
+    } else {
+        ResourceAudience::Operator
+    };
+    if audience == ResourceAudience::Operator {
         if let Some((descriptor, status)) = facade.describe_graph_recompute(&scope) {
             let mut descriptor = wire_descriptor(descriptor);
             descriptor["provider_status"] = json!(status);
@@ -83,36 +87,34 @@ async fn describe_mounted(
             });
         }
     }
-    let audience = if member {
-        ResourceAudience::Member
-    } else {
-        ResourceAudience::Operator
+    let Ok(resources) = host
+        .describe_owned_consistent(
+            &scope,
+            audience,
+            crate::gateway::channel_registry::publication_deadline(),
+        )
+        .await
+    else {
+        return JsonRpcResponse::error(id, SERVICE_UNAVAILABLE, "Channel publication unavailable");
     };
-    descriptions.extend(
-        host.describe_owned_resources(&scope, audience)
-            .await
-            .into_iter()
-            .map(|row| {
-                let mut descriptor = wire_descriptor(row.descriptor);
-                if let crate::capability::owned_resource::ResourceSource::Search(status) =
-                    row.source
-                {
-                    descriptor["provider_status"] = (*status).clone();
-                } else if let Some(instance) = row.status {
-                    descriptor["provider_status"] = json!({
-                        "channel_id": instance.id.0,
-                        "platform": instance.platform.as_str(),
-                        "state": instance.state.as_str(),
-                    });
-                }
-                CapabilityDescription {
-                    descriptor,
-                    schema: row.contract.schema.clone(),
-                }
-            }),
-    );
+    descriptions.extend(resources.into_iter().map(|row| {
+        let mut descriptor = wire_descriptor(row.descriptor);
+        if let crate::capability::owned_resource::ResourceSource::Status(status) = row.source {
+            descriptor["provider_status"] = (*status).clone();
+        } else if let Some(instance) = row.status {
+            descriptor["provider_status"] = json!({
+                "channel_id": instance.id.0,
+                "platform": instance.platform.as_str(),
+                "state": instance.state.as_str(),
+            });
+        }
+        CapabilityDescription {
+            descriptor,
+            schema: (*row.contract.schema).clone(),
+        }
+    }));
     let mut response = encode_descriptions(id, cursor, descriptions);
-    if !member
+    if audience == ResourceAudience::Operator
         && scope
             .namespace
             .as_deref()

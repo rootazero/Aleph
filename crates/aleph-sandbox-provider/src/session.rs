@@ -1,11 +1,4 @@
-use std::{
-    collections::HashMap,
-    fs::File,
-    io,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::HashMap, fs::File, io, path::PathBuf, sync::Arc, time::Duration};
 
 use aleph_sandbox_provider_ipc::{
     queue::{outbound, Outbound},
@@ -22,6 +15,9 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+#[cfg(any(target_os = "linux", target_os = "macos", all(windows, test)))]
+mod git;
+
 use crate::sandbox::{
     driver::OsSandboxDriverTrait,
     live_tail::{LiveTail, LIVE_TAIL},
@@ -36,7 +32,8 @@ pub async fn serve<R, W>(
     generation: u64,
     mut reader: R,
     mut writer: W,
-    #[cfg(target_os = "linux")] descriptors: Arc<
+    startup: impl Fn(&str),
+    #[cfg(any(target_os = "linux", target_os = "macos"))] descriptors: Arc<
         aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket,
     >,
 ) -> io::Result<()>
@@ -48,6 +45,7 @@ where
     let observations = (std::env::var(OBSERVATIONS_ENV).as_deref()
         == Ok(ObservationVersion::V1_ENV_VALUE))
     .then_some(ObservationVersion::V1);
+    startup("writing Hello");
     write_frame(
         &mut writer,
         &SandboxEvent::Hello {
@@ -59,6 +57,7 @@ where
         },
     )
     .await?;
+    startup("Hello flushed");
     let Some(SandboxRequest::Configure {
         generation: configured,
         mut config,
@@ -140,13 +139,32 @@ where
             Some(Err(error)) => break Err(error),
             _ => break Ok(false),
         };
+        let guarded = matches!(&request, SandboxRequest::ExecuteOnReady { .. });
         match request {
             SandboxRequest::Stop { generation: target } if target == generation => break Ok(true),
-            SandboxRequest::Execute { id, plan } if sequence.admit(id) => {
+            SandboxRequest::Execute { id, plan } | SandboxRequest::ExecuteOnReady { id, plan }
+                if sequence.admit(id) =>
+            {
                 if jobs.len() >= aleph_sandbox_provider_ipc::MAX_IN_FLIGHT_JOBS {
                     break Err(invalid(
                         "sandbox peer exceeded the per-generation job budget",
                     ));
+                }
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let launch = if guarded {
+                    use aleph_sandbox_provider_ipc::workspace_fd::RecordKind;
+                    match descriptors.receive(RecordKind::Spawn, id) {
+                        Ok(file) => Some(std::os::unix::net::UnixStream::from(
+                            std::os::fd::OwnedFd::from(file),
+                        )),
+                        Err(error) => break Err(error),
+                    }
+                } else {
+                    None
+                };
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                if guarded {
+                    break Err(invalid("unsupported spawn rendezvous"));
                 }
                 let fixed = plan.mode == ExecutionMode::FixedJsonl;
                 let workspace = if fixed {
@@ -186,15 +204,18 @@ where
                     #[cfg(target_os = "linux")]
                     descriptors: reports_descriptors.clone(),
                 }));
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if let Some(endpoint) = launch {
+                    control.require_spawn_confirmation(endpoint);
+                }
                 let (input, stdin) = mpsc::channel(2);
                 let output = Output::new(id, out.clone(), disconnected.clone());
                 jobs.insert(
                     id,
                     Job {
                         control: control.clone(),
-                        input,
+                        input: Some(input),
                         output: output.clone(),
-                        input_credit: output.input_credit.clone(),
                     },
                 );
                 let driver = driver.clone();
@@ -202,6 +223,78 @@ where
                 running.spawn(async move {
                     let terminal =
                         run_job(driver, config, *plan, workspace, stdin, output, control).await;
+                    (id, terminal)
+                });
+            }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            SandboxRequest::ExecuteGitObjectType {
+                id,
+                root,
+                identity,
+                repository,
+                object_id_hex_len,
+                timeout,
+                expires_at,
+                max_output_bytes,
+            } if sequence.admit(id) => {
+                if jobs.len() >= aleph_sandbox_provider_ipc::MAX_IN_FLIGHT_JOBS {
+                    break Err(invalid(
+                        "sandbox peer exceeded the per-generation job budget",
+                    ));
+                }
+                #[cfg(target_os = "linux")]
+                let workspace = descriptors.receive(
+                    aleph_sandbox_provider_ipc::workspace_fd::RecordKind::Workspace,
+                    id,
+                );
+                #[cfg(target_os = "macos")]
+                let workspace =
+                    aleph_sandbox_provider_ipc::git_workspace::WorkspaceIdentity::open(&root)
+                        .map(|(_, file)| file);
+                let stdin = descriptors.receive(
+                    aleph_sandbox_provider_ipc::workspace_fd::RecordKind::GitReader,
+                    id,
+                );
+                let remaining = expires_at
+                    .duration_since(std::time::SystemTime::now())
+                    .unwrap_or_default()
+                    .min(timeout);
+                let deadline = Instant::now()
+                    .checked_add(remaining)
+                    .ok_or_else(|| invalid("sandbox execution deadline is out of range"))?;
+                let control = Arc::new(ShellLifecycle::reporting(Reports {
+                    id,
+                    deadline,
+                    observe_native: observations.is_some(),
+                    out: out.clone(),
+                    disconnected: disconnected.clone(),
+                    #[cfg(target_os = "linux")]
+                    descriptors: reports_descriptors.clone(),
+                }));
+                let output = Output::new(id, out.clone(), disconnected.clone());
+                jobs.insert(
+                    id,
+                    Job {
+                        control: control.clone(),
+                        input: None,
+                        output: output.clone(),
+                    },
+                );
+                let driver = driver.clone();
+                let config = config.clone();
+                running.spawn(async move {
+                    let run = git::Run {
+                        stdin,
+                        root,
+                        identity,
+                        repository,
+                        workspace,
+                        object_id_hex_len,
+                        deadline,
+                        max_output_bytes,
+                    };
+                    let terminal =
+                        git::execute(driver.as_ref(), &config, run, &output, &control).await;
                     (id, terminal)
                 });
             }
@@ -225,24 +318,12 @@ where
             }
             SandboxRequest::Stdin { id, chunk } if sequence.owns(id) => {
                 if let Some(job) = jobs.get(&id) {
-                    if !job
-                        .input_credit
-                        .swap(false, std::sync::atomic::Ordering::AcqRel)
-                        || job.input.try_send(Some(chunk)).is_err()
-                    {
-                        job.control.request_cancel();
-                    }
+                    job.feed(Some(chunk));
                 }
             }
             SandboxRequest::StdinEof { id } if sequence.owns(id) => {
                 if let Some(job) = jobs.get(&id) {
-                    if !job
-                        .input_credit
-                        .swap(false, std::sync::atomic::Ordering::AcqRel)
-                        || job.input.try_send(None).is_err()
-                    {
-                        job.control.request_cancel();
-                    }
+                    job.feed(None);
                 }
             }
             _ => {}
@@ -258,7 +339,7 @@ where
         while let Some(done) = running.join_next().await {
             confirmed &= matches!(done, Ok((_, Ok(_))));
         }
-        confirmed
+        confirmed && cleanup_confirmed(jobs.values().map(|job| job.control.as_ref()))
     })
     .await;
     let result = match (outcome, cleanup) {
@@ -283,11 +364,31 @@ where
     result
 }
 
+// A joined supervisor only proves that supervision ended. A Stopped receipt
+// also attests that no outstanding job still has an unreaped child.
+fn cleanup_confirmed<'a>(jobs: impl IntoIterator<Item = &'a ShellLifecycle>) -> bool {
+    jobs.into_iter().all(ShellLifecycle::settled)
+}
+
 struct Job {
     control: Arc<ShellLifecycle>,
-    input: mpsc::Sender<Option<StreamChunk>>,
+    input: Option<mpsc::Sender<Option<StreamChunk>>>,
     output: Output,
-    input_credit: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Job {
+    fn feed(&self, chunk: Option<StreamChunk>) {
+        if let Some(input) = &self.input {
+            if !self
+                .output
+                .input_credit
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+                || input.try_send(chunk).is_err()
+            {
+                self.control.request_cancel();
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -447,54 +548,27 @@ fn check_protected_read_roots(
     config: &aleph_sandbox_provider_ipc::config::NativeSandboxConfig,
     platform: &'static str,
 ) -> Result<(), SandboxError> {
-    use crate::sandbox::protected_paths::{normalize_read_path, read_paths_overlap};
-
-    if config.protected_read_paths.is_empty() {
-        return Ok(());
-    }
-    let unsupported = || SandboxError::UnsupportedPolicy {
-        platform,
-        feature: "protected_read_paths".into(),
-        reason: "read grants overlap a protected location or could not be verified".into(),
-    };
-    if cfg!(target_os = "windows") && !config.windows.use_app_container {
-        return Err(SandboxError::UnsupportedPolicy {
-            platform,
-            feature: "protected_read_paths".into(),
-            reason: "protected reads require AppContainer".into(),
-        });
-    }
-    let protected = config
-        .protected_read_paths
-        .iter()
-        .map(|path| normalize_read_path(path).ok_or_else(&unsupported))
-        .collect::<Result<Vec<_>, _>>()?;
     let roots = [&plan.root.policy_root, &plan.root.cwd]
         .into_iter()
         .chain(&plan.capabilities.fs_read)
         .chain(&plan.capabilities.fs_write)
         .map(PathBuf::as_path);
-    #[cfg(target_os = "linux")]
-    let roots = roots.chain(
-        aleph_sandbox_provider_ipc::platform::LINUX_PLATFORM_DEFAULT_READ_ROOTS
-            .iter()
-            .filter(|_| config.linux.include_platform_defaults)
-            .map(Path::new),
-    );
-    for root in roots {
-        let resolved = normalize_read_path(root).ok_or_else(&unsupported)?;
-        if config
-            .protected_read_paths
-            .iter()
-            .zip(&protected)
-            .any(|(path, canonical)| {
-                read_paths_overlap(root, path) || read_paths_overlap(&resolved, canonical)
-            })
-        {
-            return Err(unsupported());
-        }
-    }
-    Ok(())
+    check_protected_read_paths(roots, config, platform)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn check_protected_read_paths<'a>(
+    roots: impl Iterator<Item = &'a std::path::Path>,
+    config: &aleph_sandbox_provider_ipc::config::NativeSandboxConfig,
+    platform: &'static str,
+) -> Result<(), SandboxError> {
+    aleph_sandbox_provider_ipc::protected_paths::check_protected_read_paths(roots, config).map_err(
+        |reason| SandboxError::UnsupportedPolicy {
+            platform,
+            feature: "protected_read_paths".into(),
+            reason: reason.into(),
+        },
+    )
 }
 
 fn validate(plan: &ExecutionPlan, driver: &dyn OsSandboxDriverTrait) -> Result<(), SandboxError> {
@@ -503,6 +577,11 @@ fn validate(plan: &ExecutionPlan, driver: &dyn OsSandboxDriverTrait) -> Result<(
             platform: driver.platform(),
             feature: format!("{:?}", plan.mode),
             reason: "execution mode unavailable".into(),
+        });
+    }
+    if plan.mode == ExecutionMode::GitObjectType {
+        return Err(SandboxError::CapabilityDenied {
+            reason: "Git object type requires its fixed execution envelope".into(),
         });
     }
     driver.execution_preflight()?;
@@ -832,6 +911,17 @@ mod tests {
     use crate::sandbox::managed::{ManagedChild, TokioManagedProcess};
     use std::process::Stdio;
     use tokio::process::Command;
+
+    #[test]
+    fn stopped_requires_reap_evidence_for_every_outstanding_child() {
+        let first = ShellLifecycle::default();
+        let other = ShellLifecycle::default();
+        first.spawn(|| Ok(())).unwrap();
+        first.request_cancel();
+        assert!(!cleanup_confirmed([&other, &first]));
+        first.reaped(true);
+        assert!(cleanup_confirmed([&other, &first]));
+    }
 
     #[tokio::test]
     async fn managed_os_wait_precedes_credited_stdout_stderr_and_eof() {

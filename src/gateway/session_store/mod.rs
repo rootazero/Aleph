@@ -71,8 +71,21 @@ fn late_run_cost(existing: &serde_json::Value, bill: Option<&RunBill>) -> Option
 
 #[async_trait]
 pub trait SessionStore: Send + Sync {
+    #[doc(hidden)]
+    fn supports_shell_session_guard(&self) -> bool {
+        false
+    }
+
+    /// Observe a channel session at the same boundary that supplies its execution tier.
+    #[doc(hidden)]
+    async fn capture_channel_shell_session(
+        &self,
+        _key: &SessionKey,
+    ) -> Option<(SessionMetadata, file_backend::ChannelShellSession)> {
+        None
+    }
+
     /// Unsupported backends cannot authorize a live Shell input effect.
-    #[cfg(target_os = "linux")]
     #[doc(hidden)]
     async fn prepare_shell_session(
         &self,
@@ -909,6 +922,13 @@ mod delete_from_seq_tests {
         seed(&store).await;
         assert_eq!(store.delete_messages_from_seq(&key(), 99).await.unwrap(), 0);
         assert_eq!(contents(&store).await.len(), 5);
+    }
+
+    #[test]
+    fn shell_session_guard_support_follows_the_backend() {
+        let dir = TempDir::new().unwrap();
+        assert!(file_store(&dir).supports_shell_session_guard());
+        assert!(!sqlite_store(&dir).supports_shell_session_guard());
     }
 
     #[tokio::test]

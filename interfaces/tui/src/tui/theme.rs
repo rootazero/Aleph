@@ -4,20 +4,25 @@
 //! files may extend one built-in theme and override semantic roles and chrome;
 //! they contain no executable code and are bounded to 128 KiB.
 
-use shared_ui_logic::prefs::native::read_bounded;
+use shared_ui_logic::prefs::{
+    config::{Edit, Surface},
+    store::{AppearanceStore, Change, Snapshot},
+};
 use std::fs;
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use ratatui::style::Color;
-pub use shared_ui_logic::prefs::tui_theme::Preset;
-use shared_ui_logic::prefs::tui_theme::{
-    builtin_data, parse_palette, validate_name, ChromeData, ColorSpec, PaletteData, BUILTIN_NAMES,
-    LEGACY_NAMES,
-};
+
 use shared_ui_logic::transcript::{SemanticColor, ALL_SEMANTIC_COLORS};
 
 pub use shared_ui_logic::transcript::SPINNER_FRAMES;
+
+pub use shared_ui_logic::prefs::tui_theme::Preset;
+use shared_ui_logic::prefs::tui_theme::{
+    builtin_data, load_data, ChromeData, ColorSpec, PaletteData, BUILTIN_NAMES, LEGACY_NAMES,
+};
 
 #[must_use]
 pub fn spinner_at(tick: usize) -> char {
@@ -27,26 +32,14 @@ pub fn spinner_at(tick: usize) -> char {
         .unwrap_or('⠋')
 }
 
-/// Load a named built-in or community theme from an Aleph home directory.
-/// Built-ins cannot be shadowed by a community file.
+/// Load a validated built-in or community palette for this terminal.
 pub fn load_named(root: &Path, name: &str, truecolor: bool) -> Result<Palette, String> {
-    validate_name(name)?;
-    if let Some(preset) = Preset::parse(name) {
-        if preset == Preset::Terminal {
-            return Ok(Palette::for_preset(Preset::Terminal, truecolor));
-        }
-        if let Some(builtin) = preset.builtin_name() {
-            let data = builtin_data(builtin)?;
-            return Ok(Palette::from_data(data, preset, truecolor));
-        }
-    }
-    if LEGACY_NAMES.contains(&name) || BUILTIN_NAMES.contains(&name) {
-        return Err(format!("reserved built-in theme name {name:?}"));
-    }
-    let path = root.join("themes").join(format!("{name}.json"));
-    let text = read_bounded(&path)?;
-    let data = parse_palette(name, &text)?;
-    Ok(Palette::from_data(data, Preset::Custom, truecolor))
+    let (preset, data) = load_data(root, name)?;
+    Ok(Palette::from_data(
+        data.unwrap_or_else(terminal_data),
+        preset,
+        truecolor,
+    ))
 }
 
 #[derive(Debug, Clone)]
@@ -319,20 +312,52 @@ pub fn supports_truecolor() -> bool {
     )
 }
 
-#[derive(Debug)]
-pub(super) struct BootState {
-    pub palette: Palette,
-    pub warnings: Vec<String>,
-    pub from_env: bool,
-    pub retry_stored: bool,
+#[cfg(not(test))]
+fn aleph_home() -> Option<PathBuf> {
+    aleph_protocol::paths::aleph_home()
 }
 
-pub(super) fn boot_at(
-    root: &Path,
-    env: Option<&str>,
-    stored: Option<&str>,
-    truecolor: bool,
-) -> BootState {
+#[must_use]
+pub fn theme_file() -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        None
+    }
+    #[cfg(not(test))]
+    {
+        aleph_home().map(|home| home.join("appearance/tui.json"))
+    }
+}
+
+fn theme_root() -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        None
+    }
+    #[cfg(not(test))]
+    {
+        aleph_home()
+    }
+}
+
+#[derive(Debug)]
+struct BootState {
+    palette: Palette,
+    warnings: Vec<String>,
+    retry_stored: bool,
+}
+
+impl BootState {
+    fn applied_revision(&self, saved: u64) -> u64 {
+        if self.retry_stored {
+            0
+        } else {
+            saved
+        }
+    }
+}
+
+fn boot_at(root: &Path, env: Option<&str>, stored: Option<&str>, truecolor: bool) -> BootState {
     let mut warnings = Vec::new();
     for (source, candidate) in [("ALEPH_TUI_THEME", env), ("stored preference", stored)] {
         let Some(candidate) = candidate.map(str::trim).filter(|value| !value.is_empty()) else {
@@ -343,7 +368,6 @@ pub(super) fn boot_at(
                 return BootState {
                     palette,
                     warnings,
-                    from_env: source == "ALEPH_TUI_THEME",
                     retry_stored: false,
                 }
             }
@@ -355,25 +379,68 @@ pub(super) fn boot_at(
     BootState {
         palette,
         warnings,
-        from_env: false,
         retry_stored: stored.is_some(),
     }
 }
 
-fn current() -> &'static Mutex<Palette> {
-    static CURRENT: OnceLock<Mutex<Palette>> = OnceLock::new();
-    CURRENT.get_or_init(|| Mutex::new(Palette::for_preset(Preset::Amber, false)))
+#[derive(Debug)]
+struct SessionTheme {
+    boot_revision: u64,
+    palette: Palette,
+    warnings: Vec<String>,
 }
 
-pub(super) fn install(palette: Palette) {
-    #[cfg(test)]
-    TEST_PALETTE.with(|slot| slot.replace(Some(palette)));
-    #[cfg(not(test))]
-    {
-        *current()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = palette;
+impl SessionTheme {
+    fn new(palette: Palette) -> Self {
+        Self {
+            palette,
+            boot_revision: 0,
+            warnings: Vec::new(),
+        }
     }
+
+    fn select(&mut self, root: &Path, name: &str, truecolor: bool) -> Result<(), String> {
+        let loaded = load_named(root, name, truecolor)?;
+        self.palette = loaded;
+        Ok(())
+    }
+}
+
+static CURRENT: OnceLock<Mutex<SessionTheme>> = OnceLock::new();
+
+fn current() -> &'static Mutex<SessionTheme> {
+    CURRENT.get_or_init(|| {
+        #[cfg(test)]
+        let state = SessionTheme::new(Palette::for_preset(Preset::Amber, false));
+        #[cfg(not(test))]
+        let state = {
+            let root = theme_root().unwrap_or_default();
+            let mut read_warnings = Vec::new();
+            let saved = stored_theme(&root, &mut read_warnings)
+                .map_err(|error| read_warnings.push(format!("stored preference ignored: {error}")))
+                .ok();
+            let stored = saved.as_ref().and_then(|s| s.theme.as_deref());
+            let boot = boot_at(
+                &root,
+                env_value("ALEPH_TUI_THEME").as_deref(),
+                stored,
+                supports_truecolor(),
+            );
+            // An unavailable community theme can be repaired without changing its name.
+            let applied = boot.applied_revision(saved.map_or(0, |s| s.theme_revision));
+            let mut state = SessionTheme::new(boot.palette);
+            state.boot_revision = applied;
+            state.warnings = read_warnings;
+            state.warnings.extend(boot.warnings);
+            state
+        };
+        Mutex::new(state)
+    })
+}
+
+/// Initialize the lazy process-wide TUI theme.
+pub fn initialize() {
+    let _ = current();
 }
 
 #[cfg(test)]
@@ -405,6 +472,7 @@ pub fn palette() -> Palette {
     current()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .palette
         .clone()
 }
 
@@ -423,13 +491,65 @@ pub fn current_theme_name() -> String {
     palette().name().to_owned()
 }
 
-/// Validate before replacing the active palette.
-pub(super) fn select_at(root: &Path, name: &str, truecolor: bool) -> Result<(), String> {
-    install(load_named(root, name, truecolor)?);
-    Ok(())
+/// Validate and install a theme atomically. The active theme is untouched on error.
+pub fn select_theme(name: &str) -> Result<(), String> {
+    let root = theme_root().unwrap_or_else(|| PathBuf::from("."));
+    current()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .select(&root, name, supports_truecolor())
 }
 
-pub(super) fn available_themes_at(root: &Path, truecolor: bool) -> (Vec<String>, Vec<String>) {
+pub(super) fn boot_revision() -> u64 {
+    current()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .boot_revision
+}
+
+#[cfg_attr(test, allow(dead_code))]
+fn stored_theme(root: &Path, warnings: &mut Vec<String>) -> io::Result<Snapshot> {
+    let store = AppearanceStore::new(root.to_owned());
+    let saved = store.read(Surface::Tui)?;
+    let path = root.join("tui-theme");
+    if saved.theme.is_some() || !path.try_exists()? {
+        return Ok(saved);
+    }
+    let name = shared_ui_logic::prefs::tui_theme::read_bounded(&path).map_err(io::Error::other)?;
+    match store.update(Surface::Tui, Change::ImportTui(name.trim().into()), || true) {
+        Ok(snapshot) => Ok(snapshot),
+        Err(error) => {
+            warnings.push(format!("Could not migrate tui-theme: {error}"));
+            let mut current = store.read(Surface::Tui)?;
+            current.theme.get_or_insert_with(|| name.trim().into());
+            Ok(current)
+        }
+    }
+}
+
+fn remember_theme_at(root: &Path, name: &str, _truecolor: bool) -> io::Result<PathBuf> {
+    AppearanceStore::new(root.to_owned()).update(
+        Surface::Tui,
+        Change::Edit(Edit::TuiTheme(name.to_owned())),
+        || true,
+    )?;
+    Ok(root.join("appearance/tui.json"))
+}
+
+pub fn remember_theme(name: &str) -> io::Result<PathBuf> {
+    let root = theme_root()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no Aleph home directory"))?;
+    remember_theme_at(&root, name, supports_truecolor())
+}
+
+/// Return valid built-in and community names, plus diagnostics for skipped files.
+#[must_use]
+pub fn available_themes() -> (Vec<String>, Vec<String>) {
+    let root = theme_root().unwrap_or_else(|| PathBuf::from("."));
+    available_themes_at(&root, supports_truecolor())
+}
+
+fn available_themes_at(root: &Path, truecolor: bool) -> (Vec<String>, Vec<String>) {
     let mut names = BUILTIN_NAMES
         .iter()
         .map(|name| (*name).to_owned())
@@ -466,6 +586,28 @@ pub(super) fn available_themes_at(root: &Path, truecolor: bool) -> (Vec<String>,
         }
     }
     (names, diagnostics)
+}
+
+#[must_use]
+pub fn take_boot_warnings() -> Vec<String> {
+    std::mem::take(
+        &mut current()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .warnings,
+    )
+}
+
+// Compatibility with the old preset-only caller surface.
+pub fn set_preset(preset: Preset) {
+    current()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .palette = Palette::detect(preset);
+}
+
+pub fn remember_preset(preset: Preset) -> io::Result<PathBuf> {
+    remember_theme(preset.name())
 }
 
 #[cfg(test)]

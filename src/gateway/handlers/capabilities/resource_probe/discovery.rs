@@ -1,6 +1,7 @@
 use super::*;
 
 mod mounted;
+mod pass3;
 
 const SIZE: usize = 1000;
 const SPARSE: &str = "probe/sparse";
@@ -47,9 +48,10 @@ async fn mixed_catalog_matches_the_rpc_contract() {
         .into_iter()
         .find(|instance| instance.id == id)
         .expect("registered webhook instance");
-    let expected = [
+    let mut expected = vec![
         network_access::registration(),
         authorization::registration(),
+        crate::builtin_tools::scratchpad::version::registration(),
         search(1, SPARSE),
         search(2, SPARSE),
         channel::instance_registration(
@@ -59,8 +61,26 @@ async fn mixed_catalog_matches_the_rpc_contract() {
         ),
         channel::registration(),
     ];
+    let types = channel::supported_types();
+    expected.extend(types.into_iter().map(channel::type_registration));
+    expected.sort_by(|a, b| {
+        a.contract.order.cmp(&b.contract.order).then_with(|| {
+            a.registration()
+                .descriptor
+                .id
+                .name
+                .cmp(&b.registration().descriptor.id.name)
+        })
+    });
     let tokens = facade
-        .replace_owned_resources(&[], names.into(), |_, _| {})
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &[],
+                installing: names.into(),
+            },
+            |_, _| {},
+        )
         .unwrap();
     let response = describe_mounted(Some(json!(19)), Scope::default(), &host).await;
     assert_eq!(response.id, Some(json!(19)));
@@ -71,12 +91,34 @@ async fn mixed_catalog_matches_the_rpc_contract() {
     let (prefix, resources) = rows.split_at(specials.len());
     assert_eq!(prefix, specials);
     assert_eq!(resources.len(), expected.len());
+    let mounted_count = expected.len();
+    let mut by_name = std::collections::HashMap::new();
+    for row in resources {
+        let name = row.descriptor["id"].as_str().unwrap().to_owned();
+        assert!(by_name
+            .insert(name, row.descriptor["revision"].as_u64())
+            .is_none());
+    }
+    // Channels commit first; Gateway and then the probe resources share their own revisions.
+    for name in [
+        "aleph/chat/plan",
+        "aleph/gateway/network",
+        "aleph/gateway/authorization",
+    ] {
+        assert_eq!(by_name.get(name), Some(&Some(2)), "{name}");
+    }
+    for name in ["probe/sparse/test-0001", "probe/sparse/test-0002"] {
+        assert_eq!(by_name.get(name), Some(&Some(3)), "{name}");
+    }
     for (row, registration) in resources.iter().zip(expected) {
         let source = &registration.registration().descriptor;
-        let schema = registration.contract.schema;
+        let schema = registration.contract.schema.as_ref();
         let mut descriptor = wire_descriptor(source.clone());
         descriptor["revision"] = row.descriptor["revision"].clone();
         assert!(descriptor["revision"].as_u64().unwrap() > 0);
+        if let ResourceSource::Status(status) = &registration.source {
+            descriptor["provider_status"] = (**status).clone();
+        }
         if source.id == channel::instance_id(&id) {
             descriptor["provider_status"] =
                 json!({"channel_id": "mixed", "platform": "webhook", "state": "disabled"});
@@ -98,12 +140,20 @@ async fn mixed_catalog_matches_the_rpc_contract() {
         serde_json::from_value(after["capabilities"].clone()).unwrap();
     let (prefix, resources) = remaining.split_at(specials.len());
     assert_eq!(prefix, specials);
-    assert_eq!(resources.len(), 5);
+    assert_eq!(resources.len(), mounted_count - 1);
     assert!(resources
         .iter()
-        .all(|row| row.descriptor["provider_status"].is_null()));
+        .all(|row| row.descriptor["provider_status"].is_null()
+            || row.descriptor["provider_status"]["configurable"] == true));
     facade
-        .replace_owned_resources(&tokens, vec![], |_, _| {})
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &tokens,
+                installing: vec![],
+            },
+            |_, _| {},
+        )
         .unwrap();
     host.close_and_await().await;
 }
@@ -130,14 +180,16 @@ async fn measure(
     namespace: Option<&str>,
     rows: usize,
     sample: usize,
-) -> Option<u64> {
+) -> (Option<u64>, Instant, Instant) {
     let scope = Scope {
         namespace: namespace.map(str::to_owned),
         ..Default::default()
     };
     let start = Instant::now();
     let response = describe_mounted(None, scope, host).await;
-    let describe = start.elapsed().as_nanos();
+    let finished = Instant::now();
+    let window = (start, finished);
+    let describe = (finished - start).as_nanos();
     let start = Instant::now();
     let bytes = serde_json::to_vec(&response).unwrap();
     let encode = start.elapsed().as_nanos();
@@ -164,8 +216,10 @@ async fn measure(
             bytes.len()
         );
     }
-    data.first()
-        .map(|row| row["descriptor"]["revision"].as_u64().unwrap())
+    let revision = data
+        .first()
+        .map(|row| row["descriptor"]["revision"].as_u64().unwrap());
+    (revision, window.0, window.1)
 }
 
 #[tokio::test]
@@ -181,7 +235,14 @@ async fn discovery_matrix() {
 async fn run_catalog(host: &ProjectionHost, providers: usize) {
     let facade = host.facade();
     let mut tokens = facade
-        .replace_owned_resources(&[], catalog(), |_, _| {})
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &[],
+                installing: catalog(),
+            },
+            |_, _| {},
+        )
         .unwrap();
     for (case, namespace, rows) in [
         ("dense", None, SIZE + providers),
@@ -192,13 +253,16 @@ async fn run_catalog(host: &ProjectionHost, providers: usize) {
             measure(host, case, namespace, rows, sample).await;
         }
     }
-    let mut revision = measure(host, "initial", Some(SPARSE), 10, 0).await.unwrap();
+    let mut revision = measure(host, "initial", Some(SPARSE), 10, 0)
+        .await
+        .0
+        .unwrap();
     for replace in [false, true] {
         for sample in 0..WARMUP + SAMPLES {
             let batch = replace.then(catalog);
             let barrier = std::sync::Barrier::new(2);
             let runtime = tokio::runtime::Handle::current();
-            let (next, observed) = std::thread::scope(|threads| {
+            let (next, observed, window) = std::thread::scope(|threads| {
                 let peer = threads.spawn(|| {
                     barrier.wait();
                     runtime.block_on(measure(
@@ -209,17 +273,25 @@ async fn run_catalog(host: &ProjectionHost, providers: usize) {
                         sample,
                     ))
                 });
-                let next = if let Some(batch) = batch {
+                let (next, first, last) = if let Some(batch) = batch {
                     barrier.wait();
                     let start = Instant::now();
                     let next = facade
-                        .replace_owned_resources(&tokens, batch, |_, _| {})
+                        .replace_owned_resources(
+                            OwnedDelta {
+                                retained: &[],
+                                retiring: &tokens,
+                                installing: batch,
+                            },
+                            |_, _| {},
+                        )
                         .unwrap();
-                    let elapsed = start.elapsed().as_nanos();
+                    let end = Instant::now();
+                    let elapsed = (end - start).as_nanos();
                     if sample >= WARMUP {
                         println!("WRITE,{sample},{elapsed}");
                     }
-                    next
+                    (next, start, end)
                 } else {
                     let other = threads
                         .spawn(|| {
@@ -234,23 +306,36 @@ async fn run_catalog(host: &ProjectionHost, providers: usize) {
                         })
                         .join()
                         .unwrap();
-                    assert_eq!(other, Some(revision));
-                    tokens
+                    assert_eq!(other.0, Some(revision));
+                    (tokens, other.1, other.2)
                 };
-                (next, peer.join().unwrap().unwrap())
+                let (read, start, end) = peer.join().unwrap();
+                let window = (end.max(last) - start.min(first)).as_nanos();
+                (next, read.unwrap(), window)
             });
             tokens = next;
             let previous = revision;
             if replace {
                 revision += 1;
                 let latest = measure(host, "latest", Some(SPARSE), 10, 0).await;
-                assert_eq!(latest, Some(revision));
+                assert_eq!(latest.0, Some(revision));
             }
             assert!(observed == previous || observed == revision);
+            if sample >= WARMUP {
+                let case = if replace { "during_write" } else { "reader" };
+                println!("RACE,{case},{sample},{observed},{revision},{window}");
+            }
         }
     }
     facade
-        .replace_owned_resources(&tokens, vec![], |_, _| {})
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &tokens,
+                installing: vec![],
+            },
+            |_, _| {},
+        )
         .unwrap();
 }
 

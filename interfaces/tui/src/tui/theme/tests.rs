@@ -133,14 +133,14 @@ fn malformed_documents_are_rejected_without_installing() {
         r#"{"schemaVersion":1,"name":"broken","name":"broken"}"#,
     ] {
         custom(root.path(), "broken", json);
-        install(Palette::for_preset(Preset::Jade, true));
+        let mut state = SessionTheme::new(Palette::for_preset(Preset::Jade, true));
         assert!(
-            select_at(root.path(), "broken", true).is_err(),
+            state.select(root.path(), "broken", true).is_err(),
             "accepted {json}"
         );
-        assert_eq!(current_theme_name(), "jade");
+        assert_eq!(state.palette.name(), "jade");
         assert_eq!(
-            palette().color(SemanticColor::Accent),
+            state.palette.color(SemanticColor::Accent),
             Color::Rgb(151, 210, 184)
         );
     }
@@ -208,6 +208,35 @@ fn boot_falls_through_invalid_choices_and_collects_warnings() {
 }
 
 #[test]
+fn missing_saved_theme_is_retried_after_repair_without_overriding_a_valid_environment() {
+    let root = tempfile::tempdir().unwrap();
+    let boot = boot_at(root.path(), None, Some("linen"), true);
+    assert_eq!(boot.applied_revision(7), 0);
+    let env = boot_at(root.path(), Some("tide"), Some("linen"), true);
+    assert_eq!(env.applied_revision(7), 7);
+    custom(
+        root.path(),
+        "linen",
+        r#"{"schemaVersion":1,"name":"linen","extends":"paper"}"#,
+    );
+    let repaired = boot_at(root.path(), None, Some("linen"), true);
+    assert_eq!(repaired.palette.name(), "linen");
+    assert_eq!(repaired.applied_revision(7), 7);
+}
+
+#[test]
+fn valid_legacy_theme_survives_a_failed_migration() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("tui-theme"), "jade").unwrap();
+    fs::create_dir_all(root.path().join("appearance/tui.lock")).unwrap();
+    let mut warnings = Vec::new();
+    let saved = stored_theme(root.path(), &mut warnings).unwrap();
+    assert_eq!(saved.theme.as_deref(), Some("jade"));
+    assert_eq!(warnings.len(), 1);
+    assert!(!root.path().join("appearance/tui.json").exists());
+}
+
+#[test]
 fn remembering_and_reloading_a_community_theme_only_touches_owned_root() {
     let root = tempfile::tempdir().unwrap();
     custom(
@@ -215,25 +244,34 @@ fn remembering_and_reloading_a_community_theme_only_touches_owned_root() {
         "linen",
         r#"{"schemaVersion":1,"name":"linen","extends":"paper"}"#,
     );
-    use shared_ui_logic::prefs::{native::AppearanceStore, Edit};
-    let store = AppearanceStore::open(root.path().into());
-    for name in ["linen", "light"] {
-        let saved = store
-            .commit(Edit::TuiTheme {
-                value: name.to_string().try_into().unwrap(),
-            })
-            .unwrap();
-        assert_eq!(saved.tui.theme.as_str(), name);
-        let stored = store.snapshot(None).unwrap();
-        assert_eq!(stored.tui.theme, saved.tui.theme);
-        assert!(!root.path().join("tui-theme").exists());
-    }
-    assert!(store
-        .commit(Edit::TuiTheme {
-            value: "missing".to_string().try_into().unwrap()
-        })
-        .is_err());
-    assert_eq!(store.snapshot(None).unwrap().tui.theme.as_str(), "light");
+    let legacy = root.path().join("tui-theme");
+    fs::write(&legacy, "tide").unwrap();
+    assert_eq!(
+        stored_theme(root.path(), &mut Vec::new())
+            .unwrap()
+            .theme
+            .as_deref(),
+        Some("tide")
+    );
+    let file = remember_theme_at(root.path(), "linen", true).unwrap();
+    assert_eq!(file, root.path().join("appearance/tui.json"));
+    let stored = stored_theme(root.path(), &mut Vec::new()).unwrap();
+    assert_eq!(
+        boot_at(root.path(), None, stored.theme.as_deref(), true)
+            .palette
+            .name(),
+        "linen"
+    );
+    remember_theme_at(root.path(), "light", true).unwrap();
+    assert!(remember_theme_at(root.path(), "../bad", true).is_err());
+    assert_eq!(
+        stored_theme(root.path(), &mut Vec::new())
+            .unwrap()
+            .theme
+            .as_deref(),
+        Some("light")
+    );
+    assert_eq!(fs::read_to_string(legacy).unwrap(), "tide");
 }
 
 #[test]

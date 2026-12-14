@@ -813,6 +813,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         let permissions = self.resolve_turn_permissions(request, agent).await;
         let turn = permissions.turn_context(request, run_id, false);
         let super::turn_permissions::TurnPermissions {
+            shell_policy: _,
             tier: exec_tier,
             explicit: tool_permissions,
             plan_gate: _,

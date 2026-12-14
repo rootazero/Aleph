@@ -37,6 +37,7 @@ pub struct ConfigChangedEvent {
 pub const RUNTIME_INSTALL_PROGRESS_TOPIC: &str = "runtimes.install.progress";
 
 /// Internal bus envelope field consumed by the connection admission gate.
+pub(crate) const RECEIPT_USER: &str = "_receipt_user";
 pub(crate) const DELETED_SESSION_OWNERSHIP: &str = "_deleted_session_ownership";
 pub(crate) const DELETED_TEAM_OWNERSHIP: &str = "_deleted_team_ownership";
 
@@ -425,7 +426,7 @@ impl GatewayEventBus {
     ///   `{"topic": "<topic_name>", "data": <frame>}`.
     ///   The handler wraps this into `{"method": "event", "params": {...}}`.
     pub fn publish_frame(&self, frame: &GatewayEventFrame) -> Result<usize, serde_json::Error> {
-        self.publish_frame_inner(frame, None)
+        self.publish_frame_inner(frame, None, None)
     }
 
     /// Carry the deleted row's attribution to the connection gate. It is
@@ -442,6 +443,20 @@ impl GatewayEventBus {
                 origin_run_id: None,
             },
             Some(ownership),
+            None,
+        )
+    }
+
+    /// Keep account routing out of both the public frame and the transcript.
+    pub(crate) fn publish_session_receipt(
+        &self,
+        session_key: String,
+        user: &str,
+    ) -> Result<usize, serde_json::Error> {
+        self.publish_frame_inner(
+            &GatewayEventFrame::SessionReceiptChanged { session_key },
+            None,
+            Some(user),
         )
     }
 
@@ -456,6 +471,7 @@ impl GatewayEventBus {
                 change: crate::gateway::events::ChangeKind::Deleted,
             },
             Some(ownership),
+            None,
         )
     }
 
@@ -463,6 +479,7 @@ impl GatewayEventBus {
         &self,
         frame: &GatewayEventFrame,
         deleted_owner: Option<crate::gateway::event_visibility::SessionOwnership>,
+        receipt_user: Option<&str>,
     ) -> Result<usize, serde_json::Error> {
         // Truncate on a char boundary (frame Debug embeds user/model text which
         // is frequently multibyte UTF-8); byte-slicing would panic mid-char.
@@ -495,6 +512,9 @@ impl GatewayEventBus {
                 _ => DELETED_SESSION_OWNERSHIP,
             };
             wire_json[key] = serde_json::to_value(ownership)?;
+        }
+        if let Some(user) = receipt_user {
+            wire_json[RECEIPT_USER] = user.into();
         }
         let json = serde_json::to_string(&wire_json)?;
         let typed_count = self.typed_sender.send(frame.clone()).unwrap_or_else(|e| {

@@ -3,7 +3,7 @@
 pub(crate) mod ingress;
 pub(crate) mod reply_stream;
 
-use super::{ChannelHandle, ChannelRegistrationEntry, ChannelRegistry};
+use super::{ChannelError, ChannelHandle, ChannelRegistrationEntry, ChannelRegistry};
 use crate::acp::manager::SessionKey;
 use crate::capability::descriptor::{
     CapabilityDescriptor, CapabilityFacet, CapabilityKind, ProjectionMetadata, SchemaRef,
@@ -670,23 +670,30 @@ pub(crate) enum BoundCompletion {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct FeishuRetirementAuthority<'a> {
-    config: &'a serde_json::Value,
+pub(super) struct RetirementAuthority<'a> {
+    config: Option<&'a serde_json::Value>,
     incumbent: Option<&'a Arc<ChannelRegistrationEntry>>,
     pub(super) provider: Option<(crate::capability::provider::ProviderState, u64)>,
 }
 
-impl<'a> FeishuRetirementAuthority<'a> {
+impl<'a> RetirementAuthority<'a> {
     pub(super) fn capture(
         config: &'a serde_json::Value,
         incumbent: Option<&'a Arc<ChannelRegistrationEntry>>,
     ) -> Self {
+        Self {
+            config: Some(config),
+            ..Self::for_entry(incumbent)
+        }
+    }
+
+    pub(super) fn for_entry(incumbent: Option<&'a Arc<ChannelRegistrationEntry>>) -> Self {
         let provider = incumbent.and_then(|entry| match &entry.registration {
             super::ChannelRegistration::Bound(bound) => Some(bound.provider.snapshot()),
             super::ChannelRegistration::Legacy { .. } => None,
         });
         Self {
-            config,
+            config: None,
             incumbent,
             provider,
         }
@@ -816,7 +823,7 @@ impl super::ChannelRegistry {
         observation: BoundObservation,
         message: super::OutboundMessage,
     ) -> Result<tokio::sync::oneshot::Receiver<BoundCompletion>, ChannelBindingError> {
-        self.admit_bound_send(observation, message, None, None, None)
+        self.admit_bound_send(observation, message, None, None, None, None)
             .await
             .map(|(receiver, _)| receiver)
     }
@@ -828,6 +835,7 @@ impl super::ChannelRegistry {
         receipt: Option<&ingress::IngressReceipt>,
         expected: Option<&BoundDeliveryIdentity>,
         replay: Option<(&crate::gateway::delivery_queue::DeliveryStore, i64)>,
+        delivery: Option<&crate::event::global_bus::LiveDelivery>,
     ) -> Result<
         (
             tokio::sync::oneshot::Receiver<BoundCompletion>,
@@ -1026,12 +1034,43 @@ impl super::ChannelRegistry {
                             let channels = self.channels.clone();
                             let lifecycle = self.lifecycle_sync.clone();
                             let release = ActiveWorkRelease::new(entry.clone());
+                            let delivery = delivery.cloned();
                             runtime.executions.push(tokio::spawn(async move {
-                                let operation = {
-                                    let channel = ticket.observation.capture.channel.read().await;
-                                    channel.send(message)
+                                let mut sender = sender;
+                                let channel = &ticket.observation.capture.channel;
+                                let result = if let Some(delivery) = delivery {
+                                    let send = async {
+                                        // Admission spawned this task while holding the lifecycle lock.
+                                        drop(lifecycle.lock().await);
+                                        let channel = channel.read().await;
+                                        let operation = delivery.commit(|| {
+                                            use crate::gateway::interfaces::feishu::bound::FeishuBoundChannel;
+                                            if let Some(feishu) = channel.as_any().and_then(|adapter| adapter.downcast_ref::<FeishuBoundChannel>()) {
+                                                (feishu.send_guarded(message, delivery.clone()), true)
+                                            } else {
+                                                (channel.send(message), false)
+                                            }
+                                        });
+                                        drop(channel);
+                                        match operation {
+                                            // The Feishu IPC writer owns the check after enqueue.
+                                            Some((operation, true)) => Some(operation.await),
+                                            Some((operation, false)) => delivery.run(operation).await,
+                                            None => None,
+                                        }
+                                    };
+                                    tokio::select! {
+                                        biased;
+                                        _ = sender.closed() => return,
+                                        result = send => result.unwrap_or(Err(ChannelError::DeliveryIndeterminate)),
+                                    }
+                                } else {
+                                    let operation = {
+                                        let channel = channel.read().await;
+                                        channel.send(message)
+                                    };
+                                    operation.await
                                 };
-                                let result = operation.await;
                                 let _source = lifecycle.lock().await;
                                 let id = super::ChannelId::new(
                                     &ticket.observation.capture.descriptor.id.name,
@@ -1138,7 +1177,7 @@ impl super::ChannelRegistry {
         ownership: Arc<OwnershipTree>,
         initial: ChannelInitialState,
         revision: Option<u64>,
-        authority: Option<FeishuRetirementAuthority<'_>>,
+        authority: Option<RetirementAuthority<'_>>,
     ) -> Result<Arc<ChannelRegistrationEntry>, ChannelBindingError> {
         let candidate_id = channel.id().clone();
         if candidate_id != *channel_id {
@@ -1146,6 +1185,7 @@ impl super::ChannelRegistry {
         }
         let _source_publication = self.source_publication_sync.lock().await;
         self.ensure_channel_admission_open()?;
+        let _reserved = self.reserve_installation()?;
         let preflight_revision = self.next_bound_revision()?;
         let preflight_descriptor_revision = self.next_bound_descriptor_revision()?;
         let candidate = self.prepare_bound_entry(
@@ -1256,24 +1296,20 @@ impl super::ChannelRegistry {
             .await
     }
 
-    fn with_feishu_retirement<T>(
+    fn with_retirement_authority<T>(
         &self,
         id: &super::ChannelId,
         entry: &Arc<ChannelRegistrationEntry>,
         saved: Option<&crate::Config>,
-        authority: Option<&FeishuRetirementAuthority<'_>>,
+        authority: Option<&RetirementAuthority<'_>>,
         admit: impl FnOnce() -> Result<T, ChannelBindingError>,
     ) -> Result<T, ChannelBindingError> {
         let Some(authority) = authority else {
             return admit();
         };
-        let Some((_, vault, _)) = self.feishu_source.as_ref() else {
-            return Err(ChannelBindingError::StaleEntry);
-        };
         let super::ChannelRegistration::Bound(bound) = &entry.registration else {
             return Err(ChannelBindingError::StaleEntry);
         };
-        let saved = saved.ok_or(ChannelBindingError::StaleEntry)?;
         if !authority
             .incumbent
             .is_some_and(|observed| Arc::ptr_eq(observed, entry))
@@ -1281,10 +1317,17 @@ impl super::ChannelRegistry {
         {
             return Err(ChannelBindingError::StaleEntry);
         }
+        let Some(config) = authority.config else {
+            return admit();
+        };
+        let Some((_, vault, _)) = self.feishu_source.as_ref() else {
+            return Err(ChannelBindingError::StaleEntry);
+        };
+        let saved = saved.ok_or(ChannelBindingError::StaleEntry)?;
         vault.with_secret_reader(|read| {
             let current = Self::resolve_saved_feishu_with(saved, id, read)
                 .ok_or(ChannelBindingError::StaleEntry)?;
-            if &current.1 != authority.config {
+            if &current.1 != config {
                 return Err(ChannelBindingError::StaleEntry);
             }
             admit()
@@ -1295,7 +1338,7 @@ impl super::ChannelRegistry {
         &self,
         id: &super::ChannelId,
         saved: Option<&crate::Config>,
-        authority: Option<&FeishuRetirementAuthority<'_>>,
+        authority: Option<&RetirementAuthority<'_>>,
         replacement: Option<&ChannelRegistrationEntry>,
     ) -> Result<Arc<ChannelRegistrationEntry>, ChannelBindingError> {
         use crate::capability::provider::ProviderState;
@@ -1312,7 +1355,7 @@ impl super::ChannelRegistry {
         };
         let _ = self.next_bound_revision()?;
         let mut desired = self.desired_state.write().await;
-        self.with_feishu_retirement(id, &entry, saved, authority, || {
+        self.with_retirement_authority(id, &entry, saved, authority, || {
             let (mut runtime, _poisoned) = lock_runtime(&entry);
             if let Some(driver) = &mut runtime.driver {
                 match driver.now_or_never() {
@@ -1495,6 +1538,7 @@ impl super::ChannelRegistry {
         let mut desired = self.desired_state.write().await;
         let _ = self.next_bound_revision()?;
         let _ = self.next_bound_descriptor_revision()?;
+        let mut installation = self.instance_installation()?;
         let source_revision = self.advance_bound_revision()?;
         let descriptor_revision = self.advance_bound_descriptor_revision()?;
         if let super::ChannelRegistration::Bound(previous) = &incumbent.registration {
@@ -1505,7 +1549,7 @@ impl super::ChannelRegistry {
         bound.descriptor.revision =
             crate::capability::descriptor::CapabilityRevision(descriptor_revision);
         bound.descriptor_fingerprint = canonical_descriptor_fingerprint(&bound.descriptor);
-        self.publish_channel_instance(&mut channels, id, candidate.clone());
+        installation.publish_channel_instance(&mut channels, id, candidate.clone())?;
         self.allow_bound_ingress_publication_locked(id);
         desired.insert(id.clone(), super::DesiredChannelState::Stopped);
         self.notify_channel_instances();
@@ -2097,7 +2141,7 @@ impl super::ChannelRegistry {
         &self,
         id: &super::ChannelId,
         saved: Option<&crate::Config>,
-        authority: Option<&FeishuRetirementAuthority<'_>>,
+        authority: Option<&RetirementAuthority<'_>>,
     ) -> Result<(Arc<ChannelRegistrationEntry>, Arc<()>), ChannelBindingError> {
         use crate::capability::provider::ProviderState;
         use futures::FutureExt;
@@ -2112,7 +2156,7 @@ impl super::ChannelRegistry {
             return Err(ChannelBindingError::UnboundLegacy);
         };
         let mut desired = self.desired_state.write().await;
-        let marker = self.with_feishu_retirement(id, &entry, saved, authority, || {
+        let marker = self.with_retirement_authority(id, &entry, saved, authority, || {
             let (mut runtime, _poisoned) = lock_runtime(&entry);
             if let Some(driver) = &mut runtime.driver {
                 match driver.now_or_never() {
@@ -2170,7 +2214,7 @@ impl super::ChannelRegistry {
         self: &Arc<Self>,
         id: &super::ChannelId,
         revision: Option<u64>,
-        authority: Option<FeishuRetirementAuthority<'_>>,
+        authority: Option<RetirementAuthority<'_>>,
     ) -> Result<LifecycleResult, ChannelBindingError> {
         let _source = self.lifecycle_sync.lock().await;
         let intent = self.lock_feishu_revision(id, revision).await?;
@@ -2439,7 +2483,7 @@ mod tests {
             .await
             .unwrap();
         let entry = registry.channels.read().await[&id].clone();
-        let authority = FeishuRetirementAuthority::capture(&captured, Some(&entry));
+        let authority = RetirementAuthority::capture(&captured, Some(&entry));
         // The vault commit is visible before the config revision advances.
         vault.store_secret(key, "replacement").unwrap();
         assert_eq!(

@@ -24,7 +24,7 @@ path = "src/main.rs"
 # Aleph dependencies
 aleph-client = { path = "../../shared/client" }
 aleph-protocol = { path = "../../shared/protocol" }
-shared-ui-logic = { path = "../../shared/ui_logic", default-features = false, features = ["native-prefs"] }
+shared-ui-logic = { path = "../../shared/ui_logic", default-features = false }
 
 # Async runtime
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "sync", "time", "macros", "io-util", "signal", "net"] }
@@ -66,7 +66,7 @@ rpassword = "7"
 uuid = { version = "1.7", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi"] }
 
 [dev-dependencies]
 tempfile = "3"

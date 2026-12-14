@@ -25,6 +25,7 @@ use tracing::{debug, info};
 mod bootstrap_tickets;
 mod devices;
 mod identity;
+mod shell_operators;
 pub(crate) mod slot;
 mod tokens;
 mod types;
@@ -36,14 +37,16 @@ mod tests;
 pub use bootstrap_tickets::{
     BootstrapTicketError, ConsumedBootstrapTicket, OutstandingBootstrapTicket,
 };
+pub use shell_operators::{Binding, BindingError, BindingKey, Purpose, VerifiedEnrollment};
+pub(crate) use shell_operators::{EnrollmentDevice, EnrollmentValidity};
 pub use slot::{install_degraded_users_store, install_users_store};
-#[cfg(target_os = "linux")]
 pub(crate) use tokens::ShellAccountGuard;
 pub use types::*;
 pub use users::{UserRecord, UserRole, UserStatus, OWNER_USER_ID};
 
 /// Schema version for migrations
-const SCHEMA_VERSION: i32 = 19;
+pub(crate) use users::ActiveUser;
+const SCHEMA_VERSION: i32 = 22;
 
 /// Unified security storage backed by `SQLite`
 pub struct SecurityStore {
@@ -408,6 +411,36 @@ impl SecurityStore {
             )?;
             drop(conn);
             self.set_schema_version(19)?;
+        }
+
+        if version < 20 {
+            info!(
+                from = version,
+                to = 20,
+                "Migrating security schema to v20 (local Shell operator bindings)"
+            );
+
+            let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            tx.execute_batch(shell_operators::SCHEMA)?;
+            tx.pragma_update(None, "user_version", 20)?;
+            tx.commit()?;
+        }
+
+        if version < 21 {
+            let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            tx.execute_batch(shell_operators::USER_RETIREMENT)?;
+            tx.pragma_update(None, "user_version", 21)?;
+            tx.commit()?;
+        }
+
+        if version < 22 {
+            let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            users::migrate_authority(&tx)?;
+            tx.pragma_update(None, "user_version", 22)?;
+            tx.commit()?;
         }
 
         // After all versioned migrations (runs on every open, idempotent):

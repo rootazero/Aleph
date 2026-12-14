@@ -77,7 +77,24 @@ fn host_hint() -> Option<&'static str> {
     }
 }
 
+fn cell_height(points: u8, dpi: u32) -> i16 {
+    let dpi = if dpi == 0 { 96 } else { dpi };
+    ((u64::from(points) * u64::from(dpi) + 36) / 72).min(i16::MAX as u64) as i16
+}
+
 impl ConsoleFont {
+    pub(super) fn available(&self) -> bool {
+        self.device.is_some()
+    }
+
+    pub(super) fn apply_points(&mut self, family: Option<&str>, points: Option<u8>) -> FontOutcome {
+        #[cfg(windows)]
+        let dpi = win::Console::dpi();
+        #[cfg(not(windows))]
+        let dpi = 96;
+        self.apply(family, points.map(|n| cell_height(n, dpi)))
+    }
+
     pub(super) fn capture() -> Self {
         #[cfg(windows)]
         if host_hint().is_none() && win::Console::available() {
@@ -99,7 +116,7 @@ impl ConsoleFont {
         }
     }
 
-    pub(super) fn apply(&mut self, family: Option<&str>, size: Option<u8>) -> FontOutcome {
+    pub(super) fn apply(&mut self, family: Option<&str>, size: Option<i16>) -> FontOutcome {
         if family.is_none() && size.is_none() {
             return self.restore();
         }
@@ -133,7 +150,7 @@ impl ConsoleFont {
             next.index = 0;
         }
         if let Some(size) = size {
-            next.height = size.into();
+            next.height = size;
         }
         next.width = 0; // Let conhost choose the matching cell width.
         if let Err(e) = device.set(&next) {
@@ -201,6 +218,11 @@ mod win {
 
     pub(super) struct Console;
     impl Console {
+        pub(super) fn dpi() -> u32 {
+            // SAFETY: the current process borrows its console window handle.
+            unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(GetConsoleWindow()) }
+        }
+
         pub(super) fn available() -> bool {
             let mut class = [0u16; 64];
             // SAFETY: class is a writable buffer and the window is borrowed.
@@ -297,22 +319,21 @@ mod tests {
         })))
     }
     #[test]
+    fn point_sizes_round_to_the_console_dpi() {
+        assert_eq!(cell_height(15, 0), 20);
+        assert_eq!(cell_height(22, 96), 29);
+        assert_eq!(cell_height(12, 144), 24);
+    }
+
+    #[test]
     fn regression_explicit_retry_applies_after_host_edit() {
-        use crate::tui::{
-            app::AppState,
-            appearance::{execute_parsed, initialize},
-        };
-        use shared_ui_logic::prefs::{parse_config, Surface};
-        let root = tempfile::tempdir().unwrap();
         let h = host();
-        let mut state = AppState::new("test".into(), "model".into());
-        state.appearance.console = Some(ConsoleFont::new(h.clone()));
-        initialize(&mut state, Some(root.path().into()), None);
+        let mut console = ConsoleFont::new(h.clone());
         for _ in 0..2 {
-            execute_parsed(
-                &mut state,
-                parse_config("/config font tui size 22", Surface::Tui).unwrap(),
-            );
+            assert!(matches!(
+                console.apply(None, Some(22)),
+                FontOutcome::Applied(_)
+            ));
             assert_eq!(h.read().unwrap().height, 22);
             h.0.lock().unwrap().height = 27;
         }

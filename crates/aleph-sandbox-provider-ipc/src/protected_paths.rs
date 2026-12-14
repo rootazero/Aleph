@@ -75,6 +75,48 @@ pub fn first_writable_symlink_component(path: &Path, writable_roots: &[&Path]) -
     None
 }
 
+/// Check whether a native backend without explicit read denies can grant these roots.
+#[cfg(not(target_os = "macos"))]
+pub fn check_protected_read_paths<'a>(
+    roots: impl Iterator<Item = &'a Path>,
+    config: &crate::config::NativeSandboxConfig,
+) -> Result<(), &'static str> {
+    const OVERLAP: &str = "read grants overlap a protected location or could not be verified";
+
+    if config.protected_read_paths.is_empty() {
+        return Ok(());
+    }
+    if cfg!(target_os = "windows") && !config.windows.use_app_container {
+        return Err("protected reads require AppContainer");
+    }
+    let protected = config
+        .protected_read_paths
+        .iter()
+        .map(|path| normalize_read_path(path).ok_or(OVERLAP))
+        .collect::<Result<Vec<_>, _>>()?;
+    #[cfg(target_os = "linux")]
+    let roots = roots.chain(
+        crate::platform::LINUX_PLATFORM_DEFAULT_READ_ROOTS
+            .iter()
+            .filter(|_| config.linux.include_platform_defaults)
+            .map(Path::new),
+    );
+    for root in roots {
+        let resolved = normalize_read_path(root).ok_or(OVERLAP)?;
+        if config
+            .protected_read_paths
+            .iter()
+            .zip(&protected)
+            .any(|(path, canonical)| {
+                read_paths_overlap(root, path) || read_paths_overlap(&resolved, canonical)
+            })
+        {
+            return Err(OVERLAP);
+        }
+    }
+    Ok(())
+}
+
 /// Normalize a prospective mount or protected path through existing ancestors.
 /// A broken symbolic link is ambiguous and cannot establish non-overlap.
 pub fn normalize_read_path(path: &Path) -> Option<PathBuf> {

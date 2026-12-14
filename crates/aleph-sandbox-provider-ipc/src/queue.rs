@@ -23,6 +23,7 @@ impl<T> Clone for Outbound<T> {
 pub struct Frames<T> {
     control: mpsc::Receiver<T>,
     data: mpsc::Receiver<T>,
+    selected: Option<(T, usize)>,
 }
 
 pub fn outbound<T>() -> (Outbound<T>, Frames<T>) {
@@ -33,37 +34,44 @@ pub fn outbound<T>() -> (Outbound<T>, Frames<T>) {
         Frames {
             control: control_rx,
             data: data_rx,
+            selected: None,
         },
     )
 }
 
-impl<T: Serialize> Frames<T> {
-    pub async fn write_to<W: AsyncWrite + Unpin>(mut self, mut writer: W) -> io::Result<()> {
+impl<T> Frames<T> {
+    /// Control can arrive while selecting data. Drain just that batch to prevent starvation.
+    fn select_data(&mut self, frame: T) {
+        self.selected = Some((frame, self.control.len()));
+    }
+
+    pub async fn receive(&mut self) -> Option<T> {
         loop {
+            if let Some((frame, remaining)) = self.selected.take() {
+                if remaining != 0 {
+                    if let Ok(control) = self.control.try_recv() {
+                        self.selected = Some((frame, remaining - 1));
+                        return Some(control);
+                    }
+                }
+                return Some(frame);
+            }
             tokio::select! {
                 biased;
-                Some(frame) = self.control.recv() => write_frame(&mut writer, &frame).await?,
-                Some(frame) = self.data.recv() => self.write_data(&mut writer, frame).await?,
-                else => return Ok(()),
+                Some(frame) = self.control.recv() => return Some(frame),
+                Some(frame) = self.data.recv() => self.select_data(frame),
+                else => return None,
             }
         }
     }
+}
 
-    async fn write_data<W: AsyncWrite + Unpin>(
-        &mut self,
-        writer: &mut W,
-        frame: T,
-    ) -> io::Result<()> {
-        // Control may arrive after select polls it but before data is received.
-        // A control frame enqueued before this data frame must be written first.
-        // Only drain the current batch so new control cannot hold this data indefinitely.
-        for _ in 0..self.control.len() {
-            let Ok(control) = self.control.try_recv() else {
-                break;
-            };
-            write_frame(writer, &control).await?;
+impl<T: Serialize> Frames<T> {
+    pub async fn write_to<W: AsyncWrite + Unpin>(mut self, mut writer: W) -> io::Result<()> {
+        while let Some(frame) = self.receive().await {
+            write_frame(&mut writer, &frame).await?;
         }
-        write_frame(writer, &frame).await
+        Ok(())
     }
 }
 
@@ -106,7 +114,9 @@ mod tests {
             .unwrap();
         let selected = frames.data.recv().await.unwrap();
         let (mut writer, mut reader) = tokio::io::duplex(1024);
-        frames.write_data(&mut writer, selected).await.unwrap();
+        frames.select_data(selected);
+        drop(out);
+        frames.write_to(&mut writer).await.unwrap();
         assert!(matches!(read_frame(&mut reader).await.unwrap(),
             Some(SandboxEvent::ManagedReaped { id: reported, exit_code: Some(7) }) if reported == id));
         assert!(matches!(read_frame(&mut reader).await.unwrap(),

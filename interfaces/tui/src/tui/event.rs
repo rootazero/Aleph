@@ -13,10 +13,9 @@ use tokio::sync::mpsc;
 pub enum TermEvent {
     /// A keyboard event
     Key(KeyEvent),
-    /// The terminal regained focus after possible external preference changes.
-    FocusGained,
     /// Terminal was resized
     Resize,
+    FocusGained,
     /// A bracketed paste. Multi-line safe (inserted verbatim, never routed
     /// through the Enter/send path). Unix/macOS only — crossterm's Windows
     /// console source does not synthesize `Event::Paste`.
@@ -117,8 +116,8 @@ fn sanitize_pasted_text(text: &str) -> String {
 fn map_event(ev: Event) -> Option<TermEvent> {
     match ev {
         Event::Key(key) if key.kind == KeyEventKind::Press => Some(TermEvent::Key(key)),
-        Event::FocusGained => Some(TermEvent::FocusGained),
         Event::Resize(_, _) => Some(TermEvent::Resize),
+        Event::FocusGained => Some(TermEvent::FocusGained),
         Event::Paste(text) => Some(TermEvent::Paste(sanitize_pasted_text(&text))),
         Event::Mouse(m)
             if matches!(
@@ -141,21 +140,19 @@ fn map_event(ev: Event) -> Option<TermEvent> {
 /// Spawn a blocking task that polls crossterm events and sends them
 /// through an mpsc channel. Returns the receiving end.
 ///
-/// The task polls every 50ms. Key presses, resizes, pastes and consumable mouse
-/// events are forwarded; pure mouse movement and everything else crossterm
-/// reports (focus lost, key releases) are dropped by [`map_event`].
+/// The task forwards focus gains, key presses, resizes, pastes and consumable
+/// mouse events. It checks for shutdown even when the terminal is idle.
 /// Drag samples are disposable intermediate positions: a full queue drops only
 /// those samples, while Down/Up and wheel events remain reliable and cannot
 /// leave a selection armed or stall scrolling.
 ///
-/// The task runs until the receiver is dropped (send returns Err).
+/// Dropping the receiver ends the task within one idle poll.
 pub fn spawn_event_collector() -> mpsc::Receiver<TermEvent> {
     let (tx, rx) = mpsc::channel(64);
 
     tokio::task::spawn_blocking(move || {
         let poll_timeout = Duration::from_millis(50);
         while !tx.is_closed() {
-            // Shutdown must not depend on another key after the UI drops its receiver.
             match event::poll(poll_timeout) {
                 Ok(true) => {
                     if let Ok(ev) = event::read() {

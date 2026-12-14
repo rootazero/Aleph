@@ -347,16 +347,6 @@ async fn handle_delete_db_inner(
                     // conversation, and the assembler feeds the newest one into
                     // the next session's prompt.
                     purge_session_snapshot(&session_key.to_key_string()).await;
-                    // …and the scratchpad plan file, for the same reason. Done
-                    // HERE rather than only inside `SessionManager` so it holds
-                    // for every backend: the file backend never goes through
-                    // the manager. The purge is idempotent, so the manager's own
-                    // call (which covers deletes that never reach this handler)
-                    // costs nothing when both run.
-                    crate::builtin_tools::scratchpad_registry::purge_session_scratchpad(
-                        &session_key.to_key_string(),
-                    )
-                    .await;
                     // SessionEnd — the session has been removed; extension
                     // observers witness the teardown.
                     fire_session_end_hook(&session_key).await;
@@ -1342,6 +1332,51 @@ mod tests {
                 .is_empty(),
             "a deleted conversation must yield nothing to FTS"
         );
+    }
+
+    #[tokio::test]
+    async fn delete_reports_failed_unbind_and_keeps_the_session_for_retry() {
+        use crate::builtin_tools::scratchpad_registry as registry;
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
+        let _events = crate::session::store::install_test_event_store();
+        let temp = tempdir().unwrap();
+        let manager = SessionManager::new(SessionManagerConfig {
+            db_path: temp.path().join("delete_retry.db"),
+            ..Default::default()
+        })
+        .unwrap();
+        let key = SessionKey::from_key_string("agent:delretry:main").unwrap();
+        manager.get_or_create(&key).await.unwrap();
+        let store: Arc<dyn SessionStore> = Arc::new(manager);
+        let session = key.to_key_string();
+        use crate::builtin_tools::scratchpad::version::read_committed;
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let plan = crate::memory::scratchpad::ScratchpadManager::new("project", &session);
+        plan.initialize(Some("Keep this")).await.unwrap();
+        registry::set_active(&session, "project");
+        let before = read_committed(&session).await.unwrap();
+        assert!(before.plan.is_some());
+        registry::init_persistence(temp.path().to_owned());
+        let request = || JsonRpcRequest {
+            jsonrpc: "2.0".into(),
+            method: "sessions.delete".into(),
+            params: Some(json!({ "session_key": session })),
+            id: Some(json!(1)),
+        };
+
+        let response = handle_delete_db(request(), store.clone()).await;
+        assert_eq!(response.error.unwrap().code, INTERNAL_ERROR);
+        assert!(store.get_metadata(&key).await.unwrap().is_some());
+        assert_eq!(read_committed(&session).await.unwrap(), before);
+        registry::try_bind(&session, Some("project")).unwrap();
+
+        registry::init_persistence(temp.path().join("bindings.json"));
+        let response = handle_delete_db(request(), store.clone()).await;
+        assert_eq!(response.result.unwrap()["deleted"], true);
+        store.get_or_create(&key).await.unwrap();
+        assert_eq!(registry::active(&session), None);
     }
 
     /// Deleting a conversation must delete the summary OF that conversation.

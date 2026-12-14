@@ -556,19 +556,95 @@ pub(super) async fn execute_local_command(
         LocalCommand::Context => execute_context(state, client).await,
         LocalCommand::Todo => {
             state.tasks_panel_visible = !state.tasks_panel_visible;
-            let notice = match (state.tasks_panel_visible, &state.plan) {
+            let notice = match (state.tasks_panel_visible, state.plan.snapshot()) {
                 (true, Some(plan)) if plan.has_content() => "Tasks panel shown.",
                 (true, _) => "Tasks panel shown (it appears once this conversation has a plan).",
                 (false, _) => "Tasks panel hidden. /todo to bring it back.",
             };
             state.add_system_message(notice.to_string());
         }
-        LocalCommand::Appearance(action) => super::appearance::execute_parsed(state, action),
+        LocalCommand::TodoExpand(expanded) => {
+            state.tasks_panel_visible = true;
+            state.tasks_panel.expand(expanded);
+        }
+        LocalCommand::TodoScroll(delta) => state.tasks_panel.scroll(delta),
+        LocalCommand::TodoRetry => {
+            if state.plan_subscription == Some(false) {
+                state.plan_subscription = None;
+            }
+            if !state.resume_deleted_plan() && state.plan_subscription.is_some() {
+                state.plan_lost();
+            }
+        }
+        LocalCommand::TodoHelp => state.add_system_message("Usage: /todo [expand|collapse|next|prev|retry]".into()),
+        // Only the direct submission path owns the appearance controller.
+        LocalCommand::Config(_) => state.add_system_message(
+            "Settings unchanged. Submit /config directly in the TUI.".into(),
+        ),
+        LocalCommand::Theme { name } => execute_theme(state, name.as_deref()),
         LocalCommand::Browser { resource_id } => {
             execute_browser(state, client, &resource_id).await;
         }
     }
     None
+}
+
+/// Open the local picker and optionally apply a theme or reload it.
+fn execute_theme(state: &mut AppState, requested: Option<&str>) {
+    let (names, diagnostics) = crate::tui::theme::available_themes();
+    state.open_theme_picker(names, diagnostics);
+    match requested.map(str::trim) {
+        None | Some("list") => {}
+        Some("reload") => {
+            let name = crate::tui::theme::current_theme_name();
+            apply_theme_pick(state, &name, true);
+        }
+        Some(name) => apply_theme_pick(state, name, false),
+    }
+}
+
+/// Confirm synchronously because loading and persistence use local files.
+pub fn confirm_theme_pick(state: &mut AppState) {
+    let name = state
+        .theme_picker
+        .as_ref()
+        .and_then(|picker| picker.names.get(picker.selected))
+        .cloned();
+    if let Some(name) = name {
+        apply_theme_pick(state, &name, false);
+    }
+}
+
+fn apply_theme_pick(state: &mut AppState, name: &str, reload: bool) {
+    use crate::tui::theme::{current_theme_name, remember_theme, select_theme};
+    let feedback = match select_theme(name) {
+        Ok(()) => {
+            // Cached markdown styles must be rebuilt with the new palette.
+            state.invalidate_rendered_lines();
+            let current = current_theme_name();
+            if reload {
+                format!("Theme: {current} · reloaded")
+            } else {
+                match remember_theme(&current) {
+                    Ok(path) => format!("Theme: {current} · remembered in {}", path.display()),
+                    Err(error) => {
+                        format!("Theme: {current} for this run · could not remember it: {error}")
+                    }
+                }
+            }
+        }
+        Err(error) => format!(
+            "Could not load theme {name:?}: {error}. Theme remains {}.",
+            current_theme_name()
+        ),
+    };
+    if let Some(picker) = &mut state.theme_picker {
+        let current = current_theme_name();
+        if let Some(index) = picker.names.iter().position(|name| name == &current) {
+            picker.selected = index;
+        }
+        picker.feedback = Some(feedback);
+    }
 }
 
 #[cfg(test)]
@@ -580,15 +656,7 @@ mod local_theme_command_tests {
         let mut state = AppState::new("theme-local".into(), "model".into());
         state.current_run = Some("still-running".into());
         let before = state.messages.len();
-        let run = |state: &mut AppState, text: &str| {
-            let crate::tui::slash::ParsedInput::Local(LocalCommand::Appearance(action)) =
-                crate::tui::slash::parse_input(text)
-            else {
-                panic!("expected local appearance")
-            };
-            crate::tui::appearance::execute_parsed(state, action);
-        };
-        run(&mut state, "/theme list");
+        execute_theme(&mut state, Some("list"));
         assert_eq!(state.focus, app::Focus::ThemePicker);
         assert!(state
             .theme_picker
@@ -597,7 +665,7 @@ mod local_theme_command_tests {
             .names
             .iter()
             .any(|name| name == "amber"));
-        run(&mut state, "/theme ../invalid-theme");
+        execute_theme(&mut state, Some("../invalid-theme"));
         assert!(state
             .theme_picker
             .as_ref()
@@ -1351,11 +1419,10 @@ pub(super) async fn acquire_session_snapshot(
     key: String,
     generation: u64,
     session_options_revision: u64,
-) -> Result<SessionAcquisition, String> {
+) -> CliResult<SessionAcquisition> {
     let history: Value = client
         .call("chat.history", Some(json!({ "session_key": key })))
-        .await
-        .map_err(|e| e.to_string())?;
+        .await?;
     let active_run = active_run_from_history(&history)
         .flatten()
         .map(|active| active.run_id);
@@ -1524,26 +1591,6 @@ fn apply_history_settings(state: &mut AppState, result: &Value, options_are_curr
              showing install defaults."
                 .to_string(),
         ),
-    }
-
-    // The conversation's execution list — the disk markdown is the truth the
-    // model, the prompt layer and the stop guard all read, and this field is
-    // its only cold-load carrier. A THREE-state read (the same one the Panel
-    // does): absent = older gateway, learn nothing; `null` = asked and
-    // answered, no plan; object = the plan. Collapsing absent into "no plan"
-    // would clear a checklist on the say-so of a server that never spoke.
-    match result.get("plan") {
-        None => {}
-        Some(Value::Null) => state.plan = None,
-        Some(v) => {
-            // Unreadable is "I have no answer", not "there is none" — the
-            // failed parse keeps whatever this screen already knew.
-            if let Ok(plan) =
-                serde_json::from_value::<aleph_protocol::plan::PlanSnapshot>(v.clone())
-            {
-                state.plan = Some(plan);
-            }
-        }
     }
 
     // Which run — if any — is in flight on this session right now.
@@ -2436,6 +2483,17 @@ pub(super) async fn fetch_my_user_id(client: &AlephClient) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appearance_config_is_listed_in_local_help() {
+        let state = AppState::new("s".into(), "m".into());
+        let help = build_help_text(&state);
+        assert!(help
+            .lines()
+            .any(|line| line.trim_start().starts_with("/config ")
+                && line.contains("font")
+                && line.contains("theme")));
+    }
 
     #[test]
     fn clear_resets_locally_without_a_gateway_reply() {

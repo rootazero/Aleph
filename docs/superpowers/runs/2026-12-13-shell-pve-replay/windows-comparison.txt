@@ -1,0 +1,68 @@
+desktop.exe BD087F5BF3DE53264B9A2E69207673E94E76E656C7E5B2BAA1554A0467F4939D
+git-pipe.exe AFEF8539E604989684374D4519B30E977070B56F2326EC4EED9EB53213439B7C
+aleph-sandbox-provider.exe C7E8B09E6E85E3A400B631FCC2C39BA9288CCCF2E4D964FCBEE31976EABC6167
+git.exe CAB4C4EEA1D869CF9F7BE73868DC9A90AD2DF1B1B673E5F8C8714A576C25EA96
+extended_sha=FD53EB7A5CA53E56A249D1C319AFD197DABB74310A5ECAE44FF0702DF4A95DDF
+
+win-interactive4
+host_session=0
+pid=8004
+session=0
+console=1
+interactive=0
+elevated=1
+integrity_rid=12288
+thread_desktop=Default
+foreground_window_present=0
+foreground_owned_by_probe=0
+foreground_pid=0
+fixture_pid=7028
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.28s
+T4_PROVIDER_PID=7256
+T4_READY generation=7
+T4_POST_READY_EVENT OutputEof { id: ExecutionId { generation: 7, sequence: 1 }, stream: Stdout }
+T4_POST_READY_EVENT OutputEof { id: ExecutionId { generation: 7, sequence: 1 }, stream: Stderr }
+T4_POST_READY_EVENT Finished { id: ExecutionId { generation: 7, sequence: 1 }, completion: Completion { exit_code: Some(-1073741502), signal: None, stdout_truncated_bytes: 0, stderr_truncated_bytes: 0, drain_incomplete: false, duration_ms: 0, stopped: false, spawned: true, reaped: true, error: None, native: None } }
+thread 'git_object_type_streams_real_git_before_eof_and_ignores_replays' (5508) panicked at tests\git_pipe.rs:330:21:
+unexpected Git stream event reported above
+
+win-desk8
+state=Ready code=101
+pid=6204
+session=1
+console=1
+interactive=1
+elevated=0
+integrity_rid=8192
+station=WinSta0
+thread_desktop=Default
+input_desktop=Default
+foreground_window_present=1
+foreground_owned_by_probe=0
+foreground_pid=6252
+thread 'git_object_type_streams_real_git_before_eof_and_ignores_replays' (6076) panicked at tests\git_pipe.rs:107:14:
+called `Result::unwrap()` on an `Err` value: Elapsed(())
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 695.58s
+git_fixture_exit=101
+task_removed=True
+
+win-desk9
+state=Ready code=101
+pid=1608
+session=1
+console=1
+interactive=1
+elevated=0
+integrity_rid=8192
+station=WinSta0
+thread_desktop=Default
+input_desktop=Default
+foreground_window_present=1
+foreground_owned_by_probe=0
+foreground_pid=5612
+T4_PROVIDER_PID=6916
+thread 'git_object_type_streams_real_git_before_eof_and_ignores_replays' (2700) panicked at tests\git_pipe.rs:108:14:
+called `Result::unwrap()` on an `Err` value: Custom { kind: UnexpectedEof, error: "early eof" }
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 901.31s
+git_fixture_exit=101
+task_removed=True

@@ -36,6 +36,9 @@ use super::super::protocol::{JsonRpcRequest, JsonRpcResponse, INVALID_PARAMS};
 use super::super::router::SessionKey;
 use super::HandlerRegistry;
 use crate::exec::{ApprovalDecisionType, ExecApprovalManager, PendingApproval};
+use crate::gateway::desktop_capability::{
+    native_cards, native_control, native_request_session, NativeApprovalCard, NativeControl,
+};
 use crate::gateway::session_store::SessionStore;
 use crate::gateway::visibility;
 
@@ -60,6 +63,10 @@ pub struct ApprovalResolveParams {
 #[derive(Debug, Serialize)]
 pub struct PendingListResponse {
     pub pending: Vec<PendingApproval>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) native: Vec<NativeApprovalCard>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) native_available: Option<bool>,
 }
 
 /// Register all exec-approval methods in the JSON-RPC handler registry.
@@ -92,6 +99,47 @@ pub fn register_handlers(
             async move { handle_approvals_pending(req, m, s).await }
         });
     }
+    registry.register("exec.native.control", move |req| {
+        let sessions = sessions.clone();
+        async move { handle_native_control(req, &*sessions).await }
+    });
+}
+
+#[derive(Deserialize)]
+struct NativeControlParams {
+    id: uuid::Uuid,
+    action: NativeControl,
+}
+
+async fn handle_native_control(
+    request: JsonRpcRequest,
+    sessions: &dyn SessionStore,
+) -> JsonRpcResponse {
+    let params = request
+        .params
+        .and_then(|params| serde_json::from_value::<NativeControlParams>(params).ok());
+    let caller = crate::gateway::caller_identity::current_caller_verified_user();
+    if let (Some(params), Some(caller)) = (params, caller) {
+        if let Some(key) = native_request_session(&caller, params.id) {
+            if native_session_visible(sessions, &key).await
+                && native_control(&caller, params.id, params.action)
+            {
+                return JsonRpcResponse::success(request.id, json!({ "ok": true }));
+            }
+        }
+    }
+    JsonRpcResponse::error(
+        request.id,
+        INVALID_PARAMS,
+        "Native authorization request unavailable",
+    )
+}
+
+async fn native_session_visible(sessions: &dyn SessionStore, session_key: &str) -> bool {
+    let Some(key) = SessionKey::from_key_string(session_key) else {
+        return false;
+    };
+    matches!(sessions.get_metadata(&key).await, Ok(Some(meta)) if visibility::session_visible(&meta))
 }
 
 /// Whether the approval raised in `session_key` is addressable by this caller.
@@ -148,7 +196,18 @@ async fn approval_addressable_by_caller(
     let Ok(Some(meta)) = sessions.get_metadata(&key).await else {
         return false;
     };
-    if let Some(originator) = originator_narrows_within_room(record, &meta) {
+    member_can_address_approval(record, &meta)
+}
+
+/// Used also by sessions.list, which already has the session row in hand.
+pub(crate) fn member_can_address_approval(
+    record: &crate::exec::manager::ExecApprovalRecord,
+    meta: &crate::gateway::session_store::types::SessionMetadata,
+) -> bool {
+    if record.operator_only {
+        return false;
+    }
+    if let Some(originator) = originator_narrows_within_room(record, meta) {
         // BOTH facts, not either one. The originator is who the card belongs
         // to; the caller's current visibility of the session is whether that
         // person may still act in this room at all. Asking for only the
@@ -157,9 +216,9 @@ async fn approval_addressable_by_caller(
         // the card to the whole room, the opposite of what removal means.
         return crate::gateway::caller_identity::current_caller_user().as_deref()
             == Some(originator)
-            && visibility::session_visible(&meta);
+            && visibility::session_visible(meta);
     }
-    visibility::session_visible(&meta)
+    visibility::session_visible(meta)
 }
 
 /// Whether `record`'s `originator_user_id` should REPLACE (not merely add to)
@@ -317,7 +376,23 @@ async fn handle_approvals_pending(
         visible
     };
 
-    JsonRpcResponse::success(request.id, json!(PendingListResponse { pending }))
+    let caller = crate::gateway::caller_identity::current_caller_verified_user();
+    let (cards, native_available) = caller.as_deref().map(native_cards).unwrap_or_default();
+    let mut native = Vec::with_capacity(cards.len());
+    for card in cards {
+        if native_session_visible(&*sessions, &card.session_key).await {
+            native.push(card);
+        }
+    }
+    let native_available = native_available.then_some(true);
+    JsonRpcResponse::success(
+        request.id,
+        json!(PendingListResponse {
+            pending,
+            native,
+            native_available
+        }),
+    )
 }
 
 #[cfg(test)]
@@ -384,12 +459,20 @@ mod tests {
     /// manager's real `create` + `register_pending` pair, so the entry is the
     /// same shape a tool call parks.
     fn park_approval(manager: &Arc<ExecApprovalManager>, session_key: &str) -> String {
+        park_command(manager, session_key, "rm -rf ./build".into())
+    }
+
+    fn park_command(
+        manager: &Arc<ExecApprovalManager>,
+        session_key: &str,
+        command: String,
+    ) -> String {
         let request = ExecApprovalRequest {
             // The id is the CALLER's to mint (`ExecApprovalRecord::from_request`
             // copies it verbatim, and `register_pending` keys the map on it), so
             // reusing one silently collapses two cards into one entry.
             id: uuid::Uuid::new_v4().to_string(),
-            command: "rm -rf ./build".to_string(),
+            command,
             cwd: None,
             // `not_a_command()` mirrors a tool card (file_ops / browser / MCP)
             // — there is no argv to parse, but `ok: true` so the manager's
@@ -542,6 +625,35 @@ mod tests {
         );
     }
 
+    async fn resolution_for_command(
+        rx: &mut tokio::sync::mpsc::Receiver<crate::security::audit::AuditEntry>,
+        command: &str,
+    ) -> Option<crate::security::audit::AuditEntry> {
+        use crate::security::audit::AuditEventType;
+
+        let expected = format!("discord.command.approval.resolved: allow_once {command}");
+        while let Some(row) = rx.recv().await {
+            if matches!(row.event_type, AuditEventType::AuthorityChange) && row.detail == expected {
+                return Some(row);
+            }
+        }
+        None
+    }
+
+    #[tokio::test]
+    async fn unrelated_approval_cannot_replace_missing_resolution() {
+        use crate::security::audit::{AuditEntry, SecurityAuditLog};
+
+        let (log, mut rx) = SecurityAuditLog::new(1);
+        log.log(AuditEntry::authority_change(
+            Some("Panel (u-alice)".into()),
+            "discord.command.approval.resolved: allow_once other",
+        ))
+        .await;
+        drop(log);
+        assert!(resolution_for_command(&mut rx, "missing").await.is_none());
+    }
+
     #[tokio::test]
     #[serial_test::serial(global_audit_log)]
     async fn resolution_audit_ignores_a_spoofed_client_actor() {
@@ -560,10 +672,17 @@ mod tests {
         audit::replace_global_for_test(&log);
         let _reset = ResetAudit;
 
+        // Another resolver can publish to the same process-wide sink first.
+        log.log(audit::AuditEntry::authority_change(
+            None,
+            "discord.command.approval.resolved: allow_once unrelated",
+        ))
+        .await;
         let manager = temp_manager();
         let (_tmp, sess) = sessions();
         create_session(&sess, "agent:main:main", Some("u-alice")).await;
-        let id = park_approval(&manager, "agent:main:main");
+        let command = format!("echo audit-{}", uuid::Uuid::new_v4());
+        let id = park_command(&manager, "agent:main:main", command.clone());
         let request = JsonRpcRequest::new(
             "exec.approval.resolve",
             Some(json!({
@@ -575,10 +694,13 @@ mod tests {
         );
         let response = as_member("u-alice", handle_approval_resolve(request, manager, sess)).await;
         assert!(response.is_success(), "{response:?}");
-        let row = tokio::time::timeout(std::time::Duration::from_secs(2), audit_rx.recv())
-            .await
-            .expect("resolution must reach the audit log")
-            .expect("audit receiver closed");
+        let row = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            resolution_for_command(&mut audit_rx, &command),
+        )
+        .await
+        .expect("resolution must reach the audit log")
+        .expect("audit receiver closed before the matching resolution");
         assert_eq!(row.actor_user.as_deref(), Some("Panel (u-alice)"));
         assert_ne!(row.actor_user.as_deref(), Some("spoofed-admin"));
     }

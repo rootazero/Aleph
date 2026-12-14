@@ -273,10 +273,15 @@ test("first_frame_is_hello", async () => {
   assert.deepEqual(events.at(-1), {
     name: "aleph.connection",
     data: { state: "connected", endpoint: "https://aleph.test:18790", subject: "0123abcd", pairing: false,
-      voice_binding: "web-v1-x", workspace_tray: true, can_disconnect: true },
+      voice_binding: "web-v1-x", live_events: true, workspace_tray: true, can_disconnect: true },
   });
   socket().close();
   assert.equal((await host.call("aleph.connection")).workspace_tray, undefined);
+  assert.equal((await host.call("aleph.connection")).live_events, undefined);
+  await host.call("aleph.connect", null);
+  socket().open();
+  socket().reply(hello(1, []));
+  assert.equal((await host.call("aleph.connection")).live_events, false);
 });
 
 test("conversation download saves the returned file only on the current connection", async () => {
@@ -732,6 +737,74 @@ test("font_scale_sets_the_root_size_and_reports", async () => {
     await assert.rejects(host.call("aleph.fontScale", bad), /font scale must be a number from 0.5 to 3/);
   }
   assert.equal(reports, 2);
+});
+
+function fontPage() {
+  const { player, env } = harness();
+  const rules = [];
+  const root = { style: { fontSize: "" } };
+  env.document = {
+    documentElement: root,
+    head: { append: (style) => rules.push(style) },
+    createElement: (tag) => {
+      assert.equal(tag, "style");
+      return { textContent: "", remove() { rules.splice(rules.indexOf(this), 1); } };
+    },
+  };
+  const reports = [];
+  player.environmentChanged = () => reports.push(root.style.fontSize);
+  return { player, env, root, reports, rules };
+}
+
+test("font settings preserve point units and independently reset family and size", async () => {
+  const { player, env, root, reports, rules } = fontPage();
+  const host = await createHost(player, env);
+  const apply = (family, points, factor = null) => host.call("aleph.fontScale", { family, points, factor });
+  env.getComputedStyle = () => ({ fontSize: "21.3333px" });
+  assert.deepEqual(await apply("思源 黑体", 15), { factor: 1.33, family: "unverified", size: "applied" });
+  assert.equal(root.style.fontSize, "calc(15pt * 16 / 15)");
+  assert.match(rules[0].textContent, /"思源 黑体"/);
+  assert.match(rules[0].textContent, /15pt/);
+  assert.match(rules[0].textContent, /textarea/);
+  assert.doesNotMatch(rules[0].textContent, /!important/);
+
+  await apply(null, 72);
+  assert.equal(rules.length, 1);
+  assert.match(rules[0].textContent, /72pt/);
+  assert.doesNotMatch(rules[0].textContent, /font-family/);
+  await apply("Noto Sans", null, 1.25);
+  assert.equal(root.style.fontSize, "20px");
+  assert.match(rules[0].textContent, /"Noto Sans"/);
+  assert.match(rules[0].textContent, /font-size: inherit/);
+  assert.doesNotMatch(rules[0].textContent, /72pt/);
+  await apply("monospace", null);
+  assert.equal(root.style.fontSize, "");
+  assert.match(rules[0].textContent, /font-family: monospace,/);
+  assert.doesNotMatch(rules[0].textContent, /font-size/);
+  env.getComputedStyle = () => ({ fontSize: "18px" });
+  assert.deepEqual(await apply(null, null), { factor: 1.13, family: "inherited", size: "inherited" });
+  assert.equal(root.style.fontSize, "");
+  assert.equal(rules.length, 0);
+  assert.equal(reports.length, 5);
+});
+
+test("font settings reject invalid fields without replacing the last rendering", async () => {
+  const { player, env, root, reports, rules } = fontPage();
+  const host = await createHost(player, env);
+  const valid = { family: "Noto Sans", points: 6, factor: null };
+  await host.call("aleph.fontScale", valid);
+  const size = root.style.fontSize;
+  const css = rules[0].textContent;
+  for (const change of [
+    { points: 5 }, { points: 73 }, { points: 12.5 }, { points: "13" }, { points: NaN },
+    { points: null, factor: 4 }, { factor: 1.25 }, { factor: "large" }, { family: 123 }, { family: "  " },
+    { family: "invalid\nname" }, { family: "x\"; } body { color: red" },
+  ]) {
+    await assert.rejects(host.call("aleph.fontScale", { ...valid, ...change }), /font/);
+    assert.equal(root.style.fontSize, size);
+    assert.equal(rules[0].textContent, css);
+  }
+  assert.equal(reports.length, 1);
 });
 
 test("font_scale_without_a_page_is_unsupported", async () => {
@@ -1620,16 +1693,30 @@ test("rpc_forwards_structured_error_data_and_preserves_generic_errors", async ()
     assert.deepEqual(await call, { error });
   }
 });
-
-test("size applies once across custom sizes and system reset", async () => {
-  const { player, env } = harness();
-  const root = { style: { fontSize: "" } };
-  env.document = { documentElement: root };
+test("Chat activity reports browser focus and visibility independently of voice", async () => {
+  const { player, env, events } = harness();
+  const page = new EventTarget();
+  let focused = false;
+  env.addEventListener = page.addEventListener.bind(page);
+  env.document = Object.assign(new EventTarget(), { visibilityState: "visible", hasFocus: () => focused });
   const host = await createHost(player, env);
-  for (const px of [8, 23, 48, 23]) {
-    await host.call("aleph.fontScale", px / 16);
-    assert.equal(root.style.fontSize, `${px}px`);
-  }
-  await host.call("aleph.fontScale", null);
-  assert.equal(root.style.fontSize, "");
+  await host.call("aleph.connection", null);
+  const active = () => events.filter(({ name }) => name === "aleph.chat.foreground").at(-1)?.data;
+  assert.equal(active(), false);
+  focused = true;
+  page.dispatchEvent(new Event("focus"));
+  assert.equal(active(), true);
+  focused = false;
+  page.dispatchEvent(new Event("blur"));
+  assert.equal(active(), false);
+  assert.equal(events.some(({ name }) => name === "aleph.voice.visibility"), false);
+  env.document.visibilityState = "hidden";
+  focused = true;
+  page.dispatchEvent(new Event("focus"));
+  assert.equal(active(), false);
+  env.document.visibilityState = "visible";
+  env.document.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(active(), true);
+  page.dispatchEvent(new Event("pagehide"));
+  assert.equal(active(), false);
 });
