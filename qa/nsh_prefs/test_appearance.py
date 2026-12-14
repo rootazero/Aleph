@@ -138,6 +138,14 @@ class AppearanceTests(unittest.TestCase):
             native.write_text(json.dumps({'revision': 3, 'desktop': {'size': None}}))
             self.assertNotIn('scheme', windows.desktop_preferences(legacy, native))
 
+    def test_cross_surface_requires_live_evidence_in_both_directions(self):
+        record = dict(tui_saw_theme='jade', desktop_saw_size=19, methods=['events.subscribe'])
+        appearance.check_cross_surface(record)
+        for invalid in [dict(tui_saw_theme='amber'), dict(desktop_saw_size=23),
+                        dict(methods=[]), dict(methods=['events.subscribe', 'chat.send'])]:
+            with self.assertRaises(AssertionError):
+                appearance.check_cross_surface({**record, **invalid})
+
     def test_incomplete_bench_cannot_pass(self):
         with self.assertRaises(AssertionError):
             appearance.summarize([], 30)
