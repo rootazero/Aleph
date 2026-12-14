@@ -1521,6 +1521,18 @@ impl ScopedToolService {
         let Some(rule) = self.confirmation_rule_for_descriptor(name, input, descriptor) else {
             return Ok(false);
         };
+        // The built-in switch asks once for the resolved target at commit.
+        // A generic prompt here would show the unresolved path and allow grants.
+        if crate::tools::directory_transition::is_switch(name, input)
+            && descriptor
+                .is_some_and(|d| matches!(d.source, crate::tools::service::ToolSource::Builtin))
+            && crate::approval::current_call_identity()
+                .as_ref()
+                .and_then(crate::tools::directory_transition::for_call)
+                .is_some()
+        {
+            return Ok(false);
+        }
         match &self.approval_requester {
             Some(requester) => {
                 // Which decision tiers this card may offer is derived HERE,

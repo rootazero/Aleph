@@ -7308,6 +7308,69 @@ mod r1a {
     }
 
     #[tokio::test]
+    async fn only_an_armed_builtin_switch_defers_ask_to_the_directory_card() {
+        use crate::extension::PermissionAction::{Ask, Deny};
+        use crate::tools::directory_transition::{self, DirectoryTurn};
+
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let name = "project_manage";
+        for (policy, action, armed, source, reaches_handler) in [
+            (Ask, "switch_directory", true, ToolSource::Builtin, true),
+            (Deny, "switch_directory", true, ToolSource::Builtin, false),
+            (Ask, "switch_directory", false, ToolSource::Builtin, false),
+            (Ask, "bind_workspace", true, ToolSource::Builtin, false),
+            (
+                Ask,
+                "switch_directory",
+                true,
+                ToolSource::Extension {
+                    plugin_id: "other".into(),
+                },
+                false,
+            ),
+        ] {
+            let registry = StdArc::new(ToolHandlerRegistry::new());
+            let calls = StdArc::new(AtomicUsize::new(0));
+            let entry = register(
+                &registry,
+                definition(name, source, false),
+                calls.clone(),
+                false,
+                false,
+            );
+            let context = turn_ctx("switch-approval");
+            let session = context.session_key.to_key_string();
+            let tools = service(
+                &registry,
+                projection(name, Some(&entry), "", StdArc::default(), false),
+            )
+            .with_turn_context(context)
+            .with_tool_permissions(perms(
+                crate::extension::PermissionAction::Allow,
+                &[(name, policy)],
+            ));
+            let turn =
+                DirectoryTurn::new(session.clone(), "/B".into(), |_| async { unreachable!() });
+            let id = identity("switch");
+            let args = json!({"action":action, "path":"/B"});
+            let result = directory_transition::scope(Some(turn), async {
+                if armed {
+                    directory_transition::arm(
+                        &session,
+                        id.clone(),
+                        &args,
+                        &CancellationToken::new(),
+                    );
+                }
+                with_call_identity(Some(id), tools.execute(name, args)).await
+            })
+            .await;
+            assert_eq!(result.is_ok(), reaches_handler, "{action}: {result:?}");
+            assert_eq!(calls.load(Ordering::SeqCst), usize::from(reaches_handler));
+        }
+    }
+
+    #[tokio::test]
     async fn canonical_code_worker_keeps_the_turn_and_workspace_after_admission() {
         struct ContextProbe(ToolDefinition);
 

@@ -668,6 +668,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                             &path,
                             binding.revision,
                             events.as_deref(),
+                            &cancel,
                         )
                         .await
                     },
