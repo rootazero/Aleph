@@ -1,6 +1,7 @@
 """Run synthetic session-plan controls against an isolated release Gateway."""
 
 import argparse
+import hashlib
 from collections import deque
 from contextlib import contextmanager, nullcontext
 import json
@@ -48,7 +49,32 @@ def parse_control(receipts, restored, before, after, injection, observed=None):
 
 
 @contextmanager
-def gateway(server, out, *, web=None, root=None):
+def profile(root=None):
+    directory = nullcontext(root) if root is not None else tempfile.TemporaryDirectory(prefix='qa-plan-')
+    from ipc_profile import ipc_tmpdir
+    with directory as folder, ipc_tmpdir(folder) as tmpdir:
+        yield Path(folder), tmpdir
+
+
+def stop_measured(process, path):
+    if process.poll() is not None:
+        raise RuntimeError('Core exited before measurement ended')
+    process.terminate()
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        pid, status, stats = os.wait4(process.pid, os.WNOHANG)
+        if pid:
+            process.returncode = os.waitstatus_to_exitcode(status)
+            unit = 1 if sys.platform == 'darwin' else 1024
+            path.write_text(json.dumps(dict(pid=pid, peak_rss_bytes=stats.ru_maxrss * unit,
+                                            exit_code=process.returncode)))
+            return
+        time.sleep(.02)
+    raise TimeoutError('Core shutdown')
+
+
+@contextmanager
+def gateway(server, out, *, web=None, root=None, measure_peak=False):
     from gateway_network_access import boot, native_endpoint
     from nsh_s2_shell.run import fixture_port, write_config
     from nsh_s3_chat.fixture_provider import install
@@ -60,9 +86,7 @@ def gateway(server, out, *, web=None, root=None):
         if 'scratchpad' in tools and script and 'QA_SESSION_PLAN' in json.dumps(messages):
             return script.popleft()
 
-    directory = nullcontext(root) if root is not None else tempfile.TemporaryDirectory(prefix='qa-plan-', dir='/tmp')
-    with directory as folder:
-        root = Path(folder)
+    with profile(root) as (root, tmpdir):
         home = root / 'home'
         home.mkdir(mode=0o700, exist_ok=True)
         port = fixture_port()
@@ -80,7 +104,7 @@ def gateway(server, out, *, web=None, root=None):
         provider.handle_error = report_error
         try:
             options = ('--desktop-shutdown-stdin', '--desktop-ipc-auto', '--desktop-local')
-            with boot(server, home, out, 'gateway', '--bind', '127.0.0.1', '--port', str(port), *options) as (process, log):
+            with boot(server, home, out, 'gateway', '--bind', '127.0.0.1', '--port', str(port), *options, tmpdir=tmpdir) as (process, log):
                 deadline = time.monotonic() + 60
                 while process.poll() is None and time.monotonic() < deadline:
                     try:
@@ -92,19 +116,27 @@ def gateway(server, out, *, web=None, root=None):
                     raise RuntimeError(f'Gateway not ready, see {log}')
                 endpoint = native_endpoint(server, home, process)
                 (root / 'endpoint').write_text(str(endpoint))
+                (out / 'pid').write_text(str(process.pid))
+                if sys.platform == 'darwin' and not endpoint.resolve().is_relative_to(tmpdir.resolve()):
+                    raise ValueError('IPC endpoint escaped its private directory')
                 yield f'ws://127.0.0.1:{port}/ws', root, script
+                if measure_peak and hasattr(os, 'wait4'):
+                    stop_measured(process, out / 'peak.json')
         finally:
             provider.shutdown()
             provider.server_close()
 
 
 
-def rpc(ws, method, params, request):
+def rpc(ws, method, params, request, *, sizes=None):
     ws.send(json.dumps(dict(jsonrpc='2.0', method=method, params=params, id=request)))
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
-        msg = json.loads(ws.recv(timeout=deadline - time.monotonic()))
+        raw = ws.recv(timeout=deadline - time.monotonic())
+        msg = json.loads(raw)
         if msg.get('id') == request:
+            if sizes is not None:
+                sizes.append(raw)
             if 'error' in msg:
                 raise RuntimeError(msg['error'])
             return msg['result']
@@ -119,7 +151,7 @@ def session(url):
         yield ws
 
 
-def turn(url, script, actions, marker, frames, key=None):
+def turn(url, script, actions, marker, frames, key=None, *, meta=None):
     with session(url) as ws:
         script.extend((f'qa_{marker}_{n}', 'scratchpad', action) for n, action in enumerate(actions))
         params = dict(message=f'QA_SESSION_PLAN {marker}', stream=True, mode='work')
@@ -140,6 +172,8 @@ def turn(url, script, actions, marker, frames, key=None):
             if method == 'stream.tool_start' and p.get('tool_name') == 'scratchpad':
                 started[p['tool_id']] = at
             if method == 'stream.tool_end' and p['tool_id'] in started:
+                if meta is not None:
+                    meta.update(run_id=sent['run_id'], tool_id=p['tool_id'])
                 result = p['result']
                 output = result
                 if result.get('success') and not result['output'].startswith('[Full output persisted:'):
@@ -159,43 +193,86 @@ def history(url, key):
         return rpc(ws, 'chat.history', {'session_key': key}, 2).get('plan')
 
 
-def write_samples(fixture, trials, *, only=None, restore=False):
+def verify_plan(expected, actual):
+    if expected != actual:
+        raise ValueError('Plan differs from the scripted objective, completion, numbers or items')
+
+
+def sample_input(case, workload):
+    plan = snapshots()[case]
+    action = dict(action='set_plan', value=plan['objective'],
+                  items=[dict(text=i['text'], status=i['status']) for i in plan['items']])
+    prefix = None if workload == 'first' else action.copy()
+    if workload == 'changed':
+        prefix['value'] = 'QB objective'
+    elif workload == 'clear':
+        action, plan = dict(action='clear'), snapshots()['0']
+    elif workload not in ('identical', 'first'):
+        raise ValueError(workload)
+    if not plan['objective']:
+        del plan['objective']
+    digest = hashlib.sha256(json.dumps([prefix, action], sort_keys=True).encode()).hexdigest()
+    return prefix, action, plan, digest
+
+
+def write_samples(fixture, trials, *, only=None, restore=False, workload='first', recovery='legacy', offset=0):
+    if recovery not in ('legacy', 'first_read') or (recovery == 'first_read' and not restore):
+        raise ValueError(recovery)
     url, _, script = fixture
-    for case, plan in snapshots().items():
-        if only is not None and case != only:
-            continue
-        expected = [{'text': i['text'], 'status': i['status']} for i in plan['items']]
-        action = dict(action='set_plan', items=expected, value=plan['objective'])
-        for trial in range(trials):
+    for case in ([only] if only else snapshots()):
+        prefix, action, expected, digest = sample_input(case, workload)
+        visible = None if not expected['items'] and not expected.get('objective') else expected
+        for trial in range(offset, offset + trials):
+            meta = dict(case=case, trial=trial, digest=digest, workload=workload, recovery=recovery,
+                        history_calls=0, spill=False)
+            elapsed, size, error, key, stamp = None, 0, None, None, None
             start = time.monotonic_ns()
-            elapsed, size, error = None, 0, None
             try:
-                key, results = turn(url, script, [action], f'{case}_{trial}', None)
+                if prefix:
+                    key, seed = turn(url, script, [prefix], f'seed_{case}_{trial}', None)
+                    if not seed[0][0].get('success'):
+                        raise ValueError('Seed write failed')
+                actual, results = turn(url, script, [action], f'{case}_{trial}', None, key, meta=meta)
+                if key and actual != key:
+                    raise ValueError('Session changed during edit')
+                key = meta['session'] = actual
                 receipt, elapsed, size = results[0]
                 if not receipt.get('success'):
                     raise ValueError(receipt.get('error', 'Rejected tool call'))
-                snapshot = receipt.get('snapshot')
-                if snapshot is None and receipt.get('output', '').startswith('[Full output persisted:'):
-                    snapshot = history(url, key)
-                items = [{'text': i['text'], 'status': i['status']} for i in snapshot['items']]
-                if items != expected or snapshot.get('objective') != plan['objective']:
-                    raise ValueError('Committed snapshot differs from scripted input')
+                meta['spill'] = receipt.get('output', '').startswith('[Full output persisted:')
+                if not meta['spill']:
+                    verify_plan(None if workload == 'clear' else expected, receipt.get('snapshot'))
+                    stamp = receipt.get('plan_stamp')
+                elif recovery == 'legacy':
+                    meta['history_calls'] += 1
+                    with session(url) as ws:
+                        before = rpc(ws, 'chat.history', {'session_key': key}, 2)
+                    verify_plan(visible, before['plan'])
+                    stamp = before['plan_stamp']
             except Exception as exc:
                 error = f'{type(exc).__name__}: {exc}'
                 script.clear()
-            yield dict(case=case, phase='write_receipt', trial=trial, elapsed_ns=elapsed or time.monotonic_ns() - start,
+            yield dict(meta, phase='write_receipt', elapsed_ns=elapsed or time.monotonic_ns() - start,
                        wire_bytes=size, error=error)
             if restore:
+                sizes = []
                 start = time.monotonic_ns()
                 if not error:
                     try:
-                        loaded = history(url, key)
-                        if loaded != (snapshot if expected or plan['objective'] else None):
-                            raise ValueError('Restored plan differs from receipt')
+                        meta['history_calls'] += 1
+                        with session(url) as ws:
+                            loaded = rpc(ws, 'chat.history', {'session_key': key}, 2, sizes=sizes)
+                        verify_plan(visible, loaded['plan'])
+                        if stamp and stamp != loaded['plan_stamp']:
+                            raise ValueError('Stamp mismatch on reconnect')
+                        meta['stamp'] = loaded['plan_stamp']
+                        revision = '2' if workload in ('clear', 'changed') else '1'
+                        if meta['stamp']['revision'] != revision or not meta['stamp']['instance_id']:
+                            raise ValueError('Wrong revision for scripted session')
                     except Exception as exc:
                         error = f'{type(exc).__name__}: {exc}'
-                yield dict(case=case, phase='reconnect_history', trial=trial,
-                           elapsed_ns=time.monotonic_ns() - start, wire_bytes=0, error=error)
+                yield dict(meta, phase='reconnect_history', elapsed_ns=time.monotonic_ns() - start,
+                           wire_bytes=sum(len(raw.encode()) for raw in sizes), error=error)
 
 
 def control(server, out):

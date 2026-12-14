@@ -195,9 +195,9 @@ def desktop_profile(output, reply, *, web=False, cron=False):
 
 
 @contextmanager
-def start_desktop(server, home, output, observe=None, *, name='desktop'):
+def start_desktop(server, home, output, observe=None, *, name='desktop', tmpdir=None):
     with boot(server, home, output, name, '--desktop-ipc-auto', '--desktop-local',
-              '--desktop-shutdown-stdin') as (process, _):
+              '--desktop-shutdown-stdin', tmpdir=tmpdir) as (process, _):
         try:
             endpoint = native_endpoint(server, home, process)
             with desktop_rpc(endpoint, name='auto-mode-qa', observe_event=observe) as call:
