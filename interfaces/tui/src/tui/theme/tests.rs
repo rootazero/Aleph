@@ -208,6 +208,18 @@ fn boot_falls_through_invalid_choices_and_collects_warnings() {
 }
 
 #[test]
+fn valid_legacy_theme_survives_a_failed_migration() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("tui-theme"), "jade").unwrap();
+    fs::create_dir_all(root.path().join("appearance/tui.lock")).unwrap();
+    let mut warnings = Vec::new();
+    let saved = stored_theme(root.path(), &mut warnings).unwrap();
+    assert_eq!(saved.theme.as_deref(), Some("jade"));
+    assert_eq!(warnings.len(), 1);
+    assert!(!root.path().join("appearance/tui.json").exists());
+}
+
+#[test]
 fn remembering_and_reloading_a_community_theme_only_touches_owned_root() {
     let root = tempfile::tempdir().unwrap();
     custom(
@@ -218,12 +230,15 @@ fn remembering_and_reloading_a_community_theme_only_touches_owned_root() {
     let legacy = root.path().join("tui-theme");
     fs::write(&legacy, "tide").unwrap();
     assert_eq!(
-        stored_theme(root.path()).unwrap().theme.as_deref(),
+        stored_theme(root.path(), &mut Vec::new())
+            .unwrap()
+            .theme
+            .as_deref(),
         Some("tide")
     );
     let file = remember_theme_at(root.path(), "linen", true).unwrap();
     assert_eq!(file, root.path().join("appearance/tui.json"));
-    let stored = stored_theme(root.path()).unwrap();
+    let stored = stored_theme(root.path(), &mut Vec::new()).unwrap();
     assert_eq!(
         boot_at(root.path(), None, stored.theme.as_deref(), true)
             .palette
@@ -233,7 +248,10 @@ fn remembering_and_reloading_a_community_theme_only_touches_owned_root() {
     remember_theme_at(root.path(), "light", true).unwrap();
     assert!(remember_theme_at(root.path(), "../bad", true).is_err());
     assert_eq!(
-        stored_theme(root.path()).unwrap().theme.as_deref(),
+        stored_theme(root.path(), &mut Vec::new())
+            .unwrap()
+            .theme
+            .as_deref(),
         Some("light")
     );
     assert_eq!(fs::read_to_string(legacy).unwrap(), "tide");

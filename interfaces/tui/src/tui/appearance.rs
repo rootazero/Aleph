@@ -8,7 +8,62 @@ use shared_ui_logic::prefs::{
     config::{parse_config, ConfigCommand, Edit, Surface},
     store::{AppearanceStore, Change, Snapshot, Subscription},
 };
+use std::{collections::VecDeque, future::Future, pin::Pin};
 use tokio::sync::mpsc;
+
+type Reply = Result<(Surface, String, Snapshot, bool), String>;
+type Pending<'a> = Pin<Box<dyn Future<Output = Reply> + Send + 'a>>;
+
+/// Poll only the first job. Other terminal and Gateway events remain responsive.
+#[derive(Default)]
+pub(super) struct Commands<'a>(VecDeque<Pending<'a>>);
+
+impl<'a> Commands<'a> {
+    pub(super) fn submit(
+        &mut self,
+        client: &'a AlephClient,
+        session: &str,
+        input: &str,
+    ) -> Result<(), String> {
+        if self.0.len() >= 8 {
+            return Err("Appearance commands busy, try again shortly".into());
+        }
+        use ConfigCommand::*;
+        let cmd = parse_config(input)
+            .ok_or("Expected a single-line /config command")?
+            .map_err(|e| e.to_string())?;
+        let target = match cmd {
+            Query { target, .. } | Edit { target, .. } => target,
+            _ => Surface::Tui,
+        };
+        // Pin the submitting connection before the queue can yield to a reconnect.
+        let verify = (target == Surface::Desktop || matches!(cmd, List))
+            .then(|| AppearanceScope::verify_desktop(client));
+        let host = terminal_font::for_session(session);
+        self.0.push_back(Box::pin(async move {
+            let scope = match verify {
+                Some(check) => check.await,
+                None => AppearanceScope::default(),
+            };
+            let (message, value, explicit) = tokio::task::spawn_blocking(move || {
+                let store = AppearanceStore::local().map_err(|e| e.to_string())?;
+                execute_local(&store, &host, &scope, target, cmd)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            Ok((target, message, value, explicit))
+        }));
+        Ok(())
+    }
+    pub(super) async fn next(&mut self) -> Reply {
+        let Some(job) = self.0.front_mut() else {
+            return std::future::pending().await;
+        };
+        let result = job.await;
+        self.0.pop_front();
+        result
+    }
+}
 
 pub(super) struct Appearance {
     revision: u64,
@@ -69,45 +124,16 @@ impl Appearance {
             }
         }
     }
-    pub(super) async fn run(&mut self, state: &mut AppState, client: &AlephClient, input: &str) {
-        let result = self.execute(state, client, input).await;
-        state.add_system_message(result.unwrap_or_else(|e| format!("/config: {e}")));
-    }
-    async fn execute(
-        &mut self,
-        state: &mut AppState,
-        client: &AlephClient,
-        input: &str,
-    ) -> Result<String, String> {
-        use ConfigCommand::*;
-        let cmd = parse_config(input)
-            .ok_or("Expected a single-line /config command")?
-            .map_err(|e| e.to_string())?;
-        let target = match cmd {
-            Query { target, .. } | Edit { target, .. } => target,
-            _ => Surface::Tui,
+    pub(super) fn finish(&mut self, state: &mut AppState, reply: Reply) {
+        let message = match reply {
+            Ok((Surface::Tui, message, value, explicit)) => {
+                self.apply(state, &value, explicit);
+                format!("{message} · active theme {}", theme::current_theme_name())
+            }
+            Ok((Surface::Desktop, message, ..)) => message,
+            Err(e) => format!("/config: {e}"),
         };
-        let scope = if target == Surface::Desktop || matches!(cmd, List) {
-            AppearanceScope::verify_desktop(client).await
-        } else {
-            AppearanceScope::default()
-        };
-        let host = terminal_font::for_session(&state.session_key);
-        let (message, value, explicit) = tokio::task::spawn_blocking(move || {
-            let store = AppearanceStore::local().map_err(|e| e.to_string())?;
-            execute_local(&store, &host, &scope, target, cmd)
-        })
-        .await
-        .map_err(|e| e.to_string())??;
-        if target == Surface::Tui {
-            self.apply(state, &value, explicit);
-            Ok(format!(
-                "{message} · active theme {}",
-                theme::current_theme_name()
-            ))
-        } else {
-            Ok(message)
-        }
+        state.add_system_message(message);
     }
 }
 
@@ -182,6 +208,24 @@ fn execute_local(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn appearance_command_survives_an_interleaved_terminal_event() {
+        let mut queue = Commands::default();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        queue
+            .0
+            .push_back(Box::pin(async move { Err(rx.await.unwrap()) }));
+        queue.0.push_back(Box::pin(async { Err("second".into()) }));
+        tokio::select! {
+            biased;
+            _ = queue.next() => panic!("pending command must not bypass the first job"),
+            _ = tokio::task::yield_now() => (),
+        }
+        tx.send("first".into()).unwrap();
+        assert_eq!(queue.next().await.unwrap_err(), "first");
+        assert_eq!(queue.next().await.unwrap_err(), "second");
+    }
+
     #[test]
     fn appearance_config_is_local_and_denies_a_peer_without_proof() {
         let home = tempfile::tempdir().unwrap();

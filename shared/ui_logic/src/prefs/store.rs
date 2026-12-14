@@ -262,7 +262,23 @@ impl AppearanceStore {
             .read(true)
             .write(true)
             .open(path.with_extension("lock"))?;
-        lock.lock()?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(fs::TryLockError::Error(error)) => return Err(error),
+                Err(fs::TryLockError::WouldBlock) => {
+                    check()?;
+                    if std::time::Instant::now() >= deadline {
+                        return Err(io::Error::new(
+                            io::ErrorKind::WouldBlock,
+                            "Appearance is being saved in another window. Retry shortly.",
+                        ));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+        }
         check()?;
         let old = self.read(target)?;
         let mut next = old.clone();
@@ -334,6 +350,26 @@ mod store_contract {
     use super::*;
     use std::{sync::mpsc, time::Duration};
     use Surface::*;
+
+    #[test]
+    fn busy_writer_never_blocks_another_window_indefinitely() {
+        let root = tempfile::tempdir().unwrap();
+        let store = AppearanceStore::new(root.path().into());
+        fs::create_dir(root.path().join("appearance")).unwrap();
+        let lock = fs::File::create(store.path(Tui).with_extension("lock")).unwrap();
+        lock.lock().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = store.update(Tui, Change::Edit(Edit::ResetFont), || true);
+            let _ = tx.send(result);
+        });
+        let error = rx
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert!(!root.path().join("appearance/tui.json").exists());
+    }
 
     #[test]
     fn reset_before_import_and_noop() {
