@@ -58,6 +58,11 @@ fn agent_run_request(state: &AppState, message: &str) -> AgentRunRequest {
         // tells us its canonical spelling, rather than us inventing one it
         // cannot parse.
         session_key: (!state.session_key.is_empty()).then(|| state.session_key.clone()),
+        initial_directory: state
+            .directory
+            .draft()
+            .filter(|_| state.session_key.is_empty())
+            .map(str::to_owned),
         // This client is listening for interactive events on the same Gateway.
         // Without a channel, Core correctly treats the turn as unreachable.
         channel: Some("cli:tui".into()),
@@ -116,29 +121,14 @@ pub(super) async fn send_to_agent(
     let session_key_before_send = state.session_key.clone();
     let generation_before_send = state.transcript_generation;
     let request = agent_run_request(state, message);
-    let result = if let Some(path) = state
-        .directory
-        .draft()
-        .filter(|_| request.session_key.is_none())
-    {
-        #[derive(serde::Serialize)]
-        struct FirstSend<'a> {
-            #[serde(flatten)]
-            request: AgentRunRequest,
-            initial_directory: &'a str,
-        }
-        client
-            .call::<_, AgentRunAccepted>(
-                "chat.send",
-                Some(FirstSend {
-                    request,
-                    initial_directory: path,
-                }),
-            )
-            .await
+    let method = if request.initial_directory.is_some() {
+        "chat.send"
     } else {
-        client.call("agent.run", Some(request)).await
+        "agent.run"
     };
+    let result = client
+        .call::<_, AgentRunAccepted>(method, Some(request))
+        .await;
     match result {
         Ok(accepted) => {
             // The key in this reply is the one the gateway ROUTED to, resolved
