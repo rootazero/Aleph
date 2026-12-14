@@ -726,7 +726,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         }
         let cwd = directory.selection.cwd.clone();
         let workspace = crate::sandbox::context::ExecWorkspace::Directory(cwd.clone());
-        let fs = crate::tools::fs_scope::FsScope::workspace(cwd.join("output/documents"));
+        let fs = crate::tools::fs_scope::FsScope::for_run(&cwd, true);
         let mut next = request.clone();
         next.attachments.clear();
         next.max_iterations_override = transition.remaining_iterations;

@@ -762,8 +762,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // an outer scope's project into a non-project agent.
         //
         // Alongside it, publish the per-run `FsScope` carrying this run's
-        // workspace artifact dir (`<workspace>/output/documents`, the same
-        // value `ToolContext::from_workspace` derives). File tools prefer the
+        // selected directory or legacy artifact dir. File tools prefer the
         // task-local over the shared `ToolContextHandle`, so a concurrent run
         // rewriting the handle mid-run no longer redirects THIS run's
         // relative-path writes into the other run's workspace. The same
@@ -788,7 +787,12 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             }
             crate::sandbox::context::ExecWorkspace::Directory(_)
             | crate::sandbox::context::ExecWorkspace::UnverifiedDirectory(_) => {
-                crate::tools::fs_scope::FsScope::workspace(scope_workspace.join("output/documents"))
+                crate::tools::fs_scope::FsScope::for_run(
+                    &scope_workspace,
+                    directory
+                        .as_ref()
+                        .is_some_and(|binding| binding.selection.is_some()),
+                )
             }
         };
         // Publish the active agent id as a task-local for the whole run so
