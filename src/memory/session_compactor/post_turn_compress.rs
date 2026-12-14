@@ -96,7 +96,10 @@ impl SessionCompactor {
         let ratio = self.config.token_estimate_ratio;
 
         let pairs = crate::memory::project_scope::history::pairs(
-            agent.session_store().as_ref(), session_key, &agent_id, None,
+            agent.session_store().as_ref(),
+            session_key,
+            &agent_id,
+            None,
         )
         .await
         .map_err(|error| AlephError::other(format!("compaction history: {error}")))?;
