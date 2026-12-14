@@ -1,6 +1,6 @@
 # Desktop 与 TUI 独立外观 / Independent Desktop and TUI appearance
 
-2026-12-14 · `dc13659a00` · 设计待确认 / Proposed design
+2026-12-14 · `dc13659a00` · 已确认 / Approved design
 
 ## 意图与范围 / Intent and scope
 

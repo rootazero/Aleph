@@ -56,7 +56,7 @@ A throwaway Web bundle omitted the pending-save notice. Against the unmodified b
 
 - 在 `dc13659a00..f01e54e572` 对 `interfaces`、`shared` 和 `desktop` 的 39 个变更文件计数，含测试和构建清单。Git 对象中换行数 44,500 → 47,422，新增 3,753、删除 831，未减半。原 TUI 调色板读取迁入共享 Rust，Panel 设置和命令复用同一偏好模型。 / Across the same 39 changed paths including tests and manifests, tracked lines rose from 44,500 to 47,422 (+3,753 / −831). The code was not halved. TUI palette loading moved into shared Rust. Panel settings and commands share the preference model.
 - Rust 共享偏好 34 项通过、1 项忽略，原生存储 7 项，TUI 650 项和集成 8 项通过、2 项忽略。Panel Rust 30 项、原生外观宿主 2 项、Web 宿主 54 项、TSX 外观 15 项和回放夹具 Python 10 项、Node 2 项通过。 / Passed 34 shared preference tests (one ignored), 7 store, 650 TUI plus 8 integration (two ignored), 30 Rust Panel, 2 native appearance, 54 Web host, 15 targeted TSX, 10 Python and 2 Node driver tests.
-- 中间版本 `bfb6d5af5b` 的 Panel 全套测试为 705/711。外观与 Agent 设置用例后续单独通过。Gateway 记忆、桌面会话选项和两项输入框菜单在改动前也失败。未取得最终分支全套通过的证据。 / An intermediate full Panel run passed 705/711. The appearance and Agent settings cases passed targeted reruns. Four failures also occurred on the baseline (Gateway memory, desktop session options and two composer menu cases). There is no final full-suite pass.
+- 中间版本 `bfb6d5af5b` 的 Panel 全套测试为 705/711。外观与 Agent 设置用例后续单独通过。最终复测的 Gateway 记忆、桌面会话选项和两项输入框菜单仍失败，逐项对照基线，失败断言一致。未取得最终分支全套通过的证据。 / An intermediate full Panel run passed 705/711. The appearance and Agent settings cases passed targeted reruns. Four targeted reruns failed with the same assertions as the baseline (Gateway memory, desktop session options and two composer menu cases). There is no final full-suite pass.
 
 [运行说明 / Driver usage](../../../qa/nsh_prefs/README.md) · [控制台 / Console](../../../qa/nsh_prefs/console_font.py) · [Web](../../../qa/nsh_prefs/web-prefs.cjs) · [Windows](../../../qa/nsh_prefs/windows-settings.py)
 
@@ -67,4 +67,4 @@ A throwaway Web bundle omitted the pending-save notice. Against the unmodified b
 | 两轮原始数据 / Raw measurements | `{base-remote4,bench-final,fixed-new,fixed-old}/report.json` |
 | 功能、截图与传输 / Functional replay, screenshots and transports | `verify-final/report.json`, `verify-final/{desktop,web}/`, `base-test1/desktop/gateway.log` |
 | 控制台与退出 / Console and exit | `{console-old,console-new}/console.json`, `console-new/outcomes.json` |
-| 测试和实验 / Tests and experiment | `review-full.log`, `host-final.log`, `header-green.log`, `{patch1,normal1}/web/web-report.json` |
+| 测试和实验 / Tests and experiment | `fresh-core.log`, `prior-four.log`, `review-full.log`, `host-final.log`, `header-green.log`, `{patch1,normal1}/web/web-report.json` |
