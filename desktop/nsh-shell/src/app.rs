@@ -229,17 +229,14 @@ fn window_content(
     ))]
     crate::panel_surface::install_local_service(switch.service.clone());
     let window = current_window();
+    let observed = window.clone();
+    let visibility =
+        crate::shell_operator::menu_visibility(move || observed.state().map(|state| state.visible));
     #[cfg(feature = "tsx-panel")]
     if crate::panel_surface::registered() {
-        let observed_window = window.clone();
-        let last_visible = Cell::new(None);
-        // Native window visibility can also change outside the shell's show action.
         nsh_core::element::effect(move || {
-            if let Some(state) = observed_window.state() {
-                let visible = Some(state.visible);
-                if last_visible.replace(visible) != visible {
-                    crate::panel_surface::set_voice_visible(state.visible);
-                }
+            if let Some(visible) = visibility.get() {
+                crate::panel_surface::set_voice_visible(visible);
             }
         });
     }
@@ -248,7 +245,7 @@ fn window_content(
     let closing = offers.clone();
     let hide_window = window.clone();
     let hide = move || {
-        crate::shell_operator::active_menu(&mut closing.borrow_mut(), false, false);
+        crate::shell_operator::active_menu(&mut closing.borrow_mut(), false, Some(false));
         #[cfg(feature = "tsx-panel")]
         crate::panel_surface::set_voice_visible(false);
         hide_window.hide();
@@ -398,7 +395,7 @@ fn window_content(
                     target: ConnectionTarget::Local
                 }
         );
-        let visible = authority_window.state().is_some_and(|state| state.visible);
+        let visible = visibility.get();
         if !crate::shell_operator::active_menu(&mut offers.borrow_mut(), local, visible) {
             install_menus(None);
             return;
