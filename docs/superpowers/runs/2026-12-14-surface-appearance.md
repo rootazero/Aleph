@@ -1,5 +1,7 @@
 # Desktop 与 TUI 独立外观实测 / Desktop and TUI appearance verification
 
+[后续平台复测](2026-12-14-surface-platforms.md)更新了 Linux 字体别名、Windows DirectWrite、两端退出行为和验证范围。下文保留首轮结果。 / [Platform follow-up](2026-12-14-surface-platforms.md) covers font aliases, DirectWrite and idle exit. The initial measurements below are preserved.
+
 2026-12-14 · Linux x86_64 · Rust 1.99.1 · NSH 0.8.0 · `73d303f437` → `b9baab4ca3` · QA `4070d9de23`
 
 系统字体和字号分别作为两端的默认值。Desktop 可用设置页或单行 `/config`。独立 TUI 字体只通过命令设置，主题保留 `/theme`。原生跨端操作要求同机连接证明。浏览器只改当前来源。主题计算中位耗时缩短至基线的 20.75%。100 倍与生产代码减半均未达到。
