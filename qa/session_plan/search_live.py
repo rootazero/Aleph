@@ -33,6 +33,14 @@ def inputs(workload):
     return prefix, action, plan
 
 
+def check_workload(row):
+    if row['provider_turns'] != row['vetoes'] + 2:
+        raise ValueError(f'Inconsistent provider and verifier counts: {row}')
+    # Keep benchmark workloads matched even when the first hit is correct.
+    if (row['provider_turns'], row['vetoes'], row['reason']) != (14, 12, 'verifier_veto'):
+        raise ValueError(f'Search workload drift: {row}')
+
+
 class Barrier:
     def __init__(self, marker, action, query):
         self.marker = marker
@@ -43,7 +51,8 @@ class Barrier:
 
     def __call__(self, messages, tools):
         # Background title requests include the user marker but have no tools.
-        if not tools or self.marker not in json.dumps(messages):
+        if not {'scratchpad', 'ctx_search'}.intersection(tools) or (
+                'QA_SESSION_PLAN ' + self.marker not in json.dumps(messages)):
             return None
         self.turns += 1
         if self.turns > 2:
@@ -110,8 +119,7 @@ class Barrier:
             elif method == 'stream.run_complete':
                 row['complete_ns'] = now
                 row.update(provider_turns=self.turns, vetoes=vetoes, reason=p['summary']['terminate_reason'])
-                if (len(results) != 2 or p['summary']['tool_calls'] != 2 or 'error' in row
-                        or (self.turns, vetoes, row['reason']) != (14, 12, 'verifier_veto')):
+                if len(results) != 2 or p['summary']['tool_calls'] != 2 or 'error' in row:
                     raise ValueError(f'Incomplete fixture: {self.turns} turns {row}')
                 return sent, results, p['summary']
         raise TimeoutError(self.marker)
@@ -173,7 +181,9 @@ def first_hit(fixture, case):
     verify_results(result, query, source, bodies, row)
     row['source'] = next((label for ranks in row['ranks'].values() for label, _ in ranks if label == source), None)
     validate_hit(row, key, sent['run_id'], source)
-    row.update(first_query=row['hit_ns'] - row['receipt_ns'], submit_to_hit=row['hit_ns'] - row['submit_ns'])
+    row.update(first_query=row['hit_ns'] - row['receipt_ns'], submit_to_hit=row['hit_ns'] - row['submit_ns'],
+               search_tool_ns=row['hit_ns'] - row['start_ns'])
+    check_workload(row)
     return row
 
 

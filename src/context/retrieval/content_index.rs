@@ -1037,7 +1037,11 @@ mod tests {
                 .unwrap();
         }
         let remaining = limit - sources * padding.chars().count();
-        let exact = "q".repeat(remaining);
+        // A multibyte suffix distinguishes UTF-8 byte charging on the new
+        // body from SQLite character charging on the other sources.
+        let exact = format!("{}汉", "q".repeat(remaining - "汉".len()));
+        assert_eq!(exact.len(), remaining);
+        assert!((exact.chars().count() + 1) < remaining);
         replace(&exact).unwrap();
         assert!(matches!(
             replace(&format!("{exact}q")),
