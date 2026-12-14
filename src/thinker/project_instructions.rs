@@ -32,7 +32,9 @@
 //! files, so the loader naturally yields nothing there — project instructions
 //! only appear when the user explicitly picks a project folder.
 
+use same_file::Handle;
 use std::collections::HashSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::thinker::prompt_budget::truncate_with_head_tail;
@@ -58,35 +60,91 @@ const FAMILIES: &[&[&str]] = &[
     &["AGENT.md", "agent.md"],
 ];
 
-fn layer_files(layer: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let mut rules = Vec::new();
-    for directory in std::iter::once(layer.to_owned())
-        .chain(PROJECT_RESOURCE_DIRS.iter().map(|name| layer.join(name)))
-    {
-        if directory != layer
-            && !directory
-                .canonicalize()
-                .is_ok_and(|resolved| resolved == directory)
+#[derive(Default)]
+struct Instructions {
+    files: Vec<PathBuf>,
+    excluded: HashSet<Handle>,
+    seen: HashSet<Handle>,
+    active: Vec<Handle>,
+}
+
+impl Instructions {
+    fn add_layer(&mut self, layer: &Path, layers: &[PathBuf]) {
+        let mut priority = [usize::MAX; FAMILIES.len()];
+        let mut candidates = Vec::new();
+        let mut rules = Vec::new();
+        for directory in std::iter::once(layer.to_owned())
+            .chain(PROJECT_RESOURCE_DIRS.iter().map(|name| layer.join(name)))
         {
-            continue;
-        }
-        for family in FAMILIES {
-            if let Some(path) = family
-                .iter()
-                .map(|name| directory.join(name))
-                .find(|path| path.is_file())
+            if directory != layer
+                && !directory
+                    .canonicalize()
+                    .is_ok_and(|resolved| resolved == directory)
             {
-                files.push(path);
+                continue;
+            }
+            for (family, names) in FAMILIES.iter().enumerate() {
+                for (rank, name) in names.iter().enumerate() {
+                    let path = directory.join(name);
+                    if !path
+                        .canonicalize()
+                        .is_ok_and(|file| allowed_file(&file, layers) && file.is_file())
+                    {
+                        continue;
+                    }
+                    priority[family] = priority[family].min(rank);
+                    candidates.push((family, rank, path));
+                }
+            }
+            let rule_dir = directory.join("rules");
+            if directory != layer && resolve_project_resource_dir(layer, &rule_dir).is_some() {
+                rules.extend(glob_rule_files(&rule_dir));
             }
         }
-        let rule_dir = directory.join("rules");
-        if directory != layer && resolve_project_resource_dir(layer, &rule_dir).is_some() {
-            rules.extend(glob_rule_files(&rule_dir));
+        let first = self.files.len();
+        for (family, rank, path) in candidates {
+            if rank == priority[family] {
+                self.files.push(path);
+            } else if let Ok(id) = Handle::from_path(path) {
+                self.excluded.insert(id);
+            }
         }
+        // A lower-priority spelling can name the winning file on a
+        // case-insensitive volume or via a hard link.
+        if !self.excluded.is_empty() {
+            for path in self.files.iter().skip(first) {
+                if let Ok(id) = Handle::from_path(path) {
+                    self.excluded.remove(&id);
+                }
+            }
+        }
+        self.files.extend(rules);
     }
-    files.extend(rules);
-    files
+
+    fn expand(
+        &mut self,
+        file: &Path,
+        layers: &[PathBuf],
+        depth: usize,
+    ) -> Result<String, &'static str> {
+        let id = Handle::from_path(file).map_err(|_| "not found")?;
+        if self.active.contains(&id) {
+            return Err("skipped (cycle)");
+        }
+        if self.seen.contains(&id) || self.excluded.contains(&id) {
+            return Err("skipped");
+        }
+        let mut content = String::new();
+        id.as_file()
+            .read_to_string(&mut content)
+            .map_err(|_| "not found")?;
+        self.active.push(id);
+        let expanded = expand_imports(&content, file.parent().unwrap_or(file), layers, self, depth);
+        if let Some(id) = self.active.pop() {
+            self.seen.insert(id);
+        }
+        Ok(expanded)
+    }
 }
 
 /// An import may reference another authorized layer or its instruction
@@ -164,58 +222,40 @@ fn discover_in_layers(root: &Path, workspace: &Path) -> Vec<ProjectInstructionFi
 
     let mut out = Vec::new();
     let mut total = 0usize;
-    let mut seen = HashSet::new();
-
+    let mut instructions = Instructions::default();
     for dir in &dirs {
-        for path in layer_files(dir) {
-            if total >= TOTAL_MAX_CHARS {
-                return out;
-            }
-            let Ok(canonical) = path.canonicalize() else {
-                continue;
-            };
-            if !allowed_file(&canonical, &dirs) || !canonical.is_file() {
-                continue;
-            }
-            let Ok(identity) = same_file::Handle::from_path(&canonical) else {
-                continue;
-            };
-            if !seen.insert(identity) {
-                continue;
-            }
-            let raw = match std::fs::read_to_string(&canonical) {
-                Ok(c) => c,
-                Err(_) => continue,
-            };
-            if raw.trim().is_empty() {
-                continue;
-            }
-
-            // Inline `@import` directives relative to this file's own directory,
-            // bounded by the admitted layers. Seed `visited` with this file so
-            // a self-import is caught as a cycle.
-            let file_dir = path.parent().map_or_else(|| dir.clone(), Path::to_path_buf);
-            let mut visited = HashSet::new();
-            visited.insert(canonical);
-            let expanded = expand_imports(&raw, &file_dir, &dirs, &mut visited, 0);
-            if expanded.trim().is_empty() {
-                continue;
-            }
-
-            let budget = PER_FILE_MAX_CHARS.min(TOTAL_MAX_CHARS - total);
-            let capped = if expanded.chars().count() > budget {
-                truncate_with_head_tail(&expanded, budget, 0.7, 0.2)
-            } else {
-                expanded
-            };
-            total += capped.chars().count();
-
-            out.push(ProjectInstructionFile {
-                label: relative_label(&path, workspace),
-                path,
-                content: capped,
-            });
+        instructions.add_layer(dir, &dirs);
+    }
+    for path in std::mem::take(&mut instructions.files) {
+        if total >= TOTAL_MAX_CHARS {
+            return out;
         }
+        let Ok(canonical) = path.canonicalize() else {
+            continue;
+        };
+        if !allowed_file(&canonical, &dirs) || !canonical.is_file() {
+            continue;
+        }
+        let Ok(expanded) = instructions.expand(&canonical, &dirs, 0) else {
+            continue;
+        };
+        if expanded.trim().is_empty() {
+            continue;
+        }
+
+        let budget = PER_FILE_MAX_CHARS.min(TOTAL_MAX_CHARS - total);
+        let capped = if expanded.chars().count() > budget {
+            truncate_with_head_tail(&expanded, budget, 0.7, 0.2)
+        } else {
+            expanded
+        };
+        total += capped.chars().count();
+
+        out.push(ProjectInstructionFile {
+            label: relative_label(&path, workspace),
+            path,
+            content: capped,
+        });
     }
 
     out
@@ -266,7 +306,7 @@ fn expand_imports(
     content: &str,
     file_dir: &Path,
     boundary: &[PathBuf],
-    visited: &mut HashSet<PathBuf>,
+    visited: &mut Instructions,
     depth: usize,
 ) -> String {
     if depth >= MAX_IMPORT_DEPTH || !content.contains('@') {
@@ -305,7 +345,7 @@ fn expand_line(
     line: &str,
     file_dir: &Path,
     boundary: &[PathBuf],
-    visited: &mut HashSet<PathBuf>,
+    visited: &mut Instructions,
     depth: usize,
 ) -> String {
     let chars: Vec<char> = line.chars().collect();
@@ -364,7 +404,7 @@ fn resolve_import_token(
     token: &str,
     file_dir: &Path,
     boundary: &[PathBuf],
-    visited: &mut HashSet<PathBuf>,
+    visited: &mut Instructions,
     depth: usize,
 ) -> String {
     // `~`-relative paths always resolve to $HOME, outside the workspace subtree.
@@ -385,19 +425,9 @@ fn resolve_import_token(
     if !allowed_file(&canonical, boundary) || !canonical.is_file() {
         return format!("<!-- import skipped (outside workspace): {token} -->");
     }
-    // Cycle / already-imported guard: visited is seeded with the root file and
-    // accumulates across the whole expansion of one top-level file.
-    if !visited.insert(canonical.clone()) {
-        return format!("<!-- import skipped (cycle): {token} -->");
-    }
-    let content = match std::fs::read_to_string(&canonical) {
-        Ok(c) => c,
-        Err(_) => return format!("<!-- import not found: {token} -->"),
-    };
-    let child_dir = canonical
-        .parent()
-        .map_or_else(|| file_dir.to_path_buf(), Path::to_path_buf);
-    expand_imports(&content, &child_dir, boundary, visited, depth + 1)
+    visited
+        .expand(&canonical, boundary, depth + 1)
+        .unwrap_or_else(|reason| format!("<!-- import {reason}: {token} -->"))
 }
 
 #[cfg(test)]
