@@ -389,6 +389,12 @@ The reviewer examined the six commits through d472371d31 without rebuilding, tim
 - 另发现普通构建曾接受提前发起的写者和负 CPU 时间。归档含预热共 7,350 轮、7,140 次写入，无此异常。`red-review-mutants.log`、`green-mutants.log`、`red-writer-review.log`、`audit-spans.log` 和 `after-review.log` 记录反例、实际范围与回放。仓内本轮 32 项、实验目录基线 31 项、逐次确认 3 项通过，候选 16 行报告数据和两个取舍均匹配。
 - Plain runs now reject early writers and negative CPU time. No such records occurred across 7,350 rounds including warmup and 7,140 writes. All 32 branch tests, 31 lab baseline tests and three retry checks passed. Sixteen candidate rows and both decisions matched.
 
+### 终审后同一二进制复跑 / Pinned reruns after review
+
+`closing8` 通过。`closing-default` 通过 22,102 项，但标准错误 `kill: 55532` 插在 `browser::engine::registry::tests::shutdown_all_stops_every_handle_and_removes_their_sidecars` 行首，检查脚本退出 1，报 `library test records disagree with summary`。该测试隔离通过。`separate.sh` 分流后首轮 `reclose-default` 退出 101，检查脚本退出 1。上述 bash_exec 日志 EOF 再现，另有 `memory::extensions::insert_helper::lifecycle::raw_capture_registered_session_complete_respects_off_on_off` 在 `src/memory/extensions/capture_lifecycle_tests.rs:288` 报 `snapshot store open: Aleph error: snapshot store init: disk I/O error`。后者发生在注册表构造时，`src/executor/builtin_registry/builder/constructor/mod.rs:525–531` 从数据目录打开 `loop_graph_snapshots.db`。该错误此前基线未见，根因未定。两项各隔离 10 次通过。`retry-default` 未改测试和参数，22,102 通过、45 忽略，检查 70 项通过。上述运行均使用原版相同散列。未用这些结果作性能推断。
+
+The pinned eight-thread suite passed. The first default run passed but interleaved stderr corrupted one output line and the checker exited 1. The affected browser case passed alone. With separate streams the next run exited 101 with the earlier journal EOF and a new snapshot initialization I/O error in registry setup. Both passed ten isolated runs each. The unchanged default retry passed 22,102 with 45 ignored and all 70 checks. These failures remain unexplained. All runs used the baseline executable.
+
 ## 交付规模 / Delivered scope
 
 以起点到交付提交的 `git diff --no-renames --numstat` 为准。`candidates/counts.py` 按文件分类，两个探针补丁和 `test_gate.py` 计入测量工具。仅统计分支，不计实验室副本、被否决的生产差异与原始数据。`candidates/evidence/delivery.log` 保存逐文件复算。新增和净增相同。
@@ -400,4 +406,4 @@ The counts cover the branch diff from the frozen start. Instrumentation includes
 | 生产 / Production | 0 | 0 | 0 | 0 |
 | 测试 / Tests | 8 | 591 | 0 | 591 |
 | 测量 / Measurement | 9 | 2544 | 0 | 2544 |
-| 文档 / Documents | 5 | 563 | 0 | 563 |
+| 文档 / Documents | 5 | 569 | 0 | 569 |
