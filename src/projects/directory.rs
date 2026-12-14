@@ -127,7 +127,8 @@ pub fn resolve_directory(path: &Path) -> Result<SelectedDirectory, DirectoryErro
             let Ok(meta) = marker.symlink_metadata() else {
                 return false;
             };
-            meta.is_dir()
+            // Empty sandbox mount points do not establish a new working tree.
+            (meta.is_dir() && marker.join("HEAD").is_file())
                 || (meta.is_file()
                     && meta.len() <= 8192
                     && std::fs::read_to_string(marker).is_ok_and(|s| {
@@ -176,7 +177,11 @@ mod tests {
         let selected = resolve_directory(&child).unwrap();
         assert_eq!(selected.cwd, child);
         assert_eq!(selected.project_root, root);
+        // Linux sandbox mount points may leave an empty .git below a real repo.
         std::fs::create_dir(child.join(".git")).unwrap();
+        assert!(selected.available());
+        assert_eq!(resolve_directory(&child).unwrap().project_root, root);
+        std::fs::write(child.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         assert!(!selected.available());
         assert_eq!(resolve_directory(&child).unwrap().project_root, child);
         assert!(resolve_directory(Path::new("relative")).is_err());
