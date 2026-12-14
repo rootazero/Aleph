@@ -39,8 +39,11 @@ pub struct NativeEnrollmentSelection {
 }
 
 type Exchange = Box<dyn FnOnce() -> Result<Vec<NativeEnrollmentSelection>, IdentityError> + Send>;
-type OpenMenu = Box<
-    dyn FnOnce(CancellationToken) -> Result<Vec<NativeEnrollmentSelection>, IdentityError> + Send,
+type OpenMenu = Arc<
+    Mutex<
+        dyn FnMut(CancellationToken) -> Result<Vec<NativeEnrollmentSelection>, IdentityError>
+            + Send,
+    >,
 >;
 
 struct Reopen {
@@ -118,15 +121,23 @@ impl NativeEnrollmentSelection {
         Some(move || permit.run(intent))
     }
 
+    #[cfg(any(
+        test,
+        all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos"))
+    ))]
     pub(crate) fn allow_reopen(
         &mut self,
         owner: CancellationToken,
-        exchange: impl FnOnce(CancellationToken) -> Result<Vec<Self>, IdentityError> + Send + 'static,
+        exchange: impl FnMut(CancellationToken) -> Result<Vec<Self>, IdentityError> + Send + 'static,
     ) {
+        self.set_reopen(owner, Arc::new(Mutex::new(exchange)));
+    }
+
+    fn set_reopen(&mut self, owner: CancellationToken, exchange: OpenMenu) {
         self.reopen = Some(Arc::new(Reopen {
             attempt: Mutex::new(None),
             owner,
-            exchange: Mutex::new(Some(Box::new(exchange))),
+            exchange: Mutex::new(Some(exchange)),
         }));
     }
 
@@ -139,7 +150,7 @@ impl NativeEnrollmentSelection {
         }
         let mut parked = self.clone();
         parked.view_closed = CancellationToken::new();
-        parked.allow_reopen(slot.owner.clone(), open);
+        parked.set_reopen(slot.owner.clone(), open);
         Some(parked)
     }
 
@@ -147,7 +158,9 @@ impl NativeEnrollmentSelection {
         self.retired.is_cancelled()
             && !self.view_closed.is_cancelled()
             && self.reopen.as_ref().is_some_and(|slot| {
-                !slot.owner.is_cancelled() && slot.exchange.lock().is_ok_and(|f| f.is_some())
+                !slot.owner.is_cancelled()
+                    && slot.exchange.lock().is_ok_and(|f| f.is_some())
+                    && slot.attempt.lock().is_ok_and(|a| a.is_none())
             })
     }
 
@@ -156,17 +169,23 @@ impl NativeEnrollmentSelection {
             return None;
         }
         let slot = self.reopen.as_ref()?;
-        let exchange = slot.exchange.lock().ok()?.take()?;
+        let exchange = slot.exchange.lock().ok()?.clone()?;
         let owner = slot.owner.clone();
         let closed = self.view_closed.clone();
         let attempt = owner.child_token();
-        *slot.attempt.lock().ok()? = Some(attempt.clone());
+        let mut pending = slot.attempt.lock().ok()?;
+        if pending.is_some() || closed.is_cancelled() {
+            return None;
+        }
+        *pending = Some(attempt.clone());
+        drop(pending);
         let slot = slot.clone();
         Some(Box::new(move || {
-            if owner.is_cancelled() || closed.is_cancelled() {
+            let mut open = exchange.lock().map_err(|_| IdentityError::Retired)?;
+            if attempt.is_cancelled() || closed.is_cancelled() {
                 return Err(IdentityError::Retired);
             }
-            let fresh = exchange(attempt)?;
+            let result = open(attempt);
             slot.attempt
                 .lock()
                 .map_err(|_| IdentityError::Retired)?
@@ -174,7 +193,7 @@ impl NativeEnrollmentSelection {
             if owner.is_cancelled() || closed.is_cancelled() {
                 return Err(IdentityError::Retired);
             }
-            Ok(fresh)
+            result
         }))
     }
 
@@ -318,10 +337,12 @@ pub(crate) fn menu(
             let visible = visible.clone();
             let old = old.clone();
             let publish = publish.clone();
+            let refresh = refresh.clone();
             in_window(window, move || {
                 let result = blocking(exchange);
                 spawn(async move {
                     let result = result.await;
+                    refresh();
                     if !old.can_report(visible()) {
                         return;
                     }

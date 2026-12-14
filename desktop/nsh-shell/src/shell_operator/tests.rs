@@ -190,7 +190,7 @@ fn shell_authority_reopen_requires_a_fresh_exchange_and_a_live_local_view() {
         EnrollmentPurpose::Install,
         Instant::now() + Duration::from_secs(60),
     );
-    old.allow_reopen(owner.clone(), move |_| Ok(vec![next]));
+    old.allow_reopen(owner.clone(), move |_| Ok(vec![next.clone()]));
     assert!(old.take_reopen().is_none());
     let stale = old.clone();
     let pending = old.take().unwrap();
@@ -235,7 +235,7 @@ fn retiring_a_menu_drops_the_idle_rendezvous_even_if_a_stale_callback_survives()
     let listener = Arc::new(());
     let held = listener.clone();
     old.allow_reopen(owner.clone(), move |_| {
-        drop(held);
+        let _ = &held;
         panic!("must not reconnect")
     });
     ended.cancel();
@@ -296,6 +296,7 @@ fn leaving_during_reopen_cancels_before_loading_the_local_credential() {
     let action = old.take_reopen().unwrap();
     let running = std::thread::spawn(action);
     wait.recv().unwrap();
+    let parked = old.park();
     old.retire();
     resume.send(()).unwrap();
     assert!(matches!(
@@ -303,6 +304,9 @@ fn leaving_during_reopen_cancels_before_loading_the_local_credential() {
         Err(IdentityError::Retired)
     ));
     assert!(!leave.can_report(true));
+    let returned = parked.expect("the launch survives a cancelled exchange");
+    assert!(returned.take().is_none());
+    assert!(returned.take_reopen().is_some());
 }
 
 #[test]
