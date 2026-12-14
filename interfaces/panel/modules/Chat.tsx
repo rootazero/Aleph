@@ -1504,8 +1504,9 @@ export function Chat(props: {
       if (canvasAttachments.length) params.attachments = canvasAttachments;
     } else if (submittedFiles.length) {
       try {
+        const directoryUnchanged = directory.guardSubmission();
         const payload = await attachments.payload(submittedFiles);
-        if (!attachments.active() || sendIsStale() || submittedRevision !== draftRevision) {
+        if (!attachments.active() || sendIsStale() || submittedRevision !== draftRevision || !directoryUnchanged()) {
           lease.finish("refused");
           return "refused";
         }
@@ -1850,6 +1851,7 @@ export function Chat(props: {
       projectId,
       agentId: newChatAgent(),
       turnOptions: conversationTurnOptions(),
+      canSubmit: directory.guardSubmission(),
       active,
       onReceipt: (receipt) => {
         if (!active() || (key !== null && receipt.session_key !== key) || !sdk.rememberChat(receipt.session_key)) return;
