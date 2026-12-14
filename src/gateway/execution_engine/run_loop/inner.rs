@@ -634,7 +634,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         trace_task_id: Option<String>,
         cancel_token: CancellationToken,
         extension_manager: Option<Arc<crate::extension::ExtensionManager>>,
-        hook_executor: Option<Arc<HookExecutor>>,
+        hooks: &mut super::PhaseHooks,
         hook_session_id: String,
         output: Arc<super::super::helpers::RunOutput>,
         chat_cancellation: Option<&crate::gateway::execution_adapter::ChatRunCancellation>,
@@ -696,7 +696,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 trace_task_id.clone(),
                 cancel_token.clone(),
                 extension_manager.clone(),
-                hook_executor.clone(),
+                hooks.executor.clone(),
                 hook_session_id.clone(),
                 output.clone(),
                 chat_cancellation,
@@ -748,6 +748,8 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 .map_err(|_| ExecutionError::Failed("invalid session directory".into()))?,
         );
         // Rebuild every directory-dependent layer. No second authority is minted.
+        *hooks = super::PhaseHooks::prepare(extension_manager.as_deref(), Some(directory.clone()))
+            .await?;
         let phase = self.run_agent_phase(
             run_id,
             &next,
@@ -757,7 +759,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             trace_task_id,
             cancel_token,
             extension_manager,
-            hook_executor,
+            hooks.executor.clone(),
             hook_session_id,
             output,
             chat_cancellation,

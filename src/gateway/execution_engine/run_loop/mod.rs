@@ -648,34 +648,44 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         output: Arc<super::helpers::RunOutput>,
         chat_cancellation: Option<&crate::gateway::execution_adapter::ChatRunCancellation>,
     ) -> Result<String, ExecutionError> {
-        // Resolve the extension manager + snapshot its HookExecutor once for
-        // the whole run. Both flow into `run_agent_loop_inner` so tool
-        // dispatch and history compaction can fire hooks without
-        // re-snapshotting per turn.
-        let extension_manager: Option<Arc<crate::extension::ExtensionManager>> =
-            crate::gateway::handlers::plugins::get_extension_manager()
-                .ok()
-                .map(Arc::clone);
-        if let Some(ext_manager) = extension_manager.as_ref() {
-            if let Err(e) = ext_manager.ensure_loaded().await {
-                warn!("Failed to ensure extension manager is loaded: {}", e);
+        let directory = request
+            .metadata
+            .get(crate::projects::DIRECTORY_KEY)
+            .map(|raw| serde_json::from_str::<crate::projects::DirectoryBinding>(raw))
+            .transpose()
+            .map_err(|_| ExecutionError::Failed("invalid session directory".into()))?;
+        if let Some(active) = directory
+            .as_ref()
+            .and_then(|binding| binding.selection.as_ref())
+        {
+            if request.workspace_path() != Some(active.cwd.as_path()) || !active.available() {
+                return Err(ExecutionError::Failed(
+                    "project directory unavailable, select it again".into(),
+                ));
             }
         }
-        let hook_executor = if let Some(ext_manager) = extension_manager.as_ref() {
-            let snapshot = ext_manager.hook_executor_snapshot().await;
-            (snapshot.hook_count() > 0).then(|| Arc::new(snapshot))
-        } else {
-            None
-        };
+        let extension_manager = crate::gateway::handlers::plugins::get_extension_manager()
+            .ok()
+            .map(Arc::clone);
+        let mut hooks = PhaseHooks::prepare(
+            extension_manager.as_deref(),
+            directory
+                .clone()
+                .and_then(crate::projects::DirectoryBinding::into_run),
+        )
+        .await?;
         let hook_session_id = request.session_key.to_key_string();
 
         // BeforeAgentStart — interceptor-kind hooks may abort the run before
         // any provider call; observer-kind hooks just witness the start.
-        if let Some(executor) = hook_executor.as_ref() {
+        if let Some(executor) = hooks.executor.as_ref() {
             let ctx = lifecycle_hook_context(&hook_session_id, run_id, &agent, None);
-            match executor
-                .execute_phase(HookEvent::BeforeAgentStart, ctx)
-                .await
+            match crate::projects::with_directory_binding(
+                request.workspace_path().map(std::path::Path::to_path_buf),
+                directory.clone(),
+                executor.execute_phase(HookEvent::BeforeAgentStart, ctx),
+            )
+            .await
             {
                 Ok((_ctx, hr)) if hr.denied || hr.blocked => {
                     let reason = hr
@@ -802,22 +812,6 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         let delivery_media = request.pending_media.clone();
         let unattended = super::is_unattended(&request.metadata);
         let skill_session = request.session_key.clone();
-        let directory = request
-            .metadata
-            .get(crate::projects::DIRECTORY_KEY)
-            .map(|raw| serde_json::from_str::<crate::projects::DirectoryBinding>(raw))
-            .transpose()
-            .map_err(|_| ExecutionError::Failed("invalid session directory".into()))?;
-        if let Some(active) = directory
-            .as_ref()
-            .and_then(|binding| binding.selection.as_ref())
-        {
-            if request.workspace_path() != Some(active.cwd.as_path()) || !active.available() {
-                return Err(ExecutionError::Failed(
-                    "project directory unavailable, select it again".into(),
-                ));
-            }
-        }
         let result = crate::agents::with_agent_id(
             Some(agent.id().to_string()),
             crate::projects::with_directory_binding(
@@ -860,7 +854,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                                             trace_task_id,
                                             cancel_token,
                                             extension_manager,
-                                            hook_executor.clone(),
+                                            &mut hooks,
                                             hook_session_id.clone(),
                                             output,
                                             chat_cancellation,
@@ -884,31 +878,82 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // `update_output:` protocol belongs to the tool seams (AfterToolCall
         // applies it to the tool result, before the model sees it).
         // block / deny are meaningless post-hoc (the run is over) and ignored.
-        if let Some(executor) = hook_executor.as_ref() {
-            let mut ctx = lifecycle_hook_context(&hook_session_id, run_id, &agent, None);
-            ctx = ctx.with_env("AGENT_OUTCOME", if result.is_ok() { "ok" } else { "error" });
-            match &result {
-                Ok(text) => ctx = ctx.with_tool_output(text.clone()),
-                Err(e) => ctx = ctx.with_env("AGENT_ERROR", e.to_string()),
-            }
-            // Only the success path runs interceptors. The final output has
-            // already been delivered, so a post-run rewrite is ignored.
-            if result.is_ok() {
-                if let Ok((_ctx, hr)) = executor.execute_phase(HookEvent::AgentEnd, ctx).await {
-                    if hr.updated_output.is_some() {
-                        warn!(
-                            run_id = run_id,
-                            "AgentEnd hook returned `update_output:`; ignored — the run \
+        let end_root = hooks
+            .directory
+            .as_ref()
+            .map(|d| d.selection.cwd.clone())
+            .or_else(|| request.workspace_path().map(std::path::Path::to_path_buf));
+        crate::projects::with_run_directory(end_root, hooks.directory, async {
+            if let Some(executor) = hooks.executor.as_ref() {
+                let mut ctx = lifecycle_hook_context(&hook_session_id, run_id, &agent, None);
+                ctx = ctx.with_env("AGENT_OUTCOME", if result.is_ok() { "ok" } else { "error" });
+                match &result {
+                    Ok(text) => ctx = ctx.with_tool_output(text.clone()),
+                    Err(e) => ctx = ctx.with_env("AGENT_ERROR", e.to_string()),
+                }
+                // Only the success path runs interceptors. The final output has
+                // already been delivered, so a post-run rewrite is ignored.
+                if result.is_ok() {
+                    if let Ok((_ctx, hr)) = executor.execute_phase(HookEvent::AgentEnd, ctx).await {
+                        if hr.updated_output.is_some() {
+                            warn!(
+                                run_id = run_id,
+                                "AgentEnd hook returned `update_output:`; ignored — the run \
                              output was already delivered. Use a tool hook's \
                              `update_output:` to transform a tool result."
-                        );
+                            );
+                        }
                     }
+                } else {
+                    executor.execute_observers(HookEvent::AgentEnd, &ctx).await;
                 }
-            } else {
-                executor.execute_observers(HookEvent::AgentEnd, &ctx).await;
             }
-        }
+        })
+        .await;
         result
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct PhaseHooks {
+    directory: Option<crate::projects::RunDirectory>,
+    executor: Option<Arc<crate::extension::hooks::HookExecutor>>,
+}
+
+impl PhaseHooks {
+    async fn prepare(
+        manager: Option<&crate::extension::ExtensionManager>,
+        directory: Option<crate::projects::RunDirectory>,
+    ) -> Result<Self, ExecutionError> {
+        let Some(manager) = manager else {
+            return Ok(Self {
+                directory,
+                executor: None,
+            });
+        };
+        if let Err(e) = manager.ensure_loaded().await {
+            warn!("Failed to ensure extension manager is loaded: {}", e);
+        } else if let Some(active) = &directory {
+            manager
+                .ensure_directory_plugins(active)
+                .await
+                .map_err(|e| {
+                    ExecutionError::Failed(format!("Cannot prepare project plugins: {e}"))
+                })?;
+        }
+        let snapshot = manager.hook_executor_snapshot().await;
+        Ok(Self {
+            directory,
+            executor: (snapshot.hook_count() > 0).then(|| Arc::new(snapshot)),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(executor: Option<Arc<crate::extension::hooks::HookExecutor>>) -> Self {
+        Self {
+            executor,
+            ..Self::default()
+        }
     }
 }
 
