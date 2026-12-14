@@ -30,17 +30,13 @@ pub(super) fn handle_terminal_event(
             }
             handle_key_event(state, textarea, key)
         }
-        event::TermEvent::FocusGained => {
-            super::appearance::reconcile(state);
-            Action::None
-        }
-        event::TermEvent::Resize => {
+        event::TermEvent::Resize | event::TermEvent::FocusGained => {
             // Terminal resize is handled automatically by ratatui
             Action::None
         }
         event::TermEvent::Paste(text) => {
             if state.focus == Focus::ThemePicker {
-                super::appearance::type_value(state, text);
+                super::config_picker::type_value(state, text);
                 return Action::None;
             }
             // Insert a bracketed paste verbatim (multi-line safe) — never route
@@ -85,6 +81,22 @@ const WHEEL_LINES: usize = 3;
 /// is not what the user is aiming at, so clicks are ignored rather than
 /// reaching rows the overlay is covering.
 fn handle_mouse_event(state: &mut AppState, m: MouseEvent) -> Action {
+    let point = ratatui::layout::Position::new(m.column, m.row);
+    if state.mouse
+        && state.tasks_panel_visible
+        && matches!(state.focus, Focus::Input | Focus::Chat)
+        && state.tasks_panel.area.contains(point)
+    {
+        let page = state.tasks_panel.area.height.saturating_sub(1);
+        let step = (WHEEL_LINES as isize).min(page as isize);
+        match m.kind {
+            MouseEventKind::ScrollUp => state.tasks_panel.scroll(-step),
+            MouseEventKind::ScrollDown => state.tasks_panel.scroll(step),
+            MouseEventKind::Down(MouseButton::Left) => state.tasks_panel.click(point),
+            _ => {}
+        }
+        return Action::None;
+    }
     match m.kind {
         MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
             let up = matches!(m.kind, MouseEventKind::ScrollUp);
@@ -189,7 +201,6 @@ fn handle_mouse_event(state: &mut AppState, m: MouseEvent) -> Action {
 
 /// Route a key event to an Action based on current focus.
 fn handle_key_event(state: &mut AppState, textarea: &mut TextArea, key: KeyEvent) -> Action {
-    state.appearance.notice = None;
     // Global keys (work in all focus modes)
     if let Some(action) = handle_global_key(state, textarea, &key) {
         return action;
@@ -574,10 +585,8 @@ fn handle_input_key(state: &mut AppState, textarea: &mut TextArea, key: KeyEvent
             }
 
             // Otherwise: collect text and send.
-            let text: String = textarea.lines().join("\n");
-            let text = text.trim().to_string();
-
-            if text.is_empty() {
+            let text = textarea.lines().join("\n");
+            if text.trim().is_empty() {
                 return Action::None;
             }
 
@@ -589,7 +598,7 @@ fn handle_input_key(state: &mut AppState, textarea: &mut TextArea, key: KeyEvent
             match slash::parse_input(&text) {
                 ParsedInput::Local(cmd) => Action::LocalCommand(cmd),
                 ParsedInput::Gateway(cmd_text) => Action::GatewayCommand(cmd_text),
-                ParsedInput::NotSlashCommand => Action::SendMessage(text),
+                ParsedInput::NotSlashCommand => Action::SendMessage(text.trim().to_owned()),
             }
         }
 
@@ -730,15 +739,28 @@ fn handle_palette_key(state: &mut AppState, key: KeyEvent) -> Action {
         KeyCode::Up => Action::PaletteUp,
         KeyCode::Down => Action::PaletteDown,
         KeyCode::Tab | KeyCode::Enter => {
-            // Check if the selected item is a namespace — if so, enter it
-            let selected_entry = state
-                .palette
-                .as_ref()
-                .and_then(|p| p.filtered.get(p.selected).cloned());
-
-            if let Some(entry) = selected_entry {
+            let Some(palette) = &state.palette else {
+                return Action::PaletteConfirm;
+            };
+            if let Some(entry) = palette.filtered.get(palette.selected) {
+                if entry.label == "/config" {
+                    // Only an exact command word can submit edits. Selecting a
+                    // search result opens the read-only settings summary.
+                    let (head, _) = command_tree::split_palette_input(&palette.input);
+                    let line = if head == "config" {
+                        format!("/{}", palette.input)
+                    } else {
+                        "/config".to_owned()
+                    };
+                    if let ParsedInput::Local(command @ LocalCommand::Config(_)) =
+                        slash::parse_input(&line)
+                    {
+                        state.close_overlay();
+                        return Action::LocalCommand(command);
+                    }
+                    return Action::None;
+                }
                 if entry.is_namespace {
-                    // Extract the namespace name from the full_command (e.g. "/session" -> "session")
                     let ns_name = entry
                         .full_command
                         .trim_start_matches('/')
@@ -772,7 +794,7 @@ fn handle_palette_key(state: &mut AppState, key: KeyEvent) -> Action {
         KeyCode::Char(' ') => {
             // Space after a namespace name at root level enters it
             if let Some(palette) = &state.palette {
-                if palette.namespace_stack.is_empty() {
+                if palette.namespace_stack.is_empty() && palette.input != "config" {
                     let input = palette.input.clone();
                     if let Some(ns) =
                         command_tree::CommandEntry::find_namespace(&state.gateway_commands, &input)
@@ -870,11 +892,13 @@ fn handle_dialog_key(state: &mut AppState, key: KeyEvent) -> Action {
     }
     if key.code == KeyCode::Enter {
         if let Some(dialog) = state.interaction.active_dialog_mut() {
-            if let ParsedInput::Local(command @ LocalCommand::Appearance(_)) =
-                slash::parse_input(&dialog.input)
-            {
-                dialog.input.clear();
-                return Action::LocalCommand(command);
+            if let ParsedInput::Local(command) = slash::parse_input(&dialog.input) {
+                if matches!(command, LocalCommand::Theme { .. })
+                    || (dialog.typing && matches!(command, LocalCommand::Config(_)))
+                {
+                    dialog.input.clear();
+                    return Action::LocalCommand(command);
+                }
             }
         }
     }
@@ -1089,7 +1113,6 @@ fn handle_theme_picker_key(state: &mut AppState, key: KeyEvent) -> Action {
     match key.code {
         KeyCode::Up | KeyCode::Down => {
             if let Some(picker) = &mut state.theme_picker {
-                picker.input.clear();
                 let count = picker.names.len();
                 if count > 0 {
                     picker.selected = if key.code == KeyCode::Up {
@@ -1100,14 +1123,14 @@ fn handle_theme_picker_key(state: &mut AppState, key: KeyEvent) -> Action {
                 }
             }
         }
-        KeyCode::Enter => super::appearance::confirm(state),
-        KeyCode::Backspace => super::appearance::back(state),
+        KeyCode::Enter => return super::config_picker::confirm(state),
+        KeyCode::Backspace => super::config_picker::back(state),
         KeyCode::Char(c)
             if !key
                 .modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
         {
-            super::appearance::type_value(state, &c.to_string());
+            super::config_picker::type_value(state, &c.to_string());
         }
         _ => {}
     }
@@ -1202,6 +1225,55 @@ mod palette_key_tests {
         state.open_command_palette();
         type_into_palette(&mut state, text);
         state
+    }
+
+    #[test]
+    fn appearance_config_palette_completes_and_submits_locally() {
+        let mut state = palette_with("conf");
+        let palette = state.palette.as_ref().unwrap();
+        assert_eq!(palette.selected_command().as_deref(), Some("/config"));
+        let action =
+            handle_palette_key(&mut state, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert!(
+            matches!(action, Action::LocalCommand(LocalCommand::Config(line)) if line == "/config")
+        );
+        assert!(state.palette.is_none());
+    }
+
+    #[test]
+    fn appearance_config_palette_search_cannot_synthesize_an_edit() {
+        let mut state = palette_with("conf theme tui jade");
+        let action = handle_palette_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        assert!(
+            matches!(action, Action::LocalCommand(LocalCommand::Config(line)) if line == "/config")
+        );
+    }
+
+    #[test]
+    fn appearance_config_palette_keeps_arguments_even_with_a_gateway_namespace() {
+        let mut state = AppState::new("s".into(), "m".into());
+        state.gateway_commands.push(command_tree::CommandEntry {
+            name: "config".into(),
+            hint: String::new(),
+            is_namespace: true,
+            param_hint: None,
+            children: vec![],
+            mode_action: None,
+        });
+        state.open_command_palette();
+        let input = "config   font tui family \"JetBrains Mono\"  ";
+        type_into_palette(&mut state, input);
+        let action = handle_palette_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        assert!(
+            matches!(action, Action::LocalCommand(LocalCommand::Config(line)) if line == format!("/{input}"))
+        );
+        assert_eq!(state.focus, Focus::Input);
     }
 
     /// The regression this exists for: every session knob was readable from
@@ -1348,6 +1420,40 @@ mod dialog_key_tests {
             multi_select: false,
             secret: false,
         }
+    }
+
+    #[test]
+    fn appearance_config_preserves_the_pending_question_and_composer() {
+        let mut state = state_with(free_text());
+        let owner = state.interaction.active_owner().cloned();
+        let mut textarea = TextArea::from(["unsent draft"]);
+        let input = " /config bogus  ";
+        for c in input.chars() {
+            handle_key_event(&mut state, &mut textarea, key(KeyCode::Char(c)));
+        }
+        let action = handle_key_event(&mut state, &mut textarea, key(KeyCode::Enter));
+        assert!(
+            matches!(action, Action::LocalCommand(LocalCommand::Config(line)) if line == input)
+        );
+        assert_eq!(state.interaction.active_owner(), owner.as_ref());
+        assert_eq!(state.focus, Focus::Dialog);
+        assert!(!state.interaction.in_review());
+        assert!(state.interaction.active_dialog().unwrap().input.is_empty());
+        assert_eq!(textarea.lines(), &["unsent draft"]);
+    }
+
+    #[test]
+    fn appearance_config_hidden_draft_is_not_a_direct_submission() {
+        let mut state = state_with(menu());
+        for c in "/config theme tui jade".chars() {
+            handle_dialog_key(&mut state, key(KeyCode::Char(c)));
+        }
+        handle_dialog_key(&mut state, key(KeyCode::Tab));
+        assert!(matches!(
+            handle_dialog_key(&mut state, key(KeyCode::Enter)),
+            Action::None
+        ));
+        assert!(state.interaction.in_review());
     }
 
     /// The staged value of the only question, as the review step shows it.
@@ -2351,6 +2457,40 @@ mod sent_history_tests {
             state.push_send_history(msg.into());
         }
         state
+    }
+
+    #[test]
+    fn appearance_config_preserves_original_input_and_active_run() {
+        let mut state = seeded_state();
+        state.current_run = Some("active".into());
+        let input = "  /config theme desktop bogus  ";
+        let mut ta = TextArea::from([input]);
+        let action = handle_key_event(&mut state, &mut ta, key(KeyCode::Enter));
+        assert!(
+            matches!(action, Action::LocalCommand(LocalCommand::Config(line)) if line == input)
+        );
+        assert_eq!(state.current_run.as_deref(), Some("active"));
+        assert_eq!(state.send_history.len(), 3);
+        assert_eq!(text(&ta), "");
+    }
+
+    #[test]
+    fn appearance_config_never_executes_a_pasted_block_or_history_recall() {
+        let mut state = seeded_state();
+        let mut ta = TextArea::default();
+        state.push_send_history("/config theme tui jade".into());
+        assert!(matches!(press_up(&mut state, &mut ta), Action::None));
+        assert_eq!(text(&ta), "/config theme tui jade");
+        for input in ["/config theme tui jade\n", "\n/config", "/config\nfont tui"] {
+            let mut ta = TextArea::default();
+            let paste = event::TermEvent::Paste(input.into());
+            assert!(matches!(
+                handle_terminal_event(&mut state, &mut ta, &paste),
+                Action::None
+            ));
+            let action = handle_key_event(&mut state, &mut ta, key(KeyCode::Enter));
+            assert!(!matches!(action, Action::LocalCommand(_)), "{input:?}");
+        }
     }
 
     /// **B8's guard (1/3).** The first Up against an empty composer must land

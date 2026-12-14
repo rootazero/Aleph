@@ -27,6 +27,9 @@
 #[cfg(test)]
 pub(crate) mod tests {
     use super::super::method_admin;
+    use crate::gateway::source_census::{inventory, Census, ROOT};
+    use once_cell::sync::OnceCell;
+    use std::path::Path;
 
     use std::collections::{BTreeMap, BTreeSet};
     use syn::spanned::Spanned;
@@ -235,6 +238,7 @@ pub(crate) mod tests {
         ("exec.approvals.pending", Class::Open),
         ("exec.grant.revoke", Class::Open),
         ("exec.grants.list", Class::Open),
+        ("exec.native.control", Class::Open),
         ("execution_config.get", Class::Admin),
         ("execution_config.update", Class::Admin),
         ("extensions.catalog", Class::Admin),
@@ -444,6 +448,7 @@ pub(crate) mod tests {
         ("session.export_html", Class::Open),
         ("session.truncate", Class::Open),
         ("session.usage", Class::Open),
+        ("sessions.acknowledge", Class::Open),
         ("sessions.compaction.branch", Class::Open),
         ("sessions.compaction.list", Class::Open),
         ("sessions.compaction.restore", Class::Open),
@@ -573,27 +578,22 @@ pub(crate) mod tests {
     /// `src/bin/`, which this sweep walks like any other file under `src/`)
     /// — the same fact this module's own guards already trust it for.
     pub(crate) fn sweep_rpc_methods() -> (BTreeMap<String, String>, Vec<String>) {
-        use crate::utils::source_scan::rust_sources_under;
-
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        scan_rpc_methods(&rust_sources_under(&root))
+        static METHODS: OnceCell<RpcInventory> = OnceCell::new();
+        inventory(&METHODS, ROOT, collect_rpc, |(methods, _)| {
+            methods.is_empty()
+        })
     }
 
-    fn scan_rpc_methods(sources: &[(String, String)]) -> (BTreeMap<String, String>, Vec<String>) {
-        use crate::utils::source_scan::{
-            code_keeping_literals, production_code_text, production_text,
-        };
-        use std::path::Path;
+    type RpcInventory = (BTreeMap<String, String>, Vec<String>);
 
+    fn scan_rpc_methods(sources: &[(String, String)]) -> RpcInventory {
+        collect_rpc(&mut Census::new(Path::new(ROOT)), sources)
+    }
+
+    fn collect_rpc(census: &mut Census<'_>, sources: &[(String, String)]) -> RpcInventory {
         const MCP_HANDLERS: &str = "src/bin/aleph-server/commands/start/builder/handlers/mcp.rs";
-        let production: Vec<_> = sources
-            .iter()
-            .map(|(rel, source)| {
-                let code = code_keeping_literals(&production_text(Path::new(rel), source));
-                (rel.clone(), code)
-            })
-            .collect();
-        let consts = crate::gateway::source_census::StrConsts::with_protocol(&production);
+        let production = census.production(sources);
+        let consts = census.with_protocol(&production);
         let mut swept = BTreeMap::new();
         let mut unknown = Vec::new();
         for ((rel, source), (_, prod)) in sources.iter().zip(&production) {
@@ -636,7 +636,7 @@ pub(crate) mod tests {
             }
             // Parse the intact Rust file. Removing a test item can leave an
             // incomplete expression, so filter the parsed calls by source line.
-            let production_code = production_code_text(Path::new(rel), source);
+            let production_code = census.batch.production_code_text(Path::new(rel), source);
             if !production_code.contains("register") {
                 continue;
             }

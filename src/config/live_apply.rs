@@ -80,7 +80,7 @@ pub fn install_computer_use_provider_weak(provider: Weak<ComputerUseProvider>) {
         .unwrap() = provider;
 }
 
-fn computer_use_provider() -> Option<Arc<ComputerUseProvider>> {
+pub(crate) fn computer_use_provider() -> Option<Arc<ComputerUseProvider>> {
     COMPUTER_USE_PROVIDER.get()?.read().unwrap().upgrade()
 }
 
@@ -355,17 +355,8 @@ pub(crate) fn apply_live_sections_without_terminal(
     let mut applied = Vec::new();
 
     for target in LIVE_SECTIONS.iter().chain(LIVE_SUBSECTIONS.iter()) {
-        // A target is requested by its own exact name — how the whole-config
-        // callers pass it, via `reload_impact::live_targets()` — or by a
-        // coarser ancestor: the single-patch caller (`patcher.rs`) only ever
-        // knows the *top-level* section of the path it patched, so a write
-        // to "policies.spend.per_user_usd" reaches this function as
-        // `top_sections = ["policies"]`. `dotted_prefix_matches` is the one
-        // prefix-matching primitive this module's sibling declares; see its
-        // doc for why this call uses the arguments in the opposite order
-        // from `live_target_for` below — this asks "does any requested name
-        // cover this declared target", not "which declared target covers
-        // this specific path".
+        // Whole-config reloads supply declared targets. A patch may name a
+        // parent section or resolve a specific policy to its own live target.
         let requested = top_sections
             .iter()
             .any(|&s| dotted_prefix_matches(s, target));
@@ -430,23 +421,7 @@ pub(crate) fn apply_live_sections_without_terminal(
             | GRAPH_RECOMPUTE_TARGET
             | SANDBOX_TARGET => continue,
             MCP_EXPOSE_TARGET => reconcile_mcp_expose(cfg),
-            // `[search]`'s handle is a boot-installed `SearchHandle`: an
-            // `ArcSwap` over the whole `SearchRegistry` plus the vault handle
-            // the rebuild needs, because `SearchBackendConfig::api_key` is
-            // `skip_serializing` and a patched `Config` provably carries no
-            // keys. The `search` tool reads a fresh snapshot off the cell on
-            // every call, so the store inside `apply_config` is what "live"
-            // means. A rebuild that cannot resolve its secrets keeps the old
-            // registry serving and returns `false` — the verdict downgrades
-            // to `Restart` rather than claiming a swap that did not happen,
-            // the same honesty rule the `[policies.spend]` arm above uses. A
-            // missing handle
-            // (CLI process, tests, or a boot without the agent stack) is the
-            // other `false`.
-            "search" => match crate::search::handle::try_global_search_handle() {
-                Some(handle) => handle.apply_config(cfg),
-                None => false,
-            },
+            "search" => reconcile_search(cfg),
             // Unreachable while the guard test below passes: a new entry in
             // LIVE_SECTIONS/LIVE_SUBSECTIONS without an arm here fails at
             // compile-review time via that test, not silently at runtime.
@@ -464,6 +439,13 @@ pub(crate) fn apply_live_sections_without_terminal(
     }
 
     applied
+}
+
+/// Re-resolve vault keys and withdraw unsafe bindings even on failed reloads.
+/// A missing handle or an incomplete reload cannot certify a live change.
+pub(crate) fn reconcile_search(config: &Config) -> bool {
+    crate::search::handle::try_global_search_handle()
+        .is_some_and(|handle| handle.apply_persisted(config))
 }
 
 pub(crate) fn reconcile_mcp_expose(config: &Config) -> bool {
@@ -724,13 +706,7 @@ mod tests {
         );
     }
 
-    /// The single-patch caller (`patcher.rs`) only ever knows the *top-level*
-    /// segment of the path it patched — a write to
-    /// `"policies.spend.per_user_usd"` reaches `apply_live_sections` as
-    /// `top_sections = ["policies"]`, never `["policies.spend"]`. Without
-    /// `dotted_prefix_matches`'s ancestor check this arm would never fire
-    /// from that path — exactly the mismatch the controller ruling called
-    /// out.
+    /// A patch to the entire policies section still reaches nested live targets.
     ///
     /// `"policies.terminal"` also fires from this same coarse name. Terminal
     /// may be absent or still joining; spend success is independent.
@@ -808,8 +784,7 @@ mod tests {
         let mut cfg = Config::default();
         cfg.policies.spend.per_user_usd = Some(10.0);
 
-        // The single-patch caller's exact shape: `top_sections` carries only
-        // the coarse top-level segment, never "policies.spend" itself.
+        // Exercise a patch to the entire policies section.
         // The sibling Terminal arm may be absent or joining; spend still lands.
         let applied = apply_live_sections(&cfg, &["policies"], None, None).await;
         assert!(applied.contains(&"policies.spend"));
@@ -955,6 +930,30 @@ mod tests {
 
                 if body.contains("apply_live_sections") {
                     continue;
+                }
+
+                // Search saves under the credential guard and publishes only after
+                // it returns a successful write. Check both edges of that path.
+                if *section == "search"
+                    && path == &handlers.join("search_config/test.rs")
+                    && body.starts_with("\nfn save_verification(")
+                {
+                    let call = src
+                        .find("save_verification(&mut cfg,")
+                        .expect("verification write");
+                    let caller = enclosing_body(&src, call);
+                    let module = strip_comment_lines(&production_prefix(
+                        &std::fs::read_to_string(handlers.join("search_config/mod.rs"))
+                            .expect("Search handlers"),
+                    ));
+                    let publish = module.find("fn publish_search(").expect("Search publisher");
+                    let receipt = caller.split_whitespace().collect::<String>();
+                    if receipt.contains("Ok(Some(Ok(true)))=>{super::publish_search(&cfg);")
+                        && enclosing_body(&module, publish)
+                            .contains(r#"apply_live_sections_without_terminal(cfg, &["search"])"#)
+                    {
+                        continue;
+                    }
                 }
 
                 // Exemption: `behavior` has no handle to poke — its arm in

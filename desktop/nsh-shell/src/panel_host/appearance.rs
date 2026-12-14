@@ -1,138 +1,127 @@
-//! Local-only preference I/O. Never route through the connected Gateway.
-use super::{HostCall, Shared};
+//! Per-user appearance calls stay in the native host. The connection only
+//! determines whether the caller may also access the other local surface.
+use super::{HostCall, Shared, Target};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use shared_ui_logic::prefs::{self, native::AppearanceStore, Edit};
-use std::sync::{mpsc, Arc};
+use shared_ui_logic::prefs::{
+    appearance::Appearance,
+    config::{Edit, Surface},
+    store::{AppearanceStore, Change},
+};
+use std::{io, sync::Arc};
 
-pub(super) const READ: &str = "aleph.appearance.read";
-pub(super) const EDIT: &str = "aleph.appearance.edit";
-pub(super) const CHANGED: &str = "aleph.appearance.changed";
-
+pub(super) const METHOD: &str = "aleph.appearance";
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Read {
-    legacy: Option<String>,
+#[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
+enum Request {
+    Import { appearance: Appearance },
+    Read { target: Surface },
+    Edit { target: Surface, edit: Edit },
+    Axis { axis: String, value: String },
+    Reset,
 }
-
-fn request(store: &AppearanceStore, name: &str, data: Value) -> Result<Value, String> {
-    let snapshot = match name {
-        READ => {
-            let read: Read = serde_json::from_value(data).map_err(|e| e.to_string())?;
-            let legacy = read
-                .legacy
-                .as_deref()
-                .map(|text| prefs::restore(Some(text)));
-            if let Some(repair) = legacy.as_ref().and_then(|restored| restored.repair) {
-                return Err(match repair {
-                    prefs::PrefsRepair::Corrupt => {
-                        "Corrupt Panel preferences. Repair before importing.".into()
-                    }
-                    prefs::PrefsRepair::UnknownVersion(version) => {
-                        format!("Unsupported Panel preferences version {version}. Import skipped.")
-                    }
-                });
-            }
-            store.snapshot(legacy.as_ref().map(|restored| &restored.prefs))
-        }
-        EDIT => store.commit(serde_json::from_value::<Edit>(data).map_err(|e| e.to_string())?),
-        _ => return Err("Unknown appearance request".into()),
+fn allows(
+    connection: &Target,
+    target: Surface,
+    closed: bool,
+    ready: bool,
+    attempt: u64,
+    current: u64,
+) -> bool {
+    !closed
+        && (target == Surface::Desktop
+            || (connection.uses_desktop_ipc() && ready && attempt == current))
+}
+fn permitted(shared: &Shared, target: Surface, attempt: u64) -> bool {
+    let link = shared.link();
+    let ready = target == Surface::Tui
+        && link.state == "connected"
+        && link
+            .client
+            .as_ref()
+            .is_some_and(|c| c.with_ready_local_connection(|| ()).is_some());
+    allows(
+        &shared.target,
+        target,
+        link.closed,
+        ready,
+        attempt,
+        link.attempt,
+    )
+}
+fn handle(shared: &Arc<Shared>, attempt: u64, request: Request) -> io::Result<Value> {
+    let (target, change) = match request {
+        Request::Read { target } => (target, None),
+        Request::Edit { target, edit } => (target, Some(Change::Edit(edit))),
+        Request::Import { appearance } => (Surface::Desktop, Some(Change::Import(appearance))),
+        Request::Axis { axis, value } => (Surface::Desktop, Some(Change::Axis(axis, value))),
+        Request::Reset => (Surface::Desktop, Some(Change::ResetAppearance)),
     };
-    snapshot.map(|s| json!(s)).map_err(|e| e.to_string())
-}
-
-pub(super) fn bind(shared: &Arc<Shared>) -> std::io::Result<()> {
-    // A single receiver keeps edits in submission order even under filesystem contention.
-    let (tx, rx) = mpsc::channel::<HostCall>();
-    let weak = Arc::downgrade(shared);
-    std::thread::Builder::new()
-        .name("panel-appearance".into())
-        .spawn(move || {
-            let Some(home) = aleph_protocol::paths::aleph_home() else {
-                for call in rx {
-                    call.reject("Aleph home unavailable");
-                }
-                return;
-            };
-            let store = AppearanceStore::open(home);
-            let watch = store.watch(move || {
-                if let Some(shared) = weak.upgrade() {
-                    let _ = shared.host.send(CHANGED, Value::Null);
-                }
-            });
-            for mut call in rx {
-                let data = call.take_data();
-                match request(&store, call.name(), data) {
-                    Ok(mut snapshot) => {
-                        if let Err(error) = &watch {
-                            if let Some(warnings) = snapshot["warnings"].as_array_mut() {
-                                warnings.push(json!(error.to_string()));
-                            }
-                        }
-                        call.resolve(snapshot);
-                    }
-                    Err(message) => call.reject(message),
-                }
-            }
-        })?;
-    for name in [READ, EDIT] {
-        let tx = tx.clone();
-        shared.host.handle(name, move |call| {
-            if let Err(error) = tx.send(call) {
-                error.0.reject("Appearance host stopped");
-            }
-        });
+    let allowed = || permitted(shared, target, attempt);
+    let denied = || {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "TUI preferences require a live local Desktop IPC connection",
+        )
+    };
+    if !allowed() {
+        return Err(denied());
     }
-    Ok(())
+    let store = AppearanceStore::local()?;
+    if shared.appearance_watch.get().is_none() {
+        let weak = Arc::downgrade(shared);
+        if let Ok(watch) = store.watch(Surface::Desktop, move |surface| {
+            if surface == Surface::Desktop {
+                if let Some(host) = weak.upgrade() {
+                    let _ = host
+                        .host
+                        .send("aleph.appearance.changed", json!({"target":surface}));
+                }
+            }
+        }) {
+            let _ = shared.appearance_watch.set(watch);
+        }
+    }
+    let snapshot = match change {
+        Some(edit) => store.update(target, edit, allowed)?,
+        None => store.read(target)?,
+    };
+    if !allowed() {
+        return Err(denied());
+    }
+    Ok(
+        json!({"target":target,"revision":snapshot.revision,"canEditTui":permitted(shared,Surface::Tui,attempt),
+        "watching":shared.appearance_watch.get().is_some(),
+        "appearance":(target==Surface::Desktop).then(||snapshot.desktop()),
+        "family":snapshot.family(),"points":snapshot.points(),"theme":snapshot.theme}),
+    )
+}
+pub(super) fn dispatch(shared: &Arc<Shared>, mut call: HostCall) {
+    let Ok(request) = serde_json::from_value(call.take_data()) else {
+        return call.reject("Invalid appearance request");
+    };
+    let attempt = shared.link().attempt;
+    let host = shared.clone();
+    shared
+        .runtime
+        .spawn_blocking(move || match handle(&host, attempt, request) {
+            Ok(value) => call.resolve(value),
+            Err(e) => call.reject(e.to_string()),
+        });
 }
 
 #[cfg(test)]
-mod tests {
+mod appearance_scope {
     use super::*;
-
     #[test]
-    fn appearance_invalid_legacy_leaves_desktop_importable_after_repair() {
-        for legacy in ["{", r#"{"version":99,"appearance":{"scheme":"dark"}}"#] {
-            let dir = tempfile::tempdir().unwrap();
-            let store = AppearanceStore::open(dir.path().into());
-            let error = request(&store, READ, json!({"legacy":legacy})).unwrap_err();
-            assert!(error.contains("preferences"));
-            assert!(!dir.path().join("appearance-v1.json").exists());
-            let fixed = json!({"version":1,"appearance":{"fontFamily":"Recovered"}});
-            let snapshot = request(&store, READ, json!({"legacy":fixed.to_string()})).unwrap();
-            assert_eq!(snapshot["desktop"]["family"], "Recovered");
-        }
-    }
-
-    #[test]
-    fn appearance_import_and_reset_preserve_the_other_target() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = AppearanceStore::open(dir.path().into());
-        let legacy =
-            json!({"version":1,"appearance":{"fontFamily":"Example 字体","fontScale":"large"}});
-        let read = json!({"legacy":legacy.to_string()});
-        let before = request(&store, READ, read.clone()).unwrap();
-        assert_eq!(before["desktop"]["family"], "Example 字体");
-        request(&store, EDIT, json!({"op":"tuiSize","value":15})).unwrap();
-        request(&store, EDIT, json!({"op":"resetFont","target":"desktop"})).unwrap();
-        let after = request(&store, READ, read).unwrap();
-        assert_eq!(after["desktop"]["size"], Value::Null);
-        assert_eq!(after["desktop"]["family"], Value::Null);
-        assert_eq!(after["tui"]["size"], 15);
-        assert!(after["revision"].as_u64() > before["revision"].as_u64());
-    }
-
-    #[test]
-    fn appearance_host_rejects_untyped_or_out_of_range_edits() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = AppearanceStore::open(dir.path().into());
-        for data in [
-            json!({"op":"scheme","value":"dark","path":"other"}),
-            json!({"op":"desktopSize","value":{"custom":49}}),
-            json!({"op":"family","target":"desktop"}),
-        ] {
-            assert!(request(&store, EDIT, data).is_err());
-        }
-        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    fn remote_localhost_is_still_remote_and_expired_attempts_cannot_write() {
+        let remote = Target::Remote("ws://127.0.0.1:6100".into());
+        let local = Target::Local("/tmp/test".into());
+        assert!(allows(&remote, Surface::Desktop, false, false, 1, 2));
+        assert!(!allows(&remote, Surface::Tui, false, true, 1, 1));
+        assert!(allows(&local, Surface::Tui, false, true, 1, 1));
+        assert!(!allows(&local, Surface::Tui, false, false, 1, 1));
+        assert!(!allows(&local, Surface::Tui, false, true, 1, 2));
+        assert!(!allows(&local, Surface::Desktop, true, true, 1, 1));
     }
 }

@@ -121,11 +121,22 @@ pub enum LocalCommand {
     Agents,
     /// Toggle the pinned tasks (execution list) panel.
     Todo,
+    TodoExpand(bool),
+    TodoScroll(isize),
+    TodoRetry,
+    TodoHelp,
     /// Show the measured layout of the last prompt this session sent
     /// (`context.breakdown`, reconciled against the live gauge).
     Context,
-    /// Invalid requests also stay local.
-    Appearance(Result<shared_ui_logic::prefs::ConfigAction, shared_ui_logic::prefs::ConfigError>),
+    /// Original single-line input for the shared appearance parser.
+    Config(String),
+    /// Switch the colour preset. `None` prints the current one plus the
+    /// choices — the `/tools` convention, and the reason an unknown name is
+    /// carried through as `Some` rather than silently becoming the default:
+    /// the handler has to be able to say "there is no theme called that".
+    Theme {
+        name: Option<String>,
+    },
     /// Open a Gateway-published browser resource in the viewer.
     ///
     /// `resource_id` is the exact (parser-trimmed, otherwise untouched) id the
@@ -270,7 +281,7 @@ const LOCAL_COMMAND_CATALOG: &[(&str, &str)] = &[
         "/agents",
         "Browse this session's sub-agents; Enter opens an agent's run view",
     ),
-    ("/todo", "Show/hide the pinned tasks (execution list) panel"),
+    ("/todo", "Toggle tasks or expand|collapse|next|prev|retry"),
     (
         "/context",
         "Break down what is filling the context window right now",
@@ -283,10 +294,7 @@ const LOCAL_COMMAND_CATALOG: &[(&str, &str)] = &[
         "/tool-output",
         "Inspect tool output (/tool-output <tool_call_id>)",
     ),
-    (
-        "/config",
-        "Local appearance: font <desktop|tui> family|size|reset · theme <desktop|tui>",
-    ),
+    ("/config", "Show or change local font and theme settings"),
     (
         "/theme",
         "Themes: amber|tide|jade|iris|paper; list, reload, or a community name",
@@ -327,26 +335,18 @@ pub fn parse_input(input: &str) -> ParsedInput {
         return ParsedInput::NotSlashCommand;
     }
 
-    use shared_ui_logic::prefs::{parse_config, Surface};
-    if let Some(mut action) = parse_config(input, Surface::Tui) {
-        // The legacy shortcut also accepted uppercase preset names.
-        if action.is_err() {
-            if let Some((word, name)) = trimmed.split_once(char::is_whitespace) {
-                if word.eq_ignore_ascii_case("/theme")
-                    && super::theme::Preset::parse(name).is_some()
-                {
-                    action = parse_config(&trimmed.to_ascii_lowercase(), Surface::Tui).unwrap();
-                }
-            }
-        }
-        return ParsedInput::Local(LocalCommand::Appearance(action));
-    }
-
     // Split into command and argument parts
     let (cmd, args) = match trimmed.split_once(char::is_whitespace) {
         Some((cmd, args)) => (cmd, args.trim()),
         None => (trimmed, ""),
     };
+
+    // Match the shared parser's exact word before case folding. Check the
+    // original text so a leading or trailing line break cannot turn a paste
+    // into a settings change.
+    if cmd == "/config" && !input.contains(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}']) {
+        return ParsedInput::Local(LocalCommand::Config(input.to_owned()));
+    }
 
     // Normalize command to lowercase
     let cmd_lower = cmd.to_lowercase();
@@ -417,10 +417,21 @@ pub fn parse_input(input: &str) -> ParsedInput {
         // `/task …`) leave both plural words free; the startup shadow log line
         // (`shadowed_gateway_commands`) is the guard if that ever changes.
         "/agents" => ParsedInput::Local(LocalCommand::Agents),
-        "/todo" => ParsedInput::Local(LocalCommand::Todo),
+        "/todo" => ParsedInput::Local(match args.to_ascii_lowercase().as_str() {
+            "" => LocalCommand::Todo,
+            "expand" => LocalCommand::TodoExpand(true),
+            "collapse" => LocalCommand::TodoExpand(false),
+            "next" => LocalCommand::TodoScroll(1),
+            "prev" => LocalCommand::TodoScroll(-1),
+            "retry" => LocalCommand::TodoRetry,
+            _ => LocalCommand::TodoHelp,
+        }),
         // No `/compact` collision: that word is already an alias of
         // `/compress` above, and this one only reports.
         "/context" => ParsedInput::Local(LocalCommand::Context),
+        "/theme" => ParsedInput::Local(LocalCommand::Theme {
+            name: (!args.is_empty()).then(|| args.to_lowercase()),
+        }),
         // The id is carried verbatim (the parser already trimmed the line): it is
         // an opaque handle the Gateway published, so no case-folding or other
         // normalisation - the handler does an exact catalog lookup. A blank arg
@@ -458,6 +469,34 @@ pub fn local_commands() -> &'static [(&'static str, &'static str)] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appearance_config_only_matches_the_complete_single_line_word() {
+        for input in ["/config", "  /config bogus  ", "/config\tfont tui"] {
+            assert_eq!(
+                parse_input(input),
+                ParsedInput::Local(LocalCommand::Config(input.into()))
+            );
+        }
+        for input in [
+            "/configuration",
+            "/config-ops",
+            "/CONFIG",
+            "explain /config",
+            "```\n/config\n```",
+            "\r/config",
+            "/config\n",
+            "/config theme tui\njade",
+            "/config\u{85}font tui",
+            "/config\u{2028}font tui",
+            "/config\u{2029}font tui",
+        ] {
+            assert!(
+                !matches!(parse_input(input), ParsedInput::Local(_)),
+                "{input:?}"
+            );
+        }
+    }
 
     #[test]
     fn diff_mode_is_a_local_command() {
@@ -662,6 +701,19 @@ mod tests {
             ParsedInput::Gateway("/skills".to_string())
         );
         assert_eq!(parse_input("/todo"), ParsedInput::Local(LocalCommand::Todo));
+        for (arg, command) in [
+            ("expand", LocalCommand::TodoExpand(true)),
+            ("collapse", LocalCommand::TodoExpand(false)),
+            ("next", LocalCommand::TodoScroll(1)),
+            ("prev", LocalCommand::TodoScroll(-1)),
+            ("retry", LocalCommand::TodoRetry),
+            ("other", LocalCommand::TodoHelp),
+        ] {
+            assert_eq!(
+                parse_input(&format!("/todo {arg}")),
+                ParsedInput::Local(command)
+            );
+        }
         assert_eq!(
             parse_input("/status"),
             ParsedInput::Gateway("/status".to_string())

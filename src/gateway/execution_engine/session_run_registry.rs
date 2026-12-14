@@ -10,6 +10,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use aleph_protocol::metrics::{RunPhase, RunRegistration};
+
 use super::ExecutionError;
 use crate::gateway::event_bus::GatewayEventBus;
 use crate::gateway::events::GatewayEventFrame;
@@ -23,7 +25,7 @@ pub(super) struct SessionRunRegistry {
     running: Mutex<HashMap<String, RunClaim>>,
     admission: crate::sync_primitives::KeyedAsyncLocks,
     /// Monotonic version stamped under the `running` lock on every effective
-    /// claim/release, so a `(seq, keys)` snapshot is internally consistent and
+    /// claim, phase transition and release, so snapshots are internally consistent and
     /// consumers can drop reordered/stale broadcasts.
     seq: AtomicU64,
     /// Optional broadcast sink (injected post-construction, mirrors the
@@ -33,7 +35,7 @@ pub(super) struct SessionRunRegistry {
 }
 
 struct RunClaim {
-    run_id: String,
+    registration: RunRegistration,
     queued_draft_issuer: Option<String>,
 }
 
@@ -53,52 +55,43 @@ impl SessionRunRegistry {
         (seq, map.keys().cloned().collect())
     }
 
-    /// Publish the supplied (seq, running) snapshot to the injected bus.
-    ///
-    /// **Audit fix**: the previous `broadcast_change` re-read `running_snapshot`
-    /// AFTER the caller had dropped the lock. With two state transitions
-    /// interleaving (e.g. claim N → release N+1 before claim's broadcast lands),
-    /// the late re-read picked up `(N+1, [])` and the claim's frame was
-    /// emitted with the just-claimed run already gone — the Panel saw the
-    /// release shadow its own claim. Consumers reconstruct ordering from `seq`
-    /// alone, so the snapshot MUST be captured atomically with the seq bump in
-    /// `claim_slot`/`release` and passed into this helper. The map lock is
-    /// never held across `publish_frame` (which serializes and broadcasts);
-    /// the seq bump + snapshot capture happens under the lock, then the lock
-    /// drops and we publish.
-    fn publish_snapshot(&self, seq: u64, running: Vec<String>) {
-        if let Some(bus) = self.event_bus.get() {
-            let _ = bus.publish_frame(&GatewayEventFrame::RunningSetChanged { seq, running });
+    pub(super) fn registration_snapshot(&self) -> (u64, HashMap<String, RunRegistration>) {
+        let map = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        (self.seq.load(Ordering::Acquire), Self::registrations(&map))
+    }
+
+    fn registrations(map: &HashMap<String, RunClaim>) -> HashMap<String, RunRegistration> {
+        map.iter()
+            .map(|(key, claim)| (key.clone(), claim.registration.clone()))
+            .collect()
+    }
+
+    // Capture under the mutation lock so a racing release cannot erase the
+    // claim from its own frame. Serialize and publish only after unlocking.
+    fn changed(&self, map: &HashMap<String, RunClaim>) -> Option<GatewayEventFrame> {
+        let seq = self.seq.fetch_add(1, Ordering::AcqRel) + 1;
+        self.event_bus.get()?;
+        Some(GatewayEventFrame::RunningSetChanged {
+            seq,
+            running: map.keys().cloned().collect(),
+            registrations: Self::registrations(map),
+        })
+    }
+
+    fn publish_snapshot(&self, frame: Option<GatewayEventFrame>) {
+        if let (Some(bus), Some(frame)) = (self.event_bus.get(), frame) {
+            let _ = bus.publish_frame(&frame);
         }
     }
 
-    /// Re-publish the CURRENT running set under a FRESH sequence number.
-    ///
-    /// [`Self::admit`] broadcasts before `AgentInstance::ensure_session`
-    /// writes the session's row. The
-    /// per-connection projection
-    /// (`event_visibility::EventVisibilityIndex::project_for`) drops any
-    /// element whose row cannot be resolved — the fail-closed direction, and
-    /// correct — so on the first turn of a BRAND-NEW conversation that claim
-    /// frame reaches every socket with the new key already removed. Nothing
-    /// re-fetches: for a single in-flight run the next `RunningSetChanged` is
-    /// the RELEASE at run end, which excludes the key too, and the Panel's
-    /// cold-load seed only applies before any frame has arrived. So the row
-    /// becoming resolvable needs its own frame, published by `execute.rs`
-    /// immediately after `ensure_session`.
-    ///
-    /// The seq bump is load-bearing, not cosmetic: `SessionMap::
-    /// set_server_running` discards any frame whose `seq` is `<=` the one it
-    /// already holds, so re-publishing at the claim's seq would be a silent
-    /// no-op on every connected Panel.
+    /// Admission can precede the first session row. Publish a fresh revision
+    /// after `ensure_session` so fail-closed projections can now resolve it.
     pub(super) fn republish_running_set(&self) {
-        let (seq, snap) = {
+        let frame = {
             let map = self.running.lock().unwrap_or_else(|e| e.into_inner());
-            let new_seq = self.seq.fetch_add(1, Ordering::AcqRel) + 1;
-            let keys = map.keys().cloned().collect::<Vec<_>>();
-            (new_seq, keys)
+            self.changed(&map)
         };
-        self.publish_snapshot(seq, snap);
+        self.publish_snapshot(frame);
     }
 
     pub(super) async fn admit(
@@ -145,13 +138,9 @@ impl SessionRunRegistry {
     /// Atomically claim this session's single run slot. `true` = claimed,
     /// `false` = a run is already active on this session (caller routes the
     /// message to the per-session `BusyInputMode` steer/interrupt/queue path).
-    ///
-    /// **Audit fix**: the snapshot is captured under the same lock as the
-    /// seq bump so a racing `release` cannot erase the claim's broadcast
-    /// (see [`Self::publish_snapshot`] for the full TOCTOU description).
     fn claim_slot(&self, session_key: &SessionKey, run_id: &str) -> bool {
         let key = session_key.to_key_string();
-        let (seq, snap) = {
+        let frame = {
             let mut map = self.running.lock().unwrap_or_else(|e| e.into_inner());
             if map.contains_key(&key) {
                 return false;
@@ -159,29 +148,45 @@ impl SessionRunRegistry {
             map.insert(
                 key.clone(),
                 RunClaim {
-                    run_id: run_id.to_owned(),
+                    registration: RunRegistration {
+                        run_id: run_id.to_owned(),
+                        phase: RunPhase::Queued,
+                    },
                     queued_draft_issuer: None,
                 },
             );
-            let new_seq = self.seq.fetch_add(1, Ordering::AcqRel) + 1;
-            let keys = map.keys().cloned().collect::<Vec<_>>();
-            (new_seq, keys)
+            self.changed(&map)
         };
-        // Claim is the ONE place a session's run slot is actually taken, so it
-        // is the authoritative "this queued message has become a run" edge —
-        // the exact mirror of `release`'s `notify_slot_free` below. The busy
-        // wait lane holds *waiting* messages; a message that just started
-        // running must stop blocking the followers who need to reach the engine
-        // while it runs (that is how `Steer` and `Interrupt` work at all). A run
-        // that never came through the lane matches no ticket and this is a
-        // cheap no-op.
+        // Withdraw the ticket even while waiting for capacity. Steer and
+        // Interrupt must be able to reach the claimant through the busy lane.
         if let Some(issuer) = crate::gateway::busy_queue::mark_admitted(&key, run_id) {
             let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(claim) = running.get_mut(&key).filter(|claim| claim.run_id == run_id) {
+            if let Some(claim) = running
+                .get_mut(&key)
+                .filter(|claim| claim.registration.run_id == run_id)
+            {
                 claim.queued_draft_issuer = Some(issuer);
             }
         }
-        self.publish_snapshot(seq, snap);
+        self.publish_snapshot(frame);
+        true
+    }
+
+    /// Only the claimant that passed the concurrency and admission gates may transition.
+    pub(super) fn mark_running(&self, key: &SessionKey, run_id: &str) -> bool {
+        let key = key.to_key_string();
+        let frame = {
+            let mut map = self.running.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(claim) = map.get_mut(&key) else {
+                return false;
+            };
+            if claim.registration.run_id != run_id || claim.registration.phase != RunPhase::Queued {
+                return false;
+            }
+            claim.registration.phase = RunPhase::Running;
+            self.changed(&map)
+        };
+        self.publish_snapshot(frame);
         true
     }
 
@@ -193,26 +198,20 @@ impl SessionRunRegistry {
     /// so a racing `try_claim` cannot erase the release's broadcast.
     pub(super) fn release(&self, session_key: &SessionKey, run_id: &str) {
         let key = session_key.to_key_string();
-        let release_seq_snap = {
+        let frame = {
             let mut map = self.running.lock().unwrap_or_else(|e| e.into_inner());
-            if map.get(&key).map(|claim| claim.run_id.as_str()) != Some(run_id) {
+            if map
+                .get(&key)
+                .map(|claim| claim.registration.run_id.as_str())
+                != Some(run_id)
+            {
                 return;
             }
             map.remove(&key);
-            let new_seq = self.seq.fetch_add(1, Ordering::AcqRel) + 1;
-            let keys = map.keys().cloned().collect::<Vec<_>>();
-            Some((new_seq, keys))
+            self.changed(&map)
         };
-        if let Some((seq, snap)) = release_seq_snap {
-            // Release is the ONE place a session's claim is actually given up,
-            // so it is the authoritative "a queued message may try now" edge.
-            // Signalling here is what lets the busy wait lane park on a wake
-            // instead of re-attempting on a 2-second timer (codex
-            // `InputQueueActivity` parity). Cheap: a session with no waiters
-            // does nothing.
-            crate::gateway::busy_queue::notify_slot_free(&key);
-            self.publish_snapshot(seq, snap);
-        }
+        crate::gateway::busy_queue::notify_slot_free(&key);
+        self.publish_snapshot(frame);
     }
 
     /// The run id currently claiming `session_key`, if any.
@@ -229,7 +228,7 @@ impl SessionRunRegistry {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(session_key)
-            .map(|claim| claim.run_id.clone())
+            .map(|claim| claim.registration.run_id.clone())
     }
 
     pub(super) fn owns_admitted_draft(
@@ -243,7 +242,8 @@ impl SessionRunRegistry {
             .unwrap_or_else(|e| e.into_inner())
             .get(session_key)
             .is_some_and(|claim| {
-                claim.run_id == run_id && claim.queued_draft_issuer.as_deref() == Some(issuer)
+                claim.registration.run_id == run_id
+                    && claim.queued_draft_issuer.as_deref() == Some(issuer)
             })
     }
 
@@ -430,6 +430,59 @@ mod tests {
             None,
             "a finished turn is not one a client should try to join"
         );
+    }
+
+    #[tokio::test]
+    async fn activity_permit_and_stale_release() {
+        use super::super::concurrency::ConcurrencyLimiter;
+
+        let registry = SessionRunRegistry::default();
+        let bus = Arc::new(GatewayEventBus::new());
+        let mut changes = bus.subscribe_typed();
+        registry.set_event_bus(bus);
+        let limiter = ConcurrencyLimiter::new(1, 1);
+        let held = limiter.try_acquire("main").unwrap();
+        let key = sk("main", "activity");
+        let session = key.to_key_string();
+        assert!(registry.admit(&key, "first", None).await.unwrap());
+        assert!(limiter.try_acquire("main").is_none());
+        let (seq, waiting) = registry.registration_snapshot();
+        assert_eq!(waiting[&session].phase, RunPhase::Queued);
+        registry.release(&key, "first");
+        assert!(registry.registration_snapshot().1.is_empty());
+        assert!(registry.admit(&key, "next", None).await.unwrap());
+        assert!(!registry.mark_running(&key, "first"));
+        let (_, next) = registry.registration_snapshot();
+        drop(held);
+        let _permit = limiter.acquire("main").await;
+        assert!(registry.mark_running(&key, "next"));
+        assert!(!registry.mark_running(&key, "next"));
+        assert!(!registry.try_claim(&key, "follow-up"));
+        registry.release(&key, "first");
+        let (revision, admitted) = registry.registration_snapshot();
+        assert_eq!(revision, seq + 3);
+        assert_eq!(admitted[&session].phase, RunPhase::Running);
+        assert_eq!(admitted[&session].run_id, "next");
+        registry.release(&key, "next");
+        assert!(registry.registration_snapshot().1.is_empty());
+
+        for (index, expected) in [Some(waiting), None, Some(next), Some(admitted), None]
+            .into_iter()
+            .enumerate()
+        {
+            let GatewayEventFrame::RunningSetChanged {
+                seq,
+                running,
+                registrations,
+            } = changes.try_recv().unwrap()
+            else {
+                panic!("expected a running-set change");
+            };
+            assert_eq!(seq, index as u64 + 1);
+            assert_eq!(registrations, expected.unwrap_or_default());
+            assert_eq!(running, registrations.into_keys().collect::<Vec<_>>());
+        }
+        assert!(changes.is_empty());
     }
 
     #[test]

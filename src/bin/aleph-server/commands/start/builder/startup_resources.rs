@@ -19,6 +19,8 @@ pub(in crate::commands::start) struct StartupResources {
     acp_persistence: Option<alephcore::acp::manager::AcpPersistence>,
     acp_drain:
         Option<std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), AlephError>> + Send>>>,
+    llm_registry: Option<Arc<alephcore::MultiProviderRegistry>>,
+    codex_worker: Option<tokio::task::JoinHandle<()>>,
     memory: Option<Arc<MemoryRuntime>>,
     group_runtime: Option<Arc<alephcore::capability::group::GroupRuntime>>,
     skills: Option<Arc<alephcore::skill::provider::SkillsProvider>>,
@@ -60,6 +62,8 @@ impl StartupResources {
             acp_projection: None,
             acp_persistence: None,
             acp_drain: None,
+            llm_registry: None,
+            codex_worker: None,
             memory: None,
             group_runtime: None,
             skills: None,
@@ -126,6 +130,20 @@ impl StartupResources {
         runtime: Arc<alephcore::capability::group::GroupRuntime>,
     ) {
         self.group_runtime = Some(runtime);
+    }
+
+    pub(in crate::commands::start) fn install_llm_registry(
+        &mut self,
+        registry: Arc<alephcore::MultiProviderRegistry>,
+    ) {
+        self.llm_registry = Some(registry);
+    }
+
+    pub(in crate::commands::start) fn install_codex_worker(
+        &mut self,
+        worker: tokio::task::JoinHandle<()>,
+    ) {
+        self.codex_worker = Some(worker);
     }
 
     pub(in crate::commands::start) fn install_memory(&mut self, runtime: Arc<MemoryRuntime>) {
@@ -281,6 +299,10 @@ impl StartupResources {
         daemon_shutdown: Arc<Notify>,
     ) -> Result<(), GatewayError> {
         let gateway = server.serve_listeners(control, listeners);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let enrollment = super::super::shell_enrollment::EnrollmentLaunch::start(
+            args.desktop_enrollment.as_deref(),
+        );
         let request = Arc::new(ShutdownRequest::new(
             shutdown,
             self.policy(),
@@ -306,6 +328,10 @@ impl StartupResources {
                 (result, terminal)
             }
         };
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(enrollment) = enrollment {
+            enrollment.shutdown().await;
+        }
         if let Err(error) = terminal {
             tracing::warn!(%error, "Terminal shutdown will be retried in owned cleanup");
         }
@@ -408,6 +434,9 @@ impl StartupResources {
         if let Some(policy) = &policy {
             policy.stop_admission();
         }
+        if let Some(registry) = self.llm_registry.take() {
+            registry.close();
+        }
         if let Some(provider) = &self.sandbox_provider {
             provider.seal_admission();
         }
@@ -415,6 +444,14 @@ impl StartupResources {
             group.close_admission().await;
         }
         let mut observation_failure = None;
+        if let Some(worker) = &mut self.codex_worker {
+            if let Err(error) = worker.await {
+                observation_failure = Some(AlephError::other(format!(
+                    "Codex refresh worker failed: {error}"
+                )));
+            }
+            self.codex_worker = None;
+        }
         if let Some(voice) = &self.voice {
             if let Err(error) = voice.shutdown().await {
                 observation_failure =
@@ -663,6 +700,15 @@ impl StartupResources {
     }
 }
 
+// Dropping a cancelled startup future must also wake a detached refresh task.
+impl Drop for StartupResources {
+    fn drop(&mut self) {
+        if let Some(registry) = self.llm_registry.take() {
+            registry.close();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
@@ -677,6 +723,43 @@ mod tests {
     use futures::FutureExt;
 
     use super::StartupResources;
+
+    #[tokio::test]
+    async fn shutdown_closes_llm_registry_and_joins_refresh_worker() {
+        use alephcore::gateway::codex_token_refresher::{global, set_global, CodexTokenRefresher};
+        use alephcore::gateway::security::{SecurityStore, SharedTokenManager};
+        use tokio::sync::RwLock;
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = Arc::new(SharedTokenManager::new(
+            Arc::new(SecurityStore::in_memory().unwrap()),
+            tmp.path().join("fixture.vault"),
+        ));
+        let registry = Arc::new(alephcore::MultiProviderRegistry::new(
+            "chatgpt".into(),
+            alephcore::providers::create_mock_provider(),
+        ));
+        let mut resources = StartupResources::new();
+        resources.install_llm_registry(registry.clone());
+        let refresher = Arc::new(CodexTokenRefresher::new(
+            Arc::new(RwLock::new(None)),
+            Arc::new(RwLock::new(alephcore::Config::default())),
+            vault,
+            registry.clone(),
+            None,
+        ));
+        let weak = Arc::downgrade(&refresher);
+        set_global(refresher.clone());
+        assert!(Arc::ptr_eq(&global().unwrap(), &refresher));
+        resources.install_codex_worker(refresher.spawn_background());
+        tokio::time::timeout(Duration::from_secs(2), resources.cleanup())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(weak.upgrade().is_none());
+        assert!(global().is_none());
+        assert!(registry.list_providers().is_empty());
+        resources.cleanup().await.unwrap();
+    }
 
     #[tokio::test]
     async fn shutdown_joins_a2a_workers_and_closes_the_registry() {

@@ -40,12 +40,7 @@ web-sys = { version = "0.3", optional = true, features = [
     "BinaryType"
 ] }
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-notify = { version = "8.2", default-features = false, features = ["macos_fsevent"], optional = true }
-tempfile = { version = "3.8", optional = true }
-
 [features]
-native-prefs = ["dep:notify", "dep:tempfile"]
 default = ["wasm"]
 # Runtime-neutral Panel model (registry, projection, discovery, sources).
 panel = []
@@ -57,6 +52,10 @@ wasm = [
     "dep:wasm-bindgen-futures",
     "dep:web-sys"
 ]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+notify = { workspace = true }
+tempfile = "3.8"
 
 [dev-dependencies]
 # Same 1.4 alephcore pins as a dev-dep (root Cargo.toml `[dev-dependencies]`).

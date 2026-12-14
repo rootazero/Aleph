@@ -113,6 +113,18 @@ pub trait OsSandboxDriverTrait: Send + Sync + 'static {
 
     /// Cheap, side-effect-free answer to "can this driver ever hand the live
     /// service child to an owner?" - asked BEFORE any approval card is raised.
+    fn can_run_git(&self, _root: &std::path::Path) -> bool {
+        false
+    }
+
+    fn prepare_git(
+        self: std::sync::Arc<Self>,
+        _policy: ExecutionPolicy,
+        _timeout: Duration,
+    ) -> Result<super::provider::GitLaunch, SandboxError> {
+        Err(SandboxError::Disabled)
+    }
+
     fn managed_spawn_preflight(&self) -> Result<(), SandboxError> {
         Err(SandboxError::UnsupportedPolicy {
             platform: self.platform(),

@@ -1,0 +1,30 @@
+mac-digest-suite exit=101
+test utils::atomic_io::tests::shell_archive_lock_on_first_use_excludes_writers ... FAILED
+called `Result::unwrap()` on an `Err` value: Os { code: 35, kind: WouldBlock, message: "Resource temporarily unavailable" }
+test result: FAILED. 682 passed; 1 failed; 1 ignored; 0 measured; 21201 filtered out; finished in 6.96s
+
+atomic-guard-red2 exit=101
+test atomic_io::tests::shell_archive_lock_on_first_use_excludes_writers ... FAILED
+called `Result::unwrap()` on an `Err` value: Os { code: 35, kind: WouldBlock, message: "Resource temporarily unavailable" }
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s
+
+atomic-final exit=0
+test atomic_io::tests::shell_archive_lock_on_first_use_excludes_writers ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.01s
+
+deb-atomic-test exit=0
+test atomic_io::tests::shell_archive_lock_on_first_use_excludes_writers ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.00s
+
+macOS c2cee2e4e3 sha256=3f7d06ffb44eeb064eed5c89a25c3f290dc535577361c19d2deed8f80f169e33
+mac-atomic-final
+test sandbox::workspace::tests::owned_worktree_seatbelt_native_write_boundary ... ignored, requires a host that permits native Seatbelt and a checkout outside system scratch
+test utils::atomic_io::tests::shell_archive_lock_on_first_use_excludes_writers ... ok
+test result: ok. 700 passed; 0 failed; 1 ignored; 0 measured; 21184 filtered out; finished in 16.33s
+atomic-repeat
+test sandbox::workspace::tests::owned_worktree_seatbelt_native_write_boundary ... ignored, requires a host that permits native Seatbelt and a checkout outside system scratch
+test utils::atomic_io::tests::shell_archive_lock_on_first_use_excludes_writers ... ok
+test result: ok. 700 passed; 0 failed; 1 ignored; 0 measured; 21184 filtered out; finished in 10.48s
+atomic-seat-final
+test sandbox::workspace::tests::owned_worktree_seatbelt_native_write_boundary ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21884 filtered out; finished in 27.80s

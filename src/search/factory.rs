@@ -140,6 +140,26 @@ impl ProviderFactoryRegistry {
         };
         factory.build(name, backend, allow_private_network)
     }
+
+    /// A saved backend may wait for a credential. Other factory skips must
+    /// fail both management preflight and live reload consistently.
+    pub(crate) fn build_for_reload(
+        &self,
+        name: &str,
+        backend: &SearchBackendConfig,
+        allow_private_network: bool,
+    ) -> Result<Option<Arc<dyn SearchProvider>>> {
+        let provider = self.build(name, backend, allow_private_network)?;
+        let waiting_for_key = backend.api_key.as_deref().is_none_or(str::is_empty)
+            && aleph_protocol::search::preset(&backend.provider_type)
+                .is_some_and(|preset| preset.needs_api_key);
+        if provider.is_none() && !waiting_for_key {
+            return Err(crate::error::AlephError::invalid_config(
+                "Search backend construction failed",
+            ));
+        }
+        Ok(provider)
+    }
 }
 
 impl Default for ProviderFactoryRegistry {

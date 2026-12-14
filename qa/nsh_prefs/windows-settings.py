@@ -496,9 +496,10 @@ def desktop_preferences(legacy, native):
         prefs = json.loads(store.get('aleph.panel.prefs.v1', '{}')).get('appearance', {})
     if native.is_file():
         # Only the local axes remain authoritative in the Panel's own storage.
-        for key in ('scheme', 'light', 'dark', 'fontFamily', 'fontScale'):
+        for key in ('scheme', 'light', 'dark', 'fontFamily', 'fontScale', 'fontSize', 'fontScaleExplicit',
+                    'translucency', 'roundness', 'density'):
             prefs.pop(key, None)
-        prefs.update(json.loads(native.read_text(encoding='utf-8'))['desktop'])
+        prefs.update(json.loads(native.read_text(encoding='utf-8')))
     return prefs
 
 
@@ -513,7 +514,8 @@ def appearance_replay(args, out, env, benchmark, port):
     desktop = Desktop(backend='uia')
     wait = benchmark.wait
     legacy = Path(env['APPDATA']) / 'com.aleph.panel/storage.json'
-    native = Path(env['ALEPH_HOME']) / 'appearance-v1.json'
+    native = Path(env['ALEPH_HOME']) / 'appearance' / 'desktop.json'
+    terminal_path = native.with_name('tui.json')
     records = []
     argv = remote_argv(args.shell, port)
     report = dict(transport='Windows native Remote', endpoint=argv[-1], records=records)
@@ -521,7 +523,7 @@ def appearance_replay(args, out, env, benchmark, port):
 
     def read():
         if native.is_file():
-            return json.loads(native.read_text(encoding='utf-8'))['desktop']
+            return json.loads(native.read_text(encoding='utf-8'))
         store = json.loads(legacy.read_text(encoding='utf-8'))
         return json.loads(store['aleph.panel.prefs.v1'])['appearance']
 
@@ -630,8 +632,8 @@ def appearance_replay(args, out, env, benchmark, port):
         def check_restored():
             scroll_to(0, 'Scheme dark')
             wait(lambda: (item := find('Scheme dark', True)) and selected(item), 'dark scheme')
-            scroll_to(65, 'Font size')
-            for label, expected in [('Font family', family), ('Font size', '23')]:
+            scroll_to(65, 'Font size (pt)')
+            for label, expected in [('Font family', family), ('Font size (pt)', '23')]:
                 wait(lambda: (field := find(label)) and field.iface_value.CurrentValue == expected, label)
             scroll_to(0, 'Sample card')
             wait(lambda: preview_height() == report['custom_height'], 'restored preview height')
@@ -650,7 +652,7 @@ def appearance_replay(args, out, env, benchmark, port):
         choose('Text size large')
         scroll_to(0, 'Sample card')
         axes = dict(light='sunrise', dark='orionNebula', roundness='round', translucency='solid')
-        preferences(**axes, scheme='light', size='large')
+        preferences(**axes, scheme='light', size={'kind': 'scale', 'value': 'large'})
         wait(lambda: (preview_height() or 0) > report['default_height'], 'larger preview')
         report['preset_height'] = preview_height()
         wait(lambda: find('Sample input'), 'preview').iface_value.SetValue('Appearance 样例')
@@ -667,22 +669,21 @@ def appearance_replay(args, out, env, benchmark, port):
         command(f'/config font desktop family "{family}"')
         command('/theme dark')
         command('/config theme tui jade')
-        assert json.loads(native.read_text(encoding='utf-8'))['tui']['theme'] == 'jade'
+        assert not terminal_path.exists() or json.loads(terminal_path.read_text(encoding='utf-8')).get('theme') in (None, 'amber')
         open_appearance()
         if peer:
             terminal, output = peer
             evidence = report['cross_surface']
-            wait(lambda: 'Theme: jade · applied' in ''.join(output), 'TUI theme notice')
-            evidence['tui_saw_theme'] = 'jade'
+            terminal.write('/config theme tui\r')
+            wait(lambda: 'active theme amber' in ''.join(output), 'unmodified TUI theme')
+            evidence['tui_saw_theme'] = 'amber'
             terminal.write('\x1b[200~/config font desktop size 19\x1b[201~\r')
-            scroll_to(65, 'Font size')
-            field = wait(lambda: (item := find('Font size')) and item.iface_value.CurrentValue == '19'
-                         and item, 'Panel receives TUI edit')
+            wait(lambda: 'verified local Gateway' in ''.join(output), 'TUI denies cross-client write')
+            scroll_to(65, 'Font size (pt)')
+            field = wait(lambda: find('Font size (pt)'), 'unchanged Panel size')
             evidence['desktop_saw_size'] = int(field.iface_value.CurrentValue)
-            field.iface_value.SetValue('23')
-            press('Set size')
         scroll_to(0, 'Sample card')
-        report['saved'] = preferences(**axes, scheme='dark', family=family, size={'custom': 23})
+        report['saved'] = preferences(**axes, scheme='dark', family=family, size={'kind': 'points', 'value': 23})
         wait(lambda: (preview_height() or 0) > report['preset_height'], 'custom preview')
         report['custom_height'] = preview_height()
         check_restored()
@@ -712,11 +713,12 @@ def appearance_replay(args, out, env, benchmark, port):
         press('Back to Settings')
         press('Settings page: Appearance')
         wait(lambda: find('Scheme dark', True), 'Appearance after language change')
-        scroll_to(65, 'Reset font')
-        press('Reset font')
+        navigate('Open Chat')
+        command('/config font desktop reset')
+        open_appearance()
         scroll_to(0, 'Sample card')
-        preferences(**axes, scheme='light', family=None, size=None)
-        assert json.loads(native.read_text(encoding='utf-8'))['tui']['theme'] == 'jade'
+        preferences(**axes, scheme='light', family='', size={'kind': 'system'})
+        assert not terminal_path.exists() or json.loads(terminal_path.read_text(encoding='utf-8')).get('theme') in (None, 'amber')
         wait(lambda: preview_height() == report['default_height'], 'reset preview height')
         window.capture_as_image().save(out / 'desktop-font-reset.png')
         methods = remote_methods(home)

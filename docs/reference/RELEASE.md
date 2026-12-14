@@ -44,7 +44,7 @@ macOS Computer Use 的版本目录内含 `AlephBridge`，`manifest.json` 同时�
 
 桌面包将 Provider 目录放在 macOS 的 `Contents/Resources/aleph-providers/`，Linux 与 Windows 则放在服务旁。macOS 先签 Provider 再计算摘要，组装后校验最终 bundle。CI 校验已解包的服务和各 Provider，并在有安装包时安装和验证 Windows Setup。Sandbox 的归档验证检查摘要、被动查询和 Gateway 冷态。macOS 和 Windows 还执行本地命令并核对实际进程映像。Windows 分别终止测试 Core 和 Provider，验证运行中的原生启动进程退出。 / The macOS bundle stores the provider tree under `Contents/Resources`. Linux and Windows store it alongside the server. macOS hashes the signed provider executables and verifies the finished bundle. CI checks the unpacked binaries and the Windows Setup payload when available. The Sandbox archive probe checks the digest, passive reads and cold Gateway state on all three platforms. The macOS and Windows probes also run a local command and identify the installed process image. Windows terminates the fixture Core and provider in separate runs and verifies that the native launcher exits. [Desktop build and updates](DESKTOP_SHELL.md#构建与更新--build-and-update) · [Sandbox archive probe](../../qa/sandbox/release_lifecycle.py)
 
-Sandbox 安装清单与私有 IPC 使用协议 2，以便在 Provider 准入前应用 Core 的固定拒读路径。旧协议的 Core 或 Provider 需与同版本配套使用。原生观测继续作为协议 2 的可选扩展。 / The Sandbox installation manifest and private IPC use protocol 2 to apply Core’s fixed read denials before provider admission. Pair Core and provider builds that use the same protocol. Native observations remain optional in protocol 2. [Sandbox lifecycle](SANDBOX.md#provider-lifecycle--provider-生命周期)
+Sandbox 安装清单与私有 IPC 使用协议 5。Core 与 Provider 必须配套部署，固定 Git 请求携带审批时的仓库身份和管道读端。原生观测仍为可选扩展。 / The Sandbox manifest and private IPC require protocol 5. Deploy matching Core and provider builds to transfer the reader and verify the repository approved for a fixed Git request. Native observations remain optional. [Sandbox lifecycle](SANDBOX.md#provider-lifecycle--provider-生命周期)
 
 Linux 普通沙箱执行要求 `bwrap` 解析到 root 所有的可执行文件，规范化路径上的各级目录也须由 root 所有，且文件与目录均不可由组或其他用户写入。过去仅依赖用户可写 `PATH` 目录中副本的部署需要改用受信的系统安装。Fixed JSONL 继续要求规范化路径位于 `/usr` 下。 / Ordinary Linux sandbox execution requires `bwrap` to resolve to a root-owned executable. Every directory on its canonical path must also be root-owned, and neither group nor other users may write to the file or those directories. Deployments relying on a copy in a user-writable `PATH` directory need a trusted system installation. Fixed JSONL continues to require a canonical path under `/usr`. [Linux backend selection](../../crates/aleph-sandbox-provider-ipc/src/platform.rs)
 
@@ -56,5 +56,30 @@ Linux 的独立服务和 NSH 包共用紧凑 Gateway 构建。发布构建仅对
 每个平台的打包步骤要求输出恰好一个该平台的发行归档，将同一个文件上传为资产并解包检验。Windows 安装器单独检验。 / Each packaging job requires exactly one release archive for its platform. It uploads that file and uses the same bytes for extraction checks. The Windows installer has a separate check.
 
 `aleph-app-release.yml` 固定 NSH 0.8.0。`sign_candidate=true` 使用 `NSH_UPDATE_SECRET_KEY` 对列出三平台归档摘要的清单签名，并按应用公钥验签。`publish=false` 时，清单、签名、归档及安装脚本保存在 `desktop-archives-<commit>` Actions artifact。缺密钥会使签名候选任务失败。单独选择 `publish=true` 时仍支持手动下载包。 / Request `sign_candidate` to require a manifest signed with the configured updater key. With publishing disabled, the read-only preparation job stores the archives, signed manifest and install scripts in a commit-named artifact. Publishing manual downloads still works when signing was not requested. Monitor platform jobs with `python3 scripts/poll_release_run.py`. [Build workflow](../../.github/workflows/aleph-app-release.yml)
+
+签名产物上传前，[校验脚本](../../scripts/verify_nsh_release.py)使用桌面应用配置的公钥验证原始清单，再逐项核对应用 ID、版本及三个平台归档的文件名、大小和 SHA-256。脚本从同一个文件句柄读取归档，要求桌面宿主和 Core 各有一份非空常规文件，输出每个程序的 SHA-256。该结果仅描述归档内容，不能单独启用本机授权。
+
+Before uploading signed artifacts, CI checks the exact manifest bytes against the configured application key. It checks the app ID, version and all three archive names, sizes and SHA-256 digests. From each verified file handle it requires one nonempty regular file per executable and reports the SHA-256 of the desktop host and Core. Archive measurements alone cannot identify a live peer or enable native authorization.
+
+准备 Shell 安装证据时，使用额外的单平台暂存命令。选择 `macos-aarch64`、`linux-x86_64` 或 `windows-x86_64`，输出父目录必须尚不存在。暂存仅在副本通过签名、版本、摘要和平台成员检查后完成，原发布流程仍需验证全部平台。受信安装程序负责把证据目录放入安装根目录，与应用并列，并设置系统保护。运行时会重新核验。暂存不执行归档内容，也不安装或激活授权。
+
+For Shell installation evidence, run an additional per-platform staging pass with a new output parent. The verifier checks the staged signature, version, digest and required peers before publishing the directory. Keep full release verification for all platforms. The trusted installer must protect the evidence directory alongside the application and runtime identity checks still apply. Staging neither runs the payload nor activates authorization.
+
+```bash
+python3 scripts/verify_nsh_release.py "$RELEASE_DIR" --stage-shell "$PLATFORM" --out "$STAGE"
+export ALEPH_SHELL_RELEASE_DIR="$STAGE/.aleph-shell-release"
+```
+
+在对应平台使用同版本检出和正式签名产物目录，单独复跑 Shell 归档检查。目录需要包含 `aleph-update.json`、`latest.json.sig` 和该平台的原始归档。先用 `--list` 确认恰好命中一项。该检查调用生产校验器，要求版本与编译进应用的 NSH 配置完全一致，并核对本平台定义的成员。Linux 还需要身份服务成员。Windows 尚未定义受信安装助手成员，不能据此验收 UAC。
+
+Run the Shell archive check on the target OS from a matching checkout. Set `ALEPH_SHELL_RELEASE_DIR` to the directory containing the signed manifest, signature and original platform archive. Confirm a single match first. The production verifier requires the exact embedded NSH version and the platform's declared members. Linux also requires the identity broker. Windows has no declared installer helper yet. This check cannot validate UAC.
+
+```bash
+test -n "$ALEPH_SHELL_RELEASE_DIR"
+export ALEPH_SHELL_RELEASE_DIR
+archive_case=shell_auth::identity::release::tests::shell_auth_official_archive_members
+cargo test --locked -p aleph-desktop --lib -- --list --ignored --exact "$archive_case"
+cargo test --locked -p aleph-desktop --lib -- --ignored --exact "$archive_case"
+```
 
 旧版 Windows NSH 0.6.0 签名更新器逐项替换整包根目录。正常完成后使用新包自带的默认 Provider，旧包目录中的并行版本会随整包替换。强制中断可能留下混合文件。恢复时先用 **Quit Aleph and Stop Server** 停止应用持有的服务，确认本地端口已关闭，再以已校验的完整包恢复应用目录。独立管理的 Gateway 按其服务管理流程停止和恢复。保留已有数据。 / The legacy Windows NSH 0.6.0 signed updater swaps root entries individually. A completed full-app update replaces the previous provider tree with the packaged default. Forced interruption can leave a mixture of old and new files. To recover, choose **Quit Aleph and Stop Server**, verify that the local port has closed and restore the app directory from a verified full package. Use the existing service manager for separately managed Gateways and preserve user data. [Rollback procedure](#桌面切换与回退--desktop-cutover-and-rollback)

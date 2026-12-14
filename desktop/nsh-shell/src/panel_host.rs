@@ -62,6 +62,7 @@ const VOICE_VISIBILITY: &str = "aleph.voice.visibility";
 const AUTOSTART_STATUS: &str = "aleph.autostart.status";
 const AUTOSTART_SET: &str = "aleph.autostart.set";
 const FUNCTIONS: &[&str] = &[
+    appearance::METHOD,
     "aleph.rpc",
     "aleph.pair",
     "aleph.connect",
@@ -183,6 +184,7 @@ struct Shared {
     turn: tokio::sync::Mutex<()>,
     voice_slots: VoiceSlots,
     ordinary_slots: Arc<Semaphore>,
+    appearance_watch: std::sync::OnceLock<shared_ui_logic::prefs::store::Subscription>,
     artifact_binding: Uuid,
     autostart: crate::autostart::Reader,
     autostart_call: Mutex<Option<AutostartCall>>,
@@ -210,6 +212,7 @@ struct Link {
     subject: Option<String>,
     browser_origin: Option<String>,
     client: Option<Arc<AlephClient>>,
+    live_events: bool,
     /// Bumped when ownership changes, so an older attempt's late outcome is ignored.
     attempt: u64,
     manually_disconnected: bool,
@@ -272,6 +275,7 @@ impl Handle {
                 subject: None,
                 browser_origin: None,
                 client: None,
+                live_events: false,
                 attempt: 0,
                 manually_disconnected: false,
                 closed: false,
@@ -285,11 +289,11 @@ impl Handle {
             turn: tokio::sync::Mutex::new(()),
             voice_slots: VoiceSlots::default(),
             ordinary_slots: Arc::new(Semaphore::new(ORDINARY_RPC_SLOTS)),
+            appearance_watch: std::sync::OnceLock::new(),
             artifact_binding: Uuid::new_v4(),
             autostart: crate::autostart::Reader::new(None),
             autostart_call: Mutex::new(None),
         });
-        appearance::bind(&shared)?;
         artifact_save::bind(&shared);
         for &name in FUNCTIONS {
             let handler = Arc::downgrade(&shared);
@@ -428,10 +432,6 @@ impl Handle {
         }
     }
 
-    pub(crate) fn refresh_appearance(&self) {
-        let _ = self.shared.host.send(appearance::CHANGED, Value::Null);
-    }
-
     pub(crate) fn set_visible(&self, visible: bool) {
         let cancel = {
             let mut link = self.shared.link();
@@ -515,8 +515,6 @@ impl Drop for Handle {
             }
         }
         for name in FUNCTIONS.iter().copied().chain([
-            appearance::READ,
-            appearance::EDIT,
             AUTOSTART_STATUS,
             AUTOSTART_SET,
             "aleph.localRestartStatus",
@@ -550,6 +548,7 @@ impl Shared {
 
     fn dispatch(self: Arc<Self>, mut call: HostCall) {
         match call.name() {
+            appearance::METHOD => appearance::dispatch(&self, call),
             artifact_save::BINDING_METHOD => {
                 call.resolve(json!(self.artifact_binding.to_string()));
             }
@@ -629,6 +628,7 @@ impl Shared {
         state["durable_layout_storage"] = json!(true);
         if !link.closed && link.client.is_some() {
             state["can_disconnect"] = json!(true);
+            state["live_events"] = json!(link.live_events);
         }
         if self.target.uses_desktop_ipc() {
             state["native_browser_workspace"] = json!(true);
@@ -730,6 +730,18 @@ impl Shared {
         let shared = self.clone();
         self.runtime.spawn(async move {
             let outcome = shared.open(credential).await;
+            let live_events = match &outcome {
+                // The first explicit filter replaces the remote connection's receive-all default.
+                Ok((client, ..)) if matches!(shared.target, Target::Remote(_)) => client
+                    .call::<_, aleph_protocol::SubscriptionList>(
+                        "events.subscribe",
+                        Some(json!({"topics": ["*"]})),
+                    )
+                    .await
+                    .is_ok_and(|list| list.subscribed.iter().any(|topic| topic == "*")),
+                Ok((client, ..)) => client.hello_live_events(),
+                Err(_) => false,
+            };
             let mut link = shared.link();
             if link.closed || link.attempt != attempt {
                 drop(link);
@@ -744,6 +756,7 @@ impl Shared {
             let answer = match outcome {
                 Ok((client, events, subject, issued_device, browser_origin)) => {
                     let topics = client.take_topic_events();
+                    link.live_events = live_events && topics.is_some();
                     let client = Arc::new(client);
                     link.install_client(client.clone(), subject, shared.voice_available);
                     link.browser_origin = browser_origin;

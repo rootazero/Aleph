@@ -758,6 +758,17 @@ async fn a_run_waiting_for_a_concurrency_permit_can_still_be_cancelled() {
          waits for a permit — it has already left the busy queue's wait lane"
     );
 
+    use aleph_protocol::metrics::RunPhase;
+    let (_, registrations) = engine.session_run_registry.registration_snapshot();
+    assert_eq!(
+        registrations[&session_a.to_key_string()].phase,
+        RunPhase::Running
+    );
+    assert_eq!(
+        registrations[&session_b.to_key_string()].phase,
+        RunPhase::Queued
+    );
+
     // The consumer that matters: Stop must actually reach it.
     engine
         .cancel("run-b")
@@ -769,6 +780,11 @@ async fn a_run_waiting_for_a_concurrency_permit_can_still_be_cancelled() {
         .await
         .expect("the parked admission must finish once the permit is released")
         .expect("the parked admission task must not panic");
+    assert!(engine
+        .session_run_registry
+        .registration_snapshot()
+        .1
+        .is_empty());
     assert!(
         !admitted.unwrap_or(false),
         "the cancel must reach the run's own channel, so the loop sees it the \
@@ -2672,9 +2688,18 @@ async fn the_open_batch_is_in_the_log_when_the_tool_body_runs_and_carries_the_ga
             "tool_execution_settled",
             "tool_result",
             "assistant_message",
-            "run_finished"
+            "run_finished",
+            "assistant_run_meta"
         ]
     );
+    assert!(matches!(
+        (&seen[2].event, &log[9].event, &log[10].event),
+        (
+            SessionEvent::RunStarted { run_id: started, .. },
+            SessionEvent::RunFinished { run_id: finished, .. },
+            SessionEvent::AssistantRunMeta { run_id: metadata, .. },
+        ) if started == finished && finished == metadata
+    ));
 }
 
 /// (b) A refused open batch refuses the TOOL: `Failed`, and the registry

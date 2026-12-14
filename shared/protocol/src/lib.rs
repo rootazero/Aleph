@@ -126,7 +126,7 @@ pub use session_thread::{
     DanglingCallView, LastRunDisposition, LastRunState, ModeRouteSnapshot, RunPhase,
     RunProgressView, SessionSnapshot,
 };
-pub use sessions::SessionListRow;
+pub use sessions::{OutcomeKind, OutcomeRef, SessionListRow, SessionOutcome};
 pub use subagent_tree::{
     build_tree, NodeLifecycle, Rollup, SubagentNode, SubagentTreeEvent, TreeNode,
 };

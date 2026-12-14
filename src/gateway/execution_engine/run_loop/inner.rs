@@ -1179,6 +1179,13 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             }
         }
 
+        // A provider retry belongs to the original turn and its reply scope.
+        let shell_ingress = super::super::shell_authority::ShellIngress::capture(
+            turn_permissions.shell_policy.clone(),
+            &agent,
+            &request.session_key,
+            self.channel_registry.get(),
+        );
         loop {
             if cancel_token.is_cancelled() {
                 return Err(ExecutionError::Cancelled);
@@ -1317,9 +1324,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             )
             .with_session_mode(session_mode)
             .with_remote_clarification(chat_cancellation);
-            #[cfg(target_os = "linux")]
+            let tool_service = tool_service.with_shell_ingress(shell_ingress.clone());
             let tool_service = tool_service.with_paired_shell(
-                super::super::shell_effect::PairedShellRoute::for_turn(request, agent.clone()),
+                super::super::shell_authority::PairedShellRoute::for_turn(request, agent.clone()),
             );
             let tool_service: Arc<dyn crate::tools::service::ToolService> =
                 if decision.presentation.includes_code_tools() {

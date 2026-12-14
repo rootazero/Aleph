@@ -1,0 +1,54 @@
+deb-jq-exact exit=101 commit=989e844deb
+6c9d307e57b88d3eb2a292537c99ce1a6a0df829b024a9f3d13b41578431cab6  deps/alephcore-88aaeacd0cdbe871
+thread 'gateway::server::connection::rpc::tests::paired_shell_approval_reaches_fixed_consumer' (65338) panicked at src/gateway/execution_engine/shell_effect.rs:842:21:
+assertion failed: registry.shell_input(id, &current.session, false).is_some()
+test gateway::server::connection::rpc::tests::paired_shell_approval_reaches_fixed_consumer ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 21921 filtered out; finished in 0.28s
+Main processes terminated with: code=exited, status=101/n/a
+
+deb-jq-exact2 exit=0 commit=989e844deb
+6c9d307e57b88d3eb2a292537c99ce1a6a0df829b024a9f3d13b41578431cab6  deps/alephcore-88aaeacd0cdbe871
+test gateway::server::connection::rpc::tests::paired_shell_approval_reaches_fixed_consumer ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21921 filtered out; finished in 0.79s
+Main processes terminated with: code=exited, status=0/SUCCESS
+
+deb-jq-matrix exit=101 commit=989e844deb
+test gateway::server::connection::rpc::tests::paired_shell_approval_reaches_fixed_consumer ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21921 filtered out; finished in 0.72s
+Main processes terminated with: code=exited, status=0/SUCCESS
+test gateway::server::connection::rpc::tests::paired_shell_approval_reaches_fixed_consumer ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21921 filtered out; finished in 0.76s
+Main processes terminated with: code=exited, status=0/SUCCESS
+test gateway::server::connection::rpc::tests::paired_shell_approval_reaches_fixed_consumer ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21921 filtered out; finished in 0.74s
+Main processes terminated with: code=exited, status=0/SUCCESS
+thread 'gateway::server::connection::rpc::tests::paired_shell_approval_reaches_fixed_consumer' (66593) panicked at src/gateway/execution_engine/shell_effect.rs:842:21:
+assertion failed: registry.shell_input(id, &current.session, false).is_some()
+test gateway::server::connection::rpc::tests::paired_shell_approval_reaches_fixed_consumer ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 21921 filtered out; finished in 0.29s
+Main processes terminated with: code=exited, status=101/n/a
+
+deb-wrapper-test exit=0 commit=989e844deb runner=01cc810083
+e59a530192d3b42a9ed796e7bc5ee5c12a8c87a6816924aeb2d4e1c9ee85edd1  qa/sandbox/paired_jsonl_linux.sh
+e59a530192d3b42a9ed796e7bc5ee5c12a8c87a6816924aeb2d4e1c9ee85edd1  paired_jsonl_linux.sh
+Main processes terminated with: code=exited, status=0/SUCCESS
+control=/bin/true rejected=1
+Main processes terminated with: code=exited, status=1/FAILURE
+control=/bin/false rejected=1
+Main processes terminated with: code=exited, status=0/SUCCESS
+test gateway::server::connection::rpc::tests::paired_shell_approval_reaches_fixed_consumer ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21921 filtered out; finished in 0.69s
+cleanup=ok
+
+macOS isolated provider_install bc4b8e45df
+harness_sha256=1b000eab5c15734a7ceeb68931d818df05e00e0a868ba13bcb4091eb84466371
+running 7 tests
+test provider_install::tests::terminal_provider_install_interrupted_staging_keeps_the_selected_revision ... ok
+test provider_install::tests::terminal_provider_install_resolves_default_and_explicit_revision ... ok
+test provider_install::tests::sandbox_provider_install_resolves_default_and_explicit_revision ... ok
+test provider_install::tests::terminal_provider_install_rejects_substitution_and_untrusted_unix_permissions ... ok
+test provider_install::tests::skills_provider_install_binds_the_skills_path_protocol_and_digest ... ok
+test provider_install::tests::terminal_provider_install_rejects_invalid_revision_and_metadata ... ok
+test provider_install::computer_use_tests::computer_use_provider_install_verifies_revision_protocol_and_payloads ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s

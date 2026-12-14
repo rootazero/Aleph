@@ -445,6 +445,11 @@ pub struct JobRecord {
     /// describes has returned — never in advance of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub announced_boot: Option<u64>,
+    /// An authenticated channel receipt cannot be reconstructed from a session label.
+    /// Older records omitted both the source and explicit false. Keep them readable
+    /// but require a live source rather than retrying them by session label.
+    #[serde(default = "legacy_requires_live_ingress")]
+    requires_live_ingress: bool,
     /// Which driver owns the row. `#[serde(default)]` = `Bash`, so every row
     /// written before the field existed keeps decoding as what it was.
     #[serde(default)]
@@ -470,6 +475,10 @@ pub struct JobRecord {
     /// never a verdict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tombstone: Option<Tombstone>,
+}
+
+fn legacy_requires_live_ingress() -> bool {
+    true
 }
 
 impl JobRecord {
@@ -975,7 +984,8 @@ pub(crate) fn id_floor() -> u64 {
 /// A fourth condition lives in the caller rather than here, because it is about
 /// this boot and not about the row's contents: [`MAX_ANNOUNCE_ATTEMPTS`].
 fn is_undelivered_completion(record: &JobRecord, now: u64) -> bool {
-    record.phase == JobPhase::Settled
+    !record.requires_live_ingress
+        && record.phase == JobPhase::Settled
         && record.announced_boot.is_none()
         && record.outcome.as_deref() == Some(Verdict::Completed.label())
         && record
@@ -1108,6 +1118,7 @@ pub(crate) fn record_spawn(id: u64, command: &str, owner: Option<&str>) {
         partial_file: Some(PARTIAL_FILE.to_string()),
         announce_attempts: 0,
         announced_boot: None,
+        requires_live_ingress: crate::sandbox::context::shell_submission().is_some(),
         kind: JournalKind::Bash,
         pty_session_id: None,
         pid: None,
@@ -1397,6 +1408,7 @@ pub(crate) fn record_pty_spawn(session_id: &str, shell: &str, cwd: &str, created
         partial_file: None,
         announce_attempts: 0,
         announced_boot: None,
+        requires_live_ingress: false,
         kind: JournalKind::Pty,
         pty_session_id: Some(session_id.to_string()),
         pid: None,
@@ -2006,6 +2018,17 @@ mod tests {
     // The pid, the probe, and the two-arm tombstone
     // ========================================================================
 
+    #[test]
+    fn legacy_completion_without_ingress_provenance_stays_local() {
+        let mut row = serde_json::json!({"id":7,"owner":"o","command":"c","started_ms":1,
+            "phase":"settled", "outcome":Verdict::Completed.label(), "ended_ms":100});
+        let decode = |value| serde_json::from_value::<JobRecord>(value).unwrap();
+        assert!(!is_undelivered_completion(&decode(row.clone()), 101));
+        row["requires_live_ingress"] = false.into();
+        let saved = serde_json::to_value(decode(row)).unwrap();
+        assert!(is_undelivered_completion(&decode(saved), 101));
+    }
+
     /// Every row written before `kind` / `pid` / `tombstone` existed must keep
     /// decoding — as the Bash row it always was, with nothing probed.
     #[test]
@@ -2293,6 +2316,7 @@ mod tests {
                 partial_file: None,
                 announce_attempts: 0,
                 announced_boot: None,
+                requires_live_ingress: false,
                 kind: JournalKind::Bash,
                 pty_session_id: None,
                 pid: Some(4321),
@@ -2439,6 +2463,7 @@ mod tests {
             partial_file: None,
             announce_attempts: 0,
             announced_boot: None,
+            requires_live_ingress: false,
             kind: JournalKind::Bash,
             pty_session_id: None,
             pid: None,
@@ -2522,6 +2547,7 @@ mod tests {
                 partial_file: Some(PARTIAL_FILE.to_string()),
                 announce_attempts,
                 announced_boot: None,
+                requires_live_ingress: false,
                 kind: JournalKind::Bash,
                 pty_session_id: None,
                 pid: None,
@@ -2641,6 +2667,27 @@ mod tests {
         assert_eq!(row.record.announce_attempts, MAX_ANNOUNCE_ATTEMPTS);
         assert_eq!(row.record.phase, JobPhase::Settled);
         disable_for_test();
+    }
+
+    #[test]
+    fn channel_completion_cannot_be_announced_from_a_session_label_after_restart() {
+        use crate::sandbox::context::{ShellSubmission, SHELL_SUBMISSION};
+        struct Retired;
+        impl ShellSubmission for Retired {
+            fn submit(&self, _: Box<dyn FnOnce() + '_>) {}
+        }
+        let _g = gate();
+        let tmp = tempfile::tempdir().unwrap();
+        enable_for_test(tmp.path().to_path_buf());
+        SHELL_SUBMISSION.sync_scope(Some(std::sync::Arc::new(Retired)), || {
+            record_spawn(27, "make", Some(OWNER));
+        });
+        record_settled(27, Verdict::Completed, Some(0), "done", "");
+        disable_for_test();
+        init_and_reconcile(tmp.path().to_path_buf());
+        let handed = take_undelivered_settled();
+        disable_for_test();
+        assert!(handed.is_empty());
     }
 
     /// The stamp the announcer's success arm writes: from there on the session

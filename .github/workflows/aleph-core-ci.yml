@@ -7,10 +7,15 @@ on:
       - 'skills'
       - 'plugins'
       - 'interfaces/cli/**'
+      - 'interfaces/tui/**'
+      - 'qa/session_plan/**'
       - 'qa/standalone_memory_delete_ipc.py'
       - 'qa/standalone_generation_probe.py'
       - 'scripts/*check_core_regressions.py'
       - 'docs/superpowers/runs/2026-12-12-browser-provider-verification/core.json'
+      - 'crates/aleph-sandbox-provider*/**'
+      - 'crates/aleph-feishu-provider-ipc/**'
+      - 'qa/sandbox/**'
       - 'crates/aleph-browser-provider*/**'
       - 'qa/browser_live/*provider_authorization.py'
       - 'qa/browser_live/evaluate_probe.py'
@@ -40,6 +45,7 @@ on:
       - 'qa/channels/webhook_provider_lifecycle.py'
       - 'qa/nsh_s2_shell/desktop_ipc.py'
       - 'qa/nsh_s2_shell/run.py'
+      - 'qa/chat_session_*.py'
       - 'qa/nsh_s3_chat/fixture_provider.py'
       - '.github/workflows/aleph-core-ci.yml'
   pull_request:
@@ -47,10 +53,15 @@ on:
       - 'skills'
       - 'plugins'
       - 'interfaces/cli/**'
+      - 'interfaces/tui/**'
+      - 'qa/session_plan/**'
       - 'qa/standalone_generation_probe.py'
       - 'qa/standalone_memory_delete_ipc.py'
       - 'scripts/*check_core_regressions.py'
       - 'docs/superpowers/runs/2026-12-12-browser-provider-verification/core.json'
+      - 'crates/aleph-sandbox-provider*/**'
+      - 'crates/aleph-feishu-provider-ipc/**'
+      - 'qa/sandbox/**'
       - 'crates/aleph-browser-provider*/**'
       - 'qa/browser_live/*provider_authorization.py'
       - 'qa/browser_live/evaluate_probe.py'
@@ -80,6 +91,7 @@ on:
       - 'qa/channels/webhook_provider_lifecycle.py'
       - 'qa/nsh_s2_shell/desktop_ipc.py'
       - 'qa/nsh_s2_shell/run.py'
+      - 'qa/chat_session_*.py'
       - 'qa/nsh_s3_chat/fixture_provider.py'
       - '.github/workflows/aleph-core-ci.yml'
 
@@ -269,12 +281,64 @@ jobs:
         shell: bash
         run: bash scripts/ci_run_with_resource_log.sh bash scripts/test-shared.sh
 
+      - name: Verify the session checklist across Core, protocol and clients
+        shell: bash
+        run: bash qa/session_plan/check.sh "$RUNNER_TEMP/core.log"
+
       - name: Run voice provider tests
         shell: bash
         run: cargo test --locked -p aleph-generation-api -p aleph-voice-provider-ipc -p aleph-voice-provider
 
       - name: Run sandbox tests
         run: cargo test -p alephcore --lib sandbox
+
+      - name: Verify Shell consent and fixed-input provider contracts
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          require_shell_tests() {
+            local log=$1 name
+            shift
+            for name in "$@"; do
+              grep -Fxq "test $name ... ok" "$log" || { echo "Missing Shell pass $name" >&2; return 1; }
+            done
+          }
+          require_shell_tests "$RUNNER_TEMP/core.log" \
+            builtin_tools::bash_interaction::tests::git_prompt_binds_the_question_and_the_object_format \
+            exec::approval::channel_bridge::tests::native_channel_approval_rechecks_revocation_after_transport_wait \
+            exec::approval::channel_bridge::tests::retired_shell_approval_cannot_resolve_a_fresh_identical_card \
+            gateway::channel_registry::binding::ingress::tests::shell_channel_rechecks_source_while_ordinary_replies_keep_lineage \
+            gateway::desktop_capability::shell_auth::enrollment::tests::local_enrollment_drains_automation_and_cancels_before_key_access \
+            gateway::desktop_capability::shell_auth::tests::native_handoff_cannot_publish_when_requester_recheck_fails \
+            gateway::execution_engine::shell_authority::tests::shell_authority_denial_always_precedes_prompt \
+            gateway::execution_engine::shell_dialogue::tests::shell_dialogue_rejects_replaced_repository_before_dispatch \
+            gateway::execution_engine::shell_effect::tests::shell_unobserved_commit_closes_input_and_stops \
+            gateway::execution_engine::shell_native::tests::ambiguous_operators_never_publish_a_shared_selector \
+            gateway::security::store::tests::shell_operator_account_recreation_retires_binding_and_pending_proof \
+            gateway::server::connection::rpc::tests::shell_origin_cannot_be_replayed_or_rebound \
+            sandbox::exec_approval::gate::tests::shell_channel_approval_rechecks_the_source_before_and_after_the_wait \
+            sandbox::workspace::tests::shell_channel_retired_while_waiting_to_cache_elevation_leaves_no_grant \
+            sandbox::provider::transport::tests::shell_channel_retired_while_waiting_for_writer_never_queues_an_execute \
+            tools::scoped::dispatch::tests::shell_channel_approval_never_fans_out_to_global_observers \
+            sandbox::shell_policy::tests::shell_policy_approval_binds_one_frame_and_never_discloses_it
+          cargo test --locked -p aleph-desktop --lib shell_auth | tee "$RUNNER_TEMP/desktop-shell.log"
+          require_shell_tests "$RUNNER_TEMP/desktop-shell.log" \
+            shell_auth::enrollment::wire::tests::enrollment_wire_requires_device_admission_before_key_access \
+            shell_auth::enrollment::wire::tests::enrollment_launch_rejects_an_expired_link_before_reading_the_nonce \
+            shell_auth::enrollment::wire::tests::enrollment_launch_rejects_an_unexpected_kernel_peer_before_sending_nonce \
+            shell_auth::enrollment::wire::tests::enrollment_launch_sends_no_nonce_to_a_live_unverified_child \
+            shell_auth::identity::release::tests::shell_auth_installed_release_refuses_the_uninstalled_test_process \
+            shell_auth::install::tests::install_rejects_drift_before_consent_or_after_release \
+            shell_auth::proof_tests::github_login_opens_only_the_official_url_and_requires_guarded_storage_and_fresh_readback \
+            shell_auth::proof_tests::unlock_requires_current_session_and_fresh_protected_key_use
+          cargo test --locked -p aleph-sandbox-provider-ipc -p aleph-sandbox-provider -p aleph-feishu-provider-ipc | tee "$RUNNER_TEMP/shell-ipc.log"
+          require_shell_tests "$RUNNER_TEMP/shell-ipc.log" \
+            duplex::tests::queued_shell_send_rechecks_admission_after_the_writer_unblocks \
+            duplex::tests::shell_send_rechecks_between_partial_writes_and_closes_on_revocation \
+            sandbox::shell_lifecycle::launch_tests::shell_channel_cancel_while_waiting_for_core_prevents_creation \
+            sandbox::shell_lifecycle::launch_tests::shell_channel_lost_core_after_grant_cannot_launch \
+            sandbox::shell_lifecycle::launch_tests::shell_channel_timeout_consumes_endpoint_and_never_replays
 
       # `--lib` does not reach `src/bin/`. Those 94 tests — among them the
       # census that pins boot to installing the spend policy and the spend
@@ -406,7 +470,9 @@ jobs:
           cargo test --locked -p aleph-cli --test memory_delete
           python qa/standalone_generation_probe.py target/debug/aleph-server
           python qa/standalone_memory_delete_ipc.py --server target/debug/aleph-server --cli target/debug/aleph
+          python -m unittest discover -s qa/sandbox -p 'test_*.py'
           python qa/auto_mode_dual.py target/debug/aleph-server "$RUNNER_TEMP/mode-dual"
+          python qa/chat_session_activity.py target/debug/aleph-server "$RUNNER_TEMP/chat-activity"
           python qa/auto_mode_gateway.py target/debug/aleph-server "$RUNNER_TEMP/mode-ipc" --interrupts
 
       # `always()`, or the reading dies with the failure it exists to explain.

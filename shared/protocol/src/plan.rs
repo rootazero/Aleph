@@ -31,6 +31,56 @@ pub enum PlanItemStatus {
 pub struct PlanItem {
     pub text: String,
     pub status: PlanItemStatus,
+    /// Stable display number, independent of the tool's zero-based item index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<std::num::NonZeroU32>,
+}
+
+pub const PLAN_CHANGED_TOPIC: &str = "chat.plan.changed";
+
+fn plan_identity<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let id = String::deserialize(deserializer)?;
+    if id.trim().is_empty() {
+        return Err(serde::de::Error::custom(
+            "expected a non-empty plan identity",
+        ));
+    }
+    Ok(id)
+}
+
+/// Revisions are comparable only within one Core instance and session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanStamp {
+    #[serde(deserialize_with = "plan_identity")]
+    pub instance_id: String,
+    #[serde(with = "decimal_revision")]
+    pub revision: u64,
+}
+
+mod decimal_revision {
+    use serde::{de::Error, Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(revision: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(revision)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        if !text.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(D::Error::custom("expected a decimal plan revision"));
+        }
+        text.parse().map_err(D::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanChanged {
+    #[serde(deserialize_with = "plan_identity")]
+    pub session_key: String,
+    pub plan_stamp: PlanStamp,
+    /// An explicit null clears the plan. Omission is invalid.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub plan: Option<PlanSnapshot>,
 }
 
 /// The whole execution list at one point in time.
@@ -230,9 +280,73 @@ mod tests {
                 .map(|(t, s)| PlanItem {
                     text: (*t).into(),
                     status: *s,
+                    number: None,
                 })
                 .collect(),
             complete,
+        }
+    }
+
+    #[test]
+    fn numbered_plan_wire() {
+        let mut wire =
+            serde_json::json!({"items":[{"text":"a", "status":"pending"}], "complete":false});
+        let old: PlanSnapshot = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&old).unwrap(), wire);
+        wire["items"][0]["number"] = 1.into();
+        let numbered: PlanSnapshot = serde_json::from_value(wire.clone()).unwrap();
+        let mut wire = serde_json::to_value(numbered).unwrap();
+        assert_eq!(wire["items"][0]["number"], 1);
+        wire["items"][0]["number"] = 0.into();
+        assert!(serde_json::from_value::<PlanSnapshot>(wire).is_err());
+    }
+
+    #[test]
+    fn plan_stamp_wire() {
+        let stamp = PlanStamp {
+            instance_id: "core".into(),
+            revision: u64::MAX,
+        };
+        let wire = serde_json::to_value(&stamp).unwrap();
+        assert_eq!(wire["revision"], "18446744073709551615");
+        assert_eq!(serde_json::from_value::<PlanStamp>(wire).unwrap(), stamp);
+    }
+
+    #[test]
+    fn plan_change_requires_identities() {
+        for (session, instance) in [("", "core"), ("session-a", " ")] {
+            let wire = serde_json::json!({
+                "session_key": session,
+                "plan_stamp": {"instance_id": instance, "revision": "1"},
+                "plan": null
+            });
+            assert!(serde_json::from_value::<PlanChanged>(wire).is_err());
+        }
+    }
+
+    #[test]
+    fn plan_clear_requires_field() {
+        let mut wire = serde_json::json!({
+            "session_key": "session-a",
+            "plan_stamp": {"instance_id": "core", "revision": "18446744073709551615"},
+            "plan": null
+        });
+        let change: PlanChanged = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(change.plan_stamp.revision, u64::MAX);
+        assert_eq!(change.plan, None);
+        assert_eq!(serde_json::to_value(change).unwrap(), wire);
+        wire.as_object_mut().unwrap().remove("plan");
+        assert!(serde_json::from_value::<PlanChanged>(wire).is_err());
+    }
+
+    #[test]
+    fn rejects_non_decimal_or_overflowed_revisions() {
+        for revision in serde_json::json!([1, "", "+1", "-1", "1.0", "18446744073709551616"])
+            .as_array()
+            .unwrap()
+        {
+            let stamp = serde_json::json!({"instance_id":"core", "revision":revision});
+            assert!(serde_json::from_value::<PlanStamp>(stamp).is_err());
         }
     }
 

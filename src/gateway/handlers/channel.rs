@@ -505,6 +505,21 @@ pub async fn handle_start(
     vault: Arc<SharedTokenManager>,
     policy: Arc<ChannelPolicyProjection>,
 ) -> JsonRpcResponse {
+    crate::gateway::channel_registry::confirm_channel_rpc(
+        Some(registry.clone()),
+        request.id.clone(),
+        handle_start_inner(request, registry, app_config, vault, policy),
+    )
+    .await
+}
+
+async fn handle_start_inner(
+    request: JsonRpcRequest,
+    registry: Arc<ChannelRegistry>,
+    app_config: Arc<RwLock<Config>>,
+    vault: Arc<SharedTokenManager>,
+    policy: Arc<ChannelPolicyProjection>,
+) -> JsonRpcResponse {
     let channel_id = match &request.params {
         Some(Value::Object(map)) => map.get("channel_id").and_then(|v| v.as_str()),
         _ => None,
@@ -519,7 +534,8 @@ pub async fn handle_start(
 
     debug!("Handling channel.start for {}", channel_id);
 
-    let config_only = !registry.contains(&channel_id).await;
+    let captured = registry.capture_registration(&channel_id).await;
+    let config_only = captured.is_none();
     // Use one config snapshot for both transport and policy. No vault or
     // factory work occurs while holding the config lock.
     let (channel_type, declared_config) = {
@@ -563,7 +579,10 @@ pub async fn handle_start(
     };
 
     if channel_type == "feishu" {
-        return match registry.start_configured_feishu(&channel_id).await {
+        return match registry
+            .start_captured_feishu(&channel_id, captured.as_ref())
+            .await
+        {
             Ok(()) => JsonRpcResponse::success(
                 request.id,
                 json!({"channel_id": channel_id.as_str(), "status": "started"}),
@@ -587,7 +606,7 @@ pub async fn handle_start(
         let activation_id = channel_id.clone();
         let install = move || policy.set_activation(activation_id.as_str(), config, pair_loop);
         let result = registry
-            .start_configured_webhook(&channel_id, runtime_config, install)
+            .start_configured_webhook(&channel_id, captured, runtime_config, install)
             .await;
         return match result {
             Ok(()) => JsonRpcResponse::success(
@@ -652,11 +671,10 @@ pub async fn handle_start(
                 policy.set_activation(id.as_str(), config, pair_loop);
             })
             .await
+    } else if let Some(capture) = captured.as_ref() {
+        registry.restart_configured_channel(capture, channel).await
     } else {
-        if let Some(channel) = channel {
-            registry.register(channel).await;
-        }
-        registry.start_channel(&channel_id).await
+        Err(ChannelError::Busy("Channel registration changed".into()))
     };
 
     match result {
@@ -720,6 +738,18 @@ pub async fn create_channel_from_config(
 ///
 /// Stops a channel (disconnects, cleanup).
 pub async fn handle_stop(
+    request: JsonRpcRequest,
+    registry: Arc<ChannelRegistry>,
+) -> JsonRpcResponse {
+    crate::gateway::channel_registry::confirm_channel_rpc(
+        Some(registry.clone()),
+        request.id.clone(),
+        handle_stop_inner(request, registry),
+    )
+    .await
+}
+
+async fn handle_stop_inner(
     request: JsonRpcRequest,
     registry: Arc<ChannelRegistry>,
 ) -> JsonRpcResponse {
@@ -866,6 +896,21 @@ pub async fn handle_send(
 ///
 /// Persist a declaration; construct and auto-start only when not explicitly disabled.
 pub async fn handle_create(
+    request: JsonRpcRequest,
+    registry: Arc<ChannelRegistry>,
+    app_config: Arc<RwLock<Config>>,
+    vault: Arc<SharedTokenManager>,
+    policy: Arc<ChannelPolicyProjection>,
+) -> JsonRpcResponse {
+    crate::gateway::channel_registry::confirm_channel_rpc(
+        Some(registry.clone()),
+        request.id.clone(),
+        handle_create_inner(request, registry, app_config, vault, policy),
+    )
+    .await
+}
+
+async fn handle_create_inner(
     request: JsonRpcRequest,
     registry: Arc<ChannelRegistry>,
     app_config: Arc<RwLock<Config>>,
@@ -1037,10 +1082,7 @@ pub async fn handle_create(
     let channel = create_channel_from_config(&id, &channel_type, config_with_secrets).await;
 
     if let Some(ch) = channel {
-        registry.register(ch).await;
-
-        // Auto-start the channel
-        let start_result = registry.start_channel(&channel_id).await;
+        let start_result = registry.register_and_start_vacant(ch, |_| {}).await;
 
         match start_result {
             Ok(()) => JsonRpcResponse::success(
@@ -1079,6 +1121,19 @@ pub async fn handle_create(
 ///
 /// Stops a channel, removes from registry, and removes from config.
 pub async fn handle_delete(
+    request: JsonRpcRequest,
+    registry: Arc<ChannelRegistry>,
+    app_config: Arc<RwLock<Config>>,
+) -> JsonRpcResponse {
+    crate::gateway::channel_registry::confirm_channel_rpc(
+        Some(registry.clone()),
+        request.id.clone(),
+        handle_delete_inner(request, registry, app_config),
+    )
+    .await
+}
+
+async fn handle_delete_inner(
     request: JsonRpcRequest,
     registry: Arc<ChannelRegistry>,
     app_config: Arc<RwLock<Config>>,
@@ -1175,6 +1230,9 @@ pub async fn handle_delete(
                 );
             }
             registry.record_channel_instance_declarations(&app_cfg);
+        } else {
+            // A concurrent delete may have committed after our existence check.
+            registry.capture_publication();
         }
     }
 
@@ -1212,7 +1270,7 @@ mod tests {
             .unwrap();
         let persist = handler.find("app_cfg.save_incremental").unwrap();
         let create = handler.find("create_channel_from_config(").unwrap();
-        let register = handler.find("registry.register(ch).await").unwrap();
+        let register = handler.find("register_and_start_vacant(ch,").unwrap();
         assert!(persist < create && create < register);
         let failure_path = &handler[persist..create];
         assert!(failure_path.contains("app_cfg.channels.remove(&id)"));

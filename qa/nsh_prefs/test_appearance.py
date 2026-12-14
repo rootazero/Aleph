@@ -128,20 +128,20 @@ class AppearanceTests(unittest.TestCase):
         windows = appearance.load_script('windows-settings')
         with tempfile.TemporaryDirectory() as directory:
             legacy = Path(directory) / 'storage.json'
-            native = Path(directory) / 'appearance-v1.json'
+            native = Path(directory) / 'desktop.json'
             axes = {'scheme': 'dark', 'translucency': 'solid', 'roundness': 'round'}
             legacy.write_text(json.dumps({'aleph.panel.prefs.v1': json.dumps({'appearance': axes})}))
             self.assertEqual(windows.desktop_preferences(legacy, native), axes)
-            native.write_text(json.dumps({'revision': 2, 'desktop': {'scheme': 'light', 'size': {'custom': 23}}}))
+            native.write_text(json.dumps({'revision': 2, 'scheme': 'light', 'size': {'kind': 'points', 'value': 23}, 'translucency': 'solid', 'roundness': 'round'}))
             self.assertEqual(windows.desktop_preferences(legacy, native),
-                             dict(axes, scheme='light', size={'custom': 23}))
-            native.write_text(json.dumps({'revision': 3, 'desktop': {'size': None}}))
+                             dict(axes, scheme='light', revision=2, size={'kind': 'points', 'value': 23}))
+            native.write_text(json.dumps({'revision': 3, 'size': None}))
             self.assertNotIn('scheme', windows.desktop_preferences(legacy, native))
 
     def test_cross_surface_requires_live_evidence_in_both_directions(self):
-        record = dict(tui_saw_theme='jade', desktop_saw_size=19, methods=['events.subscribe'])
+        record = dict(tui_saw_theme='amber', desktop_saw_size=23, methods=['events.subscribe'])
         appearance.check_cross_surface(record)
-        for invalid in [dict(tui_saw_theme='amber'), dict(desktop_saw_size=23),
+        for invalid in [dict(tui_saw_theme='jade'), dict(desktop_saw_size=19),
                         dict(methods=[]), dict(methods=['events.subscribe', 'chat.send'])]:
             with self.assertRaises(AssertionError):
                 appearance.check_cross_surface({**record, **invalid})

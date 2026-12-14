@@ -136,6 +136,7 @@ impl BubblewrapDriver {
             write_paths: vec![PathBuf::from("/tmp")],
             require_landlock: true,
             seccomp_net: SeccompNetworkMode::UnixOnly,
+            deny_process_creation: false,
         };
         let policy = serde_json::to_string(&policy).map_err(setup_error)?;
         cmd.arg("--ro-bind-fd")

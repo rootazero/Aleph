@@ -4,6 +4,8 @@
 
 On Windows, use `console_font.py` for console readback and restoration, then run `appearance.py --mode verify` with `--tui` and `--host-outcomes` for simultaneous native Remote and Gateway Web checks. Use `baseline` and `bench` for serial measurements with a fresh output directory per run. See the [independent appearance replay](../../docs/superpowers/runs/2026-12-14-independent-appearance.md).
 
+当前脚本按 6–72 磅和分端存储校验。Windows Remote 与 TUI 共用用户目录时，脚本会检查两个方向的跨端写入均被拒绝。本地 IPC 的跨端验证见 [appearance_live.py](appearance_live.py)。 / The current checks use 6–72 pt and separate files. The Windows Remote and TUI replay checks that both cross-client edits are denied in a shared home. For local IPC, use [appearance_live.py](appearance_live.py).
+
 ### 复跑命令 / Replay commands
 
 在 Windows 交互桌面中，从仓库根目录执行。先构建原生 Shell、Gateway、TUI 与 Web 包。Python 环境需有 pywinauto、Pillow、pywinpty、websockets。Node 需能解析 Playwright 并启动 Chromium。将旧版产物放在单独目录并保留原文件名。 / Run from the checkout root on an interactive Windows desktop with built Shell, Gateway, TUI and staged Web assets, the listed Python packages, Playwright and Chromium. Keep old binaries and assets separately under their original names.
@@ -33,6 +35,24 @@ For Panel latency, run each revision with the same pinned Core binary and run Ch
 - Chrome Web uses `windows-settings.py --web-benchmark --web <packaged-panel-directory> --node-modules <playwright-node-modules> --server <core-exe> --out <output>` with `--session-count 100` and `--session-count 1000` in separate invocations. Set `ALEPH_BROWSER_LIVE_CHROME_PATH` to the chosen Chrome executable. / Chrome 两次分别传入会话规模，并通过该环境变量固定 Chrome 二进制。
 - macOS 使用 `native_panel_benchmark.py --server <core-exe> --shell <shell-exe> --web <packaged-panel-directory> --winlist <winlist> --ax <prefs-ax> --session-count 100 --out <output>`。基线和候选分别运行 100、1,000 条会话，使用同一个 Core 和同一份 Web 夹具路径。测量开始于无障碍驱动发起操作，结束于匹配的会话行可见。默认每次 5 次预热、30 个样本。加 `--cold-only --samples 10` 测新进程启动至首条会话可见。将标准输出保存到日志。 / Run both fixture sizes for each shell with the same Core and Web fixture path. Warm timing starts when the accessibility driver initiates the action and ends when matching rows are visible. The default is five warmups and 30 samples. Use `--cold-only --samples 10` to measure launch of a fresh shell process through the first visible conversation row. Save stdout to retain the samples.
 - Windows uses `uv run --no-project --python 3.14 --with pywinauto==0.6.9 --with pillow python qa/nsh_prefs/desktop-panel-benchmark.py --shell <shell-exe> --server <core-exe> --out <output>`. The default covers both fixture sizes and all three metrics. `--warm-only` measures filtering and tab switching. `--cold-only` measures fresh-process startup. / Windows 默认覆盖两种规模和三项指标。`--warm-only` 测过滤和页签切换，`--cold-only` 测新进程启动。
+
+## Independent appearance / 分端外观
+
+从仓库根目录执行。两条命令各用一个新目录。先构建 `aleph-tui`，安装或复用 `node-pty@1.1.0`、`@xterm/headless@6` 和 `ws@8`。第一条使用本机伪终端和临时回环 WebSocket 夹具，检查两次正常退出、重启恢复、未验证跨端请求被拒绝以及服务端收到的方法。每步画面和退出码保存在 `frames.json`。Windows 使用 ConPTY 和 `aleph-tui.exe`。
+
+Run from the repository root with fresh output directories. Build the TUI and supply the Node packages above through local dependencies or `NODE_PATH`. The first replay uses a PTY or Windows ConPTY and a loopback handshake fixture. It records screens, observed RPC methods and both exit codes. On Windows use the executable ending in `.exe`.
+
+```sh
+node qa/nsh_prefs/appearance-pty.cjs target/debug/aleph-tui "$OUT/pty"
+uv run --no-project --with websockets python qa/nsh_prefs/appearance_live.py \
+  target/debug/aleph-server target/debug/aleph-tui "$OUT/live" --web-dir "$WEB"
+```
+
+第二条在 Linux 或 macOS 通过 tmux、Desktop IPC 和 Gateway 测真实 Core，检查旧主题迁移、双窗口同步、跨端设置、撤销网络后的行为和退出码。传入打包的 Web 目录时还需 Playwright 和 Chromium。可用 `ALEPH_BROWSER_LIVE_CHROME_PATH` 指定浏览器。 / The second replay uses tmux with a real Core on Linux or macOS. It verifies migration, live sync, cross-client access, network withdrawal and exit. The optional Web directory enables a Playwright Chromium replay.
+
+## Historical macOS recording / 旧版 macOS 回放
+
+下方 `run.py` 的 Glass、Accent 与整份外观存储断言对应旧版，当前外观验收使用上面的回放及原生窗口检查。 / The legacy Glass, Accent and storage assertions below apply to the older Panel. Use the current replays above and inspect the native window for appearance changes.
 
 Real-device check of the two-column TSX Panel and its personal preferences
 (appearance, shortcuts, filter focus) on macOS Desktop (NSH shell over

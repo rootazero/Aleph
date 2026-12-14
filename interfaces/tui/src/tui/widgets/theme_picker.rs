@@ -13,12 +13,14 @@ use ratatui::{
 
 pub fn render_theme_picker(frame: &mut Frame, picker: &ThemePickerState, input: Rect) {
     let colors = theme();
-    use shared_ui_logic::prefs::{Browse, Surface};
-    let (title, entry) = match picker.step {
+    use crate::tui::config_picker::Browse;
+    use shared_ui_logic::prefs::config::Surface;
+    let step = picker.step.unwrap_or(Browse::Palette(Surface::Tui));
+    let (title, entry) = match step {
         Browse::Palette(Surface::Tui) => ("TUI themes", None),
         Browse::Palette(Surface::Desktop) => ("Desktop themes", None),
         Browse::Family(_) => ("Font family", Some("Type family")),
-        Browse::Size(_) => ("Font size", Some("Type size (8–48 px)")),
+        Browse::Size(_) => ("Font size", Some("Type size (6–72 pt)")),
         Browse::Typography(_) | Browse::Font => ("Font", None),
         Browse::Theme => ("Theme", None),
         Browse::Root => ("Local settings", None),
@@ -49,7 +51,7 @@ pub fn render_theme_picker(frame: &mut Frame, picker: &ThemePickerState, input: 
         .names
         .iter()
         .map(|name| {
-            let label = if picker.step == Browse::Palette(Surface::Tui) && name == &active {
+            let label = if step == Browse::Palette(Surface::Tui) && name == &active {
                 format!("{name} · active")
             } else {
                 name.clone()
@@ -78,7 +80,7 @@ pub fn render_theme_picker(frame: &mut Frame, picker: &ThemePickerState, input: 
         .first()
         .map_or(String::new(), |d| format!("\nTheme skipped: {d}"));
     frame.render_widget(
-        Paragraph::new(format!("{input}{feedback}{}{diagnostic}", picker.details))
+        Paragraph::new(format!("{input}{feedback}{diagnostic}"))
             .style(Style::default().fg(colors.muted))
             .wrap(Wrap { trim: false }),
         Rect::new(

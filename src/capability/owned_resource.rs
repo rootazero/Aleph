@@ -19,28 +19,32 @@ pub(crate) fn canonical_schema_fingerprint(schema: &Value) -> [u8; 32] {
 pub(crate) enum ResourceAudience {
     Operator,
     Member,
+    MemberAndOperator,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ResourceOrder {
     Network,
     Authorization,
+    SessionPlan,
     Search,
     ChannelInstance,
     ChannelService,
+    Provider,
 }
 
+#[derive(Clone)]
 pub(crate) struct ResourceContract {
-    pub(crate) schema: &'static Value,
+    pub(crate) schema: crate::sync_primitives::Arc<Value>,
     fingerprint: [u8; 32],
     pub(crate) order: ResourceOrder,
     pub(crate) audience: ResourceAudience,
 }
 
 impl ResourceContract {
-    pub(crate) fn operator(schema: &'static Value, order: ResourceOrder) -> Self {
+    pub(crate) fn operator(schema: &Value, order: ResourceOrder) -> Self {
         Self {
-            schema,
+            schema: crate::sync_primitives::Arc::new(schema.clone()),
             fingerprint: canonical_schema_fingerprint(schema),
             order,
             audience: ResourceAudience::Operator,
@@ -51,13 +55,30 @@ impl ResourceContract {
 #[derive(Clone)]
 pub(crate) enum ResourceSource {
     Static,
-    Search(crate::sync_primitives::Arc<Value>),
+    Status(crate::sync_primitives::Arc<Value>),
     Channel(ChannelInstanceGeneration),
+}
+
+/// Expected live bindings and the prepared changes for one source publication.
+pub(crate) struct OwnedDelta<'a> {
+    pub(crate) retained: &'a [RegistrationToken],
+    pub(crate) retiring: &'a [RegistrationToken],
+    pub(crate) installing: Vec<OwnedResource>,
+}
+
+impl<'a> OwnedDelta<'a> {
+    pub(crate) fn withdraw(retiring: &'a [RegistrationToken]) -> Self {
+        Self {
+            retained: &[],
+            retiring,
+            installing: Vec::new(),
+        }
+    }
 }
 
 pub(crate) struct OwnedResource {
     pub(super) registration: ProviderRegistration,
-    pub(crate) contract: &'static ResourceContract,
+    pub(crate) contract: ResourceContract,
     pub(crate) source: ResourceSource,
 }
 
@@ -76,7 +97,7 @@ impl OwnedResource {
 
     pub(crate) fn new(
         id: CapabilityId,
-        contract: &'static ResourceContract,
+        contract: &ResourceContract,
         source: ResourceSource,
     ) -> Self {
         let provider_id = ProviderId::new(format!("{}/{}", id.namespace, id.name))
@@ -104,7 +125,7 @@ impl OwnedResource {
         );
         Self {
             registration,
-            contract,
+            contract: contract.clone(),
             source,
         }
     }
@@ -113,13 +134,13 @@ impl OwnedResource {
 #[derive(Clone)]
 pub(crate) struct ResourceBinding {
     pub(crate) token: RegistrationToken,
-    pub(crate) contract: &'static ResourceContract,
+    pub(crate) contract: ResourceContract,
     pub(crate) source: ResourceSource,
 }
 
 pub(crate) struct ResourceDescription {
     pub(crate) descriptor: CapabilityDescriptor,
-    pub(crate) contract: &'static ResourceContract,
+    pub(crate) contract: ResourceContract,
     pub(crate) source: ResourceSource,
     pub(crate) status: Option<ChannelInstanceSnapshot>,
 }

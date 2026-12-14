@@ -5,6 +5,13 @@ use async_trait::async_trait;
 
 use super::action::ApprovalAction;
 
+/// A single synchronous registration and notification under live source guards.
+/// The publisher drops all guards before the requester can wait for a decision.
+#[async_trait]
+pub trait ApprovalPublication: Sync {
+    async fn publish<'a>(&'a self, send: Box<dyn FnOnce() + Send + 'a>);
+}
+
 /// A transport that puts an approval in front of a human and returns their
 /// decision.
 ///
@@ -14,6 +21,15 @@ use super::action::ApprovalAction;
 #[async_trait]
 pub trait ApprovalRequester: Send + Sync {
     async fn request_approval(&self, action: &ApprovalAction) -> ApprovalResponse;
+
+    /// Transports without a synchronous notification boundary cannot deliver this request.
+    async fn request_guarded(
+        &self,
+        _action: &ApprovalAction,
+        _publication: &dyn ApprovalPublication,
+    ) -> ApprovalResponse {
+        ApprovalOutcome::Unavailable.into()
+    }
 }
 
 pub use aleph_slot_api::approval::{ApprovalOutcome, ApprovalResponse};
@@ -71,6 +87,14 @@ impl ApprovalGate {
     ///
     /// [`TurnContext`]: crate::tools::turn_context::TurnContext
     pub async fn request_approval_for_action(&self, action: &ApprovalAction) -> ApprovalResponse {
+        self.request_approval_at(action, None).await
+    }
+
+    pub(crate) async fn request_approval_at(
+        &self,
+        action: &ApprovalAction,
+        publication: Option<&dyn ApprovalPublication>,
+    ) -> ApprovalResponse {
         if crate::tools::turn_context::current_turn_context().is_some_and(|t| t.unattended) {
             tracing::warn!(
                 tool = %action.tool_name,
@@ -86,8 +110,16 @@ impl ApprovalGate {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        // A parked call can lose its source before the requester is polled.
+        use crate::sandbox::context::with_shell_submission;
+        if with_shell_submission(|| ()).is_none() {
+            return ApprovalOutcome::Unavailable.into();
+        }
         let response = match requester {
-            Some(requester) => requester.request_approval(action).await,
+            Some(requester) => match publication {
+                Some(guard) => requester.request_guarded(action, guard).await,
+                None => requester.request_approval(action).await,
+            },
             None => {
                 tracing::warn!(
                     tool = %action.tool_name,
@@ -95,6 +127,10 @@ impl ApprovalGate {
                 );
                 ApprovalOutcome::Unavailable.into()
             }
+        };
+        // Discard even the private explanation when the source retired during consent.
+        let Some(response) = with_shell_submission(|| response) else {
+            return ApprovalOutcome::Unavailable.into();
         };
         record_gate_decision(action, &response).await;
         response
@@ -115,10 +151,7 @@ impl ApprovalGate {
 /// *absence* of a decision (see [`ApprovalOutcome::Unavailable`]); filing
 /// them as `ApprovalDenied` would be the same lie that variant exists to
 /// prevent.
-pub(in crate::sandbox) async fn record_gate_decision(
-    action: &ApprovalAction,
-    response: &ApprovalResponse,
-) {
+pub(crate) async fn record_gate_decision(action: &ApprovalAction, response: &ApprovalResponse) {
     use crate::identity::{LedgerAction, LedgerOutcome, NewRecord};
 
     if crate::identity::global().is_none() {
@@ -190,6 +223,52 @@ impl ApprovalRequester for ApprovalGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn shell_channel_approval_rechecks_the_source_before_and_after_the_wait() {
+        use crate::sandbox::context::{ShellSubmission, SHELL_SUBMISSION};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+
+        #[derive(Default)]
+        struct Source {
+            live: AtomicBool,
+            prompts: AtomicUsize,
+        }
+        impl ShellSubmission for Source {
+            fn submit(&self, send: Box<dyn FnOnce() + '_>) {
+                if self.live.load(SeqCst) {
+                    send();
+                }
+            }
+        }
+        #[async_trait::async_trait]
+        impl ApprovalRequester for Source {
+            async fn request_approval(&self, _: &ApprovalAction) -> ApprovalResponse {
+                self.prompts.fetch_add(1, SeqCst);
+                tokio::task::yield_now().await;
+                self.live.store(false, SeqCst);
+                ApprovalOutcome::ApprovedForSession.into()
+            }
+        }
+        let action = ApprovalAction::bare("bash", "allow_network");
+        let source = Arc::new(Source::default());
+        let gate = ApprovalGate::new(Some(source.clone()));
+        for live in [false, true] {
+            source.live.store(live, SeqCst);
+            let reply = SHELL_SUBMISSION
+                .scope(
+                    Some(source.clone()),
+                    gate.request_approval_for_action(&action),
+                )
+                .await;
+            assert_eq!(source.prompts.load(SeqCst), usize::from(live));
+            assert_eq!(reply.outcome, ApprovalOutcome::Unavailable);
+        }
+        assert_eq!(
+            gate.request_approval_for_action(&action).await.outcome,
+            ApprovalOutcome::ApprovedForSession
+        );
+    }
 
     /// Regression: the gate denies when no requester is wired (the CRITICAL
     /// boot bug), and routes to the requester once `set_requester` installs

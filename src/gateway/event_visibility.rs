@@ -94,7 +94,7 @@
 //! ## Payload projection: the one frame narrowed rather than admitted
 //!
 //! `stream.running_set_changed` cannot be answered with a boolean. Its payload
-//! is `{seq, running: Vec<String>}` — every in-flight session key in the
+//! is `{seq, running, registrations}` — every in-flight session key and run in the
 //! process, spanning every user — and BOTH available booleans are wrong.
 //! Forwarding it whole hands every member every other member's live session
 //! keys (agent persona, channel peer id, activity timing). Gating the topic
@@ -387,8 +387,8 @@ fn browser_live_intervention_scope(summary: Option<&Value>) -> SessionIdentity {
     }
 }
 
-/// The one topic this module PROJECTS rather than admits/denies, and the one
-/// payload field it rewrites. Named once because two bodies match on them —
+/// The topic this module projects and the payload fields it rewrites.
+/// Named once because two bodies match on them —
 /// [`session_identity_of`]'s `Global` arm and
 /// [`EventVisibilityIndex::project_for`]'s single arm — and a literal that
 /// disagrees between those two is silent: the classification keeps saying
@@ -396,6 +396,7 @@ fn browser_live_intervention_scope(summary: Option<&Value>) -> SessionIdentity {
 /// every test still green.
 const RUNNING_SET_TOPIC: &str = "stream.running_set_changed";
 const RUNNING_SET_FIELD: &str = "running";
+const REGISTRATIONS_FIELD: &str = "registrations";
 
 fn str_field(data: Option<&Value>, field: &str) -> Option<String> {
     data.and_then(|d| d.get(field))
@@ -502,6 +503,10 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
             }
         }
 
+        "stream.session_receipt_changed" => str_field(data, "session_key")
+            .filter(|key| !key.is_empty())
+            .map(SessionIdentity::BySessionKey)
+            .unwrap_or(SessionIdentity::Withheld),
         "loop.wakeup.changed" => str_field(data, "session_key")
             .map(SessionIdentity::BySessionKey)
             .unwrap_or(SessionIdentity::Unattributed),
@@ -549,6 +554,10 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
         // whole answer: its `running` array is narrowed per connection by
         // [`EventVisibilityIndex::project_for`]. Gating the topic instead would
         // extinguish every member's OWN red dot; see the module doc.
+        aleph_protocol::plan::PLAN_CHANGED_TOPIC => match str_field(data,"session_key") {
+            Some(k) if SessionKey::from_key_string(&k).is_some_and(|key|key.to_key_string()==k) => SessionIdentity::BySessionKey(k),
+            _ => SessionIdentity::Withheld,
+        },
         RUNNING_SET_TOPIC => SessionIdentity::Global,
 
         // Not a `GatewayEventFrame` variant — republished by
@@ -1169,6 +1178,14 @@ impl EventVisibilityIndex {
                 let Some(caller) = caller_user else {
                     return false;
                 };
+                if topic == aleph_protocol::plan::PLAN_CHANGED_TOPIC {
+                    let Some(key) = SessionKey::from_key_string(&session_key) else {
+                        return false;
+                    };
+                    return matches!(store.get_metadata(&key).await, Ok(Some(meta))
+                        if meta.owner_user_id.as_deref().is_some_and(|id| !id.trim().is_empty())
+                            && SessionOwnership::of(&meta).visible_to(caller));
+                }
                 self.session_admits(&session_key, caller, store).await
             }
             SessionIdentity::ByRunId(run_id) => {
@@ -1281,28 +1298,38 @@ impl EventVisibilityIndex {
             RUNNING_SET_TOPIC => {}
             _ => return None,
         }
-        // No array to narrow ⇒ nothing this projection could leak, and
-        // rewriting a shape we do not recognize is worse than forwarding it.
-        // `the_published_frame_is_projected_through_its_real_wire_shape` pins
-        // both the topic and the field name against the real producer, so a
-        // rename cannot land here as a silent no-op.
         let payload = data?.as_object()?;
-        let running = payload.get(RUNNING_SET_FIELD).and_then(Value::as_array)?;
-
-        let mut visible: Vec<Value> = Vec::with_capacity(running.len());
+        let running = payload
+            .get(RUNNING_SET_FIELD)
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        let registrations = payload.get(REGISTRATIONS_FIELD).and_then(Value::as_object);
+        let mut visible = Vec::with_capacity(running.len());
+        let mut visible_registrations = serde_json::Map::new();
         if let Some(caller) = caller_user {
-            for entry in running {
-                let Some(key) = entry.as_str() else {
-                    continue; // not a session key ⇒ not resolvable ⇒ dropped
-                };
+            for key in running.iter().filter_map(Value::as_str) {
                 if self.session_admits(key, caller, store).await {
-                    visible.push(Value::String(key.to_string()));
+                    visible.push(Value::String(key.to_owned()));
+                    if let Some(entry) = registrations.and_then(|map| map.get(key)) {
+                        visible_registrations.insert(key.to_owned(), entry.clone());
+                    }
                 }
             }
         }
 
-        let mut projected = payload.clone();
-        projected.insert(RUNNING_SET_FIELD.to_string(), Value::Array(visible));
+        // Never forward a registration without an authorized key in this frame.
+        let mut projected: serde_json::Map<_, _> = payload
+            .iter()
+            .filter(|(name, _)| !matches!(name.as_str(), RUNNING_SET_FIELD | REGISTRATIONS_FIELD))
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        projected.insert(RUNNING_SET_FIELD.to_owned(), Value::Array(visible));
+        if payload.contains_key(REGISTRATIONS_FIELD) {
+            projected.insert(
+                REGISTRATIONS_FIELD.to_owned(),
+                Value::Object(visible_registrations),
+            );
+        }
         Some(Value::Object(projected))
     }
 
@@ -1596,6 +1623,34 @@ mod tests {
     /// connection — the run's own owner included. The frame now names its
     /// session, which both seeds the index (this call) and makes the lookup on
     /// the very next line succeed.
+    #[tokio::test]
+    async fn plan_events_require_explicit_session_ownership() {
+        let (store, _temp) = test_store();
+        let key = SessionKey::main("plan-legacy");
+        store.get_or_create(&key).await.unwrap();
+        assert!(store
+            .get_metadata(&key)
+            .await
+            .unwrap()
+            .unwrap()
+            .owner_user_id
+            .is_none());
+        let store: Arc<dyn SessionStore> = Arc::new(store);
+        let data = serde_json::json!({"session_key":key.to_key_string()});
+        assert!(
+            !EventVisibilityIndex::new()
+                .event_admits(
+                    aleph_protocol::plan::PLAN_CHANGED_TOPIC,
+                    Some(&data),
+                    Some(OWNER_USER_ID),
+                    true,
+                    &store,
+                    None,
+                )
+                .await
+        );
+    }
+
     #[tokio::test]
     async fn a_queued_run_that_never_reached_the_engine_can_still_report_its_failure() {
         let (store, _temp) = test_store();
@@ -2300,13 +2355,20 @@ mod tests {
         let store: Arc<dyn SessionStore> = Arc::new(store);
         let index = EventVisibilityIndex::new();
 
-        for caller in [Some("alice"), Some("bob"), None] {
-            assert!(
-                index
-                    .event_admits("tools.changed", None, caller, false, &store, None)
-                    .await,
-                "an unattributable topic must pass for {caller:?}"
-            );
+        let network_event = "gateway.network.changed";
+        assert!(matches!(
+            classify(network_event, Some(&Value::Null)),
+            Some(SessionIdentity::Global)
+        ));
+        for (topic, data) in [("tools.changed", None), (network_event, Some(&Value::Null))] {
+            for caller in [Some("alice"), Some("bob"), None] {
+                assert!(
+                    index
+                        .event_admits(topic, data, caller, false, &store, None)
+                        .await,
+                    "{topic} must pass for {caller:?}"
+                );
+            }
         }
     }
 
@@ -3508,12 +3570,14 @@ mod tests {
                 }
                 // Carries session_key directly — routed by session, not run
                 // (see the frame's own doc comment).
-                GatewayEventFrame::SessionUpdated { session_key, .. }
+                GatewayEventFrame::SessionReceiptChanged { session_key }
+                | GatewayEventFrame::SessionUpdated { session_key, .. }
                 | GatewayEventFrame::SessionUserMessage { session_key, .. } => {
                     SessionIdentity::BySessionKey(session_key.clone())
                 }
                 // Broadcast red-dot spanning every owner's sessions — no
                 // single resolvable owner. See module doc.
+                GatewayEventFrame::PlanChanged(change) => SessionIdentity::BySessionKey(change.session_key.clone()),
                 GatewayEventFrame::RunningSetChanged { .. } => SessionIdentity::Global,
                 GatewayEventFrame::ChannelMessage { .. }
                 | GatewayEventFrame::ChannelTyping { .. }
@@ -3723,6 +3787,9 @@ mod tests {
                 max_attempts: 3,
                 reason: "r".into(),
             },
+            GatewayEventFrame::SessionReceiptChanged {
+                session_key: "agent:main:main".into(),
+            },
             GatewayEventFrame::SessionUpdated {
                 session_key: "agent:main:main".into(),
                 origin_channel: None,
@@ -3735,9 +3802,18 @@ mod tests {
                 timestamp: "2026-08-10T00:00:00Z".into(),
                 seq: 7,
             },
+            GatewayEventFrame::PlanChanged(aleph_protocol::plan::PlanChanged {
+                session_key: "agent:main:main".into(),
+                plan_stamp: aleph_protocol::plan::PlanStamp {
+                    instance_id: "core".into(),
+                    revision: 1,
+                },
+                plan: None,
+            }),
             GatewayEventFrame::RunningSetChanged {
                 seq: 1,
                 running: vec!["agent:main:main".into()],
+                registrations: Default::default(),
             },
             GatewayEventFrame::ChannelMessage {
                 channel_id: ChannelId::new("c1"),
@@ -4215,6 +4291,18 @@ mod tests {
         bus.publish_frame(&GatewayEventFrame::RunningSetChanged {
             seq: 9,
             running: vec![alice_key.to_key_string(), bob_key.to_key_string()],
+            registrations: [(&alice_key, "run-a"), (&bob_key, "run-b")]
+                .into_iter()
+                .map(|(key, run_id)| {
+                    (
+                        key.to_key_string(),
+                        aleph_protocol::metrics::RunRegistration {
+                            run_id: run_id.into(),
+                            phase: aleph_protocol::metrics::RunPhase::Running,
+                        },
+                    )
+                })
+                .collect(),
         })
         .unwrap();
         let wire: Value =
@@ -4239,10 +4327,12 @@ mod tests {
             vec![alice_key.to_key_string()],
             "alice must be told about her own session and nobody else's"
         );
+        assert_eq!(projected["seq"], 9);
         assert_eq!(
-            projected["seq"], 9,
-            "the projection replaces `running` only — `seq` is the client's \
-             ordering guard and must survive verbatim"
+            projected["registrations"],
+            serde_json::json!({
+                (alice_key.to_key_string()): {"run_id": "run-a", "phase": "running"}
+            })
         );
     }
 
@@ -4382,6 +4472,22 @@ mod tests {
         assert!(projected_keys(&projected).is_empty());
     }
 
+    #[tokio::test]
+    async fn activity_registration_requires_a_visible_running_key() {
+        let (store, _temp) = test_store();
+        let store: Arc<dyn SessionStore> = Arc::new(store);
+        let index = EventVisibilityIndex::new();
+        for running in [serde_json::json!([]), Value::Null] {
+            let payload = serde_json::json!({"seq": 4, "running": running,
+                "registrations": {"unlisted": {"run_id": "secret", "phase": "queued"}}});
+            let projected = index
+                .project_for(RUNNING_SET_TOPIC, Some(&payload), Some("u-alice"), &store)
+                .await
+                .unwrap();
+            assert_eq!(projected["registrations"], serde_json::json!({}));
+        }
+    }
+
     /// The 99% path. Every other topic returns `None` so the delivery loop
     /// forwards the bytes it already holds — including topics that DO carry a
     /// session identity, because those are answered by `event_admits`, not
@@ -4438,6 +4544,7 @@ mod tests {
         let frame = GatewayEventFrame::RunningSetChanged {
             seq: 1,
             running: vec!["agent:main:main".to_string()],
+            registrations: Default::default(),
         };
         assert_eq!(
             frame.stream_method(),

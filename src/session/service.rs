@@ -108,6 +108,15 @@ pub trait SessionService: Send + Sync + 'static {
         ))
     }
 
+    /// Close the parent's recovery bracket and silence its intermediate result atomically.
+    async fn emit_split_close(
+        &self,
+        _id: &SessionId,
+        _closer: SessionEvent,
+    ) -> Result<Vec<EventSeq>, SessionError> {
+        Err(SessionError::Other("atomic split close unavailable".into()))
+    }
+
     /// Append one admission or settlement with its durable precondition.
     /// Only a fresh admission or reconciliation of this command's own commit
     /// grants its execution owner permission to enter the handler.

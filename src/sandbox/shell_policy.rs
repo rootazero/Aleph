@@ -169,6 +169,10 @@ mod tests {
         let frame = |text: &str| JsonlFrame::from_record(&json!(text)).unwrap();
         let a = frame("TEST_PREFIX_ALPHA");
         let b = frame("TEST_SUFFIX_BETA");
+        let help =
+            JsonlFrame::from_record(&serde_json::json!({"help":"Usage: --password=PLACEHOLDER"}))
+                .unwrap();
+        assert!(policy.check_frame(&launch, &[], &help).is_ok());
         assert!(policy.check_frame(&launch, &[], &a).is_ok());
         assert!(policy.check_frame(&launch, &[], &b).is_ok());
         assert!(matches!(
@@ -228,7 +232,11 @@ mod tests {
                 job_id,
                 &policy,
                 &launch,
-                &requester,
+                |card, _, cancel, expires| {
+                    requester
+                        .begin_operator_once(card, cancel, expires, || Some(()))
+                        .map_err(|_| ShellEffectDenied::ApprovalRequired)
+                },
                 deadline,
                 token,
                 action,

@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 /// style = "vivid"
 /// n = 1
 /// ```
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct GenerationDefaults {
     // === Image/Video parameters ===
     /// Default width in pixels

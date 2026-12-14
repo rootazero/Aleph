@@ -175,8 +175,24 @@ pub async fn handle_gateway_metrics_run_concurrency(
     if crate::gateway::caller_identity::caller_is_member() {
         run_concurrency.per_agent = None;
     }
-    let (running_seq, running_sessions) = run_manager.running_sessions_snapshot();
+    // Derive both fields from the same revision, including across the visibility awaits.
+    let (running_seq, running_sessions, mut registrations) =
+        match run_manager.running_registrations_snapshot() {
+            Some((seq, registrations)) => (
+                Some(seq),
+                registrations.keys().cloned().collect(),
+                registrations,
+            ),
+            None => {
+                let (seq, keys) = run_manager.running_sessions_snapshot();
+                (seq, keys, Default::default())
+            }
+        };
     let running_sessions = visible_running_keys(sessions.as_ref(), running_sessions).await;
+    let registrations = running_sessions
+        .iter()
+        .filter_map(|key| registrations.remove_entry(key))
+        .collect();
     // Backlog waiting *behind* the run slots. Without it the gauge showed a
     // saturated engine but not the queue depth piling up behind it, and a
     // queued message was invisible on every surface (codex renders queued
@@ -209,6 +225,7 @@ pub async fn handle_gateway_metrics_run_concurrency(
     let metrics = aleph_protocol::RunConcurrencyMetrics {
         run_concurrency,
         running_sessions,
+        registrations,
         running_seq,
         busy_queue: aleph_protocol::BusyQueueMetrics {
             total_waiting: busy.total_waiting,
@@ -409,7 +426,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn run_concurrency_reports_the_authorized_versioned_running_set() {
+    async fn activity_filtered_snapshot_matches_the_authorized_running_set() {
         use crate::gateway::caller_identity::CALLER_ROLE;
 
         let (sessions, _temp) = empty_session_store();
@@ -421,6 +438,18 @@ mod tests {
         ];
         keys.extend((0..5).map(|i| SessionKey::main(format!("gm-versioned-pending-{i}"))));
         let run_manager = run_manager_with_running_sessions(&keys);
+        let registrations = run_manager.running_registrations();
+        assert_eq!(registrations.len(), keys.len());
+        let payload = json!({"seq": 7, "running": run_manager.running_sessions(), "registrations": registrations});
+        let pushed = crate::gateway::event_visibility::EventVisibilityIndex::new()
+            .project_for(
+                "stream.running_set_changed",
+                Some(&payload),
+                Some("u-alice"),
+                &sessions,
+            )
+            .await
+            .unwrap();
         let request = JsonRpcRequest::with_id("gateway.metrics.run_concurrency", None, json!(1));
         let response = CALLER_USER
             .scope(
@@ -434,7 +463,15 @@ mod tests {
         assert!(response.is_success());
         let metrics: aleph_protocol::RunConcurrencyMetrics =
             serde_json::from_value(response.result.unwrap()).unwrap();
-        assert_eq!(metrics.running_sessions, vec![alice]);
+        assert_eq!(metrics.running_sessions, vec![alice.clone()]);
+        assert_eq!(metrics.registrations.len(), 1);
+        assert_eq!(metrics.registrations[&alice].run_id, alice);
+        assert_eq!(
+            metrics.registrations[&alice].phase,
+            aleph_protocol::metrics::RunPhase::Queued
+        );
+        assert_eq!(pushed["registrations"], json!(metrics.registrations));
+        assert_eq!(pushed["running"], json!(metrics.running_sessions));
         assert_eq!(metrics.running_seq, Some(7));
     }
 
@@ -483,6 +520,7 @@ mod tests {
         let result = response.result.unwrap();
         assert!(result.get("running_seq").is_none());
         assert_eq!(result["running_sessions"], json!(keys));
+        assert_eq!(result["registrations"], json!({}));
     }
 
     #[tokio::test]

@@ -9,28 +9,55 @@ use rusqlite::{params, Connection, OptionalExtension, Result as SqliteResult};
 
 // An immediate transaction is held by the same connection as the canonical
 // store. The mutex also prevents temporarily changing other callers' timeout.
-#[cfg(target_os = "linux")]
 pub(crate) struct ShellAccountGuard<'a> {
     connection: std::sync::MutexGuard<'a, Connection>,
     previous_timeout: std::time::Duration,
     reserved: bool,
     expires_at_ms: i64,
     role: UserRole,
+    requester: String,
 }
 
-#[cfg(target_os = "linux")]
 impl ShellAccountGuard<'_> {
+    pub(crate) fn matches_authority(&self, original: &super::ActiveUser) -> bool {
+        self.requester == original.id
+            && self.role == original.role
+            && original.current(&self.connection)
+    }
+
+    pub(crate) fn operator_binding(
+        &self,
+        key: &super::BindingKey,
+    ) -> Result<super::Binding, super::BindingError> {
+        if self.requester != key.requester || self.role_at_effect().is_none() {
+            return Err(super::BindingError::Unauthorized);
+        }
+        super::shell_operators::active_binding(&self.connection, key)
+    }
+
+    /// BEGIN IMMEDIATE excludes concurrent withdrawal until the effect returns.
+    pub(crate) fn try_with_binding<T>(
+        &self,
+        binding: &super::Binding,
+        effect: impl FnOnce() -> T,
+    ) -> Result<T, super::BindingError> {
+        if &self.operator_binding(&binding.key)? != binding || self.role_at_effect().is_none() {
+            return Err(super::BindingError::Stale);
+        }
+        Ok(effect())
+    }
+
     pub(crate) fn role_at_effect(&self) -> Option<UserRole> {
         (current_timestamp_ms() < self.expires_at_ms).then_some(self.role)
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn expiry(&self) -> Option<std::time::SystemTime> {
         let millis = u64::try_from(self.expires_at_ms).ok()?;
         std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_millis(millis))
     }
 }
 
-#[cfg(target_os = "linux")]
 impl Drop for ShellAccountGuard<'_> {
     fn drop(&mut self) {
         if self.reserved {
@@ -44,7 +71,7 @@ impl Drop for ShellAccountGuard<'_> {
     }
 }
 
-fn active_device_principal_on(
+pub(super) fn active_device_principal_on(
     conn: &Connection,
     token_id: &str,
     device_id: &str,
@@ -341,7 +368,6 @@ impl SecurityStore {
     /// Reserve this database's writer slot without blocking behind a competing
     /// writer, including one using a different SQLite connection. No rows change.
     /// The caller must keep the live connection guard until the final effect.
-    #[cfg(target_os = "linux")]
     pub(crate) fn try_shell_account_guard(
         &self,
         token_id: &str,
@@ -349,8 +375,15 @@ impl SecurityStore {
         expected_user: &str,
         expected_role: UserRole,
     ) -> SqliteResult<Option<ShellAccountGuard<'_>>> {
-        let Ok(connection) = self.conn.try_lock() else {
-            return Ok(None);
+        let connection = match self.conn.try_lock() {
+            Ok(connection) => connection,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                    None,
+                ))
+            }
+            Err(std::sync::TryLockError::Poisoned(_)) => return Ok(None),
         };
         if !connection.is_autocommit() {
             return Ok(None);
@@ -363,6 +396,7 @@ impl SecurityStore {
             reserved: false,
             expires_at_ms: 0,
             role: expected_role,
+            requester: expected_user.to_owned(),
         };
         guard.connection.busy_timeout(std::time::Duration::ZERO)?;
         guard.connection.execute_batch("BEGIN IMMEDIATE")?;
@@ -417,6 +451,19 @@ mod tests {
 
     fn store() -> SecurityStore {
         SecurityStore::in_memory().unwrap()
+    }
+
+    #[test]
+    fn shell_account_contention_is_distinct_from_revocation() {
+        let store = store();
+        let check = || store.try_shell_account_guard("missing", "test", "test", UserRole::Member);
+        let locked = store.conn.lock().unwrap();
+        assert_eq!(
+            check().err().and_then(|e| e.sqlite_error_code()),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
+        drop(locked);
+        assert!(check().unwrap().is_none());
     }
 
     fn seed_device(store: &SecurityStore, device_id: &str) {
@@ -513,7 +560,11 @@ mod tests {
             .unwrap();
 
         let guard = reserve().unwrap().unwrap();
-        assert!(reserve().unwrap().is_none(), "no local lock wait");
+        assert_eq!(
+            reserve().err().and_then(|e| e.sqlite_error_code()),
+            Some(ErrorCode::DatabaseBusy),
+            "no local lock wait"
+        );
         assert_eq!(guard.role_at_effect(), Some(UserRole::Member));
         let busy = mutator
             .update_user(user, None, None, Some(UserStatus::Deactivated))

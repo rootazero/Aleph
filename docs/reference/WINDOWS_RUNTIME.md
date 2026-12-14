@@ -226,6 +226,10 @@ daemon 模式（`--daemon` / 由桌面壳拉起）下 `aleph-server.exe` 自己�
   运行改为 `Start-Process` **那个 `.lnk`**（保留发布者设定的工作目录 / 窗口样式，且不再
   等控制台目标退出——此前最长能占满 120s 的脚本上限）。
 
+### 本机 Shell 授权 / Local Shell consent
+
+登记专用命名管道与普通桌面 RPC 分开。MSVC 测试可在 Session 0 验证帧传输。实际登记还需要可信发布者、受保护的安装与密钥、已验证的两个进程和唯一未锁定的交互桌面。正式入口和 Windows 受控 Git 仍关闭。 / A dedicated named pipe carries enrollment separately from ordinary desktop RPC. Session 0 can exercise frame transport in MSVC tests. Enrollment also requires a trusted publisher, protected installation and key, verified processes and a unique unlocked interactive desktop. Production enrollment and controlled Git remain disabled. [验证范围 / Evidence](../superpowers/runs/2026-12-14-shell-authority-live.md)
+
 ## Refreshing the daemon binary (App installs)
 
 Windows cannot overwrite a running `.exe`, so **stop first**:

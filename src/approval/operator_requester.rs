@@ -74,6 +74,87 @@ pub struct OperatorApprovalRequester {
     operator_only: bool,
 }
 
+fn deny_once() -> ApprovalResponse {
+    ApprovalResponse {
+        outcome: ApprovalOutcome::Denied,
+        deny_reason: Some("operator single-use approval was not granted".to_string()),
+    }
+}
+
+pub(crate) struct PendingOperatorApproval<'a> {
+    requester: &'a OperatorApprovalRequester,
+    cancel: CancellationToken,
+    deadline: tokio::time::Instant,
+    approval_id: String,
+    rx: crate::exec::manager::RegisteredApprovalReceiver,
+    timeout: Option<std::time::Duration>,
+    registration: crate::exec::manager::OperatorApprovalRegistration<'a>,
+}
+
+impl PendingOperatorApproval<'_> {
+    pub(crate) async fn wait(self) -> ApprovalResponse {
+        let Self {
+            requester,
+            cancel,
+            deadline,
+            approval_id,
+            rx,
+            timeout,
+            registration,
+        } = self;
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let timeout = Some(timeout.map_or(remaining, |t| t.min(remaining)));
+        let resolved = tokio::select! {
+            biased;
+            () = cancel.cancelled() => None,
+            () = tokio::time::sleep_until(deadline) => None,
+            response = registration.wait(rx, timeout) => Some(response),
+        };
+        // A ready oneshot can win even though the decision was queued before
+        // cancellation/expiry and consumed afterwards. Never trust readiness
+        // (or the manager's wall-clock TTL) as the permission to execute.
+        // Close the registry before the final event prompts the operator UI to
+        // refetch it. On cancellation/expiry the guard-owned wait was dropped.
+        drop(registration);
+        let still_valid = !cancel.is_cancelled() && tokio::time::Instant::now() < deadline;
+        let decision = resolved.and_then(|r| r.decision).filter(|_| still_valid);
+        let frame = match decision {
+            Some(d @ (ApprovalDecisionType::AllowOnce | ApprovalDecisionType::Deny)) => {
+                GatewayEventFrame::ApprovalResolved {
+                    approval_id,
+                    session_key: String::new(),
+                    decision: d,
+                    resolved_by: None,
+                }
+            }
+            _ => GatewayEventFrame::ApprovalExpired {
+                approval_id,
+                session_key: String::new(),
+            },
+        };
+        // The card was already answered; this frame only tells the operator's
+        // surface to close it. Losing it leaves a stale card, so it must not
+        // be silent — but it must NOT change the outcome (the decision is
+        // already made).
+        if let Err(e) = requester.event_bus.publish_frame(&frame) {
+            tracing::warn!(error = %e, "failed to publish final approval event");
+        }
+        // Only an ACTUAL AllowOnce is permission. Never map/clamp a wider
+        // decision here, and never return a session or persistent outcome.
+        if decision == Some(ApprovalDecisionType::AllowOnce)
+            && !cancel.is_cancelled()
+            && tokio::time::Instant::now() < deadline
+        {
+            ApprovalResponse {
+                outcome: ApprovalOutcome::Approved,
+                deny_reason: None,
+            }
+        } else {
+            deny_once()
+        }
+    }
+}
+
 impl OperatorApprovalRequester {
     pub(crate) const ONCE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -121,17 +202,38 @@ impl OperatorApprovalRequester {
         cancel: &CancellationToken,
         deadline: tokio::time::Instant,
     ) -> ApprovalResponse {
-        fn deny() -> ApprovalResponse {
-            ApprovalResponse {
-                outcome: ApprovalOutcome::Denied,
-                deny_reason: Some("operator single-use approval was not granted".to_string()),
-            }
-        }
+        self.request_operator_once_guarded(action, cancel, deadline, || Some(()))
+            .await
+    }
 
+    /// Keep the source's admission guard through registration and notification.
+    /// Only the registration remains live while waiting for the operator.
+    pub(crate) async fn request_operator_once_guarded<G>(
+        &self,
+        action: &ApprovalAction,
+        cancel: &CancellationToken,
+        deadline: tokio::time::Instant,
+        enter: impl FnOnce() -> Option<G>,
+    ) -> ApprovalResponse {
+        match self.begin_operator_once(action, cancel.clone(), deadline, enter) {
+            Ok(pending) => pending.wait().await,
+            Err(denied) => denied,
+        }
+    }
+
+    /// Publish synchronously while the caller still owns all effect guards.
+    /// The returned registration carries no session, account or policy locks.
+    pub(crate) fn begin_operator_once<G>(
+        &self,
+        action: &ApprovalAction,
+        cancel: CancellationToken,
+        deadline: tokio::time::Instant,
+        enter: impl FnOnce() -> Option<G>,
+    ) -> Result<PendingOperatorApproval<'_>, ApprovalResponse> {
         let created_now = tokio::time::Instant::now();
         let deadline = deadline.min(created_now + Self::ONCE_WINDOW);
         if !self.operator_only || cancel.is_cancelled() || created_now >= deadline {
-            return deny();
+            return Err(deny_once());
         }
 
         let turn = crate::tools::turn_context::current_turn_context();
@@ -164,89 +266,53 @@ impl OperatorApprovalRequester {
             .saturating_duration_since(tokio::time::Instant::now())
             .as_millis() as u64;
         if cancel.is_cancelled() || remaining_ms == 0 {
-            return deny();
+            return Err(deny_once());
         }
         record.expires_at_ms = record.created_at_ms.saturating_add(remaining_ms);
         let tool_call_id = record.tool_call_id.clone();
         // This registration forces operator_only + once_only + no grant key.
-        // The guard exists before notification and lives across every await.
-        let Some((approval_id, rx, timeout, registration)) =
-            self.manager.register_operator_once(record)
-        else {
-            // A colliding id never replaces another approval or publishes a
-            // notification for it. Fail closed through the existing outcome.
-            return deny();
-        };
-        // Check again immediately before notification in case cancellation or
-        // expiry happened during synchronous record construction/registration.
-        if cancel.is_cancelled() || tokio::time::Instant::now() >= deadline {
-            return deny();
-        }
-        if !matches!(
-            self.event_bus.publish_frame(&GatewayEventFrame::ApprovalRequested {
-                approval_id: approval_id.clone(),
-                session_key: String::new(),
-                channel_id,
-                conversation_id,
-                tool_call_id,
-            }),
-            Ok(n) if n > 0
-        ) {
-            // Remove only this registration via RAII. Resolving Deny as cleanup could
-            // turn an undelivered notification into a refusal of sibling cards.
-            return deny();
-        }
-
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let timeout = Some(timeout.map_or(remaining, |t| t.min(remaining)));
-        let resolved = tokio::select! {
-            biased;
-            () = cancel.cancelled() => None,
-            () = tokio::time::sleep_until(deadline) => None,
-            response = registration.wait(rx, timeout) => Some(response),
-        };
-        // A ready oneshot can win even though the decision was queued before
-        // cancellation/expiry and consumed afterwards. Never trust readiness
-        // (or the manager's wall-clock TTL) as the permission to execute.
-        // Close the registry before the final event prompts the operator UI to
-        // refetch it. On cancellation/expiry the guard-owned wait was dropped.
-        drop(registration);
-        let still_valid = !cancel.is_cancelled() && tokio::time::Instant::now() < deadline;
-        let decision = resolved.and_then(|r| r.decision).filter(|_| still_valid);
-        let frame = match decision {
-            Some(d @ (ApprovalDecisionType::AllowOnce | ApprovalDecisionType::Deny)) => {
-                GatewayEventFrame::ApprovalResolved {
-                    approval_id,
+        let (approval_id, rx, timeout, registration) = {
+            let Some(_admission) = enter() else {
+                return Err(deny_once());
+            };
+            let Some((approval_id, rx, timeout, registration)) =
+                self.manager.register_operator_once(record)
+            else {
+                // A colliding id never replaces another approval or publishes a
+                // notification for it. Fail closed through the existing outcome.
+                return Err(deny_once());
+            };
+            // Check again immediately before notification in case cancellation or
+            // expiry happened during synchronous record construction/registration.
+            if cancel.is_cancelled() || tokio::time::Instant::now() >= deadline {
+                return Err(deny_once());
+            }
+            if !matches!(
+                self.event_bus.publish_frame(&GatewayEventFrame::ApprovalRequested {
+                    approval_id: approval_id.clone(),
                     session_key: String::new(),
-                    decision: d,
-                    resolved_by: None,
-                }
+                    channel_id,
+                    conversation_id,
+                    tool_call_id,
+                }),
+                Ok(n) if n > 0
+            ) {
+                // Remove only this registration via RAII. Resolving Deny as cleanup could
+                // turn an undelivered notification into a refusal of sibling cards.
+                return Err(deny_once());
             }
-            _ => GatewayEventFrame::ApprovalExpired {
-                approval_id,
-                session_key: String::new(),
-            },
+            (approval_id, rx, timeout, registration)
         };
-        // The card was already answered; this frame only tells the operator's
-        // surface to close it. Losing it leaves a stale card, so it must not
-        // be silent — but it must NOT change the outcome (the decision is
-        // already made).
-        if let Err(e) = self.event_bus.publish_frame(&frame) {
-            tracing::warn!(error = %e, "failed to publish final approval event");
-        }
-        // Only an ACTUAL AllowOnce is permission. Never map/clamp a wider
-        // decision here, and never return a session or persistent outcome.
-        if decision == Some(ApprovalDecisionType::AllowOnce)
-            && !cancel.is_cancelled()
-            && tokio::time::Instant::now() < deadline
-        {
-            ApprovalResponse {
-                outcome: ApprovalOutcome::Approved,
-                deny_reason: None,
-            }
-        } else {
-            deny()
-        }
+
+        Ok(PendingOperatorApproval {
+            requester: self,
+            cancel,
+            deadline,
+            approval_id,
+            rx,
+            timeout,
+            registration,
+        })
     }
 
     /// The key to publish on the `Approval*` frames for this instance.
@@ -326,6 +392,24 @@ impl OperatorApprovalRequester {
 #[async_trait]
 impl ApprovalRequester for OperatorApprovalRequester {
     async fn request_approval(&self, action: &ApprovalAction) -> ApprovalResponse {
+        self.request_at(action, None).await
+    }
+
+    async fn request_guarded(
+        &self,
+        action: &ApprovalAction,
+        publication: &dyn crate::sandbox::exec_approval::gate::ApprovalPublication,
+    ) -> ApprovalResponse {
+        self.request_at(action, Some(publication)).await
+    }
+}
+
+impl OperatorApprovalRequester {
+    async fn request_at(
+        &self,
+        action: &ApprovalAction,
+        publication: Option<&dyn crate::sandbox::exec_approval::gate::ApprovalPublication>,
+    ) -> ApprovalResponse {
         let tool_name = action.tool_name.as_str();
         let reason = action.reason.as_str();
         let turn = crate::tools::turn_context::current_turn_context();
@@ -396,47 +480,64 @@ impl ApprovalRequester for OperatorApprovalRequester {
         } else {
             session_key_str.clone()
         };
-        // Register the pending entry BEFORE publishing the event, so an operator
-        // who resolves the instant they see it cannot race ahead of
-        // registration (resolve-before-register would otherwise be lost and the
-        // approval would spuriously time out). The entry is resolvable the
-        // moment `register_pending` returns.
-        let (approval_id, rx, timeout) = self.manager.register_pending(record);
+        let register = || {
+            // Register the pending entry BEFORE publishing the event, so an operator
+            // who resolves the instant they see it cannot race ahead of
+            // registration (resolve-before-register would otherwise be lost and the
+            // approval would spuriously time out). The entry is resolvable the
+            // moment `register_pending` returns.
+            let (approval_id, rx, timeout) = self.manager.register_pending(record);
 
-        // Initial publish failure is fatal for this approval: the operator
-        // was never notified, so a "waiting" card never appeared in their
-        // surface. Mirror the channel-bridge contract (`exec/approval/
-        // channel_bridge.rs`) — wake the waiter with `Deny` so the caller
-        // learns the user was not reached, and remove the pending entry.
-        // See APPROVAL-R3-003.
-        //
-        // `publish_frame` returns `Ok(0)` when there are zero subscribers (or
-        // every subscriber lagged behind the broadcast ring). The previous fix
-        // only handled `Err(e)`, so an operator surface that was momentarily
-        // disconnected at the moment of publish would silently park the
-        // approval indefinitely. Treat `Ok(0)` as fatal too — APPROVAL-R4-01.
-        match self
-            .event_bus
-            .publish_frame(&GatewayEventFrame::ApprovalRequested {
-                approval_id: approval_id.clone(),
-                session_key: frame_session_key.clone(),
-                channel_id,
-                conversation_id,
-                tool_call_id,
-            }) {
-            Ok(0) => {
-                tracing::warn!(
-                    id = %approval_id,
-                    "ApprovalRequested reached no subscribers (Ok(0)); denying so caller is not stranded"
-                );
-                return self.deny_unavailable(&approval_id);
+            // Initial publish failure is fatal for this approval: the operator
+            // was never notified, so a "waiting" card never appeared in their
+            // surface. Mirror the channel-bridge contract (`exec/approval/
+            // channel_bridge.rs`) — wake the waiter with `Deny` so the caller
+            // learns the user was not reached, and remove the pending entry.
+            // See APPROVAL-R3-003.
+            //
+            // `publish_frame` returns `Ok(0)` when there are zero subscribers (or
+            // every subscriber lagged behind the broadcast ring). The previous fix
+            // only handled `Err(e)`, so an operator surface that was momentarily
+            // disconnected at the moment of publish would silently park the
+            // approval indefinitely. Treat `Ok(0)` as fatal too — APPROVAL-R4-01.
+            match self
+                .event_bus
+                .publish_frame(&GatewayEventFrame::ApprovalRequested {
+                    approval_id: approval_id.clone(),
+                    session_key: frame_session_key.clone(),
+                    channel_id,
+                    conversation_id,
+                    tool_call_id,
+                }) {
+                Ok(0) => {
+                    tracing::warn!(
+                        id = %approval_id,
+                        "ApprovalRequested reached no subscribers (Ok(0)); denying so caller is not stranded"
+                    );
+                    return Err(self.deny_unavailable(&approval_id));
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, "failed to publish ApprovalRequested for config approval");
+                    return Err(self.deny_unavailable(&approval_id));
+                }
             }
-            Ok(_) => {}
-            Err(e) => {
-                tracing::warn!(error = %e, "failed to publish ApprovalRequested for config approval");
-                return self.deny_unavailable(&approval_id);
-            }
-        }
+            Ok((approval_id, rx, timeout))
+        };
+        let registration = if let Some(guard) = publication {
+            let mut result = None;
+            guard.publish(Box::new(|| result = Some(register()))).await;
+            let Some(result) = result else {
+                return ApprovalOutcome::Unavailable.into();
+            };
+            result
+        } else {
+            register()
+        };
+        let (approval_id, rx, timeout) = match registration {
+            Ok(registered) => registered,
+            Err(response) => return response,
+        };
 
         // Phase 3b-2b: surface an in-band "waiting for operator approval" notice
         // on the requester's OWN run output stream, so a chat-tier device sees
@@ -445,7 +546,7 @@ impl ApprovalRequester for OperatorApprovalRequester {
         // channel + the Panel, never persisted to the transcript). Best-effort:
         // only when we have a gateway run to target; publish failures are
         // non-fatal and must not derail the approval.
-        if let Some(t) = &turn {
+        if let Some(t) = turn.as_ref().filter(|_| publication.is_none()) {
             if !t.run_id.is_empty() {
                 let notice = format!("⏳ 正在等待管理员授权运行工具 `{tool_name}`…");
                 if let Err(e) = self
@@ -477,7 +578,7 @@ impl ApprovalRequester for OperatorApprovalRequester {
             let wait = self
                 .manager
                 .await_registered(approval_id.clone(), rx, timeout);
-            match crate::approval::reminder_schedule(timeout) {
+            match crate::approval::reminder_schedule(timeout).filter(|_| publication.is_none()) {
                 None => wait.await,
                 Some(schedule) => {
                     let remind = Self::remind_until_answered(
@@ -628,6 +729,22 @@ mod tests {
             );
             assert!(events.try_recv().is_err(), "{case} must not publish");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shell_authority_workspace_rule_retired_before_registration_has_no_card() {
+        struct Retired;
+        #[async_trait::async_trait]
+        impl crate::sandbox::exec_approval::gate::ApprovalPublication for Retired {
+            async fn publish<'a>(&'a self, _send: Box<dyn FnOnce() + Send + 'a>) {
+                tokio::task::yield_now().await;
+            }
+        }
+        let (manager, requester, mut events) = once_fixture();
+        let result = requester.request_guarded(&once_action(), &Retired).await;
+        assert!(manager.list_pending().is_empty());
+        assert!(events.try_recv().is_err());
+        assert_eq!(result.outcome, ApprovalOutcome::Unavailable);
     }
 
     // Catches owner routing, body truncation, widening decisions and failure to

@@ -1,5 +1,13 @@
 //! Platform aggregator trait.
 
+use std::sync::Arc;
+
+use crate::shell_auth::{
+    NativeRelease, NativeRequest, NativeStatus, NativeTarget, Observation, OperatorSession,
+};
+use tokio::sync::OwnedRwLockWriteGuard;
+use tokio_util::sync::CancellationToken;
+
 use crate::traits::{
     AccessibilityCapability, AutomationCapability, MediaCapability, PermissionCapability,
     PimCapability, PowerCapability, ScreenCapability, SystemCapability,
@@ -22,6 +30,52 @@ pub trait EscapeAbort: Send + Sync {
     }
     /// Reset the abort flag (prepare for next action).
     fn reset(&self);
+}
+
+/// The generation-spanning guard for a trusted consent surface.
+/// Retain it until the surface and any private observations are gone.
+pub type ShellConsentIsolation = Arc<OwnedRwLockWriteGuard<()>>;
+
+/// Only waiting for the result may be deferred past the protected launch.
+pub type ConsentResponse = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<NativeRelease, NativeStatus>> + Send>,
+>;
+
+#[async_trait::async_trait]
+pub trait ShellAuthCapability: Send + Sync {
+    /// Snapshot of verified, immutable targets available to this paired requester.
+    fn targets(&self, _requester: &str) -> Vec<NativeTarget> {
+        Vec::new()
+    }
+
+    /// Read the result independently, without triggering another consent or effect.
+    async fn observe(&self, target: &NativeTarget) -> Observation;
+
+    /// Return only OS-verified, live interactive sessions on this execution host.
+    async fn verified_sessions(&self) -> Result<Vec<OperatorSession>, NativeStatus>;
+
+    /// Start consent synchronously inside the caller's live operator guard.
+    /// Return only the response future. Retain isolation until the surface closes,
+    /// even on cancellation, and authenticate the executor before returning a release.
+    fn begin_consent(
+        &self,
+        operator: &OperatorSession,
+        request: &NativeRequest,
+        isolation: ShellConsentIsolation,
+        cancel: CancellationToken,
+        generation_retired: CancellationToken,
+    ) -> ConsentResponse;
+
+    /// Hold the authenticated session and the exact, freshly resolved requester target
+    /// through release. The waiting installer must retain the verified immutable artifacts.
+    /// Return false on contention, user switch, ambiguity or unavailable proof.
+    fn try_with_operator(
+        &self,
+        operator: &OperatorSession,
+        requester: &str,
+        operation: &NativeRequest,
+        release: &mut dyn FnMut() -> bool,
+    ) -> bool;
 }
 
 /// Aggregator that provides access to all desktop capabilities on a given platform.

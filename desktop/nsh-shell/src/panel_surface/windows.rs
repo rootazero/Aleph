@@ -8,13 +8,12 @@ use std::sync::{Arc, Mutex};
 use nsh_engine::{HostCall, HostChannel};
 use nsh_platform_windows::windows::Win32::Foundation::HWND;
 use nsh_platform_windows::windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
-use nsh_platform_windows::{
-    AppOptions, AppView, Bundle, ComponentContext, Components, NativeComponent,
-};
+pub(super) use nsh_platform_windows::AppView;
+use nsh_platform_windows::{AppOptions, Bundle, ComponentContext, Components, NativeComponent};
 use serde_json::{json, Value};
 
 use super::{
-    parse_font_scale, target, Claim, BUNDLE, CAPABILITIES, FONT_SCALE, PANEL_APP_ID, SURFACE,
+    finish_font_call, target, Claim, BUNDLE, CAPABILITIES, FONT_SCALE, PANEL_APP_ID, SURFACE,
     SURFACE_HOST, SURFACE_NUMBER, SURFACE_VISIBLE,
 };
 use crate::panel_host;
@@ -171,20 +170,55 @@ impl Drop for PanelSurface {
     }
 }
 
-fn handle_font_scale(context: &ComponentContext, surface_number: u64, call: HostCall) {
-    let scale = match parse_font_scale(call.data()) {
-        Ok(scale) => scale,
-        Err(message) => return call.reject(message),
+pub(super) fn family_available(_view: &AppView, family: &str) -> Option<bool> {
+    system_family_available(family)
+}
+
+fn system_family_available(family: &str) -> Option<bool> {
+    use nsh_platform_windows::windows::{
+        core::{BOOL, HSTRING},
+        Win32::Graphics::DirectWrite::{
+            DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED,
+        },
     };
+
+    // Match NSH's DirectWrite system collection before glyph fallback. A failed
+    // query leaves the result unverified rather than reporting a missing face.
+    let mut collection = None;
+    let mut index = 0;
+    let mut exists = BOOL(0);
+    // SAFETY: the shared factory and collection stay live for the calls. Each
+    // out parameter points to a local value of the required type.
+    unsafe {
+        let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()?;
+        factory
+            .GetSystemFontCollection(&mut collection, false)
+            .ok()?;
+        collection?
+            .FindFamilyName(&HSTRING::from(family), &mut index, &mut exists)
+            .ok()?;
+    }
+    Some(exists.as_bool())
+}
+
+#[cfg(test)]
+#[test]
+fn directwrite_checks_the_requested_family_before_fallback() {
+    assert_eq!(system_family_available("Segoe UI"), Some(true));
+    assert_eq!(system_family_available("segoe ui"), Some(true));
+    assert_eq!(
+        system_family_available("Aleph Missing Font 6BF40"),
+        Some(false)
+    );
+}
+
+fn handle_font_scale(context: &ComponentContext, surface_number: u64, call: HostCall) {
     context.dispatch_to_ui(move || {
         let view = SURFACE_VIEW.with_borrow(|(live, view)| {
             (*live == surface_number).then(|| view.upgrade()).flatten()
         });
-        if let Some(view) = view {
-            view.set_font_scale(scale);
-        }
+        finish_font_call(view.as_deref(), call);
     });
-    call.resolve(Value::Null);
 }
 
 struct RefusedSurface;

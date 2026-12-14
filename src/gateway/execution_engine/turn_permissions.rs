@@ -26,6 +26,7 @@ use super::RunRequest;
 /// the shape where the next caller destructures the wrong slot and nothing
 /// says so.
 pub(super) struct TurnPermissions {
+    pub(super) shell_policy: Option<std::sync::Arc<super::shell_authority::ChannelShellSnapshot>>,
     /// The tier this turn is dispatched under.
     pub(super) tier: ExecTier,
     /// The merged EXPLICIT policy, or `None` when everything is all-default
@@ -395,15 +396,15 @@ fn stored_exec_tier(
 /// Re-derive `bash` permission from the live paired route's guarded facts.
 /// A request tier, channel overlay, skill grant, or plan handoff is not a
 /// durable authority for delivery. The caller excludes those route shapes.
-#[cfg(target_os = "linux")]
 pub(super) fn paired_shell_permission(
     config: &crate::Config,
     session: &crate::gateway::session_store::types::SessionMetadata,
     agent: &AgentInstance,
     role: crate::gateway::security::store::UserRole,
-) -> Result<crate::extension::PermissionAction, crate::sandbox::shell_input::ShellEffectDenied> {
+) -> Result<crate::extension::PermissionAction, crate::sandbox::shell_lifecycle::ShellEffectDenied>
+{
     use crate::config::types::policies::effective_permission;
-    use crate::sandbox::shell_input::ShellEffectDenied;
+    use crate::sandbox::shell_lifecycle::ShellEffectDenied;
 
     let stored = stored_exec_tier(session).map_err(|_| ShellEffectDenied::Stale)?;
     let tier = resolve_exec_tier(
@@ -462,7 +463,26 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             .get(crate::config::types::policies::EXEC_TIER_SESSION_KEY)
             .map(String::as_str)
             .and_then(ExecTier::from_id);
-        let stored = self.session_exec_tier(&request.session_key).await;
+        // Read the tier and capture its mutation source together. Never attach
+        // a newer session to an older turn after permission resolution.
+        let captured = match (
+            crate::gateway::inbound_router::current_ingress_receipt(),
+            &self.session_manager,
+        ) {
+            (Some(_), Some(store)) => {
+                store
+                    .capture_channel_shell_session(&request.session_key)
+                    .await
+            }
+            _ => None,
+        };
+        let (stored, channel_session) = match captured {
+            Some((meta, session)) if meta.agent_id == agent.id() => match stored_exec_tier(&meta) {
+                Ok(tier) => (tier, Some(session)),
+                Err(_) => (None, None),
+            },
+            _ => (self.session_exec_tier(&request.session_key).await, None),
+        };
         if let Some(t) = super::knob_to_stamp(requested, stored, request.is_resume()) {
             self.persist_session_exec_tier(&request.session_key, t)
                 .await;
@@ -587,7 +607,20 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             side_question,
             "Execution permissions resolved for this turn"
         );
+        // Use the exact global facts read for this turn, even if configuration changed
+        // during session lookup. A later read must not stand in for the original policy.
+        let shell_policy =
+            channel_session
+                .zip(self.app_config.as_ref())
+                .map(|(session, config)| {
+                    use super::shell_authority::{ChannelShellPolicy, ChannelShellSnapshot};
+                    std::sync::Arc::new(ChannelShellSnapshot {
+                        session,
+                        policy: ChannelShellPolicy::new(config, global_tier, explicit),
+                    })
+                });
         TurnPermissions {
+            shell_policy,
             tier,
             explicit: (!is_all_default).then_some(TurnToolPolicy {
                 policy: merged,

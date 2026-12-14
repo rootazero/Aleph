@@ -1,7 +1,9 @@
 //! `ExecutionAdapter` trait implementation for `ExecutionEngine`.
 
 use crate::sync_primitives::Arc;
+use aleph_protocol::metrics::RunRegistration;
 use async_trait::async_trait;
+use std::collections::HashMap;
 
 use super::{engine::ExecutionEngine, ExecutionError, RunRequest, RunStatus};
 use crate::executor::ToolRegistry;
@@ -153,6 +155,10 @@ where
     fn running_sessions_snapshot(&self) -> (Option<u64>, Vec<String>) {
         let (seq, keys) = Self::running_sessions_snapshot(self);
         (Some(seq), keys)
+    }
+
+    fn running_registrations_snapshot(&self) -> Option<(u64, HashMap<String, RunRegistration>)> {
+        Some(self.session_run_registry.registration_snapshot())
     }
 
     async fn lock_idle_session(

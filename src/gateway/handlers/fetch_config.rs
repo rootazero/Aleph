@@ -1,5 +1,9 @@
 //! Fetch provider settings. Firecrawl shares the Search connection and vault key.
 
+mod source;
+pub use source::FetchContext;
+pub(crate) use source::SavedConnections;
+
 use super::{
     normalize_optional_string, parse_params, present, resolve_vault_secret, ConnectionTestMode,
     CredentialChange,
@@ -47,23 +51,6 @@ fn vault_key(name: &str) -> String {
     format!("fetch:{name}")
 }
 
-fn resolve_fetch_api_key(name: &str, vault: &SharedTokenManager) -> Option<String> {
-    resolve_vault_secret(&vault_key(name), vault)
-        .or_else(|| resolve_vault_secret(&format!("web_fetch:{name}"), vault))
-}
-
-fn resolve_firecrawl_api_key(
-    search: Option<&SearchConfigInternal>,
-    vault: &SharedTokenManager,
-) -> Option<String> {
-    resolve_vault_secret("search:firecrawl", vault).or_else(|| {
-        let row = search?.backends.get("firecrawl")?;
-        (row.provider_type == "firecrawl")
-            .then(|| row.api_key.clone())
-            .flatten()
-    })
-}
-
 fn firecrawl_base_url_from_search(search: Option<&SearchConfigInternal>) -> Option<String> {
     let row = search?.backends.get("firecrawl")?;
     if row.provider_type != "firecrawl" {
@@ -109,32 +96,26 @@ pub(super) fn invalidate_shared_firecrawl(cfg: &mut Config) -> bool {
 pub async fn handle_get(
     request: JsonRpcRequest,
     config: Arc<RwLock<Config>>,
-    vault: Arc<SharedTokenManager>,
+    context: impl Into<FetchContext>,
 ) -> JsonRpcResponse {
-    let cfg = config.read().await;
-    let mut backends: Vec<_> = cfg
-        .fetch
-        .iter()
-        .flat_map(|fetch| &fetch.backends)
-        .filter(|(name, _)| name.as_str() != "firecrawl")
-        .map(|(name, backend)| FetchBackendDto {
-            name: name.clone(),
-            provider_type: backend.provider_type.clone(),
-            base_url: backend.base_url.clone(),
-            timeout_seconds: backend.timeout_seconds,
+    let context = context.into();
+    let connections = match context.connections(&mut *config.write().await) {
+        Ok(rows) => rows,
+        Err(message) => return JsonRpcResponse::error(request.id, INTERNAL_ERROR, message),
+    };
+    let mut backends: Vec<_> = connections
+        .into_iter()
+        .map(|(name, row)| FetchBackendDto {
+            shares_search: name == "firecrawl",
+            name,
+            provider_type: row.provider_type,
+            base_url: row.base_url,
+            timeout_seconds: row.timeout_seconds,
             api_key: None,
-            has_api_key: resolve_fetch_api_key(name, &vault).is_some() || backend.api_key.is_some(),
-            verified: backend.verified,
-            shares_search: false,
+            has_api_key: row.api_key.is_some(),
+            verified: row.verified,
         })
         .collect();
-    if let Some(row) = synth_firecrawl_dto(
-        cfg.search.as_ref(),
-        resolve_firecrawl_api_key(cfg.search.as_ref(), &vault).is_some(),
-        cfg.fetch.as_ref(),
-    ) {
-        backends.push(row);
-    }
     backends.sort_by(|left, right| left.name.cmp(&right.name));
     JsonRpcResponse::success(
         request.id,
@@ -179,8 +160,10 @@ pub async fn handle_update(
     request: JsonRpcRequest,
     config: Arc<RwLock<Config>>,
     event_bus: Arc<GatewayEventBus>,
-    vault: Arc<SharedTokenManager>,
+    context: impl Into<FetchContext>,
 ) -> JsonRpcResponse {
+    let context = context.into();
+    let vault = context.vault.clone();
     let Some(mut params) = request.params else {
         return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Missing params");
     };
@@ -216,10 +199,15 @@ pub async fn handle_update(
                 .as_deref()
                 .or_else(|| old.map(|row| row.provider_type.as_str()))
                 .unwrap_or(&change.name);
+            if change.name.trim().is_empty() || !unique.insert(change.name.clone()) {
+                return JsonRpcResponse::error(
+                    request.id,
+                    INVALID_PARAMS,
+                    "Invalid or duplicate Fetch backend name",
+                );
+            }
             if is_patch
-                && (change.name.trim().is_empty()
-                    || change.name != change.name.trim()
-                    || !unique.insert(change.name.clone())
+                && (change.name != change.name.trim()
                     || provider_type != "crawl4ai"
                     || old.is_some_and(|row| row.provider_type != provider_type))
             {
@@ -295,6 +283,7 @@ pub async fn handle_update(
         }
         if !touched.is_empty() {
             if CredentialChange::apply_all(&vault, &key_changes).is_err() {
+                let _ = context.refresh(&mut cfg);
                 return JsonRpcResponse::error(
                     request.id,
                     INTERNAL_ERROR,
@@ -303,6 +292,7 @@ pub async fn handle_update(
             }
             if let Err(error) = next.save_incremental(&["fetch"]) {
                 CredentialChange::restore_all(&vault, &key_changes);
+                let _ = context.refresh(&mut cfg);
                 return JsonRpcResponse::error(
                     request.id,
                     INTERNAL_ERROR,
@@ -310,6 +300,9 @@ pub async fn handle_update(
                 );
             }
             *cfg = next;
+            if let Err(message) = context.refresh(&mut cfg) {
+                return JsonRpcResponse::error(request.id, INTERNAL_ERROR, message);
+            }
         }
     }
     if !touched.is_empty() {
@@ -340,31 +333,62 @@ struct Connection {
     api_key: Option<String>,
     base_url: Option<String>,
     timeout_seconds: Option<u64>,
+    enabled: bool,
+    verified: bool,
 }
 
-fn saved_connection(cfg: &Config, name: &str, vault: &SharedTokenManager) -> Option<Connection> {
+fn saved_connection(
+    cfg: &Config,
+    name: &str,
+    read: impl Fn(&str) -> Result<Option<String>, &'static str>,
+) -> Result<Option<Connection>, &'static str> {
+    let backend = cfg.fetch.as_ref().and_then(|f| f.backends.get(name));
     if name == "firecrawl" {
-        let row = synth_firecrawl_dto(cfg.search.as_ref(), false, cfg.fetch.as_ref())?;
-        return Some(Connection {
+        let Some(row) = synth_firecrawl_dto(cfg.search.as_ref(), false, cfg.fetch.as_ref()) else {
+            return Ok(None);
+        };
+        return Ok(Some(Connection {
             provider_type: row.provider_type,
-            api_key: resolve_firecrawl_api_key(cfg.search.as_ref(), vault),
+            api_key: read("search:firecrawl")?.or_else(|| {
+                let row = cfg.search.as_ref()?.backends.get(name)?;
+                (row.provider_type == "firecrawl")
+                    .then(|| row.api_key.clone())
+                    .flatten()
+            }),
             base_url: row.base_url,
             timeout_seconds: row.timeout_seconds,
-        });
+            enabled: backend.is_none_or(|row| row.enabled),
+            verified: row.verified,
+        }));
     }
-    let row = cfg.fetch.as_ref()?.backends.get(name)?;
-    Some(Connection {
+    let Some(row) = backend else { return Ok(None) };
+    let api_key = match read(&vault_key(name))? {
+        Some(key) => Some(key),
+        None => read(&format!("web_fetch:{name}"))?.or_else(|| row.api_key.clone()),
+    };
+    Ok(Some(Connection {
         provider_type: row.provider_type.clone(),
-        api_key: resolve_fetch_api_key(name, vault).or_else(|| row.api_key.clone()),
+        api_key,
         base_url: row.base_url.clone(),
         timeout_seconds: row.timeout_seconds,
-    })
+        enabled: row.enabled,
+        verified: row.verified,
+    }))
 }
 
 pub async fn handle_test(
     request: JsonRpcRequest,
     config: Arc<RwLock<Config>>,
-    vault: Arc<SharedTokenManager>,
+    context: impl Into<FetchContext>,
+) -> JsonRpcResponse {
+    test_connection(request, config, context.into(), probe).await
+}
+
+async fn test_connection(
+    request: JsonRpcRequest,
+    config: Arc<RwLock<Config>>,
+    context: FetchContext,
+    probe: impl AsyncFnOnce(&Connection) -> Result<(), String>,
 ) -> JsonRpcResponse {
     #[derive(Deserialize)]
     struct Params {
@@ -382,9 +406,23 @@ pub async fn handle_test(
         Ok(params) => params,
         Err(error) => return error,
     };
-    let saved = {
-        let cfg = config.read().await;
-        saved_connection(&cfg, &params.name, &vault)
+    let (saved, lease) = {
+        let mut cfg = config.write().await;
+        let saved = match context.connections(&mut cfg) {
+            Ok(mut rows) => rows.remove(&params.name),
+            Err(message) => return JsonRpcResponse::error(request.id, INTERNAL_ERROR, message),
+        };
+        let lease = match &saved {
+            Some(row) if !row.enabled => {
+                return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Fetch backend disabled")
+            }
+            Some(row) => match context.capture(&params.name, row) {
+                Ok(lease) => lease,
+                Err(message) => return JsonRpcResponse::error(request.id, INTERNAL_ERROR, message),
+            },
+            None => None,
+        };
+        (saved, lease)
     };
     let has_overrides = params.provider_type.is_some()
         || params.api_key.is_some()
@@ -399,20 +437,25 @@ pub async fn handle_test(
     }
     let mut connection = saved.clone().unwrap_or_else(|| Connection {
         provider_type: params.provider_type.unwrap_or_else(|| params.name.clone()),
-        api_key: resolve_fetch_api_key(&params.name, &vault),
+        api_key: None,
         base_url: None,
         timeout_seconds: None,
+        enabled: true,
+        verified: false,
     });
     if connection.provider_type == "firecrawl" {
-        if params.mode == ConnectionTestMode::Draft {
+        if params.mode == ConnectionTestMode::Draft
+            || saved.is_none()
+            || params
+                .base_url
+                .as_ref()
+                .is_some_and(|url| *url != connection.base_url)
+        {
             return JsonRpcResponse::error(
                 request.id,
                 INVALID_PARAMS,
                 "Firecrawl Fetch tests use its saved Search connection",
             );
-        }
-        if saved.is_none() {
-            connection.api_key = resolve_firecrawl_api_key(None, &vault);
         }
     } else if let Some(key) = normalize_optional_string(params.api_key) {
         connection.api_key = Some(key);
@@ -423,7 +466,11 @@ pub async fn handle_test(
     if let Some(value) = params.timeout_seconds {
         connection.timeout_seconds = value;
     }
+    let Ok(admission) = lease.as_ref().map(|binding| binding.begin()).transpose() else {
+        return JsonRpcResponse::error(request.id, INTERNAL_ERROR, "Fetch connection unavailable");
+    };
     let probe = probe(&connection).await;
+    drop(admission);
     let mut result = FetchTestResult {
         success: probe.is_ok(),
         message: "Connection successful".into(),
@@ -442,7 +489,13 @@ pub async fn handle_test(
         && saved.as_ref() == Some(&connection)
     {
         let mut cfg = config.write().await;
-        if saved_connection(&cfg, &params.name, &vault).as_ref() == Some(&connection) {
+        let mut rows = match context.connections(&mut cfg) {
+            Ok(rows) => rows,
+            Err(message) => return JsonRpcResponse::error(request.id, INTERNAL_ERROR, message),
+        };
+        if rows.remove(&params.name).as_ref() == Some(&connection)
+            && lease.as_ref().is_none_or(|lease| lease.admit().is_ok())
+        {
             let mut next = cfg.clone();
             let fetch = next.fetch.get_or_insert_with(Default::default);
             let was_verified = if params.name == "firecrawl" {
@@ -463,6 +516,9 @@ pub async fn handle_test(
                     );
                 }
                 *cfg = next;
+                if let Err(message) = context.refresh(&mut cfg) {
+                    return JsonRpcResponse::error(request.id, INTERNAL_ERROR, message);
+                }
             }
             result.verified = true;
         }
@@ -619,6 +675,348 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn late_firecrawl_probe_cannot_verify_a_recreated_connection() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let dir = tempfile::tempdir().unwrap();
+        let vault = test_vault(&dir);
+        vault.store_secret("search:firecrawl", "original").unwrap();
+        let config = Arc::new(RwLock::new(Config {
+            search: Some(search_with_firecrawl("https://api.firecrawl.dev")),
+            ..Default::default()
+        }));
+        let context = mount_fetch(&config, vault).await;
+        let response = test_connection(
+            JsonRpcRequest::with_id(
+                "fetch_config.test",
+                Some(serde_json::json!({"name": "firecrawl", "mode": "saved"})),
+                serde_json::json!(1),
+            ),
+            config.clone(),
+            context.clone().into(),
+            async |_| {
+                // Hold the probe open through two committed writes. Comparing values
+                // alone cannot distinguish the new connection from the old one.
+                for key in ["replacement", "original"] {
+                    let update = crate::gateway::handlers::search_config::handle_update(
+                        JsonRpcRequest::with_id(
+                            "search_config.update",
+                            Some(serde_json::json!({"patch": {"backends": [
+                                {"name": "firecrawl", "api_key": key}
+                            ]}})),
+                            serde_json::json!(2),
+                        ),
+                        config.clone(),
+                        Arc::new(GatewayEventBus::new()),
+                        context.clone(),
+                    )
+                    .await;
+                    assert!(update.is_success());
+                }
+                Ok(())
+            },
+        )
+        .await
+        .result
+        .unwrap();
+        assert_eq!(response["success"], true);
+        assert_eq!(response["verified"], false);
+        assert!(!config
+            .read()
+            .await
+            .fetch
+            .as_ref()
+            .is_some_and(|row| row.verified_shared.get("firecrawl") == Some(&true)));
+    }
+
+    async fn mount_fetch(
+        config: &RwLock<Config>,
+        vault: Arc<SharedTokenManager>,
+    ) -> Arc<FetchContext> {
+        use crate::capability::{ownership::OwnershipTree, zahir_facade::ZahirFacade};
+        let facade = ZahirFacade::new(Default::default(), Arc::new(OwnershipTree::new()));
+        FetchContext::mount(&mut *config.write().await, vault, facade).unwrap()
+    }
+
+    fn saved_lease(
+        context: &FetchContext,
+        config: &Config,
+        name: &str,
+    ) -> crate::capability::resource_set::ResourceLease {
+        let row = saved_connection(config, name, |key| {
+            Ok(resolve_vault_secret(key, &context.vault))
+        })
+        .unwrap()
+        .unwrap();
+        context.capture(name, &row).unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn fetch_replay_has_no_resource_event() {
+        use crate::capability::{
+            ownership::{OwnershipChange, OwnershipTree},
+            zahir_facade::ZahirFacade,
+        };
+        use crate::gateway::events::GatewayEventFrame;
+
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let dir = tempfile::tempdir().unwrap();
+        let config = Arc::new(RwLock::new(Config::default()));
+        let tree = Arc::new(OwnershipTree::new());
+        let facade = ZahirFacade::new(Default::default(), tree.clone());
+        let context =
+            FetchContext::mount(&mut *config.write().await, test_vault(&dir), facade).unwrap();
+        let bus = Arc::new(GatewayEventBus::new());
+        let mut notices = bus.subscribe_typed();
+        let mut changes = tree.subscribe_changes();
+
+        let mut save = async |id: u64| {
+            let request = JsonRpcRequest::with_id(
+                "fetch_config.update",
+                Some(serde_json::json!({"patch": {"backends": [
+                    {"name": "crawl4ai", "base_url": "https://crawl.invalid"}
+                ]}})),
+                serde_json::json!(id),
+            );
+            let response =
+                handle_update(request, config.clone(), bus.clone(), context.clone()).await;
+            assert!(response.is_success());
+            assert!(matches!(
+                notices.try_recv(),
+                Ok(GatewayEventFrame::ConfigChanged { section: Some(section), value })
+                    if section == "fetch" && value["backends"] == serde_json::json!(["crawl4ai"])
+            ));
+            assert!(notices.is_empty());
+        };
+        save(1).await;
+        assert_eq!(
+            changes.try_recv().unwrap(),
+            OwnershipChange::SourceBindingsChanged
+        );
+        assert!(changes.is_empty());
+
+        save(2).await;
+        let resource_events = changes.len();
+        assert_eq!(resource_events, 0);
+    }
+
+    #[tokio::test]
+    async fn saved_fetch_replay_replacement_and_shared_deletion_fence_only_retired_leases() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let dir = tempfile::tempdir().unwrap();
+        let vault = test_vault(&dir);
+        vault.store_secret("search:firecrawl", "secret").unwrap();
+        let mut search = search_with_firecrawl("https://api.firecrawl.dev");
+        search.enabled = false;
+        search.default_provider = "other".into();
+        let config = Arc::new(RwLock::new(Config {
+            search: Some(search),
+            fetch: Some(
+                serde_json::from_value(serde_json::json!({"backends": {
+                    "alpha": {"provider_type":"crawl4ai", "base_url":"https://alpha.invalid"},
+                    "beta": {"provider_type":"crawl4ai", "base_url":"https://beta.invalid"}
+                }}))
+                .unwrap(),
+            ),
+            ..Default::default()
+        }));
+        let context = mount_fetch(&config, vault).await;
+        let snapshot = config.read().await.clone();
+        let alpha = saved_lease(&context, &snapshot, "alpha");
+        let beta = saved_lease(&context, &snapshot, "beta");
+        let first_shared = saved_lease(&context, &snapshot, "firecrawl");
+        context.bind_config(&config).unwrap();
+        context
+            .vault
+            .store_secret("search:firecrawl", "rotated")
+            .unwrap();
+        crate::gateway::handlers::secrets::reconcile_secret(&context.vault, "search:firecrawl")
+            .await
+            .unwrap();
+        assert!(first_shared.admit().is_err());
+        let shared = saved_lease(&context, &snapshot, "firecrawl");
+        for (url, retained) in [
+            ("https://beta.invalid", true),
+            ("https://changed.invalid", false),
+        ] {
+            let response = handle_update(JsonRpcRequest::with_id(
+                "fetch_config.update",
+                Some(serde_json::json!({"patch": {"backends":[{"name":"beta", "base_url":url}]}})),
+                serde_json::json!(1),
+            ), config.clone(), Arc::new(GatewayEventBus::new()), context.clone()).await;
+            assert!(response.is_success());
+            assert_eq!(beta.admit().is_ok(), retained);
+            assert!(alpha.admit().is_ok());
+            assert!(shared.admit().is_ok());
+        }
+        let response = crate::gateway::handlers::search_config::handle_delete_backend(
+            JsonRpcRequest::with_id(
+                "search_config.deleteBackend",
+                Some(serde_json::json!({"name":"firecrawl"})),
+                serde_json::json!(2),
+            ),
+            config.clone(),
+            Arc::new(GatewayEventBus::new()),
+            context.clone(),
+        )
+        .await;
+        assert!(response.is_success());
+        assert!(shared.admit().is_err());
+        assert!(alpha.admit().is_ok());
+        drop(context);
+        assert!(alpha.admit().is_err());
+    }
+
+    #[tokio::test]
+    async fn legacy_fetch_secret_fences_cached_lease_without_a_config_read() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let dir = tempfile::tempdir().unwrap();
+        let vault = test_vault(&dir);
+        vault.store_secret("web_fetch:alpha", "first").unwrap();
+        let config = Arc::new(RwLock::new(Config {
+            fetch: Some(serde_json::from_value(serde_json::json!({"backends": {
+                "alpha": {"provider_type":"crawl4ai", "base_url":"https://alpha.invalid", "verified":true}
+            }})).unwrap()),
+            ..Default::default()
+        }));
+        let context = mount_fetch(&config, vault.clone()).await;
+        context.bind_config(&config).unwrap();
+        let lease = saved_lease(&context, &*config.read().await, "alpha");
+        assert!(lease.admit().is_ok());
+        let hold = config.write().await;
+        let manager = vault.clone();
+        let request = tokio::spawn(async move {
+            crate::gateway::handlers::secrets::change_secret(
+                &manager,
+                "web_fetch:alpha",
+                Some("second".into()),
+            )
+            .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !vault
+                .get_secret("web_fetch:alpha")
+                .unwrap()
+                .is_some_and(|v| v.expose() == "second")
+            {
+                tokio::task::yield_now().await;
+            }
+            request.abort();
+            assert!(request.await.unwrap_err().is_cancelled());
+            drop(hold);
+            while lease.admit().is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("Committed credentials must fence the lease even after cancellation");
+        assert!(lease.admit().is_err());
+        assert!(!config.read().await.fetch.as_ref().unwrap().backends["alpha"].verified);
+    }
+
+    #[tokio::test]
+    async fn failed_fetch_batch_fences_committed_credential_change_without_replacing_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = test_vault(&dir);
+        vault.store_secret("search:firecrawl", "original").unwrap();
+        let config = RwLock::new(Config {
+            search: Some(search_with_firecrawl("https://api.firecrawl.dev")),
+            fetch: Some(
+                serde_json::from_value(serde_json::json!({"backends": {
+                    "unchanged": {"provider_type":"crawl4ai", "base_url":"https://alpha.invalid"}
+                }}))
+                .unwrap(),
+            ),
+            ..Default::default()
+        });
+        let context = mount_fetch(&config, vault.clone()).await;
+        let mut cfg = config.write().await;
+        let unchanged = saved_lease(&context, &cfg, "unchanged");
+        let shared = saved_lease(&context, &cfg, "firecrawl");
+        vault
+            .store_secret("search:firecrawl", "replacement")
+            .unwrap();
+        let backends = &mut cfg.fetch.as_mut().unwrap().backends;
+        backends.insert(String::new(), backends["unchanged"].clone());
+        assert!(context.refresh(&mut cfg).is_err());
+        assert!(unchanged.admit().is_ok());
+        assert!(shared.admit().is_err());
+        cfg.fetch.as_mut().unwrap().backends.remove("");
+        context.refresh(&mut cfg).unwrap();
+        assert!(saved_lease(&context, &cfg, "firecrawl").admit().is_ok());
+        assert!(shared.admit().is_err());
+    }
+
+    #[tokio::test]
+    async fn disabled_fetch_cannot_probe_or_reuse_an_old_lease() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Arc::new(RwLock::new(Config {
+            fetch: Some(serde_json::from_value(serde_json::json!({"backends": {
+                "alpha": {"provider_type":"crawl4ai", "base_url":"https://alpha.invalid", "enabled":true}
+            }})).unwrap()),
+            ..Default::default()
+        }));
+        let context = mount_fetch(&config, test_vault(&dir)).await;
+        let old = saved_lease(&context, &*config.read().await, "alpha");
+        config
+            .write()
+            .await
+            .fetch
+            .as_mut()
+            .unwrap()
+            .backends
+            .get_mut("alpha")
+            .unwrap()
+            .enabled = false;
+        let response = test_connection(
+            JsonRpcRequest::with_id(
+                "fetch_config.test",
+                Some(serde_json::json!({"name":"alpha", "mode":"saved"})),
+                serde_json::json!(1),
+            ),
+            config,
+            context.clone().into(),
+            async |_| panic!("disabled connection probed"),
+        )
+        .await;
+        assert!(!response.is_success());
+        assert!(old.admit().is_err());
+    }
+
+    #[tokio::test]
+    async fn rereading_fetch_recovers_a_missed_credential_rotation() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let dir = tempfile::tempdir().unwrap();
+        let vault = test_vault(&dir);
+        vault.store_secret("search:firecrawl", "original").unwrap();
+        let config = Arc::new(RwLock::new(Config {
+            search: Some(search_with_firecrawl("https://api.firecrawl.dev")),
+            fetch: Some(
+                serde_json::from_value(serde_json::json!({"verified_shared": {"firecrawl":true}}))
+                    .unwrap(),
+            ),
+            ..Default::default()
+        }));
+        let context = mount_fetch(&config, vault.clone()).await;
+        let old = saved_lease(&context, &*config.read().await, "firecrawl");
+        vault
+            .store_secret("search:firecrawl", "replacement")
+            .unwrap();
+        let response = handle_get(
+            JsonRpcRequest::with_id("fetch_config.get", None, serde_json::json!(1)),
+            config.clone(),
+            context.clone(),
+        )
+        .await
+        .result
+        .unwrap();
+        assert_eq!(response["backends"][0]["verified"], false);
+        assert!(old.admit().is_err());
+        assert!(saved_lease(&context, &*config.read().await, "firecrawl")
+            .admit()
+            .is_ok());
+    }
+
+    #[tokio::test]
     async fn search_key_rotation_invalidates_only_the_shared_fetch_verification() {
         let _home = crate::utils::paths::IsolatedAlephHome::new();
         let dir = tempfile::tempdir().unwrap();
@@ -743,6 +1141,49 @@ mod tests {
         vault
     }
 
+    #[tokio::test]
+    async fn ordinary_builtin_fetch_never_forwards_a_url_to_a_saved_backend() {
+        use crate::builtin_tools::web_fetch::{WebFetchArgs, WebFetchTool};
+        use crate::security::ssrf::SsrfPolicy;
+        use crate::tools::AlephTool;
+        use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let dir = tempfile::tempdir().unwrap();
+        let third_party = MockServer::start().await;
+        let target = MockServer::start().await;
+        Mock::given(path("/article"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+                "<html><body><article>{}</article></body></html>",
+                "A local article about independent providers. ".repeat(25)
+            )))
+            .expect(1)
+            .mount(&target)
+            .await;
+        let config = RwLock::new(Config {
+            fetch: Some(serde_json::from_value(serde_json::json!({"backends": {
+                "crawl4ai": {"provider_type":"crawl4ai", "base_url":third_party.uri(), "verified":true}
+            }})).unwrap()),
+            ..Default::default()
+        });
+        let context = mount_fetch(&config, test_vault(&dir)).await;
+        assert!(saved_lease(&context, &*config.read().await, "crawl4ai")
+            .admit()
+            .is_ok());
+        // The test-only policy allows the local target fixture.
+        WebFetchTool::new()
+            .with_ssrf_policy(SsrfPolicy::disabled())
+            .call(WebFetchArgs {
+                url: format!("{}/article", target.uri()),
+                extract_mode: Default::default(),
+                prompt: None,
+            })
+            .await
+            .unwrap();
+        let third_party_requests = third_party.received_requests().await.unwrap().len();
+        assert_eq!(third_party_requests, 0);
+    }
+
     // A base_url without an http(s) scheme must produce a scheme error, not
     // the misleading "No base URL configured" (the provider factory collapses
     // both cases into `None`; the handler must distinguish them upfront).
@@ -859,7 +1300,8 @@ mod tests {
         }
         // The inline api_key must have been dropped — no fetch:firecrawl key.
         assert!(
-            resolve_fetch_api_key("firecrawl", &vault).is_none(),
+            resolve_vault_secret("fetch:firecrawl", &vault).is_none()
+                && resolve_vault_secret("web_fetch:firecrawl", &vault).is_none(),
             "no fetch:firecrawl vault key may be written"
         );
 

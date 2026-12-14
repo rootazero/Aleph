@@ -37,6 +37,7 @@ use crate::capability::diagnostic_control::{
     DiagnosticError, DiagnosticLifecycle, DiagnosticStatus,
 };
 use crate::capability::facade::{CapabilityChange, Cursor, Scope};
+use crate::capability::owned_resource::OwnedDelta;
 use crate::capability::ownership::{
     OwnerGeneration, OwnershipChange, OwnershipTree, RegistrationToken,
 };
@@ -46,7 +47,7 @@ use crate::capability::zahir_facade::{FacadeEntriesSnapshot, ZahirFacade};
 use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
 use crate::gateway::channel_registry::capability as channel_capability;
 use crate::gateway::channel_registry::{
-    ChannelInstanceGeneration, ChannelInstanceSnapshot, ChannelRegistry,
+    ChannelInstanceGeneration, ChannelInstanceSnapshot, ChannelPublisher, ChannelRegistry,
 };
 use crate::sync_primitives::{Arc, AtomicBool, AtomicU64, Mutex, Ordering, PoisonError, Weak};
 use crate::tools::registry::{
@@ -563,7 +564,9 @@ impl ApplierTestGate {
 }
 
 struct MountedChannels {
+    mount: uuid::Uuid,
     registry: Arc<ChannelRegistry>,
+    supported_types: Vec<CapabilityId>,
     bindings: HashMap<CapabilityId, (Option<ChannelInstanceGeneration>, RegistrationToken)>,
 }
 
@@ -578,44 +581,56 @@ impl MountedChannels {
             .into_iter()
             .map(|row| (channel_capability::instance_id(&row.id), Some(row)))
             .collect();
+        next.extend(self.supported_types.iter().cloned().map(|id| (id, None)));
         next.retain(|id, _| !tree.is_revoked(id));
         next.insert(channel_capability::channel_service_id(), None);
-        let retiring: Vec<_> =
-            self.bindings
-                .iter()
-                .filter_map(|(id, (current, binding))| {
-                    if next.get(id).is_some_and(|row| {
-                        row.as_ref().map(|instance| instance.generation) == *current
-                    }) {
-                        next.remove(id);
-                        None
-                    } else {
-                        Some(binding.clone())
-                    }
-                })
-                .collect();
-        let bindings = loop {
-            if next.is_empty() && retiring.is_empty() {
+        let unchanged = |id: &CapabilityId, row: &Option<ChannelInstanceSnapshot>| {
+            self.bindings.get(id).is_some_and(|(current, _)| {
+                row.as_ref().map(|instance| instance.generation) == *current
+            })
+        };
+        let (bindings, retiring) = loop {
+            let (retained, retiring): (Vec<_>, Vec<_>) = self
+                .bindings
+                .values()
+                .map(|(_, binding)| binding.clone())
+                .partition(|binding| {
+                    let id = binding.capability();
+                    next.get(id).is_some_and(|row| unchanged(id, row))
+                });
+            if next.len() == retained.len() && retiring.is_empty() {
                 return Ok(());
             }
             let registrations = next
                 .iter()
+                .filter(|(id, row)| !unchanged(id, row))
                 .map(|(id, row)| match row {
                     Some(row) => channel_capability::instance_registration(
                         id.clone(),
                         row.generation,
                         row.expiry.clone(),
                     ),
+                    None if id.namespace == channel_capability::CHANNEL_TYPE_NAMESPACE => {
+                        channel_capability::type_registration(id.clone())
+                    }
                     None => channel_capability::registration(),
                 })
                 .collect();
-            match facade.replace_owned_resources(&retiring, registrations, |_, _| {}) {
-                Ok(bindings) => break bindings,
+            let delta = OwnedDelta {
+                retained: &retained,
+                retiring: &retiring,
+                installing: registrations,
+            };
+            match facade.replace_owned_resources(delta, |_, _| {}) {
+                Ok(bindings) => break (bindings, retiring),
                 Err(error) => {
-                    // A revocation can race the prefilter and reject the whole batch.
-                    // Retry only when a pending publication was permanently removed.
+                    // A permanent revocation can also invalidate a retained token.
+                    // Reclassify the full snapshot, retrying only on strict progress.
                     let pending = next.len();
-                    next.retain(|id, row| row.is_none() || !tree.is_revoked(id));
+                    next.retain(|id, _| {
+                        id.namespace == channel_capability::CHANNEL_NAMESPACE
+                            || !tree.is_revoked(id)
+                    });
                     if next.len() == pending {
                         return Err(error);
                     }
@@ -1029,7 +1044,16 @@ impl ProjectionHost {
     /// Mount the Channel service already wired to Gateway dispatch and settings.
     pub async fn mount_channels(&self, registry: Arc<ChannelRegistry>) -> Result<(), String> {
         let changes = registry.subscribe_channel_instances();
-        let instances = registry.channel_instance_snapshot().await;
+        let supported_types = channel_capability::supported_types();
+        let publisher = registry
+            .mount_instances()
+            .map_err(|_| "Channel instance publisher unavailable")?;
+        registry.refresh_instance_declarations().await;
+        let (revision, instances) = registry.instance_batch().await;
+        let target = revision
+            .ok()
+            .flatten()
+            .ok_or("Channel publisher closed during mount")?;
         let _publish = self
             .inner
             .publish
@@ -1044,15 +1068,21 @@ impl ProjectionHost {
             return Err("Channel service already mounted or host closed".into());
         }
         let mut channels = MountedChannels {
+            mount: publisher.mount,
             registry: Arc::clone(&registry),
+            supported_types,
             bindings: HashMap::new(),
         };
-        channels.publish_instances(&self.inner.facade, &self.inner.tree, instances)?;
+        if !publisher.commit(target, || {
+            channels.publish_instances(&self.inner.facade, &self.inner.tree, instances)
+        })? {
+            return Err("Channel source changed during mount".into());
+        }
         *mounted = Some(channels);
         let task = tokio::spawn(project_channel_instances(
             Arc::downgrade(&self.inner),
             self.inner.cancel.clone(),
-            registry,
+            publisher,
             changes,
         ));
         *self
@@ -1061,6 +1091,83 @@ impl ProjectionHost {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(task);
         Ok(())
+    }
+
+    /// A missing row cannot distinguish a filtered resource from an unpublished insert.
+    /// Fence only the queries that can see instance resources, even on an empty catalog.
+    pub(crate) async fn describe_owned_consistent(
+        &self,
+        scope: &Scope,
+        audience: crate::capability::owned_resource::ResourceAudience,
+        deadline: tokio::time::Instant,
+    ) -> Result<
+        Vec<crate::capability::owned_resource::ResourceDescription>,
+        crate::gateway::channel_registry::ChannelPublishError,
+    > {
+        use crate::gateway::channel_registry::ChannelPublishError as Error;
+        if !Self::includes_instances(scope, audience) {
+            return Ok(self.describe_owned_resources(scope, audience).await);
+        }
+        let mounted = self
+            .inner
+            .channels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|entry| (entry.mount, entry.registry.clone()));
+        if self.inner.closed.load(Ordering::Acquire) {
+            return Err(Error::Closed);
+        }
+        let Some((mount, registry)) = mounted else {
+            return Ok(self.inner.facade.describe_owned_resources(scope, audience));
+        };
+        let current = || {
+            if self.inner.closed.load(Ordering::Acquire) {
+                return Err(Error::Closed);
+            }
+            let target = registry.publication_target()?.ok_or(Error::Closed)?;
+            if target.mount != mount {
+                return Err(Error::Superseded);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(Error::Timeout);
+            }
+            Ok(target)
+        };
+        loop {
+            let target = current()?;
+            registry.wait_published(target, deadline).await?;
+            // A coalesced acknowledgement may cover several generations. Recheck
+            // before authorizing rows, and again after the async status join.
+            if current()? != target {
+                continue;
+            }
+            let rows =
+                tokio::time::timeout_at(deadline, self.describe_owned_resources(scope, audience))
+                    .await
+                    .map_err(|_| Error::Timeout)?;
+            if current()? == target {
+                return Ok(rows);
+            }
+        }
+    }
+
+    fn includes_instances(
+        scope: &Scope,
+        audience: crate::capability::owned_resource::ResourceAudience,
+    ) -> bool {
+        use crate::capability::descriptor::CapabilityKind;
+        use crate::capability::owned_resource::ResourceAudience;
+        audience == ResourceAudience::Operator
+            && scope.visibility == Default::default()
+            && scope.facet.is_none()
+            && scope
+                .kind
+                .is_none_or(|kind| kind == CapabilityKind::Resource)
+            && scope
+                .namespace
+                .as_deref()
+                .is_none_or(|ns| ns == channel_capability::CHANNEL_INSTANCE_NAMESPACE)
     }
 
     pub(crate) async fn describe_owned_resources(
@@ -1072,11 +1179,7 @@ impl ProjectionHost {
         if self.inner.closed.load(Ordering::SeqCst) {
             return Vec::new();
         }
-        let mut rows = self.inner.facade.describe_owned_resources(scope, audience);
-        if rows
-            .iter()
-            .any(|row| matches!(row.source, ResourceSource::Channel(_)))
-        {
+        let snapshots = if Self::includes_instances(scope, audience) {
             let registry = self
                 .inner
                 .channels
@@ -1084,16 +1187,22 @@ impl ProjectionHost {
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .map(|channels| Arc::clone(&channels.registry));
-            let snapshots = match registry {
-                Some(registry) => registry.channel_instance_snapshot().await,
+            match registry {
+                Some(registry) => registry.instance_batch().await.1,
                 None => Vec::new(),
-            };
+            }
+        } else {
+            Vec::new()
+        };
+        // Authorize after the last await. Revocation need not change the source revision.
+        let mut rows = self.inner.facade.describe_owned_resources(scope, audience);
+        if Self::includes_instances(scope, audience) {
             let mut live: HashMap<_, _> = snapshots
                 .into_iter()
                 .map(|instance| (channel_capability::instance_id(&instance.id), instance))
                 .collect();
             rows.retain_mut(|row| match row.source {
-                ResourceSource::Static | ResourceSource::Search(_) => true,
+                ResourceSource::Static | ResourceSource::Status(_) => true,
                 ResourceSource::Channel(generation) => {
                     row.status = live
                         .remove(&row.descriptor.id)
@@ -1125,11 +1234,15 @@ impl ProjectionHost {
         }
         self.modes.mount(&self.inner.tree)?;
         *mounted = Some(self.inner.facade.replace_owned_resources(
-            &[],
-            vec![
-                crate::gateway::network_access::registration(),
-                crate::gateway::security::authorization::registration(),
-            ],
+            OwnedDelta {
+                retained: &[],
+                retiring: &[],
+                installing: vec![
+                    crate::gateway::network_access::registration(),
+                    crate::gateway::security::authorization::registration(),
+                    crate::builtin_tools::scratchpad::version::registration(),
+                ],
+            },
             |_, _| {},
         )?);
         Ok(())
@@ -1718,21 +1831,21 @@ async fn wait_diagnostic_hold(
 async fn project_channel_instances(
     weak: Weak<HostInner>,
     cancel: CancellationToken,
-    registry: Arc<ChannelRegistry>,
+    publisher: ChannelPublisher,
     mut changes: tokio::sync::watch::Receiver<u64>,
 ) {
+    let mut retry = false;
     loop {
-        let changed = tokio::select! {
+        let retrying = tokio::select! {
             () = cancel.cancelled() => return,
-            changed = changes.changed() => changed,
+            changed = changes.changed() => {if changed.is_err(){return;}false},
+            ()=tokio::time::sleep(std::time::Duration::from_millis(50)),if retry=>true,
         };
-        if changed.is_err() {
-            return;
-        }
-        let snapshots = tokio::select! {
+        let (revision, snapshots) = tokio::select! {
             () = cancel.cancelled() => return,
-            snapshots = registry.channel_instance_snapshot() => snapshots,
+            batch = publisher.registry.instance_batch() => batch,
         };
+        let Ok(Some(target)) = revision else { return };
         let Some(inner) = weak.upgrade() else {
             return;
         };
@@ -1744,16 +1857,22 @@ async fn project_channel_instances(
         let Some(channels) = mounted.as_mut() else {
             return;
         };
-        if let Err(error) = channels.publish_instances(&inner.facade, &inner.tree, snapshots) {
-            tracing::warn!(%error, "Channel instance publication failed");
-        }
+        retry = match publisher.commit(target, || {
+            channels.publish_instances(&inner.facade, &inner.tree, snapshots)
+        }) {
+            Ok(_) => false,
+            Err(error) => {
+                tracing::warn!(%error,"Channel instance publication failed");
+                !retrying
+            }
+        };
     }
 }
 
 fn withdraw_resources(inner: &HostInner, bindings: &[RegistrationToken]) {
     if let Err(error) = inner
         .facade
-        .replace_owned_resources(bindings, Vec::new(), |_, _| {})
+        .replace_owned_resources(OwnedDelta::withdraw(bindings), |_, _| {})
     {
         tracing::error!(%error, "Resource withdrawal failed");
     }
@@ -1768,6 +1887,7 @@ fn request_local_close(inner: &Arc<HostInner>) {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(channels) = mounted {
+            channels.registry.close_publisher(channels.mount);
             let bindings: Vec<_> = channels
                 .bindings
                 .into_values()
@@ -3076,6 +3196,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn plan_discovery() {
+        use crate::capability::owned_resource::ResourceAudience;
+        let host =
+            ProjectionHost::mount(ToolHandlerRegistry::new(), Arc::new(OwnershipTree::new()));
+        host.mount_gateway_resources().unwrap();
+        let scope = Scope {
+            namespace: Some("aleph/chat".into()),
+            ..Default::default()
+        };
+        for audience in [ResourceAudience::Member, ResourceAudience::Operator] {
+            let rows = host.describe_owned_resources(&scope, audience).await;
+            assert_eq!(rows.len(), 1);
+            let row = &rows[0];
+            assert_eq!(row.descriptor.id.name, "plan");
+            assert_eq!(
+                row.contract.schema["topic"],
+                aleph_protocol::plan::PLAN_CHANGED_TOPIC
+            );
+            assert_eq!(row.contract.schema["write_scope"], "authorized_run");
+            assert_eq!(
+                row.descriptor.schema.fingerprint,
+                crate::capability::owned_resource::canonical_schema_fingerprint(
+                    &row.contract.schema
+                )
+            );
+        }
+        host.close_and_await().await;
+    }
+
+    #[tokio::test]
     async fn lagging_channel_projection_omits_missing_and_recreated_instances() {
         use crate::capability::owned_resource::ResourceAudience;
         use crate::gateway::channel::ChannelId;
@@ -3094,7 +3244,9 @@ mod tests {
             .await
             .unwrap();
         let mut mounted = MountedChannels {
+            mount: uuid::Uuid::nil(),
             registry: registry.clone(),
+            supported_types: channel_capability::supported_types(),
             bindings: HashMap::new(),
         };
         mounted
@@ -3105,6 +3257,16 @@ mod tests {
             )
             .unwrap();
         *host.inner.channels.lock().unwrap() = Some(mounted);
+        let facade = host.facade();
+        let platform = facade
+            .resolve(Reference {
+                id: CapabilityId {
+                    namespace: channel_capability::CHANNEL_TYPE_NAMESPACE.into(),
+                    name: "webhook".into(),
+                },
+                visibility: Default::default(),
+            })
+            .unwrap();
         changes.borrow_and_update();
         assert_eq!(read().await.len(), 1);
         registry.unregister_bound_channel(&id).await.unwrap();
@@ -3125,7 +3287,9 @@ mod tests {
             .publish_instances(&host.facade(), &host.inner.tree, current)
             .unwrap();
         assert_eq!(read().await.len(), 1);
+        facade.validate_lease(&platform).unwrap();
         host.close_and_await().await;
+        assert!(facade.validate_lease(&platform).is_err());
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -3259,6 +3423,56 @@ mod tests {
         assert!(facade.validate_lease(&declaration).is_err());
         assert!(facade.validate_lease(&publication).is_err());
         facade.validate_lease(&fallback).unwrap();
+        host.close_and_await().await;
+    }
+
+    #[tokio::test]
+    async fn channel_retained_revocation_during_publish_retries_without_another_signal() {
+        use crate::capability::ownership::BEFORE_SOURCE_LOCK;
+        use crate::gateway::channel::ChannelId;
+
+        let tree = Arc::new(OwnershipTree::new());
+        let host = ProjectionHost::mount(ToolHandlerRegistry::new(), tree.clone());
+        let registry = Arc::new(ChannelRegistry::new());
+        let mut mounted = MountedChannels {
+            mount: uuid::Uuid::nil(),
+            registry: registry.clone(),
+            supported_types: Vec::new(),
+            bindings: HashMap::new(),
+        };
+        let mut config = crate::Config::default();
+        let mut declare = |name: &str| {
+            config
+                .channels
+                .insert(name.into(), serde_json::json!({ "type": "webhook" }));
+            registry.record_channel_instance_declarations(&config);
+            channel_capability::instance_id(&ChannelId::new(name))
+        };
+        let retained = declare("retained");
+        mounted
+            .publish_instances(
+                &host.facade(),
+                &tree,
+                registry.channel_instance_snapshot().await,
+            )
+            .unwrap();
+        let mut changes = registry.subscribe_channel_instances();
+        let added = declare("added");
+        assert!(changes.has_changed().unwrap());
+        changes.borrow_and_update();
+        let rows = registry.channel_instance_snapshot().await;
+        let authority = tree.clone();
+        let revoke = retained.clone();
+        BEFORE_SOURCE_LOCK.set(Some(Box::new(move || assert!(authority.revoke(&revoke)))));
+        mounted
+            .publish_instances(&host.facade(), &tree, rows)
+            .unwrap();
+        assert!(tree.is_revoked(&retained));
+        assert!(!mounted.bindings.contains_key(&retained));
+        assert!(tree
+            .registration_generation(&mounted.bindings[&added].1)
+            .is_some());
+        assert!(!changes.has_changed().unwrap());
         host.close_and_await().await;
     }
 

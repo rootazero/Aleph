@@ -1,4 +1,5 @@
 import { batch, cleanup, effect, signal, untracked } from "nsh";
+import { dispatchAppearanceCommand } from "./appearanceCommand";
 import type { PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 
@@ -17,7 +18,7 @@ type Answer = { kind: "choices"; indices: number[] } | { kind: "text"; text: str
 type Draft = { answer: Answer; accepted: boolean };
 type Action = { kind: "submit"; answers: { question_id: string; answer: Answer }[] } | { kind: "cancel" };
 
-export function useClarification(sdk: PanelSdk, session: () => string | null) {
+export function useClarification(sdk: PanelSdk, session: () => string | null, chinese: () => boolean, notify: (result: string) => void) {
   const pending = signal<Pending | undefined>(undefined);
   const drafts = signal(new Map<string, Draft>());
   const cursor = signal(0);
@@ -110,6 +111,18 @@ export function useClarification(sdk: PanelSdk, session: () => string | null) {
     const id = question()?.id;
     const value = answer();
     if (!id || !value || !canContinue() || blocked()) return;
+    if (value.kind === "text" && sdk.active()) {
+      const command = dispatchAppearanceCommand(sdk, value.text, chinese());
+      if (command) {
+        const request = pending()?.request_id;
+        void command.then(result => {
+          if (disposed || !sdk.active() || pending()?.request_id !== request || answer() !== value) return;
+          setAnswer({ kind: "text", text: "" });
+          notify(result);
+        });
+        return;
+      }
+    }
     batch(() => {
       drafts.set(new Map(drafts()).set(id, { answer: value, accepted: true }));
       cursor.update((index) => index + 1);

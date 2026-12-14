@@ -7,24 +7,20 @@
 //! enums from here too.
 
 pub mod appearance;
-pub mod command;
 pub mod commands;
+pub mod config;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod store;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod tui_theme;
-#[cfg(all(feature = "native-prefs", not(target_arch = "wasm32")))]
-pub mod native;
-
-pub use appearance::{DarkAltitude, FontFamily, FontScale, FontSize, LightAltitude, Scheme};
-pub use command::{
-    apply_edit, parse_config, AppearancePrefs, Browse, ConfigAction, ConfigError, DesktopPrefs,
-    Edit, Surface, ThemeName, TuiPrefs,
-};
-pub use tui_theme::{parse_palette, PaletteData};
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use appearance::{Appearance, Density, Roundness, Translucency};
+use appearance::{
+    Appearance, DarkAltitude, Density, LightAltitude, Roundness, Scheme, Translucency,
+};
 
 use crate::transcript::DiffViewMode;
 
@@ -229,12 +225,19 @@ pub fn reset_appearance(prefs: &mut PanelPrefs) {
     };
 }
 
+fn parse_axis<T: serde::de::DeserializeOwned>(value: &str) -> Option<T> {
+    serde_json::from_value(serde_json::Value::from(value)).ok()
+}
+
 /// Set one appearance axis from its serialised name and value, e.g.
 /// `("dark", "pleiades")`. Returns false and changes nothing when the axis or
 /// value is unknown.
 pub fn set_appearance(prefs: &mut PanelPrefs, axis: &str, value: &str) -> bool {
-    fn parse<T: serde::de::DeserializeOwned>(value: &str) -> Option<T> {
-        serde_json::from_value(serde_json::Value::from(value)).ok()
+    use parse_axis as parse;
+    if matches!(axis, "fontFamily" | "fontScale" | "fontSize") {
+        return config::font_edit(axis, value)
+            .and_then(|edit| config::apply_desktop(prefs, &edit))
+            .is_ok();
     }
     let appearance = &mut prefs.appearance;
     let applied = match axis {
@@ -242,7 +245,6 @@ pub fn set_appearance(prefs: &mut PanelPrefs, axis: &str, value: &str) -> bool {
         "light" => parse::<LightAltitude>(value).map(|v| appearance.light = v),
         "dark" => parse::<DarkAltitude>(value).map(|v| appearance.dark = v),
         "translucency" => parse::<Translucency>(value).map(|v| appearance.translucency = v),
-        "fontScale" => parse::<FontScale>(value).map(|v| appearance.font_scale = v),
         "roundness" => parse::<Roundness>(value).map(|v| appearance.roundness = v),
         "density" => parse::<Density>(value).map(|v| appearance.density = v),
         "pixelCompanion" => {
@@ -280,6 +282,7 @@ pub fn set_binding(prefs: &mut PanelPrefs, command: &str, binding: Option<Bindin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use appearance::FontScale;
 
     #[test]
     fn workspace_width_restores_valid_legacy_fields_without_losing_neighbors() {
@@ -590,203 +593,5 @@ mod tests {
             assert!(saved["appearance"].get(legacy).is_none(), "{legacy}");
         }
         assert_eq!(saved["appearance"]["dark"], "pleiades");
-    }
-}
-
-#[cfg(test)]
-mod appearance_tests {
-    use super::*;
-    use serde_json::json;
-
-    fn edit(input: &str) -> Edit {
-        match parse_config(input, Surface::Tui).unwrap().unwrap() {
-            ConfigAction::Edit(edit) => edit,
-            action => panic!("expected edit, got {action:?}"),
-        }
-    }
-
-    #[test]
-    fn appearance_command_boundaries() {
-        assert!(parse_config("/configuration", Surface::Tui).is_none());
-        assert!(parse_config("/themes", Surface::Desktop).is_none());
-        assert!(parse_config("/config font tui size 49", Surface::Tui)
-            .unwrap()
-            .is_err());
-        for target in ["desktop", "tui"] {
-            for invalid in ["7", "-1", "8.0", "14.5", "49", "256", "14 px", "+8"] {
-                let input = format!("/config font {target} size {invalid}");
-                assert!(
-                    parse_config(&input, Surface::Desktop).unwrap().is_err(),
-                    "{input}"
-                );
-            }
-            for size in [8, 16, 48] {
-                let input = format!("/config font {target} size {size}");
-                let mut prefs = AppearancePrefs::default();
-                apply_edit(&mut prefs, edit(&input)).unwrap();
-                if target == "desktop" {
-                    assert_eq!(prefs.desktop.size.unwrap().factor(), size as f32 / 16.0);
-                } else {
-                    assert_eq!(prefs.tui.size.unwrap().get(), size);
-                }
-            }
-        }
-        for invalid in [
-            "\"\"",
-            "\"   \"",
-            "a,b",
-            "A\nB",
-            "A\tB",
-            "A\0",
-            "\"A",
-            "A\"",
-            "\"A\" B",
-            "\"a\"\"b\"",
-            &"字".repeat(129),
-        ] {
-            let input = format!("/config font desktop family {invalid}");
-            assert!(
-                parse_config(&input, Surface::Desktop).unwrap().is_err(),
-                "{input:?}"
-            );
-        }
-        for family in ["MiXeD 中文 UI", &"字".repeat(128)] {
-            let cmd = format!(" /CoNfIg FoNd DesKTOP FamiLy \"{family}\" ");
-            assert_eq!(
-                serde_json::to_value(edit(&cmd)).unwrap(),
-                json!({"op":"family","target":"desktop","value":family})
-            );
-        }
-    }
-
-    #[test]
-    fn appearance_picker_and_shortcuts() {
-        for (input, browse) in [
-            ("/config", Browse::Root),
-            ("/config font", Browse::Font),
-            ("/config theme", Browse::Theme),
-            ("/config font tui", Browse::Typography(Surface::Tui)),
-            (
-                "/config font desktop family",
-                Browse::Family(Surface::Desktop),
-            ),
-            ("/config font tui size", Browse::Size(Surface::Tui)),
-            ("/config theme desktop", Browse::Palette(Surface::Desktop)),
-            ("/theme list", Browse::Palette(Surface::Tui)),
-        ] {
-            let action = parse_config(input, Surface::Tui).unwrap().unwrap();
-            assert_eq!(action, ConfigAction::Browse(browse));
-            assert_eq!(
-                serde_json::from_value::<ConfigAction>(serde_json::to_value(&action).unwrap())
-                    .unwrap(),
-                action
-            );
-        }
-        assert_eq!(
-            parse_config("/THEME Reload", Surface::Tui),
-            Some(Ok(ConfigAction::ReloadTui))
-        );
-        assert_eq!(
-            parse_config("/theme dark", Surface::Desktop),
-            Some(Ok(ConfigAction::Edit(edit("/config theme desktop dark"))))
-        );
-        assert_eq!(edit("/theme linen"), edit("/config theme tui linen"));
-        for input in [
-            "/config other",
-            "/config font browser",
-            "/config font tui reset extra",
-            "/config theme desktop light andromeda",
-            "/config theme tui ../mine",
-            "/theme reload extra",
-        ] {
-            assert!(parse_config(input, Surface::Tui).unwrap().is_err());
-        }
-    }
-
-    #[test]
-    fn appearance_edit_json_checks_each_domain() {
-        for invalid in [
-            json!({"op":"family","target":"desktop","value":""}),
-            json!({"op":"family","target":"tui","value":"a,b"}),
-            json!({"op":"family","target":"desktop","value":"a\n"}),
-            json!({"op":"family","target":"desktop","value":"字".repeat(129)}),
-            json!({"op":"desktopSize","value":{"custom":7}}),
-            json!({"op":"tuiSize","value":49}),
-            json!({"op":"tuiSize","value":8.5}),
-            json!({"op":"tuiSize","value":"large"}),
-            json!({"op":"tuiTheme","value":"../mine"}),
-            json!({"op":"light","value":"andromeda"}),
-            json!({"op":"scheme","value":"light","target":"tui"}),
-        ] {
-            assert!(
-                serde_json::from_value::<Edit>(invalid.clone()).is_err(),
-                "{invalid}"
-            );
-        }
-    }
-
-    #[test]
-    fn appearance_edits_preserve_unrelated_fields() {
-        let mut prefs = AppearancePrefs::default();
-        for cmd in [
-            "/config font desktop family Microsoft YaHei UI",
-            "/config font desktop size 15",
-            "/config font tui family Mono",
-            "/config font tui size 14",
-            "/config theme desktop dark orionNebula",
-            "/config theme desktop light sunrise",
-            "/config theme tui jade",
-        ] {
-            let action = edit(cmd);
-            assert_eq!(
-                serde_json::from_value::<Edit>(serde_json::to_value(&action).unwrap()).unwrap(),
-                action
-            );
-            apply_edit(&mut prefs, action).unwrap();
-        }
-        assert_eq!(prefs.desktop.scheme, Scheme::Light);
-        assert_eq!(prefs.desktop.dark, DarkAltitude::OrionNebula);
-        assert_eq!(prefs.desktop.light, LightAltitude::Sunrise);
-        assert_eq!(
-            prefs.desktop.family.as_ref().unwrap().as_str(),
-            "Microsoft YaHei UI"
-        );
-        assert_eq!(prefs.tui.theme.as_str(), "jade");
-        let mut expected = prefs.clone();
-        expected.desktop.scheme = Scheme::System;
-        apply_edit(&mut prefs, edit("/config theme desktop system")).unwrap();
-        assert_eq!(prefs, expected);
-        expected.desktop.family = None;
-        apply_edit(&mut prefs, edit("/config font desktop family system")).unwrap();
-        assert_eq!(prefs, expected);
-        expected.tui.size = None;
-        apply_edit(&mut prefs, edit("/config font tui size system")).unwrap();
-        assert_eq!(prefs, expected);
-        expected.tui.family = None;
-        apply_edit(&mut prefs, edit("/config font tui reset")).unwrap();
-        assert_eq!(prefs, expected);
-        expected.desktop.light = LightAltitude::default();
-        expected.desktop.dark = DarkAltitude::default();
-        apply_edit(&mut prefs, edit("/config theme desktop reset")).unwrap();
-        assert_eq!(prefs, expected);
-        apply_edit(&mut prefs, edit("/config theme tui reset")).unwrap();
-        assert_eq!(prefs.tui.theme.as_str(), "amber");
-    }
-
-    #[test]
-    fn shared_palette_validates_and_resolves_community_json() {
-        let json = r##"{"schemaVersion":1,"name":"linen","extends":"paper","colors":{"accent":"#123456","toolOk":42},"chrome":{"userBg":"terminal"}}"##;
-        let data = parse_palette("linen", json).unwrap();
-        assert!(data.light);
-        assert_eq!(data.chrome.user_bg, tui_theme::ColorSpec::Terminal);
-        assert!(parse_palette("other", json).is_err());
-        for bad in [
-            json.replace("paper", "community"),
-            json.replace("#123456", "blue"),
-            json.replace("42", "256"),
-            json.replace("toolOk", "unknown"),
-        ] {
-            assert!(parse_palette("linen", &bad).is_err());
-        }
     }
 }

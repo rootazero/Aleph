@@ -234,7 +234,6 @@ impl ReadySnapshot {
 #[derive(Clone)]
 pub struct CanonicalEntryLease {
     entry: RegistryEntry,
-    #[cfg(target_os = "linux")]
     registry: Weak<RegistryShared>,
     revision: u64,
     provider_generation: u64,
@@ -592,7 +591,6 @@ impl RegistryEntry {
 pub struct CanonicalPublication {
     entries: Arc<HashMap<String, RegistryEntry>>,
     pub(crate) plugin_packages: Arc<PluginPackageVisibility>,
-    #[cfg(target_os = "linux")]
     registry: Weak<RegistryShared>,
     revision: u64,
     closed: bool,
@@ -654,7 +652,6 @@ impl CanonicalPublication {
         }
         Some(CanonicalEntryLease {
             entry,
-            #[cfg(target_os = "linux")]
             registry: self.registry.clone(),
             revision: self.revision,
             provider_generation: self.provider_generation,
@@ -2233,20 +2230,15 @@ impl ToolHandlerRegistry {
         }
     }
 
-    /// Shell input requires the exact built-in publication of this registry,
-    /// not just an equivalent descriptor or a coincident revision.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn commit_shell_pipe_attempt(
+    /// Only the original built-in publication can commit a Shell effect.
+    pub(crate) fn commit_shell_effect<T>(
         &self,
         capture: &CanonicalEntryLease,
         tree: &crate::capability::ownership::OwnershipTree,
         owner: &crate::capability::ownership::CapturedBinding,
-        attempt: crate::sandbox::shell_input::ShellPipeAttempt,
-    ) -> Result<
-        crate::sandbox::shell_input::ShellEffectResult,
-        crate::sandbox::shell_input::ShellEffectDenied,
-    > {
-        use crate::sandbox::shell_input::ShellEffectDenied;
+        commit: impl FnOnce() -> Result<T, crate::sandbox::shell_lifecycle::ShellEffectDenied>,
+    ) -> Result<T, crate::sandbox::shell_lifecycle::ShellEffectDenied> {
+        use crate::sandbox::shell_lifecycle::ShellEffectDenied;
         if capture.entry.descriptor.name != "bash"
             || capture.entry.descriptor.source != ToolSource::Builtin
             || capture.entry.ready.is_some()
@@ -2279,7 +2271,7 @@ impl ToolHandlerRegistry {
         {
             return Err(ShellEffectDenied::Stale);
         }
-        tree.commit_shell_pipe_attempt(owner, attempt)
+        tree.commit_shell_effect(owner, commit)
     }
 
     /// Capture only the requested entry from the same immutable read boundary
@@ -2307,7 +2299,6 @@ impl ToolHandlerRegistry {
         let entry = read.callable_entry(self, read.state.value.entry(name)?)?;
         Some(CanonicalEntryLease {
             entry,
-            #[cfg(target_os = "linux")]
             registry: Arc::downgrade(&self.shared),
             revision: read.state.revision,
             provider_generation: read.provider_generation,
@@ -2535,7 +2526,6 @@ impl ToolHandlerRegistry {
         CanonicalPublication {
             entries,
             plugin_packages: Arc::clone(&read.state.value.plugin_packages),
-            #[cfg(target_os = "linux")]
             registry: Arc::downgrade(&self.shared),
             revision: read.state.revision,
             closed: read.state.closed,

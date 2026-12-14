@@ -11,6 +11,7 @@ use aleph_protocol::{AgentTraceEvent, AgentTraceToolResult, StreamEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::session_plan::{PlanEffect, PlanInput, PlanView};
 use crate::subagent_tree::SubagentActivity;
 
 use super::{Change, RowBody, RowStatus, StepStatus, Transcript, TranscriptEntry};
@@ -38,7 +39,8 @@ pub struct ChatState {
     needs_latest: bool,
     scrollback_reset: bool,
     committed_diffs: HashMap<String, RowBody>,
-    plan: Option<PlanSnapshot>,
+    plan: PlanView,
+    plan_generation: u64,
     activity: SubagentActivity,
     generation: u64,
     groups: GroupProjection,
@@ -50,7 +52,6 @@ struct LiveRun {
     text_keys: HashMap<String, String>,
     omitted: HashSet<String>,
     last_seq: Option<u64>,
-    last_plan_seq: Option<u64>,
     missing_prefix: bool,
     can_resume: bool,
     detached: bool,
@@ -82,8 +83,6 @@ struct History {
     scrollback: Option<ScrollbackPage>,
     #[serde(default)]
     live_status_stale: bool,
-    #[serde(default)]
-    plan_status_stale: bool,
 }
 
 #[derive(Deserialize)]
@@ -119,6 +118,7 @@ struct FrameData {
     joined_run_id: Option<String>,
     event: Option<AgentTraceEvent>,
     summary: Option<Value>,
+    plan_stamp: Option<Value>,
     #[serde(skip)]
     plan_update: Option<(u64, PlanSnapshot)>,
     #[serde(default)]
@@ -195,8 +195,10 @@ struct Patch {
     unconfirmed: bool,
     dropped_unconfirmed: bool,
     can_resume: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    plan: Option<PlanSnapshot>,
+    #[serde(flatten)]
+    plan: Option<Value>,
+    #[serde(skip)]
+    plan_input: Option<PlanInput>,
     error: Option<String>,
 }
 
@@ -221,10 +223,82 @@ impl Patch {
 
 impl ChatState {
     pub fn reset(&mut self, session: String) {
+        let generation = self.plan_generation;
         *self = Self {
             session,
+            plan_generation: generation,
             ..Self::default()
         };
+        self.plan.reset(self.session.clone(), self.plan_generation);
+    }
+
+    pub fn accept_plan_event(&mut self, generation: u64, event: Value) -> Value {
+        let data = &event["data"];
+        let request = event["request"].as_u64().unwrap_or_default();
+        let input = match event["kind"].as_str() {
+            Some("bind")
+                if event["session_key"] == self.session && generation >= self.plan_generation =>
+            {
+                self.plan_generation = generation;
+                self.plan.reset(self.session.clone(), generation);
+                if let Some(run) = &self.live {
+                    self.plan
+                        .apply(generation, PlanInput::RunStarted(run.id.clone()));
+                }
+                if event["live"] == true {
+                    PlanInput::Subscribed
+                } else {
+                    PlanInput::SubscriptionFailed
+                }
+            }
+            _ if generation != self.plan_generation => return Value::Null,
+            Some("history") => {
+                let stamp = serde_json::from_value(data["plan_stamp"].clone());
+                let plan = data
+                    .get("plan")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose();
+                match (stamp, plan) {
+                    (Ok(plan_stamp), Ok(plan)) if data["session_key"] == self.session => {
+                        PlanInput::History {
+                            request,
+                            session_key: self.session.clone(),
+                            plan_stamp,
+                            plan,
+                        }
+                    }
+                    _ => PlanInput::Failed { request },
+                }
+            }
+            Some("change") if data["session_key"] == self.session => {
+                serde_json::from_value(data.clone()).map_or(PlanInput::Lost, PlanInput::Change)
+            }
+            Some("lost") => PlanInput::Lost,
+            Some("read") => PlanInput::Read,
+            Some("failed") => PlanInput::Failed { request },
+            Some("disconnected") => PlanInput::Disconnected,
+            Some("deleted") => PlanInput::Deleted,
+            _ => return Value::Null,
+        };
+        self.apply_plan(input).unwrap_or(Value::Null)
+    }
+
+    fn apply_plan(&mut self, input: PlanInput) -> Option<Value> {
+        match self.plan.apply(self.plan_generation, input) {
+            PlanEffect::Ignore => None,
+            PlanEffect::Resync => Some(json!({"planRequest":self.plan.pending_request()})),
+            effect @ (PlanEffect::Render | PlanEffect::Retry) => {
+                let rows = self.plan.rows();
+                let retry = effect == PlanEffect::Retry
+                    || self.plan.snapshot().is_some() && self.plan.needs_retry();
+                Some(json!({
+                    "plan": self.plan.snapshot(), "planIndices": rows.visible(true),
+                    "planActive": rows.visible(false).first(), "planTotal": rows.total(),
+                    "planCompleted": rows.done_count(), "planRetry": retry,
+                }))
+            }
+        }
     }
 
     pub fn begin_child_snapshot(&mut self) -> u32 {
@@ -281,7 +355,11 @@ impl ChatState {
             patch.remove.push(pending.prompt.key);
             return self.encode_patch(patch);
         };
-        self.session = session;
+        if session != self.session {
+            self.plan.reset(session.clone(), self.plan_generation);
+            self.session = session;
+        }
+        self.apply_plan(PlanInput::RunStarted(run_id.clone()));
         let held = std::mem::take(&mut pending.held);
         let expired = now_ms.saturating_sub(pending.started_ms) > EARLY_AGE_MS;
         let missing = pending.incomplete || expired;
@@ -315,7 +393,6 @@ impl ChatState {
             }
         }
         patch.reconcile |= missing;
-        self.record_plan(&patch);
         self.finish_patch(&mut patch);
         self.encode_patch(patch)
     }
@@ -361,6 +438,7 @@ impl ChatState {
                 // Core has admitted a successor. Preserve any predecessor rows
                 // that still await history, including after a missed terminal.
                 self.retain_live_preview(&mut patch, true);
+                self.apply_plan(PlanInput::RunStarted(frame.data.run_id.clone()));
                 self.live = Some(LiveRun::new(frame.data.run_id, now_ms, false));
             }
             self.finish_patch(&mut patch);
@@ -404,7 +482,7 @@ impl ChatState {
                 run.detached = false;
             }
             if !detached_plan_owner {
-                patch.plan = None;
+                patch.plan_input = None;
             }
             if !patch.append_order.is_empty() {
                 patch.insert_after = anchor.or_else(|| Some(run.preview_key()));
@@ -430,14 +508,18 @@ impl ChatState {
                 pending.incomplete = true;
             }
         }
-        self.record_plan(&patch);
+        self.record_plan(&mut patch);
         self.finish_patch(&mut patch);
         self.encode_patch(patch)
     }
 
-    fn record_plan(&mut self, patch: &Patch) {
-        if let Some(plan) = &patch.plan {
-            self.plan = Some(plan.clone());
+    fn record_plan(&mut self, patch: &mut Patch) {
+        if let Some(update) = patch
+            .plan_input
+            .take()
+            .and_then(|input| self.apply_plan(input))
+        {
+            patch.plan = Some(update);
         }
     }
 
@@ -465,9 +547,6 @@ impl ChatState {
     }
 
     pub fn replace_history(&mut self, history: Value, details: Value) -> Value {
-        let plan = history
-            .get("plan")
-            .and_then(|value| serde_json::from_value::<Option<PlanSnapshot>>(value.clone()).ok());
         let Ok(history) = serde_json::from_value::<History>(history) else {
             return Value::Null;
         };
@@ -479,9 +558,6 @@ impl ChatState {
             })
         {
             return Value::Null;
-        }
-        if let Some(plan) = plan.filter(|_| !history.plan_status_stale) {
-            self.plan = plan;
         }
         let assistant_runs: HashSet<_> = history
             .messages
@@ -531,6 +607,8 @@ impl ChatState {
             }
         }
         if let Some(run) = &mut self.live {
+            self.plan
+                .apply(self.plan_generation, PlanInput::RunStarted(run.id.clone()));
             run.can_resume =
                 !history.live_status_stale && run.missing_prefix && history.active_run.is_none();
         }
@@ -807,7 +885,7 @@ impl ChatState {
         self.groups
             .rebuild(rows.iter().map(Row::group_entry).collect());
         let (visible_order, groups) = self.groups.layout();
-        json!({"rows": rows, "visibleOrder": visible_order, "groups": groups, "activeRun": self.live.as_ref().map(|run| &run.id), "plan": self.plan,
+        json!({"rows": rows, "visibleOrder": visible_order, "groups": groups, "activeRun": self.live.as_ref().map(|run| &run.id), "plan": self.plan.snapshot(),
             "missingPrefix": self.has_missing_prefix(), "unconfirmed": !self.sealed.is_empty(),
             "unconfirmedRuns": self.sealed.iter().map(|run| &run.id).collect::<Vec<_>>(),
             "droppedUnconfirmed": self.dropped_unconfirmed,
@@ -906,6 +984,7 @@ impl ChatState {
             if Self::fold_frame(run, frame, now_ms, patch) {
                 self.retain_live_preview(patch, false);
             }
+            self.record_plan(patch);
         }
     }
 
@@ -963,18 +1042,11 @@ impl ChatState {
             ),
             "stream.agent_trace" => {
                 if let Some((seq, plan)) = data.plan_update {
-                    if run.last_plan_seq.is_none_or(|last| seq > last) {
-                        run.last_plan_seq = Some(seq);
-                        patch.plan = Some(plan);
-                    }
-                }
-                Vec::new()
-            }
-            "stream.run_complete" => {
-                if let Some(plan) = data.summary.and_then(|summary| {
-                    serde_json::from_value::<PlanSnapshot>(summary.get("plan")?.clone()).ok()
-                }) {
-                    patch.plan = Some(plan);
+                    patch.plan_input = Some(PlanInput::Legacy {
+                        run_id: run.id.clone(),
+                        completion_seq: Some(seq),
+                        plan,
+                    });
                 }
                 Vec::new()
             }
@@ -986,6 +1058,13 @@ impl ChatState {
         };
         run.project_changes(changes, data.seq, patch);
         if terminal {
+            let summary = data.summary.unwrap_or_default();
+            let stamp = data.plan_stamp.as_ref().unwrap_or(&summary["plan_stamp"]);
+            patch.plan_input = Some(PlanInput::Terminal {
+                run_id: run.id.clone(),
+                plan_stamp: serde_json::from_value(stamp.clone()).ok(),
+                plan: serde_json::from_value(summary["plan"].clone()).ok(),
+            });
             let changes = run.fold.seal_chat_run(&run.id, now_ms);
             run.project_changes(changes, data.seq, patch);
             patch.reconcile = true;
@@ -1018,6 +1097,7 @@ impl ChatState {
         if self.sealed.iter().any(|sealed| sealed.id == joined) {
             return;
         }
+        self.apply_plan(PlanInput::RunStarted(joined.clone()));
         self.live = Some(LiveRun::new(joined, now_ms, true));
     }
 
@@ -1068,7 +1148,6 @@ impl LiveRun {
             text_keys: HashMap::new(),
             omitted: HashSet::new(),
             last_seq: None,
-            last_plan_seq: None,
             missing_prefix,
             can_resume: false,
             detached: false,

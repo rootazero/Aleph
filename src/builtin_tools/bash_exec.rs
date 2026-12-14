@@ -351,8 +351,16 @@ requests reuse the grant. Forking is not one. When you
 escalate, pass `justification` with a one-line reason WHY (e.g. "clone the
 repo over https") — it is shown to the human approver so they can decide.
 
+For protected operations, use an advertised shell_access target or initiate the
+matching native_action yourself. The local operator handles macOS, Linux polkit,
+Windows UAC or browser consent on the execution host. Never ask for passwords,
+keys, tokens or device codes, send them to stdin, or hand the user a command.
+Respect denial. If the desktop is unavailable, report the missing capability,
+keep progress and continue independent work. Never retry an uncertain effect
+before verifying its result.
+
 BACKGROUND MODE — for commands that outlive the 180s ceiling (builds,
-installs, long test runs). Set `background: true` and the call returns a
+long test runs). Set `background: true` and the call returns a
 `process_id` immediately. Background jobs escape the 180s foreground
 ceiling: with no explicit `timeout` they get a generous 1-hour default
 (pass `timeout` to raise or lower it), and you can stop one anytime with
@@ -402,7 +410,7 @@ impl AlephTool for BashExecTool {
     type Output = super::code_exec::CodeExecOutput;
 
     fn validate_json_args(&self, args: &serde_json::Value) -> Result<()> {
-        if super::bash_jsonl::is_private(Self::NAME, args) {
+        if crate::tools::protected_input::is_protected(Self::NAME, args) {
             return Err(crate::error::AlephError::Validation(
                 "fixed JSONL input requires an eligible paired Bash call".into(),
             ));
@@ -638,6 +646,7 @@ impl BashExecTool {
         let child = live.clone();
         let live_for_status = live.clone();
         let launch_control = control.clone();
+        let submission = crate::sandbox::context::shell_submission();
         let mut job = tokio::spawn(async move {
             // Task locals do not cross tokio::spawn. These are for admission
             // of the original launch only, not authority for later calls.
@@ -665,6 +674,8 @@ impl BashExecTool {
                     )
                     .await
             };
+            let launch =
+                crate::sandbox::context::SHELL_SUBMISSION.scope(submission.clone(), launch);
             let launch =
                 crate::approval::with_call_identity(identity, with_originator(originator, launch));
             let result = match turn {
@@ -697,7 +708,9 @@ impl BashExecTool {
             if let (true, Some(sid), Some(event)) =
                 (registry.complete(id, output), sid, announcement)
             {
-                process_completion::broadcast(&sid, event).await;
+                crate::sandbox::context::SHELL_SUBMISSION
+                    .scope(submission, process_completion::broadcast(&sid, event))
+                    .await;
             }
             startup_error
         });
@@ -1334,6 +1347,18 @@ mod tests {
     #[test]
     fn description_teaches_stateless_sessions_and_partial_output() {
         let d = <BashExecTool as AlephTool>::DESCRIPTION;
+        for instruction in [
+            "native_action",
+            "shell_access",
+            "local operator",
+            "device codes",
+            "Never retry",
+        ] {
+            assert!(
+                d.contains(instruction),
+                "missing authorization guidance: {instruction}"
+            );
+        }
         // Stateless reality
         assert!(
             d.contains("stateless"),
@@ -1558,8 +1583,37 @@ mod tests {
         assert!(v.get("partial_stdout").is_none());
     }
 
-    /// Rider (a): the drain bytes are PRE-scrub. Ordinary secrets are redacted
-    /// like the finished path redacts them...
+    #[test]
+    fn bash_interaction_split_secret_is_never_published() {
+        let token = b"ghp_0123456789abcdefghijklmnopqrstuvwx\n";
+        for split in 1..token.len() {
+            let first = running_payload(
+                1,
+                LiveProcessState::Running,
+                0,
+                Some(snapshot(&token[..split], b"", split as u64, 0)),
+                None,
+            );
+            assert!(first["partial_stdout"]
+                .as_str()
+                .unwrap_or_default()
+                .is_empty());
+        }
+        let complete = running_payload(
+            1,
+            LiveProcessState::Running,
+            0,
+            Some(snapshot(token, b"", token.len() as u64, 0)),
+            None,
+        );
+        assert!(complete["partial_stdout"]
+            .as_str()
+            .is_some_and(|s| s.contains("[REDACTED:")));
+        assert!(!complete
+            .to_string()
+            .contains("0123456789abcdefghijklmnopqrstuvwx"));
+    }
+
     #[test]
     fn partial_output_is_scrubbed_like_the_finished_path() {
         let raw = b"token=ghp_0123456789abcdefghijklmnopqrstuvwx\n";

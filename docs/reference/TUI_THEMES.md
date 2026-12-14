@@ -8,25 +8,40 @@ Amber (琥珀) is the default. Tide (潮汐), Jade (竹影), Iris (鸢尾) and P
 - `/theme jade`: select and remember the choice through the same local picker. / 通过同一本地选择器选择并记忆主题。
 - `/theme reload`: validate and reload the current file after editing. On failure, the active palette remains in use and the error stays in the picker. / 编辑后校验并重载当前文件；失败时保留现有配色，错误仅显示在选择器中。
 
-启动时依次尝试 `ALEPH_TUI_THEME`、`<ALEPH_HOME>/appearance-v1.json` 的 `tui.theme` 和 `amber`。首次缺少该字段时从旧 `tui-theme` 文件导入。手动选择立即生效，保存失败时提示仅本次生效。环境变量只决定启动优先级。 / Startup tries `ALEPH_TUI_THEME`, then `tui.theme` in `<ALEPH_HOME>/appearance-v1.json`, then `amber`. A missing field is imported from the legacy `tui-theme` file when available. Manual selection takes effect immediately. A failed write leaves the change in this session. The environment override applies at startup.
+Startup tries `ALEPH_TUI_THEME`, the theme in `<ALEPH_HOME>/appearance/tui.json`, then Amber. If no theme is saved, the TUI imports the old `<ALEPH_HOME>/tui-theme` file once. Invalid candidates produce a warning. A failed picker save leaves the selected theme active for this window. / 启动依次尝试环境变量、独立 TUI 记录中的主题、琥珀。没有已保存的主题时才导入旧文件。无效候选会显示警告。选择器保存失败时，当前窗口仍使用刚选的主题。
+
+`ALEPH_TUI_THEME` only sets the startup choice. Explicit local selection or a changed saved theme can replace it. Editing fonts does not switch themes. / 环境变量只决定启动时的选择。此后本窗口主动选主题或已保存主题发生变化时，窗口随之切换。只改字体或字号会保留当前主题。
 
 Legacy names `dark`, `light`, and `terminal` remain accepted. `dark` maps to Amber and `light` to Paper; `terminal` leaves colors to the terminal. / 保留旧名称兼容：深色映射琥珀、浅色映射素笺，terminal 交由终端配色。
 
 ## Interface boundary / 界面边界
 
-`/theme` 作用于当前界面。TUI 支持内置和社区主题，Panel 支持 `system`、`light`、`dark`。用 `/config theme tui jade` 或 `/config theme desktop dark` 指定目标，`/config theme tui reset` 恢复琥珀。`/theme reset` 在 TUI 中仍可选择名为 `reset` 的社区主题。 / `/theme` targets the current interface. TUI supports bundled and community palettes. Panel offers `system`, `light` and `dark`. Use `/config theme tui jade` or `/config theme desktop dark` to specify a target. `/config theme tui reset` restores amber. In TUI, `/theme reset` still selects a community palette named `reset`.
+`/theme` opens the TUI picker. `/config theme tui jade` sets Jade directly. Single-line `/config` input stays local, including errors and commands entered during a question or an active run. / `/theme` 打开 TUI 选择器，`/config theme tui jade` 直接选择竹影。单行 `/config` 在客户端处理，输错、问卷待答或回合进行中也不会把命令发到聊天。
 
-### 字体与宿主 / Fonts and terminal hosts
+See [Panel appearance](DESKTOP_SHELL.md#panel-appearance) for Desktop and Web controls, including same-machine access. Both interfaces share [SemanticColor](../../shared/ui_logic/src/transcript/theme_tokens.rs) roles and use labels or marks to convey changes. / Desktop、Web 和同机跨端操作见 [Panel 外观](DESKTOP_SHELL.md#panel-appearance)。两端共享差异与活动语义色，并用符号或文字标明变化。
 
-只通过 `/config` 设置 TUI 字体。`/config font tui family "Cascadia Mono"` 指定字族，`/config font tui size 22` 请求 22 像素字格高度（整数 8–48）。`family system` 或 `size system` 单独清除对应设置，`/config font tui reset` 恢复两项。`fond` 是 `font` 的兼容拼写。 / TUI typography is configured through `/config` only. The examples request a family and a 22 px cell height (integer range 8–48). `family system` or `size system` clears one override. `/config font tui reset` clears both. `fond` is accepted as an alias for `font`.
+<a id="terminal-font"></a>
 
-默认沿用终端字体。Windows 独立经典控制台会回读实际字体，重置或正常退出时恢复仍由 Aleph 控制的改动。Windows Terminal、ConPTY 等由宿主管理，需在终端配置中设置。保存成功只表示本机记录了偏好，每个窗口单独报告应用结果。 / The terminal supplies the defaults. A standalone classic Windows console reads back the actual font and restores changes it still owns on reset or normal exit. In Windows Terminal, ConPTY and other host-controlled sessions, use the terminal profile. Each window reports its own result after a preference is saved.
+## Standalone TUI font / 独立 TUI 字体
 
-原生 Panel 和 TUI 共享同一 `ALEPH_HOME` 下的两个独立目标。Web 仅修改当前浏览器来源的 Desktop 外观。两端复用 [SemanticColor](../../shared/ui_logic/src/transcript/theme_tokens.rs) 的差异与活动角色。 / Native Panel and TUI share separate target preferences under one `ALEPH_HOME`. Web edits only Desktop appearance for the current browser origin. Both interfaces share semantic colors for diffs and activity.
+```text
+/config font tui
+/config font tui family "JetBrains Mono"
+/config font tui size 16
+/config font tui reopen
+/config font tui reset
+/config theme tui reset
+```
+
+未设置时，终端决定字体与字号。独立 TUI 字体只通过 `/config` 设置。用 `family system` 或 `size system` 单独恢复继承，字号范围为 6–72 整数点。字体重置清除两项，主题重置选择琥珀。 / The terminal supplies both defaults. Configure the standalone TUI font only with `/config`. Restore either field with `family system` or `size system`. Size accepts 6–72 whole points. Font reset clears both fields. Theme reset selects Amber.
+
+单独输入 `/config` 打开本地选择器。方向键选择，回车确认，退格删除输入或返回上一级。跨端操作沿用直接命令的本机连接验证。 / Enter `/config` alone for the local picker. Use arrows to select, Enter to confirm and Backspace to edit or go back. Cross-client edits require the same verified local connection as direct commands.
+
+Windows 经典控制台直接显示 TUI 时，Aleph 按窗口 DPI 将磅换算为字符格高度，并回读实际字体。重置或正常退出时，仅恢复仍由 Aleph 控制的改动。Windows Terminal 和 ConPTY 的字体由外层终端管理。 / On a directly attached classic Windows console, Aleph converts points to cell height using the window DPI and reads the font back. Reset and normal exit restore only changes still owned by Aleph. Windows Terminal and ConPTY leave fonts to the hosting terminal. [Console test](../../qa/nsh_prefs/console_font.py)
+
+本机 Linux foot 需要两项均显式设置、字体可用且连接与会话可恢复。只能在 TUI 执行 `reopen`，使用单窗口参数打开同一会话并保留原窗口。启动成功只表示已请求新窗口。在 SSH、终端复用器、其他宿主或仅指定一项时，偏好仍可保存，提示会说明限制。 / Local Linux foot needs both fields, an available family and a resumable connection and session. Run `reopen` from the TUI to open the same session in a second window with per-window arguments. A successful spawn confirms the request only. SSH, multiplexers, other hosts and incomplete pairs retain the preferences and report the limitation. [Adapter](../../interfaces/tui/src/tui/terminal_font.rs)
 
 ## Install a community theme / 安装社区主题
-
-如果已保存的社区主题加载失败，修复主题文件后可再次提交同名主题，无需重启。 / If a saved community theme fails to load, repair its file and resubmit the same name to retry without restarting.
 
 Copy a UTF-8 JSON file into `<ALEPH_HOME>/themes/<name>.json`, then run `/theme <name>`. `ALEPH_HOME` defaults to the normal Aleph home directory (usually `~/.aleph`). No server restart or code execution is needed. / 将 UTF-8 JSON 文件复制到上述目录并执行切换命令；未设置时使用默认 Aleph 主目录（通常为 `~/.aleph`），无需重启服务或运行代码。
 

@@ -242,6 +242,46 @@ pub struct ChatMessage {
     pub author_user_id: Option<String>,
 }
 
+/// Only a matching log boundary can prove that a turn had no reply. An
+/// absent transcript row can also mean the projector has not caught up yet.
+fn history_outcome_without_reply(
+    events: &[crate::session::events::SessionEventRecord],
+    outcome: &aleph_protocol::SessionOutcome,
+) -> Option<bool> {
+    let seq = outcome.result.seq.parse::<u64>().ok()?;
+    let index = events
+        .binary_search_by_key(&seq, |record| record.seq)
+        .ok()?;
+    let run = &outcome.result.run_id;
+    let SessionEvent::RunFinished {
+        run_id, outcome, ..
+    } = &events[index].event
+    else {
+        return None;
+    };
+    if run_id != run
+        || events[index + 1..]
+            .iter()
+            .any(|r| matches!(r.event, SessionEvent::RunStarted { .. }))
+    {
+        return None;
+    }
+    if crate::session::store::standalone_abandonment(run_id, *outcome, &events[..index]) {
+        return Some(true);
+    }
+    let mut empty = true;
+    for record in events[..index].iter().rev() {
+        match &record.event {
+            SessionEvent::RunStarted { run_id, .. } => return Some(run_id == run && empty),
+            SessionEvent::AssistantMessage { content, .. } if !content.text.trim().is_empty() => {
+                empty = false
+            }
+            _ => {}
+        }
+    }
+    Some(false)
+}
+
 type HistoryCallKey<'a> = (TurnId, &'a str);
 
 struct HistoryCall<'a> {
@@ -1007,6 +1047,23 @@ pub async fn handle_history(
         return JsonRpcResponse::success(request.id, result);
     };
 
+    // Pin the result before the page read. A finish racing the page must wait
+    // for the next refresh, even if it already appears in the event log below.
+    let events = crate::session::store::global_session_event_store();
+    let outcome = match (
+        events.as_ref(),
+        crate::gateway::caller_identity::current_session_control_user(),
+    ) {
+        (Some(store), Some(user)) if requested_before.is_none() && params.before.is_none() => store
+            .unread_outcome(&user, &canonical)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "could not read session outcome");
+                None
+            }),
+        _ => None,
+    };
+
     // ONE call for both answers. This used to be two — a `history_len` and
     // then the window — against a store a live run appends to, so the count
     // and the transcript described two different sessions and the client's
@@ -1079,7 +1136,18 @@ pub async fn handle_history(
                 (Some(rm), Some(id)) => rm.run_elapsed_ms(id).await,
                 _ => None,
             };
-            let plan = crate::builtin_tools::scratchpad::session_plan_snapshot(&canonical).await;
+            let change =
+                match crate::builtin_tools::scratchpad::version::read_committed(&canonical).await {
+                    Ok(change) => change,
+                    Err(error) => {
+                        tracing::warn!(%error, "Session plan read failed");
+                        return JsonRpcResponse::error(
+                            request.id,
+                            INTERNAL_ERROR,
+                            "Unable to read the session plan. Retry history.",
+                        );
+                    }
+                };
             // The conversation's own settings — usage mode, exec tier, thinking
             // depth, memory mode, model pin, cumulative tokens, working folder.
             // Same argument as `active_run` and `plan` above, applied to the
@@ -1113,9 +1181,13 @@ pub async fn handle_history(
             // (criterion #8). A row this build cannot decode is not an
             // absence: the log was opened and refused, and the refusal is
             // named under its own tag, as the list face and the doctor name it.
-            session_snapshot.last_run = match crate::session::store::global_session_event_store() {
+            let mut without_reply = None;
+            session_snapshot.last_run = match events {
                 Some(events_store) => match events_store.load_recovery_events(&session_key).await {
                     Ok(snapshot) => {
+                        without_reply = outcome.as_ref().and_then(|value| {
+                            history_outcome_without_reply(&snapshot.events, value)
+                        });
                         if !page_tool_rows.is_empty() {
                             tool_calls = history_tool_calls(&snapshot, &page_tool_rows);
                         }
@@ -1231,9 +1303,16 @@ pub async fn handle_history(
                     // PRESENCE, the Panel off its value — so widening it into
                     // an object would break both to add one number.
                     "active_run_elapsed_ms": active_run_elapsed_ms,
-                    "plan": plan,
+                    "plan": change.plan,
+                    "plan_stamp": change.plan_stamp,
                     "session": session_snapshot,
             });
+            if let Some(empty) = without_reply {
+                result["outcome"] = json!(outcome);
+                if empty {
+                    result["outcome_without_reply"] = json!(true);
+                }
+            }
             if let Some(scrollback) = scrollback {
                 result["scrollback"] = json!(scrollback);
             }
@@ -2209,6 +2288,35 @@ mod tests {
 
         let params: AbortParams = serde_json::from_value(json).unwrap();
         assert_eq!(params.run_id, "run-456");
+    }
+
+    #[test]
+    fn activity_only_standalone_abandonment_proves_no_reply_without_an_opener() {
+        use crate::session::events::{RunOutcome, SessionEventRecord};
+        let run_id = format!("abandoned-{}", uuid::Uuid::new_v4());
+        let result = aleph_protocol::SessionOutcome {
+            kind: aleph_protocol::OutcomeKind::Failed,
+            result: aleph_protocol::OutcomeRef {
+                generation: "live".into(),
+                run_id: run_id.clone(),
+                seq: "1".into(),
+            },
+        };
+        for (outcome, expected) in [(RunOutcome::Errored, false), (RunOutcome::Abandoned, true)] {
+            let end = SessionEventRecord {
+                seq: 1,
+                created_at_ms: 1,
+                event: SessionEvent::RunFinished {
+                    run_id: run_id.clone(),
+                    outcome,
+                    at: 1,
+                },
+            };
+            assert_eq!(
+                history_outcome_without_reply(&[end], &result),
+                Some(expected)
+            );
+        }
     }
 
     #[test]
@@ -3636,10 +3744,12 @@ mod tests {
                     Some("Ship auth"),
                     &[
                         crate::memory::scratchpad::PlanItem {
+                            number: None,
                             text: "Design".into(),
                             status: crate::memory::scratchpad::PlanItemStatus::Done,
                         },
                         crate::memory::scratchpad::PlanItem {
+                            number: None,
                             text: "Build".into(),
                             status: crate::memory::scratchpad::PlanItemStatus::InProgress,
                         },
@@ -3659,6 +3769,11 @@ mod tests {
                 )
                 .await;
             let result = resp.result.expect("alice may read her own history");
+            let change = crate::builtin_tools::scratchpad::version::read_committed(&canonical)
+                .await
+                .unwrap();
+            assert_eq!(result["plan_stamp"], json!(change.plan_stamp));
+            assert_eq!(result["plan"], json!(change.plan));
             let plan = &result["plan"];
             assert_eq!(plan["objective"], "Ship auth");
             assert_eq!(plan["items"][0]["status"], "completed");

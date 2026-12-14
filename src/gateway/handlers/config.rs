@@ -123,6 +123,41 @@ pub(crate) async fn reload_with_sources(
     sandbox_owner: Option<Arc<crate::sandbox::provider::SandboxProvider>>,
     patcher: Option<Arc<crate::ConfigPatcher>>,
 ) -> JsonRpcResponse {
+    crate::gateway::channel_registry::confirm_channel_rpc(
+        channels.clone(),
+        request.id.clone(),
+        reload_with_sources_inner(
+            request,
+            watcher,
+            app_config,
+            event_bus,
+            terminal_source,
+            browser_source,
+            mcp_provider,
+            channels,
+            memory_runtime,
+            subagents,
+            sandbox_owner,
+            patcher,
+        ),
+    )
+    .await
+}
+
+async fn reload_with_sources_inner(
+    request: JsonRpcRequest,
+    watcher: Arc<ConfigWatcher>,
+    app_config: Arc<RwLock<Config>>,
+    event_bus: Arc<GatewayEventBus>,
+    terminal_source: Option<Arc<TerminalCapabilitySource>>,
+    browser_source: Option<Arc<BrowserCapabilitySource>>,
+    mcp_provider: Option<crate::gateway::mcp_provider::McpProviderRuntime>,
+    channels: Option<Arc<crate::gateway::channel_registry::ChannelRegistry>>,
+    memory_runtime: Option<Arc<crate::memory::runtime::MemoryRuntime>>,
+    subagents: Option<Arc<crate::gateway::subagents::SubagentsCapability>>,
+    sandbox_owner: Option<Arc<crate::sandbox::provider::SandboxProvider>>,
+    patcher: Option<Arc<crate::ConfigPatcher>>,
+) -> JsonRpcResponse {
     debug!("Handling config.reload with subsystem refresh");
 
     let mut reloaded = Vec::new();
@@ -238,7 +273,23 @@ pub(crate) async fn reload_with_sources(
                 if let Some(channels) = &channels {
                     channels.record_channel_instance_declarations(&config_guard);
                 }
+                if let Some(patcher) = &patcher {
+                    if let Err(error) = patcher.withdraw_llm(&config_guard, &new_app_config) {
+                        failed.push(("providers".into(), error.to_string()));
+                    }
+                }
                 discovery_authority::replace_config(&mut config_guard, new_app_config);
+                // All sources must see committed revocations before readers or
+                // the RPC response can observe this configuration. Try every
+                // source even if another replacement cannot be published.
+                if let Some(patcher) = &patcher {
+                    if let Err(error) = patcher.publish_generation(&config_guard) {
+                        failed.push(("generation".into(), error.to_string()));
+                    }
+                    if let Err(error) = patcher.publish_embedding(&config_guard) {
+                        failed.push(("memory.embedding".into(), error.to_string()));
+                    }
+                }
                 if let Some(channels) = &channels {
                     channels.record_channel_instance_declarations(&config_guard);
                 }
@@ -853,7 +904,7 @@ pub async fn handle_patch_config(
     debug!("Handling config.patch");
 
     // Parse params into PatchRequest
-    let mut patch_request: PatchRequest = match parse_params(&req) {
+    let patch_request: PatchRequest = match parse_params(&req) {
         Ok(p) => p,
         Err(e) => return e,
     };
@@ -865,8 +916,32 @@ pub async fn handle_patch_config(
         return JsonRpcResponse::error(req.id, INVALID_PARAMS, "Patch cannot be empty".to_string());
     }
 
-    let path = patch_request.path.clone();
+    let path = &patch_request.path;
     let dry_run = patch_request.dry_run;
+    let registry = (!dry_run && (path == "channels" || path.starts_with("channels.")))
+        .then(|| {
+            patcher
+                .settings_channels()
+                .or_else(crate::gateway::event_emitter::origin_fanout::channel_registry)
+        })
+        .flatten();
+    crate::gateway::channel_registry::confirm_channel_rpc(
+        registry.clone(),
+        req.id.clone(),
+        apply_patch_config(req, patcher, event_bus, vault, patch_request, registry),
+    )
+    .await
+}
+
+async fn apply_patch_config(
+    req: JsonRpcRequest,
+    patcher: Arc<ConfigPatcher>,
+    event_bus: Arc<GatewayEventBus>,
+    vault: Arc<crate::gateway::security::SharedTokenManager>,
+    mut patch_request: PatchRequest,
+    registry: Option<Arc<crate::gateway::channel_registry::ChannelRegistry>>,
+) -> JsonRpcResponse {
+    let path = patch_request.path.clone();
     let exact = req
         .params
         .as_ref()
@@ -942,13 +1017,6 @@ pub async fn handle_patch_config(
         }
     }
 
-    let registry = (!dry_run && (path == "channels" || path.starts_with("channels.")))
-        .then(|| {
-            patcher
-                .settings_channels()
-                .or_else(crate::gateway::event_emitter::origin_fanout::channel_registry)
-        })
-        .flatten();
     // Delegate to ConfigPatcher (full pipeline: validate, backup, save)
     let secrets = (!pending_secrets.is_empty()).then_some((&*vault, pending_secrets.as_slice()));
     let result = patcher
@@ -1552,6 +1620,7 @@ model = "claude-opus-4-5"
 
     #[tokio::test]
     async fn test_handle_validate() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
         let (watcher, _temp_file) = create_test_watcher().await;
 
         let request = JsonRpcRequest {
@@ -1570,6 +1639,7 @@ model = "claude-opus-4-5"
 
     #[tokio::test]
     async fn test_handle_reload() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
         let (watcher, _temp_file) = create_test_watcher().await;
 
         let request = JsonRpcRequest {

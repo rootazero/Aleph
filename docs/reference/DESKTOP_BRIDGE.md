@@ -22,6 +22,24 @@ The Core-to-provider pipe uses bounded typed frames and a handshake covering pro
 
 The provider starts cold. Set `[policies.computer_use] enabled = false` to retire it, or select a trusted installed revision with `provider_revision` (`bundled` selects the package default). A cold provider stays cold after changing selection. An active replacement probes the candidate before retiring the incumbent. The default idle timeout is five minutes after calls and live native snapshot pins release. On installed macOS packages, verify the designated requirement and TCC attribution of `ai.aleph.bridge`. A first migration or revision switch can require a new permission grant. / provider 初始为冷态，可通过 `[policies.computer_use]` 停用或选择已安装版本，`bundled` 对应包的默认版本。冷态更改版本只更新选择，运行中替换先探测候选，再回收旧代际。调用和有效快照凭据释放五分钟后进入空闲回收。macOS 安装包应验证 `ai.aleph.bridge` 的签名要求与 TCC 归属，首次迁移或切换版本可能需要重新授权。
 
+### Shell 本机授权 / Native Shell authorization
+
+`ShellAuthCapability` 由可信桌面宿主提供。Core 对照请求人的已配对身份、目标机器、操作员登录会话和当前代次。只有发起请求的账户能在 Panel 查看状态、重试查找桌面或取消。重试不会批准操作。授权期间暂停同一路径的桌面采集和输入。默认打包的 Provider 未注册此执行器，普通桌面权限无法启用安装、密钥解锁或浏览器授权。
+
+Core checks the paired requester, target machine, live operator session and provider generation. The requester can see status, retry desktop discovery or cancel. Consent remains with the local operator. The handoff holds exclusive access against ordinary Computer Use operations. The bundled provider has no registered consent executor. Desktop access alone cannot enable installation, key unlock or browser login. See [Shell policy](SECURITY.md#exec-tier-plan--ask--auto--full).
+
+[登记校验](SECURITY.md#exec-tier-plan--ask--auto--full)需要可信的发行归档、系统核验的运行进程、受保护的安装密钥及当前交互账户。桌面 IPC 配对和临时签名都不足以建立本机操作员身份。`python3 qa/sandbox/native_identity.py /Applications/Aleph.app` 只检查本地签名，不启动应用。它能排除无效安装，无法单独确认资格。
+
+The desktop must establish release provenance, running process identity, protected key possession and the active OS account. A paired IPC connection or an ad hoc signature is insufficient. The offline signature probe can rule an installation out. It cannot establish eligibility on its own.
+
+#### 本机登记协议 / Private enrollment protocol
+
+私有启动器需向双方提供同一条专用连接、每次新生成的 Core 随机数、已验证的发行归档和撤销信号。macOS 和 Linux 使用 Unix 套接字，Windows 使用本机命名管道。Core 与宿主各自核验内核对端、进程、安装和活动桌面。协议第 2 版先核对设备凭据与活跃管理员，再访问系统密钥。只有登记可以创建密钥。查询和撤销使用原密钥，撤销还要提供非零绑定代次。60 秒内必须完成签名和数据库提交。丢失提交回执时先查询状态，禁止自动重放。
+
+The private launcher must supply a dedicated connection, fresh Core nonce, verified release and retirement signal to both peers. Use a Unix socket on macOS and Linux or a local named pipe on Windows. Both peers verify the running processes, installation and interactive desktop. Version 2 checks the device credential and active administrator before key access. Only enrollment can create a key. Inspection and revocation use the existing key. Revocation also requires the exact nonzero binding generation. The signature and commit must complete within 60 seconds. Inspect the binding after a lost receipt and never replay the action automatically.
+
+NSH 通过 `app_with_private_enrollment` 展示已认证的本机菜单项，点击时沿用核验过的连接和原截止时间。macOS 和 Linux 宿主仅在启动自有桌面 Core 子进程时尝试私有握手。当前尚未接通 Core 选定的登记范围和本机设备凭据，握手结束后释放连接，菜单保持隐藏。Linux 还需要可信系统服务，Windows 的登记管道尚待原生联调。本机登记不经过普通 RPC、Panel 或浏览器。 / NSH can present authenticated actions through `app_with_private_enrollment`. Selection keeps the original verified link and deadline. On macOS and Linux the launcher attempts a private handshake only for its own Desktop Core child. The Core-selected enrollment scope and native device credential are not wired yet. The connection closes after the handshake and the menu stays hidden. Linux still needs a trusted broker. The Windows enrollment pipe awaits native integration testing. Ordinary RPC, Panel and browser sessions do not carry this private exchange. [验证记录 / Evidence](../superpowers/runs/2026-12-14-shell-authority-live.md)
+
 ### Process topology
 
 ```text

@@ -7,13 +7,12 @@ use std::sync::{Arc, Mutex};
 
 use nsh_engine::{HostCall, HostChannel};
 use nsh_platform_linux::gtk4::{self as gtk, glib, prelude::*};
-use nsh_platform_linux::{
-    AppOptions, AppView, Bundle, ComponentContext, Components, NativeComponent,
-};
+pub(super) use nsh_platform_linux::AppView;
+use nsh_platform_linux::{AppOptions, Bundle, ComponentContext, Components, NativeComponent};
 use serde_json::{json, Value};
 
 use super::{
-    parse_font_scale, target, Claim, BUNDLE, CAPABILITIES, FONT_SCALE, PANEL_APP_ID, SURFACE,
+    finish_font_call, target, Claim, BUNDLE, CAPABILITIES, FONT_SCALE, PANEL_APP_ID, SURFACE,
     SURFACE_HOST, SURFACE_NUMBER, SURFACE_VISIBLE,
 };
 use crate::panel_host;
@@ -121,20 +120,98 @@ impl PanelSurface {
     }
 }
 
+pub(super) fn family_available(view: &AppView, family: &str) -> Option<bool> {
+    resolve_family(&view.widget().pango_context(), family)
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires GTK display and JetBrainsMono Nerd Font with its NF alias"]
+fn pango_distinguishes_installed_aliases_from_font_substitution() {
+    gtk::init().unwrap();
+    let context = gtk::Label::new(None).pango_context();
+    for name in [
+        "JetBrainsMono Nerd Font",
+        "JetBrainsMono NF",
+        "jetbrainsmono nf",
+    ] {
+        assert_eq!(resolve_family(&context, name), Some(true), "{name}");
+    }
+    assert_eq!(
+        resolve_family(&context, "Aleph Missing Font 6BF40"),
+        Some(false)
+    );
+}
+
+fn resolve_family(context: &gtk::pango::Context, family: &str) -> Option<bool> {
+    let mut description = gtk::pango::FontDescription::new();
+    description.set_family(family);
+    description
+        .set_absolute_size(f64::from(super::CHAT_BODY_POINTS) * f64::from(gtk::pango::SCALE));
+    let font = context.load_font(&description)?;
+    let resolved = font.describe().family()?;
+    let requested = family.to_lowercase();
+    Some(resolved.to_lowercase() == requested || has_family_alias(&font, &requested))
+}
+
+// Inspect the exact face Pango selected. A second font search could substitute a
+// different face, and running fc-match would block the GTK thread on a process.
+fn has_family_alias(font: &gtk::pango::Font, requested: &str) -> bool {
+    use glib::translate::FromGlib;
+    use std::ffi::{c_int, c_void, CStr};
+
+    #[link(name = "pangoft2-1.0")]
+    unsafe extern "C" {
+        fn pango_fc_font_get_type() -> glib::ffi::GType;
+        fn pango_fc_font_get_pattern(font: *mut gtk::pango::ffi::PangoFont) -> *const c_void;
+    }
+    #[link(name = "fontconfig")]
+    unsafe extern "C" {
+        fn FcPatternGetString(
+            pattern: *const c_void,
+            field: *const std::ffi::c_char,
+            index: c_int,
+            out: *mut *mut u8,
+        ) -> c_int;
+    }
+    // SAFETY: check the GType before casting. The immutable pattern and its
+    // NUL-terminated family strings are borrowed only while font is alive.
+    unsafe {
+        if !font
+            .type_()
+            .is_a(glib::Type::from_glib(pango_fc_font_get_type()))
+        {
+            return false;
+        }
+        let pattern = pango_fc_font_get_pattern(font.as_ptr());
+        if pattern.is_null() {
+            return false;
+        }
+        for index in 0..=c_int::MAX {
+            let mut name = std::ptr::null_mut();
+            if FcPatternGetString(pattern, c"family".as_ptr(), index, &mut name) != 0
+                || name.is_null()
+            {
+                break;
+            }
+            if CStr::from_ptr(name.cast())
+                .to_str()
+                .is_ok_and(|s| s.to_lowercase() == requested)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn handle_font_scale(surface_number: u64, call: HostCall) {
-    let scale = match parse_font_scale(call.data()) {
-        Ok(scale) => scale,
-        Err(message) => return call.reject(message),
-    };
     glib::idle_add_once(move || {
         let view = SURFACE_VIEW.with_borrow(|(live, view)| {
             (*live == surface_number).then(|| view.upgrade()).flatten()
         });
-        if let Some(view) = view {
-            view.set_font_scale(scale);
-        }
+        finish_font_call(view.as_deref(), call);
     });
-    call.resolve(Value::Null);
 }
 
 struct PanelSurface {

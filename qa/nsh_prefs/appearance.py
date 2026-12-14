@@ -51,7 +51,7 @@ def check_replay(saved, restored, chat_send_delta, windows=None):
 
 
 def check_cross_surface(record):
-    assert record['tui_saw_theme'] == 'jade' and record['desktop_saw_size'] == 19, record
+    assert record['tui_saw_theme'] == 'amber' and record['desktop_saw_size'] == 23, record
     assert 'events.subscribe' in record['methods'] and 'chat.send' not in record['methods'], record
 
 def summary(records):
@@ -158,7 +158,7 @@ def main(argv=None):
     parser.add_argument('--panel-web-dir', type=Path, default=ROOT / 'target/nsh-web-panel')
     parser.add_argument('--build-profile', default='debug')
     parser.add_argument('--host-outcomes', type=Path)
-    parser.add_argument('--tui', type=Path, help='verify live native Panel ↔ TUI changes')
+    parser.add_argument('--tui', type=Path, help='verify Windows Remote and TUI isolation in both directions')
     args = parser.parse_args(argv)
     if args.tui and args.mode != 'verify':
         parser.error('--tui requires verify mode')

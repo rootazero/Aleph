@@ -129,11 +129,16 @@ impl SessionService for MockSession {
         });
         Ok(seq)
     }
-    /// What `emit_event` does, for every row, under one lock — the mock's
-    /// "one transaction". Needed since the session split commits through
-    /// `emit_batch` (two batches: parent closer, child seed); the trait's
-    /// default is a fail-closed `Err`, which would make every split in these
-    /// tests fall back to compact-to-fit.
+    // This event-only fixture has no outcome projection. Apply the same atomic
+    // commit or refusal to the parent closer as to the child seed.
+    async fn emit_split_close(
+        &self,
+        id: &SessionId,
+        closer: SessionEvent,
+    ) -> Result<Vec<EventSeq>, SessionError> {
+        assert!(matches!(closer, SessionEvent::RunFinished { .. }));
+        self.emit_batch(id, vec![closer], None).await
+    }
     async fn emit_batch(
         &self,
         _id: &SessionId,
