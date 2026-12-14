@@ -25,6 +25,13 @@ class MeasurementTests(unittest.TestCase):
         runs['base'][0]['errors'] = ['wrong file']
         self.assertIsNone(measure.compare(runs)['start_ms']['speedup'])
 
+    def test_bytes_and_unsupported_candidate_have_no_speedup(self):
+        runs = {'base': [{'samples': {'peak_rss_bytes': 200, 'start_ms': 8}, 'errors': []}],
+                'candidate': [{'samples': {'peak_rss_bytes': 80, 'start_ms': 2}, 'errors': []}]}
+        self.assertIsNone(measure.compare(runs)['peak_rss_bytes']['speedup'])
+        runs['candidate'][0]['unsupported'] = ['sessions.directory']
+        self.assertIsNone(measure.compare(runs)['start_ms']['speedup'])
+
     def test_failed_launch_keeps_partial_receipts_and_marks_failure(self):
         def fail(binary, out, report):
             report['samples']['start_ms'] = 13
