@@ -1164,7 +1164,8 @@ export function Shell() {
                 key={(item) => `${item.section}:${item.generation}:${item.connected}`}>
                 {(item) => <Settings
                 section={() => item().section}
-                belowHeader={localRestart.status().state !== "idle" || localRestart.completed() || (!readerMode() && !!notice())}
+                belowHeader={localRestart.status().state !== "idle" || localRestart.completed() || (!readerMode() && !!notice())
+                  || !!appearance.status() || !!appearance.snapshot()?.warnings.length || !!appearance.picker()}
                 chinese={chinese}
                 sidebarVisible={showWorkbenchSidebar}
                 registerFilterFocus={settingsFilter}
