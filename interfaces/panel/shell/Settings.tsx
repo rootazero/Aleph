@@ -26,7 +26,7 @@ import { GatewaySkills } from "./GatewaySkills";
 import { GatewayMemory } from "./GatewayMemory";
 import { SessionArchive } from "./SessionArchive";
 import { GatewayProviders } from "./GatewayProviders";
-import { GatewayEmbeddingProviders } from "./GatewayEmbeddingProviders";
+import { GatewayEmbeddingProviders, type EmbeddingDraftRecovery } from "./GatewayEmbeddingProviders";
 import { LayoutEditor } from "./LayoutEditor";
 import { PanelAction, PanelHeading, PanelScroll, PanelSection, PanelSlider } from "../ui";
 import type { ReembedJob } from "./reembedJob";
@@ -74,6 +74,7 @@ export function Settings(props: {
   gatewaySdk: () => PanelSdk | null;
   gatewayConnection: () => ConnectionState;
   workspaceEditor: ReturnType<typeof createWorkspaceEditor>;
+  embeddingRecovery: EmbeddingDraftRecovery;
   generationRecovery: GenerationDraftRecovery;
   onReconnect: () => void;
   gatewayGeneral: GatewayGeneralState;
@@ -110,7 +111,7 @@ export function Settings(props: {
         : section === "providers" ? <GatewayProviders {...presentation} />
         : section === "generation-providers" ? <GatewayGeneration {...presentation} recovery={props.generationRecovery} />
         : section === "reranking-providers" ? <GatewayReranking {...presentation} />
-        : <GatewayEmbeddingProviders {...presentation} reembed={props.reembed} guardNavigation={props.guardNavigation} />}
+        : <GatewayEmbeddingProviders {...presentation} recovery={props.embeddingRecovery} reembed={props.reembed} guardNavigation={props.guardNavigation} />}
     </View>;
   }
   return (

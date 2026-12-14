@@ -21,12 +21,16 @@ export type DesktopUpdate = ReturnType<typeof createDesktopUpdate>;
 export function createDesktopUpdate() {
   const status = signal<UpdateStatus | undefined>(undefined);
   let active = true;
+  let lastFailure: number | undefined;
   cleanup(() => { active = false; });
   const apply = (value: unknown) => {
     const next = readStatus(value);
     const current = status();
     // The native revision wraps at u32::MAX.
     if (!active || !next || (current && ((next.revision - current.revision) | 0) <= 0)) return;
+    if (next.state === "failed" || (current?.state === "installing" && next.state !== "installing")) {
+      lastFailure = next.revision;
+    }
     status.set(next);
   };
   const refresh = () => host.call("aleph.updateStatus", null).then(apply, () => {});
@@ -49,7 +53,7 @@ export function createDesktopUpdate() {
     const current = status();
     return current?.state === "idle" ? undefined : current;
   }
-  return { offer, install };
+  return { offer, install, lastFailure: () => lastFailure };
 }
 
 export function DesktopUpdateAction(props: { update?: DesktopUpdate; chinese: () => boolean; compact?: () => boolean }) {

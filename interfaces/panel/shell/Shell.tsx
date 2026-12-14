@@ -26,6 +26,7 @@ import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
 import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type ChatSendLease, type CommandSpec, type ConnectionState, composerKey, createChatSends, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, readDashboardSection, type ShellAccess } from "./sdk";
 import { createWorkspaceEditor } from "./GatewayWorkspaces";
+import type { EmbeddingDraftRecovery } from "./GatewayEmbeddingProviders";
 import type { GenerationDraftRecovery } from "./GatewayGeneration";
 import { Settings, type SettingsNavigationGuard } from "./Settings";
 import { createGatewayGeneral } from "./GatewayGeneral";
@@ -176,6 +177,17 @@ export function Shell() {
   const intents = new Map<string, Intent>();
   let identity: { endpoint: string; subject: string } | null = null;
   let workspaceEditor = createWorkspaceEditor();
+  function createEmbeddingRecovery(): EmbeddingDraftRecovery {
+    return {
+      current: null,
+      trackEdit() {
+        const previous = desktopUpdate?.lastFailure();
+        return () => connection().state !== "connected" &&
+          (desktopUpdate?.offer()?.state === "installing" || desktopUpdate?.lastFailure() !== previous);
+      },
+    };
+  }
+  let embeddingRecovery = createEmbeddingRecovery();
   let generationRecovery: GenerationDraftRecovery = { current: null };
   let memoryBatchScopes = createMemoryBatchScopes();
   const observationPositions = new Map<string, ObservationPosition>();
@@ -196,6 +208,7 @@ export function Shell() {
     chatSendFiles.clear();
     pendingDrafts.clear();
     workspaceEditor = createWorkspaceEditor();
+    embeddingRecovery = createEmbeddingRecovery();
     generationRecovery = { current: null };
     memoryBatchScopes = createMemoryBatchScopes();
     identity = null;
@@ -1246,6 +1259,7 @@ export function Shell() {
                 gatewaySdk={settingsSdk}
                 gatewayConnection={connection}
                 workspaceEditor={workspaceEditor}
+                embeddingRecovery={embeddingRecovery}
                 generationRecovery={generationRecovery}
                 gatewayGeneral={general}
                 onReconnect={reconnect}
