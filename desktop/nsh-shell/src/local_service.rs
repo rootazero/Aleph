@@ -24,7 +24,7 @@ pub(crate) type Stopper = Box<dyn Fn() -> Result<bool, String> + Send + Sync>;
 pub(crate) struct LocalService {
     launcher: Arc<Launcher>,
     stopper: Arc<Stopper>,
-    ownership: Arc<dyn Fn() -> Option<bool> + Send + Sync>,
+    ownership: Arc<dyn Fn(bool) -> Option<bool> + Send + Sync>,
     phase: Arc<watch::Sender<ServerPhase>>,
     /// Whether an attempt is in flight. Held while the phase changes, so an
     /// attempt that settles cannot overwrite the start of a newer one.
@@ -42,7 +42,7 @@ impl LocalService {
         Self {
             launcher: Arc::new(launcher),
             stopper: Arc::new(stopper),
-            ownership: Arc::new(|| Some(false)),
+            ownership: Arc::new(|_| Some(false)),
             phase: Arc::new(watch::Sender::new(ServerPhase::Starting)),
             running: Arc::new((Mutex::new(false), Condvar::new())),
         }
@@ -74,7 +74,7 @@ impl LocalService {
         let owned = Arc::new(Mutex::new(Bundled::default()));
         let child = owned.clone();
         let ownership = owned.clone();
-        Self::new(
+        let mut service = Self::new(
             Box::new(move || {
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -152,24 +152,32 @@ impl LocalService {
                 bundled.owns_listener = false;
                 Ok(running)
             }),
-        )
-        // Status calls must not block the UI during shutdown.
-        .with_ownership(move || {
+        );
+        // Only a worker restarting the child may wait behind a status reader.
+        service.ownership = Arc::new(move |wait| {
             let mut bundled = match ownership.try_lock() {
+                Err(std::sync::TryLockError::WouldBlock) if wait => ownership.lock().ok()?,
                 Ok(bundled) => bundled,
                 Err(std::sync::TryLockError::WouldBlock) => return None,
                 Err(std::sync::TryLockError::Poisoned(_)) => return Some(false),
             };
-            Some(bundled.owns_listener && bundled.child.as_mut()
-                .is_some_and(|server| server.running_pid().is_ok_and(|pid| pid.is_some())))
-        })
+            Some(
+                bundled.owns_listener
+                    && bundled
+                        .child
+                        .as_mut()
+                        .is_some_and(|server| server.running_pid().is_ok_and(|pid| pid.is_some())),
+            )
+        });
+        service
     }
 
+    #[cfg(test)]
     pub(crate) fn with_ownership<T: Into<Option<bool>>>(
         mut self,
         ownership: impl Fn() -> T + Send + Sync + 'static,
     ) -> Self {
-        self.ownership = Arc::new(move || ownership().into());
+        self.ownership = Arc::new(move |_| ownership().into());
         self
     }
 
@@ -179,7 +187,7 @@ impl LocalService {
     ))]
     pub(crate) async fn watch_launch(&self, owner: tokio_util::sync::CancellationToken) {
         while self.running.0.try_lock().map_or(true, |starting| {
-            *starting || (self.ownership)() != Some(false)
+            *starting || (self.ownership)(false) != Some(false)
         }) {
             tokio::select! {
                 _ = owner.cancelled() => return,
@@ -191,7 +199,12 @@ impl LocalService {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn owns_child(&self) -> bool {
-        !matches!(self.phase(), ServerPhase::Failed(_)) && (self.ownership)() == Some(true)
+        self.check_child(false)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn check_child(&self, wait: bool) -> bool {
+        !matches!(self.phase(), ServerPhase::Failed(_)) && (self.ownership)(wait) == Some(true)
     }
 
     /// Waits for any in-flight startup before stopping the child. Call off the
@@ -210,7 +223,7 @@ impl LocalService {
         let active = attempt.lock().unwrap();
         let _active = settled.wait_while(active, |active| *active).unwrap();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if restart && !self.owns_child() {
+        if restart && !self.check_child(true) {
             return Ok(false);
         }
         let stopped = (self.stopper)()?;
@@ -390,6 +403,26 @@ mod tests {
             outcome.recv_timeout(Duration::from_secs(5)).unwrap(),
             Err("shutdown failed".into())
         );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_queued_restart_waits_for_the_status_reader_after_hello() {
+        let (entered, waiting) = mpsc::channel();
+        let owned = Arc::new(Mutex::new(true));
+        let reader = owned.lock().unwrap();
+        let check = owned.clone();
+        let mut service = LocalService::new(Box::new(|| Ok(true)), Box::new(|| Ok(true)));
+        service.ownership = Arc::new(move |wait| {
+            let result = check.try_lock().ok().map(|guard| *guard);
+            entered.send(()).unwrap();
+            result.or_else(|| wait.then(|| *check.lock().unwrap()))
+        });
+        service.publish_outcome(&Ok(true));
+        let restart = std::thread::spawn(move || service.restart_owned());
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        drop(reader);
+        assert_eq!(restart.join().unwrap(), Ok(true));
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
