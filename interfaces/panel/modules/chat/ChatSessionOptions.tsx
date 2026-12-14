@@ -110,8 +110,8 @@ export function ChatSessionOptions(props: {
   return (
     <ComposerPopover open={opened()} change={(next) => { if (!next || (!props.disabled && !props.fixed)) opened.set(next); }}
       trigger={
-        <PanelAction class="self-start flex-row gap-1" disabled={props.disabled || props.fixed}>
-          <Text class="text-xs text-foreground">{title()} · {triggerName()}{props.fixed ? (props.chinese ? "（固定）" : " (fixed)") : ""}</Text>
+        <PanelAction class="self-start max-w-full flex-row gap-1" disabled={props.disabled || props.fixed}>
+          <Text class="min-w-0 shrink text-xs text-foreground">{title()} · {triggerName()}{props.fixed ? (props.chinese ? "（固定）" : " (fixed)") : ""}</Text>
           <If when={!props.fixed}><WorkbenchIcon name={opened() ? "expand" : "collapse"} color="muted-foreground" /></If>
         </PanelAction>
       }>

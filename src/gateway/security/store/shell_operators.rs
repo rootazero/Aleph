@@ -1,8 +1,12 @@
 //! Persistent, revocable bindings for verified local Shell operators.
 
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use std::sync::Arc;
 
-use super::{current_timestamp_ms, SecurityStore, UserRole, UserStatus};
+use super::{current_timestamp_ms, ActiveUser, SecurityStore, UserRole, UserStatus};
+use crate::gateway::desktop_capability::EnrollmentLink;
+use crate::gateway::security::DeviceTokenManager;
+use aleph_desktop::shell_auth::enrollment::BindingAction;
 
 pub(super) const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS shell_enrollment_epoch (
@@ -47,6 +51,18 @@ BEGIN
         (requester_id = NEW.user_id AND NEW.status <> 'active') OR
         (operator_id = NEW.user_id AND (NEW.status <> 'active' OR NEW.role <> 'admin'))
     );
+END;
+"#;
+
+// A recycled Core user ID must never inherit either side of an old binding.
+pub(super) const USER_RETIREMENT: &str = r#"
+CREATE TRIGGER IF NOT EXISTS shell_operator_on_user_delete
+AFTER DELETE ON users
+BEGIN
+    UPDATE shell_enrollment_epoch SET nonce = randomblob(32);
+    UPDATE shell_operator_bindings
+    SET revoked_at_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+    WHERE revoked_at_ms IS NULL AND (requester_id = OLD.user_id OR operator_id = OLD.user_id);
 END;
 "#;
 
@@ -113,6 +129,11 @@ impl VerifiedEnrollment {
 
 #[cfg(test)]
 impl VerifiedEnrollment {
+    pub(super) fn for_device(mut self, token: &str, device: &str) -> Self {
+        self.validity.device = EnrollmentDevice::Fixture(Some((token.into(), device.into())));
+        self
+    }
+
     pub(crate) fn new_for_test(
         epoch: [u8; 32],
         key: BindingKey,
@@ -122,8 +143,10 @@ impl VerifiedEnrollment {
         Self {
             validity: EnrollmentValidity {
                 epoch,
+                operation: BindingAction::Enroll,
+                device: EnrollmentDevice::Fixture(None),
                 deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
-                retired: tokio_util::sync::CancellationToken::new(),
+                link: EnrollmentLink::fixture(),
             },
             key,
             operator_id,
@@ -182,10 +205,45 @@ pub(super) fn active_binding(conn: &Connection, key: &BindingKey) -> Result<Bind
     .ok_or(BindingError::Stale)
 }
 
+pub(crate) enum EnrollmentDevice {
+    Paired(PairedEnrollmentDevice),
+    #[cfg(test)]
+    Fixture(Option<(String, String)>),
+}
+
+pub(crate) struct PairedEnrollmentDevice {
+    token: String,
+    device: String,
+    account: ActiveUser,
+}
+
+impl EnrollmentDevice {
+    fn require_operator(&self, conn: &Connection, operator: &str) -> Result<(), BindingError> {
+        let (token, device) = match self {
+            Self::Paired(paired) => {
+                if paired.account.id != operator || !paired.account.current(conn) {
+                    return Err(BindingError::Stale);
+                }
+                (&paired.token, &paired.device)
+            }
+            #[cfg(test)]
+            Self::Fixture(Some((token, device))) => (token, device),
+            #[cfg(test)]
+            Self::Fixture(None) => return Ok(()),
+        };
+        match super::tokens::active_device_principal_on(conn, token, device)? {
+            Some((user, UserRole::Admin, _)) if user == operator => Ok(()),
+            _ => Err(BindingError::Unauthorized),
+        }
+    }
+}
+
 pub(crate) struct EnrollmentValidity {
+    pub(crate) operation: BindingAction,
+    pub(crate) device: EnrollmentDevice,
     pub(crate) epoch: [u8; 32],
     pub(crate) deadline: std::time::Instant,
-    pub(crate) retired: tokio_util::sync::CancellationToken,
+    pub(crate) link: EnrollmentLink,
 }
 
 fn current_epoch(conn: &Connection) -> Result<[u8; 32], BindingError> {
@@ -197,9 +255,79 @@ fn current_epoch(conn: &Connection) -> Result<[u8; 32], BindingError> {
 }
 
 impl SecurityStore {
+    pub(crate) fn authenticate_enrollment_device(
+        self: &Arc<Self>,
+        credential: &str,
+    ) -> Result<(EnrollmentDevice, String), BindingError> {
+        let row = DeviceTokenManager::new(Arc::clone(self))
+            .validate_device_token(credential)
+            .map_err(|_| BindingError::Unauthorized)?
+            .ok_or(BindingError::Unauthorized)?;
+        let (operator, _) = self
+            .active_device_principal(&row.token_id, &row.device_id)?
+            .ok_or(BindingError::Unauthorized)?;
+        let account = self
+            .capture_active_user(&operator)
+            .filter(|account| account.role == UserRole::Admin)
+            .ok_or(BindingError::Unauthorized)?;
+        let device = EnrollmentDevice::Paired(PairedEnrollmentDevice {
+            token: row.token_id,
+            device: row.device_id,
+            account,
+        });
+        self.check_enrollment_device(&device, &operator)?;
+        Ok((device, operator))
+    }
+
+    pub(crate) fn check_enrollment_device(
+        &self,
+        device: &EnrollmentDevice,
+        operator: &str,
+    ) -> Result<(), BindingError> {
+        let conn = self.conn.lock().map_err(|_| BindingError::Stale)?;
+        device.require_operator(&conn, operator)
+    }
+
+    #[cfg(test)]
     pub(crate) fn enrollment_epoch(&self) -> Result<[u8; 32], BindingError> {
         let conn = self.conn.lock().map_err(|_| BindingError::Stale)?;
         current_epoch(&conn)
+    }
+
+    pub(crate) fn begin_enrollment(
+        &self,
+        key: &BindingKey,
+        actor: &str,
+        device: &EnrollmentDevice,
+        operation: BindingAction,
+        os_account: &str,
+    ) -> Result<[u8; 32], BindingError> {
+        let mut conn = self.conn.lock().map_err(|_| BindingError::Stale)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        device.require_operator(&tx, actor)?;
+        require_enrollment_users(&tx, actor, &key.requester)?;
+        if operation != BindingAction::Enroll {
+            matching_binding(&tx, key, actor, os_account, operation)?;
+            return current_epoch(&tx);
+        }
+        let (kind, target, account) = key.purpose.scope_columns();
+        let occupied: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM shell_operator_bindings WHERE installation = ?1
+             AND requester_id = ?2 AND purpose_kind = ?3 AND target = ?4 AND account = ?5
+             AND revoked_at_ms IS NULL)",
+            params![
+                key.installation.as_slice(),
+                key.requester,
+                kind,
+                target,
+                account
+            ],
+            |row| row.get(0),
+        )?;
+        if occupied {
+            return Err(BindingError::Occupied);
+        }
+        current_epoch(&tx)
     }
 
     pub fn enroll_operator(&self, proof: VerifiedEnrollment) -> Result<Binding, BindingError> {
@@ -209,6 +337,9 @@ impl SecurityStore {
             operator_id,
             os_account_incarnation,
         } = proof;
+        if validity.operation != BindingAction::Enroll {
+            return Err(BindingError::Unauthorized);
+        }
         let scopes = match &mut key.purpose {
             Purpose::Login { scopes, .. } => {
                 scopes.sort_unstable();
@@ -222,15 +353,8 @@ impl SecurityStore {
 
         let mut conn = self.conn.lock().unwrap_or_else(|err| err.into_inner());
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        require_active_operator(&tx, &operator_id)?;
-        let requester_active: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM users WHERE user_id = ?1 AND status = ?2)",
-            params![key.requester, UserStatus::Active.as_str()],
-            |row| row.get(0),
-        )?;
-        if !requester_active {
-            return Err(BindingError::Unauthorized);
-        }
+        require_enrollment_users(&tx, &operator_id, &key.requester)?;
+        validity.check(&tx, &operator_id)?;
 
         let created_at_ms = current_timestamp_ms();
         let generation = tx
@@ -257,14 +381,7 @@ impl SecurityStore {
             )
             .optional()?
             .ok_or(BindingError::Occupied)?;
-        // A revocation or role change invalidates all outstanding enrollment challenges.
-        if current_epoch(&tx)? != validity.epoch
-            || validity.retired.is_cancelled()
-            || std::time::Instant::now() >= validity.deadline
-        {
-            return Err(BindingError::Stale);
-        }
-        tx.commit()?;
+        validity.commit(tx, &operator_id)?;
         Ok(Binding {
             key,
             operator_id,
@@ -274,6 +391,38 @@ impl SecurityStore {
         })
     }
 
+    pub(crate) fn manage_operator(
+        &self,
+        proof: VerifiedEnrollment,
+    ) -> Result<Binding, BindingError> {
+        let VerifiedEnrollment {
+            validity,
+            key,
+            operator_id,
+            os_account_incarnation,
+        } = proof;
+        if validity.operation == BindingAction::Enroll {
+            return Err(BindingError::Unauthorized);
+        }
+        let mut conn = self.conn.lock().map_err(|_| BindingError::Stale)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        require_enrollment_users(&tx, &operator_id, &key.requester)?;
+        validity.check(&tx, &operator_id)?;
+        let binding = matching_binding(
+            &tx,
+            &key,
+            &operator_id,
+            &os_account_incarnation,
+            validity.operation,
+        )?;
+        if matches!(validity.operation, BindingAction::Revoke { .. }) {
+            retire_binding(&tx, binding.generation)?;
+        }
+        validity.commit(tx, &operator_id)?;
+        Ok(binding)
+    }
+
+    #[cfg(test)]
     pub fn revoke_operator(
         &self,
         key: &BindingKey,
@@ -297,13 +446,86 @@ impl SecurityStore {
         if owner != actor {
             return Err(BindingError::Unauthorized);
         }
-        tx.execute(
-            "UPDATE shell_operator_bindings SET revoked_at_ms = ?2 WHERE generation = ?1",
-            params![generation, current_timestamp_ms()],
-        )?;
+        retire_binding(&tx, generation)?;
         tx.commit()?;
         Ok(())
     }
+}
+
+impl EnrollmentValidity {
+    fn check(&self, conn: &Connection, actor: &str) -> Result<(), BindingError> {
+        self.device.require_operator(conn, actor)?;
+        if current_epoch(conn)? != self.epoch
+            || self.link.is_retired()
+            || std::time::Instant::now() >= self.deadline
+        {
+            return Err(BindingError::Stale);
+        }
+        Ok(())
+    }
+
+    fn commit(&self, tx: Transaction<'_>, actor: &str) -> Result<(), BindingError> {
+        let mut tx = Some(tx);
+        let mut result = Err(BindingError::Stale);
+        self.link.try_with_current(&mut || {
+            let Some(tx) = tx.take() else {
+                return false;
+            };
+            result = (|| {
+                // Recheck the credential after the final live peer observation.
+                // The writer transaction keeps user and device changes out through commit.
+                self.device.require_operator(&tx, actor)?;
+                if self.link.is_retired() || std::time::Instant::now() >= self.deadline {
+                    return Err(BindingError::Stale);
+                }
+                tx.commit()?;
+                Ok(())
+            })();
+            result.is_ok()
+        });
+        result
+    }
+}
+
+fn matching_binding(
+    conn: &Connection,
+    key: &BindingKey,
+    actor: &str,
+    account: &str,
+    operation: BindingAction,
+) -> Result<Binding, BindingError> {
+    let binding = active_binding(conn, key)?;
+    if binding.operator_id != actor || binding.os_account_incarnation != account {
+        return Err(BindingError::Unauthorized);
+    }
+    if let BindingAction::Revoke { binding_generation } = operation {
+        if binding.generation != binding_generation.get() {
+            return Err(BindingError::Stale);
+        }
+    }
+    Ok(binding)
+}
+
+fn retire_binding(conn: &Connection, generation: u64) -> Result<(), BindingError> {
+    let changed = conn.execute(
+        "UPDATE shell_operator_bindings SET revoked_at_ms = ?2 WHERE generation = ?1 AND revoked_at_ms IS NULL",
+        params![generation, current_timestamp_ms()],
+    )?;
+    (changed == 1).then_some(()).ok_or(BindingError::Stale)
+}
+
+fn require_enrollment_users(
+    conn: &Connection,
+    actor: &str,
+    requester: &str,
+) -> Result<(), BindingError> {
+    require_active_operator(conn, actor)?;
+    let active: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE user_id = ?1 AND status = ?2)",
+        params![requester, UserStatus::Active.as_str()],
+        |row| row.get(0),
+    )?;
+    active.then_some(()).ok_or(BindingError::Unauthorized)
 }
 
 fn require_active_operator(conn: &Connection, actor: &str) -> Result<(), BindingError> {
@@ -316,4 +538,82 @@ fn require_active_operator(conn: &Connection, actor: &str) -> Result<(), Binding
         return Err(BindingError::Unauthorized);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::Digest;
+    use std::sync::Arc;
+
+    fn paired_store(role: UserRole) -> Arc<SecurityStore> {
+        let store = Arc::new(SecurityStore::in_memory().unwrap());
+        store.create_user("operator", "Operator", role).unwrap();
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute("INSERT INTO devices (device_id, device_name, device_type, public_key, fingerprint, created_at, approved_at, user_id) VALUES ('d','local','panel',x'00','f',0,0,'operator')", []).unwrap();
+        }
+        store
+            .issue_device_token(
+                "t",
+                "d",
+                &hex::encode(sha2::Sha256::digest(b"local-device-secret")),
+                "operator",
+                &[],
+                current_timestamp_ms() + 60_000,
+            )
+            .unwrap();
+        store
+    }
+
+    #[test]
+    fn local_enrollment_admits_only_an_actual_active_admin_credential() {
+        let store = paired_store(UserRole::Admin);
+        assert!(matches!(
+            store.authenticate_enrollment_device("t"),
+            Err(BindingError::Unauthorized)
+        ));
+        assert!(matches!(
+            paired_store(UserRole::Member).authenticate_enrollment_device("local-device-secret"),
+            Err(BindingError::Unauthorized)
+        ));
+        assert!(store
+            .authenticate_enrollment_device("local-device-secret")
+            .is_ok());
+        assert!(store.revoke_device_token("t").unwrap());
+        assert!(matches!(
+            store.authenticate_enrollment_device("local-device-secret"),
+            Err(BindingError::Unauthorized)
+        ));
+    }
+
+    #[test]
+    fn local_enrollment_device_is_fenced_by_the_captured_account_revision() {
+        let store = paired_store(UserRole::Admin);
+        let (device, operator) = store
+            .authenticate_enrollment_device("local-device-secret")
+            .unwrap();
+        assert_eq!(operator, "operator");
+        store
+            .update_user("operator", Some("Renamed"), None, None)
+            .unwrap();
+        assert!(device
+            .require_operator(&store.conn.lock().unwrap(), "operator")
+            .is_ok());
+        store
+            .update_user("operator", None, Some(UserRole::Member), None)
+            .unwrap();
+        store
+            .update_user("operator", None, Some(UserRole::Admin), None)
+            .unwrap();
+        assert!(device
+            .require_operator(&store.conn.lock().unwrap(), "operator")
+            .is_err());
+        let (refreshed, _) = store
+            .authenticate_enrollment_device("local-device-secret")
+            .unwrap();
+        assert!(refreshed
+            .require_operator(&store.conn.lock().unwrap(), "operator")
+            .is_ok());
+    }
 }

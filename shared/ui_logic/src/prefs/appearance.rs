@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
+use super::config::{validate_family, validate_points, TextSize};
 use crate::transcript::SemanticColor;
 
 /// Which colour scheme the Panel shows. `System` follows the OS natively.
@@ -73,6 +74,8 @@ pub enum Backdrop {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AltitudeColors {
     pub name: &'static str,
+    /// First legible ground opacity plus rounding margin, checked against the palette.
+    pub veil: u8,
     pub height: &'static str,
     pub stops: [&'static str; 4],
     pub pane: &'static str,
@@ -96,6 +99,7 @@ impl LightAltitude {
         match self {
             Self::Sunrise => &AltitudeColors {
                 name: "Sunrise",
+                veil: 163,
                 height: "0 m",
                 stops: ["#FEE2CE", "#FDD2C7", "#FCA3A4", "#E78DA5"],
                 pane: LIGHT_PANE,
@@ -106,6 +110,7 @@ impl LightAltitude {
             },
             Self::CloudLine => &AltitudeColors {
                 name: "Cloud Line",
+                veil: 159,
                 height: "2 km",
                 stops: ["#B7E3FB", "#ABE0FD", "#B7CAFA", "#E4C3EA"],
                 pane: LIGHT_PANE,
@@ -116,6 +121,7 @@ impl LightAltitude {
             },
             Self::Cruising => &AltitudeColors {
                 name: "Cruising",
+                veil: 165,
                 height: "11 km",
                 stops: ["#64C5FC", "#59BEFD", "#4B9EF4", "#3A86EB"],
                 pane: LIGHT_PANE,
@@ -144,6 +150,7 @@ impl DarkAltitude {
         match self {
             Self::Stratosphere => &AltitudeColors {
                 name: "Stratosphere",
+                veil: 168,
                 height: "50 km",
                 stops: ["#6F96F0", "#628DEC", "#626ACE", "#4854B7"],
                 pane: "#1E244F",
@@ -154,6 +161,7 @@ impl DarkAltitude {
             },
             Self::KarmanLine => &AltitudeColors {
                 name: "Kármán Line",
+                veil: 144,
                 height: "100 km",
                 stops: ["#21569E", "#174A8D", "#123E82", "#0D306F"],
                 pane: "#081733",
@@ -164,6 +172,7 @@ impl DarkAltitude {
             },
             Self::LowOrbit => &AltitudeColors {
                 name: "Low Orbit",
+                veil: 140,
                 height: "400 km",
                 stops: ["#1C458E", "#113B7D", "#102C6A", "#0E235E"],
                 pane: "#08122D",
@@ -174,6 +183,7 @@ impl DarkAltitude {
             },
             Self::Pleiades => &AltitudeColors {
                 name: "Pleiades",
+                veil: 133,
                 height: "444 ly",
                 stops: ["#443784", "#322B71", "#252266", "#1C1B5A"],
                 pane: "#0E0F2C",
@@ -184,6 +194,7 @@ impl DarkAltitude {
             },
             Self::OrionNebula => &AltitudeColors {
                 name: "Orion Nebula",
+                veil: 137,
                 height: "1,344 ly",
                 stops: ["#5C3976", "#4E2F6A", "#2A1E56", "#1D164D"],
                 pane: "#0E0D27",
@@ -194,6 +205,7 @@ impl DarkAltitude {
             },
             Self::Andromeda => &AltitudeColors {
                 name: "Andromeda",
+                veil: 117,
                 height: "2.5 Mly",
                 stops: ["#283167", "#19234F", "#0A1845", "#061242"],
                 pane: "#050B22",
@@ -204,6 +216,7 @@ impl DarkAltitude {
             },
             Self::EdgeOfLight => &AltitudeColors {
                 name: "Edge of Light",
+                veil: 44,
                 height: "13.8 Bly",
                 stops: ["#0D1D46", "#051333", "#02102F", "#000B29"],
                 pane: "#030919",
@@ -378,7 +391,7 @@ pub enum PixelCompanion {
 ///
 /// Reading goes through [`StoredAppearance`], which also accepts round two's
 /// `mode` / `material` / `accent` fields under the same storage version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", from = "StoredAppearance")]
 pub struct Appearance {
     pub scheme: Scheme,
@@ -386,9 +399,38 @@ pub struct Appearance {
     pub dark: DarkAltitude,
     pub translucency: Translucency,
     pub font_scale: FontScale,
+    /// Legacy `default` follows the OS. Only an explicit 100% needs this bit.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub font_scale_explicit: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<u8>,
     pub roundness: Roundness,
     pub density: Density,
     pub pixel_companion: PixelCompanion,
+}
+
+impl Appearance {
+    #[must_use]
+    pub fn text_size(&self) -> TextSize {
+        match self.font_size {
+            Some(points) => TextSize::Points(points),
+            None if self.font_scale_explicit || self.font_scale != FontScale::Default => {
+                TextSize::Scale(self.font_scale)
+            }
+            None => TextSize::System,
+        }
+    }
+
+    pub(super) fn set_text_size(&mut self, size: TextSize) {
+        self.font_scale_explicit = size == TextSize::Scale(FontScale::Default);
+        (self.font_size, self.font_scale) = match size {
+            TextSize::System => (None, FontScale::Default),
+            TextSize::Scale(scale) => (None, scale),
+            TextSize::Points(points) => (Some(points), FontScale::Default),
+        };
+    }
 }
 
 /// Every field an `appearance` object has ever carried. New fields win over
@@ -408,6 +450,12 @@ struct StoredAppearance {
     translucency: Option<Translucency>,
     #[serde(deserialize_with = "super::lenient")]
     font_scale: Option<FontScale>,
+    #[serde(deserialize_with = "super::lenient")]
+    font_scale_explicit: Option<bool>,
+    #[serde(deserialize_with = "super::lenient")]
+    font_family: Option<String>,
+    #[serde(deserialize_with = "super::lenient")]
+    font_size: Option<u8>,
     #[serde(deserialize_with = "super::lenient")]
     roundness: Option<Roundness>,
     #[serde(deserialize_with = "super::lenient")]
@@ -440,7 +488,7 @@ impl From<StoredAppearance> for Appearance {
         } else {
             DarkAltitude::default()
         };
-        Self {
+        let mut appearance = Self {
             scheme: stored.scheme.unwrap_or(legacy_scheme),
             light: stored.light.unwrap_or_default(),
             dark: stored.dark.unwrap_or(legacy_dark),
@@ -448,11 +496,26 @@ impl From<StoredAppearance> for Appearance {
                 .translucency
                 .or(legacy_translucency)
                 .unwrap_or_default(),
-            font_scale: stored.font_scale.unwrap_or_default(),
+            font_family: stored
+                .font_family
+                .filter(|name| validate_family(name).is_ok()),
             roundness: stored.roundness.unwrap_or_default(),
             density: stored.density.unwrap_or_default(),
             pixel_companion: stored.pixel_companion.unwrap_or_default(),
-        }
+            ..Self::default()
+        };
+        let size = match stored.font_size.filter(|n| validate_points(*n).is_ok()) {
+            Some(points) => TextSize::Points(points),
+            None => match stored.font_scale {
+                Some(FontScale::Default) if stored.font_scale_explicit != Some(true) => {
+                    TextSize::System
+                }
+                Some(scale) => TextSize::Scale(scale),
+                None => TextSize::System,
+            },
+        };
+        appearance.set_text_size(size);
+        appearance
     }
 }
 
@@ -508,6 +571,7 @@ impl Rgb {
         self.mix(top, f32::from(alpha) / 255.0)
     }
 
+    #[cfg(test)]
     fn channels(self) -> [f64; 3] {
         self.0.map(f64::from)
     }
@@ -522,55 +586,8 @@ impl Rgb {
     }
 }
 
-/// WCAG relative luminance of sRGB channels 0..=255.
-fn luminance(channels: [f64; 3]) -> f64 {
-    let linear = |value: f64| {
-        let value = value / 255.0;
-        if value <= 0.040_45 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * linear(channels[0]) + 0.7152 * linear(channels[1]) + 0.0722 * linear(channels[2])
-}
-
-/// WCAG contrast ratio between two opaque colours.
-fn contrast(first: [f64; 3], second: [f64; 3]) -> f64 {
-    let (first, second) = (luminance(first), luminance(second));
-    (first.max(second) + 0.05) / (first.min(second) + 0.05)
-}
-
-/// Text needs 4.5 : 1, secondary text too: captions are 11 px, not large
-/// text. The accent marks controls and icons, which need 3 : 1.
-const TEXT_CONTRAST: f64 = 4.5;
-const ACCENT_CONTRAST: f64 = 3.0;
-/// Headroom above the lowest legible veil, for rounding in the renderer.
-const VEIL_MARGIN: u8 = 0x0C;
-
-/// The alpha of the veil over the ground: the lightest wash of the pane colour
-/// that keeps every text role legible over every altitude stop, so vivid
-/// altitudes get more veil and deep ones show their gradient nearly bare.
-/// Never more opaque than the pane, so the floating main pane stays in front.
 fn veil_alpha(colors: &AltitudeColors, pane_alpha: u8) -> u8 {
-    let pane = Rgb::parse(colors.pane);
-    let roles = [
-        (Rgb::parse(colors.foreground), TEXT_CONTRAST),
-        (Rgb::parse(colors.muted_foreground), TEXT_CONTRAST),
-        (Rgb::parse(colors.primary), ACCENT_CONTRAST),
-    ];
-    let legible = |alpha: u8| {
-        colors.stops.iter().all(|stop| {
-            let shown = Rgb::parse(stop).under(pane, alpha).channels();
-            roles
-                .iter()
-                .all(|(text, minimum)| contrast(text.channels(), shown) >= *minimum)
-        })
-    };
-    let lowest = (0..=pane_alpha)
-        .find(|&alpha| legible(alpha))
-        .unwrap_or(pane_alpha);
-    lowest.saturating_add(VEIL_MARGIN).min(pane_alpha)
+    colors.veil.min(pane_alpha)
 }
 
 /// NSH default corner radius, in rem. Roundness multiplies it.
@@ -584,9 +601,13 @@ const BASE_RADIUS_REM: f32 = 0.625;
 pub fn theme_tokens(appearance: &Appearance, backdrop: Backdrop) -> Value {
     let radius = BASE_RADIUS_REM * appearance.roundness.factor();
     let translucency = appearance.translucency;
+    let mut theme = json!({"radius":format!("{radius}rem")});
+    if let Some(family) = &appearance.font_family {
+        theme["font-sans"] = json!(family);
+    }
     json!({
         "cssVars": {
-            "theme": { "radius": format!("{radius}rem") },
+            "theme": theme,
             "light": scheme_tokens(appearance.light.colors(), false, translucency, backdrop),
             "dark": scheme_tokens(appearance.dark.colors(), true, translucency, backdrop),
         }
@@ -710,6 +731,57 @@ fn scheme_tokens(
 mod tests {
     use super::*;
 
+    /// WCAG relative luminance of sRGB channels 0..=255.
+    fn luminance(channels: [f64; 3]) -> f64 {
+        let linear = |value: f64| {
+            let value = value / 255.0;
+            if value <= 0.040_45 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(channels[0]) + 0.7152 * linear(channels[1]) + 0.0722 * linear(channels[2])
+    }
+
+    /// WCAG contrast ratio between two opaque colours.
+    fn contrast(first: [f64; 3], second: [f64; 3]) -> f64 {
+        let (first, second) = (luminance(first), luminance(second));
+        (first.max(second) + 0.05) / (first.min(second) + 0.05)
+    }
+
+    /// Text needs 4.5 : 1, secondary text too: captions are 11 px, not large
+    /// text. The accent marks controls and icons, which need 3 : 1.
+    const TEXT_CONTRAST: f64 = 4.5;
+    const ACCENT_CONTRAST: f64 = 3.0;
+    /// Headroom above the lowest legible veil, for rounding in the renderer.
+    const VEIL_MARGIN: u8 = 0x0C;
+
+    /// The alpha of the veil over the ground: the lightest wash of the pane colour
+    /// that keeps every text role legible over every altitude stop, so vivid
+    /// altitudes get more veil and deep ones show their gradient nearly bare.
+    /// Never more opaque than the pane, so the floating main pane stays in front.
+    fn reference_veil_alpha(colors: &AltitudeColors, pane_alpha: u8) -> u8 {
+        let pane = Rgb::parse(colors.pane);
+        let roles = [
+            (Rgb::parse(colors.foreground), TEXT_CONTRAST),
+            (Rgb::parse(colors.muted_foreground), TEXT_CONTRAST),
+            (Rgb::parse(colors.primary), ACCENT_CONTRAST),
+        ];
+        let legible = |alpha: u8| {
+            colors.stops.iter().all(|stop| {
+                let shown = Rgb::parse(stop).under(pane, alpha).channels();
+                roles
+                    .iter()
+                    .all(|(text, minimum)| contrast(text.channels(), shown) >= *minimum)
+            })
+        };
+        let lowest = (0..=pane_alpha)
+            .find(|&alpha| legible(alpha))
+            .unwrap_or(pane_alpha);
+        lowest.saturating_add(VEIL_MARGIN).min(pane_alpha)
+    }
+
     const TRANSLUCENCIES: [Translucency; 3] = [
         Translucency::Solid,
         Translucency::Frosted,
@@ -825,6 +897,22 @@ mod tests {
     }
 
     #[test]
+    fn palette_veils_match_the_contrast_search() {
+        let mut failures = Vec::new();
+        for colors in LightAltitude::ALL
+            .map(LightAltitude::colors)
+            .into_iter()
+            .chain(DarkAltitude::ALL.map(DarkAltitude::colors))
+        {
+            let required = reference_veil_alpha(colors, u8::MAX);
+            if colors.veil != required {
+                failures.push((colors.name, required));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
     fn the_veil_stays_under_the_pane_and_thins_on_deep_altitudes() {
         let altitudes = LightAltitude::ALL
             .iter()
@@ -834,6 +922,12 @@ mod tests {
             for translucency in TRANSLUCENCIES {
                 for backdrop in BACKDROPS {
                     let pane = translucency.pane_alpha(backdrop);
+                    assert_eq!(
+                        veil_alpha(colors, pane),
+                        reference_veil_alpha(colors, pane),
+                        "{}",
+                        colors.name
+                    );
                     assert!(veil_alpha(colors, pane) <= pane, "{}", colors.name);
                 }
             }
@@ -906,6 +1000,21 @@ mod tests {
         assert_eq!(vars["dark"]["ground-4"], shown(edge, "#000B29"));
         assert_eq!(vars["light"]["primary"], "#AF5570");
         assert_eq!(vars["dark"]["primary"], "#5E7FC9");
+    }
+
+    #[test]
+    fn custom_family_overrides_only_sans() {
+        let mut a = Appearance {
+            font_family: Some("Noto Sans CJK SC".into()),
+            ..Default::default()
+        };
+        let tokens = theme_tokens(&a, Backdrop::Blurred);
+        assert_eq!(tokens["cssVars"]["theme"]["font-sans"], "Noto Sans CJK SC");
+        assert!(tokens["cssVars"]["theme"].get("font-mono").is_none());
+        a.font_family = None;
+        assert!(theme_tokens(&a, Backdrop::Blurred)["cssVars"]["theme"]
+            .get("font-sans")
+            .is_none());
     }
 
     #[test]

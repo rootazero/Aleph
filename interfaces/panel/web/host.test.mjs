@@ -739,6 +739,81 @@ test("font_scale_sets_the_root_size_and_reports", async () => {
   assert.equal(reports, 2);
 });
 
+function fontPage() {
+  const { player, env } = harness();
+  const rules = [];
+  const root = { style: { fontSize: "" } };
+  env.document = {
+    documentElement: root,
+    head: { append: (style) => rules.push(style) },
+    createElement: (tag) => {
+      assert.equal(tag, "style");
+      return { textContent: "", remove() { rules.splice(rules.indexOf(this), 1); } };
+    },
+  };
+  const reports = [];
+  player.environmentChanged = () => reports.push(root.style.fontSize);
+  return { player, env, root, reports, rules };
+}
+
+test("font settings preserve point units and independently reset family and size", async () => {
+  const { player, env, root, reports, rules } = fontPage();
+  const host = await createHost(player, env);
+  const apply = (family, points, factor = null) => host.call("aleph.fontScale", { family, points, factor });
+  env.getComputedStyle = () => ({ fontSize: "21.3333px" });
+  assert.deepEqual(await apply("思源 黑体", 15), { factor: 1.33, family: "unverified", size: "applied" });
+  assert.equal(root.style.fontSize, "calc(15pt * 16 / 15)");
+  assert.match(rules[0].textContent, /"思源 黑体"/);
+  assert.match(rules[0].textContent, /15pt/);
+  assert.match(rules[0].textContent, /textarea/);
+  assert.doesNotMatch(rules[0].textContent, /!important/);
+
+  await apply(null, 72);
+  assert.equal(rules.length, 1);
+  assert.match(rules[0].textContent, /72pt/);
+  assert.doesNotMatch(rules[0].textContent, /font-family/);
+  await apply("Noto Sans", null, 1.25);
+  assert.equal(root.style.fontSize, "20px");
+  assert.match(rules[0].textContent, /"Noto Sans"/);
+  assert.match(rules[0].textContent, /font-size: inherit/);
+  assert.doesNotMatch(rules[0].textContent, /72pt/);
+  await apply("monospace", null);
+  assert.equal(root.style.fontSize, "");
+  assert.match(rules[0].textContent, /font-family: monospace,/);
+  assert.doesNotMatch(rules[0].textContent, /font-size/);
+  env.getComputedStyle = () => ({ fontSize: "18px" });
+  assert.deepEqual(await apply(null, null), { factor: 1.13, family: "inherited", size: "inherited" });
+  assert.equal(root.style.fontSize, "");
+  assert.equal(rules.length, 0);
+  assert.equal(reports.length, 5);
+});
+
+test("font settings reject invalid fields without replacing the last rendering", async () => {
+  const { player, env, root, reports, rules } = fontPage();
+  const host = await createHost(player, env);
+  const valid = { family: "Noto Sans", points: 6, factor: null };
+  await host.call("aleph.fontScale", valid);
+  const size = root.style.fontSize;
+  const css = rules[0].textContent;
+  for (const change of [
+    { points: 5 }, { points: 73 }, { points: 12.5 }, { points: "13" }, { points: NaN },
+    { points: null, factor: 4 }, { factor: 1.25 }, { factor: "large" }, { family: 123 }, { family: "  " },
+    { family: "invalid\nname" }, { family: "x\"; } body { color: red" },
+  ]) {
+    await assert.rejects(host.call("aleph.fontScale", { ...valid, ...change }), /font/);
+    assert.equal(root.style.fontSize, size);
+    assert.equal(rules[0].textContent, css);
+  }
+  assert.equal(reports.length, 1);
+});
+
+test("Web exposes no desktop update status or installation", async () => {
+  const { player, env } = harness();
+  const host = await createHost(player, env);
+  assert.throws(() => host.call("aleph.updateStatus", null), /no host function/);
+  assert.throws(() => host.call("aleph.updateInstall", { revision: 7 }), /no host function/);
+});
+
 test("font_scale_without_a_page_is_unsupported", async () => {
   const { player, env } = harness();
   const host = await createHost(player, env);

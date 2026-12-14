@@ -13,8 +13,11 @@ use crate::sandbox::{
     shell_lifecycle::ShellEffectDenied as Denied, ExecutionPolicy, ShellWorkspace,
 };
 use aleph_sandbox_provider_ipc::{git_workspace::WorkspaceIdentity, packet};
+#[cfg(any(test, not(unix)))]
 use std::pin::Pin;
+#[cfg(any(test, not(unix)))]
 use std::task::{Context, Poll, Waker};
+#[cfg(any(test, not(unix)))]
 use tokio::io::AsyncWrite;
 
 pub struct GitLaunch {
@@ -33,6 +36,7 @@ pub(crate) struct GitJob {
     input: AtomicPipe,
 }
 
+#[cfg(any(test, not(unix)))]
 fn submit(wire: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> Result<(), Denied> {
     let mut cx = Context::from_waker(Waker::noop());
     match Pin::new(wire).poll_write(&mut cx, bytes) {
@@ -53,11 +57,41 @@ impl Connection {
         Ok(jobs)
     }
 
-    fn submit_packet(&self, wire: &mut Wire, bytes: &[u8]) -> Result<(), Denied> {
+    fn git_job_guard(
+        &self,
+        id: ExecutionId,
+    ) -> Result<std::sync::MutexGuard<'_, HashMap<ExecutionId, JobRoute>>, Denied> {
+        let jobs = self.live_git_jobs()?;
+        if !jobs.contains_key(&id) {
+            return Err(Denied::ReaderGone);
+        }
+        Ok(jobs)
+    }
+
+    pub(super) fn submit_packet(&self, wire: &mut Wire, bytes: &[u8]) -> Result<(), Denied> {
         if self.closed.is_cancelled() {
             return Err(Denied::Stale);
         }
+        #[cfg(not(unix))]
         let result = submit(&mut wire.stdin, bytes);
+        // Descriptors have already been handed off. Tokio may still report
+        // Pending for an empty pipe until the reactor observes writability.
+        #[cfg(unix)]
+        let result = {
+            use std::os::fd::AsRawFd;
+            // SAFETY: the exclusive Wire owns a nonblocking pipe, and bytes
+            // remains valid for this single synchronous system call.
+            let written =
+                unsafe { libc::write(wire.stdin.as_raw_fd(), bytes.as_ptr().cast(), bytes.len()) };
+            if written == bytes.len() as isize {
+                Ok(())
+            } else if written < 0 && io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock
+            {
+                Err(Denied::Backpressure)
+            } else {
+                Err(Denied::ReaderGone)
+            }
+        };
         if result == Err(Denied::ReaderGone) {
             // The next packet must never follow an uncertain or partial frame.
             self.closed.cancel();
@@ -185,6 +219,12 @@ impl GitLaunch {
             max_output_bytes: 65536,
         })
         .map_err(|_| Denied::TooLarge)?;
+        #[cfg(unix)]
+        wire.check_packet(bytes.len()).map_err(|e| match e.kind() {
+            io::ErrorKind::WouldBlock => Denied::Backpressure,
+            io::ErrorKind::InvalidInput => Denied::TooLarge,
+            _ => Denied::ReaderGone,
+        })?;
         // A launcher PID does not prove the sandbox initialized or Git started.
         // Commit the reserved null OID under the same guards as launch, before
         // the provider receives either descriptor. Never expose this exchange.
@@ -245,6 +285,7 @@ impl GitLaunch {
                 id,
                 events: rx,
                 connection: c.clone(),
+                _spawn: None,
                 pending_ack: None,
                 finished: false,
             },
@@ -255,24 +296,24 @@ impl GitLaunch {
 }
 
 impl GitJob {
-    pub(crate) fn send(&mut self, bytes: Option<Vec<u8>>) -> Result<GitSubmission, Denied> {
-        let id = self.job.id;
-        let c = &self.job.connection;
-        let jobs = c.live_git_jobs()?;
-        let owner = self
-            .provider
-            .owner
-            .state
-            .try_lock()
-            .map_err(|_| Denied::Busy)?;
-        self.provider.admitted(&owner).map_err(|_| Denied::Stale)?;
-        self.provider
-            .handle()
-            .acquire_call(id.generation)
+    fn guard<'a>(job: &'a Job, provider: &'a SandboxProvider) -> Result<impl Sized + 'a, Denied> {
+        let jobs = job.connection.git_job_guard(job.id)?;
+        let owner = provider.owner.state.try_lock().map_err(|_| Denied::Busy)?;
+        let current = provider
+            .admitted_connection(&owner)
             .map_err(|_| Denied::Stale)?;
-        if !jobs.contains_key(&id) {
-            return Err(Denied::ReaderGone);
+        if !Arc::ptr_eq(&current, &job.connection) || current.generation != job.id.generation {
+            return Err(Denied::Stale);
         }
+        Ok((owner, jobs))
+    }
+
+    pub(crate) fn approval_guard(&self) -> Result<impl Sized + '_, Denied> {
+        Self::guard(&self.job, &self.provider)
+    }
+
+    pub(crate) fn send(&mut self, bytes: Option<Vec<u8>>) -> Result<GitSubmission, Denied> {
+        let _guard = Self::guard(&self.job, &self.provider)?;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         match self.input.apply(bytes.as_deref())? {
             Delivery::Written(_) | Delivery::Closed => Ok(GitSubmission::Committed),
@@ -498,6 +539,18 @@ mod tests {
             connection.receive_test_event(event).unwrap();
             assert_eq!(ready.await.is_ok(), expected == Some("missing\n"));
         }
+    }
+
+    #[tokio::test]
+    async fn bash_interaction_finished_job_cannot_prompt_on_live_connection() {
+        let (mut job, _requests) = connected_test_job().await;
+        let c = job.connection.clone();
+        let id = job.id;
+        assert!(c.git_job_guard(id).is_ok());
+        c.jobs.lock().unwrap().remove(&id).unwrap();
+        job.finish();
+        assert!(c.live_git_jobs().is_ok());
+        assert!(matches!(c.git_job_guard(id), Err(Denied::ReaderGone)));
     }
 
     #[test]

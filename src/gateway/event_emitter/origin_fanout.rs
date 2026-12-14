@@ -62,6 +62,7 @@ pub struct OriginFanoutEmitter {
     origin_conversation: String,
     derived_origin:
         Option<Option<crate::gateway::channel_registry::binding::ingress::IngressReceipt>>,
+    delivery: Option<crate::event::global_bus::LiveDelivery>,
 }
 
 impl OriginFanoutEmitter {
@@ -79,6 +80,7 @@ impl OriginFanoutEmitter {
             origin_channel: ChannelId::new(origin_channel),
             origin_conversation: origin_conversation.into(),
             derived_origin: None,
+            delivery: crate::event::global_bus::current_delivery(),
         }
     }
 
@@ -115,13 +117,18 @@ impl OriginFanoutEmitter {
 
         for chunk in chunks {
             let msg = OutboundMessage::text(self.origin_conversation.clone(), chunk);
-            let report = match &self.derived_origin {
-                Some(receipt) => {
+            let report = match (&self.delivery, &self.derived_origin) {
+                (Some(delivery), _) => {
+                    self.registry
+                        .send_guarded_reported(&self.origin_channel, msg, delivery)
+                        .await
+                }
+                (None, Some(receipt)) => {
                     self.registry
                         .send_derived_origin_reported(&self.origin_channel, msg, receipt.clone())
                         .await
                 }
-                None => self.registry.send_reported(&self.origin_channel, msg).await,
+                (None, None) => self.registry.send_reported(&self.origin_channel, msg).await,
             };
             if let Err(e) = report.result {
                 let queued =

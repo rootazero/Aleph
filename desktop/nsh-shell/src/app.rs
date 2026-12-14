@@ -7,6 +7,7 @@ use crate::deep_link::{deep_link_action, DeepLink};
 #[cfg(feature = "embedded-core")]
 use crate::local_service::{LocalService, ServerPhase};
 use crate::shell_host::HostSettings;
+use crate::update::offer::{Notice, Offers};
 use crate::update::{self, InstallStep, Updater};
 use crate::{autostart, credentials, launch, menu, panel_bridge};
 use aleph_client::ConnectionTarget;
@@ -20,7 +21,7 @@ use nsh_core::element::desktop::{
 };
 use nsh_core::geometry::Size;
 use nsh_core::notifications::Notification;
-#[cfg(any(feature = "embedded-core", feature = "tsx-panel"))]
+#[cfg(feature = "embedded-core")]
 use nsh_core::prelude::Signal;
 use nsh_core::prelude::{
     background, blocking, cleanup, component, dynamic, element_ref, next_notification_press,
@@ -31,10 +32,12 @@ use nsh_core::prelude::{
 #[cfg(feature = "embedded-core")]
 use nsh_core::prelude::{when, Interactive};
 use nsh_updater::Available;
-use std::cell::{Cell, RefCell};
+#[cfg(feature = "tsx-panel")]
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::io::Write;
 use std::rc::Rc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 // Caption buttons (up to about 138 points on Windows and 136 on Linux), both
@@ -71,9 +74,79 @@ fn injected_script(launch: &launch::Launch, bridge_prefix: &str) -> String {
 
 #[component]
 pub fn App() -> impl IntoElement {
+    shell_window(Vec::new())
+}
+
+/// Mount the native root with selections supplied by the private launcher.
+pub fn app_with_private_enrollment(
+    selections: Vec<crate::shell_operator::NativeEnrollmentSelection>,
+) -> nsh_core::element::Root {
+    use nsh_core::element::{
+        AnyValue, Children, Component, NoEvent, PropError, PropSpec, Props, Root, Scope, Slot,
+        TsTypes,
+    };
+    use std::sync::Arc;
+
+    #[derive(Clone, Default)]
+    struct PrivateProps(Arc<[crate::shell_operator::NativeEnrollmentSelection]>);
+
+    impl PartialEq for PrivateProps {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    impl Props for PrivateProps {
+        // This component has no property that a web or JS host can decode.
+        fn spec(_: &mut TsTypes) -> Vec<PropSpec> {
+            Vec::new()
+        }
+
+        fn initial() -> Self {
+            Self::default()
+        }
+
+        fn set(&mut self, name: &str, _: Option<AnyValue>) -> Result<bool, PropError> {
+            Err(PropError(format!("unknown prop `{name}`")))
+        }
+
+        fn set_slot(&mut self, _: &str, _: Option<Slot>) -> bool {
+            false
+        }
+
+        fn set_children(&mut self, _: Children) -> bool {
+            false
+        }
+    }
+
+    struct PrivateRoot;
+
+    impl Component for PrivateRoot {
+        type Props = PrivateProps;
+        type Event = NoEvent;
+
+        fn view(props: Self::Props, _: Scope<Self::Event>) -> impl IntoElement {
+            shell_window(props.0.to_vec())
+        }
+    }
+
+    let props = PrivateProps(selections.into());
+    Root::new::<PrivateRoot>(move || props.clone())
+        .app_id(crate::shell_host::APP_ID)
+        .url_schemes(["aleph"])
+}
+
+fn shell_window(
+    selections: Vec<crate::shell_operator::NativeEnrollmentSelection>,
+) -> impl IntoElement {
     #[cfg(feature = "packaged-tsx-panel")]
     crate::panel_surface::activate_packaged();
     let launch = launch::current();
+    let selections = if launch.qa.is_none() {
+        selections
+    } else {
+        Vec::new()
+    };
     let restore_bounds = launch
         .qa
         .as_ref()
@@ -92,10 +165,13 @@ pub fn App() -> impl IntoElement {
         .default_size(Size::new(px(1180.0), px(800.0)))
         .restore_bounds(restore_bounds)
         .attributes(attributes)
-        .content(move || window_content(launch.clone()))
+        .content(move || window_content(launch.clone(), selections.clone()))
 }
 
-fn window_content(launch: launch::Launch) -> impl IntoElement {
+fn window_content(
+    launch: launch::Launch,
+    selections: Vec<crate::shell_operator::NativeEnrollmentSelection>,
+) -> impl IntoElement {
     #[cfg(all(feature = "embedded-core", feature = "tsx-panel"))]
     let desktop_ipc = crate::panel_surface::uses_bundled_gateway();
     let switch = Switch {
@@ -234,14 +310,33 @@ fn window_content(launch: launch::Launch) -> impl IntoElement {
         }),
         quit_and_stop: Rc::new(quit_and_stop),
     };
-    set_tray(
-        tray()
-            .icon(nsh_core::prelude::asset!("aleph-tray.png"))
-            .tooltip("Aleph")
-            .menu(commands.tray()),
-    );
-    #[cfg(target_os = "macos")]
-    set_application_menu(commands.menu_bar());
+    let install_menus = move |shell_authority: Option<nsh_core::element::desktop::MenuItem>| {
+        #[cfg(target_os = "macos")]
+        set_application_menu(commands.menu_bar(shell_authority.clone()));
+        set_tray(
+            tray()
+                .icon(nsh_core::prelude::asset!("aleph-tray.png"))
+                .tooltip("Aleph")
+                .menu(commands.tray(shell_authority)),
+        );
+    };
+    if selections.is_empty() {
+        install_menus(None);
+    } else {
+        let revision = signal(0_u64);
+        let refresh = move || {
+            if let Some(value) = revision.try_get() {
+                revision.try_set(value.wrapping_add(1));
+            }
+        };
+        for selection in &selections {
+            selection.watch(refresh);
+        }
+        nsh_core::element::effect(move || {
+            revision.get();
+            install_menus(crate::shell_operator::menu(&selections, refresh));
+        });
+    }
     #[cfg(all(target_os = "macos", feature = "embedded-core"))]
     if launch.qa.is_none() {
         crate::perm_monitor::start(switch.service.clone(), switch.home.clone());
@@ -364,9 +459,10 @@ fn listen_for_intents(show: impl Fn() + 'static, updates: Option<Updates>) {
                     if press == panel_bridge::CHAT_NOTIFICATION {
                         show();
                         panel_bridge::open_chat_in_current_panel();
-                    } else if press == update::NOTIFICATION {
-                        if let Some(updates) = &updates {
-                            updates.install();
+                    } else if let Some(updates) = &updates {
+                        let revision = updates.offers.borrow().notification_revision(&press);
+                        if let Some(revision) = revision {
+                            updates.install(revision);
                         }
                     }
                     next_press = next_notification_press();
@@ -383,18 +479,46 @@ fn listen_for_intents(show: impl Fn() + 'static, updates: Option<Updates>) {
 struct Updates {
     updater: Updater,
     switch: Switch,
-    /// The version the last notification offered.
-    offered: Rc<RefCell<Option<Available>>>,
-    installing: Rc<Cell<bool>>,
+    offers: Rc<RefCell<Offers>>,
+    #[cfg(feature = "tsx-panel")]
+    status: tokio::sync::watch::Sender<serde_json::Value>,
 }
 
 impl Updates {
     fn new(updater: Updater, switch: Switch) -> Self {
-        Self {
+        #[cfg(feature = "tsx-panel")]
+        let (bridge, status, mut requests) = crate::panel_host::UpdateBridge::channel();
+        let updates = Self {
             updater,
             switch,
-            offered: Rc::default(),
-            installing: Rc::default(),
+            offers: Rc::default(),
+            #[cfg(feature = "tsx-panel")]
+            status,
+        };
+        #[cfg(feature = "tsx-panel")]
+        {
+            crate::panel_surface::install_update_bridge(bridge);
+            let window = updates.clone();
+            spawn(async move {
+                while let Some(request) = requests.recv().await {
+                    request.apply(|revision| {
+                        window
+                            .install(revision)
+                            .then(|| window.status.borrow().clone())
+                    });
+                }
+            });
+        }
+        updates
+    }
+
+    fn publish(&self) {
+        #[cfg(feature = "tsx-panel")]
+        {
+            let status = self.offers.borrow().status();
+            if *self.status.borrow() != status {
+                self.status.send_replace(status);
+            }
         }
     }
 
@@ -420,67 +544,57 @@ impl Updates {
     }
 
     async fn run_check(&self, asked: bool) {
+        if !self.offers.borrow_mut().begin_check(asked) {
+            return;
+        }
         let updater = self.updater.clone();
         let result = background(async move { updater.check().await })
             .await
             .unwrap_or_else(|_| Err("the update check stopped".into()));
-        match result {
-            Ok(Some(available)) => {
-                let repeated = self
-                    .offered
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|offered| offered.version == available.version);
-                if asked || !repeated {
-                    notify(
-                        update::NOTIFICATION,
-                        format!("Aleph {} 可以更新", available.version),
-                        "点按此通知以安装并重新启动 Aleph。".into(),
-                    );
-                }
-                *self.offered.borrow_mut() = Some(available);
+        if let Err(error) = &result {
+            eprintln!("update check failed: {error}");
+        }
+        let notice = self.offers.borrow_mut().checked(result);
+        self.publish();
+        match notice {
+            Some(Notice::Offer { id, version }) => notify(
+                &id,
+                format!("Aleph {version} 可以更新"),
+                "点按此通知以安装并重新启动 Aleph。".into(),
+            ),
+            Some(Notice::Current) => notify(
+                update::NOTIFICATION,
+                "Aleph 已是最新版本".into(),
+                format!("当前版本 {}。", self.updater.version()),
+            ),
+            Some(Notice::Error(error)) => {
+                notify(update::NOTIFICATION, "检查更新失败".into(), error)
             }
-            Ok(None) => {
-                if asked {
-                    notify(
-                        update::NOTIFICATION,
-                        "Aleph 已是最新版本".into(),
-                        format!("当前版本 {}。", self.updater.version()),
-                    );
-                }
-            }
-            Err(error) => {
-                eprintln!("update check failed: {error}");
-                if asked {
-                    notify(update::NOTIFICATION, "检查更新失败".into(), error);
-                }
-            }
+            None => {}
         }
     }
 
-    /// Installs the version offered last, then restarts. Pressing the
-    /// notification again while it runs does nothing.
-    fn install(&self) {
-        let Some(available) = self.offered.borrow().clone() else {
-            return;
+    fn install(&self, revision: u32) -> bool {
+        let Some(available) = self.offers.borrow_mut().begin_install(revision) else {
+            return false;
         };
-        if self.installing.replace(true) {
-            return;
-        }
+        self.publish();
         let updates = self.clone();
         spawn(async move {
             if let Err(error) = updates.run_install(available).await {
+                updates.offers.borrow_mut().failed();
+                updates.publish();
                 eprintln!("update failed: {error}");
                 notify(update::NOTIFICATION, "更新失败".into(), error);
             }
-            updates.installing.set(false);
         });
+        true
     }
 
     /// Downloads and verifies while the app and its server keep running;
     /// only the swap itself waits for the server to stop. A failed swap
     /// leaves the installed app as it was and starts the server again.
-    async fn run_install(&self, available: Available) -> Result<(), String> {
+    async fn run_install(&self, available: Arc<Available>) -> Result<(), String> {
         notify(
             update::NOTIFICATION,
             format!("正在更新到 Aleph {}", available.version),

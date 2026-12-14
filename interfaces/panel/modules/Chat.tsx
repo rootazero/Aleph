@@ -45,6 +45,7 @@ import { createExecutionApprovals, ExecutionApprovalList } from "./chat/Executio
 import { ATTACHMENT_LIMIT_ERROR, attachmentsWithinLimit, encodedAttachmentsWithinLimit, createDraftAttachments, type DraftFile, draftAttachmentImage, draftAttachmentName, draftAttachmentPayload, withDesignFeedback } from "./chat/draftAttachments";
 import { pinTrayArtifact, pinTrayDraft, WorkspaceTray } from "./chat/WorkspaceTray";
 import { Questionnaire } from "./chat/Questionnaire";
+import { dispatchAppearanceCommand, isAppearanceCommand } from "./chat/appearanceCommand";
 import { useClarification } from "./chat/clarification";
 import type { Change, DiffSource } from "./chat/Diff";
 import type { Diagram } from "./chat/MessageBody";
@@ -307,7 +308,9 @@ export function Chat(props: {
     return scope && scope.key === sessionKey() ? scope.id : null;
   };
   const projectConversation = () => roomProjectId() !== null || activeProjectId() !== null;
-  const clarification = useClarification(sdk, sessionKey);
+  const appearanceReceipt = signal<string | null>(null);
+  const appearanceMenu = signal("");
+  const clarification = useClarification(sdk, sessionKey, props.chinese, result => appearanceReceipt.set(result));
   model.reset(sessionKey() ?? "");
   const keys = signal<string[]>([]);
   const visibleKeys = signal<string[]>([]);
@@ -1335,7 +1338,7 @@ export function Chat(props: {
   const canForceInsert = () => canQueue() && (hasFollowUpDraft() || queuedFollowUps().some((entry) => entry.owned));
 
   let draftRevision = 0;
-  effect(() => { draft(); ++draftRevision; });
+  effect(() => { draft(); sessionKey(); ++draftRevision; appearanceReceipt.set(null); appearanceMenu.set(""); });
   let recoveryDraftRevision = 0;
   effect(() => { draft(); attachments.files(); team(); ++recoveryDraftRevision; });
   const canRecoverDraft = () => historyReady() && !waitingForAdmission() && !team() && !composing &&
@@ -1670,8 +1673,26 @@ export function Chat(props: {
       draft.set("");
     }
   };
+  const localCommand = () => sdk.active() && !composing && isAppearanceCommand(draft());
   const send = async (insert?: "force_insert") => {
-    const text = draft().trim();
+    if (!sdk.active() || composing) return;
+    const input = draft();
+    const appearance = dispatchAppearanceCommand(sdk, input, chinese());
+    if (appearance) {
+      const epoch = conversationEpoch;
+      const revision = draftRevision;
+      const result = await appearance;
+      if (sdk.active() && epoch === conversationEpoch && revision === draftRevision) {
+        draft.set("");
+        appearanceReceipt.set(result);
+        const submitted = input.trim().toLowerCase();
+        if (submitted === "/config" || submitted === "/theme") {
+          appearanceMenu.set(submitted === "/config" ? "root" : "theme desktop");
+        }
+      }
+      return;
+    }
+    const text = input.trim();
     const tier = /^\/tier(?:\s+(.+))?$/is.exec(text);
     if (tier) return runTierCommand(tier[1]);
     const command = parseModeCommand(text);
@@ -1737,9 +1758,23 @@ export function Chat(props: {
 
   const desktop = () => props.desktop !== undefined && horizontalSizeClass() !== "compact";
   const wideComposer = () => horizontalSizeClass() !== "compact" && (props.desktop !== undefined || platform.os === "web");
+  const enlargedCompact = () => !wideComposer() && props.fontFactor() > 1;
   const showCommands = () => desktop() && !fullscreen() && !sending()
-    && draft().trimStart().startsWith("/") && draft() !== dismissedCommandDraft();
+    && draft().trimStart().startsWith("/") && !isAppearanceCommand(draft()) && draft() !== dismissedCommandDraft();
   const chinese = props.chinese;
+  const appearanceChoices = () => {
+    const menu = appearanceMenu();
+    const choice = (en: string, zh: string, next: string) => ({ label: chinese() ? zh : en, next });
+    if (menu === "root") return [choice("Configure font", "设置字体", "font"), choice("Configure theme", "设置主题", "theme")];
+    if (menu === "font" || menu === "theme") return [choice("Configure Desktop", "设置桌面", menu + " desktop"),
+      ...(platform.os === "web" ? [] : [choice("Configure TUI", "设置 TUI", menu + " tui")])];
+    const prefix = "/config " + menu + " ";
+    if (menu.startsWith("font ")) return [choice("Font family", "字族", prefix + "family "),
+      choice("Font size", "字号", prefix + "size "), choice("Reset font", "重置字体", prefix + "reset")];
+    if (menu === "theme tui") return [choice("Theme name", "主题名", prefix), choice("Reset theme", "重置主题", prefix + "reset")];
+    return [choice("System", "系统", "/theme system"), choice("Light", "浅色", "/theme light"),
+      choice("Dark", "深色", "/theme dark"), choice("Reset theme", "重置主题", "/theme reset")];
+  };
   const openTeam = (selected: TeamConversation) => {
     resetWorkspace();
     thoughtTarget.set(null);
@@ -1989,19 +2024,19 @@ export function Chat(props: {
     <WorkbenchIcon name="attach" color="muted-foreground" />
   </PanelAction>;
   const submitFollowUp = () => <If when={queueControls() && hasQueuedWork()}>
-    <PanelAction tone="quiet" icon class={composerToolbarIconClass()} disabled={!canSubmit() || !hasFollowUpDraft()}
+    <PanelAction tone="quiet" icon class={composerToolbarIconClass()} disabled={!localCommand() && (!canSubmit() || !hasFollowUpDraft())}
       onPress={() => void send()} accessibilityLabel={chinese() ? "加入队列" : "Queue follow-up"}>
       <WorkbenchIcon name="queue" color="foreground" />
     </PanelAction>
-    <PanelAction tone="quiet" icon class={composerToolbarIconClass()} disabled={!canForceInsert()}
+    <PanelAction tone="quiet" icon class={composerToolbarIconClass()} disabled={!localCommand() && !canForceInsert()}
       onPress={() => void forceInsert()} accessibilityLabel={chinese() ? "强制插入" : "Force insert"}>
       <WorkbenchIcon name="forceInsert" color="foreground" />
     </PanelAction>
   </If>;
-  const sendButton = () => <If when={activeRun()} else={
-    <If when={!hasQueuedWork()}>
+  const sendButton = () => <If when={activeRun() && !localCommand()} else={
+    <If when={localCommand() || !hasQueuedWork()}>
       <PanelAction tone="primary" icon={desktop()} class={desktop() ? "rounded-full" : "px-4"}
-        disabled={!canSubmit() || (!draft().trim() && !attachments.files().some((file) => "capture" in file))}
+        disabled={!localCommand() && (!canSubmit() || (!draft().trim() && !attachments.files().some((file) => "capture" in file)))}
         onPress={() => void send()}
         accessibilityLabel={chinese() ? "发送" : "Send"}>
         <Text class="text-sm text-primary-foreground">{desktop() ? "↑" : "Send"}</Text>
@@ -2215,7 +2250,7 @@ export function Chat(props: {
                 </If>
               </View>
               <If when={touchLayout()}>
-                <WorkspaceToggle open={visibleWorkspace() !== null} chinese={chinese()}
+                <WorkspaceToggle open={visibleWorkspace() !== null} chinese={chinese()} icon={enlargedCompact()}
                   buttonRef={workspaceButtonRef} onPress={toggleWorkspace} unread={unreadFiles()} />
               </If>
             </View>
@@ -2328,6 +2363,20 @@ export function Chat(props: {
         <If when={limited()}><PanelStatus message="Some earlier tool details are unavailable." /></If>
         <If when={haltLabel()}>{(label) => <PanelStatus message={"Run ended: " + label()} />}</If>
         <If when={notice()}>{(text) => <PanelStatus error message={text()} />}</If>
+        <If when={appearanceReceipt()}>{(text) => <PanelStatus message={text()} />}</If>
+        <If when={!!appearanceMenu()}>
+          <View class="flex-row flex-wrap gap-1">
+            <Each of={appearanceChoices()} key={item => item.next}>{item => (
+              <PanelAction tone="quiet" label={item().label} onPress={() => {
+                const next = item().next;
+                if (!next.startsWith("/")) return appearanceMenu.set(next);
+                draft.set(next);
+                focusComposer();
+              }} />
+            )}</Each>
+            <PanelAction tone="quiet" label={chinese() ? "关闭设置选项" : "Dismiss choices"} onPress={() => appearanceMenu.set("")} />
+          </View>
+        </If>
         <If when={fullscreen() ? null : turnRoute()}>{(route) =>
           <PanelStatus message={modeRouteLabel(route(), !!activeRun(), chinese())} />
         }</If>
@@ -2420,9 +2469,9 @@ export function Chat(props: {
         </If>
         {/* Keep the composer mounted across card and compact layouts so focus and composition survive resizing. */}
         <View class={fullscreen() ? "hidden" : wideComposer()
-          ? `${panelCard()} gap-1.5 px-3 py-2` : "flex-row items-end gap-2"}>
-          <If when={!wideComposer()}>{companion}</If>
-          <If when={!wideComposer()}>{attach}</If>
+          ? `${panelCard()} gap-1.5 px-3 py-2` : enlargedCompact() ? "gap-1" : "flex-row items-end gap-2"}>
+          <If when={!wideComposer() && !enlargedCompact()}>{companion}</If>
+          <If when={!wideComposer() && !enlargedCompact()}>{attach}</If>
           <If when={showCommands()}>
             <ChatCommands sdk={sdk} draft={draft} load={commands}
               chinese={chinese} modeIds={() => modeCatalog()?.ids ?? []}
@@ -2457,9 +2506,10 @@ export function Chat(props: {
             accessibilityLabel={chinese() ? "消息" : "Message"}
             autoFocus
             appearance={wideComposer() ? "plain" : undefined}
-            class={wideComposer() ? "min-h-9 px-1 py-1.5" : "flex-1"}
+            class={wideComposer() ? "min-h-9 px-1 py-1.5" : enlargedCompact() ? "min-h-10" : "flex-1"}
           />
-          <If when={wideComposer()} else={<View class="flex-row items-center gap-1">
+          <If when={wideComposer()} else={<View class="flex-row flex-wrap items-center gap-1">
+            <If when={enlargedCompact()}>{companion}{attach}</If>
             {conversationActions()}
             {submitFollowUp()}
             {voice()}

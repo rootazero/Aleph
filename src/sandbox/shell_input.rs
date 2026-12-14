@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::time::Instant;
 
-use crate::approval::operator_requester::OperatorApprovalRequester;
+use crate::approval::operator_requester::{OperatorApprovalRequester, PendingOperatorApproval};
 use crate::sync_primitives::Arc;
 use tokio_util::sync::CancellationToken;
 
@@ -76,12 +76,17 @@ pub(crate) struct ShellPipeAttempt {
 }
 
 impl ShellPipeAttempt {
-    pub(crate) async fn prepare(
+    pub(crate) async fn prepare<'a>(
         job: Arc<ShellLifecycle>,
         job_id: u64,
         policy: &ShellPolicy,
         launch: &SandboxCommand,
-        approval: &OperatorApprovalRequester,
+        publish: impl FnOnce(
+            &ApprovalAction,
+            usize,
+            CancellationToken,
+            tokio::time::Instant,
+        ) -> Result<PendingOperatorApproval<'a>, ShellEffectDenied>,
         deadline: Instant,
         cancel: CancellationToken,
         action: ShellInputAction,
@@ -127,9 +132,13 @@ impl ShellPipeAttempt {
             // Final delivery cannot outlive the operator's approval window.
             let deadline = deadline.min(Instant::now() + OperatorApprovalRequester::ONCE_WINDOW);
             // Require a human's literal AllowOnce, not an automatic or widened grant.
-            let decision = approval
-                .request_operator_once(&approval_action, &cancel, deadline.into())
-                .await;
+            let pending = publish(
+                &approval_action,
+                prefix.len(),
+                cancel.clone(),
+                deadline.into(),
+            )?;
+            let decision = pending.wait().await;
             if decision.outcome != ApprovalOutcome::Approved {
                 return Err(if cancel.is_cancelled() || Instant::now() >= deadline {
                     ShellEffectDenied::Expired
@@ -290,6 +299,49 @@ mod tests {
         ));
         let multiline = JsonlFrame::from_record(&serde_json::json!("one\ntwo")).unwrap();
         assert_eq!(multiline.bytes(), b"\"one\\ntwo\"\n");
+    }
+
+    #[test]
+    fn shell_effect_stale_snapshot_never_publishes_an_approval() {
+        for change in ["write", "eof", "retire"] {
+            let (mut reader, writer) = nonblocking_test_pipe();
+            let job = Arc::new(ShellLifecycle::default());
+            job.spawn(|| Ok(())).unwrap();
+            job.ready_with_input(writer).unwrap();
+            let (prefix, _) = job.input_snapshot().unwrap();
+            match change {
+                "write" => {
+                    let frame = JsonlFrame::from_record(&serde_json::Value::Null).unwrap();
+                    assert_eq!(
+                        attempt(&job, 0, ShellInputAction::Write(frame)).consume(),
+                        Ok(ShellEffectResult::Written(5))
+                    );
+                }
+                "eof" => assert_eq!(
+                    attempt(&job, 0, ShellInputAction::Close).consume(),
+                    Ok(ShellEffectResult::Closed)
+                ),
+                _ => job.retire_input(),
+            }
+            let mut prompts = 0;
+            let approval = job.with_pending_input(prefix.len(), || {
+                prompts += 1;
+                Ok(())
+            });
+            assert_eq!(prompts, 0, "{change}");
+            assert!(approval.is_err());
+            job.retire_input();
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes).unwrap();
+            assert_eq!(
+                bytes.as_slice(),
+                if change == "write" {
+                    &b"null\n"[..]
+                } else {
+                    &[]
+                }
+            );
+        }
     }
 
     #[test]

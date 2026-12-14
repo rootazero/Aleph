@@ -536,6 +536,8 @@ pub enum ProviderPick {
 /// Local theme choices and feedback kept outside the transcript.
 #[derive(Debug, Clone)]
 pub struct ThemePickerState {
+    pub step: Option<super::config_picker::Browse>,
+    pub input: String,
     pub names: Vec<String>,
     pub selected: usize,
     pub diagnostics: Vec<String>,
@@ -1968,6 +1970,8 @@ impl AppState {
         let current = crate::tui::theme::current_theme_name();
         let selected = names.iter().position(|name| name == &current).unwrap_or(0);
         self.theme_picker = Some(ThemePickerState {
+            step: None,
+            input: String::new(),
             names,
             selected,
             diagnostics,
