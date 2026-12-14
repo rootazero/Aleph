@@ -22,6 +22,9 @@ from measure import trial
 QA = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(QA))
 DIRECTORY = 'sessions.directory'
+PROJECT_A = ('QA-LAYER-ROOT', 'QA-LAYER-A')
+PROJECT_B = ('QA-LAYER-B',)
+ALL_LAYERS = {*PROJECT_A, *PROJECT_B, 'QA-LAYER-SIBLING'}
 
 
 def absolute_paths(value):
@@ -61,7 +64,7 @@ def events(request, calls, answer):
 
 
 class Turn:
-    def __init__(self, label, *, write=False, target=None, deny=False):
+    def __init__(self, label, *, write=False, target=None, deny=False, expected_layers=()):
         self.label = label
         self.marker = f'qa-cwd-{label}-request'
         self.answer = f'completed-{label}'
@@ -70,6 +73,7 @@ class Turn:
         self.write = write
         self.target = target
         self.deny = deny
+        self.expected_layers = expected_layers
         self.done = False
         self.prompts = []
         self.sent = []
@@ -103,12 +107,13 @@ class Turn:
             calls.append((key, name, arguments))
 
         if self.target and not self.sent:
-            self.check_prompt(['QA-LAYER-ROOT', 'QA-LAYER-A'], ['QA-LAYER-B', 'QA-LAYER-SIBLING'])
+            self.check_prompt(PROJECT_A)
             invoke('project_manage', {'action': 'switch_directory', 'path': str(self.target)}, 'switch')
             invoke('file_write', {'file_path': 'forbidden-sibling.txt', 'content': 'forbidden'}, 'sibling')
         elif self.write and not self.deny:
-            if self.target:
-                self.check_prompt(['QA-LAYER-B'], ['QA-LAYER-A', 'QA-LAYER-ROOT', 'QA-LAYER-SIBLING'])
+            layers = PROJECT_B if self.target else self.expected_layers
+            if layers:
+                self.check_prompt(layers)
             if f'toolu_{self.label}_write' not in self.sent:
                 invoke('file_write', {'file_path': self.filename, 'content': self.marker}, 'write')
             elif f'toolu_{self.label}_shell' not in self.sent:
@@ -119,8 +124,9 @@ class Turn:
         self.done = not calls
         return events(request, calls, self.answer)
 
-    def check_prompt(self, present, absent):
+    def check_prompt(self, present):
         prompt = self.prompts[-1]
+        absent = ALL_LAYERS.difference(present)
         positions = [prompt.find(token) for token in present]
         assert all(i >= 0 for i in positions) and positions == sorted(positions), (self.label, present, positions)
         assert not any(token in prompt for token in absent), (self.label, absent)
@@ -434,7 +440,8 @@ async def continuation(web, local, provider, key, root, target, report, *, deny)
 
 
 async def concurrent(ipc, web, provider, root, a, b, report, legacy):
-    left, right = Turn('ipc', write=True), Turn('web', write=True)
+    left = Turn('ipc', write=True, expected_layers=() if legacy else PROJECT_A)
+    right = Turn('web', write=True, expected_layers=() if legacy else PROJECT_B)
     left.release = right.release = asyncio.Event()
     field = 'project_root' if legacy else 'initial_directory'
     started = time.monotonic()
@@ -454,8 +461,6 @@ async def concurrent(ipc, web, provider, root, a, b, report, legacy):
         written = turn.check_files(root, path, artifact_dir=path / 'output/documents' if legacy else None)
         report['turns'][turn.label]['actual_file'] = str(written)
     if not legacy:
-        left.check_prompt(['QA-LAYER-ROOT', 'QA-LAYER-A'], ['QA-LAYER-B', 'QA-LAYER-SIBLING'])
-        right.check_prompt(['QA-LAYER-B'], ['QA-LAYER-A', 'QA-LAYER-ROOT', 'QA-LAYER-SIBLING'])
         selected(await directory(web.result, keys[0]), a, a.parent)
         selected(await directory(ipc, keys[1]), b)
     return keys
@@ -542,10 +547,9 @@ async def drive(binary, out, report):
                 selected(restored, b)
                 assert restored['revision'] == state['revision']
                 report['restored'] = restored['cwd']
-                again = Turn('restored', write=True)
+                again = Turn('restored', write=True, expected_layers=PROJECT_B)
                 await finish(ipc, provider, again, await send(ipc, provider, again, session_key=key), report)
                 again.check_files(root, b)
-                again.check_prompt(['QA-LAYER-B'], ['QA-LAYER-A', 'QA-LAYER-ROOT'])
                 for label in ('vanished', 'restricted'):
                     assert not provider.turns[label].prompts, label
                 assert not list(root.rglob('forbidden-sibling.txt'))
