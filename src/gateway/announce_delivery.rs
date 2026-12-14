@@ -328,6 +328,11 @@ pub(crate) async fn deliver(
             }
         };
 
+        // Resolving the parent and loading metadata both awaited external state.
+        // A process may have lost its source or been collected during either wait.
+        if already_delivered() {
+            return;
+        }
         match adapter
             .execute(request, agent.clone(), emitter.clone())
             .await

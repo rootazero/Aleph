@@ -3091,6 +3091,64 @@ impl ChannelRegistry {
         self.send_reported_inner(channel_id, message, false).await
     }
 
+    /// Submit an outbound message from a live Shell source without putting it in durable custody.
+    pub(crate) async fn send_guarded_reported(
+        &self,
+        channel_id: &ChannelId,
+        message: OutboundMessage,
+        delivery: &crate::event::global_bus::LiveDelivery,
+    ) -> SendReport {
+        self.send_guarded_reply(channel_id, message, delivery, BoundSendMode::Ordinary)
+            .await
+    }
+
+    async fn send_guarded_reply(
+        &self,
+        channel_id: &ChannelId,
+        message: OutboundMessage,
+        delivery: &crate::event::global_bus::LiveDelivery,
+        mode: BoundSendMode,
+    ) -> SendReport {
+        let rejected = |error| SendReport {
+            result: Err(error),
+            queue: QueueDisposition::NotQueueable,
+            policy: None,
+        };
+        if !delivery
+            .matches_channel_destination(channel_id.as_str(), message.conversation_id.as_str())
+            || delivery.commit(|| ()).is_none()
+        {
+            return rejected(ChannelError::ConfigError(
+                "outbound Shell source is stale".into(),
+            ));
+        }
+        let Some(source) =
+            delivery.source::<super::execution_engine::shell_authority::ShellIngress>()
+        else {
+            return rejected(Self::stale_capture());
+        };
+        let receipt = source.receipt();
+        let super::inbound_router::BoundRoute::Authorized(context) = receipt.route.as_ref() else {
+            return rejected(Self::stale_capture());
+        };
+        let mut message = message;
+        if message.reply_to.is_none() {
+            message.reply_to = context.reply_route.reply_to.clone();
+        }
+        if message.reply_to != context.reply_route.reply_to {
+            return rejected(Self::stale_capture());
+        }
+        self.send_bound_observed_reported(
+            channel_id,
+            receipt.observation.clone(),
+            message,
+            mode,
+            Some(receipt),
+            Some(delivery),
+        )
+        .await
+    }
+
     pub(crate) async fn send_derived_origin_reported(
         &self,
         channel_id: &ChannelId,
@@ -3257,6 +3315,7 @@ impl ChannelRegistry {
             message,
             BoundSendMode::Settlement,
             None,
+            None,
         )
         .await
         .result
@@ -3281,8 +3340,15 @@ impl ChannelRegistry {
         let visibility = capture.descriptor.visibility.clone();
         match self.resolve_bound_channel(capture, &visibility).await {
             Ok(observation) => {
-                self.send_bound_observed_reported(channel_id, observation, message, mode, None)
-                    .await
+                self.send_bound_observed_reported(
+                    channel_id,
+                    observation,
+                    message,
+                    mode,
+                    None,
+                    None,
+                )
+                .await
             }
             Err(error) => SendReport {
                 result: Err(ChannelError::NotConnected(error.to_string())),
@@ -3300,6 +3366,11 @@ impl ChannelRegistry {
         mode: BoundSendMode,
     ) -> SendReport {
         use super::inbound_router::BoundRoute;
+        if let Some(delivery) = receipt.shell_delivery() {
+            return self
+                .send_guarded_reply(channel_id, message, &delivery, mode)
+                .await;
+        }
         let (BoundRoute::Authorized(context) | BoundRoute::Pairing(context)) =
             receipt.route.as_ref();
         if !receipt.is_live()
@@ -3335,6 +3406,7 @@ impl ChannelRegistry {
             message,
             mode,
             Some(&receipt),
+            None,
         )
         .await
     }
@@ -3346,6 +3418,7 @@ impl ChannelRegistry {
         message: OutboundMessage,
         mode: BoundSendMode,
         receipt: Option<&binding::ingress::IngressReceipt>,
+        delivery: Option<&crate::event::global_bus::LiveDelivery>,
     ) -> SendReport {
         let policy = observation
             .capture
@@ -3353,12 +3426,26 @@ impl ChannelRegistry {
             .read()
             .await
             .outbound_delivery_policy();
-        Self::observe_message_delivery(channel_id, &message, None).await;
+        if delivery.is_none() {
+            Self::observe_message_delivery(channel_id, &message, None).await;
+        }
         let mut retries = 0;
         let mut identity = None;
         let result = loop {
+            if delivery.is_some_and(|delivery| delivery.commit(|| ()).is_none()) {
+                break Err(ChannelError::ConfigError(
+                    "outbound Shell source is stale".into(),
+                ));
+            }
             let completion = match self
-                .admit_bound_send(observation.clone(), message.clone(), receipt, None, None)
+                .admit_bound_send(
+                    observation.clone(),
+                    message.clone(),
+                    receipt,
+                    None,
+                    None,
+                    delivery,
+                )
                 .await
             {
                 Ok((receiver, admitted)) => {
@@ -3401,8 +3488,12 @@ impl ChannelRegistry {
             }
         };
         let queue = if let Ok(sent) = &result {
-            Self::observe_message_delivery(channel_id, &message, Some(sent)).await;
+            if delivery.is_none() {
+                Self::observe_message_delivery(channel_id, &message, Some(sent)).await;
+            }
             QueueDisposition::Delivered
+        } else if delivery.is_some() {
+            QueueDisposition::NotQueueable
         } else if let (BoundSendMode::Ordinary, Some(identity), Err(error)) =
             (mode, identity.as_ref(), &result)
         {
@@ -3565,7 +3656,7 @@ impl ChannelRegistry {
             }
             Self::observe_message_delivery(channel_id, &record.message, None).await;
             let receiver = match self.admit_bound_send(
-                observation, record.message.clone(), None, record.identity.as_ref(), Some((store, record.id)),
+                observation, record.message.clone(), None, record.identity.as_ref(), Some((store, record.id)), None,
             ).await {
                 Ok((receiver, _)) => receiver,
                 Err(ChannelBindingError::AwaitingDestinationEvidence) if record.identity.is_some() => {

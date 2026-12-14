@@ -82,6 +82,18 @@ impl BoundObservation {
     }
 }
 
+// A stream may have opened before the first Shell call. Resolve the
+// restriction on every update, including final settlement.
+async fn submit_reply<T>(
+    receipt: Option<&IngressReceipt>,
+    operation: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    match receipt.and_then(IngressReceipt::shell_delivery) {
+        Some(delivery) => delivery.run(operation).await,
+        None => Some(operation.await),
+    }
+}
+
 impl BoundReplyStream {
     async fn admit(
         &self,
@@ -100,7 +112,9 @@ impl BoundReplyStream {
             .admit()
             .await?
             .ok_or_else(|| ChannelError::UnsupportedFeature("bound reply stream".into()))?;
-        transport.snapshot(&self.id, text).await
+        submit_reply(self.receipt.as_ref(), transport.snapshot(&self.id, text))
+            .await
+            .unwrap_or(Err(ChannelError::DeliveryIndeterminate))
     }
 
     pub(crate) async fn settle(self, final_text: String) -> StreamSettlement {
@@ -119,7 +133,15 @@ impl BoundReplyStream {
                 };
             }
         };
-        transport.settle(&self.id, final_text).await
+        submit_reply(
+            self.receipt.as_ref(),
+            transport.settle(&self.id, final_text),
+        )
+        .await
+        .unwrap_or(StreamSettlement {
+            text: StreamTextOutcome::UnknownOutcome,
+            cleanup: StreamCleanupOutcome::Failed,
+        })
     }
 }
 
@@ -257,7 +279,9 @@ impl ChannelRegistry {
             return Ok(None);
         };
         let id = uuid::Uuid::new_v4().to_string();
-        transport.open(&id, target.clone()).await?;
+        submit_reply(receipt.as_ref(), transport.open(&id, target.clone()))
+            .await
+            .ok_or(ChannelError::DeliveryIndeterminate)??;
         Ok(Some(BoundReplyStream {
             id,
             source: Arc::downgrade(self),

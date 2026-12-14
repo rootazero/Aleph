@@ -1,0 +1,821 @@
+use super::{EnrollmentChallenge, HostProof, NativeEnrollmentIntent, ENROLLMENT_TIMEOUT};
+use crate::shell_auth::identity::{IdentityError, PeerRole, VerifiedLocalPeer, VerifiedRelease};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::num::NonZeroU64;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
+
+#[cfg(unix)]
+use unix as transport;
+#[cfg(windows)]
+use windows as transport;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod launch;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+pub use transport::EnrollmentEndpoint;
+
+const IO_INTERVAL: Duration = Duration::from_millis(50);
+const MAX_JSON: usize = 8192;
+pub const MAX_CREDENTIAL: usize = 256;
+const COMMITTED: u8 = 1;
+const DEVICE_ADMITTED: u8 = 2;
+const WIRE_VERSION: u8 = 3;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnrollmentOffer {
+    version: u8,
+    connection: String,
+    generation: NonZeroU64,
+    intent: NativeEnrollmentIntent,
+}
+
+impl EnrollmentOffer {
+    pub fn new(
+        peer: &VerifiedLocalPeer,
+        generation: NonZeroU64,
+        intent: NativeEnrollmentIntent,
+    ) -> Self {
+        Self {
+            version: WIRE_VERSION,
+            connection: peer.connection().to_owned(),
+            generation,
+            intent,
+        }
+    }
+}
+
+/// Owns the dedicated stream and its matching kernel peer evidence for one exchange.
+/// The trusted launcher must supply the same fresh Core nonce to both processes.
+pub struct EnrollmentChannel {
+    peer: Arc<VerifiedLocalPeer>,
+    wire: Wire,
+}
+
+impl EnrollmentChannel {
+    pub fn open_core(
+        stream: EnrollmentEndpoint,
+        release: Arc<VerifiedRelease>,
+        nonce: [u8; 32],
+        retired: CancellationToken,
+        deadline: Instant,
+    ) -> Result<Self, IdentityError> {
+        Self::open(
+            stream,
+            release,
+            nonce,
+            retired,
+            deadline.min(Instant::now() + ENROLLMENT_TIMEOUT),
+            PeerRole::Core,
+            PeerRole::Host,
+        )
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn open_launched_core(
+        stream: EnrollmentEndpoint,
+        retired: CancellationToken,
+        deadline: Instant,
+    ) -> Result<Self, IdentityError> {
+        let wire = Wire {
+            stream,
+            retired,
+            deadline: deadline.min(Instant::now() + ENROLLMENT_TIMEOUT),
+        };
+        let parent = unsafe { libc::getppid() };
+        let peer = launch::open_core(&wire, parent as u32, || {
+            VerifiedRelease::from_unix_installation(PeerRole::Core).map(Arc::new)
+        })?;
+        Ok(Self { peer, wire })
+    }
+
+    fn open(
+        stream: EnrollmentEndpoint,
+        release: Arc<VerifiedRelease>,
+        nonce: [u8; 32],
+        retired: CancellationToken,
+        deadline: Instant,
+        local: PeerRole,
+        remote: PeerRole,
+    ) -> Result<Self, IdentityError> {
+        let wire = Wire {
+            stream,
+            retired,
+            deadline,
+        };
+        let peer = wire.authenticate(release, nonce, local, remote)?;
+        Ok(Self { peer, wire })
+    }
+
+    pub fn peer(&self) -> &Arc<VerifiedLocalPeer> {
+        &self.peer
+    }
+
+    pub fn deadline(&self) -> Instant {
+        self.wire.deadline
+    }
+
+    /// Retire the connection if an owning operation stops waiting for the exchange.
+    pub fn cancel_on_drop(&self) -> tokio_util::sync::DropGuard {
+        self.wire.retired.clone().drop_guard()
+    }
+
+    pub fn send_offer(
+        &mut self,
+        offer: &EnrollmentOffer,
+        retired: &impl Fn() -> bool,
+    ) -> Result<(), IdentityError> {
+        self.wire.send_json(offer, retired)
+    }
+
+    pub fn confirm_intent(
+        &self,
+        expected: &NativeEnrollmentIntent,
+        retired: &impl Fn() -> bool,
+    ) -> Result<(), IdentityError> {
+        self.wire.confirm_intent(expected, retired)
+    }
+
+    pub fn admit_device(&self, retired: &impl Fn() -> bool) -> Result<(), IdentityError> {
+        self.peer.revalidate()?;
+        self.wire.send(&[DEVICE_ADMITTED], retired)
+    }
+
+    pub fn receive_key(&mut self, retired: &impl Fn() -> bool) -> Result<[u8; 65], IdentityError> {
+        let mut public = [0; 65];
+        if self.wire.receive(&mut public, retired)? != public.len() || public[0] != 4 {
+            return Err(IdentityError::InvalidProof);
+        }
+        Ok(public)
+    }
+
+    /// Reads directly into the caller's zeroizing buffer, including on partial read failure.
+    pub fn receive_credential<'a>(
+        &mut self,
+        buffer: &'a mut [u8; MAX_CREDENTIAL],
+        retired: &impl Fn() -> bool,
+    ) -> Result<&'a str, IdentityError> {
+        self.peer.revalidate()?;
+        let count = self.wire.receive(buffer, retired)?;
+        std::str::from_utf8(&buffer[..count]).map_err(|_| IdentityError::InvalidProof)
+    }
+
+    pub fn send_challenge(
+        &mut self,
+        challenge: &EnrollmentChallenge,
+        retired: &impl Fn() -> bool,
+    ) -> Result<(), IdentityError> {
+        self.wire.send_json(challenge, retired)
+    }
+
+    pub fn receive_proof(
+        &mut self,
+        retired: &impl Fn() -> bool,
+    ) -> Result<HostProof, IdentityError> {
+        let mut signature = [0; 72];
+        let len = self.wire.receive(&mut signature, retired)?;
+        if len < 8 {
+            return Err(IdentityError::InvalidProof);
+        }
+        Ok(HostProof {
+            signature: signature[..len].to_vec(),
+        })
+    }
+
+    pub fn acknowledge_commit(&mut self, generation: NonZeroU64) -> Result<(), IdentityError> {
+        let mut receipt = [COMMITTED; 9];
+        receipt[1..].copy_from_slice(&generation.get().to_be_bytes());
+        self.wire.send(&receipt, &|| false)
+    }
+}
+
+/// Run on the signed host's native worker with intent captured locally and the existing
+/// paired device credential borrowed from native storage. This takes the dedicated endpoint.
+/// An error after sending proof leaves the outcome unknown if the commit receipt was lost.
+pub fn serve_local_enrollment(
+    stream: EnrollmentEndpoint,
+    release: Arc<VerifiedRelease>,
+    nonce: [u8; 32],
+    retired: CancellationToken,
+    expected_generation: NonZeroU64,
+    intent: NativeEnrollmentIntent,
+    credential: &str,
+) -> Result<NonZeroU64, IdentityError> {
+    HostEnrollment::open(
+        stream,
+        release,
+        nonce,
+        retired,
+        Instant::now() + ENROLLMENT_TIMEOUT,
+    )?
+    .complete(expected_generation, intent, credential)
+}
+
+/// A private menu offer owns the same verified endpoint and deadline through selection.
+pub struct HostEnrollment(EnrollmentChannel);
+
+impl HostEnrollment {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn open_launched(
+        stream: EnrollmentEndpoint,
+        release: Arc<VerifiedRelease>,
+        child: u32,
+        retired: CancellationToken,
+        deadline: Instant,
+    ) -> Result<Self, IdentityError> {
+        let wire = Wire {
+            stream,
+            retired,
+            deadline: deadline.min(Instant::now() + ENROLLMENT_TIMEOUT),
+        };
+        let peer = launch::open_host(&wire, release, child)?;
+        Ok(Self(EnrollmentChannel { peer, wire }))
+    }
+
+    pub fn open(
+        stream: EnrollmentEndpoint,
+        release: Arc<VerifiedRelease>,
+        nonce: [u8; 32],
+        retired: CancellationToken,
+        deadline: Instant,
+    ) -> Result<Self, IdentityError> {
+        EnrollmentChannel::open(
+            stream,
+            release,
+            nonce,
+            retired.child_token(),
+            deadline.min(Instant::now() + ENROLLMENT_TIMEOUT),
+            PeerRole::Host,
+            PeerRole::Core,
+        )
+        .map(Self)
+    }
+
+    pub fn account(&self) -> &str {
+        self.0.peer.account()
+    }
+
+    pub fn complete(
+        self,
+        expected_generation: NonZeroU64,
+        intent: NativeEnrollmentIntent,
+        credential: &str,
+    ) -> Result<NonZeroU64, IdentityError> {
+        let offer = self.prepare()?;
+        if offer.generation() != expected_generation {
+            return Err(IdentityError::Retired);
+        }
+        if offer.intent() != &intent {
+            return Err(IdentityError::InvalidProof);
+        }
+        offer.complete(credential)
+    }
+
+    pub fn prepare(self) -> Result<HostEnrollmentOffer, IdentityError> {
+        self.0.peer.revalidate()?;
+        let offer = self.0.wire.receive_offer(self.0.peer.connection())?;
+        self.0.peer.revalidate()?;
+        Ok(HostEnrollmentOffer {
+            host: self,
+            generation: offer.generation,
+            intent: offer.intent,
+        })
+    }
+
+    fn complete_offer(
+        self,
+        generation: NonZeroU64,
+        intent: NativeEnrollmentIntent,
+        credential: &str,
+    ) -> Result<NonZeroU64, IdentityError> {
+        let channel = self.0;
+        channel.wire.check(&|| false)?;
+        channel.peer.revalidate()?;
+        if !intent.is_valid() || !(1..=MAX_CREDENTIAL).contains(&credential.len()) {
+            return Err(IdentityError::InvalidProof);
+        }
+        let current = || false;
+        channel.wire.send_json(&intent, &current)?;
+        channel.peer.revalidate()?;
+        channel.wire.send(credential.as_bytes(), &current)?;
+        let key = channel.wire.open_admitted_key(intent.operation, |create| {
+            channel.peer.installation_key(create)
+        })?;
+        channel.wire.send(&key.public_key()?, &current)?;
+
+        let challenge: EnrollmentChallenge = channel.wire.receive_json(&current)?;
+        channel.wire.check(&current)?;
+        if !intent.matches(&challenge, generation.get()) {
+            return Err(IdentityError::InvalidProof);
+        }
+        let proof = key.sign_enrollment(&challenge)?;
+        channel.wire.send(&proof.signature, &current)?;
+
+        channel.wire.receipt(challenge.operation)
+    }
+}
+
+/// The Core-issued scope and generation on the connection awaiting native selection.
+pub struct HostEnrollmentOffer {
+    host: HostEnrollment,
+    generation: NonZeroU64,
+    intent: NativeEnrollmentIntent,
+}
+
+impl HostEnrollmentOffer {
+    pub fn account(&self) -> &str {
+        self.host.account()
+    }
+
+    pub fn generation(&self) -> NonZeroU64 {
+        self.generation
+    }
+
+    pub fn intent(&self) -> &NativeEnrollmentIntent {
+        &self.intent
+    }
+
+    pub fn archive_fingerprint(&self) -> [u8; 32] {
+        self.host.0.peer.archive_fingerprint()
+    }
+
+    pub fn lifetime(&self) -> (CancellationToken, Instant) {
+        (self.host.0.wire.retired.clone(), self.host.0.wire.deadline)
+    }
+
+    pub fn complete(self, credential: &str) -> Result<NonZeroU64, IdentityError> {
+        self.host
+            .complete_offer(self.generation, self.intent, credential)
+    }
+}
+
+struct Wire {
+    stream: EnrollmentEndpoint,
+    retired: CancellationToken,
+    deadline: Instant,
+}
+
+impl Wire {
+    fn confirm_intent(
+        &self,
+        expected: &NativeEnrollmentIntent,
+        retired: &impl Fn() -> bool,
+    ) -> Result<(), IdentityError> {
+        let intent: NativeEnrollmentIntent = self.receive_json(retired)?;
+        if !intent.is_valid() || &intent != expected {
+            return Err(IdentityError::InvalidProof);
+        }
+        Ok(())
+    }
+
+    fn authenticate(
+        &self,
+        release: Arc<VerifiedRelease>,
+        nonce: [u8; 32],
+        local: PeerRole,
+        remote: PeerRole,
+    ) -> Result<Arc<VerifiedLocalPeer>, IdentityError> {
+        self.check(&|| false)?;
+        let peer = VerifiedLocalPeer::verify(
+            transport::identity_endpoint(&self.stream)?,
+            release,
+            local,
+            remote,
+            nonce,
+            self.retired.clone(),
+        )?;
+        self.check(&|| false)?;
+        Ok(Arc::new(peer))
+    }
+
+    fn receive_offer(&self, connection: &str) -> Result<EnrollmentOffer, IdentityError> {
+        let offer: EnrollmentOffer = self.receive_json(&|| false)?;
+        if offer.version != WIRE_VERSION
+            || offer.connection != connection
+            || !offer.intent.is_valid()
+        {
+            return Err(IdentityError::InvalidProof);
+        }
+        Ok(offer)
+    }
+
+    fn open_admitted_key<T>(
+        &self,
+        action: super::BindingAction,
+        open: impl FnOnce(bool) -> Result<T, IdentityError>,
+    ) -> Result<T, IdentityError> {
+        let mut ack = [0];
+        self.receive(&mut ack, &|| false)?;
+        if ack != [DEVICE_ADMITTED] {
+            return Err(IdentityError::InvalidProof);
+        }
+        open(action == super::BindingAction::Enroll)
+    }
+
+    // This is the database binding generation, distinct from the provider's offer.
+    fn receipt(&self, operation: super::BindingAction) -> Result<NonZeroU64, IdentityError> {
+        let mut frame = [0; 9];
+        if self.receive(&mut frame, &|| false)? != frame.len() || frame[0] != COMMITTED {
+            return Err(IdentityError::InvalidProof);
+        }
+        let generation = NonZeroU64::new(u64::from_be_bytes(frame[1..].try_into().unwrap()))
+            .ok_or(IdentityError::InvalidProof)?;
+        if matches!(operation, super::BindingAction::Revoke { binding_generation } if binding_generation != generation)
+        {
+            return Err(IdentityError::InvalidProof);
+        }
+        Ok(generation)
+    }
+
+    fn check(&self, retired: &impl Fn() -> bool) -> Result<Duration, IdentityError> {
+        if self.retired.is_cancelled() || retired() {
+            return Err(IdentityError::Retired);
+        }
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(IdentityError::Retired);
+        }
+        Ok(remaining.min(IO_INTERVAL))
+    }
+
+    fn transfer(
+        &self,
+        mut len: usize,
+        retired: &impl Fn() -> bool,
+        mut io: impl FnMut() -> Result<usize, IdentityError>,
+    ) -> Result<(), IdentityError> {
+        while len != 0 {
+            let count = io()?;
+            if count == 0 {
+                return Err(IdentityError::EndpointUnverified);
+            }
+            len -= count;
+        }
+        self.check(retired)?;
+        Ok(())
+    }
+
+    fn receive(
+        &self,
+        bytes: &mut [u8],
+        retired: &impl Fn() -> bool,
+    ) -> Result<usize, IdentityError> {
+        let read = |mut output: &mut [u8]| {
+            self.transfer(output.len(), retired, || {
+                let count = transport::read(&self.stream, output, || self.check(retired))?;
+                output = std::mem::take(&mut output).split_at_mut(count).1;
+                Ok(count)
+            })
+        };
+        let mut header = [0; 2];
+        read(&mut header)?;
+        let len = usize::from(u16::from_be_bytes(header));
+        if len == 0 || len > bytes.len() {
+            return Err(IdentityError::InvalidProof);
+        }
+        read(&mut bytes[..len])?;
+        Ok(len)
+    }
+
+    fn send(&self, bytes: &[u8], retired: &impl Fn() -> bool) -> Result<(), IdentityError> {
+        let write = |mut input: &[u8]| {
+            self.transfer(input.len(), retired, || {
+                let count = transport::write(&self.stream, input, || self.check(retired))?;
+                input = &input[count..];
+                Ok(count)
+            })
+        };
+        let len = u16::try_from(bytes.len()).map_err(|_| IdentityError::InvalidProof)?;
+        if len == 0 {
+            return Err(IdentityError::InvalidProof);
+        }
+        write(&len.to_be_bytes())?;
+        write(bytes)
+    }
+
+    fn send_json(
+        &self,
+        value: &impl Serialize,
+        retired: &impl Fn() -> bool,
+    ) -> Result<(), IdentityError> {
+        let bytes = serde_json::to_vec(value).map_err(|_| IdentityError::InvalidProof)?;
+        if bytes.len() > MAX_JSON {
+            return Err(IdentityError::InvalidProof);
+        }
+        self.send(&bytes, retired)
+    }
+
+    fn receive_json<T: DeserializeOwned>(
+        &self,
+        retired: &impl Fn() -> bool,
+    ) -> Result<T, IdentityError> {
+        let mut bytes = [0; MAX_JSON];
+        let len = self.receive(&mut bytes, retired)?;
+        serde_json::from_slice(&bytes[..len]).map_err(|_| IdentityError::InvalidProof)
+    }
+}
+
+impl Drop for Wire {
+    fn drop(&mut self) {
+        self.retired.cancel();
+        #[cfg(unix)]
+        transport::shutdown(&self.stream);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::Shutdown;
+
+    #[cfg(unix)]
+    #[test]
+    fn enrollment_launch_rejects_an_unexpected_kernel_peer_before_sending_nonce() {
+        let (wire, mut peer) = pair(Instant::now() + Duration::from_secs(1));
+        let unexpected_pid = u32::MAX;
+        let result = launch::open_core(&wire, unexpected_pid, || panic!("unexpected peer"));
+        assert_eq!(result.err(), Some(IdentityError::EndpointUnverified));
+        peer.set_nonblocking(true).unwrap();
+        assert_eq!(
+            peer.read(&mut [0; 1]).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        drop(wire);
+        assert_eq!(peer.read(&mut [0; 1]).unwrap(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn enrollment_launch_sends_no_nonce_to_a_live_unverified_child() {
+        use std::os::unix::net::UnixListener;
+        use std::process::{Command, Stdio};
+
+        let directory = tempfile::tempdir_in(if cfg!(target_os = "macos") {
+            "/private/tmp"
+        } else {
+            "/tmp"
+        })
+        .unwrap();
+        let socket = directory.path().join("enrollment.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut child = Command::new("/usr/bin/nc")
+            .args(["-d", "-w", "3", "-U"])
+            .arg(&socket)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let accepted = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break Some(stream),
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break None,
+            }
+        };
+        let result = accepted.map(|stream| {
+            let pid = crate::shell_auth::identity::launch_peer_pid(&stream);
+            let wire = Wire {
+                stream,
+                retired: CancellationToken::new(),
+                deadline,
+            };
+            let authenticated = launch::open_core(&wire, child.id(), || {
+                Ok(Arc::new(VerifiedRelease::untrusted_fixture()))
+            })
+            .is_ok();
+            (pid, authenticated)
+        });
+        if result.is_none() {
+            let _ = child.kill();
+        }
+        let child_pid = child.id();
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(result, Some((Ok(child_pid), false)));
+        assert!(output.stdout.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn enrollment_launch_rejects_an_expired_link_before_reading_the_nonce() {
+        let (wire, _peer) = pair(Instant::now());
+        let release = Arc::new(VerifiedRelease::untrusted_fixture());
+        let result = launch::open_host(&wire, release, std::process::id());
+        assert_eq!(result.err(), Some(IdentityError::Retired));
+    }
+
+    fn pair(deadline: Instant) -> (Wire, EnrollmentEndpoint) {
+        let (stream, other) = EnrollmentEndpoint::pair().unwrap();
+        (
+            Wire {
+                stream,
+                retired: CancellationToken::new(),
+                deadline,
+            },
+            other,
+        )
+    }
+
+    #[test]
+    fn enrollment_wire_uses_the_scope_and_generation_from_the_matching_core_offer() {
+        let (wire, mut core) = pair(Instant::now() + Duration::from_secs(1));
+        let intent = enrollment_intent("requester");
+        let offer = EnrollmentOffer {
+            version: WIRE_VERSION,
+            connection: "link-1".into(),
+            generation: NonZeroU64::new(4).unwrap(),
+            intent: intent.clone(),
+        };
+        let encoded = serde_json::to_vec(&offer).unwrap();
+        core.write_all(&(encoded.len() as u16).to_be_bytes())
+            .unwrap();
+        core.write_all(&encoded).unwrap();
+        let received = wire.receive_offer("link-1").unwrap();
+        assert_eq!(received.generation, offer.generation);
+        assert!(received.intent == intent);
+        core.write_all(&(encoded.len() as u16).to_be_bytes())
+            .unwrap();
+        core.write_all(&encoded).unwrap();
+        assert!(matches!(
+            wire.receive_offer("other-link"),
+            Err(IdentityError::InvalidProof)
+        ));
+        core.set_nonblocking(true).unwrap();
+        assert_eq!(
+            core.read(&mut [0; 1]).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    fn enrollment_intent(requester: &str) -> NativeEnrollmentIntent {
+        use super::super::{BindingAction, EnrollmentPurpose};
+
+        NativeEnrollmentIntent::new(
+            BindingAction::Enroll,
+            "operator".into(),
+            requester.into(),
+            EnrollmentPurpose::Install,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn enrollment_wire_rejects_an_intent_outside_the_core_scope() {
+        let (wire, peer) = pair(Instant::now() + Duration::from_secs(1));
+        let peer = Wire {
+            stream: peer,
+            retired: CancellationToken::new(),
+            deadline: wire.deadline,
+        };
+        peer.send_json(&enrollment_intent("other"), &|| false)
+            .unwrap();
+        assert_eq!(
+            wire.confirm_intent(&enrollment_intent("requester"), &|| false),
+            Err(IdentityError::InvalidProof)
+        );
+        peer.send_json(&enrollment_intent("requester"), &|| false)
+            .unwrap();
+        assert_eq!(
+            wire.confirm_intent(&enrollment_intent("requester"), &|| false),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn enrollment_wire_requires_device_admission_before_key_access() {
+        use super::super::BindingAction::*;
+        for action in [
+            Inspect,
+            Revoke {
+                binding_generation: NonZeroU64::MIN,
+            },
+            Enroll,
+        ] {
+            for response in [0, COMMITTED, DEVICE_ADMITTED] {
+                let (wire, mut peer) = pair(Instant::now() + Duration::from_secs(1));
+                peer.write_all(&[0, 1, response]).unwrap();
+                let mut requests = Vec::new();
+                let opened = wire.open_admitted_key(action, |create| {
+                    requests.push(create);
+                    Ok(())
+                });
+                if response == DEVICE_ADMITTED {
+                    assert!(opened.is_ok());
+                    assert_eq!(requests, [action == Enroll]);
+                } else {
+                    assert!(opened.is_err());
+                    assert!(requests.is_empty());
+                }
+            }
+        }
+        assert!(
+            serde_json::from_str::<EnrollmentOffer>(r#"{"connection":"old","generation":1}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn enrollment_wire_receipt_returns_the_committed_binding_generation_only() {
+        use super::super::BindingAction::*;
+        let generation = NonZeroU64::new(37).unwrap();
+        let revoke = Revoke {
+            binding_generation: generation,
+        };
+        for (operation, value, expected) in [
+            (Enroll, 37u64, Some(generation)),
+            (Inspect, 37, Some(generation)),
+            (revoke, 37, Some(generation)),
+            (revoke, 38, None),
+            (Inspect, 0, None),
+        ] {
+            let (wire, mut other) = pair(Instant::now() + Duration::from_secs(2));
+            other.write_all(&[0, 9, 1]).unwrap();
+            other.write_all(&value.to_be_bytes()).unwrap();
+            assert_eq!(wire.receipt(operation).ok(), expected);
+        }
+        for frame in [&[0, 1, 1][..], &[0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 37], &[]] {
+            let (wire, mut other) = pair(Instant::now() + Duration::from_secs(2));
+            other.write_all(frame).unwrap();
+            drop(other);
+            assert!(wire.receipt(Inspect).is_err());
+        }
+    }
+
+    #[test]
+    fn enrollment_wire_rejects_oversized_frame_without_waiting_for_body() {
+        let (wire, mut other) = pair(Instant::now() + Duration::from_secs(2));
+        other
+            .write_all(&((MAX_CREDENTIAL + 1) as u16).to_be_bytes())
+            .unwrap();
+        let mut buffer = [0; MAX_CREDENTIAL];
+        assert_eq!(
+            wire.receive(&mut buffer, &|| false),
+            Err(IdentityError::InvalidProof)
+        );
+        assert_eq!(buffer, [0; MAX_CREDENTIAL]);
+    }
+
+    #[test]
+    fn enrollment_wire_rejects_truncated_frame_and_retires_endpoint() {
+        let (wire, mut other) = pair(Instant::now() + Duration::from_secs(2));
+        let retired = wire.retired.clone();
+        other.write_all(&[0, 4, 1, 2]).unwrap();
+        other.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(
+            wire.receive(&mut [0; 4], &|| false),
+            Err(IdentityError::EndpointUnverified)
+        );
+        drop(wire);
+        assert!(retired.is_cancelled());
+    }
+
+    #[test]
+    fn enrollment_wire_bounds_a_partial_frame_by_the_absolute_deadline() {
+        let (wire, mut other) = pair(Instant::now() + Duration::from_millis(100));
+        other.write_all(&[0, 4, 1, 2]).unwrap();
+        assert_eq!(
+            wire.receive(&mut [0; 4], &|| false),
+            Err(IdentityError::Retired)
+        );
+    }
+
+    #[test]
+    fn enrollment_wire_rechecks_retirement_during_a_partial_frame() {
+        let (wire, mut other) = pair(Instant::now() + Duration::from_secs(2));
+        let retired = CancellationToken::new();
+        other.write_all(&[0, 4, 1, 2]).unwrap();
+        std::thread::scope(|scope| {
+            let received = scope.spawn(|| wire.receive(&mut [0; 4], &|| retired.is_cancelled()));
+            std::thread::sleep(Duration::from_millis(20));
+            retired.cancel();
+            assert_eq!(received.join().unwrap(), Err(IdentityError::Retired));
+        });
+        assert!(Instant::now() < wire.deadline);
+    }
+
+    #[test]
+    fn enrollment_wire_round_trips_a_bounded_frame() {
+        let (wire, mut other) = pair(Instant::now() + Duration::from_secs(2));
+        let message = b"typed-frame-data";
+        wire.send(message, &|| false).unwrap();
+        let mut received = [0; 2 + 16];
+        other.read_exact(&mut received).unwrap();
+        assert_eq!(&received[..2], &16u16.to_be_bytes());
+        assert_eq!(&received[2..], message);
+        other.write_all(&received).unwrap();
+        let mut payload = [0; 16];
+        assert_eq!(wire.receive(&mut payload, &|| false), Ok(message.len()));
+        assert_eq!(&payload, message);
+    }
+}

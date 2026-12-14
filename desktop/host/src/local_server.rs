@@ -28,7 +28,7 @@ mod admission;
 #[cfg(all(any(unix, windows), feature = "gateway-admission"))]
 mod desktop;
 #[cfg(all(any(unix, windows), feature = "gateway-admission"))]
-pub use desktop::{bundled_desktop, ensure_desktop_ready};
+pub use desktop::{bundled_desktop, ensure_desktop_ready, ensure_desktop_ready_with_enrollment};
 
 #[cfg(feature = "gateway-admission")]
 #[derive(Clone, Copy)]
@@ -54,7 +54,7 @@ pub async fn ensure_compatible_ready(owned: &mut Option<BundledServer>) -> Resul
         }
         let bin = bundled_daemon_binary()
             .ok_or_else(|| "could not locate the bundled aleph-server binary".to_string())?;
-        *owned = Some(BundledServer::spawn(&bin, BundledMode::Http)?);
+        *owned = Some(BundledServer::spawn(&bin, BundledMode::Http, None)?);
         Ok(())
     })
     .await
@@ -103,7 +103,7 @@ pub struct BundledServer {
 
 #[cfg(feature = "gateway-admission")]
 impl BundledServer {
-    fn spawn(bin: &Path, mode: BundledMode) -> Result<Self, String> {
+    fn spawn(bin: &Path, mode: BundledMode, enrollment: Option<&Path>) -> Result<Self, String> {
         use std::process::{Command, Stdio};
 
         let mut command = Command::new(bin);
@@ -118,6 +118,9 @@ impl BundledServer {
                 })?)
             }
         };
+        if let Some(endpoint) = enrollment {
+            command.arg("--desktop-enrollment").arg(endpoint);
+        }
         let stderr_target =
             match &stderr {
                 Some(file) => Stdio::from(file.try_clone().map_err(|error| {

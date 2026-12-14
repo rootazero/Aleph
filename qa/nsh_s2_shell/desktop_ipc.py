@@ -26,6 +26,22 @@ def desktop_stream(endpoint):
             yield stream, stream.read
 
 
+def read_packet(read, method, limit=1_048_576):
+    started = time.monotonic_ns()
+
+    def exact(size, phase):
+        part = read(size)
+        if len(part) != size:
+            raise RuntimeError(f'Desktop IPC {method} {phase} expected={size} received={len(part)} '
+                               f'elapsed_ns={time.monotonic_ns() - started}')
+        return part
+
+    size = int.from_bytes(exact(4, 'header'), 'big')
+    if not 0 < size <= limit:
+        raise RuntimeError(f'invalid Desktop IPC frame for {method} size={size}')
+    return json.loads(exact(size, 'body'))
+
+
 @contextmanager
 def desktop_rpc(endpoint, *, name='session-restart-qa', observe_event=None):
     # Framed JSON-RPC, the same local transport as the Shell.
@@ -33,10 +49,7 @@ def desktop_rpc(endpoint, *, name='session-restart-qa', observe_event=None):
         request_id = 0
 
         def read_frame(method):
-            size = int.from_bytes(read(4), 'big')
-            if not 0 < size <= 1_048_576:
-                raise RuntimeError(f'invalid Desktop IPC frame for {method}')
-            frame = json.loads(read(size))
+            frame = read_packet(read, method)
             if 'method' in frame and observe_event is not None:
                 observe_event(frame)
             return frame

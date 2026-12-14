@@ -21,6 +21,8 @@ use super::{execution_error, NativeProviderObservation, SandboxError, TerminalOb
 use crate::gateway::pty::provider_install::{resolve_sandbox_provider, InstalledTerminalProvider};
 
 pub(super) mod dialogue;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod spawn;
 
 const HELLO_WAIT: Duration = Duration::from_secs(3);
 const CONFIG_WAIT: Duration = Duration::from_secs(5);
@@ -47,6 +49,55 @@ pub(super) struct Connection {
 struct Wire {
     stdin: tokio::process::ChildStdin,
     launched: u64,
+    advanced: Arc<tokio::sync::Notify>,
+}
+
+#[cfg(unix)]
+impl Wire {
+    /// Called only under the sole writer lock, before passing any descriptors.
+    /// An empty pipe avoids Linux page fragmentation and a partially drained
+    /// Darwin ring. Readers can only increase space while the lock is held.
+    fn check_packet(&self, bytes: usize) -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+        let fd = self.stdin.as_raw_fd();
+        #[cfg(target_os = "linux")]
+        let (used, capacity) = {
+            let mut used: libc::c_int = 0;
+            // SAFETY: stdin owns the live fd, and FIONREAD writes one int.
+            let capacity = unsafe { libc::fcntl(fd, libc::F_GETPIPE_SZ) };
+            if capacity <= 0 || unsafe { libc::ioctl(fd, libc::FIONREAD, &mut used) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            (used, capacity as usize)
+        };
+        #[cfg(target_os = "macos")]
+        let (used, capacity) = {
+            // Darwin reports the peer buffer in pipe_stat. FIONREAD on the
+            // write end instead reports the reverse direction.
+            let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+            // SAFETY: fstat initializes the struct on success, while stdin is borrowed.
+            if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let stat = unsafe { stat.assume_init() };
+            (stat.st_size, stat.st_blksize.max(0) as usize)
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let (used, capacity) = (
+            0,
+            unsafe { libc::fpathconf(fd, libc::_PC_PIPE_BUF) }.max(0) as usize,
+        );
+        if bytes > capacity {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "guarded launch exceeds provider pipe capacity",
+            ));
+        }
+        if used != 0 {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(())
+    }
 }
 
 struct JobRoute {
@@ -100,6 +151,7 @@ pub(super) struct Job {
     pub id: ExecutionId,
     pub events: mpsc::Receiver<JobEvent>,
     pub connection: Arc<Connection>,
+    _spawn: Option<tokio_util::sync::DropGuard>,
     pending_ack: Option<SandboxRequest>,
     finished: bool,
 }
@@ -142,6 +194,7 @@ impl Drop for Job {
         let connection = self.connection.clone();
         let mut events = std::mem::replace(&mut self.events, mpsc::channel(1).1);
         let pending_ack = self.pending_ack.take();
+        self._spawn.take();
         // Keep the admitted route until terminal evidence. Drain its stream
         // credits and any attached descriptor even after the caller leaves.
         tokio::spawn(async move {
@@ -232,6 +285,11 @@ impl Connection {
         #[cfg(target_os = "linux")] workspace: Option<&std::fs::File>,
         admit: impl FnOnce(&ExecutionPlan) -> Result<A, SandboxError>,
     ) -> Result<Job, SandboxError> {
+        enum Dispatch<'a> {
+            Queued(mpsc::Permit<'a, SandboxRequest>),
+            #[cfg(unix)]
+            Direct(tokio::sync::MutexGuard<'a, Wire>),
+        }
         let admission_started = Instant::now();
         // Admission can wait for capacity without holding the sequence lock or
         // reserving transport queue space needed by Cancel and Stop.
@@ -243,8 +301,25 @@ impl Connection {
                 .await
                 .map_err(|_| closed())?;
             let sequence = self.sequence.lock().await;
+            #[cfg(unix)]
+            if crate::sandbox::context::shell_submission().is_some() {
+                if let Some(writer) = &self.writer {
+                    // Earlier queued launches must reach the wire in sequence order.
+                    loop {
+                        let wire = writer.lock().await;
+                        if wire.launched == *sequence {
+                            return Ok((capacity, sequence, Dispatch::Direct(wire)));
+                        }
+                        // The sequence lock admits one waiter. notify_one retains a wake
+                        // even if the writer runs before the waiter is first polled.
+                        let advanced = wire.advanced.clone();
+                        drop(wire);
+                        advanced.notified().await;
+                    }
+                }
+            }
             let send = self.out.control.reserve().await.map_err(|_| closed())?;
-            Ok::<_, io::Error>((capacity, sequence, send))
+            Ok::<_, io::Error>((capacity, sequence, Dispatch::Queued(send)))
         };
         let (capacity, mut sequence, send) = tokio::select! {
             biased;
@@ -253,56 +328,119 @@ impl Connection {
                 .map_err(|_| admission_timeout(admission_started))?
                 .map_err(execution_error)?,
         };
+        let source = crate::sandbox::context::shell_submission();
+        let guarded = source.is_some();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let launch = source
+            .map(spawn::Rendezvous::open)
+            .transpose()
+            .map_err(execution_error)?;
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        if guarded {
+            return Err(SandboxError::CapabilityDenied {
+                reason: "live Shell spawn confirmation unavailable".into(),
+            });
+        }
         // No transport wait may intervene between Core path revalidation and dispatch.
-        let _admission = admit(&plan)?;
-        let next = sequence
-            .checked_add(1)
-            .ok_or_else(|| execution_error("sandbox execution sequence exhausted"))?;
-        let id = ExecutionId {
-            generation: self.generation,
-            sequence: next,
-        };
-        let (events, events_rx) = mpsc::channel(8);
-        let mut jobs = self.jobs.lock().unwrap_or_else(|error| error.into_inner());
-        if self.closed.is_cancelled() {
-            return Err(execution_error(closed()));
-        }
-        plan.timeout = deadline.saturating_duration_since(Instant::now());
-        if plan.timeout.is_zero() {
-            return Err(admission_timeout(admission_started));
-        }
-        plan.expires_at = std::time::SystemTime::now()
-            .checked_add(plan.timeout)
-            .ok_or_else(|| execution_error("sandbox execution deadline is out of range"))?;
-        #[cfg(target_os = "linux")]
-        if let Some(workspace) = workspace {
-            use aleph_sandbox_provider_ipc::workspace_fd::RecordKind;
-            self.descriptors
-                .send(RecordKind::Workspace, id, workspace)
-                .map_err(execution_error)?;
-        }
-        jobs.insert(
-            id,
-            JobRoute {
-                events,
-                mode: plan.mode,
-                eof: [false; 2],
-                managed_reaped: false,
-                _capacity: capacity,
-            },
-        );
-        *sequence = next;
-        send.send(SandboxRequest::Execute {
-            id,
-            plan: Box::new(plan),
-        });
-        Ok(Job {
-            id,
-            events: events_rx,
-            connection: self.clone(),
-            pending_ack: None,
-            finished: false,
+        crate::sandbox::context::with_shell_submission(|| {
+            let _admission = admit(&plan)?;
+            let next = sequence
+                .checked_add(1)
+                .ok_or_else(|| execution_error("sandbox execution sequence exhausted"))?;
+            let id = ExecutionId {
+                generation: self.generation,
+                sequence: next,
+            };
+            let (events, events_rx) = mpsc::channel(8);
+            let mut jobs = self.jobs.lock().unwrap_or_else(|error| error.into_inner());
+            if self.closed.is_cancelled() {
+                return Err(execution_error(closed()));
+            }
+            plan.timeout = deadline.saturating_duration_since(Instant::now());
+            if plan.timeout.is_zero() {
+                return Err(admission_timeout(admission_started));
+            }
+            plan.expires_at = std::time::SystemTime::now()
+                .checked_add(plan.timeout)
+                .ok_or_else(|| execution_error("sandbox execution deadline is out of range"))?;
+            let mode = plan.mode;
+            let plan = Box::new(plan);
+            let frame = if guarded {
+                SandboxRequest::ExecuteOnReady { id, plan }
+            } else {
+                SandboxRequest::Execute { id, plan }
+            };
+            #[cfg(unix)]
+            let packet = match &send {
+                Dispatch::Direct(wire) => {
+                    let packet =
+                        aleph_sandbox_provider_ipc::packet(&frame).map_err(execution_error)?;
+                    wire.check_packet(packet.len()).map_err(execution_error)?;
+                    packet
+                }
+                Dispatch::Queued(_) => Vec::new(),
+            };
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if let Some(endpoint) = &launch {
+                endpoint.attach(self, id).map_err(execution_error)?;
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(workspace) = workspace {
+                use aleph_sandbox_provider_ipc::workspace_fd::RecordKind;
+                self.descriptors
+                    .send(RecordKind::Workspace, id, workspace)
+                    .map_err(|error| {
+                        if guarded {
+                            self.closed.cancel();
+                        }
+                        execution_error(error)
+                    })?;
+            }
+            // The jobs lock excludes the reader until the successful send is recorded.
+            match send {
+                Dispatch::Queued(slot) => slot.send(frame),
+                #[cfg(unix)]
+                Dispatch::Direct(mut wire) => {
+                    self.submit_packet(&mut wire, &packet).map_err(|_| {
+                        // A descriptor cannot be reused for a different launch.
+                        if guarded {
+                            self.closed.cancel();
+                        }
+                        #[cfg(target_os = "linux")]
+                        if workspace.is_some() {
+                            self.closed.cancel();
+                        }
+                        execution_error("sandbox launch was not confirmed, do not replay")
+                    })?;
+                    wire.launched = next;
+                }
+            }
+            jobs.insert(
+                id,
+                JobRoute {
+                    events,
+                    mode,
+                    eof: [false; 2],
+                    managed_reaped: false,
+                    _capacity: capacity,
+                },
+            );
+            *sequence = next;
+            Ok(Job {
+                id,
+                events: events_rx,
+                connection: self.clone(),
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                _spawn: launch.map(|endpoint| endpoint.start(self, id, deadline)),
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                _spawn: None,
+                pending_ack: None,
+                finished: false,
+            })
         })
+        .ok_or_else(|| SandboxError::CapabilityDenied {
+            reason: "Shell request source is no longer authorized".into(),
+        })?
     }
 
     fn route(&self, event: SandboxEvent) -> io::Result<()> {
@@ -479,6 +617,7 @@ pub(super) async fn serve(
     let wire = Arc::new(tokio::sync::Mutex::new(Wire {
         stdin: writer,
         launched: 0,
+        advanced: Default::default(),
     }));
     let connection = Arc::new(Connection {
         generation,
@@ -506,6 +645,7 @@ pub(super) async fn serve(
             write_frame(&mut wire.stdin, &frame).await?;
             if let SandboxRequest::Execute { id, .. } = frame {
                 wire.launched = id.sequence;
+                wire.advanced.notify_one();
             }
         }
         Ok::<_, io::Error>(())
@@ -919,6 +1059,7 @@ pub(super) async fn connected_test_job() -> (
             id,
             connection,
             events: receiver,
+            _spawn: None,
             pending_ack: None,
             finished: false,
         },
@@ -1301,6 +1442,248 @@ mod tests {
         );
         assert_eq!(connection.capacity.available_permits(), 0);
         connection.retire();
+    }
+
+    use crate::sandbox::context::{ShellSubmission, SHELL_SUBMISSION};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Source(AtomicBool);
+    impl ShellSubmission for Source {
+        fn submit(&self, send: Box<dyn FnOnce() + '_>) {
+            if self.0.load(Ordering::SeqCst) {
+                send();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn shell_channel_retired_while_waiting_for_capacity_sends_nothing() {
+        let source = Arc::new(Source(AtomicBool::new(true)));
+        let (connection, jobs, mut peer) = full_generation(19).await;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut waiting = Box::pin(SHELL_SUBMISSION.scope(
+            Some(source.clone()),
+            submit(&connection, deadline, || Ok(())),
+        ));
+        assert_pending(waiting.as_mut()).await;
+        source.0.store(false, Ordering::SeqCst);
+        let id = jobs[0].id;
+        for stream in [OutputStream::Stdout, OutputStream::Stderr] {
+            connection
+                .route(SandboxEvent::OutputEof { id, stream })
+                .unwrap();
+        }
+        connection
+            .route(SandboxEvent::Finished {
+                id,
+                completion: Completion::default(),
+            })
+            .unwrap();
+        assert!(matches!(
+            time::timeout_at(deadline, waiting).await.unwrap(),
+            Err(SandboxError::CapabilityDenied { .. })
+        ));
+        let next = submit(&connection, deadline, || Ok(())).await.unwrap();
+        assert_eq!(next.id.sequence, MAX_IN_FLIGHT_JOBS as u64 + 1);
+        let frame = time::timeout_at(deadline, read_frame(&mut peer))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(frame, Some(SandboxRequest::Execute { id, .. }) if id == next.id));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shell_channel_busy_pipe_preserves_the_generation() {
+        let (mut connection, _frames) = test_connection(23);
+        let mut child = Command::new("/bin/sleep")
+            .arg("10")
+            .stdin(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        tokio::io::AsyncWriteExt::write_all(&mut stdin, b"R")
+            .await
+            .unwrap();
+        let writer = Wire {
+            stdin,
+            launched: 0,
+            advanced: Default::default(),
+        };
+        assert_eq!(
+            writer.check_packet(1).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        Arc::get_mut(&mut connection).unwrap().writer =
+            Some(Arc::new(tokio::sync::Mutex::new(writer)));
+        let source = Arc::new(Source(AtomicBool::new(true)));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        assert!(SHELL_SUBMISSION
+            .scope(Some(source), submit(&connection, deadline, || Ok(())))
+            .await
+            .is_err());
+        assert!(!connection.closed.is_cancelled());
+        assert_eq!(*connection.sequence.lock().await, 0);
+        assert!(connection.jobs.lock().unwrap().is_empty());
+        child.kill().await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shell_channel_retired_while_waiting_for_writer_never_queues_an_execute() {
+        let (mut connection, mut frames) = test_connection(23);
+        use aleph_sandbox_provider_ipc::workspace_fd::{DescriptorSocket, RecordKind};
+        let (core, provider) = DescriptorSocket::pair().unwrap();
+        Arc::get_mut(&mut connection).unwrap().descriptors = core;
+        let mut child = Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut output = child.stdout.take().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        // Production has completed its handshake before the writer is shared.
+        tokio::io::AsyncWriteExt::write_all(&mut stdin, b"R")
+            .await
+            .unwrap();
+        assert_eq!(output.read_u8().await.unwrap(), b'R');
+        let wire = Arc::new(tokio::sync::Mutex::new(Wire {
+            stdin,
+            launched: 0,
+            advanced: Default::default(),
+        }));
+        Arc::get_mut(&mut connection).unwrap().writer = Some(wire.clone());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let locked = wire.lock().await;
+        let source = Arc::new(Source(AtomicBool::new(true)));
+        let mut waiting = Box::pin(SHELL_SUBMISSION.scope(
+            Some(source.clone()),
+            submit(&connection, deadline, || Ok(())),
+        ));
+        assert_pending(waiting.as_mut()).await;
+        source.0.store(false, Ordering::SeqCst);
+        drop(locked);
+        assert!(matches!(
+            waiting.await,
+            Err(SandboxError::CapabilityDenied { .. })
+        ));
+        assert!(connection.jobs.lock().unwrap().is_empty());
+        assert_eq!(*connection.sequence.lock().await, 0);
+        // A queued launch can hold the preceding sequence even after releasing
+        // the sequence lock. It must not be overtaken by a guarded submission.
+        *connection.sequence.lock().await = 1;
+        source.0.store(true, Ordering::SeqCst);
+        let mut queued = Box::pin(SHELL_SUBMISSION.scope(
+            Some(source.clone()),
+            submit(&connection, deadline, || Ok(())),
+        ));
+        assert_pending(queued.as_mut()).await;
+        source.0.store(false, Ordering::SeqCst);
+        {
+            let mut writer = wire.lock().await;
+            writer.launched = 1;
+            writer.advanced.notify_one();
+        }
+        assert!(matches!(
+            time::timeout_at(deadline, queued).await.unwrap(),
+            Err(SandboxError::CapabilityDenied { .. })
+        ));
+        assert_eq!(*connection.sequence.lock().await, 1);
+        source.0.store(true, Ordering::SeqCst);
+        // A valid but oversized plan must not put a prefix on the shared wire.
+        let mut plan = fixed_plan(ExecutionMode::ControlledShell);
+        plan.args = vec!["a".repeat(256 * 1024)];
+        let oversized = connection.execute(
+            plan,
+            deadline,
+            #[cfg(target_os = "linux")]
+            None,
+            |_| Ok(()),
+        );
+        assert!(SHELL_SUBMISSION
+            .scope(Some(source.clone()), oversized)
+            .await
+            .is_err());
+        assert!(!connection.closed.is_cancelled());
+        assert_eq!(*connection.sequence.lock().await, 1);
+        let job = SHELL_SUBMISSION
+            .scope(
+                Some(source.clone()),
+                submit(&connection, deadline, || Ok(())),
+            )
+            .await
+            .unwrap();
+        assert_eq!(job.id.sequence, 2);
+        assert_eq!(wire.lock().await.launched, 2);
+        let frame = time::timeout_at(deadline, read_frame(&mut output))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(frame, Some(SandboxRequest::ExecuteOnReady { id, .. }) if id == job.id));
+        let fd = provider.receive(RecordKind::Spawn, job.id).unwrap();
+        let mut peer = std::os::unix::net::UnixStream::from(std::os::fd::OwnedFd::from(fd));
+        source.0.store(false, Ordering::SeqCst);
+        let allowed = tokio::task::spawn_blocking(move || {
+            aleph_sandbox_provider_ipc::workspace_fd::request_spawn(
+                &mut peer,
+                Duration::from_secs(1),
+            )
+        })
+        .await
+        .unwrap();
+        assert!(!allowed);
+        assert!(!connection.closed.is_cancelled());
+        // A rejected job does not poison the generation. A later job with a
+        // fresh source can launch, but losing its acknowledgement is terminal.
+        for acknowledge in [true, false] {
+            let active = Arc::new(Source(AtomicBool::new(true)));
+            let next = SHELL_SUBMISSION
+                .scope(Some(active), submit(&connection, deadline, || Ok(())))
+                .await
+                .unwrap();
+            let frame = time::timeout_at(deadline, read_frame(&mut output))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(frame, Some(SandboxRequest::ExecuteOnReady { id, .. }) if id == next.id)
+            );
+            let fd = provider.receive(RecordKind::Spawn, next.id).unwrap();
+            tokio::task::spawn_blocking(move || {
+                use std::io::{Read, Write};
+                let mut peer = std::os::unix::net::UnixStream::from(std::os::fd::OwnedFd::from(fd));
+                assert!(aleph_sandbox_provider_ipc::workspace_fd::request_spawn(
+                    &mut peer,
+                    Duration::from_secs(1),
+                ));
+                if acknowledge {
+                    peer.write_all(b"D").unwrap();
+                    assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+                }
+            })
+            .await
+            .unwrap();
+            if !acknowledge {
+                time::timeout_at(deadline, connection.closed.cancelled())
+                    .await
+                    .expect("missing creation receipt must retire the connection");
+            }
+            assert_eq!(connection.closed.is_cancelled(), !acknowledge);
+            assert_pending(Box::pin(frames.receive()).as_mut()).await;
+            // A creation receipt is not terminal. Dropping the live job sends
+            // exactly one cancellation, while a retired connection sends none.
+            let expected = next.id;
+            drop(next);
+            if acknowledge {
+                assert!(matches!(
+                    time::timeout_at(deadline, frames.receive()).await.unwrap(),
+                    Some(SandboxRequest::Cancel { id }) if id == expected
+                ));
+            }
+        }
+        assert_pending(Box::pin(frames.receive()).as_mut()).await;
+        child.kill().await.unwrap();
     }
 
     #[tokio::test]

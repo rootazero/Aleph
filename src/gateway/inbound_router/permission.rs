@@ -64,7 +64,10 @@ fn contains_word_sequence(tokens: &[&str], name: &str) -> bool {
 }
 
 pub(super) enum PermissionDecision {
-    Authorized(InboundContext),
+    Authorized(
+        InboundContext,
+        Option<crate::gateway::security::store::ActiveUser>,
+    ),
     PairingRequired(InboundContext),
 }
 
@@ -79,7 +82,7 @@ impl InboundMessageRouter {
             .get(ctx.message.channel_id.as_str())
             .unwrap_or_default();
         match self.evaluate_permission(ctx, policy).await? {
-            PermissionDecision::Authorized(ctx) => Ok(ctx),
+            PermissionDecision::Authorized(ctx, _) => Ok(ctx),
             PermissionDecision::PairingRequired(ctx) => {
                 self.send_pairing_request(&ctx).await?;
                 Err(RoutingError::PermissionDenied("Pairing required".into()))
@@ -197,24 +200,21 @@ impl InboundMessageRouter {
         }
 
         let sender_user_id = approval.and_then(|approval| approval.user_id);
-        if let Some(user_id) = sender_user_id.as_deref() {
-            use crate::gateway::security::store::UserStatus;
-
-            let store = self.security_store.as_ref().ok_or_else(|| {
-                RoutingError::PermissionDenied("Channel user authority unavailable".into())
-            })?;
-            let user = store.get_user(user_id).map_err(|error| {
-                warn!(%error, "Failed to resolve linked channel user");
-                RoutingError::PermissionDenied("Channel user authority unavailable".into())
-            })?;
-            if !user.is_some_and(|user| user.status == UserStatus::Active) {
-                return Err(RoutingError::PermissionDenied(
-                    "Linked channel user is inactive or missing".into(),
-                ));
-            }
-        }
+        let linked = sender_user_id
+            .as_deref()
+            .map(|user_id| {
+                let store = self.security_store.as_ref().ok_or_else(|| {
+                    RoutingError::PermissionDenied("Channel user authority unavailable".into())
+                })?;
+                store.capture_active_user(user_id).ok_or_else(|| {
+                    RoutingError::PermissionDenied(
+                        "Linked channel user is inactive or missing".into(),
+                    )
+                })
+            })
+            .transpose()?;
         ctx.sender_user_id = sender_user_id;
-        Ok(PermissionDecision::Authorized(ctx.authorize()))
+        Ok(PermissionDecision::Authorized(ctx.authorize(), linked))
     }
 
     /// Check if sender is in allowlist

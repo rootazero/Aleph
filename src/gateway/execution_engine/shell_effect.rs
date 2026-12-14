@@ -304,24 +304,14 @@ impl ShellInputAuthority {
 
     async fn check_launch(&self) -> Result<(), ShellEffectDenied> {
         let session = self.route.session_guard(Some(&self.session)).await?;
-        let metadata = self.route.check_session(&session)?;
-        let config = self
-            .route
-            .config
-            .try_read()
-            .map_err(|_| ShellEffectDenied::Busy)?;
-        let _agent = self.route.agents.try_shell_agent_guard(&self.route.agent)?;
-        if !self.policy.matches_config(&config) {
-            return Err(ShellEffectDenied::UnverifiedPolicy);
-        }
-        let account = self.route.origin.try_effect_guard()?;
-        let role = account.role_at_effect().ok_or(ShellEffectDenied::Expired)?;
-        if self.check_permission(&config, metadata, role)? != PermissionAction::Allow {
-            return Err(ShellEffectDenied::ApprovalRequired);
-        }
-        self.facade
-            .validate_completion(&self.lease)
-            .map_err(|_| ShellEffectDenied::Stale)
+        self.with_authority(session, |_, permission| {
+            if permission != PermissionAction::Allow {
+                return Err(ShellEffectDenied::ApprovalRequired);
+            }
+            self.facade
+                .validate_completion(&self.lease)
+                .map_err(|_| ShellEffectDenied::Stale)
+        })
     }
 
     fn check_permission(
@@ -372,12 +362,24 @@ impl ShellInputAuthority {
         // Also stop pending work if the enclosing future is abandoned before
         // its blocking task reaches the job fence.
         let _cancel_on_drop = attempt_cancel.clone().drop_guard();
+        let admission = self.route.session_guard(Some(&self.session)).await?;
         let attempt = ShellPipeAttempt::prepare(
             self.job.clone(),
             job_id,
             &self.policy,
             &self.launch,
-            approval,
+            move |card, prefix_bytes, cancel, expires| {
+                self.with_authority(admission, |account, _| {
+                    self.facade.commit_shell_effect(&self.lease, || {
+                        self.job.with_pending_input(prefix_bytes, || {
+                            account.role_at_effect().ok_or(ShellEffectDenied::Expired)?;
+                            approval
+                                .begin_operator_once(card, cancel, expires, || Some(()))
+                                .map_err(|_| ShellEffectDenied::ApprovalRequired)
+                        })
+                    })
+                })
+            },
             deadline.min(self.deadline),
             attempt_cancel,
             action,
@@ -459,6 +461,22 @@ impl ShellInputAuthority {
         session: ShellSessionGuard,
         attempt: ShellPipeAttempt,
     ) -> Result<ShellEffectResult, ShellEffectDenied> {
+        self.with_authority(session, |account, _| {
+            self.facade
+                .commit_shell_pipe_attempt(&self.lease, account.bound_attempt(attempt)?)
+        })
+    }
+
+    // Reacquire for every publication and effect. Never retain a reservation
+    // across human consent, nor reuse a successful publication as permission.
+    fn with_authority<T>(
+        &self,
+        session: ShellSessionGuard,
+        effect: impl FnOnce(
+            &crate::gateway::server::connection::dispatch::PairedShellGuard<'_>,
+            PermissionAction,
+        ) -> Result<T, ShellEffectDenied>,
+    ) -> Result<T, ShellEffectDenied> {
         // Session acquisition reads metadata before entering the blocking
         // operation. Every other lock here is try-only. Device revocation
         // already orders connection before the SQLite store.
@@ -492,9 +510,7 @@ impl ShellInputAuthority {
         }
         let account = self.route.origin.try_effect_guard()?;
         let role = account.role_at_effect().ok_or(ShellEffectDenied::Expired)?;
-        self.check_permission(&config, metadata, role)?;
-        self.facade
-            .commit_shell_pipe_attempt(&self.lease, account.bound_attempt(attempt)?)
+        effect(&account, self.check_permission(&config, metadata, role)?)
     }
 }
 
@@ -570,6 +586,7 @@ pub(super) mod tests {
         origin: PairedShellOrigin,
         account_store: &crate::gateway::security::SecurityStore,
         native: bool,
+        case: &str,
     ) {
         use crate::capability::ownership::OwnershipTree;
         use crate::config::types::policies::ExecTier;
@@ -757,17 +774,11 @@ pub(super) mod tests {
 
         #[derive(Clone, Copy, Debug)]
         enum Mutation {
-            Account,
             ToolPermission,
             SessionTier,
             MountedPolicy,
         }
         let mutate = async |mutation, revoked| match mutation {
-            Mutation::Account => set_status(if revoked {
-                UserStatus::Deactivated
-            } else {
-                UserStatus::Active
-            }),
             Mutation::ToolPermission => {
                 current
                     .config
@@ -808,10 +819,20 @@ pub(super) mod tests {
             }
         };
         let write = |value| ShellInputAction::Write(JsonlFrame::from_record(&value).unwrap());
-        let approve = |events: &mut tokio::sync::broadcast::Receiver<GatewayEventFrame>| {
-            let GatewayEventFrame::ApprovalRequested { approval_id, .. } =
-                events.try_recv().unwrap()
-            else {
+        // Session identity is read asynchronously. Stop polling the effect
+        // at publication so revocation can deterministically win before use.
+        type InputFuture<'a> = std::pin::Pin<
+            &'a mut (dyn std::future::Future<Output = Result<ShellEffectResult, ShellEffectDenied>>
+                         + Send
+                         + 'a),
+        >;
+        let approve = async |events: &mut tokio::sync::broadcast::Receiver<GatewayEventFrame>,
+                             effect: InputFuture<'_>| {
+            let GatewayEventFrame::ApprovalRequested { approval_id, .. } = (tokio::select! {
+                frame = events.recv() => frame.unwrap(),
+                result = effect => panic!("effect settled before approval: {result:?}"),
+                _ = tokio::time::sleep_until(deadline.into()) => panic!("missing approval"),
+            }) else {
                 panic!("expected operator approval");
             };
             assert!(approvals.resolve(&approval_id, ApprovalDecisionType::AllowOnce, None));
@@ -846,9 +867,43 @@ pub(super) mod tests {
             .await
             .expect("fixed consumer never attached");
 
+            // Closing the input on cancellation can let jq exit normally before
+            // the provider receives Cancel. Both outcomes require a reap receipt.
+            let check_cleanup = async |expected: &str| {
+                job.request_cancel();
+                match registry
+                    .wait(id, Some(&caller), Duration::from_secs(4))
+                    .await
+                {
+                    WaitOutcome::Killed => assert!(job.stopped()),
+                    WaitOutcome::Done(output) => {
+                        assert!(job.started() && job.settled());
+                        assert_eq!(output.exit_code, 0);
+                        assert_eq!(output.stdout.trim_end(), expected);
+                        assert!(output.stderr.is_empty());
+                    }
+                    _ => panic!("missing terminal receipt for {case}"),
+                }
+                assert!(!job.has_explicit_eof());
+            };
             let apply = |action| Box::pin(service.input_paired_shell(id, &cancel, action));
+            if matches!(case, "withdraw-write" | "withdraw-eof") {
+                let action = if case == "withdraw-eof" {
+                    ShellInputAction::Close
+                } else {
+                    write(serde_json::json!([1]))
+                };
+                let mut denied = apply(action);
+                approve(&mut events, denied.as_mut()).await;
+                set_status(UserStatus::Deactivated);
+                set_status(UserStatus::Active);
+                assert_eq!(denied.await, Err(ShellEffectDenied::Stale));
+                check_resolved(&mut events);
+                assert_eq!(job.input_progress_for_test().unwrap(), (0, false));
+                check_cleanup("").await;
+                return;
+            }
             for (mutation, error) in [
-                (Mutation::Account, ShellEffectDenied::Stale),
                 (Mutation::ToolPermission, ShellEffectDenied::Stale),
                 (Mutation::SessionTier, ShellEffectDenied::Stale),
                 (Mutation::MountedPolicy, ShellEffectDenied::UnverifiedPolicy),
@@ -856,8 +911,7 @@ pub(super) mod tests {
                 // Both effects must leave the *same live stream* untouched.
                 for action in [write(serde_json::json!([1, 2, 3])), ShellInputAction::Close] {
                     let mut denied = apply(action);
-                    assert!(futures::poll!(denied.as_mut()).is_pending());
-                    approve(&mut events);
+                    approve(&mut events, denied.as_mut()).await;
                     mutate(mutation, true).await;
                     assert_eq!(denied.await.as_ref(), Err(&error), "{mutation:?}");
                     assert_eq!(job.input_progress_for_test().unwrap(), (0, false));
@@ -867,8 +921,7 @@ pub(super) mod tests {
             }
 
             let mut busy = apply(write(serde_json::json!([1, 2, 3])));
-            assert!(futures::poll!(busy.as_mut()).is_pending());
-            approve(&mut events);
+            approve(&mut events, busy.as_mut()).await;
             let config_writer = current.config.write().await;
             assert_eq!(busy.await, Err(ShellEffectDenied::Busy));
             check_resolved(&mut events);
@@ -880,8 +933,7 @@ pub(super) mod tests {
                 &pending,
                 write(serde_json::json!([1, 2, 3])),
             ));
-            assert!(futures::poll!(abandoned.as_mut()).is_pending());
-            approve(&mut events);
+            approve(&mut events, abandoned.as_mut()).await;
             pending.cancel();
             assert_eq!(abandoned.await, Err(ShellEffectDenied::Expired));
             assert!(matches!(
@@ -891,10 +943,11 @@ pub(super) mod tests {
             assert_eq!(job.input_progress_for_test().unwrap(), (0, false));
 
             let mut accepted = apply(write(serde_json::json!([1, 2])));
-            assert!(futures::poll!(accepted.as_mut()).is_pending());
-            approve(&mut events);
+            approve(&mut events, accepted.as_mut()).await;
             assert_eq!(accepted.await, Ok(ShellEffectResult::Written(6)));
-            set_status(UserStatus::Deactivated);
+            if case == "withdraw-after" {
+                set_status(UserStatus::Deactivated);
+            }
             let cursor = tokio::time::timeout_at(deadline.into(), async {
                 loop {
                     let ReadOutcome::View {
@@ -918,22 +971,21 @@ pub(super) mod tests {
                 events.try_recv(),
                 Ok(GatewayEventFrame::ApprovalResolved { .. })
             ));
-            for action in [write(serde_json::json!([0])), ShellInputAction::Close] {
-                let mut revoked = apply(action);
-                assert!(futures::poll!(revoked.as_mut()).is_pending());
-                approve(&mut events);
-                assert_eq!(revoked.await, Err(ShellEffectDenied::Stale));
-                assert!(matches!(
-                    events.try_recv(),
-                    Ok(GatewayEventFrame::ApprovalResolved { .. })
-                ));
+            if case == "withdraw-after" {
+                for state in [UserStatus::Deactivated, UserStatus::Active] {
+                    set_status(state);
+                    for action in [write(serde_json::json!([0])), ShellInputAction::Close] {
+                        assert_eq!(apply(action).await, Err(ShellEffectDenied::Stale));
+                        assert!(events.is_empty());
+                    }
+                }
+                assert_eq!(job.input_progress_for_test().unwrap(), (6, false));
+                check_cleanup(r#"{"kind":"array","count":2}"#).await;
+                return;
             }
-            assert_eq!(job.input_progress_for_test().unwrap(), (6, false));
-            set_status(UserStatus::Active);
 
             let mut another = apply(write(serde_json::json!({"private_marker": 42})));
-            assert!(futures::poll!(another.as_mut()).is_pending());
-            approve(&mut events);
+            approve(&mut events, another.as_mut()).await;
             assert_eq!(another.await, Ok(ShellEffectResult::Written(22)));
             check_resolved(&mut events);
             let next = tokio::time::timeout_at(deadline.into(), async {
@@ -957,8 +1009,7 @@ pub(super) mod tests {
             .expect("second record should be processed before EOF");
 
             let mut eof = apply(ShellInputAction::Close);
-            assert!(futures::poll!(eof.as_mut()).is_pending());
-            approve(&mut events);
+            approve(&mut events, eof.as_mut()).await;
             assert_eq!(eof.await, Ok(ShellEffectResult::Closed));
             let WaitOutcome::Done(output) = registry
                 .wait(id, Some(&caller), Duration::from_secs(4))
@@ -1013,11 +1064,77 @@ pub(super) mod tests {
         let (mut reader, writer) = nonblocking_test_pipe();
         job.spawn(|| Ok(())).unwrap();
         job.ready_with_input(writer).unwrap();
+        if case != "attached" {
+            let apply = |action| {
+                Box::pin(
+                    authority.apply(&current, &service, &requester, 1, deadline, &cancel, action),
+                )
+            };
+            let action = if case == "withdraw-eof" {
+                ShellInputAction::Close
+            } else {
+                write(serde_json::Value::Null)
+            };
+            let mut effect = apply(action);
+            approve(&mut events, effect.as_mut()).await;
+            if case == "withdraw-after" {
+                assert_eq!(effect.await, Ok(ShellEffectResult::Written(5)));
+                let mut bytes = [0; 5];
+                reader.read_exact(&mut bytes).unwrap();
+                assert_eq!(&bytes, b"null\n");
+            } else {
+                set_status(UserStatus::Deactivated);
+                set_status(UserStatus::Active);
+                assert_eq!(effect.await, Err(ShellEffectDenied::Stale));
+            }
+            check_resolved(&mut events);
+            for state in [UserStatus::Deactivated, UserStatus::Active] {
+                set_status(state);
+                for action in [write(serde_json::Value::Null), ShellInputAction::Close] {
+                    let mut denied = apply(action);
+                    tokio::select! {
+                        biased;
+                        _ = events.recv() => panic!("retired account was offered approval"),
+                        result = &mut denied => assert_eq!(result, Err(ShellEffectDenied::Stale)),
+                    }
+                    assert!(events.is_empty());
+                    assert_eq!(
+                        reader.read(&mut [0]).unwrap_err().kind(),
+                        ErrorKind::WouldBlock
+                    );
+                }
+            }
+            return;
+        }
+        // A refusal already in force must not even offer an approval card.
+        for (mutation, expected) in [
+            (Mutation::ToolPermission, ShellEffectDenied::Stale),
+            (Mutation::SessionTier, ShellEffectDenied::Stale),
+            (Mutation::MountedPolicy, ShellEffectDenied::UnverifiedPolicy),
+        ] {
+            mutate(mutation, true).await;
+            for action in [write(serde_json::json!([1, 2])), ShellInputAction::Close] {
+                let mut denied = Box::pin(
+                    authority.apply(&current, &service, &requester, 1, deadline, &cancel, action),
+                );
+                let result = tokio::select! {
+                    biased;
+                    frame = events.recv() => panic!("approval event before refusal: {mutation:?}, event={}", frame.is_ok()),
+                    result = &mut denied => result,
+                };
+                assert_eq!(result.as_ref(), Err(&expected), "{mutation:?}");
+                assert!(events.is_empty());
+                assert_eq!(job.input_progress_for_test().unwrap(), (0, false));
+                assert_eq!(
+                    reader.read(&mut [0]).unwrap_err().kind(),
+                    ErrorKind::WouldBlock
+                );
+            }
+            mutate(mutation, false).await;
+        }
         // Revocation wins each independent authority before either write or
         // close. Run the successful write and close last on the same stream.
         let orders = [
-            (Some(Mutation::Account), false),
-            (Some(Mutation::Account), true),
             (Some(Mutation::ToolPermission), false),
             (Some(Mutation::ToolPermission), true),
             (Some(Mutation::SessionTier), false),
@@ -1034,13 +1151,7 @@ pub(super) mod tests {
             let mut effect = Box::pin(
                 authority.apply(&current, &service, &requester, 1, deadline, &cancel, action),
             );
-            assert!(futures::poll!(effect.as_mut()).is_pending());
-            let GatewayEventFrame::ApprovalRequested { approval_id, .. } =
-                events.try_recv().unwrap()
-            else {
-                panic!("expected operator approval");
-            };
-            assert!(approvals.resolve(&approval_id, ApprovalDecisionType::AllowOnce, None));
+            approve(&mut events, effect.as_mut()).await;
             if let Some(mutation) = mutate_first {
                 mutate(mutation, true).await;
                 assert_eq!(effect.await, Err(ShellEffectDenied::Stale));
@@ -1051,16 +1162,13 @@ pub(super) mod tests {
                 mutate(mutation, false).await;
             } else if close {
                 assert_eq!(effect.await, Ok(ShellEffectResult::Closed));
-                set_status(UserStatus::Deactivated);
                 assert_eq!(reader.read(&mut [0]).unwrap(), 0);
             } else {
                 assert_eq!(effect.await, Ok(ShellEffectResult::Written(5)));
-                set_status(UserStatus::Deactivated);
                 let mut bytes = [0; 5];
                 reader.read_exact(&mut bytes).unwrap();
                 assert_eq!(&bytes, b"null\n");
             }
-            set_status(UserStatus::Active);
             assert!(matches!(
                 events.try_recv(),
                 Ok(GatewayEventFrame::ApprovalResolved { .. })
@@ -1078,12 +1186,12 @@ pub(super) mod tests {
             )
         };
         assert_eq!(repeat_eof().await, Ok(ShellEffectResult::AlreadyClosed));
-        set_status(UserStatus::Deactivated);
+        mutate(Mutation::ToolPermission, true).await;
         assert_eq!(repeat_eof().await, Err(ShellEffectDenied::Stale));
         assert!(matches!(
             events.try_recv(),
             Err(tokio::sync::broadcast::error::TryRecvError::Empty)
         ));
-        set_status(UserStatus::Active);
+        mutate(Mutation::ToolPermission, false).await;
     }
 }

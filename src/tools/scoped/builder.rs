@@ -31,6 +31,14 @@ impl ScopedToolService {
         self
     }
 
+    pub(crate) fn with_shell_ingress(
+        mut self,
+        ingress: Option<Arc<crate::gateway::execution_engine::shell_authority::ShellIngress>>,
+    ) -> Self {
+        self.shell_ingress = ingress;
+        self
+    }
+
     pub(crate) fn with_paired_shell(
         mut self,
         route: Option<crate::gateway::execution_engine::shell_authority::PairedShellRoute>,
@@ -61,6 +69,7 @@ impl ScopedToolService {
             turn_context: None,
             desktop_invocation: None,
             remote_clarification: None,
+            shell_ingress: None,
             paired_shell: None,
             result_store: None,
             result_transport: Default::default(),

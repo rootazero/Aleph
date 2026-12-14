@@ -14,7 +14,7 @@ import uuid
 from websockets.asyncio.client import connect as websocket_connect
 
 from gateway_execution import bash_tool_use
-from gateway_startup import Gateway, HOST, Model, configure, connect, socket_port
+from gateway_startup import Gateway, HOST, Model, configure_shell as configure, connect, socket_port
 from interaction_fixture import git_repository
 
 
@@ -297,7 +297,8 @@ async def check_connection_boundary(rpc, operator, model, session, old_input, ob
 
 
 @asynccontextmanager
-async def start_gateway(server, work, config, port, env):
+async def start_gateway(server, work, config, port, env, evidence=None):
+    started = time.monotonic_ns()
     process = await asyncio.create_subprocess_exec(
         str(server), "--config", str(config), "--port", str(port), "start", cwd=work, env=env,
         stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
@@ -306,6 +307,8 @@ async def start_gateway(server, work, config, port, env):
         async with await connect(process, port) as socket:
             operator = Gateway(socket)
             await operator.result("connect", {"client_type": "cli"})
+            if evidence is not None:
+                evidence['gateway_cold_ready_ms'] = (time.monotonic_ns() - started) / 1e6
             try:
                 yield operator, process.pid
             finally:
@@ -320,7 +323,8 @@ async def start_gateway(server, work, config, port, env):
             await process.wait()
 
 
-async def capture_gateway(server, work, evidence):
+@asynccontextmanager
+async def git_fixture(work):
     system_path = os.defpath + os.pathsep + os.pathsep.join(("/usr/sbin", "/sbin")) if os.name != "nt" else None
     git = shutil.which("git", path=system_path)
     require(git is not None, "fixture_git_missing")
@@ -329,8 +333,6 @@ async def capture_gateway(server, work, evidence):
         port = socket_port()
         config, env = configure(work, port, fixture.sockets[0].getsockname()[1])
         env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
-        if system_path is not None:
-            env["PATH"] = system_path
         settings = config.read_text(encoding="utf-8").replace("[cron]\nenabled = false", "[cron]\nenabled = true")
         config.write_text(settings, encoding="utf-8")
         with git_repository(Path(git).resolve()) as (repo, _, objects):
@@ -340,7 +342,43 @@ async def capture_gateway(server, work, evidence):
                            "\n[sandbox]\nenabled = true\n\n[policies]\nexec_tier = 'auto'\n"
                            "\n[policies.tool_permissions.overrides]\nbash = 'allow'\n"
                            "\n[execution]\nmax_iterations = 12\n")
-            await exercise_gateway(server, work, config, port, env, model, objects, evidence)
+            yield config, port, env, model, objects
+
+
+async def capture_gateway(server, work, evidence):
+    async with git_fixture(work) as fixture:
+        await exercise_gateway(server, work, *fixture, evidence)
+
+
+@asynccontextmanager
+async def input_gateway(server, work):
+    """One live paired Git job per build, with setup and approval outside input timing."""
+    async with (
+        git_fixture(work) as (config, port, env, model, objects),
+        start_gateway(server, work, config, port, env) as (operator, pid),
+        await connect_socket(port) as socket,
+    ):
+        panel = Gateway(socket)
+        enrollment = await operator.result('gateway.ticket.create')
+        await paired(panel, bootstrap_ticket=enrollment['ticket'])
+        session, _ = await turn(panel, model)
+        check_git_schema(model.schema, model.bash_description)
+        seen = set()
+        process, prompt = await start_git(panel, model, session, seen, 'start')
+        children = await asyncio.to_thread(git_pids, pid)
+        require(len(children) == 1, 'expected_one_native_git_child')
+
+        async def submit(name):
+            nonlocal prompt
+            _, reply = await turn(panel, model, answer(process, prompt, objects[name]), session=session)
+            prompt = check_prompt(tool_value(reply, 'measured_answer'), process, name, seen)
+            require(model.roundtrip_ns and model.roundtrip_ns > 0, 'missing_timer')
+            return model.roundtrip_ns
+
+        yield submit
+        require(await asyncio.to_thread(git_pids, pid) == children, 'native_git_child_changed')
+        await close_git(panel, operator, model, session, process)
+        check_canary_absent(model)
 
 
 async def check_unattended(operator, model):

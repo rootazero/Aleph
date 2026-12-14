@@ -14,6 +14,7 @@ pub(super) async fn confirm_command(
     command: &SandboxCommand,
     cwd: &Path,
     reason: String,
+    publication: Option<&dyn crate::sandbox::exec_approval::gate::ApprovalPublication>,
 ) -> Result<(), SandboxError> {
     let mut action =
         ApprovalAction::for_tool_call(&command.tool_name, &serde_json::Value::Null, &reason)
@@ -43,7 +44,7 @@ pub(super) async fn confirm_command(
         },
     )
     .await;
-    let outcome = gate.request_approval_for_action(&action).await.outcome;
+    let outcome = gate.request_approval_at(&action, publication).await.outcome;
     emit_for_ambient_call(
         &command.session_id,
         &command.tool_name,

@@ -24,7 +24,7 @@ type Entry = Approval & { deadline_ms: number | null };
 
 const NATIVE_STATES = {
   needs_operator: "Waiting for the bound desktop operator.",
-  awaiting_consent: "Follow the prompt on the trusted desktop.",
+  awaiting_consent: "Waiting for the bound operator to respond on the trusted desktop.",
   verifying: "Verifying the native operation.",
   verified: "Native operation verified.",
   denied: "Native authorization declined or canceled.",
@@ -44,17 +44,34 @@ type NativeApproval = {
   scope: string;
   origin: keyof typeof NATIVE_ORIGINS;
   status: NativeStatus;
+  requester?: string;
+  target?: string;
+  impact?: string;
 };
+
+function hasLabel<T extends object>(labels: T, value: unknown): value is keyof T {
+  return typeof value === "string" && Object.hasOwn(labels, value);
+}
 
 export function readNativeApprovals(records: unknown, session: string | null | undefined): NativeApproval[] {
   if (session === null || !Array.isArray(records)) return [];
-  return records.filter((card): card is NativeApproval => card !== null && typeof card === "object"
-    && typeof card.id === "string" && card.id.length > 0
-    && typeof card.session_key === "string" && (session === undefined || card.session_key === session)
-    && typeof card.host === "string" && typeof card.source === "string" && typeof card.scope === "string"
-    && typeof card.status === "string" && Object.hasOwn(NATIVE_STATES, card.status)
-    && typeof card.operation === "string" && Object.hasOwn(NATIVE_OPERATIONS, card.operation)
-    && typeof card.origin === "string" && Object.hasOwn(NATIVE_ORIGINS, card.origin));
+  return records.flatMap((card: unknown) => {
+    if (card === null || typeof card !== "object") return [];
+    const { id, session_key, host, operation, source, scope, origin, status, requester, target, impact } = card as Record<string, unknown>;
+    if (typeof id !== "string" || id.length === 0
+      || typeof session_key !== "string" || (session !== undefined && session_key !== session)
+      || typeof host !== "string" || typeof source !== "string" || typeof scope !== "string"
+      || !hasLabel(NATIVE_STATES, status) || !hasLabel(NATIVE_OPERATIONS, operation)
+      || !hasLabel(NATIVE_ORIGINS, origin)) return [];
+
+    // Retain only public display fields. Older Gateways omit the request details.
+    return [{
+      id, session_key, host, operation, source, scope, origin, status,
+      ...(typeof requester === "string" && requester.trim() ? { requester } : {}),
+      ...(typeof target === "string" && target.trim() ? { target } : {}),
+      ...(typeof impact === "string" && impact.trim() ? { impact } : {}),
+    }];
+  });
 }
 
 export function nativeApprovalActions(status: NativeStatus): NativeAction[] {
@@ -239,17 +256,31 @@ export function ExecutionApprovalList(props: { state: ReturnType<typeof createEx
       </If>
       <Each of={nativeEntries()} key={(entry) => entry.id}>
         {(entry) => (
-          <PanelSection title="Native authorization">
+          <PanelSection title="Shell authorization request">
             <Text class="whitespace-normal text-base text-foreground">{NATIVE_OPERATIONS[entry().operation]}</Text>
             <Text class="whitespace-normal text-sm text-foreground">Host: {entry().host}</Text>
+            <If when={entry().requester}>
+              <Text class="whitespace-normal text-sm text-foreground">Requester: {entry().requester}</Text>
+            </If>
             <Text class="whitespace-normal text-sm text-foreground">Source: {entry().source}</Text>
+            <If when={entry().target}>
+              <Text class="whitespace-normal text-sm text-foreground">Target: {entry().target}</Text>
+            </If>
             <Text class="whitespace-normal text-sm text-foreground">Scope: {entry().scope}</Text>
+            <If when={entry().impact}>
+              <Text class="whitespace-normal text-sm text-foreground">Impact: {entry().impact}</Text>
+            </If>
             <Text class="whitespace-normal text-sm text-muted-foreground">Requested via {NATIVE_ORIGINS[entry().origin]}</Text>
             <PanelStatus message={NATIVE_STATES[entry().status]} />
+            <If when={entry().status === "needs_operator"}>
+              <Text class="whitespace-normal text-sm text-muted-foreground">
+                Ask the operator to open the trusted desktop on the execution host, then retry from your paired Panel.
+              </Text>
+            </If>
             <View class="flex-row flex-wrap gap-2">
               <Each of={nativeApprovalActions(entry().status)}>
                 {(action) => <PanelAction disabled={writing() !== null} onPress={() => void controlNative(entry(), action())}
-                  label={action() === "retry" ? "Retry on trusted desktop" : "Cancel native authorization"} />}
+                  label={action() === "retry" ? "Retry desktop handoff" : "Cancel native authorization"} />}
               </Each>
             </View>
           </PanelSection>

@@ -156,6 +156,8 @@ The independent re-review confirmed the original five findings were addressed. A
 
 ## 代码与文档 / Code and documentation
 
+> [后续复算 / Later recount](2026-12-13-session-plan-performance.md#复现与差异--reproduction-and-scope) 按重建的测试分类规则得到 43,847 → 45,210，两端均低 82 行，净增仍为 1,363。保留下方历史数字。 / The reconstructed classifier gives 43,847 → 45,210, 82 fewer at both endpoints and the same net increase of 1,363. Original counts follow.
+
 以 `94c496cbee` 为复审后计数点，76 个路径的生产代码新增 2,440 行、删除 1,075 行。固定路径全量重数为 43,929 → 45,292（+3.10%）。测试净增 2,418 行，夹具和 CI 净增 1,477 行。两行分类差异同下。后续只更新本报告。
 
 At `94c496cbee`, production changes across 76 paths added 2,440 lines and removed 1,075. Whole production spans grew from 43,929 to 45,292 (+3.10%). Tests grew by 2,418 lines and fixtures plus CI by 1,477. The two-line classification difference is explained below. Only this report changed afterwards.

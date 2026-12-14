@@ -326,6 +326,20 @@ impl GateAdmissionToken {
     }
 }
 
+// A global observer can enqueue emails without retaining the live source.
+// Return the source instead so the requester uses guarded delivery exclusively.
+async fn route_approval_notices<'a, T>(
+    name: &str,
+    ingress: Option<&'a T>,
+    global: impl std::future::Future<Output = ()>,
+) -> Option<&'a T> {
+    let channel = ingress.filter(|_| name == "bash");
+    if channel.is_none() {
+        global.await;
+    }
+    channel
+}
+
 impl ScopedToolService {
     /// Tool dispatch proper. Wrapped by the `ToolService::execute_with_cancel`
     /// trait method, which scopes `TURN_CONTEXT` around it. The `cancel`
@@ -819,6 +833,26 @@ impl ScopedToolService {
     }
 
     /// Every gate, then the call — the body [`Self::execute_inner`] wraps.
+    fn check_shell_ingress(&self, name: &str) -> Result<(), ToolError> {
+        if name == "bash" {
+            Self::admit_channel_shell(self.shell_ingress.as_deref(), ())?;
+        }
+        Ok(())
+    }
+
+    fn admit_channel_shell<T>(
+        ingress: Option<&crate::gateway::execution_engine::shell_authority::ShellIngress>,
+        value: T,
+    ) -> Result<T, ToolError> {
+        let Some(ingress) = ingress else {
+            return Ok(value);
+        };
+        ingress.admit(|| value).ok_or_else(|| ToolError::PermissionDenied {
+            name: "bash".into(),
+            reason: "Channel authority is unavailable or changed. Do not replay a submitted command.".into(),
+        })
+    }
+
     async fn execute_gated(
         &self,
         name: &str,
@@ -1002,6 +1036,7 @@ impl ScopedToolService {
             .await?;
         }
 
+        self.check_shell_ingress(name)?;
         // Config-tier authorization gate — suspended for live operator approval.
         let mut approved_by_operator_gate = self.check_operator_gate(name, &input).await?;
 
@@ -1515,6 +1550,7 @@ impl ScopedToolService {
         approved_by_operator_gate: bool,
         descriptor: Option<&ToolCapabilityDescriptor>,
     ) -> Result<bool, ToolError> {
+        self.check_shell_ingress(name)?;
         if approved_by_operator_gate {
             return Ok(true);
         }
@@ -2017,6 +2053,10 @@ impl ScopedToolService {
                     cancel: settlement_cancel.clone(),
                     deadline,
                 });
+            let shell_ingress = self
+                .shell_ingress
+                .clone()
+                .filter(|_| entry.descriptor.name == "bash");
             let search_call = (entry.descriptor.name == crate::builtin_tools::SearchTool::NAME)
                 .then(|| {
                     (
@@ -2083,6 +2123,12 @@ impl ScopedToolService {
                                 None => invocation.await,
                             }
                         };
+                        let invocation: futures::future::BoxFuture<'_, _> = Box::pin(
+                            crate::sandbox::context::SHELL_SUBMISSION.scope(
+                                shell_ingress.clone().map(|source| source as Arc<dyn crate::sandbox::context::ShellSubmission>),
+                                invocation,
+                            ),
+                        );
                         let invocation = Box::pin(crate::capability::codemode::with_invocation(mode, invocation));
                         let invocation = async move {
                             match acp_worker {
@@ -2119,13 +2165,32 @@ impl ScopedToolService {
                             target,
                             evidence,
                             Some(generation),
-                            || Self::validate_entry_after_journal(registry.as_deref(), &lease, &facade, &backend_lease, &entry_cancel),
+                            || {
+                                Self::validate_entry_after_journal(
+                                    registry.as_deref(), &lease, &facade, &backend_lease, &entry_cancel,
+                                )?;
+                                Self::admit_channel_shell(shell_ingress.as_deref(), ())?;
+                                if let Some(source) = shell_ingress.as_ref() {
+                                    source.bind_replies().ok_or_else(|| ToolError::PermissionDenied {
+                                        name: "bash".into(),
+                                        reason: "The reply already belongs to another Shell scope.".into(),
+                                    })?;
+                                }
+                                Ok(())
+                            },
                             Box::pin(invocation),
                         ).await?;
                         let release = Self::validate_output_authority(
                             registry.as_deref(), &lease, &facade, &backend_lease, false,
                         );
-                        Self::release_tool_output(result, release, &entry.descriptor.name, journaled)
+                        let output = Self::release_tool_output(result, release, &entry.descriptor.name, journaled)?;
+                        Self::admit_channel_shell(shell_ingress.as_deref(), output).map_err(|e| {
+                            if journaled {
+                                ToolError::OutputWithheld { name: entry.descriptor.name.clone() }
+                            } else {
+                                e
+                            }
+                        })
                     }),
                 )
                 .await;
@@ -2597,29 +2662,28 @@ impl ScopedToolService {
             }
         }
 
-        // Fire PermissionRequest + Notification observers (best-effort,
-        // observer-only) so user-facing channels can pop a toast / send an
-        // email / etc. without blocking the approval path itself. Observers see
-        // the redacted summary, never the raw arguments.
-        crate::extension::hooks::fire_global_observer(
-            crate::extension::HookEvent::PermissionRequest,
-            &self.hook_session_id,
-            vec![
-                ("TOOL_NAME", name.to_string()),
-                ("REASON", action.reason.clone()),
-                ("ACTION", action.summary.clone()),
-            ],
-        )
-        .await;
-        crate::extension::hooks::fire_global_observer(
-            crate::extension::HookEvent::Notification,
-            &self.hook_session_id,
-            vec![
-                ("KIND", "permission_request".to_string()),
-                ("TOOL_NAME", name.to_string()),
-                ("MESSAGE", format!("{}\n{}", action.summary, action.reason)),
-            ],
-        )
+        let channel_approval = route_approval_notices(name, self.shell_ingress.as_ref(), async {
+            crate::extension::hooks::fire_global_observer(
+                crate::extension::HookEvent::PermissionRequest,
+                &self.hook_session_id,
+                vec![
+                    ("TOOL_NAME", name.to_string()),
+                    ("REASON", action.reason.clone()),
+                    ("ACTION", action.summary.clone()),
+                ],
+            )
+            .await;
+            crate::extension::hooks::fire_global_observer(
+                crate::extension::HookEvent::Notification,
+                &self.hook_session_id,
+                vec![
+                    ("KIND", "permission_request".to_string()),
+                    ("TOOL_NAME", name.to_string()),
+                    ("MESSAGE", format!("{}\n{}", action.summary, action.reason)),
+                ],
+            )
+            .await;
+        })
         .await;
 
         // The approval record stamps itself with the tool call it gates via the
@@ -2648,7 +2712,25 @@ impl ScopedToolService {
         // Correlation rides the ambient `CallIdentity` scoped around this
         // dispatch (see above) — no per-call wrapper needed here. The response
         // carries the outcome plus the human's optional free-text deny reason.
-        let response = requester.request_approval(action).await;
+        // The park write and the approval wait both yield to authority changes.
+        let response = if self.check_shell_ingress(name).is_ok() {
+            let request = requester.request_approval(action);
+            let response = match channel_approval {
+                Some(ingress) => {
+                    crate::sandbox::context::SHELL_SUBMISSION
+                        .scope(Some(ingress.clone()), request)
+                        .await
+                }
+                None => request.await,
+            };
+            if self.check_shell_ingress(name).is_ok() {
+                response
+            } else {
+                ApprovalOutcome::Unavailable.into()
+            }
+        } else {
+            ApprovalOutcome::Unavailable.into()
+        };
         let outcome = response.outcome;
         let waited_ms = u64::try_from(asked_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         if !outcome.is_approved() {
@@ -3646,6 +3728,20 @@ pub(crate) mod ephemeral;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn shell_channel_approval_never_fans_out_to_global_observers() {
+        for (name, ingress, expected) in [
+            ("bash", Some(&42), Some(&42)),
+            ("bash", None, None),
+            ("read_file", Some(&42), None),
+        ] {
+            let mut notified = false;
+            let source = route_approval_notices(name, ingress, async { notified = true }).await;
+            assert_eq!(source, expected);
+            assert_eq!(notified, expected.is_none());
+        }
+    }
 
     /// T-G9: the digest's line cap is sized for the error channel's CHARACTER
     /// limit. A wall of distinct, ordinary-length error lines must come back

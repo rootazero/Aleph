@@ -42,7 +42,10 @@ pub(crate) enum BoundRoute {
 #[derive(Clone)]
 pub(crate) struct BoundRouteAuthority {
     pairing: PairingAuthority,
-    linked_user: Option<(Arc<crate::gateway::security::store::SecurityStore>, String)>,
+    linked_user: Option<(
+        Arc<crate::gateway::security::store::SecurityStore>,
+        crate::gateway::security::store::ActiveUser,
+    )>,
 }
 
 pub(crate) struct BoundRoutePermit<'a> {
@@ -57,10 +60,14 @@ impl BoundRoutePermit<'_> {
 }
 
 impl BoundRouteAuthority {
+    pub(crate) fn linked_user_id(&self) -> Option<&str> {
+        self.linked_user.as_ref().map(|(_, user)| user.id.as_str())
+    }
+
     pub(crate) fn permit(&self) -> Option<BoundRoutePermit<'_>> {
         let pairing = self.pairing.permit()?;
         let linked_user = match &self.linked_user {
-            Some((store, id)) => Some(store.active_user_permit(id)?),
+            Some((store, user)) => Some(store.active_user_permit(user)?),
             None => None,
         };
         Some(BoundRoutePermit {
@@ -471,7 +478,7 @@ impl InboundMessageRouter {
     pub(crate) async fn capture_bound_route(
         &self,
         message: &InboundMessage,
-    ) -> Option<(BoundRoute, ChannelConfig, BoundRouteAuthority)> {
+    ) -> Option<(BoundRoute, Arc<ChannelConfig>, BoundRouteAuthority)> {
         if executor::telecom_public_from_message_meta(&message.metadata).is_some() {
             return None;
         }
@@ -489,27 +496,26 @@ impl InboundMessageRouter {
             .await;
         let policy = self
             .channel_policy
-            .get(message.channel_id.as_str())
+            .capture(message.channel_id.as_str())
             .unwrap_or_default();
         let authority = self
             .pairing_store
             .capture_authority(message.channel_id.as_str(), &context.sender_normalized);
-        let route = match self
-            .evaluate_permission(context, policy.clone())
+        let (route, linked_user) = match self
+            .evaluate_permission(context, (*policy).clone())
             .await
             .ok()?
         {
-            permission::PermissionDecision::Authorized(context) => BoundRoute::Authorized(context),
-            permission::PermissionDecision::PairingRequired(context) => {
-                BoundRoute::Pairing(context)
+            permission::PermissionDecision::Authorized(context, user) => {
+                let linked = match user {
+                    Some(user) => Some((self.security_store.as_ref()?.clone(), user)),
+                    None => None,
+                };
+                (BoundRoute::Authorized(context), linked)
             }
-        };
-        let linked_user = match &route {
-            BoundRoute::Authorized(context) => match &context.sender_user_id {
-                Some(id) => Some((self.security_store.as_ref()?.clone(), id.clone())),
-                None => None,
-            },
-            BoundRoute::Pairing(_) => None,
+            permission::PermissionDecision::PairingRequired(context) => {
+                (BoundRoute::Pairing(context), None)
+            }
         };
         Some((
             route,
@@ -1941,6 +1947,7 @@ fn compatible_bound_replies(left: &IngressReceipt, right: &IngressReceipt) -> bo
     left.is_live()
         && right.is_live()
         && left.authority == right.authority
+        && Arc::ptr_eq(&left.policy, &right.policy)
         && left.observation.same_registration(&right.observation)
         && a.session_key == b.session_key
         && a.workspace == b.workspace
