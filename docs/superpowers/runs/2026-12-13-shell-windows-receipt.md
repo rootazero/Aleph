@@ -212,3 +212,28 @@ The wait-cancellation test now uses the previously exercised `sort.exe` fixture 
 两个 Windows-test 调用在发起 SSH 前均被平台拒绝，因而本轮没有远端连接、上传、原生构建、桌面登录尝试或新建任务资源。当前磁盘、工具链、活动会话、WinSta0 和前台进程归属均未核验。历史 `Hello` 超时仍保留为失败样本。其初始化阻塞点、非提权 Windows 桌面上的 `Hello` 和真实 AppContainer 取消回收仍待复现。交叉编译日志与摘要、macOS 精确回收日志及四份历史 MSVC 产物复核记录保存在 `target/shell43-cancel-phase-6bbd/followup-50d533/`。
 
 Both Windows-test calls were blocked before SSH started. This follow-up created no remote connection, upload, native build, desktop logon attempt or task resources. Current disk space, toolchain, active session, WinSta0 and foreground process ownership remain unverified. The historical `Hello` timeout remains the observed failure. The point of interruption during startup, the non-elevated Windows desktop handshake, and real AppContainer cancellation and reaping remain open. The cross-build log and digests, exact macOS cleanup log and verification of all four historical MSVC artifacts are under `target/shell43-cancel-phase-6bbd/followup-50d533/`.
+
+## 2026-12-14 原生复跑与首帧时间 / Native rerun and first-frame timing
+
+后续通过已有固定别名、固定主机公钥和已检查的部署脚本恢复了 Windows-test 连接。独立路径构建的 x64 MSVC 产物来自 `d57ac7a60e`。两个驱动均核对了同一 Provider，SHA-256 为 `054837938d23875ee4be296e0642ae03b9da05691f35eb1c37d481495cefcfeb`。启动前动态确认唯一活动账户 zou，Interactive/Limited 任务在会话 1 的 WinSta0/Default、非提权令牌上执行。输入桌面也是 Default，前台 PID 5664 属于同一账户和会话。传输为控制台，未取得 RDP 证据。
+
+A subsequent retry through the existing pinned host alias and reviewed deployment scripts reached Windows-test. Both drivers verified the same x64 MSVC Provider built from `d57ac7a60e` with the SHA-256 above. The Interactive/Limited task verified the active account, session, non-elevated token, station, input desktop and foreground owner. The observed session was a console session. RDP remains untested.
+
+- 标准进程套件的六个独立用例均失败。五个用例在等待 Hello 时超时，随后对 Provider 的清理返回退出码 1。另一个仅记录 Elapsed。启动器取消测试的 libtest 文件写入 ok，但外层驱动等待 PID 6916 退出超时，终止后仍未及时确认退出，驱动返回 212。缺少完整作业回执。 / Six exact process cases failed. Five timed out at Hello and obtained Provider exit 1 during cleanup. One reported only Elapsed. The cancelled-wait launcher case logged ok inside libtest but the outer harness could not confirm PID 6916 termination and exited 212. Job completion remains unconfirmed.
+- 独立观测使用相同受限桌面，直接以 `serve 7` 启动 Provider，启用 `ALEPH_SANDBOX_PROVIDER_STARTUP_TRACE=1`，异步排空 stderr。首帧单独观测上限 120 秒，生产和标准测试期限未改。 / The separate observer launched the same binary with the specified arguments and startup trace, drained stderr concurrently and allowed 120 seconds for observing the first frame only. Production and exact test deadlines were unchanged.
+
+| 事件 / Event | 计时起点 / Clock origin | 实测 / Elapsed |
+|---|---|---:|
+| Process.Start 返回 / returned | 驱动启动计时 / observer start | 35.669 s |
+| 协议句柄就绪 / protocol handles sealed | 进入 serve / serve entry | 0.2505 ms |
+| tracing 就绪 / tracing ready | serve | 4.7458302 s |
+| runtime 就绪 / runtime ready | serve | 4.7476763 s |
+| 开始写 Hello / writing Hello | serve | 9.4955999 s |
+| Hello 刷出 / flushed | serve | 14.2479672 s |
+| 收到首帧 / frame received | 驱动启动计时 / observer start | 97.421 s |
+
+帧内容符合协议 5 和代次 7。观测端关闭输入，没有发送 Configure。Provider 报缺配置，退出码 1，驱动确认 PID 5116 退出并返回 0。两套时钟的起点不同。单次带跟踪观测无法把延迟归因于某一初始化步骤或虚拟机调度。没有启动 Git，Windows 受控 Git 继续禁用。 / The observer verified protocol 5 and generation 7, then closed stdin before Configure. The Provider reported missing configuration and exited 1. The observer reaped PID 5116 and exited 0. The clocks have different origins. One traced run cannot isolate the cause of the delay. No Git job ran and controlled Git on Windows remains disabled.
+
+本地证据保存在以下目录。 / Local evidence is in `target/shell43-cancel-phase-6bbd/followup-50d533/` including `native-desktop.log`, `launcher35.log`, `native-probe.cs`, `native-probe.log`, `native-probe.exit` and `*.libtest.log`.
+
+清理后独立查询确认本轮进程为 0、任务和目录均不存在，磁盘可用 5,122,412,544 字节。 / An independent check after cleanup found no matching processes, scheduled tasks or directory and 5,122,412,544 bytes available. See `target/shell-evidence/verify36w.log`.
