@@ -13,7 +13,9 @@
 
 `pty.attach` cannot take over an interactive Bash job. Reconnecting can restore a human terminal view under PTY rules. It cannot restore write authority over a previous job. Only the fixed Git query is negotiated. See [availability](SANDBOX.md#shell-safety--shell-安全) and [input arguments](TOOL_SYSTEM.md#code-execution).
 
-模型工具 `terminal_capability` 仍有独立的 [Gateway 适配路径](../../src/capability/tool_adapters.rs)。`ShellEffect` 对操作分类不代表该工具已映射到 Sandbox 作业。 / The model’s `terminal_capability` retains a separate [Gateway adapter](../../src/capability/tool_adapters.rs). Its effect classification does not establish a mapping to Sandbox jobs.
+模型只能通过 [Gateway 适配器](../../src/capability/tool_adapters.rs) 的 `terminal_capability` 查询人工会话列表。模型使用 [Bash 工具](../../src/tools/scoped/mod.rs) 公布的 `interactive` 和 `write_stdin` 操作自己的沙箱作业。人工会话 ID 不能作为作业的输入许可。
+
+The model can only list operator sessions through the [Gateway adapter](../../src/capability/tool_adapters.rs) for `terminal_capability`. It uses `interactive` and `write_stdin` advertised by the [Bash tool](../../src/tools/scoped/mod.rs) for its own sandbox jobs. An operator session ID cannot authorize job input.
 
 ## 当前边界
 

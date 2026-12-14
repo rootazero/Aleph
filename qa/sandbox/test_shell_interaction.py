@@ -279,11 +279,25 @@ class ShellPolicyEvidenceTests(unittest.TestCase):
         self.assertEqual(result["desktop_network_listeners"], 0)
         self.assertEqual(result["denied_effects"], 0)
         self.assertEqual(result["prompts"], 2)
+        web = [row for row in rows if row["origin"] == "gateway_panel"]
+        separate = check_shell_policy(web, [], gateway_only=True)
+        self.assertNotIn("desktop_network_listeners", separate)
+        self.assertEqual(separate["prompts"], 1)
+        for samples, listeners in ((web[:-1], []), (rows, []), (web, [0])):
+            with self.assertRaises(RuntimeError):
+                check_shell_policy(samples, listeners, gateway_only=True)
+        with self.assertRaises(RuntimeError):
+            check_shell_policy(web, [])
         for samples, listeners in ((rows, []), (rows, [0, 1]), (rows[1:], [0]),
                 (rows[:-1] + [rows[-1] | {"effects": 1}], [0]),
                 (rows[:-1] + [rows[-1] | {"prompts": 1}], [0])):
             with self.assertRaises(RuntimeError):
                 check_shell_policy(samples, listeners)
+
+    def test_unavailable_windows_desktop_cannot_pass_as_dual_transport(self):
+        with patch.object(probe.sys, "platform", "win32"):
+            with self.assertRaisesRegex(probe.MeasurementError, "desktop_ipc_unavailable"):
+                asyncio.run(probe.capture_policy(None, {"turns": [], "desktop_tcp_samples": []}))
 
     def test_listener_count_uses_the_owned_child(self):
         from nsh_desktop_ipc_smoke import desktop_network_listeners
