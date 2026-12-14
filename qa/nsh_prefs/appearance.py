@@ -13,7 +13,6 @@ import statistics
 import subprocess
 import sys
 import tomllib
-import uuid
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -122,17 +121,14 @@ def replay(args, surface):
     root = out / 'profile'
     env = profile(root)
     aleph = Path(env['ALEPH_HOME'])
-    port = nsh_panel_gateway.free_port()
     web = surface == 'web'
+    port = nsh_panel_gateway.free_port() if web else qa.s2.fixture_port()
     qa.s2.write_config(aleph, port, args.panel_web_dir if web else None, tls_enabled=web)
     with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
         config.write('\n[general]\nlanguage = "en"\n')
         for scope in ('auth', 'rpc_default', 'rpc_heavy', 'rpc_write'):
             config.write(f'\n[gateway.rate_limit.{scope}]\nmax_requests = 2000\n')
     argv = [args.server, '--bind', '127.0.0.1', '--port', str(port), '--bundled-content-only']
-    if not web:
-        pipe = rf'\\.\pipe\aleph-appearance-{uuid.uuid4()}'
-        argv += ['--desktop-ipc', pipe]
     with (out / 'gateway.log').open('w', encoding='utf-8') as log:
         core = subprocess.Popen([*argv, 'start'], env=env, cwd=root, stdout=log, stderr=subprocess.STDOUT)
         try:
@@ -141,14 +137,8 @@ def replay(args, surface):
                 raise RuntimeError(f'Gateway exited with {core.returncode}, see {log.name}')
             if web:
                 return web_replay(args, qa, out, env, port)
-            import nsh_desktop_ipc_windows as ipc
-            status = ipc.run([args.shell, '--desktop-ipc-status', pipe], root, env)
-            status.check_returncode()
-            health = json.loads(status.stdout)
-            assert health['status'] == 'healthy', health
-            write_json(out / 'ipc.json', dict(pipe=pipe, health=health))
-            env.update(ALEPH_SHELL_PANEL='tsx', ALEPH_SHELL_HOTKEY='disabled', ALEPH_SHELL_PANEL_IPC=pipe)
-            return qa.appearance_replay(args, out, env, load_script('desktop-panel-benchmark'))
+            env.update(ALEPH_SHELL_PANEL='tsx', ALEPH_SHELL_HOTKEY='disabled')
+            return qa.appearance_replay(args, out, env, load_script('desktop-panel-benchmark'), port)
         finally:
             qa.stop(core)
 

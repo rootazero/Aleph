@@ -1,4 +1,7 @@
 """Offline checks for the Windows appearance replay and its evidence format."""
+import argparse
+import json
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -77,6 +80,63 @@ class AppearanceTests(unittest.TestCase):
                 self.assertEqual(len(report['sha256']), 4)
                 with self.assertRaises(FileExistsError):
                     appearance.main(args)
+
+    def test_desktop_remote_counts_dispatch_without_counting_response_or_span(self):
+        windows = appearance.load_script('windows-settings')
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            logs = home / 'logs'
+            logs.mkdir()
+            self.assertEqual(windows.remote_methods(home), [])
+            (logs / 'aleph-server.log.2026-12-14').write_text(
+                'DEBUG alephcore::gateway::server::connection: RPC dispatch, method=chat.history\n'
+                'DEBUG alephcore::gateway::middleware::trace: response, method=chat.send\n'
+                'DEBUG alephcore::gateway::server::connection: RPC dispatch, method=chat.send '
+                'in rpc{method=chat.send}\n', encoding='utf-8')
+            self.assertEqual(windows.remote_methods(home), ['chat.history', 'chat.send'])
+
+    def test_desktop_remote_launch_only_accepts_an_isolated_loopback_port(self):
+        windows = appearance.load_script('windows-settings')
+        self.assertEqual(windows.remote_argv('shell.exe', 40234),
+                         ['shell.exe', '--connect', 'http://127.0.0.1:40234'])
+        for port in (0, 18790, 65536, '1234@example.invalid'):
+            with self.assertRaises(ValueError):
+                windows.remote_argv('shell.exe', port)
+
+    def test_windows_replay_starts_one_loopback_gateway_and_passes_its_port_to_remote(self):
+        windows = appearance.load_script('windows-settings')
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.dict(sys.modules, {'nsh_panel_gateway': object()}),
+              patch.object(appearance, 'load_script', side_effect=[windows, object()]),
+              patch.object(windows.s2, 'fixture_port', return_value=40234),
+              patch.object(windows, 'port_is_open', return_value=True),
+              patch.object(windows, 'appearance_replay', return_value={'transport': 'Windows native Remote'}) as replay,
+              patch.object(appearance.subprocess, 'Popen') as launch):
+            args = argparse.Namespace(out=Path(directory), server='core.exe')
+            launch.return_value.poll.return_value = None
+            report = appearance.replay(args, 'desktop')
+            self.assertEqual(report['transport'], 'Windows native Remote')
+            self.assertEqual(launch.call_args.args[0], ['core.exe', '--bind', '127.0.0.1', '--port', '40234',
+                                                       '--bundled-content-only', 'start'])
+            _, out, env, _, port = replay.call_args.args
+            self.assertEqual(port, 40234)
+            self.assertEqual(Path(env['ALEPH_HOME']), out / 'profile/aleph')
+            self.assertNotIn('ALEPH_SHELL_PANEL_IPC', env)
+            launch.return_value.terminate.assert_called_once()
+
+    def test_desktop_appearance_preserves_local_axes_across_native_migration(self):
+        windows = appearance.load_script('windows-settings')
+        with tempfile.TemporaryDirectory() as directory:
+            legacy = Path(directory) / 'storage.json'
+            native = Path(directory) / 'appearance-v1.json'
+            axes = {'scheme': 'dark', 'translucency': 'solid', 'roundness': 'round'}
+            legacy.write_text(json.dumps({'aleph.panel.prefs.v1': json.dumps({'appearance': axes})}))
+            self.assertEqual(windows.desktop_preferences(legacy, native), axes)
+            native.write_text(json.dumps({'revision': 2, 'desktop': {'scheme': 'light', 'size': {'custom': 23}}}))
+            self.assertEqual(windows.desktop_preferences(legacy, native),
+                             dict(axes, scheme='light', size={'custom': 23}))
+            native.write_text(json.dumps({'revision': 3, 'desktop': {'size': None}}))
+            self.assertNotIn('scheme', windows.desktop_preferences(legacy, native))
 
     def test_incomplete_bench_cannot_pass(self):
         with self.assertRaises(AssertionError):
