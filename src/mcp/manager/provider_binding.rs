@@ -265,21 +265,28 @@ impl McpBinding {
         expected: &Arc<CatalogSnapshot>,
         request: Request,
     ) -> Result<Response, WireFailure> {
-        // The transport owns the dispatch boundary. Once submission starts,
-        // cancelling on retirement cannot establish whether a tool executed.
-        if !self
-            .catalog
-            .ready()
-            .is_some_and(|snapshot| Arc::ptr_eq(&snapshot, expected))
+        // Snapshot exchanges and dispatch share a FIFO pipe. Release the read guard
+        // at submission so a slow call cannot delay the next catalog update.
+        let deadline = Instant::now() + self.timeout;
+        let allowed = tokio::time::timeout_at(deadline, self.catalog.dispatch_allowed.read())
+            .await
+            .map_err(|_| unavailable())?;
+        if !*allowed
+            || !self
+                .catalog
+                .ready()
+                .is_some_and(|snapshot| Arc::ptr_eq(&snapshot, expected))
         {
             return Err(unavailable());
         }
+        let reply = self.session.enqueue(request, deadline)?;
+        drop(allowed);
         tokio::select! {
             biased;
             () = self.catalog.retired() => Err(WireFailure::OutcomeUnknown {
                 diagnosis: Diagnosis::Cancelled,
             }),
-            reply = self.session.request(request, Instant::now() + self.timeout) => reply,
+            reply = reply => reply,
         }
     }
 }

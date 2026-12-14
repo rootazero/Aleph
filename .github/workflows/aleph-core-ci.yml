@@ -12,6 +12,7 @@ on:
       - 'qa/standalone_memory_delete_ipc.py'
       - 'qa/standalone_generation_probe.py'
       - 'scripts/*check_core_regressions.py'
+      - 'crates/aleph-mcp-provider*/**'
       - 'docs/superpowers/runs/2026-12-12-browser-provider-verification/core.json'
       - 'crates/aleph-sandbox-provider*/**'
       - 'crates/aleph-feishu-provider-ipc/**'
@@ -58,6 +59,7 @@ on:
       - 'qa/standalone_generation_probe.py'
       - 'qa/standalone_memory_delete_ipc.py'
       - 'scripts/*check_core_regressions.py'
+      - 'crates/aleph-mcp-provider*/**'
       - 'docs/superpowers/runs/2026-12-12-browser-provider-verification/core.json'
       - 'crates/aleph-sandbox-provider*/**'
       - 'crates/aleph-feishu-provider-ipc/**'
@@ -284,6 +286,11 @@ jobs:
       - name: Verify the session checklist across Core, protocol and clients
         shell: bash
         run: bash qa/session_plan/check.sh "$RUNNER_TEMP/core.log"
+
+      - name: Run MCP provider tests
+        if: runner.os == 'Linux'
+        shell: bash
+        run: cargo test --locked -p aleph-mcp-provider -- --test-threads=1
 
       - name: Run voice provider tests
         shell: bash
