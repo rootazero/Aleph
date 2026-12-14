@@ -4018,7 +4018,7 @@ mod tests {
         use crate::gateway::session_store::types::SessionMetadata;
         let repo = tempfile::tempdir().unwrap();
         let root = repo.path().canonicalize().unwrap();
-        std::fs::create_dir(root.join(".git")).unwrap();
+        crate::projects::mark_git_root(&root);
         let cwd = root.join("sub");
         std::fs::create_dir(&cwd).unwrap();
         let mut start = facts(None, None);
@@ -4056,7 +4056,7 @@ mod tests {
             resume(UserRole::Member),
             Err(ResumeRefusal::WorkspaceUnverified(_))
         ));
-        std::fs::create_dir(cwd.join(".git")).unwrap();
+        crate::projects::mark_git_root(&cwd);
         assert!(matches!(
             resume(UserRole::Admin),
             Err(ResumeRefusal::WorkspaceUnverified(_))

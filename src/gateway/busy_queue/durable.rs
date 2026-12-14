@@ -1075,7 +1075,7 @@ mod tests {
         use crate::gateway::session_store::types::SessionMetadata;
         let repo = tempfile::tempdir().unwrap();
         let root = repo.path().canonicalize().unwrap();
-        std::fs::create_dir(root.join(".git")).unwrap();
+        crate::projects::mark_git_root(&root);
         let cwd = root.join("sub");
         std::fs::create_dir(&cwd).unwrap();
         let users = SecurityStore::in_memory().unwrap();
@@ -1157,7 +1157,7 @@ mod tests {
             .update_user("u-alice", None, Some(UserRole::Admin), None)
             .unwrap();
         assert!(retry(request.clone(), false).is_ok());
-        std::fs::create_dir(cwd.join(".git")).unwrap();
+        crate::projects::mark_git_root(&cwd);
         assert!(retry(request, false).is_err());
     }
 
@@ -1167,7 +1167,7 @@ mod tests {
         use crate::gateway::session_store::types::SessionMetadata;
         let repo = tempfile::tempdir().unwrap();
         let root = repo.path().canonicalize().unwrap();
-        std::fs::create_dir(root.join(".git")).unwrap();
+        crate::projects::mark_git_root(&root);
         let cwd = root.join("sub");
         std::fs::create_dir(&cwd).unwrap();
         let mut request = live_request(None);
@@ -1210,7 +1210,7 @@ mod tests {
         );
         assert!(admit(&restored).is_err());
         assert!(replay("project:room").is_err());
-        std::fs::create_dir(cwd.join(".git")).unwrap();
+        crate::projects::mark_git_root(&cwd);
         assert!(replay("personal:u-alice").is_err());
         std::fs::rename(&cwd, root.join("moved")).unwrap();
         assert!(replay("personal:u-alice").is_err());
