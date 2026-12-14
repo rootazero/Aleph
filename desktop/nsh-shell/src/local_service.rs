@@ -172,7 +172,10 @@ impl LocalService {
         self
     }
 
-    #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        any(test, feature = "tsx-panel"),
+        any(target_os = "linux", target_os = "macos")
+    ))]
     pub(crate) async fn watch_launch(&self, owner: tokio_util::sync::CancellationToken) {
         while self.owns_child() {
             tokio::select! {
@@ -385,7 +388,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn losing_an_owned_core_retires_the_parked_menu_without_a_click() {
         use std::time::Duration;

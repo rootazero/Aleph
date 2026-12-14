@@ -32,6 +32,18 @@ def gates():
         for name in output['desktop-shell.log']:
             if not any(pattern in name for pattern in filters):
                 raise ValueError(f'Desktop CI filters exclude {name}')
+    output['nsh.log'] = [
+        'local_service::tests::losing_an_owned_core_retires_the_parked_menu_without_a_click',
+        'shell_operator::tests::leaving_during_reopen_cancels_before_loading_the_local_credential',
+        'shell_operator::tests::retiring_a_menu_drops_the_idle_rendezvous_even_if_a_stale_callback_survives',
+        'shell_operator::tests::returning_local_keeps_only_the_right_to_request_a_fresh_exchange',
+        'shell_operator::tests::shell_authority_menu_hides_retired_and_expired_offers_and_blocks_stale_clicks',
+        'shell_operator::tests::shell_authority_menu_renders_exact_enroll_inspect_and_revoke_scopes',
+        'shell_operator::tests::shell_authority_menu_selection_is_shared_once_and_hidden_after_use',
+        'shell_operator::tests::shell_authority_only_reports_to_the_original_local_view',
+        'shell_operator::tests::shell_authority_reopen_requires_a_fresh_exchange_and_a_live_local_view',
+        'shell_operator::tests::shell_result_lives_through_menu_refresh_and_ends_with_the_window',
+    ]
     return function, output
 
 
@@ -67,10 +79,11 @@ if __name__ == '__main__':
     parser.add_argument('--core', type=Path)
     parser.add_argument('--desktop', type=Path)
     parser.add_argument('--ipc', type=Path)
+    parser.add_argument('--nsh', type=Path)
     options = parser.parse_args()
     if not any(vars(options).values()):
         parser.error('supply at least one log')
     function, groups = gates()
-    for filename, path in [('core.log', options.core), ('desktop-shell.log', options.desktop), ('shell-ipc.log', options.ipc)]:
+    for filename, path in [('core.log', options.core), ('desktop-shell.log', options.desktop), ('shell-ipc.log', options.ipc), ('nsh.log', options.nsh)]:
         if path:
             replay(function, groups[filename], path)

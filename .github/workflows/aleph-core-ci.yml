@@ -761,4 +761,10 @@ jobs:
         run: cargo clippy --locked -p aleph-nsh-shell --all-targets -- -D warnings
 
       - name: Test desktop host and shell
-        run: cargo test --locked -p aleph-desktop-host -p aleph-nsh-shell
+        shell: bash
+        run: |
+          set -eo pipefail
+          cargo test --locked -p aleph-desktop-host -p aleph-nsh-shell | tee "$RUNNER_TEMP/nsh.log"
+          if [[ "$RUNNER_OS" == Linux || "$RUNNER_OS" == macOS ]]; then
+            python3 qa/sandbox/replay_shell_gates.py --nsh "$RUNNER_TEMP/nsh.log"
+          fi
