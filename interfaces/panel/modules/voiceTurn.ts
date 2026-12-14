@@ -247,7 +247,7 @@ export function createVoiceTurn(sdk: PanelSdk, audio: VoiceAudio,
         ...(requestedSession === undefined || requestedSession === null ? {} : { session_key: requestedSession }),
         ...(turn.scope?.projectId == null ? {} : { project_id: turn.scope.projectId }),
         ...(requestedSession == null && turn.scope?.agentId != null ? { agent_id: turn.scope.agentId } : {}),
-      });
+      }, turn.scope?.canSubmit);
       run = await turn.send.receipt;
     } catch {
       fail(turn, "send");
