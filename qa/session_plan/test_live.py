@@ -25,6 +25,28 @@ class Subscription:
 
 
 class LiveDelivery(unittest.TestCase):
+    def test_clear_terminal_uses_legacy_empty_snapshot(self):
+        from run import check_terminal
+        stamp = dict(instance_id='i', revision='2')
+        def verify(plan):
+            check_terminal({'terminal': dict(plan=plan, plan_stamp=stamp)}, None, stamp, False)
+        verify(dict(items=[], complete=False))
+        with self.assertRaises(ValueError):
+            verify(None)
+
+    def test_clear_then_missing_then_stale(self):
+        from live import observe_plan
+        active = dict(plan={'items': []}, plan_stamp=dict(instance_id='i', revision='2'))
+        cleared = dict(plan=None, plan_stamp=dict(instance_id='i', revision='3'))
+        self.assertEqual(observe_plan(active, {}), active)
+        restored = observe_plan(observe_plan(active, cleared), {})
+        restored = observe_plan(restored, active)
+        self.assertIsNone(restored['plan'])
+        self.assertEqual(restored['plan_stamp']['revision'], '3')
+        for partial in (dict(plan=None), dict(plan_stamp=active['plan_stamp'])):
+            with self.assertRaises(ValueError):
+                observe_plan(active, partial)
+
     def test_partial_frame_fails(self):
         from contextlib import nullcontext
         from unittest.mock import Mock, patch

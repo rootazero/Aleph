@@ -10,6 +10,53 @@ HERE = Path(__file__).resolve().parent
 
 
 class PairedMeasurements(unittest.TestCase):
+    def test_first_read_rejects_preload(self):
+        from run import check_restore, snapshots
+        p = snapshots()['1000']
+        h = dict(plan=p, plan_stamp=dict(instance_id='i', revision='1'))
+        with self.assertRaisesRegex(ValueError, 'pre-read'):
+            check_restore(p, '1', 'i', h, 1, 0)
+        check_restore(p, '1', 'i', h, 0, 0)
+        wrong = snapshots()['1000']
+        wrong['items'][999]['number'] = 999
+        for malformed in (dict(h, plan=wrong), dict(h, plan_stamp=dict(instance_id='j', revision='1')),
+                          dict(h, plan_stamp=dict(instance_id='i', revision='2')),
+                          dict(plan_stamp=h['plan_stamp'])):
+            for _ in range(2):
+                with self.assertRaises(ValueError):
+                    check_restore(p, '1', 'i', malformed, 0, 0)
+        with self.assertRaises(ValueError):
+            check_restore(None, '1', 'i', dict(plan_stamp=h['plan_stamp']), 0, 0)
+
+    def test_prefix_and_disk_controls(self):
+        from payload import check_prefix, expected_spill, markdown_body
+        from run import snapshots
+        rows = [dict(messages=2, content_bytes=4, bytes=6, bound=True)] * 3
+        check_prefix(rows)
+        for key in rows[0]:
+            with self.assertRaises(ValueError):
+                check_prefix([*rows[:2], dict(rows[0], **{key: 0})])
+        plan = snapshots()['1000']
+        raw = expected_spill(plan, dict(instance_id='a' * 36, revision='1'))
+        self.assertEqual(len(raw), 120634)
+        self.assertIn(b'snapshot.items.999.number: 1000\n', raw)
+        self.assertIn('999,1000]} -->', markdown_body(plan))
+
+    def test_count_actual_history_sends(self):
+        from run import history_sends, rpc
+        from unittest.mock import Mock
+        ws = Mock()
+        ws.recv.return_value = '{"id":2,"result":{}}'
+        with history_sends() as counts:
+            for key in ('a', 'b', 'a'):
+                rpc(ws, 'chat.history', dict(session_key=key), 2)
+            rpc(ws, 'connect', {}, 2)
+            self.assertEqual(counts, {'a': 2, 'b': 1})
+            ws.recv.side_effect = TimeoutError
+            with self.assertRaises(TimeoutError):
+                rpc(ws, 'chat.history', dict(session_key='a'), 2)
+            self.assertEqual(counts['a'], 3)
+
     def test_symmetric_missing_group(self):
         import paired
         self.assertTrue(hasattr(paired, 'validate_batches'))
