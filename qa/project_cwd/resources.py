@@ -102,7 +102,7 @@ async def exercise(binary, skills, out):
                 params = {'session_key': key} if key else {'initial_directory': str(path)}
                 turn = ReadSkill(label)
                 sent = await dual.send(ipc, provider, turn, **params)
-                key = await dual.finish(ipc, provider, turn, sent, report)
+                key = await dual.finish(ipc, provider, turn, sent, report, poll_interval=.2)
                 turn.check_read(expected)
                 await check_catalog(ipc, key, path != b)
                 if label == 'alpha':

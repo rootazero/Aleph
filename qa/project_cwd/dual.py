@@ -270,7 +270,7 @@ def finished_run(history, run):
             any(row.get('run_id') == run for row in history['messages']))
 
 
-async def finish(call, provider, turn, sent, report):
+async def finish(call, provider, turn, sent, report, *, poll_interval=.03):
     key, run = sent['session_key'], sent['run_id']
     async with asyncio.timeout(35):
         while True:
@@ -280,7 +280,7 @@ async def finish(call, provider, turn, sent, report):
             if finished_run(history, run):
                 if turn.done or turn.deny or history.get('outcome', {}).get('kind') == 'failed':
                     break
-            await asyncio.sleep(.03)
+            await asyncio.sleep(poll_interval)
     provider.check()
     assert turn.arrived.is_set(), (turn.label, history.get('outcome'))
     assert sum(row['role'] == 'user' and turn.marker in str(row.get('content')) for row in rows) == 1, turn.label
