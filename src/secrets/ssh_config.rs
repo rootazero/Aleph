@@ -77,6 +77,7 @@ mod unix {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     use std::path::{Component, Path, PathBuf};
     use std::ptr::NonNull;
+    use std::rc::Rc;
 
     const MAX_BYTES: usize = 512 * 1024;
     const MAX_LINE_BYTES: usize = 8 * 1024;
@@ -160,14 +161,8 @@ mod unix {
             if self.active_files.contains(&identity) {
                 return Err(Error::IncludeCycle);
             }
-            let mut file = entry.file.as_ref().ok_or(Error::SourceChanged)?;
-            let remaining = MAX_BYTES - self.bytes;
-            let mut bytes = Vec::new();
-            file.seek(SeekFrom::Start(0)).map_err(unavailable)?;
-            file.take((remaining + 1) as u64)
-                .read_to_end(&mut bytes)
-                .map_err(unavailable)?;
-            if bytes.len() > remaining {
+            let bytes = Rc::clone(entry.contents.as_ref().ok_or(Error::SourceChanged)?);
+            if bytes.len() > MAX_BYTES - self.bytes {
                 return Err(Error::LimitExceeded);
             }
             let config = std::str::from_utf8(&bytes).map_err(|_| Error::InvalidConfig)?;
@@ -475,11 +470,13 @@ mod unix {
         stamp: Option<libc::stat>,
         file: Option<File>,
         watch_contents: bool,
+        contents: Option<Rc<[u8]>>,
     }
 
     #[derive(Default)]
     struct FileTree {
         entries: BTreeMap<PathBuf, Entry>,
+        pinned_bytes: usize,
         glob_entries: usize,
     }
 
@@ -504,6 +501,7 @@ mod unix {
                         stamp,
                         file: None,
                         watch_contents: false,
+                        contents: None,
                     },
                 );
             }
@@ -537,8 +535,17 @@ mod unix {
                 if !unchanged(stamp, &opened, kind == Kind::Regular) {
                     return Err(Error::SourceChanged);
                 }
+                if kind == Kind::Regular {
+                    let bytes = read_config_bytes(&file, MAX_BYTES - self.pinned_bytes)?;
+                    let after_read = stat_fd(&file).map_err(unavailable)?;
+                    if !unchanged(&opened, &after_read, true) {
+                        return Err(Error::SourceChanged);
+                    }
+                    self.pinned_bytes += bytes.len();
+                    entry.contents = Some(bytes.into());
+                    entry.watch_contents = true;
+                }
                 entry.file = Some(file);
-                entry.watch_contents = kind == Kind::Regular;
             }
             Ok(true)
         }
@@ -558,6 +565,14 @@ mod unix {
         fn verify(&self) -> Result<(), Error> {
             // Check each binding through its pinned parent, including absent includes.
             for (path, entry) in &self.entries {
+                if let Some(contents) = &entry.contents {
+                    let file = entry.file.as_ref().ok_or(Error::SourceChanged)?;
+                    let live = read_config_bytes(file, contents.len())
+                        .map_err(|_| Error::SourceChanged)?;
+                    if live.as_slice() != contents.as_ref() {
+                        return Err(Error::SourceChanged);
+                    }
+                }
                 let live = stat_at(self.parent_fd(path)?, &path_name(path)?)
                     .map_err(|_| Error::SourceChanged)?;
                 match (entry.stamp.as_ref(), live.as_ref()) {
@@ -619,6 +634,18 @@ mod unix {
             }
             Ok(())
         }
+    }
+
+    fn read_config_bytes(mut file: &File, limit: usize) -> Result<Vec<u8>, Error> {
+        let mut bytes = Vec::new();
+        file.seek(SeekFrom::Start(0)).map_err(unavailable)?;
+        file.take((limit + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(unavailable)?;
+        if bytes.len() > limit {
+            return Err(Error::LimitExceeded);
+        }
+        Ok(bytes)
     }
 
     fn path_name(path: &Path) -> Result<CString, Error> {
@@ -982,6 +1009,21 @@ mod unix {
         }
 
         #[test]
+        fn pinned_files_reject_different_bytes_when_metadata_matches() {
+            let fixture = Fixture::new();
+            let source = fixture.write("config", "User fixture-one\n");
+            let mut tree = FileTree::default();
+            assert!(tree.pin(&source, Kind::Regular, false).unwrap());
+            assert!(tree.verify().is_ok());
+
+            fixture.write("config", "User fixture-two\n");
+            let entry = tree.entries.get_mut(&source).unwrap();
+            // Model a filesystem that reports the same metadata for both writes.
+            entry.stamp = Some(stat_fd(entry.file.as_ref().unwrap()).unwrap());
+            assert_eq!(tree.verify(), Err(Error::SourceChanged));
+        }
+
+        #[test]
         fn replacement_of_an_authorized_parent_cannot_redirect_a_pinned_lookup() {
             let fixture = Fixture::new();
             let source = fixture.write("allowed/nested/config", "User fixture-approved\n");
@@ -992,13 +1034,10 @@ mod unix {
             fs::rename(fixture.root.join("allowed"), fixture.root.join("moved")).unwrap();
             fixture.write("allowed/nested/config", "User fixture-replacement\n");
             assert!(tree.pin(&source, Kind::Regular, false).unwrap());
+            let mut file = tree.entries[&source].file.as_ref().unwrap();
+            file.seek(SeekFrom::Start(0)).unwrap();
             let mut read = String::new();
-            tree.entries[&source]
-                .file
-                .as_ref()
-                .unwrap()
-                .read_to_string(&mut read)
-                .unwrap();
+            file.read_to_string(&mut read).unwrap();
             assert_eq!(read, "User fixture-approved\n");
             assert_eq!(tree.verify(), Err(Error::SourceChanged));
         }

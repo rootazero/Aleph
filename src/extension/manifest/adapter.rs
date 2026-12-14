@@ -602,8 +602,9 @@ mod tests {
             assert_eq!(output.plugin_id, "pi-once");
             assert_eq!(output.capabilities.len(), 1);
         });
-        // One read for the package descriptor and one for the prompt body.
+        // Parsing reads the descriptor and prompt body once each. Verification reopens both inputs.
         assert_eq!(measurement["operations"]["content_reads"], 2);
+        assert_eq!(measurement["operations"]["content_verifications"], 2);
     }
 
     #[test]
