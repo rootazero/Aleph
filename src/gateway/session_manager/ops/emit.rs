@@ -85,20 +85,14 @@ pub(crate) async fn capture_session_end(
             let part = RawMemory::new(tail, raw.source.clone())
                 .with_agent(segment.partition)
                 .with_session(key.to_key_string());
-            if segments.peek().is_some() {
-                // Only the last segment owns the session's single resume slot.
-                // Preserve previous tails separately for background extraction.
-                emit_raw(writer.clone(), part).await;
-            } else {
-                capture_partition(
-                    runtime.clone(),
-                    writer.clone(),
-                    part,
-                    scope.clone(),
-                    resume_snapshot,
-                )
-                .await;
-            }
+            capture_partition(
+                runtime.clone(),
+                writer.clone(),
+                part,
+                scope.clone(),
+                resume_snapshot && segments.peek().is_none(),
+            )
+            .await;
         }
         return;
     }

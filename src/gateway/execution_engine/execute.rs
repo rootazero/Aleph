@@ -1293,28 +1293,19 @@ where
                     runtime.record_turn().await;
                 }
 
-                // Async session compaction (hierarchical summarization).
-                // Capture this turn's project root AND scope attribution
-                // BEFORE the spawn: neither the `projects::run_context` nor
-                // the `crate::scope` task-local crosses a `tokio::spawn`
-                // boundary (and the run-loop's own scopes are already closed
-                // here), so resolving the storage agent id inside the spawned
-                // task would always fall back to the base/org id while the
-                // in-turn readers resolve the project- or personal-scoped id
-                // — writes and reads would silently split. Mirrors the
-                // workspace capture in the goal_continuation hook below.
-                if let Some(ref sc) = self.session_compactor {
+                // Async session compaction uses the final phase's frozen target.
+                if let (Some(sc), Some(target)) =
+                    (&self.session_compactor, output.compaction.get().cloned())
+                {
                     let sc = sc.clone();
                     let agent_clone = agent.clone();
                     let session_key_clone = request.session_key.clone();
-                    let project_root = request.workspace_path().map(std::path::Path::to_path_buf);
-                    let scope_attr = crate::scope::current_scope();
-                    tokio::spawn(crate::scope::with_scope(scope_attr, async move {
+                    tokio::spawn(crate::scope::with_scope(target.scope, async move {
                         if let Err(e) = sc
-                            .post_turn_compress(
+                            .post_turn_compress_partition(
                                 &agent_clone,
                                 &session_key_clone,
-                                project_root.as_deref(),
+                                target.partition,
                             )
                             .await
                         {
