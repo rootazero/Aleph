@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crate::gateway::session_store::{error::SessionStoreError, SessionStore};
 use crate::routing::session_key::SessionKey;
-use crate::session::events::{SessionEvent, WorkspaceEvidence};
+use crate::session::events::{EventSeq, SessionEvent, SessionEventRecord, WorkspaceEvidence};
 
 /// A reset also leaves a revision. Its earlier project turns stay private.
 pub(crate) fn switched(
@@ -22,8 +22,8 @@ pub(crate) async fn recorded(key: &SessionKey, owner: Option<&str>) -> Vec<Segme
             return Vec::new();
         }
     };
-    segments(
-        records.into_iter().map(|r| r.event),
+    segment_records(
+        records,
         key.agent_id(),
         owner.unwrap_or(super::OWNER_USER_ID),
     )
@@ -93,18 +93,51 @@ impl Segment {
     }
 }
 
-/// A directory continuation can only follow a verified human marker. The
-/// dispatcher leaves that marker open and reuses its id for one new revision.
+enum Phase {
+    Seeded,
+    Continued,
+    AwaitingResume,
+    AwaitingRetry,
+}
+
+/// A switch keeps the run id and advances the revision. A crash resume
+/// keeps the exact workspace and names the open marker by its persisted seq.
 struct HumanRun {
     id: String,
-    revision: Option<u64>,
-    continued: bool,
+    anchor: EventSeq,
+    workspace: WorkspaceEvidence,
+    phase: Phase,
+}
+
+impl HumanRun {
+    fn can_continue(&self, id: &str, workspace: &WorkspaceEvidence) -> bool {
+        if id.trim().is_empty() {
+            return false;
+        }
+        match self.phase {
+            Phase::Seeded => {
+                let WorkspaceEvidence::SessionDirectory { revision: next, .. } = workspace else {
+                    return false;
+                };
+                self.id == id
+                    && matches!(
+                        self.workspace,
+                        WorkspaceEvidence::SessionDirectory { revision, .. }
+                        | WorkspaceEvidence::SessionDefault { revision, .. }
+                            if revision.checked_add(1) == Some(*next)
+                    )
+            }
+            Phase::Continued => false,
+            Phase::AwaitingResume => self.id != id && &self.workspace == workspace,
+            Phase::AwaitingRetry => self.id == id && &self.workspace == workspace,
+        }
+    }
 }
 
 /// Associate each seed by turn id, never by its position relative to a marker.
 /// Only the matching run's bracket can contribute assistant output.
-pub(super) fn segments(
-    events: impl IntoIterator<Item = SessionEvent>,
+fn segment_records(
+    records: impl IntoIterator<Item = SessionEventRecord>,
     base: &str,
     owner: &str,
 ) -> Vec<Segment> {
@@ -115,10 +148,9 @@ pub(super) fn segments(
     let mut replies = HashSet::new();
     let mut groups: Vec<Segment> = Vec::new();
     let mut active: Option<HumanRun> = None;
-    let mut retry = None;
     let mut boundary = true;
     let personal = super::scoped_agent_id(base, owner);
-    for event in events {
+    for SessionEventRecord { seq, event, .. } in records {
         match event {
             SessionEvent::UserMessage {
                 turn_id,
@@ -128,8 +160,20 @@ pub(super) fn segments(
             } => {
                 if let Entry::Vacant(slot) = seeds.entry(turn_id) {
                     active = None;
-                    retry = None;
                     slot.insert(Some(content.text));
+                }
+            }
+            SessionEvent::ResumeAttempted { target, attempt } => {
+                // An intent alone cannot vouch for any new output. Repeated
+                // attempts may target the same opener after another crash.
+                active = active.filter(|run| {
+                    attempt > 0
+                        && run.anchor == target
+                        && !run.id.trim().is_empty()
+                        && !matches!(run.phase, Phase::AwaitingRetry)
+                });
+                if let Some(run) = &mut active {
+                    run.phase = Phase::AwaitingResume;
                 }
             }
             SessionEvent::RunStarted {
@@ -141,7 +185,6 @@ pub(super) fn segments(
                 let split = boundary;
                 boundary = true;
                 let previous = active.take();
-                let failed = retry.take();
                 let Some(env) = envelope else { continue };
                 let seed = match env.human_turn_id {
                     Some(id) => match seeds.get_mut(&id).and_then(Option::take) {
@@ -153,43 +196,31 @@ pub(super) fn segments(
                 let Some(partition) = env.memory_partition else {
                     continue;
                 };
-                let (expected, revision) = match workspace_evidence {
-                    Some(WorkspaceEvidence::SessionDirectory {
+                let Some(workspace) = workspace_evidence else {
+                    continue;
+                };
+                let expected = match &workspace {
+                    WorkspaceEvidence::SessionDirectory {
                         project_root,
                         cwd,
                         revision,
-                    }) if revision > 0
-                        && Path::new(&project_root).has_root()
-                        && Path::new(&cwd).starts_with(&project_root) =>
+                    } if *revision > 0
+                        && Path::new(project_root).has_root()
+                        && Path::new(cwd).starts_with(project_root) =>
                     {
-                        if seed.is_none() {
-                            let switched = previous.is_some_and(|run| {
-                                !run.continued
-                                    && !run_id.trim().is_empty()
-                                    && run.id == run_id
-                                    && run.revision == Some(revision - 1)
-                            });
-                            let retried = failed.is_some_and(|(id, rev)| {
-                                id == run_id
-                                    && rev == revision
-                                    && groups.last().is_some_and(|s| s.partition == partition)
-                            });
-                            if !switched && !retried {
-                                continue;
-                            }
+                        if seed.is_none()
+                            && !previous.is_some_and(|run| run.can_continue(&run_id, &workspace))
+                        {
+                            continue;
                         }
-                        (
-                            super::project_memory_id(base, Some(owner), Path::new(&project_root)),
-                            Some(revision),
-                        )
+                        super::project_memory_id(base, Some(owner), Path::new(project_root))
                     }
-                    Some(WorkspaceEvidence::SessionDefault { revision, .. }) if seed.is_some() => {
-                        (personal.clone(), Some(revision))
-                    }
-                    Some(WorkspaceEvidence::Verified { .. } | WorkspaceEvidence::NoWorkspace)
+                    WorkspaceEvidence::SessionDefault { .. }
+                    | WorkspaceEvidence::Verified { .. }
+                    | WorkspaceEvidence::NoWorkspace
                         if seed.is_some() =>
                     {
-                        (personal.clone(), None)
+                        personal.clone()
                     }
                     _ => continue,
                 };
@@ -204,8 +235,13 @@ pub(super) fn segments(
                 }
                 active = Some(HumanRun {
                     id: run_id,
-                    revision,
-                    continued: seed.is_none(),
+                    anchor: seq,
+                    workspace,
+                    phase: if seed.is_some() {
+                        Phase::Seeded
+                    } else {
+                        Phase::Continued
+                    },
                 });
                 if let Some(seed) = seed {
                     let group = groups.last_mut().expect("new or matching segment");
@@ -223,7 +259,9 @@ pub(super) fn segments(
                 // replays, including ones crossing the switch, without retaining
                 // another copy of the transcript.
                 if replies.insert((turn_id, at, Sha256::digest(content.text.as_bytes())))
-                    && active.is_some()
+                    && active
+                        .as_ref()
+                        .is_some_and(|run| matches!(run.phase, Phase::Seeded | Phase::Continued))
                 {
                     let group = groups.last_mut().expect("verified run has a segment");
                     group.pairs.push(("assistant".into(), content.text));
@@ -231,17 +269,17 @@ pub(super) fn segments(
             }
             SessionEvent::RunFinished {
                 run_id, outcome, ..
-            } if active.as_ref().is_some_and(|run| run.id == run_id) => {
+            } => {
+                let Some(run) = active.as_mut().filter(|run| run.id == run_id) else {
+                    continue;
+                };
                 // A provider fallback retries the continuation without a seed.
-                if let Some(HumanRun {
-                    id,
-                    revision: Some(revision),
-                    continued: true,
-                }) = active.take()
+                if matches!(run.phase, Phase::Continued)
+                    && matches!(outcome, crate::session::events::RunOutcome::Errored)
                 {
-                    if matches!(outcome, crate::session::events::RunOutcome::Errored) {
-                        retry = Some((id, revision));
-                    }
+                    run.phase = Phase::AwaitingRetry;
+                } else {
+                    active = None;
                 }
             }
             _ => {}
@@ -298,13 +336,12 @@ pub(crate) mod tests {
         base: &str,
         owner: &str,
     ) -> Vec<Segment> {
-        use crate::session::events::SessionEventRecord;
         let records = (41..).zip(events).map(|(seq, event)| SessionEventRecord {
             seq,
             event,
             created_at_ms: 0,
         });
-        super::segments(records.map(|r| r.event), base, owner)
+        segment_records(records, base, owner)
     }
 
     fn marker(id: &str, partition: &str, evidence: Option<WorkspaceEvidence>) -> SessionEvent {
@@ -482,22 +519,43 @@ pub(crate) mod tests {
             again.clone(),
         ]);
         assert_eq!(twice[1].tail(64), groups[1].tail(64));
+        let interrupted_attempt = project_tail(vec![
+            stamp.clone(),
+            SessionEvent::ResumeAttempted {
+                target: 44,
+                attempt: 2,
+            },
+            resume.clone(),
+        ]);
+        assert_eq!(interrupted_attempt[1].tail(64), groups[1].tail(64));
 
         let bob = project("u-bob", "/b");
         let changed = |partition, root, cwd, revision| {
             marker("restart", partition, Some(workspace(root, cwd, revision)))
         };
         let user = run(&a, "new question", workspace("/a", "/a", 3)).remove(1);
+        let mut unowned = resume.clone();
+        if let SessionEvent::RunStarted { envelope, .. } = &mut unowned {
+            *envelope = Some(RunEnvelopeSnapshot::default());
+        }
         for tail in [
+            vec![stamp.clone()],
+            vec![stamp.clone(), unowned],
+            vec![stamp.clone(), finish.clone(), resume.clone()],
             vec![resume.clone()],
             vec![attempt(43), resume.clone()],
             vec![stamp.clone(), attempt(43), resume.clone()],
             vec![stamp.clone(), resume.clone(), stamp.clone(), again],
             vec![finish.clone(), stamp.clone(), resume.clone()],
             vec![stamp.clone(), marker("", &b, binding.clone())],
+            vec![stamp.clone(), marker(run_id, &b, binding.clone())],
             vec![stamp.clone(), marker("restart", &bob, binding.clone())],
             vec![stamp.clone(), marker("restart", &b, None)],
             vec![stamp.clone(), changed(&a, "/a", "/a", 2)],
+            vec![
+                stamp.clone(),
+                changed(&project("u-alice", "/"), "/", "/b/sub", 2),
+            ],
             vec![stamp.clone(), changed(&b, "/b", "/b/other", 2)],
             vec![stamp.clone(), changed(&b, "/b", "/b/sub", 3)],
             vec![stamp.clone(), user, resume.clone()],
@@ -509,6 +567,7 @@ pub(crate) mod tests {
         ] {
             let groups = project_tail(tail);
             assert_eq!(groups.len(), 2);
+            assert_eq!(groups[0].tail(64), "user: question in A");
             assert_eq!(groups[1].tail(64), "assistant: before crash");
         }
     }
