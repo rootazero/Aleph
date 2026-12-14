@@ -131,7 +131,6 @@ fn linked_git_directory(marker: &Path) -> bool {
         Ok(_) => read_link(&backlink, "")
             .and_then(|p| p.canonicalize().ok())
             .is_some_and(|p| p == marker),
-        Err(_) => false,
     }
 }
 
