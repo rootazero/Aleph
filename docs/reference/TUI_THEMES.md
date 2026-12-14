@@ -8,15 +8,34 @@ Amber (琥珀) is the default. Tide (潮汐), Jade (竹影), Iris (鸢尾) and P
 - `/theme jade`: select and remember the choice through the same local picker. / 通过同一本地选择器选择并记忆主题。
 - `/theme reload`: validate and reload the current file after editing. On failure, the active palette remains in use and the error stays in the picker. / 编辑后校验并重载当前文件；失败时保留现有配色，错误仅显示在选择器中。
 
-Startup precedence is `ALEPH_TUI_THEME`, then `<ALEPH_HOME>/tui-theme`, then `amber`. If a candidate is invalid, startup reports it in the transcript and tries the next candidate. A failed preference write does not undo a successful switch; the notice explains that the change applies to this invocation. / 启动顺序为环境变量、偏好文件、琥珀；无效候选会在正文提示并尝试下一项。保存失败不撤销已完成的切换，提示会说明仅本次生效。
+Startup tries `ALEPH_TUI_THEME`, the theme in `<ALEPH_HOME>/appearance/tui.json`, then Amber. If no theme is saved, the TUI imports the old `<ALEPH_HOME>/tui-theme` file once. Invalid candidates produce a warning. A failed picker save leaves the selected theme active for this window. / 启动依次尝试环境变量、独立 TUI 记录中的主题、琥珀。没有已保存的主题时才导入旧文件。无效候选会显示警告。选择器保存失败时，当前窗口仍使用刚选的主题。
+
+`ALEPH_TUI_THEME` only sets the startup choice. Explicit local selection or a changed saved theme can replace it. Editing fonts does not switch themes. / 环境变量只决定启动时的选择。此后本窗口主动选主题或已保存主题发生变化时，窗口随之切换。只改字体或字号会保留当前主题。
 
 Legacy names `dark`, `light`, and `terminal` remain accepted. `dark` maps to Amber and `light` to Paper; `terminal` leaves colors to the terminal. / 保留旧名称兼容：深色映射琥珀、浅色映射素笺，terminal 交由终端配色。
 
 ## Interface boundary / 界面边界
 
-`/theme` belongs to the interface where it is entered, not the Gateway command catalog. TUI uses the five palettes and JSON files described here; Panel (wide and phone layouts) uses its existing System / Light / Dark modes and browser-local preference. Selecting a theme in one interface does not change another interface. Pending questions, queued messages and force-insert actions must not turn an appearance command into a conversation message, answer or run cancellation. / `/theme` 归输入它的界面所有，不属于 Gateway 命令目录。TUI 使用本文的五套配色与 JSON 文件；Panel 的宽屏和手机布局使用已有的跟随系统 / 浅色 / 深色模式及浏览器本地偏好。一个界面选主题不会修改另一个界面。待回答问题、排队消息和强制插入操作均不得把外观命令变成对话消息、问题答案或运行取消。
+`/theme` opens the TUI picker. `/config theme tui jade` sets Jade directly. Single-line `/config` input stays local, including errors and commands entered during a question or an active run. / `/theme` 打开 TUI 选择器，`/config theme tui jade` 直接选择竹影。单行 `/config` 在客户端处理，输错、问卷待答或回合进行中也不会把命令发到聊天。
 
-NSH Panel 原生与 Web 通过客户端自己的偏好载入系统、浅色或深色主题及字体缩放。终端配色来自 `/theme`，字体由终端宿主控制。两端复用 [SemanticColor](../../shared/ui_logic/src/transcript/theme_tokens.rs) 的差异与活动角色，增删与状态也有符号或文字提示。 / Native and Web NSH Panel load appearance and font scale through their client preferences. The TUI uses `/theme` and the terminal controls the font. Both surfaces share semantic transcript colors, with marks or text for change types and statuses.
+See [Panel appearance](DESKTOP_SHELL.md#panel-appearance) for Desktop and Web controls, including same-machine access. Both interfaces share [SemanticColor](../../shared/ui_logic/src/transcript/theme_tokens.rs) roles and use labels or marks to convey changes. / Desktop、Web 和同机跨端操作见 [Panel 外观](DESKTOP_SHELL.md#panel-appearance)。两端共享差异与活动语义色，并用符号或文字标明变化。
+
+<a id="terminal-font"></a>
+
+## Standalone TUI font / 独立 TUI 字体
+
+```text
+/config font tui
+/config font tui family "JetBrains Mono"
+/config font tui size 16
+/config font tui reopen
+/config font tui reset
+/config theme tui reset
+```
+
+未设置时，终端决定字体与字号。独立 TUI 字体只通过 `/config` 设置。用 `family system` 或 `size system` 单独恢复继承，字号范围为 6–72 整数点。字体重置清除两项，主题重置选择琥珀。重置不会改变已打开终端的字体。 / The terminal supplies both defaults. Configure the standalone TUI font only with `/config`. Restore either field with `family system` or `size system`. Size accepts 6–72 whole points. Font reset clears both fields. Theme reset selects Amber. An existing terminal keeps its font.
+
+本机 Linux foot 需要两项均显式设置、字体可用且连接与会话可恢复。只能在 TUI 执行 `reopen`，使用单窗口参数打开同一会话并保留原窗口。启动成功只表示已请求新窗口。在 SSH、终端复用器、其他宿主或仅指定一项时，偏好仍可保存，提示会说明限制。 / Local Linux foot needs both fields, an available family and a resumable connection and session. Run `reopen` from the TUI to open the same session in a second window with per-window arguments. A successful spawn confirms the request only. SSH, multiplexers, other hosts and incomplete pairs retain the preferences and report the limitation. [Adapter](../../interfaces/tui/src/tui/terminal_font.rs)
 
 ## Install a community theme / 安装社区主题
 
