@@ -2,6 +2,7 @@
 // `PanelModel.view`), then the connection state and Settings at the bottom.
 // Settings is not a tab: it stays reachable with no Gateway and no layout.
 import { computed, Scroll, signal, Text, View, type JSX, type ViewRef } from "nsh";
+import { DesktopUpdateAction, type DesktopUpdate } from "./desktopUpdate";
 import { ListFilter, type FilterFocusRegistration } from "./ListFilter";
 import { NavigationRow, PaneFrame } from "../ui";
 import { DENSITY_CLASSES, type Density } from "./prefs";
@@ -120,6 +121,7 @@ export function SidebarModules(props: SidebarModulesProps) {
 }
 
 export function Sidebar(props: SidebarModulesProps & {
+  update?: DesktopUpdate;
   connection: () => ConnectionState;
   hideModules?: () => boolean;
   onSettings: () => void;
@@ -157,6 +159,7 @@ export function Sidebar(props: SidebarModulesProps & {
           </If>
         </NavigationRow>
       </If>
+      <DesktopUpdateAction update={props.update} chinese={props.chinese} compact={props.compact} />
       <ConnectionBadge connection={props.connection} chinese={props.chinese} compact={props.compact} class={row()} />
       <ThemePicker {...props.theme} placement="top" />
       <NavigationRow onPress={props.onSettings} label={settingsText()} density={props.density()} selected={props.settingsOpen()}

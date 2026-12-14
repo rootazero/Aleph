@@ -33,6 +33,7 @@ import { SettingsSidebar } from "./SettingsSidebar";
 import type { FilterFocusRegistration } from "./ListFilter";
 import { isSettingsSection, type SettingsSection } from "./settingsSections";
 import { ChatSidebar, WorkbenchAlertsButton, type ChatSidebarContent } from "./ChatSidebar";
+import { createDesktopUpdate } from "./desktopUpdate";
 import { createLocalRestart, type LocalRestart, LocalRestartNotice } from "./localRestart";
 import { Sidebar, SidebarModules } from "./Sidebar";
 import { MoreDrawer } from "./MoreDrawer";
@@ -105,6 +106,7 @@ export function Shell() {
   const navigationFilter = registerFilter("navigation");
   const connection = signal<ConnectionState>(INITIAL);
   const localRestart = createLocalRestart();
+  const desktopUpdate = NATIVE_DESKTOP && host.available() ? createDesktopUpdate() : undefined;
   const generation = signal(0);
   const webForeground = signal(true);
   type Registration = { run_id: string; phase: "running" | "queued" };
@@ -1112,7 +1114,7 @@ export function Shell() {
           />
           <If when={showWorkbenchSidebar()}>
             <ChatSidebar view={view} chinese={chinese} density={() => current().density}
-              navigate={openModule}
+              update={desktopUpdate} navigate={openModule}
               chat={() => chatSelected() ? chatSidebarContent() : null} currentLabel={currentSidebarLabel}
               openHub={() => access.navigateSection("extensions")} openSettings={() => setSettingsOpen(true)}
               toggleSettings={toggleSettings} settingsOpen={settingsOpen} theme={themePicker}
@@ -1136,6 +1138,7 @@ export function Shell() {
           </If>
           <If when={sidebarShown() && !wideWorkbench()}>
             <Sidebar
+              update={desktopUpdate}
               view={view}
               connection={connection}
               settingsOpen={settingsOpen}
