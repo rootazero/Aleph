@@ -154,11 +154,15 @@ impl NostrMessageOps {
                             continue;
                         }
                         use crate::gateway::interfaces::queued_write::Outcome;
-                        let write = cmd.raw.run(&mut cmd.result, |raw| {
-                            ws_tx.send(tokio_tungstenite::tungstenite::Message::Text(raw.into()))
+                        let mut submitted = false;
+                        let write = cmd.raw.run(&mut cmd.result, |raw| async {
+                            ws_tx.feed(tokio_tungstenite::tungstenite::Message::Text(raw.into())).await?;
+                            submitted = true;
+                            ws_tx.flush().await
                         }).await;
                         let error = match write {
                             Outcome::Skipped => continue,
+                            Outcome::Interrupted if !submitted => continue,
                             Outcome::Interrupted => Some("interrupted".to_owned()),
                             Outcome::Finished(result) => result.err().map(|e| e.to_string()),
                         };
