@@ -500,11 +500,7 @@ impl SearchHandle {
             return;
         };
         if let Err(error) = facade.replace_owned_resources(
-            crate::capability::owned_resource::OwnedDelta {
-                retained: &[],
-                retiring: &state.tokens[index..=index],
-                installing: vec![],
-            },
+            crate::capability::owned_resource::OwnedDelta::withdraw(&state.tokens[index..=index]),
             |_, _| {},
         ) {
             tracing::error!(%error,"Search withdrawal failed");
@@ -527,11 +523,7 @@ impl Drop for SearchHandle {
                 .get_mut()
                 .unwrap_or_else(PoisonError::into_inner);
             if let Err(error) = facade.replace_owned_resources(
-                crate::capability::owned_resource::OwnedDelta {
-                    retained: &[],
-                    retiring: &state.tokens,
-                    installing: vec![],
-                },
+                crate::capability::owned_resource::OwnedDelta::withdraw(&state.tokens),
                 |_, _| {},
             ) {
                 tracing::error!(%error,"Search teardown failed");

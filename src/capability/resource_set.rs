@@ -250,11 +250,7 @@ impl ResourceSet {
         let mut current = self.bindings.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(binding) = current.get(name) {
             if let Err(error) = self.facade.replace(
-                OwnedDelta {
-                    retained: &[],
-                    retiring: std::slice::from_ref(&binding.0.token),
-                    installing: vec![],
-                },
+                OwnedDelta::withdraw(std::slice::from_ref(&binding.0.token)),
                 &mut |_, _| {},
             ) {
                 tracing::error!(%error,"Provider withdrawal failed");
@@ -275,14 +271,10 @@ impl Drop for ResourceSet {
             .map(|b| b.0.token.clone())
             .collect();
         if !tokens.is_empty() {
-            if let Err(error) = self.facade.replace(
-                OwnedDelta {
-                    retained: &[],
-                    retiring: &tokens,
-                    installing: vec![],
-                },
-                &mut |_, _| {},
-            ) {
+            if let Err(error) = self
+                .facade
+                .replace(OwnedDelta::withdraw(&tokens), &mut |_, _| {})
+            {
                 tracing::error!(%error,"Provider teardown failed");
             }
         }

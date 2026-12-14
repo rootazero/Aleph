@@ -137,7 +137,7 @@ pub async fn handle_update(
     .any(Option::is_some);
     let mut sections = Vec::new();
     let mut key_changes = Vec::new();
-    {
+    let impact = {
         let mut cfg = config.write().await;
         let mut next = cfg.clone();
         let mut shared_firecrawl_changed = false;
@@ -257,9 +257,10 @@ pub async fn handle_update(
                 {
                     return invalid(format!("Cannot construct Search backend '{}'", change.name));
                 }
-                row.verified = row.verified
-                    && new_key.is_none()
-                    && stored.is_some_and(|prior| same_connection(prior, &row));
+                if new_key.is_some() || !stored.is_some_and(|prior| same_connection(prior, &row)) {
+                    next.search_probe_witnesses.remove(&change.name);
+                    row.verified = false;
+                }
                 if change.name == "firecrawl" {
                     shared_firecrawl_changed |= stored.is_none()
                         || new_key.is_some()
@@ -350,15 +351,11 @@ pub async fn handle_update(
         if privacy_changed {
             crate::pii::PiiEngine::reload(cfg.privacy.clone());
         }
-    }
-
-    let impact = if search_changed {
-        let cfg = config.read().await;
-        let landed =
-            crate::config::live_apply::apply_live_sections(&cfg, &["search"], None, None).await;
-        crate::config::classify_verified("search", &landed)
-    } else {
-        crate::config::ReloadImpact::Live
+        if search_changed {
+            super::publish_search(&cfg)
+        } else {
+            crate::config::ReloadImpact::Live
+        }
     };
 
     if let Err(message) = fetch_refresh {

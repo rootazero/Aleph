@@ -65,7 +65,11 @@ Each outbound connection publishes complete catalog revisions for Tools, Resourc
 
 At catalog commit, Resource, template, and prompt descriptors are paired by full capability ID with registration tokens returned by `OwnershipTree`. `describe` lists currently visible entries in publication order. `resolve` looks up the full ID across visible live connections. `validate_lease` locates the issuing `ConnectionKey`, checks live ownership, and compares the full lease. An update announcement withdraws the old revision from reads until the new revision commits. Connection retirement revokes its exact tokens.
 
-- [Resource publication](../../src/mcp/manager/provider_resources.rs) · [Manager read path](../../src/mcp/manager/handle.rs) · [Verification](../superpowers/runs/2026-12-04-zahir-mcp-catalog-read-verification.md)
+出站资源读取和提示词调用在派发前分别检查目录快照和条目准入。连接仍就绪时，撤销条目也会阻止新调用。具体资源按 Provider 实际接收的 URI 查找，匹配到具体资源后不能改走模板绕过撤销。模板本身可以包含服务器同名前缀。重复变量按展开值匹配，例如 `docs://host{/x*}{?x*}` 允许 `docs://host/a/b?x=a&x=b`，调换查询项顺序会被拒绝。已准入的请求持有条目凭证直到结束。
+
+Outbound resource reads and prompt calls check both the catalog snapshot and item admission before dispatch. A revoked item blocks new calls even on a ready connection. Concrete resources use the URI delivered to the provider. A matching concrete resource takes precedence over templates even after revocation. A template may itself start with the server prefix. Repeated variables must agree across expansions. For example, `docs://host{/x*}{?x*}` accepts `docs://host/a/b?x=a&x=b` and rejects the reversed query order. Admitted requests retain their item grant until completion.
+
+- [Dispatch and admission](../../src/mcp/manager/provider_binding.rs) · [Resource publication](../../src/mcp/manager/provider_resources.rs) · [Manager read path](../../src/mcp/manager/handle.rs) · [Verification](../superpowers/runs/2026-12-04-zahir-mcp-catalog-read-verification.md)
 
 入站 `[mcp_server]` 和 `/mcp` 由 Gateway 持有，按既有身份、授权、可见性和明确的 expose 范围投影工具。出站 MCP 连接支持 stdio、Streamable HTTP 和 legacy SSE。插件内存扩展通过精确的服务所有权调用。子代理可以引用已登记且可见的 MCP 服务。内联命令需要与子运行及命令定义绑定的执行授权。当前子代理入口没有这种授权，遇到内联声明会提示改用已登记的引用。
 
