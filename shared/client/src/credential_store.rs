@@ -122,7 +122,9 @@ mod os {
     fn explicit_retry_reconnects_after_secret_service_startup_failure() {
         use std::{os::unix::net::UnixListener, process::Command};
         const CHILD: &str = "ALEPH_TEST_OFFLINE_BUS";
-        if std::env::var_os(CHILD).is_some() {
+        if std::env::var(CHILD).ok().and_then(|s| s.parse().ok())
+            == Some(std::os::unix::process::parent_id())
+        {
             for _ in 0..2 {
                 assert!(entry("aleph.reconnect.test", "offline").is_err());
             }
@@ -135,7 +137,7 @@ mod os {
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", std::thread::current().name().unwrap()])
             .stdout(std::process::Stdio::null())
-            .env(CHILD, "1")
+            .env(CHILD, std::process::id().to_string())
             .env(
                 "DBUS_SESSION_BUS_ADDRESS",
                 format!("unix:path={}", path.display()),
