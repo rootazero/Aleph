@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import sqlite3
 import subprocess
@@ -84,7 +85,7 @@ def pair_desktop(window, ticket, wait, click, find):
     edit.set_focus()
     edit.iface_value.SetValue(ticket)
     click('Authorize')
-    until(lambda: find('Connected') or find('正常'), 'paired Desktop chat')
+    until(lambda: find('Connected') or find('已连接') or find('正常'), 'paired Desktop chat')
 
 
 def desktop_replay(child, out, baseline, ticket, restart, mcp_settings=False, policy_security=False, revision=None):
@@ -466,11 +467,41 @@ def desktop_replay(child, out, baseline, ticket, restart, mcp_settings=False, po
     return {'window_px': [wide.width(), wide.height()], 'timings_ms': timings, 'effects': receipts}
 
 
-def appearance_replay(args, out, env, benchmark):
-    """Drive a local IPC window and measure independent end-to-end UI observations."""
+def remote_argv(shell, port):
+    if type(port) is not int or not 1 <= port <= 65535 or port == 18790:
+        raise ValueError('expected a non-default local fixture port')
+    return [shell, '--connect', f'http://127.0.0.1:{port}']
+
+
+def remote_methods(home):
+    methods = []
+    for path in sorted((home / 'logs').glob('aleph-server.log*')):
+        for line in path.read_text(encoding='utf-8', errors='replace').splitlines():
+            if 'server::connection:' in line and 'RPC dispatch' in line:
+                match = re.search(r'\bmethod=([\w.-]+)', line)
+                if match:
+                    methods.append(match[1])
+    return methods
+
+
+def desktop_preferences(legacy, native):
+    prefs = {}
+    if legacy.is_file():
+        store = json.loads(legacy.read_text(encoding='utf-8'))
+        prefs = json.loads(store.get('aleph.panel.prefs.v1', '{}')).get('appearance', {})
+    if native.is_file():
+        # Only the local axes remain authoritative in the Panel's own storage.
+        for key in ('scheme', 'light', 'dark', 'fontFamily', 'fontScale'):
+            prefs.pop(key, None)
+        prefs.update(json.loads(native.read_text(encoding='utf-8'))['desktop'])
+    return prefs
+
+
+def appearance_replay(args, out, env, benchmark, port):
+    """Pair the Windows Remote client only with the isolated loopback Gateway."""
     from PIL import ImageStat
     from pywinauto.uia_defines import NoPatternInterfaceError
-    from pywinauto import Desktop, timings
+    from pywinauto import Desktop, keyboard, timings
     from pywinauto.controls.hwndwrapper import HwndWrapper
 
     timings.Timings.fast()
@@ -479,7 +510,8 @@ def appearance_replay(args, out, env, benchmark):
     legacy = Path(env['APPDATA']) / 'com.aleph.panel/storage.json'
     native = Path(env['ALEPH_HOME']) / 'appearance-v1.json'
     records = []
-    report = dict(transport='Desktop IPC', records=records)
+    argv = remote_argv(args.shell, port)
+    report = dict(transport='Windows native Remote', endpoint=argv[-1], records=records)
     child = None
 
     def read():
@@ -501,7 +533,10 @@ def appearance_replay(args, out, env, benchmark):
 
     def activate(item):
         if item.element_info.control_type == 'RadioButton':
-            item.iface_selection_item.Select()
+            try:
+                item.iface_toggle.Toggle()
+            except NoPatternInterfaceError:
+                item.iface_selection_item.Select()
         else:
             item.iface_invoke.Invoke()
 
@@ -516,21 +551,137 @@ def appearance_replay(args, out, env, benchmark):
 
     def launch():
         nonlocal child, window
-        if child is not None:
+        first = child is None
+        if not first:
             stop(child)
-        child = subprocess.Popen([args.shell], env=env, cwd=out / 'profile', stdout=log, stderr=subprocess.STDOUT)
+        root = out / 'profile'
+        if first:
+            ticket = s2.pairing_ticket(args.server, root, env)
+        child = subprocess.Popen(argv, env=env, cwd=root, stdout=log, stderr=subprocess.STDOUT)
         window = wait(lambda: next((w for w in desktop.windows(process=child.pid) if w.window_text() == 'Aleph'), None),
-                      'Aleph IPC window', timeout=60)
+                      'Aleph Remote window', timeout=60)
         window.set_focus()
         HwndWrapper(window.handle).move_window(x=10, y=10, width=1180, height=800, repaint=True)
-        wait(lambda: find('Connected') or find('正常'), 'Desktop IPC connected', timeout=60)
+        if first:
+            pair_desktop(window, ticket, lambda name: wait(lambda: find(name), name, timeout=60), press, find)
+        wait(lambda: find('Connection: Connected') or find('Connected') or find('连接：已连接') or find('已连接'),
+             'Windows Remote connected', timeout=60)
+
+    def navigate(label):
+        target = wait(lambda: find(label, True) or find('Chat tools and pages', True), label)
+        if target.element_info.name == 'Chat tools and pages':
+            activate(target)
+            press('More: ' + label.removeprefix('Open '))
+        else:
+            activate(target)
+
+    def open_appearance():
         if not find('Settings page: Appearance', True):
-            wait(lambda: find('Settings', True) or find('外观与设置', True), 'Settings').iface_invoke.Invoke()
+            navigate('Settings')
         press('Settings page: Appearance')
-        wait(lambda: find('Scheme dark'), 'Appearance controls')
+        wait(lambda: find('Scheme dark', True), 'Appearance controls')
 
     def luminance():
         return ImageStat.Stat(window.capture_as_image().convert('L')).mean[0]
+
+    def run_verify():
+        home = Path(env['ALEPH_HOME'])
+        family = 'Missing 字体 QA'
+
+        def preferences(**expected):
+            def matches():
+                try:
+                    current = desktop_preferences(legacy, native)
+                    return current if expected.items() <= current.items() else None
+                except (OSError, ValueError):
+                    return None
+            return wait(matches, f'saved preferences {expected}')
+
+        def choose(name):
+            press(name)
+            wait(lambda: (item := find(name, True)) and selected(item), 'selected ' + name)
+
+        def preview_height():
+            item = find('Sample card')
+            return item and item.rectangle().height()
+
+        def command(text):
+            field = wait(lambda: find('Message'), 'chat composer')
+            field.set_focus()
+            field.iface_value.SetValue(text)
+            wait(lambda: field.iface_value.CurrentValue == text, 'composer input')
+            keyboard.send_keys('{ENTER}', vk_packet=False)
+            wait(lambda: not field.iface_value.CurrentValue, 'local command accepted')
+
+        def check_restored():
+            wait(lambda: (item := find('Scheme dark', True)) and selected(item), 'dark scheme')
+            for label, expected in [('Font family', family), ('Font size', '23')]:
+                wait(lambda: (field := find(label)) and field.iface_value.CurrentValue == expected, label)
+            wait(lambda: preview_height() == report['custom_height'], 'restored preview height')
+
+        open_appearance()
+        report['default_height'] = wait(preview_height, 'preview text bounds')
+        choose('Corners round')
+        choose('Translucency solid')
+        choose('Light theme sunrise')
+        choose('Dark theme orionNebula')
+        choose('Scheme light')
+        choose('Text size large')
+        axes = dict(light='sunrise', dark='orionNebula', roundness='round', translucency='solid')
+        preferences(**axes, scheme='light', size='large')
+        wait(lambda: (preview_height() or 0) > report['default_height'], 'larger preview')
+        report['preset_height'] = preview_height()
+        wait(lambda: find('Sample input'), 'preview').iface_value.SetValue('Appearance 样例')
+        press('Sample primary action')
+        wait(lambda: find('Sample saved'), 'preview action')
+        keyboard.send_keys('^k', vk_packet=False)
+        wait(lambda: (field := find('Search settings')) and field.has_keyboard_focus(), 'Settings filter focus')
+        keyboard.send_keys('{ESC}', vk_packet=False)
+        press('Settings')
+        if not find('Message'):
+            navigate('Open Chat')
+        wait(lambda: remote_methods(home), 'Gateway Remote RPC dispatch trace')
+        command('/config font desktop size 23')
+        command(f'/config font desktop family "{family}"')
+        command('/theme dark')
+        command('/config theme tui jade')
+        assert json.loads(native.read_text(encoding='utf-8'))['tui']['theme'] == 'jade'
+        open_appearance()
+        report['saved'] = preferences(**axes, scheme='dark', family=family, size={'custom': 23})
+        wait(lambda: (preview_height() or 0) > report['preset_height'], 'custom preview')
+        report['custom_height'] = preview_height()
+        check_restored()
+        window.capture_as_image().save(out / 'desktop-en-wide.png')
+        before_restart = len(remote_methods(home))
+        launch()
+        open_appearance()
+        check_restored()
+        wait(lambda: len(remote_methods(home)) > before_restart, 'Remote RPC dispatch after restart')
+        report['restored'] = desktop_preferences(legacy, native)
+        assert report['restored'] == report['saved']
+        press('Settings page: General')
+        press('Chinese')
+        press('设置页：外观')
+        wait(lambda: find('实时预览'), 'Chinese preview')
+        HwndWrapper(window.handle).move_window(x=10, y=10, width=460, height=800, repaint=True)
+        wait(lambda: find('返回设置'), 'compact Appearance')
+        choose('Scheme light')
+        preferences(**axes, scheme='light')
+        window.capture_as_image().save(out / 'desktop-zh-narrow.png')
+        HwndWrapper(window.handle).move_window(x=10, y=10, width=1180, height=800, repaint=True)
+        press('设置页：常规')
+        press('英语')
+        open_appearance()
+        press('Reset font')
+        preferences(**axes, scheme='light', family=None, size=None)
+        assert json.loads(native.read_text(encoding='utf-8'))['tui']['theme'] == 'jade'
+        wait(lambda: preview_height() == report['default_height'], 'reset preview height')
+        window.capture_as_image().save(out / 'desktop-font-reset.png')
+        methods = remote_methods(home)
+        report['rpc_count'] = len(methods)
+        report['chat_send_delta'] = methods.count('chat.send')
+        assert report['chat_send_delta'] == 0
+        return report
 
     def run_bench():
         press('Translucency solid')
@@ -563,16 +714,25 @@ def appearance_replay(args, out, env, benchmark):
                 except Exception as error:
                     row['error'] = str(error)
                 row['milliseconds'] = (time.perf_counter_ns() - start) / 1e6
+                if op in ('theme_switch', 'paint') and 'error' not in row:
+                    try:
+                        wait(lambda: saved(scheme), 'settle ' + scheme)
+                    except TimeoutError as error:
+                        row['error'] = str(error)
                 records.append(row)
-                if op != 'preference_read' and 'error' not in row:
-                    wait(lambda: saved(scheme), 'settle ' + scheme)
         return report
 
     window = None
     with (out / 'desktop.log').open('w', encoding='utf-8') as log:
         try:
             launch()
+            if args.mode == 'verify':
+                return run_verify()
+            open_appearance()
             return run_bench()
+        except Exception as error:
+            report['error'] = str(error)
+            raise
         finally:
             if child is not None:
                 stop(child)
