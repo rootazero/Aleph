@@ -170,9 +170,46 @@ impl Drop for PanelSurface {
     }
 }
 
-pub(super) fn family_available(_view: &AppView, _family: &str) -> Option<bool> {
-    // AppView accepts a theme but does not report the face DirectWrite resolved.
-    None
+pub(super) fn family_available(_view: &AppView, family: &str) -> Option<bool> {
+    system_family_available(family)
+}
+
+fn system_family_available(family: &str) -> Option<bool> {
+    use nsh_platform_windows::windows::{
+        core::{BOOL, HSTRING},
+        Win32::Graphics::DirectWrite::{
+            DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED,
+        },
+    };
+
+    // Match NSH's DirectWrite system collection before glyph fallback. A failed
+    // query leaves the result unverified rather than reporting a missing face.
+    let mut collection = None;
+    let mut index = 0;
+    let mut exists = BOOL(0);
+    // SAFETY: the shared factory and collection stay live for the calls. Each
+    // out parameter points to a local value of the required type.
+    unsafe {
+        let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()?;
+        factory
+            .GetSystemFontCollection(&mut collection, false)
+            .ok()?;
+        collection?
+            .FindFamilyName(&HSTRING::from(family), &mut index, &mut exists)
+            .ok()?;
+    }
+    Some(exists.as_bool())
+}
+
+#[cfg(test)]
+#[test]
+fn directwrite_checks_the_requested_family_before_fallback() {
+    assert_eq!(system_family_available("Segoe UI"), Some(true));
+    assert_eq!(system_family_available("segoe ui"), Some(true));
+    assert_eq!(
+        system_family_available("Aleph Missing Font 6BF40"),
+        Some(false)
+    );
 }
 
 fn handle_font_scale(context: &ComponentContext, surface_number: u64, call: HostCall) {
