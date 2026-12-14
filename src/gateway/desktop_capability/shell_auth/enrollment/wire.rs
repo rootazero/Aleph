@@ -239,15 +239,33 @@ fn run(store: Arc<SecurityStore>, mut channel: EnrollmentChannel) -> Result<Bind
     };
     // This runs on the blocking transport worker. Drain ordinary desktop work
     // only after authenticating both ends and the operator, with no store lock.
-    let _isolation = runtime.block_on(session.link.isolate(deadline))?;
+    let isolation = runtime.block_on(session.link.isolate(deadline))?;
     session
         .store
         .check_enrollment_device(&session.device, &session.operator)?;
-    if !current() || !session.link.try_with_current(&mut || true) {
+    let surface = aleph_desktop::platform::EnrollmentSurface::new(
+        isolation.clone(),
+        session.link.retired.clone(),
+        revision_retired.clone(),
+        deadline,
+    );
+    let owner = Arc::downgrade(&surface);
+    let mut pending = Some(surface);
+    if !current()
+        || !session.link.try_with_current(&mut || {
+            pending.take().is_some_and(|surface| {
+                issuer
+                    .protect_enrollment(operator, channel.peer().connection(), surface)
+                    .is_ok()
+            })
+        })
+        || pending.is_some()
+    {
         return Err(BindingError::Stale);
     }
-    channel.admit_device(&is_retired).map_err(transport_error)?;
-    let public_key = channel.receive_key(&is_retired).map_err(transport_error)?;
+    let stopped = || is_retired() || owner.strong_count() == 0;
+    channel.admit_device(&stopped).map_err(transport_error)?;
+    let public_key = channel.receive_key(&stopped).map_err(transport_error)?;
     if operator.binding().identity().is_some_and(|(expected, _)| {
         ring::digest::digest(&ring::digest::SHA256, &public_key).as_ref() != expected
     }) || !current()
@@ -256,11 +274,11 @@ fn run(store: Arc<SecurityStore>, mut channel: EnrollmentChannel) -> Result<Bind
     }
     let enrollment = session.begin(public_key, scope, started)?;
     channel
-        .send_challenge(enrollment.challenge(), &is_retired)
+        .send_challenge(enrollment.challenge(), &stopped)
         .map_err(transport_error)?;
     let binding = enrollment.finish(|link| {
         let proof = channel
-            .receive_proof(&|| link.is_retired())
+            .receive_proof(&|| stopped() || link.is_retired())
             .map_err(transport_error)?;
         if !current() {
             return Err(BindingError::Stale);
