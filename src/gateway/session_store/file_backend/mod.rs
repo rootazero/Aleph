@@ -11,6 +11,7 @@ use crate::gateway::session_store::types::{
     SessionMetadata, SessionPatch, SessionPreview, TruncateResult,
 };
 use crate::gateway::session_store::{RunBill, SessionStore, StampOutcome};
+use crate::projects::{DirectoryBinding, SelectedDirectory};
 use crate::sync_primitives::Arc;
 
 pub(crate) mod meta;
@@ -1366,6 +1367,7 @@ impl SessionStore for FileSessionStore {
                         meta.scope_id.as_deref(),
                     ),
                     true,
+                    crate::memory::project_scope::history::switched(meta.identity_meta.as_ref()),
                 )
                 .await;
             }
@@ -1494,6 +1496,24 @@ impl SessionStore for FileSessionStore {
         Ok(true)
     }
 
+    async fn compare_directory(
+        &self,
+        key: &SessionKey,
+        expected: u64,
+        selection: Option<SelectedDirectory>,
+    ) -> Result<DirectoryBinding, SessionStoreError> {
+        let key = key.to_key_string();
+        let mut guard = self.lock_metadata(&key).await?;
+        let meta = guard
+            .existing_mut()
+            .ok_or_else(|| SessionStoreError::NotFound(key))?;
+        let next = with_identity_meta(meta, |identity| {
+            super::directory::advance(identity, expected, selection)
+        })?;
+        guard.commit().await?;
+        Ok(next)
+    }
+
     async fn set_project_root(
         &self,
         key: &SessionKey,
@@ -1502,23 +1522,11 @@ impl SessionStore for FileSessionStore {
         let key_str = key.to_key_string();
         let mut guard = self.lock_metadata(&key_str).await?;
         if let Some(meta) = guard.existing_mut() {
-            // Mutate identity_meta.custom["project_root"] on the persisted
-            // SessionMetadata so `list_sessions` (which deserializes the full
-            // on-disk meta) surfaces it for the Panel to restore. `None` clears
-            // the key (revert to the default agent workspace).
-            with_identity_meta(meta, |identity_meta| {
-                match project_root.map(str::trim).filter(|p| !p.is_empty()) {
-                    Some(path) => {
-                        identity_meta
-                            .custom
-                            .insert("project_root".to_string(), serde_json::json!(path));
-                    }
-                    None => {
-                        identity_meta.custom.remove("project_root");
-                    }
-                }
-            });
-            guard.commit().await?;
+            if with_identity_meta(meta, |identity| {
+                super::directory::set_legacy_hint(identity, project_root)
+            }) {
+                guard.commit().await?;
+            }
         }
         Ok(())
     }
@@ -1690,7 +1698,7 @@ impl SessionStore for FileSessionStore {
     /// They used to be dropped here while the call still answered `Ok(true)`,
     /// so every caller of `sessions.patch` was told a write succeeded that
     /// never happened — and `custom` is where the per-session settings LIVE
-    /// (`exec_tier`, `project_root`). The two backends must agree: a feature
+    /// (`exec_tier`, `think_level`). The two backends must agree: a feature
     /// that works on sqlite and silently does nothing on file is worse than one
     /// that fails on both, because nothing points at the backend.
     async fn patch_session(
@@ -1699,20 +1707,7 @@ impl SessionStore for FileSessionStore {
         patch: &SessionPatch,
     ) -> Result<bool, SessionStoreError> {
         let key_str = key.to_key_string();
-        if patch
-            .metadata
-            .as_ref()
-            .and_then(serde_json::Value::as_object)
-            .is_some_and(|metadata| {
-                [
-                    crate::providers::session_model_handle::MODEL_PIN_SESSION_KEY,
-                    crate::providers::session_model_handle::MODEL_PIN_PROVIDER_SESSION_KEY,
-                    crate::providers::session_model_handle::MODEL_PIN_GENERATION_SESSION_KEY,
-                ]
-                .iter()
-                .any(|reserved| metadata.contains_key(*reserved))
-            })
-        {
+        if patch.touches_identity_or_directory() || patch.touches_model_pin() {
             return Ok(false);
         }
 
@@ -1764,6 +1759,9 @@ impl SessionStore for FileSessionStore {
         patch: &SessionPatch,
         generation: u64,
     ) -> Result<bool, SessionStoreError> {
+        if patch.touches_identity_or_directory() {
+            return Ok(false);
+        }
         let key_str = key.to_key_string();
         let mut guard = self.lock_metadata(&key_str).await?;
         let Some(meta) = guard.existing_mut() else {
@@ -3463,7 +3461,7 @@ mod patch_metadata_tests {
         let key = SessionKey::parse("agent:main:main:s1").expect("key");
         store.get_or_create(&key).await.expect("create");
 
-        for (k, v) in [("exec_tier", "ask"), ("project_root", "/tmp/p")] {
+        for (k, v) in [("exec_tier", "ask"), ("think_level", "high")] {
             let patch = SessionPatch {
                 metadata: Some(serde_json::json!({ k: v })),
                 ..Default::default()
@@ -3485,8 +3483,8 @@ mod patch_metadata_tests {
             "the second patch must not have wiped the first"
         );
         assert_eq!(
-            custom.get("project_root").and_then(|v| v.as_str()),
-            Some("/tmp/p")
+            custom.get("think_level").and_then(|v| v.as_str()),
+            Some("high")
         );
     }
 }

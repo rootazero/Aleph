@@ -10,8 +10,8 @@
 //! `visible_to` is the single predicate every capability face uses (tool
 //! index, skills index, sub-agents, slash list, request-time MCP join,
 //! hooks). It has exactly two shapes: `Global` is visible everywhere;
-//! `Project(root)` is visible only to a session whose project root is that
-//! directory. A session
+//! `Project(root)` is visible in its layer and descendants of the same
+//! admitted run. A session
 //! bound to no project sees `Global` only — fail-closed, and a behaviour
 //! change from the union-of-all-projects discovery that preceded this round.
 
@@ -138,13 +138,17 @@ impl PluginPackageVisibility {
         removed
     }
 
+    pub(crate) fn nearest<'a>(&self, plugin_id: &str, ctx: &'a VisibilityCtx) -> Option<&'a Path> {
+        let roots = self.projects_by_package.get(plugin_id)?;
+        ctx.layers().find(|root| roots.contains(*root))
+    }
+
     pub(crate) fn allows(&self, scope: &ScopeKey, plugin_id: &str, ctx: &VisibilityCtx) -> bool {
-        visible_to(scope, ctx)
-            && (scope != &ScopeKey::Global
-                || !ctx
-                    .project_root
-                    .as_deref()
-                    .is_some_and(|root| self.has_project(plugin_id, root)))
+        let id = PluginInstanceKey::runtime_group(plugin_id);
+        match self.nearest(id, ctx) {
+            Some(winner) => matches!(scope, ScopeKey::Project(root) if root == winner),
+            None => visible_to(scope, ctx),
+        }
     }
 }
 
@@ -227,8 +231,9 @@ impl PluginInstanceKey {
         let Some(id) = Self::project_runtime_group(runtime_key) else {
             return false;
         };
-        ctx.project_root.as_ref().is_some_and(|root| {
-            Self::new(ScopeKey::Project(root.clone()), id.to_owned()).runtime_key() == runtime_key
+        ctx.layers().any(|root| {
+            Self::new(ScopeKey::Project(root.to_owned()), id.to_owned()).runtime_key()
+                == runtime_key
         })
     }
 
@@ -267,6 +272,21 @@ pub struct VisibilityCtx {
 }
 
 impl VisibilityCtx {
+    /// Only the matching run can authorize ancestors. Legacy and RPC contexts
+    /// retain their exact scope, including when the daemon runs inside Git.
+    fn layers(&self) -> impl Iterator<Item = &Path> {
+        let selection = crate::projects::current_directory().map(|run| run.selection);
+        self.project_root.iter().flat_map(move |cwd| {
+            let root = selection
+                .as_ref()
+                .filter(|s| s.cwd == *cwd)
+                .map_or(cwd, |s| &s.project_root);
+            let depth = cwd
+                .strip_prefix(root)
+                .map_or(0, |relative| relative.components().count() + 1);
+            cwd.ancestors().take(depth)
+        })
+    }
     /// The one derivation of "which project is this session in".
     ///
     /// `root` is `RunRequest.workspace_override`, however it reached the
@@ -305,13 +325,12 @@ impl VisibilityCtx {
     }
 }
 
-/// `Global` → always visible. `Project(p)` → visible iff the session's project
-/// root is `p`. A session with no project sees `Global` only.
+/// Global packages are visible everywhere. Project packages need a matching layer.
 #[must_use]
 pub fn visible_to(key: &ScopeKey, ctx: &VisibilityCtx) -> bool {
     match key {
         ScopeKey::Global => true,
-        ScopeKey::Project(root) => ctx.project_root.as_deref() == Some(root.as_path()),
+        ScopeKey::Project(root) => ctx.layers().any(|layer| layer == root),
     }
 }
 
@@ -558,6 +577,56 @@ mod tests {
     // "none" is the fail-closed row: a session bound to no project sees Global
     // only. Today every face shows everything; this is the behaviour change
     // the spec (§3.4) records.
+    #[tokio::test]
+    async fn directory_layers_plugin_lookup_and_calls_prefer_the_nearest_package() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let child = root.join("child");
+        let sibling = root.join("sibling");
+        std::fs::create_dir(&child).unwrap();
+        std::fs::create_dir(&sibling).unwrap();
+        let run = crate::projects::RunDirectory {
+            revision: 1,
+            selection: crate::projects::SelectedDirectory {
+                cwd: child.clone(),
+                project_root: root.clone(),
+            },
+        };
+        let package = |dir: &Path| PluginInstanceKey::new(ScopeKey::project(dir), "shared".into());
+        let outer = package(&root);
+        let inner = package(&child);
+        let other = package(&sibling);
+        crate::projects::with_run_directory(Some(child.clone()), Some(run), async {
+            let ctx = VisibilityCtx::for_authorized_run();
+            let mut packages = PluginPackageVisibility::default();
+            packages.insert(&outer);
+            packages.insert(&other);
+            assert!(packages.allows(&outer.scope, &outer.runtime_key(), &ctx));
+            assert!(PluginInstanceKey::runtime_key_allowed(
+                &outer.runtime_key(),
+                &ctx
+            ));
+            assert!(!packages.allows(&other.scope, &other.runtime_key(), &ctx));
+            assert!(!PluginInstanceKey::runtime_key_allowed(
+                &other.runtime_key(),
+                &ctx
+            ));
+            assert!(!packages.allows(&ScopeKey::Global, "shared", &ctx));
+            packages.insert(&inner);
+            assert!(!packages.allows(&outer.scope, &outer.runtime_key(), &ctx));
+            assert!(packages.allows(&inner.scope, &inner.runtime_key(), &ctx));
+        })
+        .await;
+        assert!(!visible_to(
+            &outer.scope,
+            &VisibilityCtx::for_authorized_run()
+        ));
+        assert!(!visible_to(
+            &outer.scope,
+            &VisibilityCtx::from_project_root(Some(child))
+        ));
+    }
+
     #[test]
     fn visible_to_truth_table() {
         let p = tempdir().unwrap();

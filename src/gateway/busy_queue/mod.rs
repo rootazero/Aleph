@@ -139,6 +139,7 @@ struct Ticket {
 }
 
 struct PanelDraft {
+    workspace: crate::session::events::WorkspaceEvidence,
     issuer: String,
     message: String,
     attachments: Vec<crate::gateway::channel::Attachment>,
@@ -248,6 +249,191 @@ fn push_ticket(
     }
 }
 
+pub(crate) fn workspace_evidence(
+    request: &crate::gateway::execution_engine::RunRequest,
+) -> crate::session::events::WorkspaceEvidence {
+    use crate::session::events::WorkspaceEvidence;
+    let evidence = request.workspace_override.as_ref().map_or(
+        WorkspaceEvidence::NoWorkspace,
+        crate::sandbox::context::ExecWorkspace::workspace_evidence,
+    );
+    match directory_binding(&request.metadata) {
+        Ok(binding) => evidence.with_session_directory(binding.as_ref()),
+        Err(_) => WorkspaceEvidence::Unverified,
+    }
+}
+
+pub(crate) fn validated_directory(
+    request: &crate::gateway::execution_engine::RunRequest,
+) -> Result<
+    Option<crate::projects::DirectoryBinding>,
+    crate::gateway::execution_engine::ExecutionError,
+> {
+    use crate::gateway::execution_engine::ExecutionError;
+    let directory = directory_binding(&request.metadata)
+        .map_err(|reason| ExecutionError::Failed(reason.into()))?;
+    if let Some(active) = directory
+        .as_ref()
+        .and_then(|binding| binding.selection.as_ref())
+    {
+        if request.workspace_path() != Some(active.cwd.as_path()) || !active.available() {
+            return Err(ExecutionError::Failed(
+                "project directory unavailable, select it again".into(),
+            ));
+        }
+    }
+    Ok(directory)
+}
+
+pub(crate) fn directory_binding(
+    metadata: &HashMap<String, String>,
+) -> Result<Option<crate::projects::DirectoryBinding>, &'static str> {
+    metadata
+        .get(crate::projects::DIRECTORY_KEY)
+        .map(|s| serde_json::from_str(s).map_err(|_| "Invalid session directory evidence."))
+        .transpose()
+}
+
+/// Live turns carry a transport grant. Goal continuations already resolved the actor.
+pub(crate) enum PendingDirectory {
+    Live { loopback: bool },
+    Continuation { granted: bool },
+}
+
+pub(crate) async fn check_pending_directory(
+    request: &mut crate::gateway::execution_engine::RunRequest,
+    agent: &crate::gateway::agent_instance::AgentInstance,
+    pending: PendingDirectory,
+) -> Result<(), crate::gateway::execution_engine::ExecutionError> {
+    use crate::gateway::execution_engine::ExecutionError;
+    if !request
+        .metadata
+        .contains_key(crate::projects::DIRECTORY_KEY)
+    {
+        return Ok(());
+    }
+    let row = agent
+        .session_store()
+        .get_metadata(&request.session_key)
+        .await
+        .map_err(|_| ExecutionError::Failed("Session directory unavailable.".into()))?;
+    match pending {
+        PendingDirectory::Live { loopback } => {
+            admit_live_directory(request, row.as_ref(), loopback, |subject| {
+                crate::scope::authority::resolve(&subject)
+            })
+        }
+        PendingDirectory::Continuation { granted } => verify_directory_replay(
+            &request.metadata,
+            request.workspace_path(),
+            &request.session_key,
+            row.as_ref(),
+            granted,
+            false,
+        ),
+    }
+    .map_err(|reason| ExecutionError::Failed(reason.into()))
+}
+
+pub(crate) fn admit_live_directory(
+    request: &mut crate::gateway::execution_engine::RunRequest,
+    row: Option<&crate::gateway::session_store::types::SessionMetadata>,
+    loopback: bool,
+    resolve: impl FnOnce(
+        crate::scope::authority::FireSubject<'_>,
+    ) -> crate::scope::authority::FireAuthority,
+) -> Result<(), &'static str> {
+    use crate::gateway::fire_gate;
+    let authority = resolve(fire_gate::subject_for_session_row(row, &request.metadata));
+    let granted = matches!(
+        authority,
+        crate::scope::authority::FireAuthority::Granted(_)
+    );
+    if !matches!(
+        fire_gate::apply(authority, &mut request.metadata),
+        fire_gate::FireVerdict::Proceed
+    ) {
+        return Err("Session directory permission could not be verified.");
+    }
+    verify_directory(
+        &request.metadata,
+        request.workspace_path(),
+        &request.session_key,
+        row,
+        granted,
+        loopback,
+        directory_binding(&request.metadata)?.ok_or("Missing session directory evidence.")?,
+    )
+}
+
+/// Recheck the actor and the frozen project after fire-time role capping.
+/// An absent role represents the owner only with a fresh store grant. Never
+/// infer local transport from a persisted queue record.
+pub(crate) fn verify_directory_replay(
+    metadata: &HashMap<String, String>,
+    workspace: Option<&std::path::Path>,
+    session_key: &crate::routing::session_key::SessionKey,
+    row: Option<&crate::gateway::session_store::types::SessionMetadata>,
+    granted: bool,
+    loopback: bool,
+) -> Result<(), &'static str> {
+    let Some(binding) = directory_binding(metadata)? else {
+        return Ok(());
+    };
+    if binding.selection.is_none() && workspace.is_none() {
+        return Ok(());
+    }
+    verify_directory(
+        metadata,
+        workspace,
+        session_key,
+        row,
+        granted,
+        loopback,
+        binding,
+    )
+}
+
+// A live reset still carries the human turn's directory-switch grant.
+fn verify_directory(
+    metadata: &HashMap<String, String>,
+    workspace: Option<&std::path::Path>,
+    session_key: &crate::routing::session_key::SessionKey,
+    row: Option<&crate::gateway::session_store::types::SessionMetadata>,
+    granted: bool,
+    loopback: bool,
+    binding: crate::projects::DirectoryBinding,
+) -> Result<(), &'static str> {
+    use crate::gateway::handlers::session::{checked_selection, is_room, personal_key};
+    let role = metadata
+        .get("caller_role")
+        .map(String::as_str)
+        .or(granted.then_some("operator"));
+    if !personal_key(session_key)
+        || row.is_none_or(is_room)
+        || !crate::gateway::caller_identity::caller_may_choose_directory_as(role, loopback)
+        || (!granted && !loopback)
+    {
+        return Err("Session directory permission could not be verified.");
+    }
+    let actual = workspace
+        .and_then(std::path::Path::to_str)
+        .and_then(|raw| checked_selection(raw).ok());
+    let valid = match binding.selection {
+        Some(selected) => {
+            binding.revision > 0
+                && workspace == Some(selected.cwd.as_path())
+                && actual == Some(selected)
+        }
+        None if workspace.is_none() => !metadata.contains_key("project_root"),
+        None => actual.is_some(),
+    };
+    if !valid {
+        return Err("The session directory is unavailable or its project changed. Select a directory again.");
+    }
+    Ok(())
+}
+
 /// Join or atomically replace the issuer's pending drafts at the back of the
 /// existing lane. For replacement the caller holds the session admission lock.
 pub(crate) fn register_panel_draft(
@@ -256,6 +442,8 @@ pub(crate) fn register_panel_draft(
     max_per_session: usize,
     force: bool,
 ) -> Result<TicketGuard, &'static str> {
+    let workspace = workspace_evidence(request);
+    workspace.verified_path()?;
     // A leading slash may be parsed later in execute(), even if it did not
     // have a typed command stamp when submitted.
     let command = request.input.trim_start().starts_with('/');
@@ -295,6 +483,11 @@ pub(crate) fn register_panel_draft(
             .filter(|t| own_draft(t))
             .filter_map(|t| t.panel_draft.as_ref())
         {
+            if draft.workspace != workspace {
+                return Err(
+                    "Queued drafts use a different directory or revision. Your drafts were kept.",
+                );
+            }
             if draft.command {
                 return Err("A queued slash command cannot be combined. Your drafts were kept.");
             }
@@ -322,6 +515,7 @@ pub(crate) fn register_panel_draft(
         }
     }
     let draft = PanelDraft {
+        workspace,
         issuer,
         message: request.input.clone(),
         attachments: request.attachments.clone(),
@@ -749,15 +943,46 @@ pub use aleph_protocol::queue::PendingRun;
 /// doc for what keying it on the addressed session costs instead).
 #[must_use]
 pub fn pending_for(session_key: &str) -> Vec<PendingRun> {
-    pending_for_issuer(session_key, None)
+    pending_for_issuer(session_key, None, false)
 }
 
 pub(crate) fn pending_for_caller(session_key: &str) -> Vec<PendingRun> {
     let issuer = crate::gateway::caller_identity::current_session_control_user();
-    pending_for_issuer(session_key, issuer.as_deref())
+    pending_for_issuer(
+        session_key,
+        issuer.as_deref(),
+        crate::gateway::caller_identity::caller_may_choose_directory(),
+    )
 }
 
-fn pending_for_issuer(session_key: &str, issuer: Option<&str>) -> Vec<PendingRun> {
+fn queued_directory(
+    workspace: &crate::session::events::WorkspaceEvidence,
+) -> Option<aleph_protocol::SessionDirectory> {
+    use crate::session::events::WorkspaceEvidence::{SessionDefault, SessionDirectory as Selected};
+    use aleph_protocol::{DirectoryState, SessionDirectory};
+    let (revision, path) = match workspace {
+        Selected { revision, cwd, .. } => (*revision, Some(cwd.as_str())),
+        SessionDefault { revision, path } => (*revision, path.as_deref()),
+        _ => return None,
+    };
+    let cwd = path.map(|p| crate::utils::paths::display_string(std::path::Path::new(p)));
+    Some(SessionDirectory {
+        revision,
+        state: if cwd.is_some() {
+            DirectoryState::Selected
+        } else {
+            DirectoryState::Default
+        },
+        cwd,
+        project_root: None,
+    })
+}
+
+fn pending_for_issuer(
+    session_key: &str,
+    issuer: Option<&str>,
+    authorized: bool,
+) -> Vec<PendingRun> {
     let map = lock();
     let Some(lane) = map.get(session_key) else {
         return Vec::new();
@@ -775,6 +1000,9 @@ fn pending_for_issuer(session_key: &str, issuer: Option<&str>) -> Vec<PendingRun
         out.push(PendingRun {
             run_id: t.run_id.clone(),
             ahead,
+            directory: own_draft
+                .filter(|_| authorized)
+                .and_then(|draft| queued_directory(&draft.workspace)),
             message: own_draft.map(|draft| draft.message.clone()),
             owned: own_draft.filter(|draft| !draft.command).map(|_| true),
         });

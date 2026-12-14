@@ -72,6 +72,7 @@
 pub struct CarriedAttribution {
     scope: Option<super::ScopeAttribution>,
     project_root: Option<std::path::PathBuf>,
+    directory: Option<crate::projects::DirectoryBinding>,
     agent_id: Option<String>,
     caller_role: Option<String>,
     room_author: Option<String>,
@@ -101,6 +102,7 @@ impl CarriedAttribution {
         Self {
             scope,
             project_root: None,
+            directory: None,
             agent_id,
             caller_role,
             room_author,
@@ -127,6 +129,7 @@ impl CarriedAttribution {
         Self {
             scope: super::current_scope(),
             project_root: crate::projects::current_project_root(),
+            directory: crate::projects::current_binding(),
             agent_id: crate::agents::current_agent_id(),
             caller_role: crate::gateway::caller_identity::current_caller_role(),
             room_author: super::current_room_author(),
@@ -188,8 +191,9 @@ impl CarriedAttribution {
                 self.caller_role,
                 crate::agents::with_agent_id(
                     self.agent_id,
-                    crate::projects::with_project_root(
+                    crate::projects::with_directory_binding(
                         self.project_root,
+                        self.directory,
                         super::with_scope(
                             self.scope,
                             super::with_room_author(
@@ -214,6 +218,28 @@ impl CarriedAttribution {
 mod tests {
     use super::*;
     use crate::scope::{with_scope, ScopeAttribution};
+
+    #[tokio::test]
+    async fn directory_admission_spawn_keeps_the_reset_revision() {
+        let reset = crate::projects::DirectoryBinding {
+            revision: 17,
+            selection: None,
+        };
+        let carrier = crate::projects::with_directory_binding(None, Some(reset.clone()), async {
+            CarriedAttribution::capture()
+        })
+        .await;
+        let child = tokio::spawn(carrier.reestablish(async {
+            (
+                crate::projects::current_project_root(),
+                crate::projects::current_binding(),
+            )
+        }))
+        .await
+        .unwrap();
+        assert_eq!(child, (None, Some(reset)));
+        assert!(crate::projects::current_binding().is_none());
+    }
 
     /// The property the whole type exists for: a bare `tokio::spawn` loses the
     /// scope, and `capture` + `reestablish` restores exactly it.

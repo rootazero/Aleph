@@ -148,13 +148,14 @@ impl AlephTool for SessionCompleteTool {
         // (see builtin_registry / dispatch) and is the prerequisite
         // for the production fix.
         let actor = crate::builtin_tools::acting_agent::acting_agent_id(&self.agent_id);
+        let partition = crate::memory::project_scope::session_write_id(&actor, false, None);
         let mut raw = RawMemory::new(
             content,
             RawMemorySource::SessionEnd {
                 reason: SessionEndReason::TaskDone,
             },
         )
-        .with_agent(actor.clone());
+        .with_agent(partition.clone());
 
         if let Some(sid) = &session_id {
             raw = raw.with_session(sid.clone());
@@ -163,7 +164,7 @@ impl AlephTool for SessionCompleteTool {
         if let Some(ref registry) = self.capture_registry {
             let store = self.store.clone();
             let ctx = CaptureCtx {
-                agent_id: actor.clone(),
+                agent_id: partition,
                 namespace: NamespaceScope::Owner,
                 session_id: session_id.clone(),
                 source_hint: "session_end".into(),

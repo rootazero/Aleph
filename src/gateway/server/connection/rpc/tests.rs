@@ -16,6 +16,55 @@ use crate::projects::ProjectStore;
 
 mod bound_tests;
 
+#[tokio::test]
+async fn directory_cas_retries_read_the_live_view_without_repeating_the_mutation() {
+    let mut handlers = HandlerRegistry::new();
+    let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = writes.clone();
+    handlers.register("sessions.directory", move |req| {
+        let observed = observed.clone();
+        async move {
+            let params = req.params.unwrap();
+            assert_eq!(params["session_key"], "personal");
+            if params["action"] == "inspect" {
+                return JsonRpcResponse::success(req.id, json!({"revision":3, "state":"restricted"}));
+            }
+            observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::task::yield_now().await;
+            JsonRpcResponse::success(req.id, json!({"revision":2,"state":"selected","cwd":"/private", "project_root":"/private", "suggestions":["/private"], "confirmation":"offer"}))
+        }
+    });
+    let executor = executor(handlers, Arc::new(RateLimiter::new(Default::default())));
+    let panel = peer("alice");
+    let request = |id, path| {
+        JsonRpcRequest::with_id(
+            "sessions.directory",
+            Some(json!({
+                "session_key":"personal", "idempotency_key":"bind", "action":"switch", "path":path,
+                "expected_revision":1
+            })),
+            json!(id),
+        )
+    };
+    let (first, joined) = tokio::join!(
+        biased;
+        invoke(&executor, &panel, request(1, "/private")),
+        invoke(&executor, &panel, request(2, "/private")),
+    );
+    assert_eq!(first["result"]["revision"], 2, "{first}");
+    let cached = invoke(&executor, &panel, request(3, "/private")).await;
+    for (id, result) in [(2, joined), (3, cached)] {
+        assert_eq!(result["id"], id);
+        assert_eq!(
+            result["result"],
+            json!({"revision":3, "state":"restricted"})
+        );
+    }
+    let changed = invoke(&executor, &panel, request(4, "/other")).await;
+    assert_eq!(changed["error"]["code"], INVALID_PARAMS);
+    assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
 fn fixture_state(user: &str) -> ConnectionState {
     let mut state = ConnectionState::new("127.0.0.1".parse().unwrap(), false);
     state.first_message = false;

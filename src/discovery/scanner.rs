@@ -354,17 +354,7 @@ impl DirectoryScanner {
             &DiscoveryScope::Global(GlobalRoot::Aleph),
             10,
         );
-        for parent in extra_parents {
-            self.scan_plugin_parent(
-                &parent.dir,
-                &mut discovered,
-                &mut unreadable,
-                &DiscoveryScope::Project {
-                    root: parent.project_root.clone(),
-                },
-                20,
-            );
-        }
+        self.scan_project_plugins(extra_parents, &mut discovered, &mut unreadable);
         // Claude Code's own installs, read-only. Gated by the same knob as
         // `~/.claude/{skills,commands,agents}` (`scan_claude_dirs` is what
         // leaves `claude_home` unset).
@@ -397,6 +387,34 @@ impl DirectoryScanner {
             found: discovered,
             unreadable,
         })
+    }
+
+    /// Scan just the authorized layers. No user cache or registered-project walk.
+    pub(super) fn directory_plugins(&self, root: &Path, cwd: &Path) -> PluginDiscovery {
+        let parents = ProjectPluginParent::for_layers(root, cwd);
+        let mut result = PluginDiscovery::default();
+        self.scan_project_plugins(&parents, &mut result.found, &mut result.unreadable);
+        result.found.sort_by(|a, b| a.path.cmp(&b.path));
+        result
+    }
+
+    fn scan_project_plugins(
+        &self,
+        parents: &[ProjectPluginParent],
+        discovered: &mut Vec<DiscoveredPath>,
+        unreadable: &mut Vec<PathBuf>,
+    ) {
+        for parent in parents {
+            self.scan_plugin_parent(
+                &parent.dir,
+                discovered,
+                unreadable,
+                &DiscoveryScope::Project {
+                    root: parent.project_root.clone(),
+                },
+                20,
+            );
+        }
     }
 
     /// Scan a single plugin-parent directory, pushing each plugin root (direct
@@ -455,6 +473,12 @@ impl DirectoryScanner {
             }
 
             for candidate in plugin_candidates(&path, unreadable) {
+                if matches!(scope, DiscoveryScope::Project { .. })
+                    && !crate::extension::manifest::adapter::AdapterRegistry::defaults()
+                        .project_markers_confined(&candidate)
+                {
+                    continue;
+                }
                 discovered.push(DiscoveredPath {
                     path: candidate,
                     priority,

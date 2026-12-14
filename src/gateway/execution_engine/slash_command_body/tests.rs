@@ -1154,7 +1154,7 @@ async fn run_loop_with_prompt_hook(hook: Option<&str>, metadata: &[(&str, &str)]
             None,
             CancellationToken::new(),
             Some(Arc::clone(&f.manager)),
-            executor,
+            &mut crate::gateway::execution_engine::run_loop::PhaseHooks::fixture(executor),
             "cmd-hooks".to_string(),
             Default::default(),
             None,

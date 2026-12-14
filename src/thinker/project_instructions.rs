@@ -23,8 +23,8 @@
 //!   * `.claude/rules/*.md` and `.aleph/rules/*.md` — supplementary rule files,
 //!     each surfaced as its own entry in lexical order.
 //!   * `@import` directives inside any loaded file — inlined recursively (max
-//!     depth 5, cycle-guarded). Imports are confined to the git-root subtree:
-//!     an `@~/...`, `@/abs/outside`, or any path resolving outside the workspace
+//!     depth 5, cycle-guarded). Imports are confined to admitted layers:
+//!     an `@~/...`, `@/abs/outside`, or any path resolving into a sibling
 //!     is left as a skip marker, so a cloned-but-untrusted repo cannot exfiltrate
 //!     `~/.ssh` or `/etc/passwd` into the prompt.
 //!
@@ -32,11 +32,16 @@
 //! files, so the loader naturally yields nothing there — project instructions
 //! only appear when the user explicitly picks a project folder.
 
+use same_file::Handle;
 use std::collections::HashSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::thinker::prompt_budget::truncate_with_head_tail;
 use crate::thinker::prompt_layer::ExtraPromptFile;
+use crate::utils::paths::{
+    project_layers, project_resource_root, resolve_project_resource_dir, PROJECT_RESOURCE_DIRS,
+};
 
 /// Per-file character cap (mirrors identity / extra-files loaders).
 const PER_FILE_MAX_CHARS: usize = 20_000;
@@ -46,27 +51,121 @@ const TOTAL_MAX_CHARS: usize = 32_000;
 /// Maximum `@import` recursion depth (mirrors Claude Code's import depth limit).
 const MAX_IMPORT_DEPTH: usize = 5;
 
-/// Instruction file names checked at each directory level, in render order.
-/// `.aleph/` is Aleph-native and preferred; `.claude/` is read for Claude Code
-/// compatibility. `CLAUDE.local.md` carries gitignored local overrides and is
-/// read after its base file so it reads with more weight.
-const CANDIDATES: &[&str] = &[
-    "CLAUDE.md",
-    "CLAUDE.local.md",
-    ".claude/CLAUDE.md",
-    ".claude/CLAUDE.local.md",
-    ".aleph/CLAUDE.md",
-    "AGENTS.md",
-    ".aleph/AGENTS.md",
+/// Each list is one instruction family, canonical spelling first. Keep the
+/// Claude base and its local overlay separate, as in the legacy presenter.
+const FAMILIES: &[&[&str]] = &[
+    &["CLAUDE.md", "claude.md"],
+    &["CLAUDE.local.md"],
+    &["AGENTS.override.md", "AGENTS.md"],
+    &["AGENT.md", "agent.md"],
 ];
 
-/// Subdirectories globbed for supplementary `*.md` rule files at each level.
-const RULE_DIRS: &[&str] = &[".claude/rules", ".aleph/rules"];
+#[derive(Default)]
+struct Instructions {
+    files: Vec<PathBuf>,
+    excluded: HashSet<Handle>,
+    seen: HashSet<Handle>,
+    active: Vec<Handle>,
+}
 
-/// Belt-and-suspenders cap on ancestor traversal when the workspace is not in a
-/// git repo (so `find_git_root` returns `None` and the walk would otherwise run
-/// to the filesystem root). The git-root and `$HOME` stops normally trip first.
-const MAX_WALK_DEPTH: usize = 8;
+// A case-insensitive lookup can find a lowercase alias by its uppercase name.
+// Enumerate only when two spellings of the same name both resolve.
+fn exact_spelling(directory: &Path, name: &str) -> bool {
+    std::fs::read_dir(directory)
+        .is_ok_and(|entries| entries.flatten().any(|entry| entry.file_name() == name))
+}
+
+impl Instructions {
+    fn add_layer(&mut self, layer: &Path, layers: &[PathBuf]) {
+        let mut priority = [usize::MAX; FAMILIES.len()];
+        let mut candidates = Vec::new();
+        let mut rules = Vec::new();
+        for directory in std::iter::once(layer.to_owned())
+            .chain(PROJECT_RESOURCE_DIRS.iter().map(|name| layer.join(name)))
+        {
+            if directory != layer
+                && !directory
+                    .canonicalize()
+                    .is_ok_and(|resolved| resolved == directory)
+            {
+                continue;
+            }
+            for (family, names) in FAMILIES.iter().enumerate() {
+                for (rank, name) in names.iter().enumerate() {
+                    let path = directory.join(name);
+                    if !path
+                        .canonicalize()
+                        .is_ok_and(|file| allowed_file(&file, layers) && file.is_file())
+                    {
+                        continue;
+                    }
+                    if names.iter().any(|other| {
+                        other != name
+                            && other.eq_ignore_ascii_case(name)
+                            && directory.join(other).exists()
+                    }) && !exact_spelling(&directory, name)
+                    {
+                        continue;
+                    }
+                    priority[family] = priority[family].min(rank);
+                    candidates.push((family, rank, path));
+                }
+            }
+            let rule_dir = directory.join("rules");
+            if directory != layer && resolve_project_resource_dir(layer, &rule_dir).is_some() {
+                rules.extend(glob_rule_files(&rule_dir));
+            }
+        }
+        for (family, rank, path) in candidates {
+            if rank == priority[family] {
+                self.files.push(path);
+            } else if let Ok(id) = Handle::from_path(path) {
+                self.excluded.insert(id);
+            }
+        }
+        self.files.extend(rules);
+    }
+
+    fn expand(
+        &mut self,
+        file: &Path,
+        layers: &[PathBuf],
+        depth: usize,
+    ) -> Result<String, &'static str> {
+        let id = Handle::from_path(file).map_err(|_| "not found")?;
+        if self.active.contains(&id) {
+            return Err("skipped (cycle)");
+        }
+        if self.seen.contains(&id) || self.excluded.contains(&id) {
+            return Err("skipped");
+        }
+        let mut content = String::new();
+        id.as_file()
+            .read_to_string(&mut content)
+            .map_err(|_| "not found")?;
+        self.active.push(id);
+        let expanded = expand_imports(&content, file.parent().unwrap_or(file), layers, self, depth);
+        if let Some(id) = self.active.pop() {
+            self.seen.insert(id);
+        }
+        Ok(expanded)
+    }
+}
+
+/// An import may reference another authorized layer or its instruction
+/// directories, never an arbitrary subtree under the common Git root.
+fn allowed_file(path: &Path, layers: &[PathBuf]) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    layers.iter().any(|layer| {
+        parent == layer
+            || PROJECT_RESOURCE_DIRS.iter().any(|name| {
+                let resource = layer.join(name);
+                parent == resource || parent == resource.join("rules")
+            })
+    })
+}
 
 /// One discovered project instruction file: its on-disk path, a short display
 /// label (relative to the workspace when possible), and its budget-capped,
@@ -102,7 +201,7 @@ fn relative_label(path: &Path, workspace: &Path) -> String {
 }
 
 /// Discover project instruction files for `workspace`, walking up to the git
-/// root (or the filesystem root when not in a repo).
+/// root (or just the workspace outside a repository).
 ///
 /// Entries are ordered outermost-first (git root → workspace) so the most
 /// specific instructions — those closest to the chosen folder — appear last and
@@ -119,88 +218,57 @@ pub fn discover_project_instructions(workspace: &Path) -> Vec<ProjectInstruction
     let workspace = workspace
         .canonicalize()
         .unwrap_or_else(|_| workspace.to_path_buf());
-    let git_root = crate::utils::paths::find_git_root(&workspace);
-    // `@import` boundary: the git root, or the workspace itself outside a repo.
-    let boundary = git_root.clone().unwrap_or_else(|| workspace.clone());
-    let home = dirs::home_dir().map(|home| home.canonicalize().unwrap_or(home));
+    let root = project_resource_root(&workspace);
+    discover_in_layers(&root, &workspace)
+}
 
-    // Collect directories from workspace upward to the git root (inclusive).
-    // Stop at the git root, `$HOME`, or a depth cap — whichever trips first —
-    // so a workspace outside any repo can't walk to the filesystem root.
-    let mut dirs = Vec::new();
-    let mut current = workspace.clone();
-    loop {
-        dirs.push(current.clone());
-        if git_root.as_deref() == Some(current.as_path()) {
-            break;
-        }
-        if home.as_deref() == Some(current.as_path()) {
-            break;
-        }
-        if dirs.len() >= MAX_WALK_DEPTH {
-            break;
-        }
-        if !current.pop() {
-            break;
-        }
-    }
-    // Outermost-first: git root before the workspace folder.
-    dirs.reverse();
+fn discover_in_layers(root: &Path, workspace: &Path) -> Vec<ProjectInstructionFile> {
+    let dirs = project_layers(root, workspace);
 
     let mut out = Vec::new();
     let mut total = 0usize;
-    let mut seen = HashSet::new();
-
+    let mut instructions = Instructions::default();
     for dir in &dirs {
-        // Ordered file list at this level: fixed candidates, then globbed rules.
-        let mut files: Vec<PathBuf> = CANDIDATES.iter().map(|c| dir.join(c)).collect();
-        for rule_dir in RULE_DIRS {
-            files.extend(glob_rule_files(&dir.join(rule_dir)));
+        instructions.add_layer(dir, &dirs);
+    }
+    // An overridden alias can share an inode with a winner in another layer.
+    if !instructions.excluded.is_empty() {
+        for path in &instructions.files {
+            if let Ok(id) = Handle::from_path(path) {
+                instructions.excluded.remove(&id);
+            }
+        }
+    }
+    for path in std::mem::take(&mut instructions.files) {
+        if total >= TOTAL_MAX_CHARS {
+            return out;
+        }
+        let Ok(canonical) = path.canonicalize() else {
+            continue;
+        };
+        if !allowed_file(&canonical, &dirs) || !canonical.is_file() {
+            continue;
+        }
+        let Ok(expanded) = instructions.expand(&canonical, &dirs, 0) else {
+            continue;
+        };
+        if expanded.trim().is_empty() {
+            continue;
         }
 
-        for path in files {
-            if total >= TOTAL_MAX_CHARS {
-                return out;
-            }
-            // Dedupe by canonical path so a workspace == git_root walk (or
-            // symlinked ancestors) never injects the same file twice.
-            let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
-            if !seen.insert(canonical.clone()) {
-                continue;
-            }
-            let raw = match std::fs::read_to_string(&path) {
-                Ok(c) => c,
-                Err(_) => continue,
-            };
-            if raw.trim().is_empty() {
-                continue;
-            }
+        let budget = PER_FILE_MAX_CHARS.min(TOTAL_MAX_CHARS - total);
+        let capped = if expanded.chars().count() > budget {
+            truncate_with_head_tail(&expanded, budget, 0.7, 0.2)
+        } else {
+            expanded
+        };
+        total += capped.chars().count();
 
-            // Inline `@import` directives relative to this file's own directory,
-            // bounded by the workspace subtree. Seed `visited` with this file so
-            // a self-import is caught as a cycle.
-            let file_dir = path.parent().map_or_else(|| dir.clone(), Path::to_path_buf);
-            let mut visited = HashSet::new();
-            visited.insert(canonical);
-            let expanded = expand_imports(&raw, &file_dir, &boundary, &mut visited, 0);
-            if expanded.trim().is_empty() {
-                continue;
-            }
-
-            let budget = PER_FILE_MAX_CHARS.min(TOTAL_MAX_CHARS - total);
-            let capped = if expanded.chars().count() > budget {
-                truncate_with_head_tail(&expanded, budget, 0.7, 0.2)
-            } else {
-                expanded
-            };
-            total += capped.chars().count();
-
-            out.push(ProjectInstructionFile {
-                label: relative_label(&path, &workspace),
-                path,
-                content: capped,
-            });
-        }
+        out.push(ProjectInstructionFile {
+            label: relative_label(&path, workspace),
+            path,
+            content: capped,
+        });
     }
 
     out
@@ -210,7 +278,15 @@ pub fn discover_project_instructions(workspace: &Path) -> Vec<ProjectInstruction
 /// an [`ExtraPromptFile`] for `ExtraFilesLayer` injection.
 #[must_use]
 pub fn load_project_instructions(workspace: &Path) -> Vec<ExtraPromptFile> {
-    discover_project_instructions(workspace)
+    present(discover_project_instructions(workspace))
+}
+
+pub(crate) fn load_directory_instructions(root: &Path, cwd: &Path) -> Vec<ExtraPromptFile> {
+    present(discover_in_layers(root, cwd))
+}
+
+fn present(files: Vec<ProjectInstructionFile>) -> Vec<ExtraPromptFile> {
+    files
         .into_iter()
         .map(|f| ExtraPromptFile {
             name: format!("Project instructions: {}", f.label),
@@ -236,14 +312,14 @@ fn glob_rule_files(dir: &Path) -> Vec<PathBuf> {
 /// Recursively inline `@import` directives in `content`.
 ///
 /// `file_dir` is the directory of the file being expanded (relative imports
-/// resolve against it); `boundary` is the workspace subtree root that imports
-/// may not escape. Returns the original content unchanged when there is nothing
+/// resolve against it). `boundary` lists the admitted directories. Returns
+/// the original content unchanged when there is nothing
 /// to expand, preserving byte-for-byte fidelity for the common (no-import) case.
 fn expand_imports(
     content: &str,
     file_dir: &Path,
-    boundary: &Path,
-    visited: &mut HashSet<PathBuf>,
+    boundary: &[PathBuf],
+    visited: &mut Instructions,
     depth: usize,
 ) -> String {
     if depth >= MAX_IMPORT_DEPTH || !content.contains('@') {
@@ -281,8 +357,8 @@ fn expand_imports(
 fn expand_line(
     line: &str,
     file_dir: &Path,
-    boundary: &Path,
-    visited: &mut HashSet<PathBuf>,
+    boundary: &[PathBuf],
+    visited: &mut Instructions,
     depth: usize,
 ) -> String {
     let chars: Vec<char> = line.chars().collect();
@@ -340,8 +416,8 @@ fn looks_like_path(token: &str) -> bool {
 fn resolve_import_token(
     token: &str,
     file_dir: &Path,
-    boundary: &Path,
-    visited: &mut HashSet<PathBuf>,
+    boundary: &[PathBuf],
+    visited: &mut Instructions,
     depth: usize,
 ) -> String {
     // `~`-relative paths always resolve to $HOME, outside the workspace subtree.
@@ -359,25 +435,12 @@ fn resolve_import_token(
         Err(_) => return format!("<!-- import not found: {token} -->"),
     };
 
-    let boundary_c = boundary
-        .canonicalize()
-        .unwrap_or_else(|_| boundary.to_path_buf());
-    if !canonical.starts_with(&boundary_c) {
+    if !allowed_file(&canonical, boundary) || !canonical.is_file() {
         return format!("<!-- import skipped (outside workspace): {token} -->");
     }
-    // Cycle / already-imported guard: visited is seeded with the root file and
-    // accumulates across the whole expansion of one top-level file.
-    if !visited.insert(canonical.clone()) {
-        return format!("<!-- import skipped (cycle): {token} -->");
-    }
-    let content = match std::fs::read_to_string(&canonical) {
-        Ok(c) => c,
-        Err(_) => return format!("<!-- import not found: {token} -->"),
-    };
-    let child_dir = canonical
-        .parent()
-        .map_or_else(|| file_dir.to_path_buf(), Path::to_path_buf);
-    expand_imports(&content, &child_dir, boundary, visited, depth + 1)
+    visited
+        .expand(&canonical, boundary, depth + 1)
+        .unwrap_or_else(|reason| format!("<!-- import {reason}: {token} -->"))
 }
 
 #[cfg(test)]
@@ -401,6 +464,159 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         fs::create_dir_all(tmp.path().join(".git")).unwrap();
         tmp
+    }
+
+    #[test]
+    fn directory_layers_child_override_keeps_a_hardlinked_parent_winner() {
+        let tmp = isolated_ws();
+        let root = tmp.path();
+        let child = root.join("child");
+        write(&root.join("AGENTS.md"), "parent");
+        write(&child.join("AGENTS.override.md"), "child override");
+        fs::hard_link(root.join("AGENTS.md"), child.join("AGENTS.md")).unwrap();
+        let files = load_project_instructions(&child);
+        let contents: Vec<_> = files.iter().map(|f| f.content.as_str()).collect();
+        assert_eq!(contents, ["parent", "child override"]);
+    }
+
+    #[test]
+    fn directory_layers_prefer_canonical_names_and_append_child_families() {
+        let tmp = isolated_ws();
+        let root = tmp.path();
+        write(&root.join("CLAUDE.md"), "claude");
+        write(&root.join("AGENTS.md"), "root agents");
+        write(&root.join("AGENTS.override.md"), "override");
+        write(&root.join("AGENT.md"), "singular");
+        if !root.join("claude.md").exists() {
+            write(&root.join("claude.md"), "lower priority");
+            write(&root.join("agent.md"), "lower priority");
+        }
+        let child = root.join("child");
+        write(&child.join("claude.md"), "child claude");
+        write(&child.join("agent.md"), "lower priority");
+        assert!(exact_spelling(&child, "agent.md"));
+        assert!(!exact_spelling(&child, "AGENT.md"));
+        write(&child.join(".Claude/rules/a.md"), "child rule");
+        write(&child.join(".agents/AGENTS.md"), "child agents");
+        write(&child.join(".agent/AGENT.md"), "child singular");
+        fs::hard_link(root.join("CLAUDE.md"), child.join("CLAUDE.local.md")).unwrap();
+        let files = load_project_instructions(&child);
+        let contents = files
+            .iter()
+            .map(|file| file.content.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            contents,
+            [
+                "claude",
+                "override",
+                "singular",
+                "child claude",
+                "child agents",
+                "child singular",
+                "child rule"
+            ]
+        );
+    }
+
+    #[test]
+    fn directory_layers_imports_share_physical_identity_across_files_and_rules() {
+        let tmp = isolated_ws();
+        let root = tmp.path();
+        write(&root.join("CLAUDE.md"), "@./AGENTS.md\n@./notes.md");
+        write(&root.join("AGENTS.md"), "one instruction\n@./notes.md");
+        write(&root.join("notes.md"), "one note\n@./back.md");
+        fs::hard_link(root.join("CLAUDE.md"), root.join("back.md")).unwrap();
+        write(&root.join(".aleph/rules/a.md"), "@../../copy.md");
+        fs::hard_link(root.join("notes.md"), root.join("copy.md")).unwrap();
+        let text = load_project_instructions(root)
+            .into_iter()
+            .map(|file| file.content)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(text.matches("one instruction").count(), 1, "{text}");
+        assert_eq!(text.matches("one note").count(), 1, "{text}");
+        assert_eq!(text.matches("(cycle)").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn directory_layers_override_applies_to_resource_dirs_and_recursive_imports() {
+        let tmp = isolated_ws();
+        let root = tmp.path();
+        write(&root.join("AGENTS.override.md"), "replacement");
+        write(&root.join("AGENTS.md"), "suppressed base");
+        write(&root.join(".aleph/AGENTS.md"), "suppressed nested");
+        write(&root.join("CLAUDE.md"), "@./imports.md");
+        write(&root.join("imports.md"), "@./AGENTS.md\n@./alias.md");
+        fs::hard_link(root.join(".aleph/AGENTS.md"), root.join("alias.md")).unwrap();
+        write(&root.join("sub/AGENTS.md"), "child");
+        let files = load_project_instructions(&root.join("sub"));
+        assert!(
+            files
+                .iter()
+                .all(|file| !file.content.contains("suppressed")),
+            "{files:?}"
+        );
+        assert!(files.iter().any(|file| file.content == "replacement"));
+        assert_eq!(files.last().unwrap().content, "child");
+    }
+
+    #[tokio::test]
+    async fn directory_layers_pinned_selection_ignores_git_changes_until_next_run() {
+        let tmp = isolated_ws();
+        let parent = tmp.path().canonicalize().unwrap();
+        let child = parent.join("child");
+        write(&parent.join("AGENTS.md"), "parent");
+        write(&child.join("AGENTS.md"), "child");
+        let run = crate::projects::RunDirectory {
+            selection: crate::projects::SelectedDirectory {
+                cwd: child.clone(),
+                project_root: child.clone(),
+            },
+            revision: 1,
+        };
+        crate::projects::with_run_directory(Some(child.clone()), Some(run), async {
+            let files = load_project_instructions(&child);
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0].content, "child");
+        })
+        .await;
+        assert_eq!(load_project_instructions(&child).len(), 2);
+    }
+
+    #[test]
+    fn directory_layers_non_git_and_imports_stay_in_scope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let child = root.join("child");
+        write(&root.join("AGENTS.md"), "parent");
+        write(&root.join("shared.md"), "shared");
+        write(&root.join("other/data.md"), "sibling");
+        write(
+            &child.join("AGENTS.md"),
+            "child\n@../other/data.md\n@../shared.md",
+        );
+        let files = load_project_instructions(&child);
+        assert_eq!(files.len(), 1);
+        assert!(!files[0].content.contains("\nsibling"));
+        fs::create_dir(root.join(".git")).unwrap();
+        let files = load_project_instructions(&child);
+        assert_eq!(files.len(), 2);
+        assert!(files[1].content.contains("\nshared"));
+        assert!(!files[1].content.contains("\nsibling"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_layers_reject_escaping_instruction_and_rule_links() {
+        let tmp = isolated_ws();
+        let root = tmp.path();
+        let outside = tempfile::tempdir().unwrap();
+        write(&outside.path().join("data.md"), "outside");
+        fs::create_dir(root.join(".agent")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join(".agent/rules")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("data.md"), root.join("AGENTS.md")).unwrap();
+        assert!(load_project_instructions(root).is_empty());
     }
 
     #[test]

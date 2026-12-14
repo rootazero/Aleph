@@ -90,7 +90,7 @@ fn resolve_root(spec: &str) -> Option<PathBuf> {
 /// Resolve every configured root once at handler-time. Bad entries are
 /// dropped silently (caller has access to the same TOML so misconfig is
 /// self-evident); an empty result is treated as "no scope, lock down."
-fn resolve_roots(cfg: &Config) -> Vec<PathBuf> {
+pub(super) fn resolve_roots(cfg: &Config) -> Vec<PathBuf> {
     cfg.projects
         .allowed_roots
         .iter()
@@ -146,7 +146,7 @@ fn validate_in_scope(candidate: &Path, roots: &[PathBuf]) -> Result<PathBuf, Str
 /// file tools call. Copying the list here would be a second answer to "what is
 /// a credential store", which is precisely how this face came to disagree with
 /// the tool face.
-fn refuse_if_denied(path: &Path) -> Result<(), String> {
+pub(super) fn refuse_if_denied(path: &Path) -> Result<(), String> {
     if crate::builtin_tools::file_ops::path_is_denied(
         path,
         &crate::builtin_tools::file_ops::get_denied_paths(),
@@ -452,7 +452,7 @@ pub(super) async fn scoped_create_target(
 
 /// Is `name` exactly one plain path component — no separator, no `.`/`..`,
 /// no drive prefix, no root?
-fn is_plain_child_name(name: &str) -> bool {
+pub(super) fn is_plain_child_name(name: &str) -> bool {
     let mut components = Path::new(name).components();
     let Some(Component::Normal(part)) = components.next() else {
         return false;

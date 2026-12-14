@@ -3688,7 +3688,8 @@ mod tests {
     /// its schema by 102 B. Existing changes account for the remaining 412 B
     /// (`bash` +249, `session_decompress` +105, `artifact_publish` +76,
     /// `desktop` -18).
-    const REGISTRY_SCHEMA_CEILING_BYTES: usize = 104_185;
+    // 2026-12-14: the runtime now registers project_manage (+768 measured bytes).
+    const REGISTRY_SCHEMA_CEILING_BYTES: usize = 104_953;
 
     /// That same measurement, decomposed per tool.
     ///
@@ -3759,6 +3760,7 @@ mod tests {
         ("permission", 833),
         ("pim", 2801),
         ("plugin_manage", 2308),
+        ("project_manage", 768),
         ("read_config_guide", 854),
         ("recall_events", 553),
         ("remember", 1907),
@@ -4049,6 +4051,8 @@ mod tests {
     /// registry map cannot reach them. Their production wiring is pinned by
     /// the `dispatchable.rs` census and by
     /// `every_accounted_tool_appears_in_some_group`.
+    ///
+    /// 2026-12-14: 141 -> 140. project_manage now has an unconditional schema.
     #[test]
     fn tools_without_an_unconditional_schema_are_pinned() {
         let map = unconditional_registry_map();
@@ -4065,8 +4069,8 @@ mod tests {
         missing.dedup();
 
         assert!(
-            missing.len() <= 141,
-            "{} tools have no schema in the unconditionally-built registry map, up from the 141 \
+            missing.len() <= 140,
+            "{} tools have no schema in the unconditionally-built registry map, up from the 140 \
              recorded here, so `registry_schema_bytes_ratchet` does not bound them. Three ways in, \
              and they are not equally fine. (a) The tool ships with no parameters at all — free, \
              and fine. (b) It registers only once a dependency is live, so its schema is unmeasured \
