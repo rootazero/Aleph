@@ -1,0 +1,639 @@
+{
+  "status": "complete",
+  "order": [
+    [
+      0,
+      "candidate"
+    ],
+    [
+      0,
+      "base"
+    ],
+    [
+      1,
+      "base"
+    ],
+    [
+      1,
+      "candidate"
+    ],
+    [
+      2,
+      "candidate"
+    ],
+    [
+      2,
+      "base"
+    ],
+    [
+      3,
+      "base"
+    ],
+    [
+      3,
+      "candidate"
+    ],
+    [
+      4,
+      "candidate"
+    ],
+    [
+      4,
+      "base"
+    ],
+    [
+      5,
+      "base"
+    ],
+    [
+      5,
+      "candidate"
+    ],
+    [
+      6,
+      "candidate"
+    ],
+    [
+      6,
+      "base"
+    ],
+    [
+      7,
+      "base"
+    ],
+    [
+      7,
+      "candidate"
+    ],
+    [
+      8,
+      "candidate"
+    ],
+    [
+      8,
+      "base"
+    ],
+    [
+      9,
+      "base"
+    ],
+    [
+      9,
+      "candidate"
+    ],
+    [
+      10,
+      "candidate"
+    ],
+    [
+      10,
+      "base"
+    ],
+    [
+      11,
+      "base"
+    ],
+    [
+      11,
+      "candidate"
+    ],
+    [
+      12,
+      "candidate"
+    ],
+    [
+      12,
+      "base"
+    ],
+    [
+      13,
+      "base"
+    ],
+    [
+      13,
+      "candidate"
+    ],
+    [
+      14,
+      "candidate"
+    ],
+    [
+      14,
+      "base"
+    ],
+    [
+      15,
+      "base"
+    ],
+    [
+      15,
+      "candidate"
+    ],
+    [
+      16,
+      "candidate"
+    ],
+    [
+      16,
+      "base"
+    ],
+    [
+      17,
+      "base"
+    ],
+    [
+      17,
+      "candidate"
+    ],
+    [
+      18,
+      "candidate"
+    ],
+    [
+      18,
+      "base"
+    ],
+    [
+      19,
+      "base"
+    ],
+    [
+      19,
+      "candidate"
+    ],
+    [
+      20,
+      "candidate"
+    ],
+    [
+      20,
+      "base"
+    ],
+    [
+      21,
+      "base"
+    ],
+    [
+      21,
+      "candidate"
+    ],
+    [
+      22,
+      "candidate"
+    ],
+    [
+      22,
+      "base"
+    ],
+    [
+      23,
+      "base"
+    ],
+    [
+      23,
+      "candidate"
+    ],
+    [
+      24,
+      "candidate"
+    ],
+    [
+      24,
+      "base"
+    ],
+    [
+      25,
+      "base"
+    ],
+    [
+      25,
+      "candidate"
+    ],
+    [
+      26,
+      "candidate"
+    ],
+    [
+      26,
+      "base"
+    ],
+    [
+      27,
+      "base"
+    ],
+    [
+      27,
+      "candidate"
+    ],
+    [
+      28,
+      "candidate"
+    ],
+    [
+      28,
+      "base"
+    ],
+    [
+      29,
+      "base"
+    ],
+    [
+      29,
+      "candidate"
+    ],
+    [
+      30,
+      "candidate"
+    ],
+    [
+      30,
+      "base"
+    ],
+    [
+      31,
+      "base"
+    ],
+    [
+      31,
+      "candidate"
+    ],
+    [
+      32,
+      "candidate"
+    ],
+    [
+      32,
+      "base"
+    ],
+    [
+      33,
+      "base"
+    ],
+    [
+      33,
+      "candidate"
+    ],
+    [
+      34,
+      "candidate"
+    ],
+    [
+      34,
+      "base"
+    ]
+  ],
+  "warmups": 5,
+  "count": 30,
+  "ad_hoc_rejection_ms": [
+    581.542875,
+    535.572459,
+    687.773,
+    839.488583,
+    618.170083,
+    600.119709,
+    580.484834,
+    916.943666,
+    598.664209,
+    772.942416,
+    781.483292,
+    678.624584,
+    588.393542,
+    600.11625,
+    880.944916,
+    652.550333,
+    693.437417,
+    588.945416,
+    560.125875,
+    500.624459,
+    516.001417,
+    565.5195,
+    579.724125,
+    572.913917,
+    605.998416,
+    569.442542,
+    544.829917,
+    577.442459,
+    526.7405,
+    627.603375,
+    788.552625,
+    1141.509459,
+    580.194166,
+    545.109708,
+    620.395625
+  ],
+  "base": {
+    "commit": "9fdc9c0fec25137e0c1630a731281672aebee636",
+    "samples": [
+      {
+        "policy_ns": 0.4791666666666667,
+        "release_ns": 4500
+      },
+      {
+        "policy_ns": 1.6620333333333333,
+        "release_ns": 2084
+      },
+      {
+        "policy_ns": 0.47963333333333336,
+        "release_ns": 2458
+      },
+      {
+        "policy_ns": 1.0870444444444445,
+        "release_ns": 2958
+      },
+      {
+        "policy_ns": 0.4921333333333333,
+        "release_ns": 4584
+      },
+      {
+        "policy_ns": 0.7930555555555555,
+        "release_ns": 4167
+      },
+      {
+        "policy_ns": 0.4787,
+        "release_ns": 4166
+      },
+      {
+        "policy_ns": 0.4814888888888889,
+        "release_ns": 5666
+      },
+      {
+        "policy_ns": 1.0842666666666667,
+        "release_ns": 3542
+      },
+      {
+        "policy_ns": 1.075,
+        "release_ns": 2750
+      },
+      {
+        "policy_ns": 0.4796222222222222,
+        "release_ns": 4667
+      },
+      {
+        "policy_ns": 0.4759333333333333,
+        "release_ns": 2833
+      },
+      {
+        "policy_ns": 0.4791666666666667,
+        "release_ns": 5458
+      },
+      {
+        "policy_ns": 0.48055555555555557,
+        "release_ns": 5834
+      },
+      {
+        "policy_ns": 1.0754666666666666,
+        "release_ns": 2375
+      },
+      {
+        "policy_ns": 0.49444444444444446,
+        "release_ns": 5333
+      },
+      {
+        "policy_ns": 0.4787,
+        "release_ns": 11333
+      },
+      {
+        "policy_ns": 0.4791666666666667,
+        "release_ns": 6709
+      },
+      {
+        "policy_ns": 0.4787,
+        "release_ns": 3792
+      },
+      {
+        "policy_ns": 0.4791666666666667,
+        "release_ns": 4583
+      },
+      {
+        "policy_ns": 2.0597222222222222,
+        "release_ns": 3167
+      },
+      {
+        "policy_ns": 0.4791666666666667,
+        "release_ns": 4542
+      },
+      {
+        "policy_ns": 0.4800888888888889,
+        "release_ns": 1666
+      },
+      {
+        "policy_ns": 0.5694444444444444,
+        "release_ns": 4000
+      },
+      {
+        "policy_ns": 0.4824111111111111,
+        "release_ns": 4833
+      },
+      {
+        "policy_ns": 0.5551,
+        "release_ns": 4834
+      },
+      {
+        "policy_ns": 0.47963333333333336,
+        "release_ns": 1750
+      },
+      {
+        "policy_ns": 0.48055555555555557,
+        "release_ns": 1542
+      },
+      {
+        "policy_ns": 0.4787111111111111,
+        "release_ns": 2625
+      },
+      {
+        "policy_ns": 0.48102222222222224,
+        "release_ns": 2917
+      },
+      {
+        "policy_ns": 1.4009333333333334,
+        "release_ns": 5500
+      },
+      {
+        "policy_ns": 1.0787111111111112,
+        "release_ns": 3166
+      },
+      {
+        "policy_ns": 0.4838,
+        "release_ns": 6333
+      },
+      {
+        "policy_ns": 0.48055555555555557,
+        "release_ns": 3334
+      },
+      {
+        "policy_ns": 0.4935222222222222,
+        "release_ns": 3666
+      }
+    ],
+    "policy_ns": {
+      "count": 30,
+      "p50": 0.48055555555555557,
+      "p95": 1.4009333333333334
+    },
+    "release_ns": {
+      "count": 30,
+      "p50": 4000,
+      "p95": 6709
+    }
+  },
+  "candidate": {
+    "commit": "5aa26deea357b50c5bcfb4fe13e6a98ab6770dc7",
+    "samples": [
+      {
+        "policy_ns": 1.0449111111111111,
+        "release_ns": 2917
+      },
+      {
+        "policy_ns": 0.5620444444444445,
+        "release_ns": 2791
+      },
+      {
+        "policy_ns": 0.47963333333333336,
+        "release_ns": 5334
+      },
+      {
+        "policy_ns": 0.4800888888888889,
+        "release_ns": 5042
+      },
+      {
+        "policy_ns": 0.4791666666666667,
+        "release_ns": 5708
+      },
+      {
+        "policy_ns": 0.47823333333333334,
+        "release_ns": 3375
+      },
+      {
+        "policy_ns": 0.4791666666666667,
+        "release_ns": 3416
+      },
+      {
+        "policy_ns": 0.5069444444444444,
+        "release_ns": 3958
+      },
+      {
+        "policy_ns": 0.47823333333333334,
+        "release_ns": 5333
+      },
+      {
+        "policy_ns": 0.4791666666666667,
+        "release_ns": 5292
+      },
+      {
+        "policy_ns": 1.077311111111111,
+        "release_ns": 3875
+      },
+      {
+        "policy_ns": 1.0912111111111111,
+        "release_ns": 3292
+      },
+      {
+        "policy_ns": 1.077311111111111,
+        "release_ns": 2500
+      },
+      {
+        "policy_ns": 0.4800888888888889,
+        "release_ns": 1334
+      },
+      {
+        "policy_ns": 1.0773222222222223,
+        "release_ns": 5708
+      },
+      {
+        "policy_ns": 1.0801,
+        "release_ns": 26958
+      },
+      {
+        "policy_ns": 0.47963333333333336,
+        "release_ns": 4375
+      },
+      {
+        "policy_ns": 0.47824444444444447,
+        "release_ns": 1416
+      },
+      {
+        "policy_ns": 0.4787,
+        "release_ns": 2000
+      },
+      {
+        "policy_ns": 1.0824111111111112,
+        "release_ns": 6417
+      },
+      {
+        "policy_ns": 0.47823333333333334,
+        "release_ns": 3667
+      },
+      {
+        "policy_ns": 0.47963333333333336,
+        "release_ns": 3042
+      },
+      {
+        "policy_ns": 0.4796222222222222,
+        "release_ns": 1875
+      },
+      {
+        "policy_ns": 1.0708333333333333,
+        "release_ns": 4541
+      },
+      {
+        "policy_ns": 0.4791666666666667,
+        "release_ns": 3792
+      },
+      {
+        "policy_ns": 0.4800888888888889,
+        "release_ns": 3667
+      },
+      {
+        "policy_ns": 0.4814888888888889,
+        "release_ns": 2958
+      },
+      {
+        "policy_ns": 0.47824444444444447,
+        "release_ns": 5125
+      },
+      {
+        "policy_ns": 0.4796222222222222,
+        "release_ns": 1917
+      },
+      {
+        "policy_ns": 1.0754666666666666,
+        "release_ns": 4834
+      },
+      {
+        "policy_ns": 0.48055555555555557,
+        "release_ns": 4250
+      },
+      {
+        "policy_ns": 0.4800888888888889,
+        "release_ns": 4000
+      },
+      {
+        "policy_ns": 1.0875,
+        "release_ns": 4958
+      },
+      {
+        "policy_ns": 1.0726777777777778,
+        "release_ns": 6000
+      },
+      {
+        "policy_ns": 0.4930555555555556,
+        "release_ns": 3250
+      }
+    ],
+    "policy_ns": {
+      "count": 30,
+      "p50": 0.4800888888888889,
+      "p95": 1.0875
+    },
+    "release_ns": {
+      "count": 30,
+      "p50": 3792,
+      "p95": 6417
+    }
+  },
+  "signature_ms": {
+    "count": 30,
+    "p50": 588.945416,
+    "p95": 916.943666
+  }
+}
