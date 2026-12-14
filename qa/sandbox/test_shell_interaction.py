@@ -34,6 +34,27 @@ class ShellMeasurementTests(unittest.TestCase):
     def setUp(self):
         self.workload = Workload("staged", "qa-unit", "posix")
 
+    def test_windows_diagnostic_preserves_strict_checks_and_counts_warnings(self):
+        from windows_shell_wait import wait_job
+        work = Workload('short', 'qa-unit', 'powershell', True)
+        for change in ({}, {'exit_code': 1}, {'stdout': 'missing'}, {'stderr_truncated_bytes': 1},
+                       {'truncated': True}, {'success': False}):
+            job = wait_job(work)
+            next(job)
+            ack = tool_output(json.dumps({'status': 'starting', 'process_id': 7}))
+            self.assertEqual(job.send(ToolReceipt(ack, 0, 1))[0]['process_id'], 7)
+            output = tool_output(work.first + work.second) | {'stderr': 'warning'} | change
+            receipt = ToolReceipt(output, 2, 3_000_000)
+            with self.assertRaises(MeasurementError):
+                probe.tool_stdout(receipt, 'strict')
+            if change:
+                with self.assertRaises(MeasurementError):
+                    job.send(receipt)
+            else:
+                with self.assertRaises(StopIteration) as done:
+                    job.send(receipt)
+                self.assertEqual(done.exception.value, {'completion_ms': 3, 'stderr_present': True})
+
     def test_input_samples_alternate_pairs_and_keep_partial_failure(self):
         from shell_interaction import measure_inputs
         seen = []
