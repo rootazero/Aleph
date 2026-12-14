@@ -33,6 +33,7 @@ pub struct NativeEnrollmentSelection {
     review: Review,
     intent: NativeEnrollmentIntent,
     permit: Arc<Mutex<Option<Permit>>>,
+    retired: CancellationToken,
 }
 
 impl NativeEnrollmentSelection {
@@ -80,7 +81,7 @@ impl NativeEnrollmentSelection {
         let generation = menu.generation();
         let permit = Arc::new(Mutex::new(Some(Permit {
             retire_on_drop: retired.clone().drop_guard(),
-            retired,
+            retired: retired.clone(),
             expires,
             execute: Box::new(move |selected| menu.select(selected)),
         })));
@@ -90,6 +91,7 @@ impl NativeEnrollmentSelection {
                 review: Review::new(&intent, account.clone(), archive.clone(), generation),
                 intent,
                 permit: permit.clone(),
+                retired: retired.clone(),
             })
             .collect()
     }
@@ -145,6 +147,7 @@ impl NativeEnrollmentSelection {
     }
 
     pub(crate) fn retire(&self) {
+        self.retired.cancel();
         if let Ok(mut pending) = self.permit.lock() {
             pending.take();
         }
@@ -158,14 +161,8 @@ impl NativeEnrollmentSelection {
         }) else {
             return;
         };
-        let pending = Arc::clone(&self.permit);
-        let on_cleanup = retired.clone();
-        let clear = move || {
-            on_cleanup.cancel();
-            if let Ok(mut pending) = pending.lock() {
-                pending.take();
-            }
-        };
+        let selection = self.clone();
+        let clear = move || selection.retire();
         cleanup(clear.clone());
         spawn(async move {
             tokio::select! {

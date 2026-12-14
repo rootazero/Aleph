@@ -25,6 +25,7 @@ fn fixture(
             NonZeroU64::new(14).unwrap(),
         ),
         intent,
+        retired: retired.clone(),
         permit: Arc::new(Mutex::new(Some(Permit {
             retired: retired.clone(),
             retire_on_drop: retired.clone().drop_guard(),
@@ -127,7 +128,8 @@ fn shell_authority_menu_hides_retired_and_expired_offers_and_blocks_stale_clicks
         Instant::now() + Duration::from_secs(60),
     );
     let permit = selected.take().unwrap();
-    cancel.cancel();
+    selected.retire();
+    assert!(cancel.is_cancelled());
     assert_eq!(permit(), Err(IdentityError::Retired));
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 }
