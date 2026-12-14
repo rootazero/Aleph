@@ -206,6 +206,16 @@ def sections(body):
     return ['\n'.join(lines[i:i + 20]) for i in range(0, len(lines), 20)]
 
 
+def expected_ranks(workload, term, labels):
+    want = [(label, section) for section in SECTIONS[term] for label in labels]
+    if workload == 'changed':
+        if term == 'amberquartz':
+            want[:2] = reversed(want[:2])
+        if term == 'topazleaf':
+            want[-2:] = reversed(want[-2:])
+    return want
+
+
 def verify_results(result, query, source, bodies, row):
     terms = query['queries'] if 'queries' in query else [query['query']]
     results = result['results']
@@ -215,16 +225,11 @@ def verify_results(result, query, source, bodies, row):
     row.update(ranks={}, hits=0, repeats=0, truncated=0)
     for group in results:
         term = group['query']
-        want = [(label, section) for section in SECTIONS[term] for label in bodies]
-        if row['workload'] == 'changed':
-            if term == 'amberquartz':
-                want[:2] = reversed(want[:2])
-            if term == 'topazleaf':
-                want[-2:] = reversed(want[-2:])
+        want = expected_ranks(row['workload'], term, bodies)
         ranks = [(h['source'], h['section']) for h in group['hits']]
         if ranks != want or (not ranks and not group.get('note')):
             raise ValueError(f'Wrong ranking or missing no-match note for {term}: {ranks} != {want}')
-        row['ranks'][term] = ranks
+        row['ranks'][term] = [list(pair) for pair in ranks]
         row['hits'] += sum(label == source for label, _ in ranks)
     # The result budget is shared in rank-major order, not query-major order.
     seen = set()

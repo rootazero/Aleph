@@ -1,9 +1,24 @@
+import json
 import unittest
 
 import search_live
 
 
 class SearchTests(unittest.TestCase):
+    def test_recomputed_search_needs_the_current_rank(self):
+        from experiment import SEARCH, audit_history
+        source = 'scratchpad:00000000'
+        hit = dict(submit_ns=1, write_ns=2, receipt_ns=3, dispatch_ns=4, start_ns=5, hit_ns=6,
+                   complete_ns=7, attempts=1, hits=2, session='agent:main:qa-search00000000',
+                   run='r', source=source, workload='first', position='middle', provider_turns=14,
+                   vetoes=12, reason='verifier_veto', ranks={'cobaltslate': [[source,175],[source,75]]})
+        manifest = dict(phases=SEARCH, workload='search_first', recovery='middle')
+        history = [dict(hit=hit, elapsed_ns=ns) for ns in (3, 5)]
+        audit_history(None, manifest, history)
+        hit['ranks']['cobaltslate'].reverse()
+        with self.assertRaises(ValueError):
+            audit_history(None, manifest, history)
+
     def test_only_exact_source_rank_and_body_are_accepted(self):
         source = 'scratchpad:00000001'
         fixture = {source: ['amberquartz'] * 151}
@@ -14,7 +29,9 @@ class SearchTests(unittest.TestCase):
 
         def verify(hits):
             result = dict(indexed_sections=151, results=[dict(query='amberquartz', hits=hits)])
-            search_live.verify_results(result, args, source, fixture, dict(workload='first'))
+            row = dict(workload='first')
+            search_live.verify_results(result, args, source, fixture, row)
+            self.assertEqual(json.loads(json.dumps(row)), row)
 
         verify([a, b])
         for hits in ([], [b, a], [a, b | dict(source='other')], [a, a],

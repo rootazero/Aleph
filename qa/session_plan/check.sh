@@ -16,11 +16,18 @@ for name in test_partial_frame_fails test_silent_subscription_cannot_pass test_b
     test_reject_duplicate_sessions test_control_tamper test_peak_per_child \
     test_peak_is_one_pair_per_process_group test_screen_input_identity test_stage_overlap test_span_identity test_empty_history_probe test_parallel_publish_is_not_attributed test_offload_can_be_direct_or_via_spill \
     test_control_units test_failed_batch test_no_gain_on_primary_regression \
-    test_only_exact_source_rank_and_body_are_accepted test_background_messages_do_not_consume_search_steps \
+    test_recomputed_search_needs_the_current_rank test_only_exact_source_rank_and_body_are_accepted test_background_messages_do_not_consume_search_steps \
     test_hit_must_follow_receipt_before_completion test_receipt_timeout_cannot_dispatch_or_retry \
     test_workload_drift_is_separate_from_search_failure test_matched_prefix_checks_identity_and_bytes \
     test_only_number_and_stamp_change test_unlogged_window_is_independent_of_vocab_audit \
     test_wrong_pair_identity test_cannot_drop_a_conditional_stage \
+    test_activity_needs_independent_logs test_panel_needs_matching_observations test_short_visibility_and_unresolved_veto \
+    test_legacy_only_fails test_search_veto test_unresolved_poll_interval test_resource_unit_change \
+    test_missing_allocation_group test_missing_allocation_counter test_allocation_rejects_foreign_tree \
+    test_receipt_route_and_evidence test_visible_commit_evidence \
+    test_resource_missing_or_reordered test_exact_search_and_prefix_coverage test_zero_bound_is_not_a_precise_null \
+    test_replication_preserves_original_batches test_evidence_and_short_guard test_visible_interval_includes_capture \
+    test_wrong_draft_or_stale_row test_panel_needs_one_complete_current_row test_panel_relaunch_records_delay \
     test_control test_fixed_snapshots test_paired_runs test_percentiles_and_failures; do
     grep -Eq "^$name .* \.\.\. ok$" "$log" || { echo "Missing passing measurement test $name" >&2; exit 1; }
 done
