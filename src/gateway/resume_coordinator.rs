@@ -986,6 +986,21 @@ pub(crate) fn resume_metadata(
     metadata
 }
 
+// A durable switch request precedes the CAS. Its result can be missing after
+// a crash. Only a subsequent RunStarted supplies a new execution workspace.
+fn verify_directory_handoff(
+    events: &[SessionEventRecord],
+    anchor: EventSeq,
+) -> Result<(), &'static str> {
+    if events.iter().rev().take_while(|r| r.seq > anchor).any(|r| {
+        matches!(&r.event, SessionEvent::ToolCallRequested { name, input, .. }
+            if name == "project_manage" && input.get("action").and_then(|v| v.as_str()) == Some("switch_directory"))
+    }) {
+        return Err("Directory switch interrupted. Verify the working directory with /cwd and submit the request again.");
+    }
+    Ok(())
+}
+
 fn require_workspace_proof(
     plan: &ResumePlan,
     row: Option<&crate::gateway::session_store::types::SessionMetadata>,
@@ -1911,7 +1926,9 @@ impl ResumeCoordinator {
             let evidence = facts.workspace_evidence.clone().unwrap_or_else(|| {
                 crate::session::events::WorkspaceEvidence::legacy(facts.project_root.as_deref())
             });
-            if let Err(reason) = evidence.verified_path() {
+            if let Err(reason) = verify_directory_handoff(&events.events, run_started.seq)
+                .and_then(|()| evidence.verified_path())
+            {
                 match crate::session::boundary_repair::repair_boundary(
                     self.event_store.as_ref(),
                     session_id,
@@ -3934,6 +3951,28 @@ mod tests {
         );
         assert!(plan.model_override.is_some());
         assert!(!plan.degraded);
+    }
+
+    #[test]
+    fn directory_handoff_cannot_resume_the_old_phase_after_a_switch_request() {
+        let request = |action| {
+            rec(
+                2,
+                SessionEvent::tool_call_requested(
+                    TurnId::new_v4(),
+                    "switch-id".into(),
+                    "project_manage".into(),
+                    serde_json::json!({"action": action, "path": "/project B"}),
+                    None,
+                ),
+                2,
+            )
+        };
+        assert!(verify_directory_handoff(&[request("list")], 1).is_ok());
+        let log = [request("switch_directory")];
+        // Covers both sides of the commit until a new opener proves the B phase.
+        assert!(verify_directory_handoff(&log, 1).is_err());
+        assert!(verify_directory_handoff(&log, 4).is_ok());
     }
 
     #[test]
