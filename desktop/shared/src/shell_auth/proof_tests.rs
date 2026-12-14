@@ -39,7 +39,10 @@ fn unlock_target() -> NativeTarget {
     }
 }
 
-fn released(target: &NativeTarget, operator: &OperatorSession) -> ReleasedProtectedOperation {
+pub(super) fn released(
+    target: &NativeTarget,
+    operator: &OperatorSession,
+) -> ReleasedProtectedOperation {
     let deadline = Instant::now() + Duration::from_secs(5);
     let (release, waiting) = target
         .protected_rendezvous(operator, deadline, Default::default(), Default::default())
