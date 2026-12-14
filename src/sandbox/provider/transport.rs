@@ -1670,6 +1670,17 @@ mod tests {
                     .expect("missing creation receipt must retire the connection");
             }
             assert_eq!(connection.closed.is_cancelled(), !acknowledge);
+            assert_pending(Box::pin(frames.receive()).as_mut()).await;
+            // A creation receipt is not terminal. Dropping the live job sends
+            // exactly one cancellation, while a retired connection sends none.
+            let expected = next.id;
+            drop(next);
+            if acknowledge {
+                assert!(matches!(
+                    time::timeout_at(deadline, frames.receive()).await.unwrap(),
+                    Some(SandboxRequest::Cancel { id }) if id == expected
+                ));
+            }
         }
         assert_pending(Box::pin(frames.receive()).as_mut()).await;
         child.kill().await.unwrap();
