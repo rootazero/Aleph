@@ -137,7 +137,11 @@ if __name__ == '__main__':
     args.out.mkdir(parents=True)
     with gateway(args.server.resolve(), args.out) as fixture, (args.out / 'frames.jsonl').open('w+') as frames:
         if args.prefix_check:
-            prefixes(fixture, args.out)
+            try:
+                prefixes(fixture, args.out)
+            except ValueError as exc:
+                print(json.dumps(dict(status='stopped', reason=str(exc))))
+                raise SystemExit(2) from None
             raise SystemExit(0)
         for record in exercise(fixture, frames, args.case):
             print(json.dumps(record), flush=True)

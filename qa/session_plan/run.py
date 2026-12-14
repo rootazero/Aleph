@@ -265,7 +265,65 @@ def check_terminal(meta, expected, stamp, spill):
         raise ValueError('Terminal differs from scripted snapshot and stamp')
 
 
+def matched_prefix(messages, key):
+    if [m['role'] for m in messages] != ['user', 'tool', 'tool', 'assistant']:
+        raise ValueError('Missing or reordered prefix')
+    user, invocation, result, reply = messages
+    call = invocation['tool_call']
+    answer = '会话主题已更新为: QA'
+    if (user['content'] != '/rename QA' or invocation['content'] or call != result['tool_call']
+            or call['name'] != 'session_rename' or call['status'] != 'succeeded'
+            or not call['run_id'] or call['run_id'] != reply.get('run_id') or reply['content'] != answer
+            or json.loads(result['content']) != dict(message=answer, session_key=key, topic='QA')):
+        raise ValueError('Different prefix identity or content')
+    size = len(json.dumps(messages, ensure_ascii=False, separators=(',', ':')).encode())
+    if size != 970:
+        raise ValueError(f'Prefix size drift: {size}')
+    return dict(messages=4, bytes=size, content_bytes=sum(len(m['content'].encode()) for m in messages))
+
+
+def prepare_prefix(url, root, key):
+    # Only the new disposable session is eligible. Do not pre-read chat.history.
+    path = root / 'home/data/sessions' / key / 'transcript.jsonl'
+    if not path.resolve().is_relative_to(root.resolve()) or not path.is_file():
+        raise ValueError('Missing isolated seed transcript')
+    with session(url) as ws:
+        cleared = rpc(ws, 'chat.clear', dict(session_key=key), 2)
+        if cleared['session_key'] != key or not cleared['cleared'] or not cleared['events_retired']:
+            raise ValueError('Failed to retire seed messages')
+        sent = rpc(ws, 'chat.send', dict(session_key=key, message='/rename QA', stream=True, mode='work'), 3)
+        if sent['session_key'] != key:
+            raise ValueError('Wrong prefix session')
+        deadline = time.monotonic() + 10
+        while (remaining := deadline - time.monotonic()) > 0:
+            frame = json.loads(ws.recv(timeout=remaining))
+            payload = frame.get('params', {})
+            if payload.get('run_id') == sent['run_id'] and frame['method'] == 'stream.run_complete':
+                if payload['summary']['final_response'] != '会话主题已更新为: QA':
+                    raise ValueError('Unexpected prefix response')
+                break
+        else:
+            raise TimeoutError('Prefix command')
+    # Completion can precede the transcript. This barrier belongs only to untimed setup.
+    while time.monotonic() < deadline:
+        lines = path.read_bytes().splitlines()
+        if len(lines) == 4 and lines[-1].endswith(b'}'):
+            rows = list(map(json.loads, lines))
+            if rows[-1]['role'] == 'assistant' and rows[-1]['content'] == '会话主题已更新为: QA':
+                return cleared['events_retired']
+        time.sleep(.005)
+    raise TimeoutError('Incomplete prefix on disk')
+
+
 def sample_input(case, workload):
+    if workload.startswith('matched_'):
+        kind = workload.removeprefix('matched_')
+        if case != '1000' or kind not in ('first', 'changed', 'identical'):
+            raise ValueError(workload)
+        prefix, action, plan, _ = sample_input(case, kind)
+        prefix = prefix or dict(action='set_plan', items=[])
+        inputs = [prefix, 'chat.clear', '/rename QA', action]
+        return prefix, action, plan, hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
     plan = snapshots()[case]
     action = dict(action='set_plan', value=plan['objective'],
                   items=[dict(text=i['text'], status=i['status']) for i in plan['items']])
@@ -285,7 +343,7 @@ def sample_input(case, workload):
 def write_samples(fixture, trials, *, only=None, restore=False, workload='first', recovery='legacy', offset=0):
     if recovery not in ('legacy', 'first_read') or (recovery == 'first_read' and not restore):
         raise ValueError(recovery)
-    url, _, script = fixture
+    url, root, script = fixture
     instance = control_instance(url, script)
     for case in ([only] if only else snapshots()):
         prefix, action, expected, digest = sample_input(case, workload)
@@ -295,25 +353,37 @@ def write_samples(fixture, trials, *, only=None, restore=False, workload='first'
                         history_calls=0, spill=False)
             with history_sends() as counts:
                 yield from measure_turn(url, script, meta, prefix, action, expected, visible,
-                                        instance, counts, restore)
+                                        instance, counts, restore, root)
 
 
-def measure_turn(url, script, meta, prefix, action, expected, visible, instance, counts, restore):
+def measure_turn(url, script, meta, prefix, action, expected, visible, instance, counts, restore, root):
     from live import TOPIC, data
     elapsed, size, error, key = None, 0, None, None
     case, trial, workload = (meta[k] for k in ('case', 'trial', 'workload'))
-    revision = '2' if workload in ('clear', 'changed') else '1'
+    matched = workload.startswith('matched_')
+    workload = workload.removeprefix('matched_')
+    revision = '2' if workload in ('clear', 'changed') or (matched and workload == 'first') else '1'
     stamp = dict(instance_id=instance, revision=revision)
     start = time.monotonic_ns()
     try:
         with session(url) as feed:
             rpc(feed, 'events.subscribe', {'topics': [TOPIC]}, 2)
             if prefix:
-                key, seed = turn(url, script, [prefix], f'seed_{case}_{trial}', None)
+                target = f'agent:main:pre{trial:04d}' if matched else None
+                if matched and (root / 'home/data/sessions' / target).exists():
+                    raise ValueError('Seed session already exists')
+                key, seed = turn(url, script, [prefix], f'seed_{case}_{trial}', None, target)
                 if not seed[0][0].get('success'):
                     raise ValueError('Seed write failed')
-                initial = dict(snapshots()[case], objective=prefix['value'])
+                initial = dict(snapshots()[case], objective=prefix['value']) if prefix['items'] else None
                 receive_change(feed, key, initial, dict(stamp, revision='1'), data)
+                if matched:
+                    from payload import bindings
+                    bound = bindings(root)
+                    if key != target or key not in bound:
+                        raise ValueError('Missing prefix binding')
+                    meta['binding_count'] = len(bound)
+                    meta['retired'] = prepare_prefix(url, root, key)
             actual, results = turn(url, script, [action], f'{case}_{trial}', None, key, meta=meta)
             if key and actual != key:
                 raise ValueError('Session changed during edit')
@@ -356,6 +426,8 @@ def measure_turn(url, script, meta, prefix, action, expected, visible, instance,
                 validating = time.monotonic_ns()
                 timing['close_ns'] = validating - closing
                 check_restore(visible, revision, instance, loaded, counts[key] - 1, prior)
+                if matched:
+                    meta['prefix_shape'] = matched_prefix(loaded['messages'][:4], key)
                 meta['stamp'] = loaded['plan_stamp']
                 timing['validate_ns'] = time.monotonic_ns() - validating
             except Exception as exc:
