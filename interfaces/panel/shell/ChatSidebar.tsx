@@ -1,4 +1,5 @@
 import { Scroll, signal, Text, View, type JSX, type ViewRef } from "nsh";
+import { DesktopUpdateAction, type DesktopUpdate } from "./desktopUpdate";
 import { MoreModules, type MoreModulesProps } from "./MoreDrawer";
 import { NavigationRow, PaneFrame, PanelAction, PanelPopover, touchLayout } from "../ui";
 import { ThemePicker, type ThemePickerProps } from "./ThemePicker";
@@ -38,6 +39,7 @@ export function ChatSidebar(props: MoreModulesProps & {
   openHub: () => void;
   toggleSettings: () => void;
   theme: ThemePickerProps;
+  update?: DesktopUpdate;
   runningSessions: number | null;
   connected: boolean;
   children: JSX.Element;
@@ -91,6 +93,7 @@ export function ChatSidebar(props: MoreModulesProps & {
           {chat().sessions()}
         </View>}
       </If>
+      <DesktopUpdateAction update={props.update} chinese={props.chinese} />
       <View class="flex-row items-center gap-1.5 border-t border-sidebar-border px-1 py-2">
         <View class={props.connected ? "size-1.5 rounded-full bg-emerald-600" : "size-1.5 rounded-full bg-muted-foreground"} />
         <Text class="flex-1 text-xs text-muted-foreground">{props.connected ? label("已连接", "Connected") : label("未连接", "Disconnected")}</Text>
