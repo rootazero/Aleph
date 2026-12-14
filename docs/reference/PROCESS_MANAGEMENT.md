@@ -78,6 +78,8 @@ The orderly shutdown hook `shutdown_background_jobs` closes shell admission, req
 
 See [Shell tool and continuation](TOOL_SYSTEM.md#code-execution) and [sandbox execution](SANDBOX.md#execution-pipeline--执行顺序).
 
+通道发起的后台 Bash 只在内存中保留原始入站回执。广播、重试和进入运行态前会重新校验。作业日记只记录是否依赖活体来源。重启后，需要原回执的记录和缺此标记的旧记录都不会自动补发完成通知。 / Background Bash retains the live inbound receipt in memory for publication, retry and transition to running. The journal records only whether delivery depends on live ingress. After restart, Core suppresses automatic completion delivery for entries requiring that receipt and legacy entries without the marker.
+
 ## ACP harness 子进程 (ACP harness children)
 
 Aleph 启动对端 harness 子进程，让它作为 **ACP 客户端**的对面；Aleph 自己拥有这个子进程，并保存「本地键 ↔ 远端 ACP session ID」的关联。

@@ -232,7 +232,11 @@ mod tests {
                 job_id,
                 &policy,
                 &launch,
-                &requester,
+                |card, _, cancel, expires| {
+                    requester
+                        .begin_operator_once(card, cancel, expires, || Some(()))
+                        .map_err(|_| ShellEffectDenied::ApprovalRequired)
+                },
                 deadline,
                 token,
                 action,

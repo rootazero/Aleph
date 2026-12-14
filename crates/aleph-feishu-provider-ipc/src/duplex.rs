@@ -1,10 +1,12 @@
 use super::*;
 use std::{
     collections::HashMap,
+    pin::Pin,
     sync::{
         atomic::{AtomicBool, AtomicU8, Ordering},
         Arc, Mutex,
     },
+    task::Poll,
 };
 use tokio::{
     sync::{mpsc, oneshot, watch, Semaphore},
@@ -30,11 +32,23 @@ pub enum Role {
     Provider,
 }
 
+/// Synchronously authorize a single poll of the underlying writer.
+/// Implementations must release their source guards before returning.
+pub trait WriteAdmission: Send + Sync {
+    fn submit(&self, write: Box<dyn FnOnce() + '_>);
+}
+
+struct GuardedWrite {
+    request_id: RequestId,
+    admission: Arc<dyn WriteAdmission>,
+}
+
 struct Write {
     bytes: Vec<u8>,
     status: Option<Arc<AtomicU8>>,
     deadline: Option<Instant>,
     flushed: Option<oneshot::Sender<()>>,
+    guarded: Option<GuardedWrite>,
 }
 
 struct Pending {
@@ -172,6 +186,7 @@ impl Shared {
                     status: None,
                     deadline: None,
                     flushed,
+                    guarded: None,
                 })
                 .map_err(|_| invalid_frame())
         });
@@ -244,10 +259,13 @@ struct CallGuard<'a> {
     shared: &'a Shared,
     id: RequestId,
     status: Arc<AtomicU8>,
+    guarded: bool,
 }
 
 impl CallGuard<'_> {
     fn failure(&self) -> CallError {
+        // A guarded write keeps its first-byte classification under this lock.
+        let _state = self.guarded.then(|| self.shared.state.lock().unwrap());
         // Only the writer may cross the boundary from QUEUED to WRITING.
         // A cancelled queue entry stays cancelled even if dequeued later.
         if self
@@ -339,6 +357,7 @@ impl Duplex {
                 status: None,
                 deadline: None,
                 flushed: None,
+                guarded: None,
             })
             .map_err(|_| invalid_frame())
     }
@@ -360,7 +379,39 @@ impl Duplex {
         self.0.admission_revoked.store(true, Ordering::Release);
     }
 
+    pub async fn call_guarded_send(
+        &self,
+        send: FeishuSend,
+        deadline: Instant,
+        admission: Arc<dyn WriteAdmission>,
+    ) -> Result<FrameBody, CallError> {
+        self.call_guarded_reply(CoreRequest::Send(send), deadline, admission)
+            .await
+    }
+
+    pub async fn call_guarded_reply(
+        &self,
+        request: CoreRequest,
+        deadline: Instant,
+        admission: Arc<dyn WriteAdmission>,
+    ) -> Result<FrameBody, CallError> {
+        if matches!(request, CoreRequest::Stop) {
+            return Err(CallError::Unwritten);
+        }
+        self.call_inner(FrameBody::CoreRequest(request), deadline, Some(admission))
+            .await
+    }
+
     pub async fn call(&self, body: FrameBody, deadline: Instant) -> Result<FrameBody, CallError> {
+        self.call_inner(body, deadline, None).await
+    }
+
+    async fn call_inner(
+        &self,
+        body: FrameBody,
+        deadline: Instant,
+        admission: Option<Arc<dyn WriteAdmission>>,
+    ) -> Result<FrameBody, CallError> {
         let shared = &self.0;
         let kind = ReplyKind::for_request(&body, shared.role).ok_or(CallError::Unwritten)?;
         let deadline = deadline.min(Instant::now() + kind.timeout());
@@ -398,6 +449,7 @@ impl Duplex {
             shared,
             id,
             status: status.clone(),
+            guarded: admission.is_some(),
         };
         let bytes = shared.encode(id, body).map_err(|_| CallError::Unwritten)?;
         queue
@@ -406,6 +458,10 @@ impl Duplex {
                 status: Some(status),
                 deadline: Some(deadline),
                 flushed: None,
+                guarded: admission.map(|admission| GuardedWrite {
+                    request_id: id,
+                    admission,
+                }),
             })
             .map_err(|_| CallError::Unwritten)?;
         match timeout_at(deadline, wait).await {
@@ -533,10 +589,16 @@ async fn write_loop(
         let Some(write) = write else { break };
         // A blocked frame cannot hold the control lane indefinitely. Closing
         // after the write deadline also avoids resuming a partial frame.
+        let operation = async {
+            match &write.guarded {
+                Some(guarded) => write_guarded(&mut writer, &write, guarded, &shared).await,
+                None => write_bytes(&mut writer, &write).await,
+            }
+        };
         let result = tokio::select! {
             biased;
             _ = shared.stop.cancelled() => break,
-            result = tokio::time::timeout(CONTROL_TIMEOUT, write_bytes(&mut writer, &write)) => result,
+            result = tokio::time::timeout(CONTROL_TIMEOUT, operation) => result,
         };
         if !matches!(result, Ok(Ok(()))) {
             break;
@@ -581,6 +643,73 @@ async fn write_bytes(writer: &mut (impl AsyncWrite + Unpin), write: &Write) -> i
         return Err(error);
     }
     writer.flush().await
+}
+
+async fn write_guarded(
+    writer: &mut (impl AsyncWrite + Unpin),
+    write: &Write,
+    guarded: &GuardedWrite,
+    shared: &Shared,
+) -> io::Result<()> {
+    let status = write
+        .status
+        .as_ref()
+        .expect("guarded call has write status");
+    let mut written = 0;
+    while written < write.bytes.len() {
+        let outcome = std::future::poll_fn(|cx| {
+            let mut outcome = Poll::Ready(None);
+            guarded.admission.submit(Box::new(|| {
+                let state = shared.state.lock().unwrap();
+                if state.closed
+                    || !state.pending.contains_key(&guarded.request_id)
+                    || status.load(Ordering::Acquire) == ABANDONED
+                    || write
+                        .deadline
+                        .is_some_and(|deadline| Instant::now() >= deadline)
+                {
+                    return;
+                }
+                let result = Pin::new(&mut *writer).poll_write(cx, &write.bytes[written..]);
+                if matches!(result, Poll::Ready(Ok(count)) if count > 0) {
+                    status.store(WRITING, Ordering::Release);
+                }
+                outcome = result.map(Some);
+            }));
+            outcome
+        })
+        .await;
+        match outcome {
+            Some(Ok(count)) if count > 0 => written += count,
+            Some(Ok(_)) => return Err(io::ErrorKind::WriteZero.into()),
+            Some(Err(error)) => return Err(error),
+            None if written == 0 => {
+                status.store(ABANDONED, Ordering::Release);
+                shared
+                    .state
+                    .lock()
+                    .unwrap()
+                    .pending
+                    .remove(&guarded.request_id);
+                return Ok(());
+            }
+            None => {
+                return Err(io::Error::other(
+                    "Feishu write authorization ended after partial submission",
+                ))
+            }
+        }
+    }
+    std::future::poll_fn(|cx| {
+        let mut outcome = Poll::Ready(Err(io::Error::other(
+            "Feishu write authorization ended before flush",
+        )));
+        guarded.admission.submit(Box::new(|| {
+            outcome = Pin::new(&mut *writer).poll_flush(cx);
+        }));
+        outcome
+    })
+    .await
 }
 
 #[cfg(test)]

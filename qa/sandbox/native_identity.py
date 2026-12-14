@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collect offline desktop signature evidence without attempting local consent."""
+"""Collect desktop signature and local kernel peer evidence without attempting consent."""
 
 import argparse
 from contextlib import ExitStack
@@ -8,7 +8,11 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import select
+import socket
+import struct
 import sys
+import tempfile
 
 
 # Security.framework headers: CSCommon.h, SecStaticCode.h, and SecCode.h.
@@ -127,15 +131,115 @@ def probe(installation: str | Path):
     }
 
 
+def _darwin_peer_token(connection):
+    # Darwin sys/un.h and bsm/audit.h define the option and audit token layout.
+    return struct.unpack('=8I', connection.getsockopt(0, 6, 32))
+
+
+def _peer_identity(connection, refs):
+    if sys.platform == 'darwin':
+        token = _darwin_peer_token(connection)
+        return token[5], token[1], token[6] != 0, None
+    pid, uid, _ = struct.unpack('=iII', connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    # Linux SO_PEERPIDFD returns a kernel-owned process reference for the connected endpoint.
+    fd, = struct.unpack('=i', connection.getsockopt(socket.SOL_SOCKET, 77, 4))
+    refs.callback(os.close, fd)
+    poll = select.poll()
+    poll.register(fd, select.POLLIN)
+    return pid, uid, not os.get_inheritable(fd) and not poll.poll(0), fd
+
+
+def live_peer_probe():
+    """Exercise the kernel endpoint and hangup checks using an isolated local process."""
+    if sys.platform not in ('darwin', 'linux'):
+        return {'platform': sys.platform, 'kernel_peer_probe': 'unavailable'}
+    with tempfile.TemporaryDirectory(prefix='aleph-id-', dir='/tmp') as work:
+        path = str(Path(work) / 'peer.sock')
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            listener.bind(path)
+            listener.listen(1)
+            listener.settimeout(3)
+            pid = os.fork()
+            if pid == 0:
+                status = 1
+                try:
+                    listener.close()
+                    with ExitStack() as refs:
+                        client = refs.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+                        client.settimeout(3)
+                        client.connect(path)
+                        parent, uid, evidence, _ = _peer_identity(client, refs)
+                        status = int(parent != os.getppid() or uid != os.getuid() or not evidence)
+                        client.sendall(bytes([status]))
+                        if client.recv(1) != b'\0':
+                            status = 1
+                except (OSError, struct.error):
+                    status = 1
+                finally:
+                    os._exit(status)
+            try:
+                with ExitStack() as refs:
+                    connection, _ = listener.accept()
+                    refs.enter_context(connection)
+                    connection.settimeout(3)
+                    child, uid, evidence, pidfd = _peer_identity(connection, refs)
+                    client_result = connection.recv(1)
+                    connection.sendall(b'\0')
+                    poll = select.poll()
+                    poll.register(connection, select.POLLIN | select.POLLHUP)
+                    closed = any(flags & select.POLLHUP for _, flags in poll.poll(3000))
+                    if pidfd is not None:
+                        poll.unregister(connection)
+                        poll.register(pidfd, select.POLLIN)
+                        evidence = evidence and any(flags & select.POLLIN for _, flags in poll.poll(3000))
+            finally:
+                _, child_status = os.waitpid(pid, 0)
+    platform_field = 'audit_session_present' if sys.platform == 'darwin' else 'pidfd_lifetime_observed'
+    return {
+        'platform': sys.platform,
+        'kernel_peer_probe': 'observed',
+        'bidirectional_pid_and_account': (
+            child == pid and uid == os.getuid() and client_result == b'\0' and child_status == 0
+        ),
+        platform_field: bool(evidence),
+        'disconnected_peer_observed': bool(closed),
+        'official_peer_eligible': False,
+        'probe_prompt_attempts': 0,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
         epilog='Signed publication evidence is outside this offline probe. '
                'A null release verdict means eligibility is unknown.',
     )
-    parser.add_argument('installation', type=Path, help='path of the desktop installation to inspect')
+    parser.add_argument('installation', type=Path, nargs='?', help='path of installation to inspect')
+    parser.add_argument('--live-peer-probe', action='store_true', help='exercise a private local kernel endpoint')
     args = parser.parse_args()
-    print(json.dumps(probe(args.installation), indent=2))
+    if args.live_peer_probe == (args.installation is not None):
+        parser.error('supply an installation path or --live-peer-probe')
+    if args.live_peer_probe:
+        try:
+            report = live_peer_probe()
+        except (OSError, struct.error):
+            report = {
+                'platform': sys.platform,
+                'kernel_peer_probe': 'failed',
+                'official_peer_eligible': False,
+                'probe_prompt_attempts': 0,
+            }
+    else:
+        report = probe(args.installation)
+    print(json.dumps(report, indent=2))
+    if report.get('kernel_peer_probe') == 'failed' or (
+        report.get('kernel_peer_probe') == 'observed'
+        and not all(report[field] for field in (
+            'bidirectional_pid_and_account', 'disconnected_peer_observed',
+            'audit_session_present' if sys.platform == 'darwin' else 'pidfd_lifetime_observed',
+        ))
+    ):
+        raise SystemExit(1)
 
 
 if __name__ == '__main__':

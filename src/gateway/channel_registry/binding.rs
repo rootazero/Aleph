@@ -3,7 +3,7 @@
 pub(crate) mod ingress;
 pub(crate) mod reply_stream;
 
-use super::{ChannelHandle, ChannelRegistrationEntry, ChannelRegistry};
+use super::{ChannelError, ChannelHandle, ChannelRegistrationEntry, ChannelRegistry};
 use crate::acp::manager::SessionKey;
 use crate::capability::descriptor::{
     CapabilityDescriptor, CapabilityFacet, CapabilityKind, ProjectionMetadata, SchemaRef,
@@ -823,7 +823,7 @@ impl super::ChannelRegistry {
         observation: BoundObservation,
         message: super::OutboundMessage,
     ) -> Result<tokio::sync::oneshot::Receiver<BoundCompletion>, ChannelBindingError> {
-        self.admit_bound_send(observation, message, None, None, None)
+        self.admit_bound_send(observation, message, None, None, None, None)
             .await
             .map(|(receiver, _)| receiver)
     }
@@ -835,6 +835,7 @@ impl super::ChannelRegistry {
         receipt: Option<&ingress::IngressReceipt>,
         expected: Option<&BoundDeliveryIdentity>,
         replay: Option<(&crate::gateway::delivery_queue::DeliveryStore, i64)>,
+        delivery: Option<&crate::event::global_bus::LiveDelivery>,
     ) -> Result<
         (
             tokio::sync::oneshot::Receiver<BoundCompletion>,
@@ -1033,12 +1034,43 @@ impl super::ChannelRegistry {
                             let channels = self.channels.clone();
                             let lifecycle = self.lifecycle_sync.clone();
                             let release = ActiveWorkRelease::new(entry.clone());
+                            let delivery = delivery.cloned();
                             runtime.executions.push(tokio::spawn(async move {
-                                let operation = {
-                                    let channel = ticket.observation.capture.channel.read().await;
-                                    channel.send(message)
+                                let mut sender = sender;
+                                let channel = &ticket.observation.capture.channel;
+                                let result = if let Some(delivery) = delivery {
+                                    let send = async {
+                                        // Admission spawned this task while holding the lifecycle lock.
+                                        drop(lifecycle.lock().await);
+                                        let channel = channel.read().await;
+                                        let operation = delivery.commit(|| {
+                                            use crate::gateway::interfaces::feishu::bound::FeishuBoundChannel;
+                                            if let Some(feishu) = channel.as_any().and_then(|adapter| adapter.downcast_ref::<FeishuBoundChannel>()) {
+                                                (feishu.send_guarded(message, delivery.clone()), true)
+                                            } else {
+                                                (channel.send(message), false)
+                                            }
+                                        });
+                                        drop(channel);
+                                        match operation {
+                                            // The Feishu IPC writer owns the check after enqueue.
+                                            Some((operation, true)) => Some(operation.await),
+                                            Some((operation, false)) => delivery.run(operation).await,
+                                            None => None,
+                                        }
+                                    };
+                                    tokio::select! {
+                                        biased;
+                                        _ = sender.closed() => return,
+                                        result = send => result.unwrap_or(Err(ChannelError::DeliveryIndeterminate)),
+                                    }
+                                } else {
+                                    let operation = {
+                                        let channel = channel.read().await;
+                                        channel.send(message)
+                                    };
+                                    operation.await
                                 };
-                                let result = operation.await;
                                 let _source = lifecycle.lock().await;
                                 let id = super::ChannelId::new(
                                     &ticket.observation.capture.descriptor.id.name,

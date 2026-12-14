@@ -71,7 +71,12 @@ impl ShellLifecycle {
         &self,
         effect: impl FnOnce() -> Result<T, ShellEffectDenied>,
     ) -> Result<T, ShellEffectDenied> {
-        let _fence = self
+        let _fence = self.live_guard()?;
+        effect()
+    }
+
+    pub(crate) fn live_guard(&self) -> Result<impl Sized + '_, ShellEffectDenied> {
+        let fence = self
             .spawn_fence
             .try_lock()
             .map_err(|_| ShellEffectDenied::Busy)?;
@@ -80,7 +85,7 @@ impl ShellLifecycle {
         {
             return Err(ShellEffectDenied::Stale);
         }
-        effect()
+        Ok(fence)
     }
 
     pub(crate) fn cancellation_requested(&self) -> bool {
@@ -153,6 +158,29 @@ impl ShellLifecycle {
 
     #[cfg(target_os = "linux")]
     pub(super) fn input_snapshot(&self) -> Result<(Vec<u8>, bool), ShellEffectDenied> {
+        self.with_input(|input| Ok((input.prefix().to_vec(), input.is_closed())))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with_pending_input<T>(
+        &self,
+        prefix_bytes: usize,
+        publish: impl FnOnce() -> Result<T, ShellEffectDenied>,
+    ) -> Result<T, ShellEffectDenied> {
+        self.with_input(|input| {
+            // Frames are nonempty and the prefix only grows. EOF never changes its length.
+            if input.is_closed() || input.prefix().len() != prefix_bytes {
+                return Err(ShellEffectDenied::Stale);
+            }
+            publish()
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn with_input<T>(
+        &self,
+        inspect: impl FnOnce(&ShellPipe) -> Result<T, ShellEffectDenied>,
+    ) -> Result<T, ShellEffectDenied> {
         let fence = self
             .spawn_fence
             .try_lock()
@@ -160,8 +188,7 @@ impl ShellLifecycle {
         if self.cancellation_requested() || self.phase.load(Ordering::Acquire) != RUNNING {
             return Err(ShellEffectDenied::Stale);
         }
-        let input = fence.input.as_ref().ok_or(ShellEffectDenied::NotWritable)?;
-        Ok((input.prefix().to_vec(), input.is_closed()))
+        inspect(fence.input.as_ref().ok_or(ShellEffectDenied::NotWritable)?)
     }
 
     #[cfg(all(test, target_os = "linux"))]

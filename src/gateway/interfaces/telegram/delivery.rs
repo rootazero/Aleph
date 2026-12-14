@@ -492,7 +492,8 @@ pub async fn send_message(
 
     // Send each chunk with retry logic. Only the first chunk carries
     // reply_to and inline_keyboard; subsequent chunks are plain continuations.
-    let max_retries = config.max_retries;
+    let guarded = crate::event::global_bus::delivery_requires_source();
+    let max_retries = if guarded { 0 } else { config.max_retries };
     let mut first_msg: Option<teloxide::types::Message> = None;
 
     for (i, chunk) in chunks.iter().enumerate() {
@@ -589,6 +590,9 @@ pub async fn send_message(
                             }
                         }
                         ErrorClass::RateLimited(secs) => {
+                            if guarded && i > 0 {
+                                return Err(ChannelError::DeliveryIndeterminate);
+                            }
                             if attempts > max_retries {
                                 cooldown.record_failure(conv_id, ErrorKind::Retryable);
                                 if !cooldown.should_send_error(conv_id, &config.error_policy, "") {
@@ -609,6 +613,9 @@ pub async fn send_message(
                             tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
                         }
                         ErrorClass::PostConnect => {
+                            if guarded {
+                                return Err(ChannelError::DeliveryIndeterminate);
+                            }
                             // Data may have been sent — limit retries to avoid duplicates
                             let post_connect_max = max_retries.min(2);
                             if attempts > post_connect_max {

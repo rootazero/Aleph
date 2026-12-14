@@ -76,6 +76,15 @@ pub trait SessionStore: Send + Sync {
         false
     }
 
+    /// Observe a channel session at the same boundary that supplies its execution tier.
+    #[doc(hidden)]
+    async fn capture_channel_shell_session(
+        &self,
+        _key: &SessionKey,
+    ) -> Option<(SessionMetadata, file_backend::ChannelShellSession)> {
+        None
+    }
+
     /// Unsupported backends cannot authorize a live Shell input effect.
     #[doc(hidden)]
     async fn prepare_shell_session(

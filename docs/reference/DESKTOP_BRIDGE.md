@@ -32,6 +32,14 @@ Core checks the paired requester, target machine, live operator session and prov
 
 The desktop must establish release provenance, running process identity, protected key possession and the active OS account. A paired IPC connection or an ad hoc signature is insufficient. The offline signature probe can rule an installation out. It cannot establish eligibility on its own.
 
+#### 本机登记协议 / Private enrollment protocol
+
+私有启动器需向双方提供同一条专用连接、每次新生成的 Core 随机数、已验证的发行归档和撤销信号。macOS 和 Linux 使用 Unix 套接字，Windows 使用本机命名管道。Core 与宿主各自核验内核对端、进程、安装和活动桌面。协议第 2 版先核对设备凭据与活跃管理员，再访问系统密钥。只有登记可以创建密钥。查询和撤销使用原密钥，撤销还要提供非零绑定代次。60 秒内必须完成签名和数据库提交。丢失提交回执时先查询状态，禁止自动重放。
+
+The private launcher must supply a dedicated connection, fresh Core nonce, verified release and retirement signal to both peers. Use a Unix socket on macOS and Linux or a local named pipe on Windows. Both peers verify the running processes, installation and interactive desktop. Version 2 checks the device credential and active administrator before key access. Only enrollment can create a key. Inspection and revocation use the existing key. Revocation also requires the exact nonzero binding generation. The signature and commit must complete within 60 seconds. Inspect the binding after a lost receipt and never replay the action automatically.
+
+NSH 通过 `app_with_private_enrollment` 展示已认证的本机菜单项，点击时沿用核验过的连接和原截止时间。macOS 和 Linux 宿主仅在启动自有桌面 Core 子进程时尝试私有握手。当前尚未接通 Core 选定的登记范围和本机设备凭据，握手结束后释放连接，菜单保持隐藏。Linux 还需要可信系统服务，Windows 的登记管道尚待原生联调。本机登记不经过普通 RPC、Panel 或浏览器。 / NSH can present authenticated actions through `app_with_private_enrollment`. Selection keeps the original verified link and deadline. On macOS and Linux the launcher attempts a private handshake only for its own Desktop Core child. The Core-selected enrollment scope and native device credential are not wired yet. The connection closes after the handshake and the menu stays hidden. Linux still needs a trusted broker. The Windows enrollment pipe awaits native integration testing. Ordinary RPC, Panel and browser sessions do not carry this private exchange. [验证记录 / Evidence](../superpowers/runs/2026-12-14-shell-authority-live.md)
+
 ### Process topology
 
 ```text

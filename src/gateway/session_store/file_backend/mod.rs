@@ -18,6 +18,7 @@ mod shell_session;
 mod transcript_index;
 #[cfg(test)]
 mod transcript_index_tests;
+pub use meta::ChannelShellSession;
 #[doc(hidden)]
 pub use shell_session::{ShellSessionGuard, ShellSessionIdentity};
 
@@ -702,6 +703,16 @@ fn new_session_meta(
 
 #[async_trait]
 impl SessionStore for FileSessionStore {
+    async fn capture_channel_shell_session(
+        &self,
+        key: &SessionKey,
+    ) -> Option<(SessionMetadata, ChannelShellSession)> {
+        let label = key.to_key_string();
+        self.metadata_locks
+            .channel_session(&label, self.metadata_path(&label))
+            .await
+    }
+
     fn supports_shell_session_guard(&self) -> bool {
         true
     }
@@ -840,7 +851,7 @@ impl SessionStore for FileSessionStore {
                 .map_err(|e| {
                     SessionStoreError::DatabaseError(format!("Failed to unbind scratchpad: {e}"))
                 })?;
-        let mut permit = self.metadata_locks.acquire(&key_str).await;
+        let mut permit = self.metadata_locks.acquire_for_removal(&key_str).await;
         self.transcript_indexes.invalidate(&key_str);
         let dir = self.session_dir(&key_str);
         if !dir.exists() {
@@ -1621,7 +1632,7 @@ impl SessionStore for FileSessionStore {
                 && meta.last_active_at < expiry_threshold
                 && meta.created_at < expiry_threshold
             {
-                let _permit = self.metadata_locks.acquire(&meta.key).await;
+                let _permit = self.metadata_locks.acquire_for_removal(&meta.key).await;
                 self.transcript_indexes.invalidate(&meta.key);
                 let dir = self.session_dir(&meta.key);
                 if tokio::fs::remove_dir_all(&dir).await.is_ok() {
@@ -1663,7 +1674,7 @@ impl SessionStore for FileSessionStore {
             // `.archive/` would just relocate the bloat. The run's summary row
             // in `cron_job_runs` is reaped on the same horizon, keeping audit
             // state and transcripts consistent.
-            let _permit = self.metadata_locks.acquire(&meta.key).await;
+            let _permit = self.metadata_locks.acquire_for_removal(&meta.key).await;
             self.transcript_indexes.invalidate(&meta.key);
             let dir = self.session_dir(&meta.key);
             if tokio::fs::remove_dir_all(&dir).await.is_ok() {

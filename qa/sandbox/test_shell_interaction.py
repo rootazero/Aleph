@@ -31,6 +31,37 @@ class ShellMeasurementTests(unittest.TestCase):
     def setUp(self):
         self.workload = Workload("staged", "qa-unit", "posix")
 
+    def test_input_samples_alternate_pairs_and_keep_partial_failure(self):
+        from shell_interaction import measure_inputs
+        seen = []
+        def trial(side):
+            async def run(name):
+                seen.append((side, name))
+                if len(seen) == 6:
+                    raise MeasurementError('stopped')
+                return len(seen) * 1_000_000
+            return run
+        evidence = {side: {'samples': []} for side in ('base', 'candidate')}
+        evidence['order'] = []
+        with self.assertRaises(MeasurementError):
+            asyncio.run(measure_inputs({s: trial(s) for s in ('base', 'candidate')}, 2, 1, evidence))
+        self.assertEqual(seen, [('candidate', 'commit'), ('base', 'commit'), ('base', 'tree'),
+                                ('candidate', 'tree'), ('candidate', 'blob'), ('base', 'blob')])
+        self.assertEqual(len(evidence['order']), 6)
+        self.assertEqual(len(evidence['base']['samples']), 2)
+        self.assertEqual([s['warmup'] for s in evidence['candidate']['samples']], [True, False, False])
+        self.assertEqual(evidence['candidate']['samples'][-1]['input_ms'], 5)
+
+    def test_probe_cannot_download_a_toolchain_into_the_measured_home(self):
+        from shell_interaction import configure
+        from gateway_shell_interaction import configure as configure_git
+        self.assertIs(configure_git, configure)
+        with tempfile.TemporaryDirectory() as root:
+            _, env = configure(Path(root), 45321, 45322)
+            self.assertEqual(env.get("RUSTUP_AUTO_INSTALL"), "0")
+            if os.name != "nt":
+                self.assertEqual(env["PATH"].split(os.pathsep), ["/bin", "/usr/bin", "/usr/sbin", "/sbin"])
+
     def test_times_launch_first_output_and_nonempty_continuation(self):
         job = measure_job(self.workload)
         launch = next(job)
