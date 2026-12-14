@@ -19,7 +19,8 @@ from compare import (
     table,
     validate_job,
 )
-from replay import SLOTS, check, quantiles
+from replay import SLOTS, check, quantiles, parse_json
+from streams import verify
 
 
 def slots(i, r):
@@ -53,12 +54,12 @@ def block(root, label, ledger, seen):
     statuses = []
     for i, path in enumerate(tries):
         check(path.name == f"{label}-{i}", "attempt order")
-        meta = json.loads((path / "run.json").read_text())
+        meta = parse_json((path / "run.json").read_text())
         check(meta["stage"] + "-" + meta["arm"] == label, "block identity")
         ensure_distinct(seen, meta["jobs"])
         history = []
         for j in meta["jobs"]:
-            run = json.loads((path / (j["name"] + ".json")).read_text())
+            run = parse_json((path / (j["name"] + ".json")).read_text())
             check(run["rc"] == 0, "failed process")
             history.extend(run["health"])
         excluded = interference(history)
@@ -84,7 +85,7 @@ def block(root, label, ledger, seen):
 
 
 def controls(path, out):
-    jobs = json.loads((path / "run.json").read_text())["jobs"]
+    jobs = parse_json((path / "run.json").read_text())["jobs"]
     rows = [
         (
             "side",
@@ -111,7 +112,8 @@ def controls(path, out):
                 check(job["name"] == name, "control order")
                 diag = mode == "stagger"
                 version = "catalog" if diag else "plain"
-                record = json.loads((path / (name + ".json")).read_text())
+                record = parse_json((path / (name + ".json")).read_text())
+                verify(path, job)
                 validate_job(path.parent, side, job, record, version)
                 environment(record["env"], mount, mode, 100 if diag else 30)
                 r = capture(
@@ -153,7 +155,7 @@ def controls(path, out):
 
 
 def aa(path, out):
-    jobs = json.loads((path / "run.json").read_text())["jobs"]
+    jobs = parse_json((path / "run.json").read_text())["jobs"]
     check(len(jobs) == 20, "A/A cells")
     rows = [
         ("index", "mount", "side", "pid", "old", "new", "metric", "p50", "p95", "p99")
@@ -164,7 +166,8 @@ def aa(path, out):
         job = jobs[j]
         name = f"{j:03}-{s}-{m}"
         check(job["name"] == name and job["index"] == i, "noise order")
-        record = json.loads((path / (name + ".json")).read_text())
+        record = parse_json((path / (name + ".json")).read_text())
+        verify(path, job)
         validate_job(path.parent, s, job, record)
         environment(record["env"], m, "stagger", 100)
         d = capture(path / (name + ".log"), m, "stagger", 100, False)
@@ -220,7 +223,7 @@ def replay(root, floors, out):
             path = block(root, label, ledger, seen)
             if path:
                 check(
-                    json.loads((path / "run.json").read_text())["noise"] == n,
+                    parse_json((path / "run.json").read_text())["noise"] == n,
                     "noise drift",
                 )
                 stages[stage] = analyze(path, floors, out / label)
