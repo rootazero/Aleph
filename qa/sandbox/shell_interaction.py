@@ -562,7 +562,10 @@ def baseline(args):
     return 0 if evidence["status"] == "complete" else 1
 
 
-async def capture_policy(server, evidence):
+async def capture_policy(server, evidence, *, gateway_only=False):
+    if sys.platform == 'win32' and not gateway_only:
+        # Mirrors shared/client/src/local_ipc.rs::AVAILABLE.
+        raise MeasurementError('desktop_ipc_unavailable')
     from gateway_shell_interaction import GitDialogueModel, connect_socket, paired, start_gateway
     from nsh_desktop_ipc_smoke import desktop_network_listeners, shell_policy_desktop
     from nsh_panel_gateway import (SHELL_ORIGINS, SHELL_TIERS, check_shell_policy,
@@ -572,7 +575,7 @@ async def capture_policy(server, evidence):
     for deny in (*SHELL_ORIGINS, "global", "agent"):
         async with AsyncExitStack() as stack:
             clients = {}
-            for origin in SHELL_ORIGINS:
+            for origin in (('gateway_panel',) if gateway_only else SHELL_ORIGINS):
                 root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="shell-policy-"))).resolve()
                 model = GitDialogueModel()
                 fixture = await stack.enter_async_context(await asyncio.start_server(model.handle, HOST, 0))
@@ -603,12 +606,14 @@ async def capture_policy(server, evidence):
                 if child.poll() is not None or listeners[-1]:
                     raise MeasurementError("desktop_not_isolated")
 
-            await check_desktop()
+            if not gateway_only:
+                await check_desktop()
             async with asyncio.TaskGroup() as tasks:
-                for origin in SHELL_ORIGINS:
+                for origin in clients:
                     tasks.create_task(exercise(origin))
-            await check_desktop()
-    evidence.update(check_shell_policy(rows, listeners))
+            if not gateway_only:
+                await check_desktop()
+    evidence.update(check_shell_policy(rows, listeners, gateway_only=gateway_only))
 
 
 def policy(args):
@@ -622,7 +627,8 @@ def policy(args):
     try:
         server = args.binary.resolve(strict=True)
         evidence["build"] = build_evidence(server)
-        asyncio.run(capture_policy(server, evidence))
+        evidence['scope'] = 'gateway_only' if args.gateway_only else 'dual_transport'
+        asyncio.run(capture_policy(server, evidence, gateway_only=args.gateway_only))
         evidence["status"] = "complete"
     except Exception as error:
         while isinstance(error, ExceptionGroup):
@@ -685,6 +691,8 @@ def main():
         mode.add_argument("--streaming", action="store_true",
                          help="measure live output with PII filtering off only in this isolated synthetic fixture")
     policy_command = modes.add_parser("policy", help="run isolated Desktop IPC and paired Web Shell checks")
+    policy_command.add_argument("--gateway-only", action="store_true",
+                                help="check paired Web only, without claiming Desktop IPC coverage")
     policy_command.add_argument("--binary", type=Path, required=True, help="installed aleph-server")
     policy_command.add_argument("--out", type=Path, required=True, help="directory for policy.json")
     gateway_command = modes.add_parser("gateway", help="check the fixed Git interaction through live chat")

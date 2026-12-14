@@ -32,11 +32,12 @@ def shell_policy_config(deny):
         for name, section in rules.items())
 
 
-def check_shell_policy(rows, listeners):
-    expected = {(origin, layer, tier) for origin in SHELL_ORIGINS
+def check_shell_policy(rows, listeners, *, gateway_only=False):
+    origins = ('gateway_panel',) if gateway_only else SHELL_ORIGINS
+    expected = {(origin, layer, tier) for origin in origins
                 for layer in (None, 'global', 'agent', 'ingress')
                 for tier in (('full',) if layer else SHELL_TIERS)}
-    if (not listeners or any(n != 0 for n in listeners) or len(rows) != len(expected)
+    if (bool(listeners) == gateway_only or any(n != 0 for n in listeners) or len(rows) != len(expected)
             or {(row['origin'], row['denied_by'], row['tier']) for row in rows} != expected):
         raise RuntimeError('shell_policy_incomplete_or_listening')
     denied_effects = 0
@@ -47,8 +48,11 @@ def check_shell_policy(rows, listeners):
         if (row['effects'] != int(allowed)
                 or row['prompts'] != int(not row['denied_by'] and row['tier'] == 'ask')):
             raise RuntimeError('shell_policy_unexpected_prompt_or_effect')
-    return {'desktop_network_listeners': max(listeners), 'denied_effects': denied_effects,
-            'prompts': sum(row['prompts'] for row in rows), 'effects': sum(row['effects'] for row in rows)}
+    result = {'denied_effects': denied_effects, 'prompts': sum(row['prompts'] for row in rows),
+              'effects': sum(row['effects'] for row in rows)}
+    if not gateway_only:
+        result['desktop_network_listeners'] = max(listeners)
+    return result
 
 
 async def shell_policy_turn(call, model, root, origin, tier, denied_by):
