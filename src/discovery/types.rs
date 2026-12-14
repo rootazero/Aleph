@@ -100,16 +100,69 @@ impl ScanDirectory {
 #[derive(Debug, Clone)]
 pub struct ProjectPluginParent {
     pub project_root: PathBuf,
-    /// `<project_root>/.aleph/plugins` or `<project_root>/.aleph/plugins.local`.
+    /// A plugin directory within this layer, including `.aleph/plugins.local`.
     pub dir: PathBuf,
 }
 
 impl ProjectPluginParent {
+    /// Canonical parents for one admitted run, independent of the recents list.
+    pub(crate) fn for_layers(root: &Path, cwd: &Path) -> Vec<Self> {
+        use crate::utils::paths::{
+            project_layers, resolve_project_resource_dir, PROJECT_RESOURCE_DIRS,
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut parents = Vec::new();
+        for layer in project_layers(root, cwd) {
+            let candidates = PROJECT_RESOURCE_DIRS
+                .iter()
+                .map(|name| layer.join(name).join("plugins"))
+                .chain(std::iter::once(layer.join(".aleph/plugins.local")));
+            for candidate in candidates {
+                let Some(dir) = resolve_project_resource_dir(&layer, &candidate) else {
+                    continue;
+                };
+                if seen.insert(dir.clone()) {
+                    parents.push(Self {
+                        project_root: layer.clone(),
+                        dir,
+                    });
+                }
+            }
+        }
+        parents
+    }
+
     pub(crate) fn aleph_managed(root: &Path) -> [Self; 2] {
         [".aleph/plugins", ".aleph/plugins.local"].map(|path| Self {
             project_root: root.to_owned(),
             dir: root.join(path),
         })
+    }
+}
+
+#[test]
+fn directory_layers_plugin_parents_only_include_existing_authorized_layers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let child = root.join("sub");
+    let outer = root.join(".Claude/plugins");
+    let inner = child.join(".agent/plugins");
+    let local = child.join(".aleph/plugins.local");
+    let sibling = root.join("other/.agents/plugins");
+    for path in [&outer, &inner, &local, &sibling] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&sibling, child.join(".aleph/plugins")).unwrap();
+        std::os::unix::fs::symlink(child.join(".agent"), child.join(".agents")).unwrap();
+    }
+    let parents = ProjectPluginParent::for_layers(&root, &child);
+    assert_eq!(parents.len(), 3);
+    for (dir, layer) in [(&outer, &root), (&inner, &child), (&local, &child)] {
+        assert!(parents
+            .iter()
+            .any(|p| p.project_root == *layer && p.dir == *dir));
     }
 }
 

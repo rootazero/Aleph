@@ -503,7 +503,7 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
             }
         }
 
-        "stream.session_receipt_changed" => str_field(data, "session_key")
+        "sessions.directory.changed" | "stream.session_receipt_changed" => str_field(data, "session_key")
             .filter(|key| !key.is_empty())
             .map(SessionIdentity::BySessionKey)
             .unwrap_or(SessionIdentity::Withheld),

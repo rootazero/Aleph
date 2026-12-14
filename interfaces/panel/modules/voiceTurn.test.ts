@@ -420,6 +420,37 @@ test("next_voice_turn_transcribes_but_waits_for_abandoned_run_receipt_and_abort_
   f.turn.dispose();
 });
 
+test("queued_voice_turn_rechecks_the_directory_after_abort_ack_and_releases_the_lane_on_refusal", async () => {
+  let revision = 1;
+  let refreshing = false;
+  const f = fixture({ delayAbort: true, composerScope: () => {
+    const captured = revision;
+    return {
+      sessionKey: RUN.session_key, projectId: null, active: () => true, onReceipt: () => {},
+      canSubmit: () => !refreshing && revision === captured,
+    };
+  } });
+  const { capture: first, send } = await f.throughSend();
+  send.reply.resolve(RUN);
+  await flush();
+  f.turn.cancel();
+  await f.throughTranscription();
+  expect(f.turn.status().phase).toBe("thinking");
+  expect(f.matching("chat.send").length).toBe(1);
+
+  revision++;
+  refreshing = true;
+  f.matching("chat.abort")[0].reply.resolve({ run_id: RUN.run_id, aborted: true, dropped: 0 });
+  await flush();
+  expect(f.matching("chat.send").length).toBe(1);
+  expect(f.turn.status()).toMatchObject({ phase: "error", reason: "send" });
+
+  refreshing = false;
+  const { capture: next } = await f.throughSend();
+  expect(f.matching("chat.send").map(({ params }) => params.idempotency_key)).toEqual([first.id, next.id]);
+  f.turn.dispose();
+});
+
 test("cancel_next_voice_turn_while_waiting_never_dispatches_its_chat", async () => {
   const f = fixture({ delayAbort: true });
   const { capture: a, send } = await f.throughSend();

@@ -600,10 +600,7 @@ export function Shell() {
               composerSettlements.get(target)?.update((value) => value + 1);
             };
             batch(() => {
-              chatComposers.set(target, {
-                text, files, revision: (previous?.revision ?? 0) + 1,
-                ...(current.workingDirectory ? { workingDirectory: current.workingDirectory } : {}),
-              });
+              chatComposers.set(target, { text, files, revision: (previous?.revision ?? 0) + 1 });
               chatComposers.set(key, { text: "", files: [], transferred: true, transferFiles });
               composerSettlements.get(key)?.update((value) => value + 1);
               composerSettlements.get(target)?.update((value) => value + 1);
@@ -625,7 +622,7 @@ export function Shell() {
     chatDrafts() { sendsRevision(); return sends.chatDrafts(); },
     newChatDraft(restore) {
       const current = chatComposers.get(composerKey(sends.composerId(null)));
-      return sends.newChatDraft(restore, !!(current?.text || current?.files.length || current?.workingDirectory));
+      return sends.newChatDraft(restore, !!(current?.text || current?.files.length || current?.firstTurn?.directory));
     },
     beginChatSend: sends.beginChatSend,
     chatSendPending(id) { sendsRevision(); return sends.chatSendPending(id); },

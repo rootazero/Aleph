@@ -381,9 +381,18 @@ enum RegisteredHandler {
 pub struct HandlerRegistry {
     handlers: HashMap<String, RegisteredHandler>,
     voice: Option<Arc<VoiceProviderSupervisor>>,
+    plugin_sessions: Option<plugins::PluginSessions>,
 }
 
 impl HandlerRegistry {
+    pub fn install_plugin_sessions(
+        &mut self,
+        store: Arc<dyn crate::gateway::session_store::SessionStore>,
+        runs: Arc<agent::AgentRunManager>,
+    ) {
+        self.plugin_sessions = Some(plugins::PluginSessions { store, runs });
+    }
+
     pub fn install_voice_provider(&mut self, voice: Arc<VoiceProviderSupervisor>) {
         let status = voice.clone();
         let registry = self;
@@ -409,10 +418,7 @@ impl HandlerRegistry {
 
     /// Create a new handler registry with built-in handlers
     pub fn new() -> Self {
-        let mut registry = Self {
-            handlers: HashMap::new(),
-            voice: None,
-        };
+        let mut registry: HandlerRegistry = Self::empty();
 
         // Register built-in handlers
         registry.register("health", health::handle);
@@ -1311,6 +1317,7 @@ impl HandlerRegistry {
         Self {
             handlers: HashMap::new(),
             voice: None,
+            plugin_sessions: None,
         }
     }
 
@@ -1409,7 +1416,16 @@ impl HandlerRegistry {
                     _ if plugins::is_management_method(&request.method)
                         || request.method == "commands.list" =>
                     {
-                        plugins::with_plugin_access(panel_context, handler(request.clone())).await
+                        plugins::with_plugin_access(
+                            panel_context,
+                            self.plugin_sessions.as_ref(),
+                            request
+                                .params
+                                .as_ref()
+                                .and_then(|params| params.get("session_key")),
+                            handler(request.clone()),
+                        )
+                        .await
                     }
                     _ => handler(request.clone()).await,
                 },

@@ -1276,6 +1276,19 @@ mod palette_key_tests {
         assert_eq!(state.focus, Focus::Input);
     }
 
+    #[test]
+    fn cwd_command_palette_keeps_the_whole_path() {
+        for arg in ["'/w/中文 A'", r"C:\work\hello world", "--reset", "--create"] {
+            let state = palette_with(&format!("cwd {arg}"));
+            let command = state.palette.unwrap().selected_command().unwrap();
+            assert_eq!(command, format!("/cwd {arg}"));
+            assert!(matches!(
+                slash::parse_input(&command),
+                ParsedInput::Local(_)
+            ));
+        }
+    }
+
     /// The regression this exists for: every session knob was readable from
     /// the TUI and settable from nowhere.
     ///

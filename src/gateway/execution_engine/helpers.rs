@@ -77,11 +77,120 @@ pub struct RunContextOccupancy {
     pub model_provider: Option<String>,
 }
 
+impl RunContextOccupancy {
+    // Keep the latest window and route, but account for every completed phase.
+    fn include_previous_phase(&mut self, previous: Self) {
+        self.total_tokens = self.total_tokens.saturating_add(previous.total_tokens);
+        if let Some(cost) = previous.cost_usd {
+            self.cost_usd = Some(self.cost_usd.unwrap_or_default() + cost);
+        }
+        if let Some(coverage) = previous.cost_coverage {
+            self.cost_coverage.get_or_insert_default().merge(&coverage);
+        }
+    }
+}
+
 /// Values produced inside the run and consumed after the session slot is released.
 #[derive(Default)]
 pub(crate) struct RunOutput {
     pub occupancy: std::sync::Mutex<Option<RunContextOccupancy>>,
     pub(super) mode: std::sync::OnceLock<super::turn_mode::ResolvedMode>,
+    pub(super) compaction: std::sync::OnceLock<CompactionTarget>,
+    pub(super) directory_turn:
+        std::sync::OnceLock<Arc<crate::tools::directory_transition::DirectoryTurn>>,
+    switched_request: std::sync::OnceLock<super::RunRequest>,
+}
+
+impl RunOutput {
+    /// Only a verified model transition changes this run. A manual selection
+    /// in the session store belongs to a later turn.
+    pub(super) fn start_directory_phase(
+        &self,
+        active: &mut super::ActiveRun,
+        initial: &super::RunRequest,
+        binding: &crate::projects::DirectoryBinding,
+        remaining_iterations: Option<u32>,
+    ) -> Result<&super::RunRequest, ExecutionError> {
+        let invalid = || ExecutionError::Failed("invalid session directory transition".into());
+        let cwd = &binding.selection.as_ref().ok_or_else(invalid)?.cwd;
+        if active.owned_worktree || active.request.session_key != initial.session_key {
+            return Err(invalid());
+        }
+        let mut next = initial.clone();
+        next.attachments.clear();
+        next.max_iterations_override = remaining_iterations;
+        next.workspace_override = Some(crate::sandbox::context::ExecWorkspace::Directory(
+            cwd.clone(),
+        ));
+        next.metadata
+            .insert("project_root".into(), cwd.display().to_string());
+        next.metadata.insert(
+            crate::projects::DIRECTORY_KEY.into(),
+            serde_json::to_string(binding).map_err(|_| invalid())?,
+        );
+        self.switched_request.set(next).map_err(|_| invalid())?;
+        let next = self.switched_request.get().ok_or_else(invalid)?;
+        active.request = next.clone();
+        Ok(next)
+    }
+
+    pub(super) fn final_request<'a>(
+        &'a self,
+        initial: &'a super::RunRequest,
+    ) -> &'a super::RunRequest {
+        self.switched_request.get().unwrap_or(initial)
+    }
+}
+
+#[cfg(test)]
+pub(crate) async fn assert_selected_run(
+    request: &super::RunRequest,
+    expected: &crate::projects::DirectoryBinding,
+) {
+    use crate::memory::project_scope::{project_memory_id, session_write_id};
+    let selected = expected.selection.as_ref().unwrap();
+    let directory = crate::gateway::busy_queue::validated_directory(request).unwrap();
+    assert_eq!(directory.as_ref(), Some(expected));
+    super::run_loop::with_workspace_context(
+        request,
+        request.workspace_path().unwrap().to_owned(),
+        directory,
+        async {
+            assert_eq!(
+                crate::sandbox::context::current_exec_workspace().as_ref(),
+                Some(&selected.cwd)
+            );
+            assert_eq!(
+                crate::tools::fs_scope::current().unwrap().base,
+                selected.cwd
+            );
+            assert_eq!(crate::projects::current_binding().as_ref(), Some(expected));
+            assert_eq!(
+                session_write_id("main", false, None),
+                project_memory_id("main", None, &selected.project_root)
+            );
+        },
+    )
+    .await;
+}
+
+#[derive(Clone)]
+pub(super) struct CompactionTarget {
+    pub partition: String,
+    pub scope: Option<crate::scope::ScopeAttribution>,
+}
+
+impl CompactionTarget {
+    pub(super) fn capture(agent: &str, project_scoped: bool) -> Self {
+        Self {
+            partition: crate::memory::project_scope::session_write_id(
+                agent,
+                project_scoped,
+                crate::projects::current_project_root().as_deref(),
+            ),
+            scope: crate::scope::current_scope(),
+        }
+    }
 }
 
 pub(super) fn run_meta_event(
@@ -500,16 +609,16 @@ pub async fn run_dispatch_and_drain_classified(
     // The gauge fields require a real LLM call AND a resolved window; the cost
     // and model only require that tokens moved. A run that spent tokens without
     // a usable window still records its cost — otherwise the session cost would
-    // quietly skip it. A run that did nothing at all leaves the slot untouched,
-    // so the gauge stays hidden. On a provider-fallback retry the last
-    // successful attempt overwrites the slot.
+    // quietly skip it. A run that did nothing at all leaves the slot untouched.
+    // A completed directory phase can precede another successful phase.
+    // Transient attempts return before reaching this slot.
     let spent = outcome.token_breakdown != crate::orchestrator::dispatch::TokenBreakdown::default();
     if (outcome.context_tokens > 0 && outcome.context_window > 0)
         || spent
         || outcome.cost_coverage.is_some()
     {
         if let Ok(mut slot) = occupancy_out.lock() {
-            *slot = Some(RunContextOccupancy {
+            let mut latest = RunContextOccupancy {
                 context_tokens: outcome.context_tokens,
                 context_window: outcome.context_window,
                 total_tokens: u64::from(outcome.total_tokens),
@@ -526,7 +635,11 @@ pub async fn run_dispatch_and_drain_classified(
                 cost_coverage: outcome.cost_coverage.clone(),
                 model: outcome.serving_model.clone(),
                 model_provider: outcome.serving_provider.clone(),
-            });
+            };
+            if let Some(previous) = slot.take() {
+                latest.include_previous_phase(previous);
+            }
+            *slot = Some(latest);
         }
     }
 
@@ -538,6 +651,11 @@ pub async fn run_dispatch_and_drain_classified(
     //    and Panel consumers still observe the run end — with the full
     //    enriched summary instead of an all-zeros placeholder.
     let held = drain.await.ok().flatten();
+    // The same run continues in the newly committed directory. Drain this
+    // phase's tool events, but keep cancellation and terminal emission open.
+    if crate::tools::directory_transition::ready() {
+        return Ok(String::new());
+    }
     // The real harness settles before its durable marker. This also fences
     // runners that produce only a FlowOutcome, with no durable marker.
     if let Some(cancellation) = chat_cancellation {
@@ -1277,6 +1395,60 @@ mod stamp_run_meta_tests {
             model: Some("claude".into()),
             model_provider: Some("anthropic".into()),
         }
+    }
+
+    #[tokio::test]
+    async fn directory_memory_compaction_keeps_final_project_and_owner_across_spawn() {
+        use crate::projects::{with_run_directory, RunDirectory, SelectedDirectory};
+        use crate::scope::{with_scope, ScopeAttribution};
+
+        let owner = ScopeAttribution::personal("u-alice");
+        let selected = RunDirectory {
+            revision: 2,
+            selection: SelectedDirectory {
+                cwd: "/b/frontend".into(),
+                project_root: "/b".into(),
+            },
+        };
+        let target = with_scope(
+            Some(owner.clone()),
+            with_run_directory(
+                Some(selected.selection.cwd.clone()),
+                Some(selected),
+                async { CompactionTarget::capture("main", false) },
+            ),
+        )
+        .await;
+        let observed = tokio::spawn(with_scope(target.scope, async move {
+            assert!(crate::projects::current_directory().is_none());
+            (target.partition, crate::scope::current_scope())
+        }))
+        .await
+        .unwrap();
+        let expected = crate::memory::project_scope::project_memory_id(
+            "main",
+            Some("u-alice"),
+            std::path::Path::new("/b"),
+        );
+        assert_eq!(observed, (expected, Some(owner)));
+    }
+
+    #[test]
+    fn directory_transition_usage_spans_both_phases_with_last_window() {
+        let mut first = occupancy();
+        first.context_tokens = 7;
+        first.cost_coverage = Some(aleph_protocol::team_usage::UsageCostTotal {
+            usd: Some(0.5),
+            complete_calls: 1,
+            ..Default::default()
+        });
+        let mut last = occupancy();
+        last.cost_coverage = first.cost_coverage.clone();
+        last.include_previous_phase(first);
+        assert_eq!(last.context_tokens, 10);
+        assert_eq!(last.total_tokens, 60);
+        assert_eq!(last.cost_usd, Some(1.0));
+        assert_eq!(last.cost_coverage.unwrap().complete_calls, 2);
     }
 
     /// The effect, read back from the log: a run that produced an assistant

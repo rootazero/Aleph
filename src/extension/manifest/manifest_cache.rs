@@ -64,7 +64,7 @@ impl FileStamp {
 #[derive(Debug)]
 pub(super) struct CachedPackage {
     pub(super) output: AdapterOutput,
-    inputs: SourceObservations,
+    pub(super) inputs: SourceObservations,
 }
 
 #[derive(Debug)]

@@ -47,6 +47,22 @@ use crate::session::events::RunOutcome;
 #[path = "plugin_projection_probe.rs"]
 mod plugin_projection_probe;
 
+struct PhaseState {
+    decision: Option<super::super::turn_mode::Decision>,
+    retries: usize,
+    next_scratchpad_completion: Arc<AtomicU64>,
+}
+
+impl Default for PhaseState {
+    fn default() -> Self {
+        Self {
+            decision: None,
+            retries: 0,
+            next_scratchpad_completion: Arc::new(AtomicU64::new(1)),
+        }
+    }
+}
+
 impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionEngine<P, R> {
     #[allow(clippy::too_many_arguments)]
     async fn project_request_tools(
@@ -495,6 +511,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             .workspace_override
             .clone()
             .unwrap_or_else(|| ExecWorkspace::Directory(super::run_workspace(request, agent)));
+        let directory = crate::gateway::busy_queue::validated_directory(request)?;
         let project_root = request.workspace_path().map(std::path::Path::to_path_buf);
         let role = request.metadata.get("caller_role").cloned();
         let launch = async {
@@ -594,8 +611,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 role,
                 crate::agents::with_agent_id(
                     Some(agent.id().to_owned()),
-                    crate::projects::with_project_root(
+                    crate::projects::with_directory_binding(
                         project_root,
+                        directory,
                         with_exec_workspace_binding(Some(workspace), Box::pin(launch)),
                     ),
                 ),
@@ -618,11 +636,179 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         trace_task_id: Option<String>,
         cancel_token: CancellationToken,
         extension_manager: Option<Arc<crate::extension::ExtensionManager>>,
-        hook_executor: Option<Arc<HookExecutor>>,
+        hooks: &mut super::PhaseHooks,
         hook_session_id: String,
         output: Arc<super::super::helpers::RunOutput>,
         chat_cancellation: Option<&crate::gateway::execution_adapter::ChatRunCancellation>,
     ) -> Result<String, ExecutionError> {
+        use crate::tools::directory_transition::{scope, DirectoryTurn};
+        let store = agent.session_store();
+        // The outer admission scope verified the directory and stamped only
+        // callers allowed to choose one. Never derive a grant from tool input.
+        let turn = match crate::projects::current_binding() {
+            Some(binding)
+                if super::super::turn_mode::is_human_turn(request)
+                    && request
+                        .metadata
+                        .contains_key(crate::projects::DIRECTORY_KEY)
+                    && crate::gateway::handlers::session::personal_key(&request.session_key) =>
+            {
+                let key = request.session_key.clone();
+                let store = Arc::clone(&store);
+                let events = self.event_bus.clone();
+                let cancel = cancel_token.clone();
+                Some(DirectoryTurn::new(
+                    key.to_key_string(),
+                    request.input.clone(),
+                    move |path| async move {
+                        if cancel.is_cancelled() {
+                            return Err("cancelled".into());
+                        }
+                        crate::gateway::handlers::session::switch_model_directory(
+                            store.as_ref(),
+                            &key,
+                            &path,
+                            binding.revision,
+                            events.as_deref(),
+                            &cancel,
+                        )
+                        .await
+                    },
+                ))
+            }
+            _ => None,
+        };
+        if let Some(turn) = &turn {
+            let _ = output.directory_turn.set(Arc::clone(turn));
+        }
+        let mut state = PhaseState::default();
+        let result = async {
+            let response = scope(
+                turn.clone(),
+                Box::pin(self.run_agent_phase(
+                    run_id,
+                    request,
+                    agent.clone(),
+                    emitter.clone(),
+                    deadline.clone(),
+                    trace_task_id.clone(),
+                    cancel_token.clone(),
+                    extension_manager.clone(),
+                    hooks.executor.clone(),
+                    hook_session_id.clone(),
+                    output.clone(),
+                    chat_cancellation,
+                    &mut state,
+                )),
+            )
+            .await?;
+            let Some(transition) = turn.as_ref().and_then(|turn| turn.take()) else {
+                return Ok(response);
+            };
+            if cancel_token.is_cancelled() {
+                return Err(ExecutionError::Cancelled);
+            }
+            if let Some(cancellation) = chat_cancellation {
+                cancellation.check()?;
+            }
+            let directory = transition.directory;
+            let meta = store
+                .get_metadata(&request.session_key)
+                .await
+                .ok()
+                .flatten()
+                .ok_or_else(|| {
+                    ExecutionError::Failed("session unavailable after directory switch".into())
+                })?;
+            let binding = crate::gateway::handlers::session::read_directory(&meta)
+                .map_err(ExecutionError::Failed)?;
+            if !crate::gateway::visibility::session_visible(&meta)
+                || crate::gateway::handlers::session::is_room(&meta)
+                || binding.clone().into_run().as_ref() != Some(&directory)
+                || !directory.selection.available()
+            {
+                return Err(ExecutionError::Failed(
+                    "directory changed before continuation".into(),
+                ));
+            }
+            let cwd = directory.selection.cwd.clone();
+            let next = {
+                let mut runs = self.active_runs.write().await;
+                let active = runs.get_mut(run_id).ok_or(ExecutionError::Cancelled)?;
+                output.start_directory_phase(
+                    active,
+                    request,
+                    &binding,
+                    transition.remaining_iterations,
+                )?
+            };
+            // Rebuild every directory-dependent layer. No second authority is minted.
+            *hooks =
+                super::PhaseHooks::prepare(extension_manager.as_deref(), Some(directory)).await?;
+            let phase = self.run_agent_phase(
+                run_id,
+                next,
+                agent,
+                emitter,
+                deadline,
+                trace_task_id,
+                cancel_token.clone(),
+                extension_manager,
+                hooks.executor.clone(),
+                hook_session_id,
+                output.clone(),
+                chat_cancellation,
+                &mut state,
+            );
+            let skills = crate::skill::provider::with_turn(
+                &next.session_key,
+                false,
+                &next.metadata,
+                Box::pin(phase),
+            );
+            scope(
+                turn.clone(),
+                super::with_workspace_context(next, cwd, Some(binding), Box::pin(skills)),
+            )
+            .await
+        }
+        .await;
+        let Some(close) = turn.and_then(|turn| turn.take_closer()) else {
+            return result;
+        };
+        let stopped = chat_cancellation.is_some_and(|c| c.begin_terminal_commit().is_err());
+        if stopped
+            || cancel_token.is_cancelled()
+            || matches!(result, Err(ExecutionError::Cancelled))
+        {
+            close(RunOutcome::Cancelled).await;
+            return Err(ExecutionError::Cancelled);
+        }
+        close(RunOutcome::Errored).await;
+        result?;
+        Err(ExecutionError::Failed(
+            "directory continuation did not start".into(),
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_agent_phase<E: EventEmitter + Send + Sync + 'static>(
+        &self,
+        run_id: &str,
+        request: &RunRequest,
+        agent: Arc<AgentInstance>,
+        emitter: Arc<E>,
+        deadline: Arc<tokio::sync::Mutex<tokio::time::Instant>>,
+        trace_task_id: Option<String>,
+        cancel_token: CancellationToken,
+        extension_manager: Option<Arc<crate::extension::ExtensionManager>>,
+        hook_executor: Option<Arc<HookExecutor>>,
+        hook_session_id: String,
+        output: Arc<super::super::helpers::RunOutput>,
+        chat_cancellation: Option<&crate::gateway::execution_adapter::ChatRunCancellation>,
+        state: &mut PhaseState,
+    ) -> Result<String, ExecutionError> {
+        let continuing = state.decision.is_some();
         info!(run_id = run_id, "Starting agent loop (think->act)");
 
         // Effective workspace: if the request carries a per-run `workspace_override`
@@ -846,7 +1032,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
 
         // Load conversation history from session (for multi-turn context)
         let before_compress = tokio::time::Instant::now();
-        let history = if let Some(ref sc) = self.session_compactor {
+        let history = if continuing {
+            Vec::new()
+        } else if let Some(ref sc) = self.session_compactor {
             sc.prepare_history(
                 &agent,
                 &request.session_key,
@@ -869,7 +1057,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // interceptors contribute context. SessionStart ignores block/deny,
         // matching Claude Code.
         let mut session_start_blocks: Vec<String> = Vec::new();
-        if history.is_empty() {
+        if !continuing && history.is_empty() {
             let blocks = fire_session_start(
                 extension_manager.as_deref(),
                 hook_executor.as_deref(),
@@ -918,7 +1106,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 c.trim()
             ));
         }
-        if let Some(executor) = hook_executor.as_ref() {
+        if let Some(executor) = hook_executor.as_ref().filter(|_| !continuing) {
             let mut ctx = lifecycle_hook_context(
                 &hook_session_id,
                 run_id,
@@ -1091,9 +1279,8 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
 
         // === Retry loop: resolve provider → build agent loop → run ===
         const MAX_FALLBACK_ATTEMPTS: usize = 3;
-        let mut attempt = 0usize;
-        // Retries rebuild the trace chain but share one scratchpad completion sequence.
-        let next_scratchpad_completion = Arc::new(AtomicU64::new(1));
+        let mut attempt = state.retries;
+        let next_scratchpad_completion = &state.next_scratchpad_completion;
         let callback_state = Arc::new(StreamCallbackState::new(trace_task_id.and_then(
             |task_id| {
                 self.state_database.as_ref().map(|db| {
@@ -1113,19 +1300,23 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // (`is_unattended`) withholds a `/<skill>`'s pre-grant.
         let unattended = crate::gateway::execution_engine::is_unattended(&request.metadata);
         let turn_deadline = *deadline.lock().await;
-        let decision = self
-            .execution_mode(
-                request,
-                memory_mode.injects().then_some(agent.as_ref()),
-                &cancel_token,
-                turn_deadline,
-            )
-            .await?;
+        if state.decision.is_none() {
+            let decision = self
+                .execution_mode(
+                    request,
+                    memory_mode.injects().then_some(agent.as_ref()),
+                    &cancel_token,
+                    turn_deadline,
+                )
+                .await?;
+            output
+                .mode
+                .set(decision.resolved())
+                .map_err(|_| ExecutionError::Failed("turn mode already selected".into()))?;
+            state.decision = Some(decision);
+        }
+        let decision = state.decision.as_ref().expect("mode selected for the run");
         let session_mode = decision.mode;
-        output
-            .mode
-            .set(decision.resolved())
-            .map_err(|_| ExecutionError::Failed("turn mode already selected".into()))?;
         let mut mode_core_tools = decision
             .presentation
             .effective_core_tools(&self.config.core_tools);
@@ -1290,7 +1481,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 super::super::run_trace_sinks::persistence_leaf(callback_state.clone()),
                 scratchpad_target,
                 &event_tx,
-                Arc::clone(&next_scratchpad_completion),
+                Arc::clone(next_scratchpad_completion),
                 unattended,
             );
             let trace_sink = run_trace_sinks.run_sink();
@@ -1374,7 +1565,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             // session event log already holds the full trajectory. The
             // `ResumeCoordinator` sets `metadata["resume"] = "true"`; the
             // harness bridge then skips seeding and replays the log.
-            let flow_input = if request.is_resume() {
+            let flow_input = if continuing || request.is_resume() {
                 crate::orchestrator::FlowInput::Resume
             } else if pending_media.is_some() || !attachment_markers.is_empty() {
                 // Prior turns already exist in the event log. Seed only this
@@ -1583,6 +1774,21 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                         attempt = attempt,
                         "Orchestrator dispatch completed"
                     );
+                    state.retries = attempt - 1;
+                    // A directory change leaves this run open. Only its final phase
+                    // knows the partition to use after the task-local scopes close.
+                    if let Some(compactor) = self
+                        .session_compactor
+                        .as_ref()
+                        .filter(|_| !crate::tools::directory_transition::ready())
+                    {
+                        output.compaction.get_or_init(|| {
+                            super::super::helpers::CompactionTarget::capture(
+                                agent.id(),
+                                compactor.project_scoped,
+                            )
+                        });
+                    }
                     return Ok(response);
                 }
                 Err(super::super::helpers::DispatchFailure::Cancelled) => {
@@ -1591,7 +1797,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 Err(super::super::helpers::DispatchFailure::Transient {
                     provider: prov_name,
                     message,
-                }) if attempt < MAX_FALLBACK_ATTEMPTS => {
+                }) if attempt < MAX_FALLBACK_ATTEMPTS
+                    && !crate::tools::directory_transition::ready() =>
+                {
                     if let Some(cancellation) = chat_cancellation {
                         cancellation.check()?;
                     }

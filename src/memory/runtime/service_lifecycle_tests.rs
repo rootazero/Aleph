@@ -130,6 +130,7 @@ async fn session_end_archives_raw_when_derived_memory_is_off() {
                 .with_session("closed-session"),
                 None,
                 true,
+                false,
             )
             .await;
         sent.send(()).unwrap();
@@ -150,6 +151,111 @@ async fn session_end_archives_raw_when_derived_memory_is_off() {
         }
     ));
     assert!(runtime.operation().is_err());
+}
+
+#[tokio::test]
+async fn directory_memory_session_end_filters_every_segment() {
+    use crate::memory::extensions::{CaptureCtx, CaptureDecision, MemoryExtension};
+    use crate::memory::project_scope::{history::tests::run, project_memory_id};
+    use crate::memory::store::raw_memory::SessionEndReason;
+    use crate::session::events::WorkspaceEvidence;
+    use crate::session::service::SessionService;
+
+    struct Filter;
+    #[async_trait::async_trait]
+    impl MemoryExtension for Filter {
+        fn name(&self) -> &str {
+            "test.segment-filter"
+        }
+        async fn on_capture(
+            &self,
+            _: &CaptureCtx,
+            raw: &mut RawMemory,
+        ) -> Result<CaptureDecision, crate::error::AlephError> {
+            if raw.content.contains("blocked") {
+                return Ok(CaptureDecision::Block {
+                    reason: "private".into(),
+                });
+            }
+            raw.content.insert_str(0, "filtered: ");
+            Ok(CaptureDecision::Allow)
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let raw = Arc::new(
+        MarkdownSessionStore::new(&root.path().join("memory"))
+            .await
+            .unwrap(),
+    );
+    let extensions = Arc::new(MemoryExtensionRegistry::new());
+    extensions.register(Arc::new(Filter)).unwrap();
+    let mut config = crate::Config::default();
+    config.memory.embedding.providers.clear();
+    config.memory.dreaming.enabled = false;
+    let runtime = MemoryRuntime::new_with_services(
+        MemoryRuntimeConfig {
+            metadata_path: root.path().join("memory/metadata.db"),
+            note_memory_dir: root.path().join("notes"),
+            retrieval_tuning: Default::default(),
+        },
+        Arc::new(OwnershipTree::new()),
+        MemoryServicesConfig {
+            app_config: Arc::new(tokio::sync::RwLock::new(config)),
+            raw_store: raw.clone(),
+            session_store: None,
+            provider: None,
+            provider_secrets: None,
+            extensions,
+            state_db: None,
+            default_agent_id: "main".into(),
+            curated_root: root.path().join("agents"),
+            snapshot_dir: root.path().join("snapshots"),
+        },
+    );
+    runtime.start().await.unwrap();
+    let key = SessionKey::main("segment-filter");
+    let journal = crate::session::in_process::install_test_session_service();
+    let partition =
+        |path: &str| project_memory_id(key.agent_id(), Some("u-alice"), std::path::Path::new(path));
+    for (revision, path, text) in [(1, "/a", "blocked"), (2, "/b", "visible")] {
+        let evidence = WorkspaceEvidence::SessionDirectory {
+            revision,
+            cwd: path.into(),
+            project_root: path.into(),
+        };
+        for event in run(&partition(path), text, evidence) {
+            journal.emit_event(&key, event).await.unwrap();
+        }
+    }
+    crate::gateway::session_manager::ops::capture_session_end(
+        Some(runtime.clone()),
+        raw.clone(),
+        RawMemory::new(
+            "mixed".into(),
+            RawMemorySource::SessionEnd {
+                reason: SessionEndReason::TaskDone,
+            },
+        )
+        .with_agent(key.agent_id())
+        .with_session(key.to_key_string()),
+        Some(crate::scope::ScopeAttribution::personal("u-alice")),
+        true,
+        true,
+    )
+    .await;
+    runtime.stop().await.unwrap();
+    assert!(raw
+        .get_unprocessed_raw_memories(&partition("/a"), 10)
+        .await
+        .unwrap()
+        .is_empty());
+    let rows = raw
+        .get_unprocessed_raw_memories(&partition("/b"), 10)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].content, "filtered: user: visible");
 }
 
 #[tokio::test]

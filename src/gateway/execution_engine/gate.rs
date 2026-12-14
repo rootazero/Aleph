@@ -119,6 +119,11 @@ fn exact_force_target<'a>(
                 && target.cancel_tx.is_some()
         })
         .ok_or(changed)?;
+    if crate::gateway::busy_queue::workspace_evidence(&target.request)
+        != crate::gateway::busy_queue::workspace_evidence(request)
+    {
+        return Err("Directory changed. Your drafts were kept.");
+    }
     let incoming_mode = super::BusyInputMode::Interrupt.for_shared_room(
         super::run_loop::request_is_in_a_room(request),
         &request.metadata,
@@ -847,33 +852,99 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn directory_switch_updates_force_target_and_goal_without_retargeting_the_original() {
+        use super::super::execute::{carry_policy_metadata, continuation_request};
+        use super::super::helpers::{assert_selected_run, RunOutput};
+        use crate::projects::{resolve_directory, DirectoryBinding, DIRECTORY_KEY};
+        use crate::sandbox::context::ExecWorkspace;
+
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let session = SessionKey::main("switch-goal");
+        let mut initial = draft(&session, "run", "alice", "move to project B");
+        let original = DirectoryBinding {
+            revision: 1,
+            selection: Some(resolve_directory(a.path()).unwrap()),
+        };
+        initial.workspace_override = Some(ExecWorkspace::Directory(
+            original.selection.as_ref().unwrap().cwd.clone(),
+        ));
+        initial.metadata.insert(
+            "project_root".into(),
+            initial.workspace_path().unwrap().display().to_string(),
+        );
+        initial.metadata.insert(
+            DIRECTORY_KEY.into(),
+            serde_json::to_string(&original).unwrap(),
+        );
+        let mut active = running(initial.clone());
+        let output = RunOutput::default();
+        assert_selected_run(output.final_request(&initial), &original).await;
+        let selected = DirectoryBinding {
+            revision: 2,
+            selection: Some(resolve_directory(b.path()).unwrap()),
+        };
+        output
+            .start_directory_phase(&mut active, &initial, &selected, Some(4))
+            .unwrap();
+        let final_request = output.final_request(&initial);
+        let goal = continuation_request(
+            &session,
+            "continue".into(),
+            carry_policy_metadata(&final_request.metadata),
+            final_request.workspace_override.clone(),
+            None,
+        );
+        assert_selected_run(&goal, &selected).await;
+        assert_selected_run(&initial, &original).await;
+        let runs = std::collections::HashMap::from([("run".to_string(), active)]);
+        let force = |incoming| {
+            exact_force_target(Some("run"), Some("run"), &runs, incoming, "alice").is_ok()
+        };
+        assert!(!force(&initial));
+        let mut replacement = draft(&session, "new", "alice", "interrupt B");
+        replacement.workspace_override = goal.workspace_override;
+        // Live drafts carry both fields, as stamped by build_run_request.
+        replacement.metadata.insert(
+            "project_root".into(),
+            replacement.workspace_path().unwrap().display().to_string(),
+        );
+        replacement.metadata.insert(
+            DIRECTORY_KEY.into(),
+            serde_json::to_string(&selected).unwrap(),
+        );
+        assert!(force(&replacement));
+    }
+
+    fn running(request: RunRequest) -> ActiveRun {
+        let (cancel_tx, _rx) = mpsc::channel(1);
+        ActiveRun {
+            request,
+            owned_worktree: false,
+            state: RunState::Running,
+            started_at: chrono::Utc::now(),
+            admitted_at: std::time::Instant::now(),
+            completed_at: None,
+            steps_completed: 0,
+            current_tool: None,
+            cancel_tx: Some(cancel_tx),
+            cancel_token: tokio_util::sync::CancellationToken::new(),
+            seq_counter: Default::default(),
+            chunk_counter: Default::default(),
+        }
+    }
+
+    #[tokio::test]
     async fn panel_force_insert_signals_only_the_exact_authorized_active_run() {
         let engine = test_engine();
         let session = SessionKey::peer("main", "panel-force-exact");
         let registry = &engine.session_run_registry;
         let key = session.to_key_string();
-        let install = |request: RunRequest| {
-            let (cancel_tx, _rx) = mpsc::channel(1);
-            ActiveRun {
-                request,
-                owned_worktree: false,
-                state: RunState::Running,
-                started_at: chrono::Utc::now(),
-                admitted_at: std::time::Instant::now(),
-                completed_at: None,
-                steps_completed: 0,
-                current_tool: None,
-                cancel_tx: Some(cancel_tx),
-                cancel_token: tokio_util::sync::CancellationToken::new(),
-                seq_counter: Default::default(),
-                chunk_counter: Default::default(),
-            }
-        };
-        let observed = install(draft(&session, "observed", "alice", "observed"));
+        let observed = running(draft(&session, "observed", "alice", "observed"));
         let observed_token = observed.cancel_token.clone();
-        let successor = install(draft(&session, "successor", "alice", "successor"));
+        let successor = running(draft(&session, "successor", "alice", "successor"));
         let successor_token = successor.cancel_token.clone();
-        let foreign = install(draft(
+        let foreign = running(draft(
             &SessionKey::peer("main", "other-session"),
             "foreign",
             "alice",

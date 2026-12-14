@@ -37,6 +37,7 @@ pub mod budget;
 pub mod concurrency;
 pub mod context;
 pub mod descriptor;
+pub(crate) mod directory_transition;
 pub mod dispatch_verdict;
 pub mod error_kind;
 pub mod fallback_registry;
