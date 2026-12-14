@@ -133,6 +133,27 @@ pub struct ChannelApprovalBridge {
     test_outcome_override: Option<ApprovalOutcome>,
 }
 
+struct ApprovalMirror<'a> {
+    bridge: &'a ChannelApprovalBridge,
+    id: &'a str,
+    session: &'a str,
+    open: bool,
+}
+
+impl Drop for ApprovalMirror<'_> {
+    fn drop(&mut self) {
+        if self.open {
+            self.bridge.publish_mirror(
+                self.id,
+                &GatewayEventFrame::ApprovalExpired {
+                    approval_id: self.id.to_owned(),
+                    session_key: self.session.to_owned(),
+                },
+            );
+        }
+    }
+}
+
 impl ChannelApprovalBridge {
     pub fn new(registry: Arc<ChannelRegistry>) -> Self {
         Self {
@@ -230,7 +251,15 @@ impl ChannelApprovalBridge {
             None => register(),
         };
 
-        let announce = || {
+        // The receiver owns registration cleanup by generation. Only a published
+        // mirror needs a terminal event, even when this future is dropped.
+        let mut mirror = ApprovalMirror {
+            bridge: self,
+            id: &record_id,
+            session: &record_session_key,
+            open: false,
+        };
+        let mut announce = || {
             self.announce_request(
                 &record_id,
                 &record_session_key,
@@ -238,8 +267,8 @@ impl ChannelApprovalBridge {
                 conversation_id,
                 tool_call_id.clone(),
             );
+            mirror.open = true;
         };
-        // A restricted approval must reach the source channel before it is mirrored.
         if delivery.is_none() {
             announce();
         }
@@ -262,31 +291,10 @@ impl ChannelApprovalBridge {
                     "Approval delivered via channel — waiting for user decision"
                 );
             }
-            Some(false) => {
-                tracing::warn!(
-                    tool = %tool_name,
-                    id = %record_id,
-                    "Approval delivery did not confirm a send"
-                );
-                return self.close_undelivered(
-                    approval_manager,
-                    &record_id,
-                    &record_session_key,
-                    delivery.is_none(),
-                );
-            }
-            None => {
-                tracing::warn!(
-                    tool = %tool_name,
-                    id = %record_id,
-                    "No channel capability for approval delivery — failing closed"
-                );
-                return self.close_undelivered(
-                    approval_manager,
-                    &record_id,
-                    &record_session_key,
-                    delivery.is_none(),
-                );
+            sent => {
+                tracing::warn!(tool = %tool_name, id = %record_id, available = sent.is_some(),
+                    "Approval delivery did not confirm a send");
+                return ApprovalOutcome::Unavailable.into();
             }
         }
 
@@ -294,43 +302,34 @@ impl ChannelApprovalBridge {
             .as_ref()
             .is_some_and(|delivery| delivery.commit(announce).is_none())
         {
-            approval_manager.retire_pending(&record_id);
             return ApprovalOutcome::Unavailable.into();
         }
 
         let resolved = approval_manager
             .await_registered(record_id.clone(), rx, wait_timeout)
             .await;
-        // Mirror the resolution on the bus so mirrors of the request frame
-        // (Panel bell, R5 banner) can clear their parked row. The channel
-        // itself does not need the event — it learned via the user's button
-        // tap or text reply. Best-effort: bus hiccups are logged and dropped,
-        // mirroring the publish-request policy above.
-        let frame = match resolved.decision {
-            Some(decision) => GatewayEventFrame::ApprovalResolved {
-                approval_id: record_id.clone(),
-                session_key: record_session_key.clone(),
-                decision,
-                resolved_by: None,
-            },
-            None => GatewayEventFrame::ApprovalExpired {
-                approval_id: record_id.clone(),
-                session_key: record_session_key.clone(),
-            },
+        let mut publish = || {
+            if let Some(decision) = resolved.decision {
+                self.publish_mirror(
+                    &record_id,
+                    &GatewayEventFrame::ApprovalResolved {
+                        approval_id: record_id.clone(),
+                        session_key: record_session_key.clone(),
+                        decision,
+                        resolved_by: None,
+                    },
+                );
+                mirror.open = false;
+            }
         };
-        let publish = || self.publish_mirror(&record_id, &frame);
         if let Some(delivery) = &delivery {
             if delivery.commit(publish).is_none() {
-                return self.close_undelivered(
-                    approval_manager,
-                    &record_id,
-                    &record_session_key,
-                    true,
-                );
+                return ApprovalOutcome::Unavailable.into();
             }
         } else {
             publish();
         }
+        drop(mirror);
         let outcome = match resolved.decision {
             // Single decision → outcome mapping
             // (`ApprovalDecisionType::to_outcome_within`), named against the set
@@ -378,49 +377,6 @@ impl ChannelApprovalBridge {
                 tool_call_id,
             },
         );
-    }
-
-    /// End a card that never reached anyone.
-    ///
-    /// Three things happen here, in this order:
-    /// 1. The pending entry is retired WITHOUT stamping a Deny: `resolve(Deny)`
-    ///    would cascade a fake refusal to every other live pending card in this
-    ///    session with the same `grant_key`, and that cascade's Deny outcomes
-    ///    flow into the brute-force breaker as `UserRejected` (a delivery hiccup
-    ///    would count as the user declining). `retire_pending` is the same
-    ///    "remove from pending" without the cascade and without the record
-    ///    stamp.
-    /// 2. The mirror is closed. The `ApprovalRequested` frame was published
-    ///    BEFORE the delivery attempt, so every surface that mirrors it (Panel
-    ///    approval bell, R5 banner) is holding a parked card; without a
-    ///    terminal frame that card stays parked forever.
-    ///    `ApprovalExpired` is the existing variant for "ended without a
-    ///    decision" — the same one the success path publishes for a card
-    ///    nobody answered. A card that never arrived did end unanswered.
-    /// 3. The caller is told the prompt did not arrive (`Unavailable`), not
-    ///    that somebody refused it. Returning `Denied` here made a transient
-    ///    Telegram failure stick to the intent for the rest of the session and
-    ///    count toward the brute-force breaker — three hiccups paused every
-    ///    gate in the conversation and told the model the user had declined.
-    ///    See `DenialLedger::record_denial`.
-    fn close_undelivered(
-        &self,
-        approval_manager: &crate::exec::manager::ExecApprovalManager,
-        record_id: &str,
-        record_session_key: &str,
-        mirrored: bool,
-    ) -> crate::sandbox::exec_approval::ApprovalResponse {
-        approval_manager.retire_pending(record_id);
-        if mirrored {
-            self.publish_mirror(
-                record_id,
-                &GatewayEventFrame::ApprovalExpired {
-                    approval_id: record_id.to_string(),
-                    session_key: record_session_key.to_string(),
-                },
-            );
-        }
-        ApprovalOutcome::Unavailable.into()
     }
 
     /// Publish one `approval.*` mirror frame — best-effort.
@@ -961,6 +917,47 @@ mod tests {
         assert_eq!(task.await.unwrap(), ApprovalOutcome::Unavailable);
         assert!(cap.last_approval_id.lock().unwrap().is_none());
         assert!(mirrors.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn cancelled_shell_approval_retires_the_mirrored_card() {
+        let registry = registry_with_stub(Arc::new(StubCapability::new())).await;
+        let event_bus = Arc::new(GatewayEventBus::new());
+        let mut mirrors = event_bus.subscribe_typed();
+        let bridge = ChannelApprovalBridge::for_test_with_bus(registry, event_bus);
+        let manager = Arc::new(ExecApprovalManager::new());
+        let requester = manager.clone();
+        let request = tokio::spawn(crate::sandbox::context::SHELL_SUBMISSION.scope(
+            Some(Arc::new(ApprovalSource(Mutex::new(true)))),
+            async move {
+                bridge
+                    .request_for_tool(
+                        &requester,
+                        &ApprovalAction::bare("bash", "approval required"),
+                        &channel_id(),
+                        &conversation_id(),
+                        "telegram:dm:user-1",
+                        Some("user-1"),
+                        10_000,
+                    )
+                    .await
+            },
+        ));
+        let requested = timeout(Duration::from_secs(2), mirrors.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let GatewayEventFrame::ApprovalRequested { approval_id, .. } = requested else {
+            panic!("expected approval request, got {requested:?}");
+        };
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        assert!(!manager.resolve(&approval_id, ApprovalDecisionType::AllowOnce, None));
+        assert!(matches!(
+            mirrors.try_recv(),
+            Ok(GatewayEventFrame::ApprovalExpired { approval_id: expired, .. })
+                if expired == approval_id
+        ));
     }
 
     #[tokio::test]
