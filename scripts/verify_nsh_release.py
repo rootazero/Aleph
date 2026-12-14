@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import tarfile
@@ -35,18 +36,28 @@ def verify_signature(key, raw, encoded):
         )
 
 
-def peer_digests(stream, platform):
-    """Identify both IPC executables in a verified release, without extracting files."""
+def peer_digests(stream, platform, shell_version=None):
+    """Identify IPC executables and optional Shell peers without extracting them."""
     windows = platform == "windows-x86_64"
     prefix = "Aleph.app/Contents/MacOS/" if platform == "macos-aarch64" else "Aleph/"
     suffix = ".exe" if windows else ""
     peers = {prefix + "Aleph" + suffix: "desktop", prefix + "aleph-server" + suffix: "core"}
+    if shell_version is not None:
+        resources = "Aleph.app/Contents/Resources/" if platform == "macos-aarch64" else prefix
+        provider = f"{resources}aleph-providers/computer-use/{shell_version}/"
+        peers[provider + "aleph-computer-use-provider" + suffix] = "provider"
+        if platform == "macos-aarch64":
+            peers[provider + "AlephBridge"] = "helper"
+        elif platform == "linux-x86_64":
+            peers["Aleph/aleph-shell-identity"] = "helper"
     found = {}
     with zipfile.ZipFile(stream) if windows else tarfile.open(fileobj=stream, mode="r|gz") as archive:
         for member in archive.infolist() if windows else archive:
-            name = member.filename if windows else member.name
-            if "\\" in name or name.startswith("/") or any(
-                part in ("", ".", "..") for part in name.removesuffix("/").split("/")
+            name = member.orig_filename if windows else member.name
+            canonical = name.removesuffix("/")
+            if "\\" in name or "\0" in name or (shell_version and ":" in name) or any(
+                part in ("", ".", "..") or (shell_version and windows and part.endswith((".", " ")))
+                for part in canonical.split("/")
             ):
                 raise ValueError("noncanonical member")
             if windows:
@@ -57,11 +68,11 @@ def peer_digests(stream, platform):
                 regular = member.isfile()
                 size = member.size
             if name not in peers:
-                if any(name.casefold() == p.casefold() for p in peers):
+                if any(canonical.casefold() == p.casefold() for p in peers):
                     raise ValueError("ambiguous member")
                 continue
             role = peers[name]
-            if not regular or not size or role in found:
+            if not regular or not size or role in found or (shell_version and size > 512 * 1024 * 1024):
                 raise ValueError("invalid peer member")
             with (archive.open(member) if windows else archive.extractfile(member)) as binary:
                 found[role] = hashlib.file_digest(binary, "sha256").hexdigest()
@@ -70,7 +81,11 @@ def peer_digests(stream, platform):
     return found
 
 
-def verify(directory):
+def archive_name(app, platform):
+    return f"{app['name']}-{app['version']}-{platform}.{PLATFORMS[platform]}"
+
+
+def verify(directory, shell_platform=None):
     app = json.loads((ROOT / "desktop/nsh-shell/nsh.json").read_bytes())
     raw = (directory / "aleph-update.json").read_bytes()
     verify_signature(app["updater"]["publicKey"], raw, (directory / "latest.json.sig").read_bytes())
@@ -80,9 +95,10 @@ def verify(directory):
     if set(manifest["platforms"]) != set(PLATFORMS):
         raise ValueError("unexpected platform set")
     proofs = {}
-    for platform in PLATFORMS:
+    platforms = (shell_platform,) if shell_platform else PLATFORMS
+    for platform in platforms:
         asset = manifest["platforms"][platform]
-        name = f"{app['name']}-{app['version']}-{platform}.{PLATFORMS[platform]}"
+        name = archive_name(app, platform)
         path = directory / name
         if asset["url"] != name or path.is_symlink() or not path.is_file():
             raise ValueError("unexpected archive")
@@ -93,17 +109,46 @@ def verify(directory):
             if before.st_size != asset["size"]:
                 raise ValueError("archive size mismatch")
             stream.seek(0)
-            proofs[platform] = peer_digests(stream, platform)
+            proofs[platform] = peer_digests(stream, platform, app["version"] if shell_platform else None)
             if os.fstat(stream.fileno()).st_ctime_ns != before.st_ctime_ns:
                 raise ValueError("archive changed during verification")
     return proofs
 
 
+def stage_shell(directory, platform, destination):
+    """Verify the actual staged bytes before exposing them to a packaging job."""
+    app = json.loads((ROOT / "desktop/nsh-shell/nsh.json").read_bytes())
+    files = {"aleph-update.json": 65536, "latest.json.sig": 128, archive_name(app, platform): 1 << 30}
+    with tempfile.TemporaryDirectory(dir=destination.parent) as work:
+        staged = Path(work) / ".aleph-shell-release"
+        staged.mkdir(mode=0o700)
+        for name, limit in files.items():
+            source = directory / name
+            info = source.lstat()
+            if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
+                raise ValueError("invalid evidence file")
+            shutil.copyfile(source, staged / name)
+        proof = verify(staged, platform)
+        # Reserve an empty parent without overwriting any previous delivery.
+        destination.mkdir(mode=0o700)
+        try:
+            staged.rename(destination / ".aleph-shell-release")
+        except OSError:
+            destination.rmdir()
+            raise
+    return proof
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--stage-shell", choices=PLATFORMS, help="stage one platform for the trusted installer")
+    parser.add_argument("--out", type=Path, help="new staging parent outside the installation")
     args = parser.parse_args()
+    if bool(args.stage_shell) != bool(args.out):
+        parser.error("--stage-shell and --out must be supplied together")
     try:
-        print(json.dumps(verify(args.directory), sort_keys=True))
+        proof = stage_shell(args.directory, args.stage_shell, args.out) if args.stage_shell else verify(args.directory)
+        print(json.dumps(proof, sort_keys=True))
     except (ValueError, KeyError, TypeError, OSError, tarfile.TarError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         raise SystemExit(f"NSH release verification failed ({type(error).__name__})") from None

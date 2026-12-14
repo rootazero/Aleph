@@ -194,6 +194,10 @@ export QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1
 
 ---
 
+### 本机 Shell 授权 / Local Shell consent
+
+桌面可见不代表允许授权。Linux 端核对活动登录会话，并要求受信系统服务提供锁定状态、账户代次和受保护的密钥操作。SSH 和登录欢迎界面不能替代该会话。当前没有随包提供该服务，登记和原生授权保持关闭。 / A visible desktop alone cannot authorize an operation. Linux checks the active login and needs a trusted service for lock state, account incarnation and protected key operations. SSH and the login greeter do not qualify. The service is not bundled and native authorization remains disabled. [验证范围 / Evidence](../superpowers/runs/2026-12-14-shell-authority-live.md)
+
 ## 4. 诊断顺序
 
 **"窗口操作报错"**

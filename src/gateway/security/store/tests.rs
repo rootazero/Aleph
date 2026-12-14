@@ -32,6 +32,55 @@ fn shell_operator_add_users(store: &SecurityStore) {
 }
 
 #[test]
+fn shell_operator_account_recreation_retires_binding_and_pending_proof() {
+    for id in ["requester", "operator"] {
+        let store = SecurityStore::in_memory().unwrap();
+        shell_operator_add_users(&store);
+        let key = shell_operator_key();
+        let grant = |key| shell_operator_test_proof(&store, key, "operator");
+        store.enroll_operator(grant(&key)).unwrap();
+        let mut next = key.clone();
+        next.purpose = Purpose::Unlock("git".into());
+        let pending = grant(&next);
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute("DELETE FROM users WHERE user_id = ?1", [id])
+                .unwrap();
+        }
+        let role = if id == "operator" {
+            UserRole::Admin
+        } else {
+            UserRole::Member
+        };
+        store.create_user(id, id, role).unwrap();
+        assert_eq!(store.enroll_operator(pending), Err(BindingError::Stale));
+        assert!(store.enroll_operator(grant(&key)).is_ok());
+    }
+}
+
+#[test]
+fn shell_operator_device_retirement_during_consent_cannot_publish_binding() {
+    let store = SecurityStore::in_memory().unwrap();
+    shell_operator_add_users(&store);
+    let key = shell_operator_key();
+    {
+        let conn = store.conn.lock().unwrap();
+        conn.execute("INSERT INTO devices (device_id,device_name,device_type,public_key,fingerprint,created_at,approved_at,user_id) VALUES ('d','desktop','panel',x'00','f',0,0,'operator')", []).unwrap();
+        conn.execute("INSERT INTO tokens (token_id,device_id,token_hash,role,scopes,issued_at,expires_at) VALUES ('t','d','h','admin','[]',0,?1)", [current_timestamp_ms() + 60000]).unwrap();
+    }
+    let issue = || shell_operator_test_proof(&store, &key, "operator").for_device("t", "d");
+    let proof = issue();
+    assert!(store.revoke_device_token("t").unwrap());
+    assert_eq!(
+        store.enroll_operator(proof),
+        Err(BindingError::Unauthorized)
+    );
+    assert!(store
+        .enroll_operator(shell_operator_test_proof(&store, &key, "operator"))
+        .is_ok());
+}
+
+#[test]
 fn shell_operator_unused_proof_cannot_survive_revocation() {
     let store = SecurityStore::in_memory().unwrap();
     shell_operator_add_users(&store);
@@ -348,13 +397,32 @@ fn shell_operator_unique_migrates_existing_v19_users() {
     let first = store
         .enroll_operator(shell_operator_test_proof(&store, &key, "operator"))
         .unwrap();
-    assert_eq!(store.get_schema_version().unwrap(), 20);
+    assert_eq!(store.get_schema_version().unwrap(), SCHEMA_VERSION);
     assert_eq!(store.get_user("operator").unwrap().unwrap().created_at, 1);
     store.set_schema_version(19).unwrap();
     store.migrate().unwrap();
     store
+        .conn
+        .lock()
+        .unwrap()
+        .execute_batch("DROP TRIGGER shell_operator_on_user_delete; PRAGMA user_version = 20;")
+        .unwrap();
+    store.migrate().unwrap();
+    assert_eq!(store.get_schema_version().unwrap(), SCHEMA_VERSION);
+    store
         .revoke_operator(&key, first.generation, "operator")
         .unwrap();
+    let pending = shell_operator_test_proof(&store, &key, "operator");
+    store
+        .conn
+        .lock()
+        .unwrap()
+        .execute("DELETE FROM users WHERE user_id = 'requester'", [])
+        .unwrap();
+    store
+        .create_user("requester", "New requester", UserRole::Member)
+        .unwrap();
+    assert_eq!(store.enroll_operator(pending), Err(BindingError::Stale));
 }
 
 #[test]

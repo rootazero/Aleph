@@ -9,13 +9,12 @@ use nsh_engine::HostChannel;
 use nsh_platform_macos::objc2::rc::Retained;
 use nsh_platform_macos::objc2::MainThreadMarker;
 use nsh_platform_macos::objc2_app_kit::NSView;
-use nsh_platform_macos::{
-    AppOptions, AppView, Bundle, ComponentContext, Components, NativeComponent,
-};
+pub(super) use nsh_platform_macos::AppView;
+use nsh_platform_macos::{AppOptions, Bundle, ComponentContext, Components, NativeComponent};
 use serde_json::{json, Value};
 
 use super::{
-    parse_font_scale, target, Claim, BUNDLE, CAPABILITIES, FONT_SCALE, PANEL_APP_ID, SURFACE,
+    finish_font_call, target, Claim, BUNDLE, CAPABILITIES, FONT_SCALE, PANEL_APP_ID, SURFACE,
     SURFACE_HOST, SURFACE_NUMBER, SURFACE_VISIBLE,
 };
 use crate::panel_host;
@@ -111,7 +110,7 @@ impl PanelSurface {
             move || voice_playback::connection_lost(surface_number),
         ) {
             Ok(host) => {
-                super::bind_local_restart(&host);
+                super::bind_desktop_actions(&host);
                 let context = self.autostart.clone();
                 host.bind_autostart(move |id| context.emit(super::AUTOSTART, id));
                 let host = Rc::new(host);
@@ -143,15 +142,12 @@ impl PanelSurface {
     }
 }
 
-/// `aleph.fontScale(scale)`: a factor of the system's text size (0.5 to 3),
-/// or `null` to follow the system again. The answer does not wait for the
-/// main thread; a change for a surface that went away in between is dropped,
-/// even when a new surface took its place.
+pub(super) fn family_available(_view: &AppView, _family: &str) -> Option<bool> {
+    // AppView accepts a theme but does not report the face Core Text resolved.
+    None
+}
+
 fn handle_font_scale(surface_number: u64, call: nsh_engine::HostCall) {
-    let scale = match parse_font_scale(call.data()) {
-        Ok(scale) => scale,
-        Err(message) => return call.reject(message),
-    };
     dispatch2::DispatchQueue::main().exec_async(move || {
         let view = SURFACE_VIEW.with(|surface| {
             let (live_number, view) = &*surface.borrow();
@@ -159,11 +155,8 @@ fn handle_font_scale(surface_number: u64, call: nsh_engine::HostCall) {
                 .then(|| view.upgrade())
                 .flatten()
         });
-        if let Some(view) = view {
-            view.set_font_scale(scale);
-        }
+        finish_font_call(view.as_deref(), call);
     });
-    call.resolve(Value::Null);
 }
 
 /// Drops the IPC host and the player before stopping the app and releasing

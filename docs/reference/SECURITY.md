@@ -225,11 +225,17 @@ Shell 沿用全局、Agent、Channel 三层权限。受控输入另外检查原�
 
 Shell follows the Global, Agent and Channel policy merge. Controlled input also checks the original connection, account, session, workspace and capability generation. The route stays hidden when channel authority cannot be revalidated at commit. Native consent cannot override a Core denial.
 
+**账户与通道授权 / Account and channel authority**
+
+安全库 v21 在删除账户的同一事务中注销关联的操作员绑定并轮换登记挑战代次。v22 在创建账户、修改角色或改变启用状态时更新 `users.authority_nonce`；恢复原角色或用同一 ID 重建账户都无法恢复旧请求。配对 Panel 与关联账户的通道收据均复核此值。仅修改显示名称不影响执行权限。
+
+Schema 21 retires affected bindings and rotates the enrollment epoch in the account deletion transaction. Schema 22 assigns a fresh `users.authority_nonce` on creation and on role or status changes. Both paired Panel and linked channel requests check the captured revision. Restoring the previous role or reusing the account ID cannot revive an old request. A display name edit preserves the revision.
+
 **本机操作员绑定 / Local operator binding**
 
-Core 安全库（版本 20）按安装公钥指纹、请求人和用途登记操作员。登记与主动撤销要求有效的 Core 管理员，且只能撤销自己的绑定。登录用途还限定账户和权限集合。一次性挑战在 60 秒时失效，撤销和角色或状态变更会使待提交的旧证明失效。发起本机提示、交付授权和发布结果前，Core 分别在当前权限及绑定事务内复核操作员。请求取消会传递给本机授权流程。交付后若无法核验，结果为未知，禁止自动重试。当前发行宿主没有登记入口，三个原生动作均隐藏。
+Core 安全库（版本 22）按安装公钥指纹、请求人和用途登记操作员。登记与主动撤销要求有效的 Core 管理员，且只能撤销自己的绑定。登录用途还限定账户和权限集合。登记、查询和撤销使用不同的签名动作，撤销还须匹配原绑定代次。一次性挑战在 60 秒时失效，撤销和角色或状态变更会使待提交的旧证明失效。发起本机提示、交付授权和发布结果前，Core 分别在当前权限及绑定事务内复核操作员。请求取消会传递给本机授权流程。交付后若无法核验，结果为未知，禁止自动重试。当前发行宿主没有登记入口，三个原生动作均隐藏。
 
-The Core store (schema 20) binds an installation key, requester and purpose to one operator. Enrollment and explicit revocation require an active Core administrator. Only the original operator can revoke a binding. Login also fixes the account and scopes. A challenge expires at 60 seconds. Revocation or a role or status change invalidates outstanding proofs. Core revalidates the operator and binding under live permissions before prompting, releasing authorization or publishing a result. Request cancellation propagates to local consent. An unverifiable outcome after release requires an independent check before any retry. The bundled host has no enrollment entry point. See [desktop authorization](DESKTOP_BRIDGE.md#shell-本机授权--native-shell-authorization).
+The Core store (schema 22) binds an installation key, requester and purpose to one operator. Enrollment and explicit revocation require an active Core administrator. Only the original operator can revoke a binding. Login also fixes the account and scopes. Enrollment, inspection and revocation use distinct signed actions. Revocation also identifies the exact binding generation. A challenge expires at 60 seconds. Revocation or a role or status change invalidates outstanding proofs. Core revalidates the operator and binding under live permissions before prompting, releasing authorization or publishing a result. Request cancellation propagates to local consent. An unverifiable outcome after release requires an independent check before any retry. The bundled host has no enrollment entry point. See [desktop authorization](DESKTOP_BRIDGE.md#shell-本机授权--native-shell-authorization).
 
 **Location**: `src/config/types/policies/exec_tier.rs` (rules + the single
 precedence composition point), `src/tools/scoped/` (enforcement),

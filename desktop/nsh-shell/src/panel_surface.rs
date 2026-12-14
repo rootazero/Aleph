@@ -50,6 +50,12 @@ const FONT_SCALE_RANGE: std::ops::RangeInclusive<f64> = 0.5..=3.0;
 const FONT_SCALE_ERROR: &str = "font scale must be a number from 0.5 to 3";
 
 static LOCAL_SOCKET: OnceLock<Option<OsString>> = OnceLock::new();
+static UPDATES: OnceLock<panel_host::UpdateBridge> = OnceLock::new();
+
+pub(crate) fn install_update_bridge(bridge: panel_host::UpdateBridge) {
+    let _ = UPDATES.set(bridge);
+}
+
 #[cfg(all(
     feature = "embedded-core",
     any(target_os = "linux", target_os = "macos")
@@ -64,7 +70,8 @@ pub(crate) fn install_local_service(service: crate::local_service::LocalService)
     let _ = LOCAL_RESTART.set(crate::local_restart::LocalRestart::new(service));
 }
 
-fn bind_local_restart(host: &panel_host::Handle) {
+fn bind_desktop_actions(host: &panel_host::Handle) {
+    host.bind_updates(UPDATES.get().cloned());
     #[cfg(all(
         feature = "embedded-core",
         any(target_os = "linux", target_os = "macos")
@@ -316,6 +323,27 @@ fn target(name: &str, value: Option<&Value>) -> Option<panel_host::Target> {
     ))
 }
 
+// MessageBody uses nsh-base 0.8 TextView, whose BODY_SIZE is 15 logical points.
+const CHAT_BODY_POINTS: f32 = 15.0;
+const FONT_REQUEST_ERROR: &str = "expected font factor, family and points, with null for defaults";
+
+// Only acknowledge changes on the UI thread, after checking the surface generation.
+fn finish_font_call(view: Option<&platform::AppView>, call: nsh_engine::HostCall) {
+    let Some(view) = view else {
+        return call.reject("panel surface is no longer available");
+    };
+    let result = apply_font_request(
+        call.data(),
+        |factor| view.set_font_scale(factor),
+        |theme| view.set_theme_overrides(theme).is_ok(),
+        |family| platform::family_available(view, family),
+    );
+    match result {
+        Ok(reply) => call.resolve(reply),
+        Err(message) => call.reject(message),
+    }
+}
+
 fn parse_font_scale(data: &Value) -> Result<Option<f32>, &'static str> {
     if data.is_null() {
         return Ok(None);
@@ -323,6 +351,77 @@ fn parse_font_scale(data: &Value) -> Result<Option<f32>, &'static str> {
     match data.as_f64() {
         Some(scale) if FONT_SCALE_RANGE.contains(&scale) => Ok(Some(scale as f32)),
         _ => Err(FONT_SCALE_ERROR),
+    }
+}
+
+fn apply_font_request(
+    data: &Value,
+    set_scale: impl FnOnce(Option<f32>),
+    set_theme: impl FnOnce(Option<&str>) -> bool,
+    available: impl FnOnce(&str) -> Option<bool>,
+) -> Result<Value, &'static str> {
+    if !data.is_object() {
+        set_scale(parse_font_scale(data)?);
+        return Ok(Value::Null);
+    }
+    let preset = parse_font_scale(data.get("factor").ok_or(FONT_REQUEST_ERROR)?)?;
+    // NSH accepts any positive scale. Only the legacy factor is bounded to 0.5..=3.
+    let factor = match data.get("points") {
+        Some(Value::Null) => preset,
+        Some(points) if preset.is_none() => match points.as_u64() {
+            Some(n @ 6..=72) => Some(n as f32 / CHAT_BODY_POINTS),
+            _ => return Err("font size must be 6 to 72 whole points"),
+        },
+        _ => return Err(FONT_REQUEST_ERROR),
+    };
+    let family = match data.get("family") {
+        Some(Value::Null) => None,
+        Some(Value::String(name))
+            if !name.trim().is_empty()
+                && !name.contains([',', '"', '\''])
+                && !name.contains(char::is_control) =>
+        {
+            Some(name.trim())
+        }
+        _ => return Err(FONT_REQUEST_ERROR),
+    };
+
+    let family = apply_font_family(family, set_theme, available);
+    set_scale(factor);
+    Ok(json!({
+        "factor": factor,
+        "family": family,
+        "size": if factor.is_some() { "applied" } else { "inherited" },
+    }))
+}
+
+fn apply_font_family(
+    family: Option<&str>,
+    set_theme: impl FnOnce(Option<&str>) -> bool,
+    available: impl FnOnce(&str) -> Option<bool>,
+) -> &'static str {
+    // Host tokens overlay the app's palette. None removes only the host overrides.
+    let (theme, status) = match family {
+        None => (None, "inherited"),
+        Some(name) => {
+            let file = json!({"cssVars": {"theme": {"font-sans": name}}}).to_string();
+            // NSH silently drops CSS generic names. Never report them as applied.
+            let supported = nsh_base::theme_overrides(&file)
+                .is_ok_and(|tokens| tokens.font("font-sans").is_some());
+            if !supported {
+                return "unsupported";
+            }
+            match available(name) {
+                Some(false) => (None, "missing"),
+                Some(true) => (Some(file), "applied"),
+                None => (Some(file), "unverified"),
+            }
+        }
+    };
+    if set_theme(theme.as_deref()) {
+        status
+    } else {
+        "unsupported"
     }
 }
 
@@ -444,6 +543,128 @@ mod tests {
         assert!(Claim::acquire().is_none());
         drop(first);
         assert!(Claim::acquire().is_some());
+    }
+
+    #[test]
+    fn legacy_font_scale_leaves_the_family_alone() {
+        for (input, factor) in [(json!(1.25), Some(1.25)), (Value::Null, None)] {
+            let mut applied = None;
+            let response = apply_font_request(
+                &input,
+                |scale| applied = Some(scale),
+                |_| panic!("legacy calls do not touch the theme"),
+                |_| unreachable!(),
+            );
+            assert_eq!(response, Ok(Value::Null));
+            assert_eq!(applied, Some(factor));
+        }
+    }
+
+    #[test]
+    fn fixed_points_scale_the_chat_body_and_override_only_the_sans_token() {
+        for points in [6, 15, 72] {
+            let mut applied = None;
+            let mut theme = None;
+            let reply = apply_font_request(
+                &json!({"factor": null, "family": "思源 黑体", "points": points}),
+                |scale| applied = scale,
+                |file| {
+                    theme = Some(nsh_base::theme_overrides(file.unwrap()).unwrap());
+                    true
+                },
+                |family| Some(family == "思源 黑体"),
+            )
+            .unwrap();
+            let theme = theme.unwrap();
+            assert_eq!(theme.font("font-sans").unwrap().as_ref(), "思源 黑体");
+            assert_eq!(theme.fonts().count(), 1);
+            assert_eq!(theme.colors().count(), 0);
+            assert_eq!(applied.unwrap() * 15.0, points as f32);
+            assert_eq!(
+                reply,
+                json!({"factor": applied, "family": "applied", "size": "applied"})
+            );
+        }
+    }
+
+    #[test]
+    fn family_fallback_reset_and_unknown_availability_have_distinct_replies() {
+        for (family, available, status, override_set) in [
+            (Some("Inter"), None, "unverified", true),
+            (Some("Absent"), Some(false), "missing", false),
+            (None, None, "inherited", false),
+        ] {
+            let mut theme_set = None;
+            let reply = apply_font_request(
+                &json!({"factor": null, "family": family, "points": null}),
+                |factor| assert_eq!(factor, None),
+                |theme| {
+                    theme_set = Some(theme.is_some());
+                    true
+                },
+                |_| available,
+            );
+            assert_eq!(theme_set, Some(override_set));
+            assert_eq!(
+                reply,
+                Ok(json!({"factor": null, "family": status, "size": "inherited"}))
+            );
+        }
+    }
+
+    #[test]
+    fn ignored_theme_token_preserves_the_previous_override() {
+        let reply = apply_font_request(
+            &json!({"factor": null, "family": "system-ui", "points": null}),
+            |factor| assert_eq!(factor, None),
+            |_| panic!("must preserve the existing override"),
+            |_| unreachable!(),
+        );
+        assert_eq!(
+            reply,
+            Ok(json!({"factor": null, "family": "unsupported", "size": "inherited"}))
+        );
+    }
+
+    #[test]
+    fn rejected_family_override_still_applies_the_scale_preset() {
+        let reply = apply_font_request(
+            &json!({"factor": 1.25, "family": "Inter", "points": null}),
+            |factor| assert_eq!(factor, Some(1.25)),
+            |_| false,
+            |_| Some(true),
+        );
+        assert_eq!(
+            reply,
+            Ok(json!({"factor": 1.25, "family": "unsupported", "size": "applied"}))
+        );
+    }
+
+    #[test]
+    fn invalid_font_requests_never_change_the_view() {
+        for bad in [
+            json!({}),
+            json!({"factor": 1, "family": null, "points": 13}),
+            json!({"factor": 3.01, "family": null, "points": null}),
+            json!({"factor": null, "family": false, "points": null}),
+            json!({"factor": null, "family": "A,B", "points": null}),
+            json!({"factor": null, "family": "A\nB", "points": null}),
+            json!({"factor": null, "family": "", "points": null}),
+            json!({"factor": null, "family": null, "points": 5}),
+            json!({"factor": null, "family": null, "points": 73}),
+            json!({"factor": null, "family": null, "points": 12.5}),
+        ] {
+            assert!(
+                apply_font_request(
+                    &bad,
+                    |_| unreachable!(),
+                    |_| unreachable!(),
+                    |_| unreachable!()
+                )
+                .is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

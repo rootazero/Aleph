@@ -74,6 +74,9 @@ export type Appearance = {
   dark: DarkAltitude;
   translucency: Translucency;
   fontScale: FontScale;
+  fontScaleExplicit?: boolean;
+  fontFamily?: string | null;
+  fontSize?: number | null;
   roundness: Roundness;
   density: Density;
   pixelCompanion: "on" | "off";
@@ -106,12 +109,15 @@ export const DENSITY_CLASSES: Record<Density, { row: string; gap: string }> = {
   spacious: { row: "px-3 py-2", gap: "gap-2" },
 };
 
-/** The stored preferences text, or `null` when there is none or it cannot be read. */
-export async function loadStored(): Promise<string | null> {
+/** Absence is safe to migrate. A failed read must not seed defaults. */
+export async function loadStored(): Promise<string | null | undefined> {
   try {
     const stored = await Storage.getItem(PREFS_KEY);
     if (stored != null || platform.os !== "web" || !host.available()) return stored ?? null;
-    const legacy = await host.call("aleph.legacyBrowserPrefs", null);
+    const legacy = await host.call("aleph.legacyBrowserPrefs", null).catch(error => {
+      if (String(error).includes('handles no "aleph.legacyBrowserPrefs"')) return null;
+      throw error;
+    });
     if (!legacy || typeof legacy !== "object" || !Object.values(legacy).some((value) => typeof value === "string")) {
       return null;
     }
@@ -122,7 +128,7 @@ export async function loadStored(): Promise<string | null> {
     await persistPrefs(imported);
     return imported;
   } catch {
-    return null;
+    return undefined;
   }
 }
 
@@ -149,19 +155,40 @@ export function persistPrefs(stored: string): Promise<boolean> {
   return write;
 }
 
-/**
- * Apply colours, corners and light/dark to this app, and hand the text size
- * to the host. The answer says whether the host could apply the text size.
- */
-export async function applyPrefs(prefs: Prefs): Promise<{ fontScale: "applied" | "unsupported" }> {
-  setTheme(prefs.theme);
+export type FontResult = {
+  factor: number | null;
+  size: "applied" | "inherited" | "unsupported";
+  family: "applied" | "missing" | "inherited" | "unverified" | "unsupported";
+};
+
+/** A host reply describes rendering, independently of whether the edit was saved. */
+export async function applyPrefs(prefs: Prefs): Promise<FontResult> {
+  const family = prefs.appearance.fontFamily;
+  const points = prefs.appearance.fontSize;
+  // Native hosts check the face before applying a token override. On the web
+  // the theme itself supplies the face to NSH's text measurement engine.
+  if (family && platform.os !== "web") {
+    const theme = JSON.parse(JSON.stringify(prefs.theme));
+    delete theme.cssVars.theme["font-sans"];
+    setTheme(theme);
+  } else setTheme(prefs.theme);
   setColorScheme(prefs.appearance.scheme);
   backdrop.set(prefs.appearance.translucency !== "solid" && backdropBlurred() ? PANE_BLUR : null);
-  if (!host.available()) return { fontScale: "unsupported" };
+  const unsupported: FontResult = { factor: null, size: "unsupported", family: "unsupported" };
+  if (!host.available()) return unsupported;
   try {
-    await host.call("aleph.fontScale", prefs.fontFactor);
-    return { fontScale: "applied" };
+    const factor = prefs.fontFactor;
+    const request = { factor, family: family ?? null, points: points ?? null };
+    const result = await host.call("aleph.fontScale", request).catch(error => {
+      if (!family && !points && String(error).includes("font scale must be a number")) return null;
+      throw error;
+    }) as FontResult | null;
+    if (result && typeof result.size === "string") return result;
+    if (family || points) return unsupported;
+    // Hosts supporting only the original numeric scale protocol.
+    await host.call("aleph.fontScale", factor);
+    return { factor, family: "inherited", size: factor == null ? "inherited" : "applied" };
   } catch {
-    return { fontScale: "unsupported" };
+    return unsupported;
   }
 }

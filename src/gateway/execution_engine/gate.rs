@@ -282,6 +282,11 @@ where
             // stamp, which is `personal:<speaker>` for a channel turn, and the
             // gateway's own claim — and admission runs before `request_scope`
             // can reconcile them.
+            // A restricted completion must pass fresh admission. Steering or interrupting
+            // a sibling here would skip the source guard at registration.
+            if crate::event::global_bus::delivery_requires_source() {
+                return Err(ExecutionError::AgentBusy(agent.id().to_string()));
+            }
             let declared = super::BusyInputMode::from_metadata(&request.metadata);
             let busy_mode = match sibling.as_ref() {
                 // The room question has one answer in the process
@@ -494,27 +499,30 @@ where
             if let Some(cancellation) = chat_cancellation {
                 cancellation.check()?;
             }
-            let admitted_at = std::time::Instant::now();
-            if owned_worktree {
-                slot.owned_registration = Some((Arc::clone(&self.active_runs), admitted_at));
-            }
-            runs.insert(
-                run_id.to_string(),
-                ActiveRun {
-                    request: snapshot,
-                    owned_worktree,
-                    state: RunState::Running,
-                    started_at: chrono::Utc::now(),
-                    admitted_at,
-                    completed_at: None,
-                    steps_completed: 0,
-                    current_tool: None,
-                    cancel_tx: Some(cancel_tx),
-                    cancel_token: cancel_token.clone(),
-                    seq_counter: crate::sync_primitives::AtomicU64::new(0),
-                    chunk_counter: crate::sync_primitives::AtomicU32::new(0),
-                },
-            );
+            crate::event::global_bus::with_delivery_guard(|| {
+                let admitted_at = std::time::Instant::now();
+                if owned_worktree {
+                    slot.owned_registration = Some((Arc::clone(&self.active_runs), admitted_at));
+                }
+                runs.insert(
+                    run_id.to_string(),
+                    ActiveRun {
+                        request: snapshot,
+                        owned_worktree,
+                        state: RunState::Running,
+                        started_at: chrono::Utc::now(),
+                        admitted_at,
+                        completed_at: None,
+                        steps_completed: 0,
+                        current_tool: None,
+                        cancel_tx: Some(cancel_tx),
+                        cancel_token: cancel_token.clone(),
+                        seq_counter: crate::sync_primitives::AtomicU64::new(0),
+                        chunk_counter: crate::sync_primitives::AtomicU32::new(0),
+                    },
+                );
+            })
+            .ok_or(ExecutionError::Cancelled)?;
         }
 
         // Acquire a run-lifetime concurrency permit — try non-blocking first;
@@ -561,9 +569,11 @@ where
             }
         }
         if cancel_token.is_cancelled()
-            || !self
-                .session_run_registry
-                .mark_running(&request.session_key, run_id)
+            || !crate::event::global_bus::with_delivery_guard(|| {
+                self.session_run_registry
+                    .mark_running(&request.session_key, run_id)
+            })
+            .unwrap_or(false)
         {
             self.active_runs.write().await.remove(run_id);
             return Err(ExecutionError::Cancelled);

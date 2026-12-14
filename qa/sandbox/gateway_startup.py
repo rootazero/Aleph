@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import os
 from pathlib import Path
 from statistics import median
 import sys
@@ -16,6 +17,15 @@ from graph_provider_lifecycle import Gateway, HOST, Model, configure, connect, p
 
 
 RESOURCE = "aleph/resources/sandbox"
+
+
+def configure_shell(root, port, model_port):
+    config, env = configure(root, port, model_port)
+    # Runtime discovery must not start a toolchain download in a disposable HOME.
+    env["RUSTUP_AUTO_INSTALL"] = "0"
+    if os.name != "nt":
+        env["PATH"] = "/bin:/usr/bin:/usr/sbin:/sbin"
+    return config, env
 
 
 async def discover(rpc):

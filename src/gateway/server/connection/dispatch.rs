@@ -141,8 +141,7 @@ pub(crate) struct PairedShellOrigin {
     store: Arc<crate::gateway::security::SecurityStore>,
     token_id: String,
     device_id: String,
-    user_id: String,
-    role: crate::gateway::security::store::UserRole,
+    user: crate::gateway::security::store::ActiveUser,
 }
 
 pub(crate) struct PairedShellGuard<'a> {
@@ -179,9 +178,9 @@ impl PairedShellGuard<'_> {
 impl PairedShellOrigin {
     fn matches_live_connection(&self, state: &ConnectionState) -> bool {
         !state.first_message
-            && state.caller_role == self.role.wire_role()
-            && state.verified_user.as_deref() == Some(&self.user_id)
-            && state.caller_user.as_deref() == Some(&self.user_id)
+            && state.caller_role == self.user.role.wire_role()
+            && state.verified_user.as_deref() == Some(&self.user.id)
+            && state.caller_user.as_deref() == Some(&self.user.id)
             && state.device_id.as_deref() == Some(&self.device_id)
             && state.verified_device_token_id.as_deref() == Some(&self.token_id)
     }
@@ -193,9 +192,10 @@ impl PairedShellOrigin {
             return false;
         };
         self.matches_live_connection(state)
+            && self.store.capture_active_user(&self.user.id).as_ref() == Some(&self.user)
             && matches!(
                 self.store.active_device_principal(&self.token_id, &self.device_id),
-                Ok(Some((user, role))) if user == self.user_id && role.wire_role() == state.caller_role
+                Ok(Some((user, role))) if user == self.user.id && role.wire_role() == state.caller_role
             )
     }
 
@@ -205,12 +205,11 @@ impl PairedShellOrigin {
             && self.conn_id == current.conn_id
             && self.token_id == current.token_id
             && self.device_id == current.device_id
-            && self.user_id == current.user_id
-            && self.role == current.role
+            && self.user == current.user
     }
 
     pub(crate) fn user_id(&self) -> &str {
-        &self.user_id
+        &self.user.id
     }
 
     pub(crate) fn try_effect_guard(
@@ -231,7 +230,12 @@ impl PairedShellOrigin {
         // Device revocation already orders its two authorities this way.
         let account = self
             .store
-            .try_shell_account_guard(&self.token_id, &self.device_id, &self.user_id, self.role)
+            .try_shell_account_guard(
+                &self.token_id,
+                &self.device_id,
+                &self.user.id,
+                self.user.role,
+            )
             .map_err(|error| match error.sqlite_error_code() {
                 Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
                     ShellEffectDenied::Busy
@@ -239,6 +243,9 @@ impl PairedShellOrigin {
                 _ => ShellEffectDenied::Stale,
             })?
             .ok_or(ShellEffectDenied::Stale)?;
+        if !account.matches_authority(&self.user) {
+            return Err(ShellEffectDenied::Stale);
+        }
         Ok(PairedShellGuard {
             account,
             _connection: connection,
@@ -334,15 +341,23 @@ impl DispatchPeer {
         {
             return None;
         }
+        let disconnected = state.disconnected.child_token();
+        let token_id = state.verified_device_token_id.clone()?;
+        let device_id = state.device_id.clone()?;
+        let user_id = user_id.clone();
+        drop(table);
+        let user = store.capture_active_user(&user_id)?;
+        if user.role != role || disconnected.is_cancelled() {
+            return None;
+        }
         Some(PairedShellOrigin {
-            disconnected: state.disconnected.child_token(),
+            disconnected,
             connections: self.connections.clone(),
             conn_id: self.conn_id.clone(),
             store,
-            token_id: state.verified_device_token_id.clone()?,
-            device_id: state.device_id.clone()?,
-            user_id: user_id.clone(),
-            role,
+            token_id,
+            device_id,
+            user,
         })
     }
 
@@ -787,12 +802,12 @@ pub(super) async fn dispatch_for_peer(
         };
 
         let principal = peer.paired_shell_origin(start).await.and_then(|origin| {
-            (origin.role == crate::gateway::security::store::UserRole::Admin).then(|| {
+            (origin.user.role == crate::gateway::security::store::UserRole::Admin).then(|| {
                 PairedDesktopPrincipal {
                     store: origin.store,
                     token_id: origin.token_id,
                     device_id: origin.device_id,
-                    user_id: origin.user_id,
+                    user_id: origin.user.id,
                     connection_id: origin.conn_id,
                 }
             })

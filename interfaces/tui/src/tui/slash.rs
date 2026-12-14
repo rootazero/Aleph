@@ -128,6 +128,8 @@ pub enum LocalCommand {
     /// Show the measured layout of the last prompt this session sent
     /// (`context.breakdown`, reconciled against the live gauge).
     Context,
+    /// Original single-line input for the shared appearance parser.
+    Config(String),
     /// Switch the colour preset. `None` prints the current one plus the
     /// choices — the `/tools` convention, and the reason an unknown name is
     /// carried through as `Some` rather than silently becoming the default:
@@ -292,6 +294,7 @@ const LOCAL_COMMAND_CATALOG: &[(&str, &str)] = &[
         "/tool-output",
         "Inspect tool output (/tool-output <tool_call_id>)",
     ),
+    ("/config", "Show or change local font and theme settings"),
     (
         "/theme",
         "Themes: amber|tide|jade|iris|paper; list, reload, or a community name",
@@ -337,6 +340,13 @@ pub fn parse_input(input: &str) -> ParsedInput {
         Some((cmd, args)) => (cmd, args.trim()),
         None => (trimmed, ""),
     };
+
+    // Match the shared parser's exact word before case folding. Check the
+    // original text so a leading or trailing line break cannot turn a paste
+    // into a settings change.
+    if cmd == "/config" && !input.contains(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}']) {
+        return ParsedInput::Local(LocalCommand::Config(input.to_owned()));
+    }
 
     // Normalize command to lowercase
     let cmd_lower = cmd.to_lowercase();
@@ -459,6 +469,34 @@ pub fn local_commands() -> &'static [(&'static str, &'static str)] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appearance_config_only_matches_the_complete_single_line_word() {
+        for input in ["/config", "  /config bogus  ", "/config\tfont tui"] {
+            assert_eq!(
+                parse_input(input),
+                ParsedInput::Local(LocalCommand::Config(input.into()))
+            );
+        }
+        for input in [
+            "/configuration",
+            "/config-ops",
+            "/CONFIG",
+            "explain /config",
+            "```\n/config\n```",
+            "\r/config",
+            "/config\n",
+            "/config theme tui\njade",
+            "/config\u{85}font tui",
+            "/config\u{2028}font tui",
+            "/config\u{2029}font tui",
+        ] {
+            assert!(
+                !matches!(parse_input(input), ParsedInput::Local(_)),
+                "{input:?}"
+            );
+        }
+    }
 
     #[test]
     fn diff_mode_is_a_local_command() {

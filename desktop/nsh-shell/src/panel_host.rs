@@ -16,10 +16,11 @@
 //! - event `aleph.event` `{ topic, data }`: a live Gateway event (negotiated
 //!   `live_events`), or the host's own `connection.stale` when the client
 //!   dropped frames — the Panel then refetches instead of trusting its view
-//! - `aleph.autostart.status` and `aleph.autostart.set` are local desktop calls
+//! - `aleph.autostart.status` and `aleph.autostart.set` return `AutostartStatus` for this app's login item.
 //! - `aleph.localRestartStatus` and `aleph.localRestart` take null arguments;
-//!   `aleph.localRestart.changed` carries the same native restart status
-//!   that return `AutostartStatus` for this app's login item.
+//!   `aleph.localRestart.changed` carries the same native restart status.
+//! - `aleph.updateStatus(null)`, `aleph.updateInstall({revision})` and
+//!   `aleph.update.changed` carry the local app's update status.
 //!
 //! Local uses Desktop IPC when supported. Remote authorizes a token over the
 //! Gateway WebSocket and uses NSH Storage for persistence.
@@ -37,9 +38,10 @@ use aleph_protocol::StreamEvent;
 use nsh_engine::{HostCall, HostChannel};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
+mod appearance;
 pub(crate) mod artifact_save;
 mod layout_storage;
 mod remote;
@@ -58,9 +60,12 @@ const ENDPOINT: &str = "desktop-ipc";
 
 const VOICE_AVAILABILITY: &str = "aleph.voice.availability";
 const VOICE_VISIBILITY: &str = "aleph.voice.visibility";
+const UPDATE_STATUS: &str = "aleph.updateStatus";
+const UPDATE_INSTALL: &str = "aleph.updateInstall";
 const AUTOSTART_STATUS: &str = "aleph.autostart.status";
 const AUTOSTART_SET: &str = "aleph.autostart.set";
 const FUNCTIONS: &[&str] = &[
+    appearance::METHOD,
     "aleph.rpc",
     "aleph.pair",
     "aleph.connect",
@@ -182,6 +187,7 @@ struct Shared {
     turn: tokio::sync::Mutex<()>,
     voice_slots: VoiceSlots,
     ordinary_slots: Arc<Semaphore>,
+    appearance_watch: std::sync::OnceLock<shared_ui_logic::prefs::store::Subscription>,
     artifact_binding: Uuid,
     autostart: crate::autostart::Reader,
     autostart_call: Mutex<Option<AutostartCall>>,
@@ -286,6 +292,7 @@ impl Handle {
             turn: tokio::sync::Mutex::new(()),
             voice_slots: VoiceSlots::default(),
             ordinary_slots: Arc::new(Semaphore::new(ORDINARY_RPC_SLOTS)),
+            appearance_watch: std::sync::OnceLock::new(),
             artifact_binding: Uuid::new_v4(),
             autostart: crate::autostart::Reader::new(None),
             autostart_call: Mutex::new(None),
@@ -308,7 +315,101 @@ impl Handle {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct UpdateBridge {
+    status: watch::Receiver<Value>,
+    requests: mpsc::Sender<UpdateRequest>,
+}
+
+impl UpdateBridge {
+    pub(crate) fn channel() -> (Self, watch::Sender<Value>, mpsc::Receiver<UpdateRequest>) {
+        let (publish, status) = watch::channel(crate::update::offer::Offers::default().status());
+        let (requests, commands) = mpsc::channel(1);
+        (Self { status, requests }, publish, commands)
+    }
+}
+
+pub(crate) struct UpdateRequest {
+    revision: u32,
+    host: Weak<Shared>,
+    call: HostCall,
+}
+
+impl UpdateRequest {
+    pub(crate) fn apply(self, install: impl FnOnce(u32) -> Option<Value>) {
+        if self.call.sender().is_closed()
+            || !self.host.upgrade().is_some_and(|host| !host.link().closed)
+        {
+            self.call.reject("The Panel host has stopped");
+        } else if let Some(status) = install(self.revision) {
+            self.call.resolve(status);
+        } else {
+            self.call.reject("The update offer is no longer available");
+        }
+    }
+}
+
 impl Handle {
+    pub(crate) fn bind_updates(&self, bridge: Option<UpdateBridge>) {
+        let status = bridge.as_ref().map(|bridge| bridge.status.clone());
+        let host = Arc::downgrade(&self.shared);
+        self.shared.host.handle(UPDATE_STATUS, move |call| {
+            if !host.upgrade().is_some_and(|host| !host.link().closed) {
+                call.reject("The Panel host has stopped");
+            } else if !call.data().is_null() {
+                call.reject("Update status takes no parameters");
+            } else {
+                call.resolve(match &status {
+                    Some(status) => status.borrow().clone(),
+                    None => crate::update::offer::Offers::default().status(),
+                });
+            }
+        });
+        let Some(UpdateBridge {
+            mut status,
+            requests,
+        }) = bridge
+        else {
+            self.shared
+                .host
+                .handle(UPDATE_INSTALL, |call| call.reject("No desktop updater"));
+            return;
+        };
+        let host = Arc::downgrade(&self.shared);
+        self.shared.host.handle(UPDATE_INSTALL, move |call| {
+            let Some(revision) = call
+                .data()
+                .as_object()
+                .filter(|data| data.len() == 1)
+                .and_then(|data| data.get("revision")?.as_u64())
+                .and_then(|value| u32::try_from(value).ok())
+            else {
+                return call.reject("Expected an update revision");
+            };
+            if call.is_post() {
+                return;
+            }
+            if let Err(error) = requests.try_send(UpdateRequest {
+                revision,
+                host: host.clone(),
+                call,
+            }) {
+                error
+                    .into_inner()
+                    .call
+                    .reject("The desktop updater is unavailable or busy");
+            }
+        });
+        let host = Arc::downgrade(&self.shared);
+        self.shared.runtime.spawn(async move {
+            while status.changed().await.is_ok() {
+                let Some(host) = host.upgrade() else { return };
+                let value = status.borrow_and_update().clone();
+                let _ = host.host.send("aleph.update.changed", value);
+            }
+        });
+    }
+
     pub(crate) fn bind_unavailable_local_restart(&self) {
         self.shared.host.handle("aleph.localRestartStatus", |call| {
             if !call.data().is_null() {
@@ -513,6 +614,8 @@ impl Drop for Handle {
         for name in FUNCTIONS.iter().copied().chain([
             AUTOSTART_STATUS,
             AUTOSTART_SET,
+            UPDATE_STATUS,
+            UPDATE_INSTALL,
             "aleph.localRestartStatus",
             "aleph.localRestart",
         ]) {
@@ -544,6 +647,7 @@ impl Shared {
 
     fn dispatch(self: Arc<Self>, mut call: HostCall) {
         match call.name() {
+            appearance::METHOD => appearance::dispatch(&self, call),
             artifact_save::BINDING_METHOD => {
                 call.resolve(json!(self.artifact_binding.to_string()));
             }
@@ -1097,6 +1201,166 @@ mod voice_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use nsh_core::prelude::{
+        component, host_call, host_post, on_host_event, spawn, view, IntoElement,
+    };
+
+    #[component]
+    fn UpdateProbe() -> impl IntoElement {
+        on_host_event("aleph.update.changed", |value: &Value| {
+            host_post("test.result", json!({"event": value}));
+        });
+        on_host_event("test.request", |value: &Value| {
+            let request = value.clone();
+            spawn(async move {
+                let result = host_call(request[0].as_str().unwrap(), request[1].clone()).await;
+                host_post("test.result", result.unwrap_or(json!("rejected")));
+            });
+        });
+        view()
+    }
+
+    struct NoWindow;
+    impl nsh_engine::MountSink for NoWindow {
+        fn submit(&self, _: nsh_core::MountBatch) {}
+    }
+
+    fn start_update_probe(
+        target: Target,
+        bridge: Option<UpdateBridge>,
+    ) -> (Handle, nsh_engine::Engine, std::sync::mpsc::Receiver<Value>) {
+        let channel = HostChannel::default();
+        let host =
+            Handle::start(channel.clone(), target, true, false, Arc::default(), || {}).unwrap();
+        host.bind_updates(bridge);
+        let (tx, rx) = std::sync::mpsc::channel();
+        channel.handle("test.result", move |call| {
+            let _ = tx.send(call.data().clone());
+        });
+        let root = nsh_core::element::Root::of::<UpdateProbe>().capabilities_json(
+            r#"{"host":["aleph.updateStatus","aleph.updateInstall","test.result"]}"#,
+        );
+        let config = nsh_engine::EngineConfig {
+            host: channel,
+            ..nsh_engine::EngineConfig::new(nsh_engine::App::Rust(root))
+        };
+        let engine =
+            nsh_engine::Engine::start(config, || nsh_core::ApproxTextEngine, NoWindow).unwrap();
+        (host, engine, rx)
+    }
+
+    #[test]
+    fn update_bridge_is_idle_without_an_updater() {
+        let (host, _engine, results) = start_update_probe(Target::Unavailable("offline"), None);
+        host.shared
+            .host
+            .send("test.request", json!(["aleph.updateStatus", null]))
+            .unwrap();
+        assert_eq!(
+            results.recv_timeout(Duration::from_secs(5)).unwrap(),
+            json!({"state":"idle","revision":0})
+        );
+        host.shared
+            .host
+            .send(
+                "test.request",
+                json!(["aleph.updateInstall",{"revision":0}]),
+            )
+            .unwrap();
+        assert_eq!(
+            results.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "rejected"
+        );
+    }
+
+    #[test]
+    fn update_bridge_rejects_overflow_and_discards_requests_from_a_closed_view() {
+        let (bridge, _publish, mut requests) = UpdateBridge::channel();
+        let (host, engine, results) =
+            start_update_probe(Target::Unavailable("offline"), Some(bridge));
+        for _ in 0..2 {
+            host.shared
+                .host
+                .send(
+                    "test.request",
+                    json!(["aleph.updateInstall", {"revision":1}]),
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            results.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "rejected"
+        );
+        let pending = requests.try_recv().unwrap();
+        drop(engine);
+        pending.apply(|_| panic!("a closed view started an install"));
+    }
+
+    #[test]
+    fn update_bridge_waits_for_window_acceptance_on_local_and_remote() {
+        for target in [
+            Target::Local("missing-test.sock".into()),
+            Target::Remote("wss://gw.example/ws".into()),
+        ] {
+            let (bridge, publish, mut requests) = UpdateBridge::channel();
+            let (host, _engine, results) = start_update_probe(target, Some(bridge));
+            let channel = host.shared.host.clone();
+            let call = |name: &str, data: Value| {
+                channel.send("test.request", json!([name, data])).unwrap()
+            };
+            let result = || results.recv_timeout(Duration::from_secs(5)).unwrap();
+            call("aleph.updateStatus", json!({}));
+            assert_eq!(result(), "rejected");
+            for invalid in [
+                json!(null),
+                json!({}),
+                json!([1]),
+                json!({"revision":-1}),
+                json!({"revision":0.5}),
+                json!({"revision":4294967296_u64}),
+                json!({"revision":1,"url":"wrong"}),
+            ] {
+                call("aleph.updateInstall", invalid);
+                assert_eq!(result(), "rejected");
+            }
+            assert!(requests.try_recv().is_err());
+            let mut offers = crate::update::offer::Offers::default();
+            let mut package = nsh_updater::Available::default();
+            package.version = "26.9.2".into();
+            assert!(offers.begin_check(false));
+            offers.checked(Ok(Some(package.clone())));
+            let available = offers.status();
+            publish.send_replace(available.clone());
+            assert_eq!(result(), json!({"event":available}));
+            call("aleph.updateStatus", Value::Null);
+            assert_eq!(result(), available);
+            let mut next_request = || {
+                call("aleph.updateInstall", json!({"revision":1}));
+                host.shared.runtime.block_on(async {
+                    tokio::time::timeout(Duration::from_secs(5), requests.recv())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                })
+            };
+            let request = next_request();
+            assert!(results.try_recv().is_err());
+            let installing = json!({"state":"installing","revision":2,"version":"26.9.2"});
+            request.apply(|revision| {
+                assert_eq!(offers.begin_install(revision).as_deref(), Some(&package));
+                Some(offers.status())
+            });
+            assert_eq!(result(), installing);
+            next_request()
+                .apply(|revision| offers.begin_install(revision).map(|_| offers.status()));
+            assert_eq!(result(), "rejected");
+            let pending = next_request();
+            drop(host);
+            pending.apply(|_| panic!("closed Panel started an install"));
+            assert_eq!(result(), "rejected");
+        }
+    }
 
     #[cfg(all(any(unix, windows), feature = "embedded-core"))]
     #[test]

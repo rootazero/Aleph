@@ -303,6 +303,18 @@ impl GuardianApprovalRequester {
 
 #[async_trait]
 impl ApprovalRequester for GuardianApprovalRequester {
+    async fn request_guarded(
+        &self,
+        action: &ApprovalAction,
+        publication: &dyn crate::sandbox::exec_approval::gate::ApprovalPublication,
+    ) -> ApprovalResponse {
+        // Only the existing human route can synchronously publish a guarded command.
+        if can_fully_judge(action) {
+            return ApprovalOutcome::Unavailable.into();
+        }
+        self.fallback.request_guarded(action, publication).await
+    }
+
     async fn request_approval(&self, action: &ApprovalAction) -> ApprovalResponse {
         // Blind-judge guard: auto-approval is only sound when the judge saw
         // the WHOLE action. The one-line `summary` cannot prove that — it is

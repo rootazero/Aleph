@@ -12,8 +12,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The id of the notification about an update; pressing it installs one
-/// that was offered.
+pub(crate) mod offer;
+
 pub(crate) const NOTIFICATION: &str = "aleph-update";
 
 const FIRST_CHECK: Duration = Duration::from_secs(90);

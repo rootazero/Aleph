@@ -528,10 +528,12 @@ impl<B: ConfinementBackend> ManagedProcess for WindowsManagedProcess<B> {
 
 impl<B: ConfinementBackend> Drop for WindowsManagedProcess<B> {
     fn drop(&mut self) {
-        // Never waited: kill, then reap + confirm + remove off-thread with the
-        // same ordering. A pending task already owns the teardown.
-        if let Some(td) = self.teardown.take() {
+        if self.pending.is_some() || self.teardown.is_some() {
+            // The teardown keeps the job handle open while waiting. Signal the
+            // job even if a dropped wait future has already handed off teardown.
             let _ = self.job.terminate(1);
+        }
+        if let Some(td) = self.teardown.take() {
             std::thread::spawn(move || {
                 let _ = td.run();
             });
@@ -597,7 +599,11 @@ mod tests {
         ManagedLaunchSpec {
             program,
             args: args.iter().map(|s| s.to_string()).collect(),
-            env: HashMap::new(),
+            // Supply the profile path without inheriting the test user's environment.
+            env: HashMap::from([(
+                "LOCALAPPDATA".into(),
+                std::env::var("LOCALAPPDATA").expect("test user local application data path"),
+            )]),
             cwd: cwd.to_path_buf(),
             app_container_capabilities: Vec::new(),
             // No workspace grant: tests must not touch ACLs outside a temp dir.
@@ -605,6 +611,10 @@ mod tests {
             deny_read_globs: Vec::new(),
             max_memory_mb: None,
         }
+    }
+
+    fn sort_spec(cwd: &std::path::Path) -> ManagedLaunchSpec {
+        spec(system32("sort.exe"), &[], cwd)
     }
 
     fn req() -> NetworkRequest {
@@ -700,7 +710,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stdin_eof_and_stdout_flow_through_the_pipes() {
         let dir = tempfile::tempdir().unwrap();
-        let s = spec(system32("sort.exe"), &[], dir.path());
+        let s = sort_spec(dir.path());
         let mut proc = tokio::task::spawn_blocking(move || {
             launch(
                 s,
@@ -734,29 +744,95 @@ mod tests {
 
     #[ignore = "creates a real OS AppContainer profile (HKCU mapping + %LOCALAPPDATA%/Packages); run only with explicit authorization"]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn cancelled_wait_keeps_the_teardown_and_a_retry_completes_it() {
+    async fn dropping_a_pending_wait_reaps_the_job_and_closes_both_output_pipes() {
         let dir = tempfile::tempdir().unwrap();
         let backend = RecordingBackend::default();
         let events = Arc::clone(&backend.events);
-        let s = spec(system32("PING.EXE"), &["-n", "30", "127.0.0.1"], dir.path());
+        let s = sort_spec(dir.path());
         let mut proc = tokio::task::spawn_blocking(move || {
             launch(s, backend, &req(), &TEST_CAPS, Duration::from_secs(10))
         })
         .await
         .unwrap()
         .unwrap();
-        let _io = proc.take_stdio();
+        let job = Arc::clone(&proc.job);
+        let ManagedStdio {
+            stdin,
+            stdout,
+            stderr,
+        } = proc.take_stdio();
+        let stdin = stdin.unwrap();
+        let mut stdout = stdout.unwrap();
+        let mut stderr = stderr.unwrap();
+        assert_eq!(job.active_process_count().unwrap(), 1);
+        tokio::select! {
+            biased;
+            result = proc.wait() => panic!("sort exited with stdin still open: {result:?}"),
+            _ = std::future::ready(()) => {},
+        }
+        assert!(proc.pending.is_some());
+        drop(proc);
+
+        let cleanup_complete = || async {
+            while events.lock().unwrap().len() < 3 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let cleanup = tokio::time::timeout(Duration::from_secs(5), cleanup_complete()).await;
+        if cleanup.is_err() {
+            // Clean up our own job before reporting the original drop failure.
+            job.terminate(1).unwrap();
+            tokio::time::timeout(Duration::from_secs(10), cleanup_complete())
+                .await
+                .unwrap();
+        }
+        cleanup.expect("dropping the pending wait must terminate and reap the job with stdin open");
+        assert_eq!(job.active_process_count().unwrap(), 0);
+        assert_eq!(events.lock().unwrap().last().unwrap(), "remove:true");
+        drop(stdin);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let (out_len, err_len) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::try_join!(stdout.read_to_end(&mut out), stderr.read_to_end(&mut err))
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!((out_len, err_len), (0, 0));
+    }
+
+    #[ignore = "creates a real OS AppContainer profile (HKCU mapping + %LOCALAPPDATA%/Packages); run only with explicit authorization"]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_wait_keeps_the_teardown_and_a_retry_completes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = RecordingBackend::default();
+        let events = Arc::clone(&backend.events);
+        let s = sort_spec(dir.path());
+        let mut proc = tokio::task::spawn_blocking(move || {
+            launch(s, backend, &req(), &TEST_CAPS, Duration::from_secs(10))
+        })
+        .await
+        .expect("join AppContainer launch")
+        .expect("launch sort in AppContainer");
+        // Keep sort alive on stdin while the first wait is cancelled.
+        let io = proc.take_stdio();
+        assert!(io.stdin.is_some());
+        assert_eq!(proc.job.active_process_count().unwrap(), 1);
         assert!(
             tokio::time::timeout(Duration::from_millis(200), proc.wait())
                 .await
-                .is_err()
+                .is_err(),
+            "wait returned with sort still blocked on stdin"
         );
-        proc.start_kill().unwrap();
+        assert!(proc.pending.is_some());
+        proc.start_kill()
+            .expect("request AppContainer job termination");
         let exit = tokio::time::timeout(Duration::from_secs(30), proc.wait())
             .await
-            .unwrap()
-            .unwrap();
+            .expect("wait for AppContainer job after termination")
+            .expect("reap AppContainer job");
         assert_eq!(exit.code, Some(1));
+        assert_eq!(proc.job.active_process_count().unwrap(), 0);
         assert_eq!(events.lock().unwrap().last().unwrap(), "remove:true");
     }
 

@@ -3,6 +3,7 @@
 // already connected.
 import { expect, open, type OpenOptions, test } from "nsh/test";
 import { createAgentSettingsState } from "./modules/AgentSettings";
+import { dispatchAppearanceCommand } from "./modules/chat/appearanceCommand";
 import { DEVICE_TOKEN_KEY, GATEWAY_TOKEN_KEY } from "./shell/auth";
 import { formatMemoryValue, matchesMemoryValues, memoryPatch, memorySections, readMemoryValues } from "./shell/memorySettings";
 import { bandLayout } from "./ui";
@@ -69,6 +70,7 @@ async function openModuleTab(app: Awaited<ReturnType<typeof openPanel>>, tab: st
     await app.press(row);
   } else {
     await app.press(app.shows(switcher) ? switcher : more);
+    await app.waitFor(`label:More: ${tab}`);
     await app.press(`label:More: ${tab}`);
   }
 }
@@ -273,6 +275,282 @@ test("Dashboard disconnect uses the current Host and can reconnect", async () =>
   expect(app.host.calls().filter((call) => call.name === "aleph.connect").length).toBe(1);
   await app.host.send("aleph.connection", { ...CONNECTED, can_disconnect: true });
   await app.waitFor("Gateway: healthy");
+});
+
+const desktopOffer = { state: "available", revision: 7, version: "2.0.0" };
+
+const desktopEmbeddingProvider = { id: "ollama", name: "Ollama", preset: "ollama", models: ["saved"],
+  api_base: "http://localhost:11434/v1", dimensions: 3, enabled: true, is_active: true };
+
+test("desktop update confirms once, returns focus and preserves a settings draft on failure", async () => {
+  const app = await openPanel({ width: 1320, host: { handlers: {
+    ...gateway({ "embedding_providers.list": () => [desktopEmbeddingProvider] }),
+    "aleph.updateStatus": () => ({ state: "idle", revision: 0 }),
+    "aleph.updateInstall": () => ({ ...desktopOffer, state: "installing", revision: 8 }),
+  } } });
+  const installs = () => app.host.calls().filter(call => call.name === "aleph.updateInstall").map(call => call.data);
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Embedding");
+  const field = "label:Embedding provider models";
+  await app.type(field, ", draft");
+  expect(app.shows("label:Update")).toBe(false);
+  await app.host.send("aleph.update.changed", desktopOffer);
+  expect(app.layout("id:desktop-chat-sidebar >> label:Update")!.width).toBeGreaterThan(48);
+  await app.press("id:desktop-chat-sidebar >> label:Update");
+  await app.waitFor("Update to Aleph 2.0.0?");
+  expect(app.shows("Aleph will install the verified update and restart. You may lose unsaved changes.")).toBe(true);
+  expect(app.shows("Discard unsaved changes?")).toBe(false);
+  await app.press("Cancel");
+  expect(app.value(field)).toBe("saved, draft");
+  await app.keyboard.press("enter");
+  await app.waitFor("Update and restart");
+  await app.keyboard.press("escape");
+  expect(app.shows("Update and restart")).toBe(false);
+  expect(installs()).toEqual([]);
+  await app.keyboard.press("enter");
+  await app.press("Update and restart");
+  await app.keyboard.press("enter");
+  expect(app.enabled("label:Updating…")).toBe(false);
+  expect(installs()).toEqual([{ revision: 7 }]);
+  await app.host.send("aleph.update.changed", { ...desktopOffer, state: "failed", revision: 9 });
+  await app.waitFor("Update failed.");
+  expect(app.value(field)).toBe("saved, draft");
+  await app.press("label:Retry");
+  await app.waitFor("Update to Aleph 2.0.0?");
+  expect(installs()).toEqual([{ revision: 7 }]);
+  await app.press("Update and restart");
+  expect(installs()).toEqual([{ revision: 7 }, { revision: 9 }]);
+});
+
+for (const scenario of ["disconnect first", "failure first", "withdrawn", "replaced", "different endpoint", "different subject", "discard", "no install"]) {
+  test(`desktop update protects the embedding draft on reconnect: ${scenario}`, async () => {
+    const provider = { ...desktopEmbeddingProvider };
+    const app = await openPanel({ width: 1320, host: { handlers: {
+      ...gateway({ "embedding_providers.list": () => [provider] }),
+      "aleph.updateStatus": () => desktopOffer,
+    } } });
+    const field = "label:Embedding provider models";
+    const openEmbedding = async () => {
+      await app.press("label:Settings");
+      await app.press("label:Settings page: Embedding");
+      await app.waitFor(field);
+    };
+    const reconnect = async (target = CONNECTED) => {
+      await app.host.send("aleph.connection", target);
+      await app.waitFor("Connected");
+      await openEmbedding();
+    };
+    const disconnect = () => app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+    await openEmbedding();
+    await app.type(field, ", draft");
+    await app.type("label:Embedding API key", "unsaved-key");
+    const fail = () => app.host.send("aleph.update.changed", { ...desktopOffer, state: "failed", revision: 9 });
+    const endedFirst = scenario === "failure first" || scenario === "withdrawn" || scenario === "replaced";
+    if (scenario === "no install") {
+      await app.host.send("aleph.update.changed", { ...desktopOffer, state: "failed", revision: 6 });
+    } else {
+      await app.host.send("aleph.update.changed", { ...desktopOffer, state: "installing", revision: 8 });
+      if (scenario === "failure first") await fail();
+      if (scenario === "withdrawn") await app.host.send("aleph.update.changed", { state: "idle", revision: 9 });
+      if (scenario === "replaced") await app.host.send("aleph.update.changed", { ...desktopOffer, version: "2.1.0", revision: 9 });
+      if (scenario === "discard") {
+        await app.press("label:Settings page: Model providers");
+        await app.press("Discard changes");
+      }
+    }
+    await disconnect();
+    expect(app.shows(field)).toBe(false);
+    if (scenario !== "no install" && !endedFirst) await fail();
+    provider.name = "Updated elsewhere";
+    const target = scenario === "different endpoint" ? { ...CONNECTED, endpoint: "https://second.test" }
+      : scenario === "different subject" ? { ...CONNECTED, subject: "another-member" } : CONNECTED;
+    await reconnect(target);
+    const recover = scenario === "disconnect first" || endedFirst;
+    expect(app.value(field)).toBe(recover ? "saved, draft" : "saved");
+    expect(app.value("label:Embedding API key")).toBe("");
+    expect(app.value("label:Embedding provider name")).toBe("Updated elsewhere");
+    expect(app.enabled("Save embedding provider")).toBe(recover);
+    if (target !== CONNECTED) {
+      await reconnect();
+      expect(app.value(field)).toBe("saved");
+    }
+    if (scenario === "disconnect first") {
+      await app.host.send("aleph.update.changed", { ...desktopOffer, state: "installing", revision: 10 });
+      await disconnect();
+      await app.host.send("aleph.update.changed", { ...desktopOffer, state: "failed", revision: 11 });
+      await reconnect();
+      expect(app.value(field)).toBe("saved, draft");
+    }
+    if (recover) {
+      await app.press("label:Settings page: Model providers");
+      await app.press("Discard changes");
+      await app.press("label:Settings page: Embedding");
+      await app.waitFor(field);
+      expect(app.value(field)).toBe("saved");
+      await app.type(field, ", unrelated");
+      await disconnect();
+      await reconnect();
+      expect(app.value(field)).toBe("saved");
+    }
+  });
+}
+
+test("desktop update ignores invalid and stale statuses and invalidates an open confirmation", async () => {
+  const app = await openPanel({ host: { handlers: { ...gateway(), "aleph.updateStatus": () => desktopOffer } } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Update");
+  for (const revision of [-1, 6, 8.5, 4294967296]) {
+    await app.host.send("aleph.update.changed", { state: "idle", revision });
+  }
+  await app.host.send("aleph.update.changed", { state: "available", revision: 8, version: "" });
+  expect(app.shows("Update to Aleph 2.0.0?")).toBe(true);
+  await app.host.send("aleph.update.changed", { ...desktopOffer, revision: 8 });
+  expect(app.shows("Update and restart")).toBe(false);
+  await app.keyboard.press("enter");
+  expect(app.shows("Update and restart")).toBe(true);
+  await app.host.send("aleph.update.changed", { state: "idle", revision: 9 });
+  await app.host.send("aleph.update.changed", desktopOffer);
+  expect(app.shows("Update and restart")).toBe(false);
+  expect(app.shows("label:Update")).toBe(false);
+  expect(app.host.calls().filter(call => call.name === "aleph.updateInstall")).toHaveLength(0);
+});
+
+test("desktop update follows the Panel language and remains reachable on compact, offline and remounted sidebars", async () => {
+  const app = await openPanel({ locale: "en-US", host: { handlers: {
+    ...gateway({ "general_config.get": () => ({ language: "zh-CN" }) }),
+    "aleph.updateStatus": () => desktopOffer,
+  } } });
+  await app.waitFor("label:外观与设置");
+  await app.press("label:更新");
+  await app.waitFor("更新到 Aleph 2.0.0？");
+  expect(app.shows("校验通过后将安装并重启 Aleph。未保存的更改可能会丢失。")).toBe(true);
+  expect(app.shows("更新并重启")).toBe(true);
+  await app.press("取消");
+  await app.setViewport(390, 844);
+  expect(app.shows("text:更新")).toBe(true);
+  expect(app.layout("label:更新")!.width).toBeLessThanOrEqual(48);
+  await app.press("label:更新");
+  await app.press("取消");
+  await app.host.send("aleph.update.changed", { ...desktopOffer, state: "failed", revision: 8 });
+  expect(app.shows("text:重试")).toBe(true);
+  expect(app.layout("label:重试")!.width).toBeLessThanOrEqual(48);
+  await app.press("label:重试");
+  await app.press("取消");
+  await app.host.send("aleph.update.changed", { ...desktopOffer, revision: 9 });
+  await app.setViewport(1024, 768);
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.waitFor("Disconnected from Aleph");
+  await app.press("label:Update");
+  await app.press("Cancel");
+  await app.press("label:Hide sidebar");
+  await app.host.send("aleph.update.changed", { ...desktopOffer, version: "2.1.0", revision: 10 });
+  expect(app.shows("label:Update")).toBe(false);
+  await app.press("label:Show sidebar");
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("label:外观与设置");
+  await app.press("label:更新");
+  await app.waitFor("更新到 Aleph 2.1.0？");
+  expect(app.host.calls().filter(call => call.name === "aleph.updateStatus")).toHaveLength(1);
+});
+
+test("desktop update keeps the newer event when a status read arrives late", async () => {
+  const held = deferredReply<void>();
+  let reads = 0;
+  const app = await openPanel({ host: { handlers: {
+    ...gateway(),
+    "aleph.updateStatus": async () => {
+      if (++reads === 1) return desktopOffer;
+      await held.wait();
+      return { state: "idle", revision: 8 };
+    },
+    "aleph.updateInstall": () => { throw new Error("The update offer is no longer available"); },
+  } } });
+  await app.press("label:Update");
+  const confirm = app.press("Update and restart");
+  await held.started;
+  const changed = app.host.send("aleph.update.changed", { ...desktopOffer, revision: 9, version: "2.1.0" });
+  try {
+    await waitForView("the replacement offer before the late read", () => app.shows("label:Update"));
+  } finally {
+    held.resolve();
+    await Promise.all([changed, confirm]);
+  }
+  await app.press("label:Update");
+  await app.waitFor("Update to Aleph 2.1.0?");
+});
+
+test("desktop update refreshes a rejected confirmation and avoids resubmitting it", async () => {
+  let current = desktopOffer;
+  const app = await openPanel({ host: { handlers: {
+    ...gateway(),
+    "aleph.updateStatus": () => current,
+    "aleph.updateInstall": () => {
+      current = { ...desktopOffer, revision: 8, version: "2.1.0" };
+      throw new Error("The update offer is no longer available");
+    },
+  } } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Update");
+  await app.press("Update and restart");
+  await app.press("label:Update");
+  await app.waitFor("Update to Aleph 2.1.0?");
+  expect(app.host.calls().filter(call => call.name === "aleph.updateInstall")).toHaveLength(1);
+});
+
+test("desktop update translates an open confirmation when General finishes refreshing", async () => {
+  const held = deferredReply<void>();
+  let reads = 0;
+  const app = await openPanel({ host: { handlers: {
+    ...gateway({ "general_config.get": async () => {
+      if (++reads === 1) return { language: "en" };
+      await held.wait();
+      return { language: "zh" };
+    } }),
+    "aleph.updateStatus": () => desktopOffer,
+  } } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: General");
+  const refresh = app.press("Refresh general settings");
+  await held.started;
+  const dialog = app.press("label:Update");
+  try {
+    await waitForView("the English confirmation before language change", () => app.shows("Update to Aleph 2.0.0?"));
+  } finally {
+    held.resolve();
+    await Promise.all([dialog, refresh]);
+  }
+  await app.waitFor("更新到 Aleph 2.0.0？");
+  expect(app.shows("label:更新并重启")).toBe(true);
+  await app.press("取消");
+  expect(app.shows("label:更新")).toBe(true);
+});
+
+test("desktop update offers a labelled compact retry after a host refusal", async () => {
+  const app = await openPanel({ width: 390, host: { handlers: {
+    ...gateway(),
+    "aleph.updateStatus": () => desktopOffer,
+    "aleph.updateInstall": () => { throw new Error("The desktop updater is unavailable or busy"); },
+  } } });
+  expect(app.shows("label:Update >> text:↑")).toBe(true);
+  expect(app.layout("label:Update")!.width).toBeLessThanOrEqual(48);
+  await app.press("label:Update");
+  await app.press("Update and restart");
+  expect(app.shows("label:Retry >> text:↻")).toBe(true);
+  await app.press("label:Retry");
+  await app.waitFor("Update to Aleph 2.0.0?");
+  await app.press("Cancel");
+  expect(app.host.calls().filter(call => call.name === "aleph.updateInstall")).toHaveLength(1);
+});
+
+test("desktop update stays hidden on unsupported hosts and ignores Web offers", async () => {
+  const native = await openPanel({ host: { handlers: gateway() } });
+  await native.waitFor("Gateway: healthy");
+  expect(native.shows("label:Update")).toBe(false);
+  const web = await openPanel({ platform: "web", host: { handlers: { ...gateway(), "aleph.updateStatus": () => desktopOffer } } });
+  await web.waitFor("Gateway: healthy");
+  await web.host.send("aleph.update.changed", desktopOffer);
+  expect(web.shows("label:Update")).toBe(false);
+  expect(web.host.calls().filter(call => call.name === "aleph.updateStatus")).toHaveLength(0);
 });
 
 test("Gateway restart uses confirmation and retains status through disconnect", async () => {
@@ -14372,6 +14650,192 @@ test("execution tier selector and command read back session updates and reconnec
   expect(rpcCalls(app, "sessions.patch")).toBe(0);
   expect(rpcCalls(app, "chat.send")).toBe(0);
 });
+
+test("appearance_config imports once, sends only the edited field and observes the other window", async () => {
+  let version = 1;
+  let points = 17;
+  let imports = 0;
+  const edits: unknown[] = [];
+  const { handlers } = chatGateway();
+  const host = {
+    ...handlers,
+    "aleph.fontScale": (request: { points: number }) => ({ factor: request.points / 15, family: "inherited", size: "applied" }),
+    "aleph.appearance": (request: { op: string; target?: string; edit?: unknown }) => {
+      if (request.op === "import") imports++;
+      if (request.op === "edit") edits.push(request);
+      const tui = request.target === "tui";
+      return { target: tui ? "tui" : "desktop", revision: version, canEditTui: true, watching: true,
+        appearance: tui ? null : { scheme: "dark", fontSize: points }, theme: tui ? "jade" : null };
+    },
+  };
+  const app = await openChat(host);
+  const font = () => app.host.calls().filter(c => c.name === "aleph.fontScale").at(-1)?.data;
+  expect(font()).toMatchObject({ points: 17, factor: null });
+  await app.type("label:Message", "/config theme tui jade");
+  await app.submit("label:Message");
+  await app.waitUntil(() => edits.length > 0);
+  expect(edits[0]).toMatchObject({ op: "edit", target: "tui", edit: { kind: "tuiTheme", value: "jade" } });
+  points = 21;
+  version++;
+  await app.host.send("aleph.appearance.changed", { target: "desktop" });
+  await app.waitUntil(() => (font() as { points?: number })?.points === 21);
+  expect(imports).toBe(1);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("appearance_config keeps a usable compact input with enlarged text", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat({ ...handlers, ...{ "aleph.fontScale": () => ({ factor: 1.5, family: "inherited", size: "applied" }) } },
+    { platform: "web" });
+  await app.setViewport(360, 850);
+  await app.waitFor("label:Message");
+  expect(app.layout("label:Message")!.width).toBeGreaterThan(160);
+  const toggle = app.layout("id:panel-workspace-toggle")!;
+  expect(toggle.width).toBeLessThanOrEqual(64);
+  expect(toggle.x + toggle.width).toBeLessThanOrEqual(360);
+  expect(app.layout("id:chat-conversation-title")!.width).toBeGreaterThan(60);
+});
+
+test("appearance_config keeps the theme alias and interactive choices local", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers, { platform: "web" });
+  await app.type("label:Message", "\uFEFF/theme dark\uFEFF");
+  await app.submit("label:Message");
+  await app.waitUntil(() => app.value("label:Message") === "");
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.scheme).toBe("dark");
+  await app.type("label:Message", "/config");
+  await app.submit("label:Message");
+  await app.waitFor("label:Configure font");
+  await app.press("label:Configure font");
+  await app.press("label:Configure Desktop");
+  await app.press("label:Font size");
+  expect(app.value("label:Message")).toBe("/config font desktop size ");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("appearance_config keeps Web edits local and never dispatches TUI operations", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers, { platform: "web" });
+  await app.type("label:Message", "/config fond panel size 19");
+  await app.submit("label:Message");
+  await app.waitUntil(() => app.value("label:Message") === "");
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.fontSize).toBe(19);
+  await app.type("label:Message", "/config theme tui jade");
+  await app.submit("label:Message");
+  await app.waitUntil(() => app.value("label:Message") === "");
+  expect(app.host.calls().some(c => c.name === "aleph.appearance")).toBe(false);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("appearance_config forwards raw queries and local errors only for complete single-line commands", async () => {
+  const calls: string[] = [];
+  const sdk = { runAppearanceCommand: async (input: string) => {
+    calls.push(input);
+    return input.includes("73") ? "Invalid size" : "Desktop font";
+  } };
+  for (const ordinary of ["/configuration", "/config/theme", "explain /config", "`/config`", "\r/config", "/config\n",
+    "/config\u0085font", "/config\u2028font", "/config\u2029font", "/themes", "/theme\ndark", "/theme\n"]) {
+    expect(dispatchAppearanceCommand(sdk, ordinary, false)).toBe(null);
+  }
+  const query = "  /config font desktop  ";
+  const invalid = "/config font desktop size 73";
+  expect(await dispatchAppearanceCommand(sdk, query, false)).toBe("Desktop font");
+  expect(await dispatchAppearanceCommand(sdk, invalid, false)).toBe("Invalid size");
+  expect(calls).toEqual([query, invalid]);
+  expect(await dispatchAppearanceCommand({}, "/config", false)).toBe("Appearance commands are unavailable.");
+});
+
+test("appearance_config queries stay out of team messages", async () => {
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.waitFor("label:Release team");
+  await app.press("label:Release team");
+  await app.type("label:Message team", " /config font desktop  ");
+  await app.submit("label:Message team");
+  await app.waitUntil(() => app.value("label:Message team") === "");
+  expect(rpcCalls(app, "teams.chat.send")).toBe(0);
+});
+
+test("appearance_config handles direct questionnaire text without staging it as an answer", async () => {
+  const { handlers } = chatGateway({
+    "clarification.pending": () => ({ pending: [pendingQuestionnaire()] }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Select deployment?");
+  await app.press("label:Beta");
+  await app.press("Continue");
+  await app.waitFor("Type the reply");
+  await app.press("Enter your own answer");
+  await app.type("label:Your answer", "/config theme desktop dark");
+  await app.press("Continue");
+  await app.waitUntil(() => app.value("label:Your answer") === "");
+  expect(app.shows("Type the reply")).toBe(true);
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.scheme).toBe("dark");
+  expect(questionnaireWrites(app)).toEqual([]);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("appearance_config preserves an unreadable native record instead of falling back to legacy writes", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat({ ...handlers, ...{ "aleph.appearance": () => { throw new Error("unknown field future"); } } });
+  await app.type("label:Message", "/config theme desktop dark");
+  await app.submit("label:Message");
+  await app.waitUntil(() => app.value("label:Message") === "");
+  expect((await app.storage())[PREFS_KEY]).toBe(undefined);
+});
+
+test("appearance_config query keeps the pending questionnaire open and its answer intact", async () => {
+  const { handlers } = chatGateway({
+    "clarification.pending": () => ({ pending: [pendingQuestionnaire()] }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Select deployment?");
+  await app.press("label:Beta");
+  await app.type("label:Message", "/config");
+  const before = new Set(app.texts());
+  await app.press("label:Send");
+  await app.waitUntil(() => app.value("label:Message") === "");
+  expect(app.texts().some(text => text.trim() && !before.has(text))).toBe(true);
+  expect(app.shows("Select deployment?")).toBe(true);
+  await app.press("Continue");
+  await app.waitFor("Type the reply");
+  expect(questionnaireWrites(app)).toEqual([]);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+for (const action of ["Queue follow-up", "Force insert"]) test(`appearance_config rejects an invalid size before ${action} and retains the file`, async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", queue_controls: true, active_run: "observed",
+      pending: [{ run_id: "waiting", ahead: 0, owned: true, message: "Existing follow-up" }],
+      messages: [{ role: "assistant", content: "Earlier answer" }] }),
+  });
+  const app = await openChat(handlers);
+  app.onPick(() => [{ name: "keep.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+  await app.press("label:Attach files");
+  await app.waitFor("keep.txt");
+  await app.type("label:Message", "/config font desktop size 73");
+  const before = new Set(app.texts());
+  await app.press(`label:${action}`);
+  await app.waitUntil(() => app.value("label:Message") === "");
+  expect(app.texts().some(text => text.trim() && !before.has(text))).toBe(true);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  expect(rpcCalls(app, "chat.abort")).toBe(0);
+  expect(app.shows("Existing follow-up")).toBe(true);
+  expect(app.shows("keep.txt")).toBe(true);
+});
+
+for (const input of ["/configuration", "/config/theme", "/config\n", "\n/config theme desktop dark", "/config\nfont desktop", "```\n/config\n```"])
+  test(`appearance_config leaves ${JSON.stringify(input)} in ordinary chat`, async () => {
+    const { handlers } = chatGateway({ "commands.list": () => ({ commands: [] }) });
+    const app = await openChat(handlers);
+    await app.type("label:Message", input);
+    await app.submit("label:Message");
+    await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
+    expect(rpcParams(app, "chat.send")[0].message).toBe(input.trim());
+  });
 
 test("execution tier commands stay local while a turn and its follow-up are queued", async () => {
   const { handlers } = chatGateway({

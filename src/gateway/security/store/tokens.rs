@@ -19,6 +19,12 @@ pub(crate) struct ShellAccountGuard<'a> {
 }
 
 impl ShellAccountGuard<'_> {
+    pub(crate) fn matches_authority(&self, original: &super::ActiveUser) -> bool {
+        self.requester == original.id
+            && self.role == original.role
+            && original.current(&self.connection)
+    }
+
     pub(crate) fn operator_binding(
         &self,
         key: &super::BindingKey,
@@ -65,7 +71,7 @@ impl Drop for ShellAccountGuard<'_> {
     }
 }
 
-fn active_device_principal_on(
+pub(super) fn active_device_principal_on(
     conn: &Connection,
     token_id: &str,
     device_id: &str,

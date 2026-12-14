@@ -15,7 +15,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", all(windows, test)))]
 mod git;
 
 use crate::sandbox::{
@@ -32,6 +32,7 @@ pub async fn serve<R, W>(
     generation: u64,
     mut reader: R,
     mut writer: W,
+    startup: impl Fn(&str),
     #[cfg(any(target_os = "linux", target_os = "macos"))] descriptors: Arc<
         aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket,
     >,
@@ -44,6 +45,7 @@ where
     let observations = (std::env::var(OBSERVATIONS_ENV).as_deref()
         == Ok(ObservationVersion::V1_ENV_VALUE))
     .then_some(ObservationVersion::V1);
+    startup("writing Hello");
     write_frame(
         &mut writer,
         &SandboxEvent::Hello {
@@ -55,6 +57,7 @@ where
         },
     )
     .await?;
+    startup("Hello flushed");
     let Some(SandboxRequest::Configure {
         generation: configured,
         mut config,
@@ -136,13 +139,32 @@ where
             Some(Err(error)) => break Err(error),
             _ => break Ok(false),
         };
+        let guarded = matches!(&request, SandboxRequest::ExecuteOnReady { .. });
         match request {
             SandboxRequest::Stop { generation: target } if target == generation => break Ok(true),
-            SandboxRequest::Execute { id, plan } if sequence.admit(id) => {
+            SandboxRequest::Execute { id, plan } | SandboxRequest::ExecuteOnReady { id, plan }
+                if sequence.admit(id) =>
+            {
                 if jobs.len() >= aleph_sandbox_provider_ipc::MAX_IN_FLIGHT_JOBS {
                     break Err(invalid(
                         "sandbox peer exceeded the per-generation job budget",
                     ));
+                }
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let launch = if guarded {
+                    use aleph_sandbox_provider_ipc::workspace_fd::RecordKind;
+                    match descriptors.receive(RecordKind::Spawn, id) {
+                        Ok(file) => Some(std::os::unix::net::UnixStream::from(
+                            std::os::fd::OwnedFd::from(file),
+                        )),
+                        Err(error) => break Err(error),
+                    }
+                } else {
+                    None
+                };
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                if guarded {
+                    break Err(invalid("unsupported spawn rendezvous"));
                 }
                 let fixed = plan.mode == ExecutionMode::FixedJsonl;
                 let workspace = if fixed {
@@ -182,6 +204,10 @@ where
                     #[cfg(target_os = "linux")]
                     descriptors: reports_descriptors.clone(),
                 }));
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if let Some(endpoint) = launch {
+                    control.require_spawn_confirmation(endpoint);
+                }
                 let (input, stdin) = mpsc::channel(2);
                 let output = Output::new(id, out.clone(), disconnected.clone());
                 jobs.insert(

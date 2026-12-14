@@ -1002,6 +1002,30 @@ impl PanelModel {
         edit(&stored, &key, |layout, key| layout.select(key))
     }
 
+    /// Parse only direct chat submissions. The host checks target access.
+    pub fn parse_config(input: String) -> JsonValue {
+        match prefs::config::parse_config(&input) {
+            None => JsonValue::Null,
+            Some(Ok(command)) => json!(command),
+            Some(Err(error)) => json!({"kind": "error", "message": error.to_string()}),
+        }
+    }
+
+    /// Apply a validated browser-local change to the current preferences.
+    pub fn edit_config(stored: String, input: String) -> Option<String> {
+        use prefs::config::{apply_desktop, parse_config, ConfigCommand, Surface};
+        let ConfigCommand::Edit {
+            target: Surface::Desktop,
+            edit,
+        } = parse_config(&input)?.ok()?
+        else {
+            return None;
+        };
+        let mut current = prefs::restore(Some(&stored)).prefs;
+        apply_desktop(&mut current, &edit).ok()?;
+        Some(current.to_json())
+    }
+
     /// Personal preferences read from storage:
     /// `{ appearance, keybindings, diffViewMode, workspaceWidth, rightWorkspaceSlot, typingSpeed, stored, repair, theme, fontFactor, density }`.
     /// `stored` is what the shell writes back; `theme` is the `setTheme`
@@ -1017,10 +1041,11 @@ impl PanelModel {
         } else {
             Backdrop::Unblurred
         };
-        // The default text size follows the system setting, so it sends no
-        // factor rather than 1.0 (which would override that setting).
-        let font_scale = prefs.appearance.font_scale;
-        let font_factor = (font_scale != FontScale::Default).then(|| font_scale.factor());
+        // Points require a host measurement. Never project them as a preset.
+        let font_factor = match prefs.appearance.text_size() {
+            prefs::config::TextSize::Scale(scale) => Some(scale.factor()),
+            _ => None,
+        };
         let repair = restored.repair.map(|repair| match repair {
             PrefsRepair::Corrupt => "corrupt",
             PrefsRepair::UnknownVersion(_) => "unknown_version",
@@ -1070,8 +1095,8 @@ impl PanelModel {
     }
 
     /// Set one appearance axis (`scheme`, `light`, `dark`, `translucency`,
-    /// `fontScale`, `roundness`, `density`, `pixelCompanion`). Returns the new stored form, or `None` for an unknown axis
-    /// or value.
+    /// `fontFamily`, `fontSize`, `fontScale`, `roundness`, `density`, `pixelCompanion`).
+    /// Returns the new stored form, or `None` for an unknown axis or value.
     pub fn set_appearance(stored: String, axis: String, value: String) -> Option<String> {
         let mut prefs = stored_prefs(&stored);
         prefs::set_appearance(&mut prefs, &axis, &value).then(|| prefs.to_json())
@@ -1662,6 +1687,60 @@ mod tests {
 
     fn default_stored() -> String {
         PanelPrefs::default().to_json()
+    }
+
+    #[test]
+    fn prefs_config_desktop_edits_do_not_touch_other_preferences() {
+        let initial = PanelPrefs::default().to_json();
+        let edited =
+            PanelModel::edit_config(initial.clone(), "/config font desktop size 17".into())
+                .unwrap();
+        let edited =
+            PanelModel::edit_config(edited, "/config theme panel dark andromeda".into()).unwrap();
+        let restored = prefs::restore(Some(&edited)).prefs;
+        assert_eq!(restored.appearance.font_size, Some(17));
+        assert_eq!(restored.appearance.scheme, prefs::appearance::Scheme::Dark);
+        assert_eq!(restored.keybindings, PanelPrefs::default().keybindings);
+        assert!(PanelModel::edit_config(initial, "/config theme tui jade".into()).is_none());
+    }
+
+    #[test]
+    fn prefs_config_commands_have_a_flat_tagged_envelope() {
+        let parse = |input: &str| PanelModel::parse_config(input.to_owned());
+        assert_eq!(parse("/configuration"), JsonValue::Null);
+        assert_eq!(parse("/config"), json!({"kind":"list"}));
+        assert_eq!(
+            parse("/config font tui"),
+            json!({"kind":"query","target":"tui","category":"font"})
+        );
+        assert_eq!(
+            parse("/config font tui reopen"),
+            json!({"kind":"reopenTui"})
+        );
+        assert_eq!(
+            parse("/config fond panel size 14"),
+            json!({"kind":"edit","target":"desktop","edit":{"kind":"size","value":{"kind":"points","value":14}}})
+        );
+        let error = parse("/config theme desktop dark sunrise");
+        assert_eq!(error["kind"], "error");
+        assert!(error["message"]
+            .as_str()
+            .is_some_and(|message| !message.is_empty()));
+    }
+
+    #[test]
+    fn prefs_explicit_default_scale_is_distinct_from_system() {
+        let stored =
+            PanelModel::set_appearance(default_stored(), "fontScale".into(), "default".into())
+                .unwrap();
+        assert_eq!(
+            PanelModel::prefs(Some(stored.clone()), true)["fontFactor"],
+            1.0
+        );
+        let stored = PanelModel::set_appearance(stored, "fontSize".into(), "13".into()).unwrap();
+        let prefs = PanelModel::prefs(Some(stored), true);
+        assert_eq!(prefs["appearance"]["fontSize"], 13);
+        assert_eq!(prefs["fontFactor"], JsonValue::Null);
     }
 
     #[test]

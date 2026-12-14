@@ -19,6 +19,55 @@ CREATE TABLE IF NOT EXISTS users (
 );
 "#;
 
+/// A display name is not an authorization change. A round trip through another
+/// role/status or a replacement account must invalidate already admitted work.
+pub(super) fn migrate_authority(tx: &rusqlite::Transaction<'_>) -> SqliteResult<()> {
+    if !tx.table_exists(None, "users")? {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('users') WHERE name='authority_nonce')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        tx.execute_batch("ALTER TABLE users ADD COLUMN authority_nonce BLOB;")?;
+    }
+    tx.execute_batch("
+        UPDATE users SET authority_nonce=randomblob(16) WHERE authority_nonce IS NULL;
+        CREATE TRIGGER IF NOT EXISTS user_authority_on_insert AFTER INSERT ON users BEGIN
+            UPDATE users SET authority_nonce=randomblob(16) WHERE user_id=NEW.user_id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS user_authority_on_change AFTER UPDATE OF user_id, role, status ON users
+        WHEN OLD.user_id IS NOT NEW.user_id OR OLD.role IS NOT NEW.role OR OLD.status IS NOT NEW.status BEGIN
+            UPDATE users SET authority_nonce=randomblob(16) WHERE user_id=NEW.user_id;
+        END;
+    ")
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ActiveUser {
+    pub(crate) id: String,
+    pub(crate) role: UserRole,
+    nonce: [u8; 16],
+}
+
+impl ActiveUser {
+    pub(super) fn current(&self, conn: &rusqlite::Connection) -> bool {
+        conn.query_row(
+            "SELECT role=?2 AND status=?3 AND authority_nonce=?4 FROM users WHERE user_id=?1",
+            params![
+                self.id,
+                self.role.as_str(),
+                UserStatus::Active.as_str(),
+                self.nonce.as_slice()
+            ],
+            |r| r.get(0),
+        )
+        .unwrap_or(false)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UserRole {
     Admin,
@@ -120,20 +169,29 @@ impl SecurityStore {
         .optional()
     }
 
+    pub(crate) fn capture_active_user(&self, user_id: &str) -> Option<ActiveUser> {
+        let conn = self.conn.lock().ok()?;
+        let (role, nonce): (String, [u8; 16]) = conn
+            .query_row(
+                "SELECT role, authority_nonce FROM users WHERE user_id=?1 AND status=?2",
+                params![user_id, UserStatus::Active.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok()?;
+        Some(ActiveUser {
+            id: user_id.to_owned(),
+            role: UserRole::from_str(&role)?,
+            nonce,
+        })
+    }
+
     /// Serialize a synchronous admission with a linked principal's status update.
     pub(crate) fn active_user_permit(
         &self,
-        user_id: &str,
+        user: &ActiveUser,
     ) -> Option<std::sync::MutexGuard<'_, rusqlite::Connection>> {
         let conn = self.conn.lock().ok()?;
-        let active: bool = conn
-            .query_row(
-                "SELECT status = ?2 FROM users WHERE user_id = ?1",
-                params![user_id, UserStatus::Active.as_str()],
-                |row| row.get(0),
-            )
-            .ok()?;
-        active.then_some(conn)
+        user.current(&conn).then_some(conn)
     }
 
     pub fn list_users(&self) -> SqliteResult<Vec<UserRecord>> {
@@ -319,6 +377,24 @@ mod tests {
             role,
             scopes: &[],
             user_id: None,
+        }
+    }
+
+    #[test]
+    fn shell_authority_linked_account_cannot_reenter_an_old_route() {
+        let store = SecurityStore::in_memory().unwrap();
+        store.create_user("linked", "A", UserRole::Member).unwrap();
+        for change in [
+            "UPDATE users SET role='admin' WHERE user_id='linked'; UPDATE users SET role='member' WHERE user_id='linked'",
+            "UPDATE users SET status='deactivated' WHERE user_id='linked'; UPDATE users SET status='active' WHERE user_id='linked'",
+            "DELETE FROM users WHERE user_id='linked'; INSERT INTO users(user_id,display_name,role,status,created_at) VALUES('linked','A','member','active',10)",
+        ] {
+            let original = store.capture_active_user("linked").unwrap();
+            store.conn.lock().unwrap().execute_batch("UPDATE users SET display_name='B', role=role, status=status WHERE user_id='linked'").unwrap();
+            assert!(store.active_user_permit(&original).is_some());
+            store.conn.lock().unwrap().execute_batch(change).unwrap();
+            assert!(store.active_user_permit(&original).is_none(), "{change}");
+            assert!(store.active_user_permit(&store.capture_active_user("linked").unwrap()).is_some());
         }
     }
 
