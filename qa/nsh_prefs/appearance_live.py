@@ -98,6 +98,33 @@ async def exercise(server, tui, out, home, port, rpc, process, calls, web_dir):
             record = status(server, home)
             assert record['pid'] == process.pid
             assert identity['instance_id'] == record['desktop_ipc']['instance_id']
+            # A second install without adjacent server discovery is still connected,
+            # but cannot use a loopback URL to edit the Desktop record.
+            second = home.parent / 'standalone' / 'aleph-tui'
+            second.parent.mkdir()
+            second.hardlink_to(executable)
+            pane = mux('new-window', '-d', '-P', '-F', '#{pane_id}', str(second), '--server', url).strip()
+
+            def peer_screen():
+                return mux('capture-pane', '-p', '-t', pane)
+
+            def peer_submit(line):
+                mux('send-keys', '-t', pane, '-l', line)
+                mux('send-keys', '-t', pane, 'Enter')
+
+            await asyncio.to_thread(wait_for, lambda: 'Welcome to Aleph' in peer_screen())
+            peer_submit('/config theme desktop light')
+            await asyncio.to_thread(wait_for, lambda: 'verified local Gateway' in peer_screen())
+            assert before == desktop.read_bytes()
+            jade_header = mux('capture-pane', '-e', '-p').splitlines()[:6]
+            peer_submit('/config theme tui iris')
+            await asyncio.to_thread(wait_for, lambda: 'active theme iris' in peer_screen())
+            await asyncio.to_thread(wait_for, lambda: mux('capture-pane', '-e', '-p').splitlines()[:6] != jade_header)
+            submit('/theme reload')
+            await asyncio.to_thread(wait_for, lambda: 'Theme: iris · reloaded' in screen())
+            mux('send-keys', 'Escape')
+            (out / 'unverified.txt').write_text(peer_screen())
+            mux('kill-pane', '-t', pane)
             if web_dir:
                 saved_tui = terminal.read_bytes()
                 await asyncio.to_thread(subprocess.run, ['node', Path(__file__).with_name('web-appearance.cjs'),
@@ -114,6 +141,7 @@ async def exercise(server, tui, out, home, port, rpc, process, calls, web_dir):
             assert process.poll() is None and not calls
             wait_state(rpc, 'disabled')
             print(json.dumps(dict(migration=True, restarted=True, local_cross_edit=True, denied_after_close=True,
+                                  unverified_denied=True, live_theme_sync=True,
                                   ipc_after_network_off=True, provider_calls=len(calls))))
         finally:
             (out / 'terminal.txt').write_text(mux('capture-pane', '-p', check=False))
