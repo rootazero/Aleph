@@ -58,10 +58,7 @@ impl AutomationTool {
             ));
         };
         let background = args.action == "run_background";
-        let language = match shell {
-            AutomationShell::Shell => "shell",
-            AutomationShell::PowerShell => "powershell",
-        };
+        let language = shell.label();
         let display = format!("{language} script");
         let target = serde_json::json!({
             "action": args.action, "language": language, "script": script, "log": args.log,
@@ -77,6 +74,7 @@ impl AutomationTool {
                 "Automation shell sandbox is unavailable",
             ));
         };
+        let interpreter = shell.resolve().map(|resolved| resolved.label.as_str());
         Ok(
             match tool
                 .launch_automation(shell, script, background, args.log.map(Into::into))
@@ -85,6 +83,7 @@ impl AutomationTool {
                 AutomationExecution::Finished(output) => AutomationOutput {
                     success: output.success,
                     data: Some(serde_json::json!({
+                        "interpreter": interpreter,
                         "output": output.stdout,
                         "stderr": output.stderr,
                         "exit_code": output.exit_code,
@@ -93,9 +92,10 @@ impl AutomationTool {
                 },
                 AutomationExecution::Started { id, pid, log_path } => AutomationOutput {
                     success: true,
-                    data: Some(
-                        serde_json::json!({ "process_id": id, "pid": pid, "log_path": log_path }),
-                    ),
+                    data: Some(serde_json::json!({
+                        "interpreter": interpreter,
+                        "process_id": id, "pid": pid, "log_path": log_path,
+                    })),
                     message: Some(
                         "Read or stop this job with the bash tool in this session.".into(),
                     ),
@@ -575,6 +575,51 @@ mod tests {
         Arc::new(policy)
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn shell_policy_windows_automation_diagnostics() {
+        use crate::sandbox::{context::SESSION_ID, test_util::MockSandbox, SandboxOutput};
+
+        let script = format!("# {}\n'not part of diagnostics'", "长".repeat(12_000));
+        let (tool, _) = tool_with_capture();
+        let sandbox = MockSandbox::new(SandboxOutput {
+            exit_code: Some(0),
+            ..Default::default()
+        });
+        let tool = tool.with_shell(BashExecTool::new().with_sandbox(sandbox.clone()));
+        for language in ["shell", "powershell"] {
+            let session =
+                crate::routing::session_key::SessionKey::ephemeral("automation-resolution");
+            let output = SESSION_ID
+                .scope(
+                    session,
+                    tool.call(AutomationArgs {
+                        action: "run_script".into(),
+                        script: Some(script.clone()),
+                        language: Some(language.into()),
+                        name: None,
+                        input: None,
+                        log: None,
+                    }),
+                )
+                .await
+                .unwrap();
+            assert!(output.success);
+            let data = output.data.unwrap();
+            assert_eq!(data["interpreter"], "pwsh");
+            assert!(!data.to_string().contains("not part of diagnostics"));
+            let calls = sandbox.calls.lock().await;
+            let cmd = calls.last().unwrap();
+            assert_eq!(
+                cmd.program,
+                crate::utils::shell::pwsh().unwrap().program_string()
+            );
+            assert!(std::str::from_utf8(cmd.stdin.as_deref().unwrap())
+                .unwrap()
+                .contains(&script));
+        }
+    }
+
     #[tokio::test]
     async fn approved_foreground_shell_uses_the_session_sandbox() {
         use crate::sandbox::{context::SESSION_ID, test_util::MockSandbox, SandboxOutput};
@@ -602,7 +647,9 @@ mod tests {
             .await
             .unwrap();
         assert!(output.success);
-        assert_eq!(output.data.unwrap()["output"], "sandbox fixture\n");
+        let data = output.data.unwrap();
+        assert_eq!(data["output"], "sandbox fixture\n");
+        assert_eq!(data["interpreter"], crate::utils::shell::resolve().label);
         let calls = sandbox.calls.lock().await;
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].session_id, session);
@@ -675,6 +722,7 @@ mod tests {
                 assert!(started.success);
                 let data = started.data.unwrap();
                 assert_eq!(data["pid"], 4_321);
+                assert_eq!(data["interpreter"], crate::utils::shell::resolve().label);
                 assert!(data["log_path"].is_null());
                 let done = bash
                     .call_json(serde_json::json!({

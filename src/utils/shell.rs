@@ -29,7 +29,7 @@ use std::sync::OnceLock;
 pub const STDIN_PIPE_THRESHOLD: usize = 32 * 1024;
 
 /// Wrapped-script length above which a PowerShell call switches from
-/// `-Command <script>` to `-Command -` reading the script from stdin.
+/// `-Command <script>` to a length-delimited script on stdin.
 ///
 /// This defends a **different limit from [`STDIN_PIPE_THRESHOLD`]**, and the
 /// two must not be merged. `CreateProcess` caps the entire command line at
@@ -122,6 +122,24 @@ pub enum ShellKind {
     Cmd,
 }
 
+/// Read exactly the UTF-8 script prefix, leaving the pipe open for the job.
+/// `-Command -` would parse later input as commands and requires EOF. The
+/// explicit loop also works on Windows PowerShell, which lacks ReadExactly.
+fn powershell_stdin_command(bytes: usize) -> String {
+    format!(
+        r#"$ErrorActionPreference = 'Stop'
+$stream = [Console]::OpenStandardInput()
+$scriptBytes = [byte[]]::new({bytes})
+$offset = 0
+while ($offset -lt $scriptBytes.Length) {{
+    $read = $stream.Read($scriptBytes, $offset, $scriptBytes.Length - $offset)
+    if ($read -eq 0) {{ throw 'Incomplete PowerShell script' }}
+    $offset += $read
+}}
+& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString($scriptBytes)))"#
+    )
+}
+
 impl ShellKind {
     /// The bare program name. Doubles as the human/prompt label, so
     /// [`ResolvedShell::label`] is derived from this rather than spelled a
@@ -153,13 +171,8 @@ impl ShellKind {
     /// in the unsafe direction: 32 KiB of script is under the bash threshold
     /// and already over the Windows one.
     ///
-    /// The stdin form is `-Command -`, and it is the same contract, not a
-    /// second one. MEASURED: `cmd /c exit 3` + the epilogue exits **3** through
-    /// stdin exactly as through `-Command <literal>`, and with `PS_PROLOGUE`
-    /// the stdin child reports code page 65001 (both pinned by
-    /// `qa/winshell/run.sh exit` and `… encoding`). Encoding is not a
-    /// discriminator either way — measured, both forms inherit the parent
-    /// console's code page, which is what the prologue exists to override.
+    /// The PowerShell stdin form reads only the wrapper and script bytes.
+    /// Interactive input follows them on the same pipe.
     ///
     /// Why a threshold far below the measured ceiling rather than just under
     /// it: `qa/winshell/run.sh length` puts a bare spawn's largest carried
@@ -185,7 +198,14 @@ impl ShellKind {
             // `sandbox::command_policy::rules`. Likewise no `-EncodedCommand`,
             // which `win_encoded_command` warns on.
             Self::Pwsh | Self::WindowsPowerShell => {
-                let wrapped = format!("{PS_PROLOGUE}\n{script}\n{PS_EPILOGUE}");
+                // A PATH shim may lead to an older host. Check in the selected
+                // process before any user code, without a second launch.
+                let require_version = if cfg!(windows) && *self == Self::Pwsh {
+                    "if ($PSVersionTable.PSVersion.Major -ne 7) { [Console]::Error.WriteLine('PowerShell 7 is required'); exit 1 }\n"
+                } else {
+                    ""
+                };
+                let wrapped = format!("{PS_PROLOGUE}\n{require_version}{script}\n{PS_EPILOGUE}");
                 let mut args = vec![
                     "-NoProfile".to_string(),
                     "-NonInteractive".to_string(),
@@ -195,7 +215,7 @@ impl ShellKind {
                 // that — not the caller's `script` — is what the threshold is
                 // measured against.
                 if wrapped.len() > PWSH_STDIN_THRESHOLD {
-                    args.push("-".to_string());
+                    args.push(powershell_stdin_command(wrapped.len()));
                     (args, Some(wrapped.into_bytes()))
                 } else {
                     args.push(wrapped);
@@ -244,7 +264,11 @@ impl ResolvedShell {
         Self::new(kind, PathBuf::from(kind.label()))
     }
 
-    /// Convenience for call sites that only need the string form of `program`.
+    #[must_use]
+    pub fn invocation(&self, script: &str) -> (Vec<String>, Option<Vec<u8>>) {
+        self.kind.invocation(script)
+    }
+
     #[must_use]
     pub fn program_string(&self) -> String {
         self.program.to_string_lossy().into_owned()
@@ -278,37 +302,46 @@ fn is_windows_apps_alias(path: &std::path::Path) -> bool {
     })
 }
 
-/// Absolute paths tried when `PATH` does not carry a shell.
-///
-/// The sandbox hands its children a rebuilt `PATH`, and a minimal one is the
-/// case this whole module exists for — so "not on `PATH`" must not be read as
-/// "not installed". codex keeps the same two literals
-/// (`shell_detect.rs:267`). Existence is checked before a literal is accepted;
-/// they are candidates, not assumptions.
 #[cfg(windows)]
-fn well_known_paths(kind: ShellKind) -> &'static [&'static str] {
-    match kind {
-        ShellKind::Pwsh => &[r"C:\Program Files\PowerShell\7\pwsh.exe"],
+fn locate_windows(
+    kind: ShellKind,
+    path: Option<&std::ffi::OsStr>,
+    install_root: &std::path::Path,
+) -> Option<ResolvedShell> {
+    let installed = match kind {
+        ShellKind::Pwsh => install_root.join(r"PowerShell\7\pwsh.exe"),
         ShellKind::WindowsPowerShell => {
-            &[r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"]
+            install_root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
         }
-        ShellKind::Cmd | ShellKind::Bash => &[],
-    }
+        ShellKind::Cmd => install_root.join(r"System32\cmd.exe"),
+        ShellKind::Bash => return None,
+    };
+    let filename = format!("{}.exe", kind.label());
+    path.into_iter()
+        .flat_map(std::env::split_paths)
+        .map(|dir| dir.join(&filename))
+        .chain(std::iter::once(installed))
+        .find(|p| p.is_absolute() && !is_windows_apps_alias(p) && p.is_file())
+        .map(|program| ResolvedShell::new(kind, program))
 }
 
+#[cfg(windows)]
 fn locate(kind: ShellKind) -> Option<ResolvedShell> {
-    let found = which::which(kind.label()).ok();
+    let (key, default) = match kind {
+        ShellKind::Pwsh => ("ProgramFiles", r"C:\Program Files"),
+        _ => ("SystemRoot", r"C:\Windows"),
+    };
+    let root = std::env::var_os(key)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default.into());
+    locate_windows(kind, std::env::var_os("PATH").as_deref(), &root)
+}
 
-    #[cfg(windows)]
-    let found = found.filter(|p| !is_windows_apps_alias(p)).or_else(|| {
-        well_known_paths(kind)
-            .iter()
-            .map(std::path::Path::new)
-            .find(|p| p.is_file())
-            .map(std::path::Path::to_path_buf)
-    });
-
-    found.map(|program| ResolvedShell::new(kind, program))
+#[cfg(not(windows))]
+fn locate(kind: ShellKind) -> Option<ResolvedShell> {
+    which::which(kind.label())
+        .ok()
+        .map(|program| ResolvedShell::new(kind, program))
 }
 
 /// The `name` Aleph should spawn on this Unix host: the first match on
@@ -394,7 +427,7 @@ pub fn powershell_host() -> Option<&'static ResolvedShell> {
 #[cfg(windows)]
 fn cmd_shell() -> Option<ResolvedShell> {
     if let Some(path) = std::env::var_os("COMSPEC").map(PathBuf::from) {
-        if path.is_file() {
+        if path.is_absolute() && path.is_file() {
             return Some(ResolvedShell::new(ShellKind::Cmd, path));
         }
     }
@@ -523,6 +556,114 @@ fn bare_python3() -> ResolvedInterpreter {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn shell_policy_windows_resolution() {
+        let shell = resolve();
+        assert_eq!(shell.kind, ShellKind::Pwsh);
+        assert_eq!(shell.program, pwsh().unwrap().program);
+        let (args, _) = shell.invocation("$PSVersionTable.PSVersion.Major");
+        let output = std::process::Command::new(&shell.program)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let major: u32 = String::from_utf8(output.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(major, 7);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shell_policy_windows_missing_explicit_pwsh() {
+        let root = tempfile::tempdir().unwrap();
+        let alias = root.path().join("WindowsApps");
+        std::fs::create_dir(&alias).unwrap();
+        std::fs::write(alias.join("pwsh.exe"), []).unwrap();
+        std::fs::write(root.path().join("powershell.exe"), []).unwrap();
+        let path = std::env::join_paths([alias.as_path(), root.path()]).unwrap();
+        let find = |kind| locate_windows(kind, Some(&path), root.path());
+        assert!(find(ShellKind::Pwsh).is_none());
+        assert_eq!(
+            find(ShellKind::WindowsPowerShell).unwrap().label,
+            "powershell"
+        );
+        let installed = root.path().join(r"PowerShell\7\pwsh.exe");
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        std::fs::write(&installed, []).unwrap();
+        assert_eq!(find(ShellKind::Pwsh).unwrap().program, installed);
+        let portable = root.path().join("pwsh.exe");
+        std::fs::write(&portable, []).unwrap();
+        assert_eq!(find(ShellKind::Pwsh).unwrap().program, portable);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shell_policy_windows_wrong_major_rejects_before_script() {
+        let Some(legacy) = windows_powershell() else {
+            return;
+        };
+        let (args, _) = ShellKind::Pwsh.invocation("'must not run'");
+        let output = std::process::Command::new(&legacy.program)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("PowerShell 7 is required"));
+    }
+
+    #[cfg(windows)]
+    fn run_piped(shell: &ResolvedShell, args: &[String], input: &[u8]) -> std::process::Output {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(&shell.program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shell_policy_windows_long_script() {
+        let script = format!(
+            "# {}\nif ([Console]::ReadLine() -eq 'continue') {{\n 'Aleph 终端 🌱'\n}}\ncmd.exe /d /c exit 23",
+            "长".repeat(36_000)
+        );
+        for shell in [pwsh().unwrap()].into_iter().chain(windows_powershell()) {
+            let (args, stdin) = shell.invocation(&script);
+            let mut input = stdin.unwrap();
+            assert!(std::str::from_utf8(&input).unwrap().contains(&script));
+            input.extend_from_slice(b"continue\n");
+            let output = run_piped(shell, &args, &input);
+            let exit_code = output.status.code().unwrap();
+            assert_eq!(exit_code, 23);
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let line = stdout.trim();
+            assert_eq!(line, "Aleph 终端 🌱");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shell_policy_windows_short_read_does_not_execute() {
+        let shell = pwsh().unwrap();
+        let script = format!("'must not run'\n# {}", "x".repeat(PWSH_STDIN_THRESHOLD));
+        let (args, stdin) = shell.invocation(&script);
+        let input = stdin.unwrap();
+        let output = run_piped(shell, &args, &input[..input.len() - 1]);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+
     /// The prompt shows `label`; the sandbox spawns `program`. If they can name
     /// different binaries the environment envelope is lying, so pin that the
     /// label is exactly the resolved file's stem (and the bare-name floor is
@@ -542,7 +683,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn resolve_prefers_pwsh_when_present() {
-        if which::which("pwsh").is_ok() {
+        if pwsh().is_some() {
             assert_eq!(resolve().kind, ShellKind::Pwsh);
             assert!(
                 resolve().program.is_absolute(),
@@ -612,12 +753,14 @@ mod tests {
 
         for kind in [ShellKind::Pwsh, ShellKind::WindowsPowerShell] {
             let (args, stdin) = kind.invocation(&big);
-            assert_eq!(args, ["-NoProfile", "-NonInteractive", "-Command", "-"]);
+            assert_eq!(args[..3], ["-NoProfile", "-NonInteractive", "-Command"]);
+            assert!(!args[3].contains(&big));
 
             let piped = String::from_utf8(stdin.expect("script must ride on stdin"))
                 .expect("the wrapped script is UTF-8");
             // Same wrapper as the command-line form: the prologue and epilogue
             // are the contract, not an artefact of how the script is delivered.
+            assert_eq!(args[3], powershell_stdin_command(piped.len()));
             assert!(piped.starts_with(PS_PROLOGUE));
             assert!(piped.ends_with(PS_EPILOGUE));
             assert!(piped.contains(&big));
