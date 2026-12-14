@@ -211,6 +211,9 @@ pub fn parse_config(text: &str, local: Surface) -> Option<Result<ConfigAction, C
             Surface::Tui if args.eq_ignore_ascii_case("list") => {
                 Ok(ConfigAction::Browse(Browse::Palette(local)))
             }
+            Surface::Tui if !args.is_empty() => ThemeName::try_from(args.to_owned())
+                .map(|value| ConfigAction::Edit(Edit::TuiTheme { value }))
+                .map_err(ConfigError::TuiTheme),
             _ => theme(local, args),
         })
     } else {

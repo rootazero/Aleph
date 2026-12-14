@@ -116,7 +116,7 @@ fn select(state: &mut AppState, name: &str, source: &'static str) -> String {
 pub(super) fn refresh_appearance(state: &mut AppState, snapshot: Snapshot) {
     let old = &state.appearance.prefs.tui;
     let typography_changed = old.family != snapshot.tui.family || old.size != snapshot.tui.size;
-    let theme_changed = old.theme != snapshot.tui.theme;
+    let theme_changed = !snapshot.invalid_tui_theme && old.theme != snapshot.tui.theme;
     let mut notices = Vec::new();
     if snapshot.warnings != state.appearance.warnings {
         notices.extend(snapshot.warnings.iter().cloned());
@@ -125,19 +125,18 @@ pub(super) fn refresh_appearance(state: &mut AppState, snapshot: Snapshot) {
         state.appearance.font_status = apply_font(state, &snapshot.tui);
         notices.push(state.appearance.font_status.clone());
     }
-    if theme_changed
-        && !snapshot
-            .warnings
-            .iter()
-            .any(|s| s == "Ignored invalid tui.theme")
-    {
+    if theme_changed {
         notices.push(select(
             state,
             snapshot.tui.theme.as_str(),
             "local preferences",
         ));
     }
-    state.appearance.prefs = snapshot.prefs();
+    let mut next = snapshot.prefs();
+    if snapshot.invalid_tui_theme {
+        next.tui.theme = state.appearance.prefs.tui.theme.clone();
+    }
+    state.appearance.prefs = next;
     state.appearance.warnings = snapshot.warnings;
     if !notices.is_empty() {
         state.appearance.notice = Some(notices.join(" · "));
@@ -193,7 +192,16 @@ pub(super) fn execute_appearance(state: &mut AppState, action: ConfigAction) {
                 .and_then(|s| s.commit(edit.clone()).map_err(|e| e.to_string()));
             let feedback = match saved {
                 Ok(snapshot) => {
-                    let unchanged = snapshot.tui.theme == state.appearance.prefs.tui.theme;
+                    let old = &state.appearance.prefs.tui;
+                    let unchanged = snapshot.tui.theme == old.theme;
+                    if target == Tui
+                        && font
+                        && old.family == snapshot.tui.family
+                        && old.size == snapshot.tui.size
+                    {
+                        // Explicit retries must observe host edits even if the preference is unchanged.
+                        state.appearance.font_status = apply_font(state, &snapshot.tui);
+                    }
                     let name = snapshot.tui.theme.clone();
                     refresh_appearance(state, snapshot);
                     if target == Desktop {
@@ -272,7 +280,7 @@ fn browse(state: &mut AppState, step: Browse) {
                 theme::supports_truecolor(),
             );
             diagnostics = skipped;
-            names.push("reset".into());
+            names.push("Reset to Amber".into());
             names
         }
     };
@@ -356,6 +364,18 @@ pub(super) fn confirm(state: &mut AppState) {
         Typography(t) => format!("font {} {choice}", label(t)),
         Family(t) => format!("font {} family {value}", label(t)),
         Size(t) => format!("font {} size {value}", label(t)),
+        Palette(Surface::Tui) => {
+            let action = if picker.selected + 1 == picker.names.len() {
+                Ok(ConfigAction::Edit(Edit::ResetTheme {
+                    target: Surface::Tui,
+                }))
+            } else {
+                shared_ui_logic::prefs::ThemeName::try_from(choice.clone())
+                    .map(|value| ConfigAction::Edit(Edit::TuiTheme { value }))
+                    .map_err(ConfigError::TuiTheme)
+            };
+            return execute_parsed(state, action);
+        }
         Palette(t) => format!("theme {} {choice}", label(t)),
     };
     if let Some(parsed) = parse_config(&format!("/config {args}"), Surface::Tui) {
