@@ -9,13 +9,22 @@ pub(crate) async fn write_command(
     writer: &mut (impl tokio::io::AsyncWrite + Unpin),
 ) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt;
+    let mut submitted = false;
+    let progress = &mut submitted;
     let result = match command
         .run(&mut ack, |line| async move {
-            writer.write_all(line.as_bytes()).await
+            let bytes = line.as_bytes();
+            let first = writer.write(bytes).await?;
+            *progress = first != 0;
+            if first == 0 && !bytes.is_empty() {
+                return Err(std::io::ErrorKind::WriteZero.into());
+            }
+            writer.write_all(&bytes[first..]).await
         })
         .await
     {
         Outcome::Skipped => return Ok(()),
+        Outcome::Interrupted if !submitted => return Ok(()),
         Outcome::Interrupted => Err(std::io::Error::other(
             "interrupted write, delivery uncertain",
         )),
@@ -58,13 +67,20 @@ impl QueuedWrite {
             return Outcome::Finished(write(self.text).await);
         };
         let mut started = false;
-        let result = tokio::select! {
-            biased;
-            _ = ack.closed() => None,
-            result = delivery.run(async {
+        let result = {
+            let mut pending = std::pin::pin!(delivery.run(async {
                 started = true;
                 write(self.text).await
-            }) => result,
+            }));
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = ack.closed() => break None,
+                    result = &mut pending => break result,
+                    // Role and policy changes need not wake a full socket.
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {}
+                }
+            }
         };
         match result {
             Some(value) => Outcome::Finished(value),
@@ -89,6 +105,53 @@ mod tests {
             if self.0.load(SeqCst) {
                 write()
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn shell_queue_preserves_ordinary_writes_when_a_full_socket_loses_authority() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for cancel in [true, false] {
+            let source = Arc::new(Source(AtomicBool::new(true)));
+            let delivery = LiveDelivery::new(source.clone());
+            let (mut writer, mut peer) = tokio::io::duplex(1);
+            writer.write_all(b"a").await.unwrap();
+            let (ack, reply) = oneshot::channel();
+            let frame = delivery
+                .run(async { QueuedWrite::new("x".into()) })
+                .await
+                .unwrap();
+            let (ready, parked) = oneshot::channel();
+            let socket = tokio::spawn(async move {
+                {
+                    let mut write = std::pin::pin!(write_command((frame, ack), &mut writer));
+                    std::future::poll_fn(|cx| {
+                        assert!(write.as_mut().poll(cx).is_pending());
+                        std::task::Poll::Ready(())
+                    })
+                    .await;
+                    ready.send(()).unwrap();
+                    write.await.unwrap();
+                }
+                writer
+            });
+            parked.await.unwrap();
+            if cancel {
+                drop(reply);
+            } else {
+                source.0.store(false, SeqCst);
+            }
+            let mut writer = tokio::time::timeout(std::time::Duration::from_secs(2), socket)
+                .await
+                .expect("blocked write never rechecked its source")
+                .unwrap();
+            assert_eq!(peer.read_u8().await.unwrap(), b'a');
+            let (ack, reply) = oneshot::channel();
+            write_command((QueuedWrite::new("b".into()), ack), &mut writer)
+                .await
+                .unwrap();
+            reply.await.unwrap().unwrap();
+            assert_eq!(peer.read_u8().await.unwrap(), b'b');
         }
     }
 
