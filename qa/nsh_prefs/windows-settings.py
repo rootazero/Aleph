@@ -85,7 +85,7 @@ def pair_desktop(window, ticket, wait, click, find):
     edit.set_focus()
     edit.iface_value.SetValue(ticket)
     click('Authorize')
-    until(lambda: find('Connected') or find('已连接') or find('正常'), 'paired Desktop chat')
+    until(lambda: find('Connection: Connected') or find('连接：已连接') or find('Connected') or find('已连接') or find('正常'), 'paired Desktop chat')
 
 
 def desktop_replay(child, out, baseline, ticket, restart, mcp_settings=False, policy_security=False, revision=None):
