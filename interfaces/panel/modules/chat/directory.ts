@@ -49,6 +49,12 @@ export function createSessionDirectory(sdk: PanelSdk, session: () => string | nu
   let lastRead = 0;
   const failed = () => chinese() ? "无法读取或更改工作目录，请重试。" : "Could not read or change the working directory. Try again.";
 
+  function guardSubmission() {
+    const epoch = generation;
+    const revision = minimumRevision;
+    return () => !busy() && epoch === generation && revision === minimumRevision;
+  }
+
   async function request(action: Action, command?: string, background = false) {
     const session_key = key();
     if (!session_key || !sdk.active() || (!background && busy())) return;
@@ -114,5 +120,5 @@ export function createSessionDirectory(sdk: PanelSdk, session: () => string | nu
     correction.set(null);
     void request({ action: "inspect" }, undefined, true);
   }));
-  return { snapshot, busy, correction, request };
+  return { snapshot, busy, correction, request, guardSubmission };
 }
