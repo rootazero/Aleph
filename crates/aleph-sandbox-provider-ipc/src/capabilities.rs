@@ -30,6 +30,14 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+/// Exact, provider-owned invocations. No shell command or argv crosses the terminal boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalAdapter {
+    GitObjectType,
+    DialogueFixture,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SandboxCapabilities {
     #[serde(default)]

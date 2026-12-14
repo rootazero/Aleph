@@ -146,7 +146,7 @@ impl Provider {
     async fn start_with_stderr(stderr: Stdio) -> Self {
         let mut provider = Self::spawn(stderr, None);
         assert!(matches!(provider.event_at("Hello").await,
-            SandboxEvent::Hello { provider, protocol, generation: GENERATION, modes, observations: None }
+            SandboxEvent::Hello { provider, protocol, generation: GENERATION, modes, observations: None, .. }
             if provider == aleph_sandbox_provider_ipc::PROVIDER_ID
                 && protocol == aleph_sandbox_provider_ipc::PROTOCOL_VERSION
                 && modes == aleph_sandbox_provider_ipc::execution_modes()));

@@ -42,7 +42,9 @@ pub(crate) fn is_protected(name: &str, args: &Value) -> bool {
     ]
     .iter()
     .any(|key| args.get(*key).is_some());
-    if (!args.is_object() || private_field) && targets("bash") {
+    if (!args.is_object() || private_field || bash_interaction::has_terminal_fields(args))
+        && targets("bash")
+    {
         return true;
     }
     [
@@ -207,4 +209,19 @@ mod tests {
             assert_eq!(project_arguments(name, &input), None);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn shell_policy_frame_protected_before_deserialization() {
+    for request in [
+        json!({"cmd":"CANARY", "interactive":false}),
+        json!({"cmd":"CANARY", "input":"CANARY"}),
+        json!({"input_id":"CANARY"}),
+        json!({"process_action":"interrupt","process_id":7}),
+    ] {
+        let projected = project_arguments("bash", &request).unwrap();
+        assert!(!projected.to_string().contains("CANARY"));
+    }
+    assert!(project_arguments("other-tool", &json!({"input":"ordinary"})).is_none());
 }

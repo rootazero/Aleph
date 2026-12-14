@@ -158,6 +158,79 @@ impl<'de> Deserialize<'de> for StreamChunk {
     }
 }
 
+/// One complete input frame. The optional LF is part of the byte budget.
+#[derive(PartialEq, Eq)]
+pub struct TerminalFrame(String);
+
+impl TerminalFrame {
+    pub fn parse(input: &str) -> Result<Self, &'static str> {
+        if input.is_empty()
+            || input.len() > 4096
+            || input
+                .strip_suffix('\n')
+                .unwrap_or(input)
+                .contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        {
+            return Err("invalid terminal text frame");
+        }
+        Ok(Self(input.to_owned()))
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+}
+
+impl std::fmt::Debug for TerminalFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TerminalFrame([redacted])")
+    }
+}
+
+impl Serialize for TerminalFrame {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for TerminalFrame {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::parse(&String::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+/// Scoped to one execution. The consumer and its generation are provider-owned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalBinding {
+    pub consumer: u64,
+    pub generation: u64,
+    pub sequence: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "field", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TerminalState {
+    GitObjectType { object_id_hex_len: u8 },
+    FixtureBoolean,
+    FixtureColour,
+    FixtureText,
+    Protected,
+    Interpreter,
+    Unknown,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "adapter", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TerminalLaunch {
+    GitObjectType {
+        repository: git_workspace::WorkspaceIdentity,
+        object_id_hex_len: u8,
+    },
+    DialogueFixture,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "request", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SandboxRequest {
@@ -186,6 +259,25 @@ pub enum SandboxRequest {
         timeout: Duration,
         expires_at: SystemTime,
         max_output_bytes: usize,
+    },
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    ExecuteTerminal {
+        id: ExecutionId,
+        root: PathBuf,
+        identity: git_workspace::WorkspaceIdentity,
+        launch: TerminalLaunch,
+        timeout: Duration,
+        expires_at: SystemTime,
+        max_output_bytes: usize,
+    },
+    TerminalWrite {
+        id: ExecutionId,
+        binding: TerminalBinding,
+        frame: TerminalFrame,
+    },
+    TerminalInterrupt {
+        id: ExecutionId,
+        binding: TerminalBinding,
     },
     Stdin {
         id: ExecutionId,
@@ -335,6 +427,13 @@ pub enum SandboxEvent {
         modes: Vec<ExecutionMode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         observations: Option<ObservationVersion>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        terminal_adapters: Vec<capabilities::TerminalAdapter>,
+    },
+    TerminalState {
+        id: ExecutionId,
+        binding: TerminalBinding,
+        state: TerminalState,
     },
     Configured {
         generation: u64,
@@ -398,5 +497,89 @@ pub fn execution_modes() -> &'static [ExecutionMode] {
         ],
         "windows" => &[ExecutionMode::Foreground, ExecutionMode::ControlledShell],
         _ => &[],
+    }
+}
+
+#[cfg(test)]
+mod terminal_tests {
+    use super::*;
+    use capabilities::TerminalAdapter;
+    use serde_json::json;
+
+    #[test]
+    fn old_hello_has_no_terminal_adapters() {
+        let hello = json!({"event":"hello","provider":PROVIDER_ID,"protocol":PROTOCOL_VERSION,
+            "generation":3,"modes":["git_object_type"]});
+        let SandboxEvent::Hello {
+            terminal_adapters, ..
+        } = serde_json::from_value(hello.clone()).unwrap()
+        else {
+            panic!()
+        };
+        assert!(terminal_adapters.is_empty());
+        let mut offered = hello.clone();
+        offered["terminal_adapters"] = json!(["git_object_type"]);
+        let SandboxEvent::Hello {
+            terminal_adapters, ..
+        } = serde_json::from_value(offered).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(terminal_adapters, [TerminalAdapter::GitObjectType]);
+    }
+
+    #[test]
+    fn terminal_frames_are_private_and_revalidated_on_receipt() {
+        let id = ExecutionId {
+            generation: 3,
+            sequence: 7,
+        };
+        let binding = TerminalBinding {
+            consumer: 2,
+            generation: 8,
+            sequence: 1,
+        };
+        let request = SandboxRequest::TerminalWrite {
+            id,
+            binding,
+            frame: TerminalFrame::parse("CANARY\n").unwrap(),
+        };
+        assert!(!format!("{request:?}").contains("CANARY"));
+        let mut wire = serde_json::to_value(request).unwrap();
+        let SandboxRequest::TerminalWrite {
+            id: received,
+            binding: token,
+            frame,
+        } = serde_json::from_value(wire.clone()).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((received, token), (id, binding));
+        assert_eq!(frame.as_bytes(), b"CANARY\n");
+        for invalid in [
+            json!(""),
+            json!("a\nb"),
+            json!("\u{3}"),
+            json!("界".repeat(1366)),
+            json!([65]),
+        ] {
+            wire["frame"] = invalid;
+            assert!(serde_json::from_value::<SandboxRequest>(wire.clone()).is_err());
+        }
+        let event = SandboxEvent::TerminalState {
+            id,
+            binding,
+            state: TerminalState::Protected,
+        };
+        let mut wire = serde_json::to_value(event).unwrap();
+        assert!(matches!(
+            serde_json::from_value::<SandboxEvent>(wire.clone()),
+            Ok(SandboxEvent::TerminalState {
+                state: TerminalState::Protected,
+                ..
+            })
+        ));
+        wire["binding"].as_object_mut().unwrap().remove("sequence");
+        assert!(serde_json::from_value::<SandboxEvent>(wire).is_err());
     }
 }
