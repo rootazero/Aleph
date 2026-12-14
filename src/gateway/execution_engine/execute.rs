@@ -1154,17 +1154,23 @@ where
             )),
         );
         tokio::pin!(run);
+        let wait_for_cleanup = || {
+            owned_worktree
+                || output
+                    .directory_turn
+                    .get()
+                    .is_some_and(|turn| turn.switching())
+        };
         let result: Result<String, ExecutionError> = tokio::select! {
             result = &mut run => result,
 
             _ = cancel_rx.recv() => {
-                // Keep the harness alive until the checkout owner or managed run settles.
                 cancel_token.cancel();
                 info!("Run {} cancelled", run_id);
                 if chat_cancellation.is_some() {
                     run.await
                 } else {
-                    if owned_worktree {
+                    if wait_for_cleanup() {
                         let _ = run.await;
                     }
                     Err(ExecutionError::Cancelled)
@@ -1182,7 +1188,7 @@ where
                         result => result,
                     }
                 } else {
-                    if owned_worktree {
+                    if wait_for_cleanup() {
                         let _ = run.await;
                     }
                     Err(ExecutionError::Timeout)

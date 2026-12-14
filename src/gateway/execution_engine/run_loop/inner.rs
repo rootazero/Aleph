@@ -676,101 +676,126 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             }
             _ => None,
         };
+        if let Some(turn) = &turn {
+            let _ = output.directory_turn.set(Arc::clone(turn));
+        }
         let mut state = PhaseState::default();
-        let response = scope(
-            turn.clone(),
-            Box::pin(self.run_agent_phase(
+        let result = async {
+            let response = scope(
+                turn.clone(),
+                Box::pin(self.run_agent_phase(
+                    run_id,
+                    request,
+                    agent.clone(),
+                    emitter.clone(),
+                    deadline.clone(),
+                    trace_task_id.clone(),
+                    cancel_token.clone(),
+                    extension_manager.clone(),
+                    hooks.executor.clone(),
+                    hook_session_id.clone(),
+                    output.clone(),
+                    chat_cancellation,
+                    &mut state,
+                )),
+            )
+            .await?;
+            let Some(transition) = turn.as_ref().and_then(|turn| turn.take()) else {
+                return Ok(response);
+            };
+            if cancel_token.is_cancelled() {
+                return Err(ExecutionError::Cancelled);
+            }
+            if let Some(cancellation) = chat_cancellation {
+                cancellation.check()?;
+            }
+            let directory = transition.directory;
+            let meta = store
+                .get_metadata(&request.session_key)
+                .await
+                .ok()
+                .flatten()
+                .ok_or_else(|| {
+                    ExecutionError::Failed("session unavailable after directory switch".into())
+                })?;
+            let binding = crate::gateway::handlers::session::read_directory(&meta)
+                .map_err(ExecutionError::Failed)?;
+            if !crate::gateway::visibility::session_visible(&meta)
+                || crate::gateway::handlers::session::is_room(&meta)
+                || binding.clone().into_run().as_ref() != Some(&directory)
+                || !directory.selection.available()
+            {
+                return Err(ExecutionError::Failed(
+                    "directory changed before continuation".into(),
+                ));
+            }
+            let cwd = directory.selection.cwd.clone();
+            let workspace = crate::sandbox::context::ExecWorkspace::Directory(cwd.clone());
+            let fs = crate::tools::fs_scope::FsScope::for_run(&cwd, true);
+            let mut next = request.clone();
+            next.attachments.clear();
+            next.max_iterations_override = transition.remaining_iterations;
+            next.workspace_override = Some(workspace.clone());
+            next.metadata
+                .insert("project_root".into(), cwd.display().to_string());
+            next.metadata.insert(
+                crate::projects::DIRECTORY_KEY.into(),
+                serde_json::to_string(&binding)
+                    .map_err(|_| ExecutionError::Failed("invalid session directory".into()))?,
+            );
+            // Rebuild every directory-dependent layer. No second authority is minted.
+            *hooks =
+                super::PhaseHooks::prepare(extension_manager.as_deref(), Some(directory.clone()))
+                    .await?;
+            let phase = self.run_agent_phase(
                 run_id,
-                request,
-                agent.clone(),
-                emitter.clone(),
-                deadline.clone(),
-                trace_task_id.clone(),
+                &next,
+                agent,
+                emitter,
+                deadline,
+                trace_task_id,
                 cancel_token.clone(),
-                extension_manager.clone(),
+                extension_manager,
                 hooks.executor.clone(),
-                hook_session_id.clone(),
-                output.clone(),
+                hook_session_id,
+                output,
                 chat_cancellation,
                 &mut state,
-            )),
-        )
-        .await?;
-        let Some(transition) = turn.and_then(|turn| turn.take()) else {
-            return Ok(response);
+            );
+            let skills = crate::skill::provider::with_turn(
+                &next.session_key,
+                false,
+                &next.metadata,
+                Box::pin(phase),
+            );
+            let files = crate::tools::fs_scope::with_fs_scope(Some(fs), Box::pin(skills));
+            let exec = crate::sandbox::context::with_exec_workspace_binding(
+                Some(workspace),
+                Box::pin(files),
+            );
+            scope(
+                turn.clone(),
+                crate::projects::with_run_directory(Some(cwd), Some(directory), Box::pin(exec)),
+            )
+            .await
+        }
+        .await;
+        let Some(close) = turn.and_then(|turn| turn.take_closer()) else {
+            return result;
         };
-        if cancel_token.is_cancelled() {
+        let stopped = chat_cancellation.is_some_and(|c| c.begin_terminal_commit().is_err());
+        if stopped
+            || cancel_token.is_cancelled()
+            || matches!(result, Err(ExecutionError::Cancelled))
+        {
+            close(RunOutcome::Cancelled).await;
             return Err(ExecutionError::Cancelled);
         }
-        if let Some(cancellation) = chat_cancellation {
-            cancellation.check()?;
-        }
-        let directory = transition.directory;
-        let meta = store
-            .get_metadata(&request.session_key)
-            .await
-            .ok()
-            .flatten()
-            .ok_or_else(|| {
-                ExecutionError::Failed("session unavailable after directory switch".into())
-            })?;
-        let binding = crate::gateway::handlers::session::read_directory(&meta)
-            .map_err(ExecutionError::Failed)?;
-        if !crate::gateway::visibility::session_visible(&meta)
-            || crate::gateway::handlers::session::is_room(&meta)
-            || binding.clone().into_run().as_ref() != Some(&directory)
-            || !directory.selection.available()
-        {
-            return Err(ExecutionError::Failed(
-                "directory changed before continuation".into(),
-            ));
-        }
-        let cwd = directory.selection.cwd.clone();
-        let workspace = crate::sandbox::context::ExecWorkspace::Directory(cwd.clone());
-        let fs = crate::tools::fs_scope::FsScope::for_run(&cwd, true);
-        let mut next = request.clone();
-        next.attachments.clear();
-        next.max_iterations_override = transition.remaining_iterations;
-        next.workspace_override = Some(workspace.clone());
-        next.metadata
-            .insert("project_root".into(), cwd.display().to_string());
-        next.metadata.insert(
-            crate::projects::DIRECTORY_KEY.into(),
-            serde_json::to_string(&binding)
-                .map_err(|_| ExecutionError::Failed("invalid session directory".into()))?,
-        );
-        // Rebuild every directory-dependent layer. No second authority is minted.
-        *hooks = super::PhaseHooks::prepare(extension_manager.as_deref(), Some(directory.clone()))
-            .await?;
-        let phase = self.run_agent_phase(
-            run_id,
-            &next,
-            agent,
-            emitter,
-            deadline,
-            trace_task_id,
-            cancel_token,
-            extension_manager,
-            hooks.executor.clone(),
-            hook_session_id,
-            output,
-            chat_cancellation,
-            &mut state,
-        );
-        let skills = crate::skill::provider::with_turn(
-            &next.session_key,
-            false,
-            &next.metadata,
-            Box::pin(phase),
-        );
-        let files = crate::tools::fs_scope::with_fs_scope(Some(fs), Box::pin(skills));
-        let exec =
-            crate::sandbox::context::with_exec_workspace_binding(Some(workspace), Box::pin(files));
-        scope(
-            None,
-            crate::projects::with_run_directory(Some(cwd), Some(directory), Box::pin(exec)),
-        )
-        .await
+        close(RunOutcome::Errored).await;
+        result?;
+        Err(ExecutionError::Failed(
+            "directory continuation did not start".into(),
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
