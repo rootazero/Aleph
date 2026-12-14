@@ -648,22 +648,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         output: Arc<super::helpers::RunOutput>,
         chat_cancellation: Option<&crate::gateway::execution_adapter::ChatRunCancellation>,
     ) -> Result<String, ExecutionError> {
-        let directory = request
-            .metadata
-            .get(crate::projects::DIRECTORY_KEY)
-            .map(|raw| serde_json::from_str::<crate::projects::DirectoryBinding>(raw))
-            .transpose()
-            .map_err(|_| ExecutionError::Failed("invalid session directory".into()))?;
-        if let Some(active) = directory
-            .as_ref()
-            .and_then(|binding| binding.selection.as_ref())
-        {
-            if request.workspace_path() != Some(active.cwd.as_path()) || !active.available() {
-                return Err(ExecutionError::Failed(
-                    "project directory unavailable, select it again".into(),
-                ));
-            }
-        }
+        let directory = crate::gateway::busy_queue::validated_directory(request)?;
         let extension_manager = crate::gateway::handlers::plugins::get_extension_manager()
             .ok()
             .map(Arc::clone);

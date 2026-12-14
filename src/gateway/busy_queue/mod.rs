@@ -263,6 +263,28 @@ pub(crate) fn workspace_evidence(
     }
 }
 
+pub(crate) fn validated_directory(
+    request: &crate::gateway::execution_engine::RunRequest,
+) -> Result<
+    Option<crate::projects::DirectoryBinding>,
+    crate::gateway::execution_engine::ExecutionError,
+> {
+    use crate::gateway::execution_engine::ExecutionError;
+    let directory = directory_binding(&request.metadata)
+        .map_err(|reason| ExecutionError::Failed(reason.into()))?;
+    if let Some(active) = directory
+        .as_ref()
+        .and_then(|binding| binding.selection.as_ref())
+    {
+        if request.workspace_path() != Some(active.cwd.as_path()) || !active.available() {
+            return Err(ExecutionError::Failed(
+                "project directory unavailable, select it again".into(),
+            ));
+        }
+    }
+    Ok(directory)
+}
+
 fn directory_binding(
     metadata: &HashMap<String, String>,
 ) -> Result<Option<crate::projects::DirectoryBinding>, &'static str> {
