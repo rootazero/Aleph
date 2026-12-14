@@ -45,3 +45,51 @@ pub(crate) async fn with_plugin_access<T>(
     };
     PLUGIN_ACCESS.scope(access, handle).await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::extension::visibility::{ScopeKey, VisibilityCtx};
+    use crate::projects::{RunDirectory, SelectedDirectory};
+
+    #[tokio::test]
+    async fn directory_layers_rpc_uses_session_evidence_only_for_this_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let child = root.join("child");
+        std::fs::create_dir(&child).unwrap();
+        let parent = ScopeKey::project(&root);
+        let other = ScopeKey::project(&root.join("other"));
+        let run = RunDirectory {
+            revision: 7,
+            selection: SelectedDirectory {
+                cwd: child.clone(),
+                project_root: root,
+            },
+        };
+        let access = || PluginAccess::Scoped(VisibilityCtx::from_project_root(Some(child.clone())));
+        let visible = || async {
+            let access = current_plugin_access();
+            (access.allows(&parent), access.allows(&other))
+        };
+        assert_eq!(
+            with_directory_access(access(), Ok(Some(run.clone())), visible()).await,
+            (true, false)
+        );
+        assert_eq!(
+            with_directory_access(access(), Ok(None), visible()).await,
+            (false, false)
+        );
+        assert_eq!(
+            with_directory_access(PluginAccess::Denied, Ok(Some(run)), visible()).await,
+            (false, false)
+        );
+        assert!(
+            !with_directory_access(access(), Err(()), async {
+                current_plugin_access().allows(&ScopeKey::project(&child))
+            })
+            .await
+        );
+        assert!(crate::projects::current_directory().is_none());
+    }
+}
