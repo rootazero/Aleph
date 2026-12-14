@@ -2006,7 +2006,8 @@ impl ScopedToolService {
                         ExecWorkspace::UnverifiedDirectory(_) | ExecWorkspace::OwnedWorktree(_),
                     ) => WorkspaceEvidence::Unverified,
                     _ => WorkspaceEvidence::capture(project_root.as_deref()),
-                };
+                }
+                .with_session_directory(crate::projects::current_binding().as_ref());
                 journal.with_replay_attestation(
                     crate::session::tool_execution::ReplayAttestation::V2 {
                         fingerprint,

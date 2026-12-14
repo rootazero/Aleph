@@ -511,6 +511,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             .workspace_override
             .clone()
             .unwrap_or_else(|| ExecWorkspace::Directory(super::run_workspace(request, agent)));
+        let directory = crate::gateway::busy_queue::validated_directory(request)?;
         let project_root = request.workspace_path().map(std::path::Path::to_path_buf);
         let role = request.metadata.get("caller_role").cloned();
         let launch = async {
@@ -610,8 +611,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 role,
                 crate::agents::with_agent_id(
                     Some(agent.id().to_owned()),
-                    crate::projects::with_project_root(
+                    crate::projects::with_directory_binding(
                         project_root,
+                        directory,
                         with_exec_workspace_binding(Some(workspace), Box::pin(launch)),
                     ),
                 ),

@@ -2226,8 +2226,10 @@ impl ResumeCoordinator {
                             Some(request) => {
                                 crate::gateway::execution_engine::with_request_scope(
                                     &request,
-                                    crate::projects::with_project_root(
+                                    crate::projects::with_directory_binding(
                                         request.workspace_path().map(std::path::Path::to_path_buf),
+                                        crate::gateway::busy_queue::workspace_evidence(&request)
+                                            .directory_binding(),
                                         permit.invoke(self.event_store.as_ref(), &mut claim),
                                     ),
                                 )
@@ -2317,8 +2319,7 @@ impl ResumeCoordinator {
         let scope = crate::gateway::execution_engine::request_scope(&request)?;
         if &scope.owner_user_id != owner_user_id
             || &scope.scope.render() != scope_id
-            || crate::session::events::WorkspaceEvidence::capture(request.workspace_path())
-                != evidence
+            || crate::gateway::busy_queue::workspace_evidence(&request) != evidence
             || request
                 .metadata
                 .get(crate::gateway::execution_engine::AUTHOR_USER_KEY)
