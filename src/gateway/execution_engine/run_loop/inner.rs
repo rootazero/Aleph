@@ -667,6 +667,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                             &key,
                             &path,
                             binding.revision,
+                            &cancel,
                         )
                         .await?;
                         if let Some(bus) = events {

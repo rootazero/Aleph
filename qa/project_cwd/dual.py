@@ -245,7 +245,7 @@ async def send(call, provider, turn, **params):
     provider.turns[turn.label] = turn
     message = turn.marker
     if turn.target:
-        message += f' Switch to {turn.target} and write one file there.'
+        message += f' Switch to `{turn.target}` and write one file there.'
     turn.started = time.monotonic()
     return await call('chat.send', {'message': message, 'mode': 'code', 'stream': True, **params})
 
@@ -419,7 +419,9 @@ async def continuation(web, local, provider, key, root, target, report, *, deny)
             matching = [p['record'] for p in pending if p['record'].get('session_key') == key]
             if matching:
                 record, = matching
-                assert str(target) in json.dumps(record, ensure_ascii=False), record.keys()
+                assert record['cwd'] == str(target.resolve()) and record['cwd'] in record['command'], record.keys()
+                assert record['operator_only'] and not record.get('grant_key'), record.keys()
+                assert record['allowed_decisions'] == ['allow-once', 'deny'], record['allowed_decisions']
                 assert not list(root.rglob('forbidden-sibling.txt')) and not list(root.rglob(turn.filename))
                 result = local('exec.approval.resolve', {'id': record['id'],
                                                          'decision': 'deny' if deny else 'allow-once'})
