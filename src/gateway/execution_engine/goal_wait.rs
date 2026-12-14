@@ -776,6 +776,9 @@ mod tests {
         };
         assert!(check(true).is_ok());
         assert!(check(false).is_err());
+        // The folder still exists, but no longer belongs to this project.
+        std::fs::rename(root.join(".git"), root.join("old-git")).unwrap();
+        assert!(check(true).is_err());
         std::fs::remove_dir(&cwd).unwrap();
         assert!(check(true).is_err());
 
