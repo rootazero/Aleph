@@ -251,7 +251,7 @@ pub fn list_scoped_agent_ids(memory_dir: &Path, base: &str) -> Vec<String> {
 pub fn project_memory_id(base: &str, personal: Option<&str>, root: &Path) -> String {
     let digest = Sha256::digest(root.as_os_str().as_encoded_bytes());
     let user = personal.unwrap_or(OWNER_USER_ID);
-    scoped_agent_id(base, &format!("{user}{NS_SEP}cwd-{digest:x}"))
+    scoped_agent_id(base, &format!("{user}{NS_SEP}cwd-{}", hex::encode(digest)))
 }
 
 /// Private directory partitions belong to the personal family, so existing

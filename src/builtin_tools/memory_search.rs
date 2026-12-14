@@ -826,7 +826,7 @@ impl MemorySearchTool {
                 // Not constructed above (see the facts-leg `All` arm); kept
                 // total over the shared enum. Falls back to the caller's own
                 // read partitions rather than enumerating the disk.
-                AgentEnvFilter::All => default_read_ids(),
+                AgentEnvFilter::All => default_read_ids.clone(),
             };
             let transcript_cap = args.max_results.min(MAX_TRANSCRIPT_RESULTS);
             let mut transcripts: Vec<TranscriptResult> = Vec::new();
