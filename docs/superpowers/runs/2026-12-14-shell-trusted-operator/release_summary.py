@@ -51,9 +51,27 @@ def extract(root):
     return result
 
 
-def summarize(data):
+def timings(data):
+    require(len(data['trials']) == 13, 'incomplete release metrics')
     for metric, sides in data['trials'].items():
-        print(metric, *(distribution(sides[side][5:]) for side in SIDES))
+        yield metric, [distribution(sides[side][5:]) for side in SIDES]
+
+
+def markdown(data):
+    for metric, pair in timings(data):
+        cells = [f'{p50:.3f} / {p95:.3f}' for p50, p95 in pair]
+        yield f'| `{metric}` | {cells[0]} | {cells[1]} |'
+
+
+def check_report(data, path):
+    lines = path.read_text().splitlines()
+    actual = [line for line in lines if line.startswith(('| `whole/', '| `streaming/', '| `input/'))]
+    require(actual == list(markdown(data)), 'release report differs from measured pairs')
+
+
+def summarize(data):
+    for metric, pair in timings(data):
+        print(metric, *pair)
     print('Cold ready (ms)', data['cold_ready_ms'])
     print('Peak RSS (bytes)', data['rss_bytes'])
 
@@ -62,10 +80,17 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--capture-root', type=Path)
     parser.add_argument('--out', type=Path)
+    parser.add_argument('--markdown', action='store_true')
+    parser.add_argument('--check-report', type=Path)
     args = parser.parse_args()
     data = extract(args.capture_root) if args.capture_root else json.loads(
         Path(__file__).with_name('release-timings.json').read_text())
-    summarize(data)
+    if args.check_report:
+        check_report(data, args.check_report)
+    if args.markdown:
+        print(*markdown(data), sep='\n')
+    else:
+        summarize(data)
     if args.out:
         with args.out.open('x') as out:
             json.dump(data, out, allow_nan=False, separators=(',', ':'))
