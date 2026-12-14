@@ -15085,6 +15085,38 @@ for (const activation of ["existing", "new", "hold"]) test(`desktop composer dic
   }
 });
 
+test("desktop composer directory does not send a dictation recorded for an earlier folder", async () => {
+  const transcription = deferredReply<{ text: string }>();
+  let revision = 1;
+  const { handlers } = chatGateway({
+    "panel.capabilities.snapshot": () => ({ ...nebulaSnapshot([]), voice_available: true }),
+    "voice.status": () => ({ enabled: true, state: "Ready" }),
+    "voice.turn.capture": params => ({ capture_id: (params as { capture_id: string }).capture_id, limit_reached: false }),
+    "voice.turn.capture_ready": () => ({ ready: true }),
+    "voice.turn.transcribe": () => transcription.wait(),
+    "sessions.directory": () => ({ revision, state: "selected", cwd: `/work/${revision}` }),
+  });
+  const voiceHandlers = { ...handlers,
+    "aleph.connection": () => ({ ...CONNECTED, voice_binding: "fixture-voice" }),
+    "aleph.voice.availability": () => ({ capture: true, playback: true, capture_transport: "desktop" }),
+  };
+  const app = await openChat(voiceHandlers);
+  await app.waitFor("/work/1");
+  await app.press("label:Voice conversation");
+  const recording = app.press("Record voice message");
+  try {
+    await transcription.started;
+    revision = 2;
+    await app.host.send("aleph.event", { topic: "sessions.directory.changed", data: { session_key: "s-1", revision } });
+    await app.waitFor("/work/2");
+  } finally {
+    transcription.resolve({ text: "Run the checks" });
+    await recording;
+  }
+  await app.waitUntil(() => rpcCalls(app, "chat.send") > 0 || app.shows("Could not send voice turn"));
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
 test("desktop composer exports and confirms clearing history without losing its draft", async () => {
   let cleared = false;
   const { handlers } = chatGateway({
