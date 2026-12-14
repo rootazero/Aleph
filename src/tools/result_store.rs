@@ -1388,6 +1388,43 @@ mod tests {
     }
 
     #[test]
+    fn spill_recovery_tools_limit_hints_and_storage() {
+        use crate::tools::result_processing::{apply_result_budget, RecoveryTools};
+        let (_dir, store, _) = test_store("permissions");
+        let body = "alphabet payload data\n".repeat(4000);
+        let apply = |id, file_read| {
+            apply_result_budget(
+                id,
+                "scratchpad",
+                &body,
+                Some(&store),
+                Some(1024),
+                None,
+                RecoveryTools {
+                    ctx_search: false,
+                    file_read,
+                },
+            )
+        };
+        let cut = apply("denied", false);
+        assert!(cut.persisted_path.is_none());
+        assert!(!store.blob_path("denied", "scratchpad").exists());
+        assert!(cut.text.contains("no tool recovery route"));
+        assert!(!cut.text.contains("file_read") && !cut.text.contains("ctx_search"));
+        assert_eq!(store.indexed_sections(), 0);
+
+        let saved = apply("fileonly", true);
+        assert!(!saved.text.contains("ctx_search"));
+        let path = saved.persisted_path.unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+        let readable = crate::builtin_tools::FileReadTool::can_read_saved_text(&path, &body);
+        assert_eq!(saved.text.contains("file_read"), readable);
+        assert_eq!(saved.text.contains("no tool recovery route"), !readable);
+        // Hiding the search tool does not disable the synchronous index.
+        assert_eq!(store.indexed_sections(), 200);
+    }
+
+    #[test]
     fn spill_recovery_hints_follow_available_storage() {
         use crate::tools::result_processing::{apply_result_budget, RecoveryTools};
         let (_dir, store, base) = test_store("unavailable");

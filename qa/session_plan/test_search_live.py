@@ -24,14 +24,39 @@ class SearchTests(unittest.TestCase):
             with self.subTest(hits=hits), self.assertRaises(ValueError):
                 verify(hits)
 
+    def test_workload_drift_is_separate_from_search_failure(self):
+        row = dict(provider_turns=14, vetoes=12, reason='verifier_veto')
+        search_live.check_workload(row)
+        with self.assertRaisesRegex(ValueError, 'workload drift'):
+            search_live.check_workload(row | dict(provider_turns=13, vetoes=11))
+        with self.assertRaisesRegex(ValueError, 'Inconsistent'):
+            search_live.check_workload(row | dict(provider_turns=13))
+
+    def test_receipt_timeout_cannot_dispatch_or_retry(self):
+        from unittest.mock import Mock
+        barrier = search_live.Barrier('marker', {}, {})
+        barrier.ready = Mock()
+        barrier.ready.wait.return_value = False
+        messages = ['QA_SESSION_PLAN marker']
+        self.assertEqual(barrier(messages, {'scratchpad'})[1], 'scratchpad')
+        self.assertIsNone(barrier(messages, {'ctx_search'}))
+        barrier.ready.wait.assert_called_once_with(10)
+        self.assertEqual(barrier.row['error'], 'receipt timeout')
+        barrier.ready.set()
+        self.assertIsNone(barrier(messages, {'ctx_search'}))
+        self.assertNotIn('dispatch_ns', barrier.row)
+
     def test_background_messages_do_not_consume_search_steps(self):
         barrier = search_live.Barrier('marker', {}, {})
         self.assertIsNone(barrier(['marker'], set()))
         self.assertIsNone(barrier(['another'], {'scratchpad'}))
-        self.assertEqual(barrier(['marker'], {'scratchpad'})[1], 'scratchpad')
+        self.assertIsNone(barrier(['marker'], {'scratchpad'}))
+        messages = ['QA_SESSION_PLAN marker']
+        self.assertIsNone(barrier(messages, {'other'}))
+        self.assertEqual(barrier(messages, {'scratchpad'})[1], 'scratchpad')
         barrier.ready.set()
-        self.assertEqual(barrier(['marker'], {'ctx_search'})[1], 'ctx_search')
-        self.assertIsNone(barrier(['marker'], {'ctx_search'}))
+        self.assertEqual(barrier(messages, {'ctx_search'})[1], 'ctx_search')
+        self.assertIsNone(barrier(messages, {'ctx_search'}))
 
     def test_hit_must_follow_receipt_before_completion(self):
         row = dict(submit_ns=1, write_ns=2, receipt_ns=3, dispatch_ns=4, start_ns=5,

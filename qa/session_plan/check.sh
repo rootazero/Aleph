@@ -16,6 +16,9 @@ for name in test_partial_frame_fails test_silent_subscription_cannot_pass test_b
     test_reject_duplicate_sessions test_control_tamper test_peak_per_child \
     test_peak_is_one_pair_per_process_group test_screen_input_identity test_stage_overlap test_span_identity test_empty_history_probe test_parallel_publish_is_not_attributed test_offload_can_be_direct_or_via_spill \
     test_control_units test_failed_batch test_no_gain_on_primary_regression \
+    test_only_exact_source_rank_and_body_are_accepted test_background_messages_do_not_consume_search_steps \
+    test_hit_must_follow_receipt_before_completion test_receipt_timeout_cannot_dispatch_or_retry \
+    test_workload_drift_is_separate_from_search_failure \
     test_control test_fixed_snapshots test_paired_runs test_percentiles_and_failures; do
     grep -Eq "^$name .* \.\.\. ok$" "$log" || { echo "Missing passing measurement test $name" >&2; exit 1; }
 done
@@ -24,6 +27,9 @@ core_tests=(
     failed_clear_preserves_session_binding unbound_write_denied_even_with_shared_handle
     numbers_survive_append_and_restart invalid_number_metadata_never_rewrites_the_file
     plan_metadata_can_follow_items_but_must_be_unique_within_plan
+    spill_unicode_quota_and_atomic_replace spill_failed_index_transaction_rolls_back_both_tables
+    spill_suffix_collision_keeps_distinct_file_identity spill_source_scope_before_rank
+    spill_recovery_tools_limit_hints_and_storage spill_recovery_hints_follow_available_storage
     failed_registry_replace_preserves_the_durable_pair same_file_concurrent_edits
     failed_unbind_keeps_both_owners_until_retry delete_reports_failed_unbind_and_keeps_the_session_for_retry
     legacy_numbers_persist_on_the_first_real_edit_only legacy_checked_ellipsis_keeps_its_number_when_adding_a_note
