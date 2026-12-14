@@ -326,6 +326,20 @@ impl GateAdmissionToken {
     }
 }
 
+// A global observer can enqueue emails without retaining the live source.
+// Return the source instead so the requester uses guarded delivery exclusively.
+async fn route_approval_notices<'a, T>(
+    name: &str,
+    ingress: Option<&'a T>,
+    global: impl std::future::Future<Output = ()>,
+) -> Option<&'a T> {
+    let channel = ingress.filter(|_| name == "bash");
+    if channel.is_none() {
+        global.await;
+    }
+    channel
+}
+
 impl ScopedToolService {
     /// Tool dispatch proper. Wrapped by the `ToolService::execute_with_cancel`
     /// trait method, which scopes `TURN_CONTEXT` around it. The `cancel`
@@ -2648,29 +2662,28 @@ impl ScopedToolService {
             }
         }
 
-        // Fire PermissionRequest + Notification observers (best-effort,
-        // observer-only) so user-facing channels can pop a toast / send an
-        // email / etc. without blocking the approval path itself. Observers see
-        // the redacted summary, never the raw arguments.
-        crate::extension::hooks::fire_global_observer(
-            crate::extension::HookEvent::PermissionRequest,
-            &self.hook_session_id,
-            vec![
-                ("TOOL_NAME", name.to_string()),
-                ("REASON", action.reason.clone()),
-                ("ACTION", action.summary.clone()),
-            ],
-        )
-        .await;
-        crate::extension::hooks::fire_global_observer(
-            crate::extension::HookEvent::Notification,
-            &self.hook_session_id,
-            vec![
-                ("KIND", "permission_request".to_string()),
-                ("TOOL_NAME", name.to_string()),
-                ("MESSAGE", format!("{}\n{}", action.summary, action.reason)),
-            ],
-        )
+        let channel_approval = route_approval_notices(name, self.shell_ingress.as_ref(), async {
+            crate::extension::hooks::fire_global_observer(
+                crate::extension::HookEvent::PermissionRequest,
+                &self.hook_session_id,
+                vec![
+                    ("TOOL_NAME", name.to_string()),
+                    ("REASON", action.reason.clone()),
+                    ("ACTION", action.summary.clone()),
+                ],
+            )
+            .await;
+            crate::extension::hooks::fire_global_observer(
+                crate::extension::HookEvent::Notification,
+                &self.hook_session_id,
+                vec![
+                    ("KIND", "permission_request".to_string()),
+                    ("TOOL_NAME", name.to_string()),
+                    ("MESSAGE", format!("{}\n{}", action.summary, action.reason)),
+                ],
+            )
+            .await;
+        })
         .await;
 
         // The approval record stamps itself with the tool call it gates via the
@@ -2702,7 +2715,7 @@ impl ScopedToolService {
         // The park write and the approval wait both yield to authority changes.
         let response = if self.check_shell_ingress(name).is_ok() {
             let request = requester.request_approval(action);
-            let response = match self.shell_ingress.as_ref().filter(|_| name == "bash") {
+            let response = match channel_approval {
                 Some(ingress) => {
                     crate::sandbox::context::SHELL_SUBMISSION
                         .scope(Some(ingress.clone()), request)
@@ -3715,6 +3728,20 @@ pub(crate) mod ephemeral;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn shell_channel_approval_never_fans_out_to_global_observers() {
+        for (name, ingress, expected) in [
+            ("bash", Some(&42), Some(&42)),
+            ("bash", None, None),
+            ("read_file", Some(&42), None),
+        ] {
+            let mut notified = false;
+            let source = route_approval_notices(name, ingress, async { notified = true }).await;
+            assert_eq!(source, expected);
+            assert_eq!(notified, expected.is_none());
+        }
+    }
 
     /// T-G9: the digest's line cap is sized for the error channel's CHARACTER
     /// limit. A wall of distinct, ordinary-length error lines must come back
