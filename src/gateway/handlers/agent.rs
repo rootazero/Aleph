@@ -1881,6 +1881,7 @@ mod tests {
     fn the_shared_run_request_deserializes_into_the_handler_params() {
         let shared = aleph_protocol::AgentRunRequest {
             input: "hello".into(),
+            initial_directory: Some("/work/new project".into()),
             session_key: Some("agent:main:main".into()),
             channel: Some("cli:term1".into()),
             agent_id: Some("main".into()),
@@ -1893,6 +1894,7 @@ mod tests {
             serde_json::from_value(wire.clone()).unwrap_or_else(|e| panic!("{e}: {wire}"));
 
         assert_eq!(parsed.input, shared.input);
+        assert_eq!(parsed.initial_directory, shared.initial_directory);
         assert_eq!(parsed.session_key, shared.session_key);
         assert_eq!(parsed.channel, shared.channel);
         assert_eq!(parsed.agent_id, shared.agent_id);

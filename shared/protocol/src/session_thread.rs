@@ -174,6 +174,10 @@ pub struct AgentRunRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_key: Option<String>,
 
+    /// A draft can request its initial working directory on the first send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_directory: Option<String>,
+
     /// Channel identifier (`"cli:term1"`, `"gui:window1"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
@@ -921,6 +925,18 @@ mod tests {
     #[test]
     fn a_plain_run_request_emits_input_not_message() {
         let req = AgentRunRequest::new("agent:main:main", "hello");
+        let initial: AgentRunRequest = serde_json::from_value(serde_json::json!({
+            "input":"hello", "initial_directory":"/work/new project"
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(initial).unwrap()["initial_directory"],
+            "/work/new project"
+        );
+        assert!(serde_json::to_value(&req)
+            .unwrap()
+            .get("initial_directory")
+            .is_none());
         let v = serde_json::to_value(&req).expect("serialize");
         assert_eq!(v["input"], "hello");
         assert_eq!(v["session_key"], "agent:main:main");
