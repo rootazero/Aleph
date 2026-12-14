@@ -15283,6 +15283,8 @@ test("desktop composer directory ignores late inspections and refreshes only the
     await held.started;
     await changed("s-1", 3);
     await app.waitFor("/work/3");
+    await app.type("label:Message", "Use the latest folder");
+    expect(app.enabled("Send")).toBe(true);
   } finally {
     held.resolve({ state: "selected", cwd: "/work/2", revision: 2 });
     await late;
@@ -15306,12 +15308,14 @@ test("desktop composer directory hides the old path and holds the draft until th
     await app.keyboard.press("enter");
     expect(rpcCalls(app, "chat.send")).toBe(0);
     expect(app.shows("/work/old")).toBe(false);
+    expect(app.shows("Refreshing working directory…")).toBe(true);
     expect(app.value("label:Message")).toBe("Run the checks");
   } finally {
     pending.resolve({ revision: 2, state: "selected", cwd: "/work/new" });
     await refresh;
   }
   await app.waitFor("/work/new");
+  expect(app.shows("Refreshing working directory…")).toBe(false);
   await app.press("Send");
   expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-1", message: "Run the checks" });
 });
@@ -15328,7 +15332,8 @@ test("desktop composer directory never silently overwrites a newer selection whi
   try {
     await held.started;
     await app.type("label:Message", "/cwd /work/new");
-    await app.press("Send");
+    expect(app.enabled("Send")).toBe(false);
+    await app.keyboard.press("enter");
   } finally {
     held.resolve({ revision: 2, state: "selected", cwd: "/work/other" });
     await refresh;
