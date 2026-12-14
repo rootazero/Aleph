@@ -1,4 +1,5 @@
 """Own an isolated production Gateway and deterministic model endpoint for QA."""
+import asyncio
 import base64
 from contextlib import contextmanager
 import hashlib
@@ -13,8 +14,85 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from urllib.parse import urljoin
 from urllib.request import Request, urlopen
+
+
+SHELL_ORIGINS = ('desktop_ipc', 'gateway_panel')
+SHELL_TIERS = ('plan', 'ask', 'auto', 'full')
+
+
+def shell_policy_config(deny):
+    """Use the same policy on both isolated Cores, including the opposite ingress."""
+    rules = {'global': 'policies.tool_permissions', 'agent': 'agents.list.tool_permissions',
+             **{origin: f'policies.panel_ingress.{origin}' for origin in SHELL_ORIGINS}}
+    return '\n[sandbox]\nenabled = true\n' + ''.join(
+        f'\n[{section}.overrides]\nbash = "{"deny" if name == deny else "allow"}"\n'
+        for name, section in rules.items())
+
+
+def check_shell_policy(rows, listeners):
+    expected = {(origin, layer, tier) for origin in SHELL_ORIGINS
+                for layer in (None, 'global', 'agent', 'ingress')
+                for tier in (('full',) if layer else SHELL_TIERS)}
+    if (not listeners or any(n != 0 for n in listeners) or len(rows) != len(expected)
+            or {(row['origin'], row['denied_by'], row['tier']) for row in rows} != expected):
+        raise RuntimeError('shell_policy_incomplete_or_listening')
+    denied_effects = 0
+    for row in rows:
+        allowed = not row['denied_by'] and row['tier'] in ('auto', 'full')
+        if not allowed:
+            denied_effects += row['effects']
+        if (row['effects'] != int(allowed)
+                or row['prompts'] != int(not row['denied_by'] and row['tier'] == 'ask')):
+            raise RuntimeError('shell_policy_unexpected_prompt_or_effect')
+    return {'desktop_network_listeners': max(listeners), 'denied_effects': denied_effects,
+            'prompts': sum(row['prompts'] for row in rows), 'effects': sum(row['effects'] for row in rows)}
+
+
+async def shell_policy_turn(call, model, root, origin, tier, denied_by):
+    """Only decline observed approvals. Count effects independently of tool receipts."""
+    marker = f'shell-qa-{uuid.uuid4().hex}.txt'
+    cmd = f'echo observed >> {marker}'
+    message, future = model.arm({'cmd': cmd})
+    if denied_by == 'ingress':
+        # A slash request can fall through to the guarded model turn.
+        model.message = message = f"/bash --cmd '{cmd}'"
+    prompts = 0
+    async with asyncio.timeout(40):
+        sent = await call('chat.send', {'message': message, 'channel': 'gui:chat',
+                                        'mode': 'code', 'exec_tier': tier})
+        session, run = sent['session_key'], sent['run_id']
+        while True:
+            pending = (await call('exec.approvals.pending', {}))['pending']
+            for item in pending:
+                record = item['record']
+                if record.get('session_key') != session:
+                    raise RuntimeError('unexpected_approval_session')
+                prompts += 1
+                reply = await call('exec.approval.resolve', {'id': record['id'], 'decision': 'deny'})
+                if reply.get('ok') is not True:
+                    raise RuntimeError('approval_decline_failed')
+            if future.done():
+                history = await call('chat.history', {'session_key': session, 'limit': 16})
+                if not history['active_run'] and any(row.get('run_id') == run and row['role'] == 'assistant'
+                                                     for row in history['messages']):
+                    break
+            await asyncio.sleep(.05)
+    block = future.result()
+    if not denied_by and tier in ('auto', 'full'):
+        if not block or block.get('is_error') or json.loads(block['content']).get('success') is not True:
+            raise RuntimeError('shell_policy_launch_failed')
+    elif block is not None:
+        reason = str(block.get('content', '')).lower()
+        if (not block.get('is_error') or not any(word in reason for word in
+                ('denied', 'policy', 'plan mode', 'planning', 'rejected', 'not allowed', 'refused'))):
+            raise RuntimeError('shell_policy_missing_refusal')
+    effects = sum(len(path.read_text(encoding='utf-8').splitlines()) for path in root.rglob(marker))
+    return {'origin': origin, 'tier': tier, 'denied_by': denied_by, 'prompts': prompts,
+            'effects': effects, 'tool_sent': model.sent, 'run_id': run,
+            'slash_requested': message.startswith('/bash ')}
 
 
 def free_port():

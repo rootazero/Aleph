@@ -16,6 +16,8 @@ on:
       - 'crates/aleph-sandbox-provider*/**'
       - 'crates/aleph-feishu-provider-ipc/**'
       - 'qa/sandbox/**'
+      - 'qa/nsh_desktop_ipc_smoke.py'
+      - 'qa/nsh_panel_gateway.py'
       - 'crates/aleph-browser-provider*/**'
       - 'qa/browser_live/*provider_authorization.py'
       - 'qa/browser_live/evaluate_probe.py'
@@ -62,6 +64,8 @@ on:
       - 'crates/aleph-sandbox-provider*/**'
       - 'crates/aleph-feishu-provider-ipc/**'
       - 'qa/sandbox/**'
+      - 'qa/nsh_desktop_ipc_smoke.py'
+      - 'qa/nsh_panel_gateway.py'
       - 'crates/aleph-browser-provider*/**'
       - 'qa/browser_live/*provider_authorization.py'
       - 'qa/browser_live/evaluate_probe.py'
@@ -215,6 +219,12 @@ jobs:
         if: runner.os == 'Windows'
         run: choco install protoc ffmpeg -y
 
+      - name: Check Shell policy measurement and transport evidence
+        shell: bash
+        run: |
+          python -m pip install --target "$RUNNER_TEMP/shell-qa-deps" 'websockets>=15,<17'
+          PYTHONPATH="$RUNNER_TEMP/shell-qa-deps" python -m unittest discover -s qa/sandbox -p test_shell_interaction.py -v
+
       - name: Check viewer authorization evidence rules
         if: runner.os == 'Linux'
         shell: bash
@@ -292,6 +302,23 @@ jobs:
       - name: Run sandbox tests
         run: cargo test -p alephcore --lib sandbox
 
+      - name: Require deterministic Shell policy regressions on every platform
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in \
+            config::types::policies::tests::shell_policy_same_label_different_origin \
+            config::types::policies::exec_tier::tests::shell_policy_approval_counts \
+            config::types::policies::exec_tier::tests::shell_policy_denial_before_prompt \
+            config::types::policies::exec_tier::tests::shell_policy_ask_overrides_bash_allow_only \
+            gateway::execution_engine::tests::guest_slash_command_for_a_dangerous_tool_never_reaches_the_registry \
+            builtin_tools::process_registry::tests::shell_policy_split_tail \
+            builtin_tools::process_registry::tests::shell_policy_slow_reader \
+            builtin_tools::process_registry::tests::shell_policy_cancel_during_drain
+          do
+            grep -Fxq "test $name ... ok" "$RUNNER_TEMP/core.log" || { echo "Missing Shell pass $name" >&2; exit 1; }
+          done
+
       - name: Verify Shell consent and fixed-input provider contracts
         if: runner.os == 'Linux'
         shell: bash
@@ -329,6 +356,9 @@ jobs:
             shell_auth::enrollment::wire::tests::enrollment_launch_rejects_an_unexpected_kernel_peer_before_sending_nonce \
             shell_auth::enrollment::wire::tests::enrollment_launch_sends_no_nonce_to_a_live_unverified_child \
             shell_auth::identity::release::tests::shell_auth_installed_release_refuses_the_uninstalled_test_process \
+            shell_auth::native::tests::shell_policy_native_denial \
+            shell_auth::native::tests::shell_policy_native_readback \
+            shell_auth::native::tests::shell_policy_native_late_result \
             shell_auth::install::tests::install_rejects_drift_before_consent_or_after_release \
             shell_auth::proof_tests::github_login_opens_only_the_official_url_and_requires_guarded_storage_and_fresh_readback \
             shell_auth::proof_tests::unlock_requires_current_session_and_fresh_protected_key_use
