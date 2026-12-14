@@ -7,9 +7,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use aleph_sandbox_provider_ipc::{
-    config::NativeSandboxConfig, ApprovedRoot, Completion, ExecutionFailure, ExecutionMode,
-    ExecutionPlan, NativeExecutionEvidence, NativePreflight, OutputStream, PreflightOutcome,
-    SandboxEvent, SandboxRequest, StdinMode, StreamChunk, MAX_STREAM_BYTES,
+    capabilities::TerminalAdapter, config::NativeSandboxConfig, ApprovedRoot, Completion,
+    ExecutionFailure, ExecutionMode, ExecutionPlan, NativeExecutionEvidence, NativePreflight,
+    OutputStream, PreflightOutcome, SandboxEvent, SandboxRequest, StdinMode, StreamChunk,
+    MAX_STREAM_BYTES,
 };
 use async_trait::async_trait;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -28,7 +29,7 @@ use super::shell_lifecycle::ShellLifecycle;
 use super::{SandboxConfig, SandboxError, SandboxOutput};
 
 pub use transport::dialogue::GitLaunch;
-pub(crate) use transport::dialogue::{GitJob, GitSubmission};
+pub(crate) use transport::dialogue::{GitJob, GitSubmission, TerminalJob};
 mod transport;
 use transport::{Connection, Job};
 
@@ -550,6 +551,18 @@ impl SandboxProvider {
             .acquire_call(connection.generation)
             .map_err(execution_error)?;
         Ok(connection.generation)
+    }
+
+    /// Project only a live connection. Schema discovery must not start a provider.
+    pub(crate) fn terminal_adapters(&self) -> Vec<TerminalAdapter> {
+        let Ok(owner) = self.owner.state.try_lock() else {
+            return Vec::new();
+        };
+        self.admitted_connection(&owner)
+            .ok()
+            .filter(|connection| !connection.closed.is_cancelled())
+            .map(|connection| connection.terminal_adapters.clone())
+            .unwrap_or_default()
     }
 
     fn connection(&self) -> Result<Arc<Connection>, SandboxError> {
@@ -1412,6 +1425,7 @@ mod tests {
     #[tokio::test]
     async fn sandbox_owner_cold_and_disabled_are_passive() {
         let cold = SandboxProvider::new(SandboxConfig::default());
+        assert!(cold.terminal_adapters().is_empty());
         assert_eq!(cold.handle().state(), ProviderState::Cold);
         assert_eq!(cold.handle().generation(), 0);
         cold.close().await.unwrap();
@@ -1428,6 +1442,7 @@ mod tests {
             disabled.ensure_ready().await,
             Err(SandboxError::Disabled)
         ));
+        assert!(disabled.terminal_adapters().is_empty());
         assert_eq!(disabled.handle().generation(), 0);
     }
 
