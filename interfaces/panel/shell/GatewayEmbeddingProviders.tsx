@@ -32,6 +32,10 @@ type RuntimeStatus = {
   state: "ready" | "restart_required" | "unavailable";
 };
 type Draft = { id: string; name: string; preset: string; apiBase: string; models: string; dimensions: string; apiKey: string; enabled: boolean };
+export type EmbeddingDraftRecovery = {
+  current: { id: string | null; initial: Draft; edits: Partial<Omit<Draft, "apiKey">> } | null;
+  trackEdit: () => () => boolean;
+};
 type Label = (english: string, chinese: string) => string;
 type Notice = (label: Label) => string;
 const presetColors: Record<string, string> = { silicon_flow: "#6C5CE7", open_ai: "#10A37F", ollama: "#1D1D1F" };
@@ -44,10 +48,12 @@ function providerDraft(row: EmbeddingProvider): Draft {
 
 export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & {
   sdk: PanelSdk;
+  recovery: EmbeddingDraftRecovery;
   reembed: ReembedJob;
   guardNavigation: (guard: SettingsNavigationGuard) => () => void;
 }) {
-  const sdk = props.sdk;
+  const { sdk, recovery } = props;
+  let interrupted: (() => boolean) | undefined;
   const rows = signal<EmbeddingProvider[] | null>(null);
   const presets = signal<Preset[] | null>(null);
   const runtime = signal<RuntimeStatus | null>(null);
@@ -131,6 +137,20 @@ export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & {
     const first = rows() === null;
     rows.set(providers);
     runtime.set(running);
+    const retained = recovery.current;
+    if (first && retained) {
+      recovery.current = null;
+      const row = retained.id && byId().get(retained.id);
+      if (!retained.id || row) {
+        selectedId.set(retained.id);
+        const initial = row ? providerDraft(row) : retained.initial;
+        interrupted = recovery.trackEdit();
+        savedDraft.set(initial);
+        draft.set({ ...initial, ...retained.edits });
+        detailOpen.set(true);
+        return;
+      }
+    }
     const current = selected();
     if (current && !dirty()) openRow(current);
     else if (selectedId() && !current && !dirty()) {
@@ -187,7 +207,16 @@ export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & {
   function refresh() { void loadPresets(); void refreshDirectory(); }
   const releaseGuard = props.guardNavigation(navigate);
   const unsubscribe = sdk.on("config.embedding.providers.changed", () => void refreshDirectory());
-  cleanup(() => { disposed = true; releaseGuard(); unsubscribe(); });
+  cleanup(() => {
+    disposed = true;
+    releaseGuard();
+    unsubscribe();
+    const initial = savedDraft();
+    const value = draft();
+    if (!initial || !value || !interrupted?.()) return;
+    const edits = Object.entries(value).filter(([key, field]) => key !== "apiKey" && field !== initial[key as keyof Draft]);
+    if (edits.length) recovery.current = { id: selectedId(), initial: { ...initial, apiKey: "" }, edits: Object.fromEntries(edits) };
+  });
   refresh();
 
   function readDraft() {
@@ -295,6 +324,7 @@ export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & {
 
   function patch<K extends keyof Draft>(key: K, value: Draft[K]) {
     detailOpen.set(true);
+    if (!dirty()) interrupted = recovery.trackEdit();
     draft.update(current => current && ({ ...current, [key]: value }));
   }
 

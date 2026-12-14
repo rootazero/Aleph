@@ -50,6 +50,12 @@ const FONT_SCALE_RANGE: std::ops::RangeInclusive<f64> = 0.5..=3.0;
 const FONT_SCALE_ERROR: &str = "font scale must be a number from 0.5 to 3";
 
 static LOCAL_SOCKET: OnceLock<Option<OsString>> = OnceLock::new();
+static UPDATES: OnceLock<panel_host::UpdateBridge> = OnceLock::new();
+
+pub(crate) fn install_update_bridge(bridge: panel_host::UpdateBridge) {
+    let _ = UPDATES.set(bridge);
+}
+
 #[cfg(all(
     feature = "embedded-core",
     any(target_os = "linux", target_os = "macos")
@@ -64,7 +70,8 @@ pub(crate) fn install_local_service(service: crate::local_service::LocalService)
     let _ = LOCAL_RESTART.set(crate::local_restart::LocalRestart::new(service));
 }
 
-fn bind_local_restart(host: &panel_host::Handle) {
+fn bind_desktop_actions(host: &panel_host::Handle) {
+    host.bind_updates(UPDATES.get().cloned());
     #[cfg(all(
         feature = "embedded-core",
         any(target_os = "linux", target_os = "macos")
