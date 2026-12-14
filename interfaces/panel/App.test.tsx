@@ -15291,6 +15291,31 @@ test("desktop composer directory ignores late inspections and refreshes only the
   expect(app.shows("/work/2")).toBe(false);
 });
 
+test("desktop composer directory hides the old path and holds the draft until the latest refresh", async () => {
+  const pending = deferredReply<unknown>();
+  let reads = 0;
+  const { handlers } = chatGateway({
+    "sessions.directory": () => ++reads === 1 ? { revision: 1, state: "selected", cwd: "/work/old" } : pending.wait(),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("/work/old");
+  await app.type("label:Message", "Run the checks");
+  const refresh = app.host.send("aleph.event", { topic: "sessions.directory.changed", data: { session_key: "s-1", revision: 2 } });
+  try {
+    await pending.started;
+    await app.keyboard.press("enter");
+    expect(rpcCalls(app, "chat.send")).toBe(0);
+    expect(app.shows("/work/old")).toBe(false);
+    expect(app.value("label:Message")).toBe("Run the checks");
+  } finally {
+    pending.resolve({ revision: 2, state: "selected", cwd: "/work/new" });
+    await refresh;
+  }
+  await app.waitFor("/work/new");
+  await app.press("Send");
+  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-1", message: "Run the checks" });
+});
+
 test("desktop composer directory never silently overwrites a newer selection while its inspection is pending", async () => {
   const held = deferredReply<unknown>();
   let reads = 0;
@@ -15418,11 +15443,37 @@ test("desktop composer directory switches a browsed folder without registering a
   expect(app.shows("Earlier answer")).toBe(true);
 });
 
+test("desktop composer directory keeps the current folder when a new blank name already exists", async () => {
+  const current = { revision: 3, state: "selected", cwd: "/work/current" };
+  const { handlers } = chatGateway({
+    "sessions.directory": params => {
+      const { action, path } = params as { action: string; path?: string };
+      if (action === "check_create") return { ...current, error: "already_exists" };
+      if (action === "switch") return { revision: 4, state: "selected", cwd: path };
+      return current;
+    },
+    "projects.list": () => ({ projects: [] }),
+    "fs.allowed_roots": () => ({ roots: [{ label: "Workspace", path: "/work" }] }),
+    "fs.list_dir": () => ({ path: "/work", parent: null, entries: [] }),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Keep this draft");
+  await app.press("label:Choose working directory");
+  await app.press("New blank");
+  await app.type("label:Folder name", "existing");
+  await app.press("Check folder");
+  expect(rpcParams(app, "sessions.directory").map(row => row.action)).toEqual(["inspect", "check_create"]);
+  await app.waitFor("This name is already in use. Check the path and try again.");
+  expect(app.shows("/work/current")).toBe(true);
+  expect(app.shows("Confirm create folder")).toBe(false);
+  expect(app.value("label:Message")).toBe("Keep this draft");
+});
+
 test("desktop composer directory asks Core to confirm a new folder from the session menu", async () => {
   const { handlers } = chatGateway({
     "sessions.directory": params => {
       const { action, path } = params as { action: string; path?: string };
-      if (action === "switch") return { revision: 3, state: "default", error: "not_found", confirmation: "grant" };
+      if (action === "check_create") return { revision: 3, state: "default", error: "not_found", confirmation: "grant" };
       return action === "create" ? { revision: 4, state: "selected", cwd: path } : { revision: 3, state: "default" };
     },
     "projects.list": () => ({ projects: [] }),
@@ -15437,7 +15488,7 @@ test("desktop composer directory asks Core to confirm a new folder from the sess
   await app.press("Check folder");
   expect(rpcParams(app, "projects.create_blank")).toHaveLength(0);
   const target = { session_key: "s-1", path: "C:\\work\\New folder", expected_revision: 3 };
-  expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({ ...target, action: "switch" });
+  expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({ ...target, action: "check_create" });
   await app.press("Confirm create folder");
   expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({ ...target, action: "create", confirmation: "grant" });
   expect(app.value("label:Message")).toBe("Keep this draft");
