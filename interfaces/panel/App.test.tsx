@@ -98,6 +98,7 @@ function gateway(answers: Answers = {}) {
   const methods: Answers = {
     health: () => ({ status: "healthy" }),
     "general_config.get": () => ({ language: null }),
+    "sessions.directory": () => ({ state: "default", revision: 0 }),
     "sessions.list": () => ({ sessions: [{ key: "s-1", label: "Release notes", message_count: 3 }], count: 1 }),
     "teams.list": () => ({ teams: [] }),
     "agents.list": () => ({ agents: [{ id: "main", name: "Main Agent" }], default_id: "main" }),
@@ -15012,6 +15013,18 @@ test("desktop composer opens existing voice controls without taking the chat dra
 
 const chatDirectoryProject = { id: "composer-fixture", name: "Composer fixture", workspace_path: "/fixture/composer" };
 
+function directoryFixture() {
+  const sessions = new Map<string, { revision: number; state: string; cwd?: string }>();
+  return (params: unknown) => {
+    const { session_key, action, path } = params as { session_key: string; action: string; path?: string };
+    const previous = sessions.get(session_key) ?? { revision: 0, state: "default" };
+    if (action === "inspect") return previous;
+    const current = { revision: previous.revision + 1, state: path ? "selected" : "default", cwd: path };
+    sessions.set(session_key, current);
+    return current;
+  };
+}
+
 for (const activation of ["existing", "new", "hold"]) test(`desktop composer dictation uses ${activation === "new" ? "the Core-assigned session" : activation === "hold" ? "hold and release in the selected session" : "the selected session"}`, async () => {
   let captureId = "";
   let captureCount = 0;
@@ -15026,6 +15039,8 @@ for (const activation of ["existing", "new", "hold"]) test(`desktop composer dic
     "voice.turn.capture_ready": () => ({ ready: true }),
     "voice.turn.capture_finish": () => ({ finished: true }),
     "voice.turn.transcribe": () => ({ text: "A voice message" }),
+    "sessions.directory": activation === "new"
+      ? () => ({ revision: 1, state: "selected", cwd: chatDirectoryProject.workspace_path }) : directoryFixture(),
     "projects.list": () => ({ projects: [chatDirectoryProject] }),
   });
   const voiceHandlers = { ...handlers,
@@ -15049,14 +15064,16 @@ for (const activation of ["existing", "new", "hold"]) test(`desktop composer dic
   await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
   const request = rpcParams(app, "chat.send")[0];
   expect(request).toMatchObject({ message: "A voice message", voice_input: true, run_only: true,
-    idempotency_key: captureId, project_root: chatDirectoryProject.workspace_path });
+    idempotency_key: captureId });
+  expect(request.initial_directory).toBe(activation === "new" ? chatDirectoryProject.workspace_path : undefined);
+  expect(request.project_root).toBe(undefined);
   expect(request.project_id).toBe(undefined);
   expect(request.session_key).toBe(activation === "new" ? undefined : "s-1");
   await app.waitFor("A voice message");
   expect(app.value("label:Message")).toBe("Keep this draft");
   if (activation === "new") {
     await app.keyboard.press("escape");
-    await app.waitFor("Composer fixture");
+    await app.waitFor(chatDirectoryProject.workspace_path);
   }
   if (activation === "hold") {
     await app.press("label:Stop voice conversation");
@@ -15126,8 +15143,323 @@ test("desktop composer opens projects from the single working-directory control"
   expect(rpcParams(app, "projects.get")).toEqual([{ id: project.id }]);
 });
 
+test("desktop composer directory handles quoted paths, inspection and reset without sending a turn", async () => {
+  let current = { revision: 3, state: "default", cwd: "/agent/home" };
+  const { handlers } = chatGateway({
+    "sessions.directory": params => {
+      const { action } = params as { action: string };
+      if (action === "switch") current = { revision: 4, state: "selected", cwd: "/work/中文 A" };
+      if (action === "reset") current = { revision: 5, state: "default", cwd: "/agent/home" };
+      return current;
+    },
+    "commands.list": () => ({ commands: [] }),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", '/cwd "/work/中文 A"');
+  await app.press("Send");
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+  expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({
+    session_key: "s-1", action: "switch", expected_revision: 3, path: "/work/中文 A",
+  });
+  await app.waitFor("/work/中文 A");
+  expect(app.value("label:Message")).toBe("");
+  await app.type("label:Message", "/cwd");
+  await app.keyboard.press("enter");
+  expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({ session_key: "s-1", action: "inspect" });
+  await app.type("label:Message", "/cwd --reset");
+  await app.press("Send");
+  expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({ session_key: "s-1", action: "reset", expected_revision: 4 });
+  await app.waitFor("/agent/home");
+  expect(app.shows("/work/中文 A")).toBe(false);
+  expect(app.shows("Earlier answer")).toBe(true);
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+});
+
+test("desktop composer directory keeps bad commands out of chat and preserves rejected drafts", async () => {
+  const { handlers } = chatGateway({
+    "sessions.directory": (params) => (params as { action: string }).action === "inspect"
+      ? { revision: 6, state: "selected", cwd: "/old" }
+      : new FixtureRefusal("Permission denied", -32008),
+    "commands.list": () => ({ commands: [] }),
+  });
+  const app = await openChat(handlers);
+  for (const text of ["/cwd ../relative", '/cwd "/unclosed', "/cwd /bad\npath", "/cwd $HOME", "/cwd ''"]) {
+    await app.clear("label:Message");
+    await app.type("label:Message", text);
+    await app.press("Send");
+    expect(app.value("label:Message")).toBe(text);
+  }
+  expect(rpcParams(app, "sessions.directory")).toHaveLength(1);
+  await app.clear("label:Message");
+  await app.type("label:Message", "/cwd C:\\Work Folder\\中文");
+  await app.press("Send");
+  expect(rpcParams(app, "sessions.directory").at(-1)?.path).toBe("C:\\Work Folder\\中文");
+  expect(app.value("label:Message")).toBe("/cwd C:\\Work Folder\\中文");
+  expect(app.shows("/old")).toBe(true);
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+});
+
+test("desktop composer directory shows Core corrections and creates only after explicit confirmation", async () => {
+  const path = "/work/new folder";
+  const current = { revision: 7, state: "selected", cwd: "/work/old" };
+  const { handlers } = chatGateway({
+    "sessions.directory": params => {
+      const { action } = params as { action: string };
+      if (action === "inspect") return current;
+      if (action === "create") return { revision: 8, state: "selected", cwd: path };
+      return { ...current, error: "Folder missing", suggestions: ["/work/near", "/b", "/c", "/d", "/e", "/f"], confirmation: "create-7" };
+    },
+  });
+  const app = await openChat(handlers, { width: 390, platform: "web" });
+  await app.type("label:Message", `/cwd ${path}`);
+  await app.press("Send");
+  expect(rpcParams(app, "sessions.directory").map(row => row.action)).toEqual(["inspect", "switch"]);
+  await app.waitFor("Folder missing");
+  expect(app.shows("/work/near")).toBe(true);
+  expect(app.shows("/f")).toBe(false);
+  expect(app.shows("/work/old")).toBe(true);
+  expect(app.value("label:Message")).toBe(`/cwd ${path}`);
+  await app.press("Confirm create folder");
+  expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({
+    session_key: "s-1", action: "create", expected_revision: 7, path, confirmation: "create-7",
+  });
+  await app.waitFor(path);
+  expect(app.value("label:Message")).toBe("");
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+});
+
+test("desktop composer directory applies a suggestion without deleting newer input and discards obsolete confirmations", async () => {
+  const { handlers } = chatGateway({
+    "sessions.directory": params => {
+      const { action, path } = params as { action: string; path?: string };
+      if (action === "inspect") return { revision: 1, state: "default" };
+      if (path === "/work/near") return { revision: 2, state: "selected", cwd: path };
+      return { revision: 1, state: "default", error: "Folder missing", suggestions: ["/work/near"], confirmation: "ticket" };
+    },
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "/cwd /work/new");
+  await app.press("Send");
+  await app.waitFor("Confirm create folder");
+  await app.clear("label:Message");
+  await app.type("label:Message", "A newer draft");
+  await app.press("/work/near");
+  expect(app.shows("Confirm create folder")).toBe(false);
+  expect(app.value("label:Message")).toBe("A newer draft");
+  expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({ session_key: "s-1", action: "switch", path: "/work/near", expected_revision: 1 });
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+});
+
+test("desktop composer directory shows the authoritative selection after a conflict without retrying", async () => {
+  const { handlers } = chatGateway({
+    "sessions.directory": params => (params as { action: string }).action === "inspect"
+      ? { revision: 1, state: "selected", cwd: "/work/old" }
+      : { revision: 2, state: "selected", cwd: "/work/other", error: "conflict" },
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "/cwd /work/new");
+  await app.press("Send");
+  await app.waitFor("The working directory changed. Check the current folder and try again.");
+  expect(app.shows("/work/other")).toBe(true);
+  expect(app.value("label:Message")).toBe("/cwd /work/new");
+  expect(rpcParams(app, "sessions.directory")).toHaveLength(2);
+});
+
+test("desktop composer directory ignores late inspections and refreshes only the selected session", async () => {
+  const held = deferredReply<unknown>();
+  let reads = 0;
+  const { handlers } = chatGateway({
+    "sessions.directory": () => ++reads === 2 ? held.wait() : ({ state: "selected", cwd: `/work/${reads}`, revision: reads }),
+  });
+  const app = await openChat(handlers);
+  const changed = (session_key: string, revision: number) => app.host.send("aleph.event", {
+    topic: "sessions.directory.changed", data: { session_key, revision },
+  });
+  await changed("s-2", 20);
+  await changed("s-1", 1);
+  expect(reads).toBe(1);
+  const late = changed("s-1", 2);
+  try {
+    await held.started;
+    await changed("s-1", 3);
+    await app.waitFor("/work/3");
+  } finally {
+    held.resolve({ state: "selected", cwd: "/work/2", revision: 2 });
+    await late;
+  }
+  expect(app.shows("/work/3")).toBe(true);
+  expect(app.shows("/work/2")).toBe(false);
+});
+
+test("desktop composer directory never silently overwrites a newer selection while its inspection is pending", async () => {
+  const held = deferredReply<unknown>();
+  let reads = 0;
+  const { handlers } = chatGateway({
+    "sessions.directory": () => ++reads === 1 ? { revision: 1, state: "selected", cwd: "/work/old" }
+      : reads === 2 ? held.wait() : { revision: 2, state: "selected", cwd: "/work/other" },
+  });
+  const app = await openChat(handlers);
+  const refresh = app.host.send("aleph.event", { topic: "sessions.directory.changed", data: { session_key: "s-1", revision: 2 } });
+  try {
+    await held.started;
+    await app.type("label:Message", "/cwd /work/new");
+    await app.press("Send");
+  } finally {
+    held.resolve({ revision: 2, state: "selected", cwd: "/work/other" });
+    await refresh;
+  }
+  await app.waitFor("/work/other");
+  expect(app.value("label:Message")).toBe("/cwd /work/new");
+  expect(rpcParams(app, "sessions.directory").filter(request => request.action === "switch")).toHaveLength(0);
+});
+
+test("desktop composer directory distinguishes unavailable selections from the agent default and supports reset", async () => {
+  const { handlers } = chatGateway({
+    "sessions.directory": params => (params as { action: string }).action === "reset"
+      ? { state: "default", revision: 5, cwd: "/agent" }
+      : { state: "unavailable", revision: 4, cwd: "/missing" },
+    "projects.list": () => ({ projects: [] }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Directory unavailable. Choose another folder or reset.");
+  await app.press("label:Choose working directory");
+  expect(app.accessibility("label:Agent default directory")?.selected).toBe(false);
+  await app.press("Agent default directory");
+  expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({ session_key: "s-1", action: "reset", expected_revision: 4 });
+  await app.waitFor("/agent");
+  expect(app.shows("/missing")).toBe(false);
+});
+
+test("desktop composer directory reports a failed first inspection and recovers on explicit inspection", async () => {
+  let reads = 0;
+  const { handlers } = chatGateway({
+    "sessions.directory": () => ++reads === 1 ? new FixtureRefusal("Could not load directory")
+      : { state: "selected", revision: 4, cwd: "/restored" },
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Could not load directory");
+  await app.type("label:Message", "/cwd");
+  await app.press("Send");
+  await app.waitFor("/restored");
+  expect(app.shows("Could not load directory")).toBe(false);
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+});
+
+test("desktop composer directory marks access loss and clears paths without resending overrides", async () => {
+  let status = { revision: 1, state: "selected", cwd: "/core/private" };
+  const { handlers } = chatGateway({ "sessions.directory": () => status });
+  const app = await openChat(handlers);
+  await app.waitFor("/core/private");
+  await app.type("label:Message", "Keep this draft");
+  status = { revision: 2, state: "restricted", cwd: "" };
+  await app.host.send("aleph.event", { topic: "sessions.directory.changed", data: { session_key: "s-1", revision: 2 } });
+  await app.waitFor("Directory access restricted");
+  expect(app.shows("/core/private")).toBe(false);
+  expect(app.value("label:Message")).toBe("Keep this draft");
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+});
+
+test("desktop composer directory binds only the first successful send and retains a refused draft", async () => {
+  const path = "/Volumes/Project X";
+  const { handlers } = chatGateway({ "chat.send": () => new FixtureRefusal("Directory unavailable") });
+  const app = await openChat(handlers);
+  await app.press("label:Start new conversation");
+  await app.type("label:Message", `/cwd '${path}'`);
+  await app.press("Send");
+  await app.waitFor(path);
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+  await app.type("label:Message", "Do the work");
+  await app.press("Send");
+  await app.waitFor("Directory unavailable");
+  expect(app.value("label:Message")).toBe("Do the work");
+  expect(rpcParams(app, "chat.send")[0].initial_directory).toBe(path);
+  await app.press("label:Choose working directory");
+  await app.press("Agent default directory");
+  await app.press("Send");
+  expect(rpcParams(app, "chat.send")[1].initial_directory).toBe(undefined);
+});
+
+test("desktop composer directory allows a manual switch during a run without adding it to the queue", async () => {
+  const { handlers } = chatGateway({
+    "sessions.directory": directoryFixture(),
+    "chat.history": () => ({ session_key: "s-1", queue_controls: true, active_run: "observed",
+      messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
+    "chat.send": () => new FixtureRefusal("The run has changed. Try again.", -32004),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "/cwd /work/new");
+  await app.press("label:Queue follow-up");
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+  await app.waitFor("/work/new");
+  await app.type("label:Message", "Keep this draft");
+  await app.press("label:Force insert");
+  expect(rpcParams(app, "chat.send")[0].initial_directory).toBe(undefined);
+  expect(rpcParams(app, "chat.send")[0].project_root).toBe(undefined);
+  expect(app.value("label:Message")).toBe("Keep this draft");
+});
+
+test("desktop composer directory switches a browsed folder without registering a project or clearing text", async () => {
+  const { handlers } = chatGateway({
+    "sessions.directory": directoryFixture(),
+    "projects.list": () => ({ projects: [] }),
+    "fs.allowed_roots": () => ({ roots: [{ label: "Workspace", path: "/work" }] }),
+    "fs.list_dir": () => ({ path: "/work", parent: null, entries: [] }),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Keep this draft");
+  await app.press("label:Choose working directory");
+  await app.press("Use an existing folder");
+  await app.press("Use this folder");
+  expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({
+    session_key: "s-1", action: "switch", path: "/work", expected_revision: 0,
+  });
+  expect(rpcParams(app, "projects.add")).toHaveLength(0);
+  expect(app.value("label:Message")).toBe("Keep this draft");
+  expect(app.shows("Earlier answer")).toBe(true);
+});
+
+test("desktop composer directory asks Core to confirm a new folder from the session menu", async () => {
+  const { handlers } = chatGateway({
+    "sessions.directory": params => {
+      const { action, path } = params as { action: string; path?: string };
+      if (action === "switch") return { revision: 3, state: "default", error: "not_found", confirmation: "grant" };
+      return action === "create" ? { revision: 4, state: "selected", cwd: path } : { revision: 3, state: "default" };
+    },
+    "projects.list": () => ({ projects: [] }),
+    "fs.allowed_roots": () => ({ roots: [{ label: "Workspace", path: "C:\\work" }] }),
+    "fs.list_dir": () => ({ path: "C:\\work", parent: null, entries: [] }),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Keep this draft");
+  await app.press("label:Choose working directory");
+  await app.press("New blank");
+  await app.type("label:Folder name", "New folder");
+  await app.press("Check folder");
+  expect(rpcParams(app, "projects.create_blank")).toHaveLength(0);
+  const target = { session_key: "s-1", path: "C:\\work\\New folder", expected_revision: 3 };
+  expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({ ...target, action: "switch" });
+  await app.press("Confirm create folder");
+  expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({ ...target, action: "create", confirmation: "grant" });
+  expect(app.value("label:Message")).toBe("Keep this draft");
+});
+
+test("desktop composer directory refuses project-room commands without sending them", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", session: { project_id: "fixed" },
+      messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
+  });
+  const app = await openChat(handlers);
+  expect(app.shows("label:Choose working directory")).toBe(false);
+  await app.type("label:Message", "/cwd /unexpected");
+  await app.press("Send");
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+  expect(rpcParams(app, "sessions.directory")).toHaveLength(0);
+  expect(app.value("label:Message")).toBe("/cwd /unexpected");
+});
+
 test("desktop composer restores a working directory only for the conversation that selected it", async () => {
   const { handlers } = chatGateway({
+    "sessions.directory": directoryFixture(),
     "projects.list": () => ({ projects: [chatDirectoryProject, { id: "no-folder", name: "Unbound project", workspace_path: null }] }),
     "sessions.list": () => ({ sessions: [
       { key: "s-1", label: "Release notes", message_count: 1 },
@@ -15143,27 +15475,33 @@ test("desktop composer restores a working directory only for the conversation th
   await app.waitFor("label:Use working directory Composer fixture");
   expect(app.shows("Unbound project")).toBe(false);
   await app.press("label:Use working directory Composer fixture");
-  await app.waitFor("Composer fixture");
+  await app.waitFor(chatDirectoryProject.workspace_path);
   expect(app.shows("Earlier answer")).toBe(true);
   await app.press("label:Open chat Beta notes");
   await app.waitFor("Beta answer");
-  expect(app.shows("Composer fixture")).toBe(false);
+  expect(app.shows(chatDirectoryProject.workspace_path)).toBe(false);
   await app.press("label:Open chat Release notes");
-  await app.waitFor("Composer fixture");
+  await app.waitFor(chatDirectoryProject.workspace_path);
   await app.press("label:Settings");
   await app.press("label:Settings");
-  await app.waitFor("Composer fixture");
+  await app.waitFor(chatDirectoryProject.workspace_path);
   await app.type("label:Message", "Use this directory");
   await app.press("Send");
-  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-1", project_root: chatDirectoryProject.workspace_path });
-  expect(rpcParams(app, "chat.send")[0].project_id).toBe(undefined);
+  const sent = rpcParams(app, "chat.send")[0];
+  expect(sent.session_key).toBe("s-1");
+  expect(sent.project_root).toBe(undefined);
+  expect(sent.initial_directory).toBe(undefined);
+  expect(sent.project_id).toBe(undefined);
+  const before = rpcCalls(app, "sessions.directory");
   await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
   await app.host.send("aleph.connection", CONNECTED);
   await app.waitFor("label:Choose working directory");
-  expect(app.shows("Composer fixture")).toBe(false);
+  if (!app.shows("Earlier answer")) await app.press("label:Open chat Release notes");
+  await app.waitFor(chatDirectoryProject.workspace_path);
+  expect(rpcCalls(app, "sessions.directory") > before).toBe(true);
 });
 
-test("desktop composer registers an existing folder and creates a blank folder without changing the draft", async () => {
+test("desktop composer registers a draft folder and creates a blank folder without changing the draft", async () => {
   const root = "/workspace";
   const existing = { id: "existing", name: "Registered folder", workspace_path: `${root}/existing` };
   const blank = { id: "blank", name: "Blank folder", workspace_path: `${root}/existing/Blank folder` };
@@ -15180,6 +15518,7 @@ test("desktop composer registers an existing folder and creates a blank folder w
     "projects.create_blank": () => ({ project: blank }),
   });
   const app = await openChat(handlers);
+  await app.press("label:Start new conversation");
   await app.type("label:Message", "Keep this working draft");
   await app.press("label:Choose working directory");
   expect(rpcParams(app, "fs.allowed_roots")).toHaveLength(0);
@@ -15190,8 +15529,7 @@ test("desktop composer registers an existing folder and creates a blank folder w
   await app.press("label:Open folder existing");
   await app.waitFor("Parent folder");
   await app.press("Use this folder");
-  await app.waitFor(existing.name);
-  expect(rpcParams(app, "projects.add")).toEqual([{ path: existing.workspace_path }]);
+  await app.waitFor(existing.workspace_path);
 
   await app.press("label:Choose working directory");
   await app.press("New blank");
@@ -15199,17 +15537,17 @@ test("desktop composer registers an existing folder and creates a blank folder w
   await app.press("label:Open folder existing");
   await app.type("label:Folder name", "Blank folder");
   await app.press("Create folder");
-  await app.waitFor(blank.name);
+  await app.waitFor(blank.workspace_path);
   expect(rpcParams(app, "projects.create_blank")).toEqual([{
     parent: existing.workspace_path, name: "Blank folder", require_allowed_root: true,
   }]);
   expect(rpcParams(app, "fs.create_dir")).toHaveLength(0);
   expect(rpcParams(app, "fs.home_dir")).toHaveLength(0);
   expect(app.value("label:Message")).toBe("Keep this working draft");
-  expect(app.shows("Earlier answer")).toBe(true);
+  expect(rpcParams(app, "projects.add")).toEqual([{ path: existing.workspace_path }]);
   await app.press("Send");
   expect(rpcParams(app, "chat.send")[0]).toMatchObject({
-    session_key: "s-1", project_root: blank.workspace_path, message: "Keep this working draft",
+    initial_directory: blank.workspace_path, message: "Keep this working draft",
   });
 });
 
@@ -15224,6 +15562,7 @@ test("desktop composer preserves the selected directory and draft when Core refu
     "projects.create_blank": denial,
   });
   const app = await openChat(handlers);
+  await app.press("label:Start new conversation");
   await app.press("label:Choose working directory");
   await app.press("label:Use working directory Composer fixture");
   await app.type("label:Message", "Retain this draft");
@@ -15246,13 +15585,16 @@ test("desktop composer preserves the selected directory and draft when Core refu
   expect(app.shows(chatDirectoryProject.name)).toBe(true);
   await app.press("label:Choose working directory");
   await app.press("Send");
-  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ project_root: chatDirectoryProject.workspace_path });
+  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ initial_directory: chatDirectoryProject.workspace_path });
 });
 
 test("desktop composer transfers a new conversation's working directory and can reset it after a refusal", async () => {
   const refusal = "Choosing a working directory requires config-tier authorization";
   let sends = 0;
+  const directory = directoryFixture();
+  directory({ session_key: "s-assigned", action: "switch", path: chatDirectoryProject.workspace_path });
   const { handlers } = chatGateway({
+    "sessions.directory": directory,
     "projects.list": () => ({ projects: [chatDirectoryProject] }),
     "chat.history": (params) => ({
       session_key: (params as { session_key: string }).session_key,
@@ -15268,7 +15610,7 @@ test("desktop composer transfers a new conversation's working directory and can 
   await app.press("Send");
   await app.waitFor("Stop");
   await app.host.send("aleph.event", { topic: "stream.run_complete", data: { type: "run_complete", run_id: "r-1" } });
-  await app.waitFor("Composer fixture");
+  await app.waitFor(chatDirectoryProject.workspace_path);
   await app.type("label:Message", "Retain this draft when refused");
   await app.press("Send");
   await app.waitFor(refusal);
@@ -15277,8 +15619,9 @@ test("desktop composer transfers a new conversation's working directory and can 
   await app.press("label:Choose working directory");
   await app.press("Agent default directory");
   await app.press("Send");
-  expect(rpcParams(app, "chat.send").map(({ session_key, project_root }) => [session_key, project_root])).toEqual([
-    [undefined, chatDirectoryProject.workspace_path], ["s-assigned", chatDirectoryProject.workspace_path], ["s-assigned", undefined],
+  expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({ session_key: "s-assigned", action: "reset", expected_revision: 1 });
+  expect(rpcParams(app, "chat.send").map(({ session_key, initial_directory, project_root }) => [session_key, initial_directory, project_root])).toEqual([
+    [undefined, chatDirectoryProject.workspace_path, undefined], ["s-assigned", undefined, undefined], ["s-assigned", undefined, undefined],
   ]);
 });
 
