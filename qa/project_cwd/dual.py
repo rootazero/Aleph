@@ -359,6 +359,8 @@ async def permissions(web, local, port, tls, provider, root, owner_key, report):
             audit['absolute_paths'] = absolute_paths([view, blocked, history, listing, attempted, after, frames])
             audit['executions'] = len(blocked_turn.prompts)
             audit['notifications'] = len(frames)
+            audit['directory_notifications'] = sum(frame.get('method') == 'sessions.directory.changed' for frame in frames)
+            assert audit['directory_notifications'] == 0, audit
             assert not audit['absolute_paths'] and not audit['executions'], audit
             assert 'error' in attempted or attempted['result'].get('error'), attempted
             assert not list(root.rglob(blocked_turn.filename))
