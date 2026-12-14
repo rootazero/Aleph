@@ -97,6 +97,14 @@ impl DiscoveryManager {
         self.scanner.discover_component("skills")
     }
 
+    pub(crate) fn directory_plugins(
+        &self,
+        root: &std::path::Path,
+        cwd: &std::path::Path,
+    ) -> PluginDiscovery {
+        self.scanner.directory_plugins(root, cwd)
+    }
+
     /// Discover plugins from `~/.aleph/plugins/` plus each supplied extra
     /// plugin-parent directory (e.g. registered projects' `.aleph/plugins`),
     /// so project-local installs are discovered alongside the global ones.

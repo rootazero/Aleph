@@ -75,18 +75,11 @@ fn authorized_roots(project: Option<&Path>, agent: Option<&str>) -> Vec<RootSpec
         }
     }
     if let Some(project) = project {
-        let git_root = paths::find_git_root(project).unwrap_or_else(|| project.to_path_buf());
-        for path in paths::collect_project_skills_dirs(project, Some(&git_root)) {
-            let source = match path
-                .parent()
-                .and_then(Path::file_name)
-                .and_then(|name| name.to_str())
-            {
-                Some(".claude") => SkillSource::Compat(CompatRoot::Claude),
-                Some(".agents") => SkillSource::Compat(CompatRoot::Agents),
-                _ => SkillSource::Workspace,
-            };
-            directory(&mut roots, path, source);
+        let root = paths::project_resource_root(project);
+        for path in paths::collect_project_skills_dirs(project, Some(&root)) {
+            // The provider compares source priority before scan order. All
+            // authorized project roots must tie for the nearest layer to win.
+            directory(&mut roots, path, SkillSource::Workspace);
         }
     }
     if let Ok((global, agents, claude)) = paths::user_skills_roots() {
@@ -127,6 +120,22 @@ fn authorized_roots(project: Option<&Path>, agent: Option<&str>) -> Vec<RootSpec
         }
     }
     roots
+}
+
+#[test]
+fn directory_layers_near_compat_skills_have_equal_priority_to_parent_native_skills() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let child = root.join("child");
+    let outer = root.join(".aleph/skills");
+    let inner = child.join(".agent/skills");
+    for dir in [root.join(".git"), outer.clone(), inner.clone()] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let roots = authorized_roots(Some(&child), None);
+    assert_eq!(roots[0].path.as_path(), inner);
+    assert_eq!(roots[1].path.as_path(), outer);
+    assert_eq!(roots[0].source.priority(), roots[1].source.priority());
 }
 
 pub(super) fn ordinary_usage_roots() -> Vec<PathBuf> {

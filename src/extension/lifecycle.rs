@@ -743,6 +743,104 @@ impl ExtensionManager {
         self.discover_selected(mode, None, None).await
     }
 
+    /// Add only new packages from an admitted directory. The shared registry
+    /// retains other sessions' instances. An untrusted checkout cannot activate
+    /// contributions, migrate markers, or override a previously mounted owner.
+    pub async fn ensure_directory_plugins(
+        &self,
+        directory: &crate::projects::RunDirectory,
+    ) -> ExtensionResult<()> {
+        let selection = directory.selection.clone();
+        let discovery = Arc::clone(&self.discovery);
+        let adapters = Arc::clone(&self.adapter_registry);
+        let _guard = self.load_guard.lock().await;
+        let mut plan =
+            crate::skill::run_blocking_fs("ExtensionManager::directory_plugins", move || {
+                let found = discovery.directory_plugins(&selection.project_root, &selection.cwd);
+                Self::identify_candidates(
+                    &adapters,
+                    Self::collect_plugin_candidates(found, |_| true),
+                )
+            })
+            .await
+            .ok_or_else(|| {
+                super::error::ExtensionError::Runtime(
+                    "directory plugin discovery cancelled".to_string(),
+                )
+            })?;
+        if !plan.unreadable.is_empty() {
+            tracing::warn!(sources = ?plan.unreadable, "Incomplete directory plugin discovery");
+        }
+        let mut selected = Vec::new();
+        {
+            let config = self.plugins_config.read().await;
+            let registry = self.plugin_registry.read().await;
+            plan.dirs.retain(|dir| {
+                let instance = PluginInstanceKey::new(
+                    dir.found.scope_key.clone(),
+                    dir.identified.id().to_owned(),
+                );
+                if let Some(row) = registry.get_plugin_instance(&instance) {
+                    if !matches!(row.status, PluginStatus::Blocked(_))
+                        || !self.is_directory_instance(&instance)
+                        || !config.directory_approved(&instance)
+                    {
+                        return false;
+                    }
+                }
+                selected.push(instance);
+                true
+            });
+        }
+        if selected.is_empty() {
+            return Ok(());
+        }
+        self.discover_selected(DiscoveryMode::Activation, Some(&selected), Some(plan))
+            .await?;
+        self.publish_runtime_transition_views().await;
+        Ok(())
+    }
+
+    pub(super) fn is_directory_instance(&self, instance: &PluginInstanceKey) -> bool {
+        self.directory_instances
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(instance)
+    }
+
+    /// Revocation of a directory grant withdraws contributions from the
+    /// published view even while another session keeps the manager alive.
+    pub(super) async fn revoke_directory_plugins_locked(&self, withdrawn: Vec<PluginInstanceKey>) {
+        if withdrawn.is_empty() {
+            return;
+        }
+        for instance in withdrawn {
+            match self.unmount_inner(&instance).await {
+                Ok(report) if !report.all_ok() => {
+                    tracing::warn!(selector = %instance.selector(), "Directory plugin cleanup incomplete");
+                }
+                Err(
+                    error @ (UnmountError::RuntimeOwnerResidual(_)
+                    | UnmountError::NativeStop { .. }),
+                ) => {
+                    tracing::warn!(selector = %instance.selector(), %error, "Directory plugin revocation incomplete");
+                }
+                _ => {}
+            }
+            if let Some(row) = self
+                .plugin_registry
+                .write()
+                .await
+                .get_plugin_instance_mut(&instance)
+            {
+                if !matches!(row.status, PluginStatus::Error(_)) {
+                    row.status = PluginStatus::Blocked("Workspace".into());
+                }
+            }
+        }
+        self.publish_runtime_transition_views().await;
+    }
+
     async fn scan_plugin_sources(
         &self,
         required_scope: Option<&ScopeKey>,
@@ -911,10 +1009,18 @@ impl ExtensionManager {
                 continue;
             }
             winners.insert(instance.clone(), dir_path.clone());
+            if found.needs_directory_grant {
+                self.directory_instances
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(instance.clone());
+            }
 
             // A foreign tree (Claude Code's cache) is never written: no
             // marker migration there, whatever it contains.
-            if found.origin != PluginOrigin::ClaudeCache && mode != DiscoveryMode::DeclarationsOnly
+            if found.origin != PluginOrigin::ClaudeCache
+                && mode != DiscoveryMode::DeclarationsOnly
+                && !self.is_directory_instance(&instance)
             {
                 self.migrate_legacy_disabled_marker(dir_path, &instance, legacy_marker)
                     .await;
@@ -929,6 +1035,11 @@ impl ExtensionManager {
                 manifest.as_ref(),
             );
             match self.admit(&instance, found.origin).await {
+                Ok(()) if legacy_marker && self.is_directory_instance(&instance) => {
+                    let mut record = record;
+                    record.status = PluginStatus::Disabled;
+                    self.plugin_registry.write().await.register_plugin(record);
+                }
                 Err(e @ MountError::Blocked { .. }) => {
                     tracing::info!(plugin_id = %plugin_id, origin = ?found.origin, "plugin skipped by owner trust policy (not in allowlist)");
                     summary.skipped_by_trust += 1;
@@ -1115,6 +1226,13 @@ impl ExtensionManager {
         extra_parents: Vec<crate::discovery::ProjectPluginParent>,
     ) -> ExtensionResult<ScanPlan> {
         let collected = Self::collect_plugin_dirs_with(discovery, extra_parents)?;
+        Ok(Self::identify_candidates(adapters, collected))
+    }
+
+    fn identify_candidates(
+        adapters: &AdapterRegistry,
+        collected: super::CollectedPluginDirs,
+    ) -> ScanPlan {
         let dirs = collected
             .dirs
             .into_iter()
@@ -1129,10 +1247,10 @@ impl ExtensionManager {
                 })
             })
             .collect();
-        Ok(ScanPlan {
+        ScanPlan {
             dirs,
             unreadable: collected.unreadable,
-        })
+        }
     }
 
     /// Every plugin id one discovery pass finds, with its origin — the same
@@ -1222,18 +1340,16 @@ impl ExtensionManager {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .allows_instance(instance, origin);
-        if !trust_allows {
+        let config = self.plugins_config.read().await;
+        if !trust_allows
+            || (self.is_directory_instance(instance) && !config.directory_approved(instance))
+        {
             return Err(MountError::Blocked {
                 id: id.to_string(),
                 origin: format!("{origin:?}"),
             });
         }
-        match self
-            .plugins_config
-            .read()
-            .await
-            .activation_for(instance, origin)
-        {
+        match config.activation_for(instance, origin) {
             Activation::Enabled => Ok(()),
             Activation::Disabled => Err(MountError::Disabled(id.to_string())),
             Activation::NotEnabled => Err(MountError::NotEnabled(id.to_string())),
