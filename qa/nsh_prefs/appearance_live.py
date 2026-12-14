@@ -130,8 +130,12 @@ async def exercise(server, tui, out, home, port, rpc, process, calls, web_dir):
                 await asyncio.to_thread(subprocess.run, ['node', Path(__file__).with_name('web-appearance.cjs'),
                                                         str(port), out], check=True, timeout=100)
                 assert desktop.read_bytes() == before and terminal.read_bytes() == saved_tui
+            assert ws.close_code is None
             toggle(False)
-            await asyncio.wait_for(ws.wait_closed(), timeout=5)
+            # Drain pending notifications so WebSocket flow control can read the close frame.
+            async with asyncio.timeout(5):
+                async for _ in ws:
+                    pass
             assert ws.close_code == 1001
             submit('/config theme desktop light')
             await asyncio.to_thread(wait_for, lambda: 'verified local Gateway' in screen())
