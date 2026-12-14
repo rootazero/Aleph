@@ -473,6 +473,12 @@ impl DirectoryScanner {
             }
 
             for candidate in plugin_candidates(&path, unreadable) {
+                if matches!(scope, DiscoveryScope::Project { .. })
+                    && !crate::extension::manifest::adapter::AdapterRegistry::defaults()
+                        .project_markers_confined(&candidate)
+                {
+                    continue;
+                }
                 discovered.push(DiscoveredPath {
                     path: candidate,
                     priority,
