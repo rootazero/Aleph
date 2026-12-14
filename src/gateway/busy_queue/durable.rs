@@ -1057,6 +1057,98 @@ mod tests {
     }
 
     #[test]
+    fn directory_admission_live_retry_refuses_demotion_and_project_changes() {
+        use crate::gateway::security::store::{SecurityStore, UserRole};
+        use crate::gateway::session_store::types::SessionMetadata;
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        let cwd = root.join("sub");
+        std::fs::create_dir(&cwd).unwrap();
+        let users = SecurityStore::in_memory().unwrap();
+        users
+            .create_user("u-alice", "Alice", UserRole::Admin)
+            .unwrap();
+        let row = SessionMetadata {
+            owner_user_id: Some("u-alice".into()),
+            scope_id: Some("personal:u-alice".into()),
+            ..Default::default()
+        };
+        let mut request = live_request(None);
+        request.workspace_override = Some(crate::sandbox::context::ExecWorkspace::Directory(
+            cwd.clone(),
+        ));
+        request
+            .metadata
+            .insert("caller_role".into(), "operator".into());
+        request.metadata.insert(
+            crate::gateway::execution_engine::AUTHOR_USER_KEY.into(),
+            "u-alice".into(),
+        );
+        request.metadata.insert(
+            crate::projects::DIRECTORY_KEY.into(),
+            serde_json::json!({
+                "revision": 9, "selection": {"cwd": cwd, "project_root": root}
+            })
+            .to_string(),
+        );
+        let retry = |mut next: crate::gateway::execution_engine::RunRequest, loopback| {
+            crate::gateway::busy_queue::admit_live_directory(&mut next, Some(&row), loopback, |s| {
+                crate::scope::authority::resolve_with(Some(&users), &s)
+            })
+            .map(|()| next)
+        };
+        let mut reset = request.clone();
+        reset.workspace_override = None;
+        reset.metadata.insert(
+            crate::projects::DIRECTORY_KEY.into(),
+            serde_json::json!({
+                "revision": 10, "selection": null
+            })
+            .to_string(),
+        );
+        assert!(retry(reset.clone(), false).is_ok());
+        let mut first = request.clone();
+        first.metadata.insert(
+            crate::projects::DIRECTORY_KEY.into(),
+            serde_json::to_string(&crate::projects::DirectoryBinding::default()).unwrap(),
+        );
+        let room = SessionMetadata {
+            scope_id: Some("project:room".into()),
+            ..Default::default()
+        };
+        for invalid in [None, Some(&room)] {
+            assert!(crate::gateway::busy_queue::admit_live_directory(
+                &mut first,
+                invalid,
+                false,
+                |s| { crate::scope::authority::resolve_with(Some(&users), &s) }
+            )
+            .is_err());
+        }
+        assert!(retry(first, false).is_ok());
+        assert_eq!(
+            retry(request.clone(), false).unwrap().workspace_path(),
+            Some(cwd.as_path())
+        );
+        users
+            .update_user("u-alice", None, Some(UserRole::Member), None)
+            .unwrap();
+        assert!(retry(request.clone(), false).is_err());
+        assert!(retry(reset, false).is_err());
+        assert_eq!(
+            retry(request.clone(), true).unwrap().metadata["caller_role"],
+            "member"
+        );
+        users
+            .update_user("u-alice", None, Some(UserRole::Admin), None)
+            .unwrap();
+        assert!(retry(request.clone(), false).is_ok());
+        std::fs::create_dir(cwd.join(".git")).unwrap();
+        assert!(retry(request, false).is_err());
+    }
+
+    #[test]
     fn directory_admission_reinjection_checks_the_original_project_and_current_role() {
         use crate::gateway::security::store::{SecurityStore, UserRole};
         use crate::gateway::session_store::types::SessionMetadata;

@@ -272,6 +272,78 @@ fn directory_binding(
         .transpose()
 }
 
+/// Live turns carry a transport grant. Goal continuations already resolved the actor.
+pub(crate) enum PendingDirectory {
+    Live { loopback: bool },
+    Continuation { granted: bool },
+}
+
+pub(crate) async fn check_pending_directory(
+    request: &mut crate::gateway::execution_engine::RunRequest,
+    agent: &crate::gateway::agent_instance::AgentInstance,
+    pending: PendingDirectory,
+) -> Result<(), crate::gateway::execution_engine::ExecutionError> {
+    use crate::gateway::execution_engine::ExecutionError;
+    if !request
+        .metadata
+        .contains_key(crate::projects::DIRECTORY_KEY)
+    {
+        return Ok(());
+    }
+    let row = agent
+        .session_store()
+        .get_metadata(&request.session_key)
+        .await
+        .map_err(|_| ExecutionError::Failed("Session directory unavailable.".into()))?;
+    match pending {
+        PendingDirectory::Live { loopback } => {
+            admit_live_directory(request, row.as_ref(), loopback, |subject| {
+                crate::scope::authority::resolve(&subject)
+            })
+        }
+        PendingDirectory::Continuation { granted } => verify_directory_replay(
+            &request.metadata,
+            request.workspace_path(),
+            &request.session_key,
+            row.as_ref(),
+            granted,
+            false,
+        ),
+    }
+    .map_err(|reason| ExecutionError::Failed(reason.into()))
+}
+
+pub(crate) fn admit_live_directory(
+    request: &mut crate::gateway::execution_engine::RunRequest,
+    row: Option<&crate::gateway::session_store::types::SessionMetadata>,
+    loopback: bool,
+    resolve: impl FnOnce(
+        crate::scope::authority::FireSubject<'_>,
+    ) -> crate::scope::authority::FireAuthority,
+) -> Result<(), &'static str> {
+    use crate::gateway::fire_gate;
+    let authority = resolve(fire_gate::subject_for_session_row(row, &request.metadata));
+    let granted = matches!(
+        authority,
+        crate::scope::authority::FireAuthority::Granted(_)
+    );
+    if !matches!(
+        fire_gate::apply(authority, &mut request.metadata),
+        fire_gate::FireVerdict::Proceed
+    ) {
+        return Err("Session directory permission could not be verified.");
+    }
+    verify_directory(
+        &request.metadata,
+        request.workspace_path(),
+        &request.session_key,
+        row,
+        granted,
+        loopback,
+        directory_binding(&request.metadata)?.ok_or("Missing session directory evidence.")?,
+    )
+}
+
 /// Recheck the actor and the frozen project after fire-time role capping.
 /// An absent role represents the owner only with a fresh store grant. Never
 /// infer local transport from a persisted queue record.
@@ -289,6 +361,27 @@ pub(crate) fn verify_directory_replay(
     if binding.selection.is_none() && workspace.is_none() {
         return Ok(());
     }
+    verify_directory(
+        metadata,
+        workspace,
+        session_key,
+        row,
+        granted,
+        loopback,
+        binding,
+    )
+}
+
+// A live reset still carries the human turn's directory-switch grant.
+fn verify_directory(
+    metadata: &HashMap<String, String>,
+    workspace: Option<&std::path::Path>,
+    session_key: &crate::routing::session_key::SessionKey,
+    row: Option<&crate::gateway::session_store::types::SessionMetadata>,
+    granted: bool,
+    loopback: bool,
+    binding: crate::projects::DirectoryBinding,
+) -> Result<(), &'static str> {
     use crate::gateway::handlers::session::{checked_selection, is_room, personal_key};
     let role = metadata
         .get("caller_role")
@@ -310,6 +403,7 @@ pub(crate) fn verify_directory_replay(
                 && workspace == Some(selected.cwd.as_path())
                 && actual == Some(selected)
         }
+        None if workspace.is_none() => !metadata.contains_key("project_root"),
         None => actual.is_some(),
     };
     if !valid {

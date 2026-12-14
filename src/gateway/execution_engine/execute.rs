@@ -220,7 +220,9 @@ where
     /// parameter rather than `request.session_key`: the run may already have
     /// been redirected onto a session the user's client has never heard of, and
     /// a receipt has to arrive where the person is looking.
-    pub(super) async fn emit_pre_admission_run_error<E: EventEmitter + Send + Sync + 'static>(
+    pub(in crate::gateway) async fn emit_pre_admission_run_error<
+        E: EventEmitter + Send + Sync + 'static,
+    >(
         &self,
         emitter: &E,
         run_id: &str,
@@ -1578,6 +1580,7 @@ pub(super) type OriginRoute = (
 /// Alice. Its role is still derived from that person's role AT FIRE TIME, not
 /// copied from here.
 ///
+/// The directory binding travels with the inherited workspace, including resets.
 /// Everything else is per-turn (locale / platform / busy-input mode / slash
 /// mode) and is deliberately dropped. `channel_id` / `conversation_id` stay out
 /// too: they are what make an approval routable, and an unattended run must keep
@@ -1591,6 +1594,7 @@ pub(super) fn carry_policy_metadata(
         crate::scope::OWNER_META_KEY,
         crate::scope::SCOPE_META_KEY,
         super::AUTHOR_USER_KEY,
+        crate::projects::DIRECTORY_KEY,
     ]
     .iter()
     .filter_map(|k| src.get(*k).map(|v| ((*k).to_string(), v.clone())))
@@ -1908,7 +1912,11 @@ pub(super) fn spawn_continuation_run(
         let authority = crate::scope::authority::resolve(
             &crate::gateway::fire_gate::subject_from_metadata(&policy_meta),
         );
-        let cont_request = match admit_continuation(authority, cont_request) {
+        let granted = matches!(
+            authority,
+            crate::scope::authority::FireAuthority::Granted(_)
+        );
+        let mut cont_request = match admit_continuation(authority, cont_request) {
             Ok(admitted) => admitted,
             Err(ContinuationStop::Refused { why, reason }) => {
                 warn!(session = %session_key_str, kind = ?kind, reason = %reason,
@@ -1987,7 +1995,15 @@ pub(super) fn spawn_continuation_run(
             ),
             None => base,
         };
-        let result = if let Some(receipt) = receipt {
+        let directory = crate::gateway::busy_queue::check_pending_directory(
+            &mut cont_request,
+            &cont_agent,
+            crate::gateway::busy_queue::PendingDirectory::Continuation { granted },
+        )
+        .await;
+        let result = if let Err(error) = directory {
+            Err(error)
+        } else if let Some(receipt) = receipt {
             let cancellation = crate::gateway::execution_adapter::ChatRunCancellation::for_ingress(
                 &receipt.cancellation,
             );
