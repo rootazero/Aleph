@@ -303,34 +303,12 @@ pub fn classify_error_str(s: &str) -> ToolErrorKind {
     ToolErrorKind::Execution
 }
 
-/// True iff the lowercase string mentions the given HTTP status code as
-/// a standalone number (not as part of a larger digit run).
+/// Treat status codes as tokens so embedded digits in opaque IDs cannot set the recovery policy.
 fn has_status(lower: &str, code: u16) -> bool {
-    let needle = code.to_string();
-    let bytes = lower.as_bytes();
-    let mut i = 0;
-    while let Some(found) = lower[i..].find(&needle) {
-        let start = i + found;
-        let end = start + needle.len();
-        let before_ok = start == 0 || !bytes[start - 1].is_ascii_digit();
-        let after_ok = end == bytes.len() || !bytes[end].is_ascii_digit();
-        if before_ok && after_ok {
-            return true;
-        }
-        i = end;
-    }
-    false
+    contains_word(lower, &code.to_string())
 }
 
-/// True iff `haystack` contains `needle` with non-alphanumeric ASCII on
-/// each side. Reduces substring-match false positives like
-/// "rate limited by design" firing `RateLimited` when the prose was
-/// describing a configuration choice, not an upstream rejection.
-///
-/// Hyphens, slashes, dots, and underscores are accepted on either side
-/// (so "rate-limit" and "rate_limit" still match "rate limit") but a
-/// letter/digit adjacent to the needle is not — "rating-limit" will not
-/// match "rate limit".
+/// Match a literal bounded by the string ends or non-word bytes.
 fn contains_word(haystack: &str, needle: &str) -> bool {
     let bytes = haystack.as_bytes();
     let needle_bytes = needle.as_bytes();
@@ -727,6 +705,16 @@ mod tests {
             classify_error_str("unexpected JSON shape"),
             ToolErrorKind::Execution
         );
+    }
+
+    #[test]
+    fn a_fence_id_cannot_change_the_error_or_its_recovery_hint() {
+        let wrapped = "<<<EXTERNAL_UNTRUSTED_CONTENT id=\"84f282935c429cfb\" source=\"tool_error\">\nHTTP 404 page not found\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id=\"84f282935c429cfb\">";
+        assert_eq!(classify_error_str(wrapped), ToolErrorKind::UpstreamNotFound);
+        for code in [401, 403, 404, 429, 500, 502, 503, 504] {
+            assert!(!has_status(&format!("a{code}f"), code));
+            assert!(has_status(&format!("a{code}f HTTP/{code}: retry"), code));
+        }
     }
 
     #[test]
