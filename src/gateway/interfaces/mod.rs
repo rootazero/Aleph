@@ -27,9 +27,9 @@
 //! - **Voice call**: voice-call channel over an injected transport (`voice_call` plugin family)
 //! - **SMS**: SMS through the thin telecom Relay (unavailable until a Relay transport is attached)
 
-mod queued_write;
 pub mod cli;
 pub mod plugin;
+mod queued_write;
 pub mod voice_call;
 pub mod wechat;
 
