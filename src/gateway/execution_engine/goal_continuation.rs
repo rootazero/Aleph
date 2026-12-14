@@ -190,25 +190,38 @@ pub(super) async fn post_run(
     // ordinary one) in the same critical section as the claim, and hands that
     // origin back. A replaced goal is dropped without a run (its own post-run
     // hook continues it); an untrustworthy origin fails closed.
-    let (decision, origin) =
-        match store.try_claim_continuation_bound(&peek, tokens, now, gate_configured, workspace) {
-            Ok(crate::goal::BoundClaim::Claimed { decision, origin }) => (decision, origin),
-            Ok(crate::goal::BoundClaim::Replaced) => {
-                info!(session = %session,
+    let directory = match crate::gateway::busy_queue::directory_binding(&policy_meta) {
+        Ok(directory) => directory,
+        Err(reason) => {
+            warn!(session = %session, %reason, "goal pursuit: invalid directory binding");
+            return;
+        }
+    };
+    let (decision, origin) = match store.try_claim_continuation_in_directory(
+        &peek,
+        tokens,
+        now,
+        gate_configured,
+        workspace,
+        directory.as_ref(),
+    ) {
+        Ok(crate::goal::BoundClaim::Claimed { decision, origin }) => (decision, origin),
+        Ok(crate::goal::BoundClaim::Replaced) => {
+            info!(session = %session,
                 "goal pursuit: goal was replaced or cleared before the claim; dropping this round");
-                return;
-            }
-            Ok(crate::goal::BoundClaim::Refused(reason)) => {
-                warn!(session = %session, %reason,
+            return;
+        }
+        Ok(crate::goal::BoundClaim::Refused(reason)) => {
+            warn!(session = %session, %reason,
                 "goal pursuit: refusing to continue a goal");
-                return;
-            }
-            Err(e) => {
-                warn!(error = %e, session = %session,
+            return;
+        }
+        Err(e) => {
+            warn!(error = %e, session = %session,
                 "goal pursuit: continuation claim failed; skipping this round");
-                return;
-            }
-        };
+            return;
+        }
+    };
     let telecom_public = origin.as_ref();
 
     match decision {

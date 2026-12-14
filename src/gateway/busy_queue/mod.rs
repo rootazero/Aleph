@@ -285,7 +285,7 @@ pub(crate) fn validated_directory(
     Ok(directory)
 }
 
-fn directory_binding(
+pub(crate) fn directory_binding(
     metadata: &HashMap<String, String>,
 ) -> Result<Option<crate::projects::DirectoryBinding>, &'static str> {
     metadata
