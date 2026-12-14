@@ -26,6 +26,8 @@ Legacy names `dark`, `light`, and `terminal` remain accepted. `dark` maps to Amb
 
 ## Install a community theme / 安装社区主题
 
+如果已保存的社区主题加载失败，修复主题文件后可再次提交同名主题，无需重启。 / If a saved community theme fails to load, repair its file and resubmit the same name to retry without restarting.
+
 Copy a UTF-8 JSON file into `<ALEPH_HOME>/themes/<name>.json`, then run `/theme <name>`. `ALEPH_HOME` defaults to the normal Aleph home directory (usually `~/.aleph`). No server restart or code execution is needed. / 将 UTF-8 JSON 文件复制到上述目录并执行切换命令；未设置时使用默认 Aleph 主目录（通常为 `~/.aleph`），无需重启服务或运行代码。
 
 Names match `[a-z][a-z0-9-]{0,63}`. Built-in and legacy names are reserved and cannot be shadowed; command names `list` and `reload` are reserved too. The document name must match its filename. Each file is limited to 128 KiB. Invalid files are omitted from the list with diagnostics. / 名称遵循上述规则，内置名称和兼容别名不可覆盖，命令名称 `list` 和 `reload` 同样保留，文件名与文档名称须一致，单文件上限 128 KiB；无效文件会被跳过并提示原因。
