@@ -2059,20 +2059,12 @@ mod tests {
             .hook_executor_snapshot()
             .await
             .with_consent(consent.clone());
-        let hook = executor
-            .hook_configs_for_test()
-            .iter()
-            .find(|h| h.plugin_root == plugin)
-            .unwrap();
-        consent.record_pending(
-            &hook.plugin_name,
-            &hook.scope_key,
-            "echo fired >> fired.txt",
-            "PreToolUse",
-            &plugin,
-        );
+        assert_eq!(fire_directory_hooks(&executor, &run).await, 1);
+        assert!(!fired.exists());
+        let pending = consent.entries();
+        assert_eq!(pending.len(), 1);
         consent
-            .approve(&consent.entries()[0].fingerprint, Some(&plugin))
+            .approve(&pending[0].fingerprint, Some(&plugin))
             .unwrap()
             .unwrap();
         let sibling = root.join("sibling");
