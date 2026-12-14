@@ -172,6 +172,8 @@ struct DiscoveredExtensionDir {
     path: PathBuf,
     /// Where it came from, per [`PluginOrigin::classify`].
     origin: PluginOrigin,
+    /// Automatically discovered workspace packages carry no install consent.
+    needs_directory_grant: bool,
     /// Who may see it, per [`visibility::ScopeKey::from_discovery`].
     scope_key: visibility::ScopeKey,
 }
@@ -188,6 +190,9 @@ pub struct ExtensionManager {
     /// Discovery manager. Shared (`Arc`) because it is one of the
     /// [`projection::Views`] handles the server-start watcher captures.
     discovery: Arc<DiscoveryManager>,
+
+    /// Packages found by opening a folder need the owner's explicit per-instance grant.
+    directory_instances: crate::sync_primitives::RwLock<HashSet<visibility::PluginInstanceKey>>,
 
     /// Hook executor
     hook_executor: Arc<HookRegistry>,
@@ -516,6 +521,7 @@ impl ExtensionManager {
             runtime_owners: Arc::new(StdMutex::new(HashMap::new())),
             native_mounts: StdMutex::new(HashMap::new()),
             activation_manager: StdMutex::new(None),
+            directory_instances: Default::default(),
             owner_trust_policy: Arc::new(crate::sync_primitives::RwLock::new(owner_trust_policy)),
             plugins_config,
             plugins_config_path,
@@ -1087,11 +1093,6 @@ impl ExtensionManager {
         discovery: &DiscoveryManager,
         extra_parents: Vec<crate::discovery::ProjectPluginParent>,
     ) -> ExtensionResult<CollectedPluginDirs> {
-        use std::collections::HashSet;
-
-        let mut seen = HashSet::new();
-        let mut result = Vec::new();
-
         // Project-local plugin parents: every registered project's
         // `.aleph/plugins` (+ `.aleph/plugins.local`), so project-local installs
         // are discovered alongside the global `~/.aleph/plugins` (Claude-Code
@@ -1107,13 +1108,25 @@ impl ExtensionManager {
                     projects
                         .into_iter()
                         .filter_map(|p| p.workspace_path)
+                        .filter_map(|root| root.canonicalize().ok())
                         .flat_map(|root| {
                             crate::discovery::ProjectPluginParent::aleph_managed(&root)
+                        })
+                        .filter_map(|mut parent| {
+                            parent.dir = crate::utils::paths::resolve_project_resource_dir(
+                                &parent.project_root,
+                                &parent.dir,
+                            )?;
+                            Some(parent)
                         })
                         .collect()
                 })
                 .unwrap_or_default();
 
+        let automatic_roots: HashSet<_> = project_plugin_parents
+            .iter()
+            .map(|parent| visibility::ScopeKey::project(&parent.project_root))
+            .collect();
         let project_plugin_parents = {
             let mut parents = project_plugin_parents;
             parents.extend(extra_parents);
@@ -1126,6 +1139,17 @@ impl ExtensionManager {
         // here only manufactured `Error` rows in `plugins.list` (88 of 89 on
         // the first real-machine run of the 2026-09-20 round, D-2).
         let discovery = discovery.discover_plugins_with_extra(&project_plugin_parents)?;
+        Ok(Self::collect_plugin_candidates(discovery, |scope| {
+            automatic_roots.contains(scope)
+        }))
+    }
+
+    fn collect_plugin_candidates(
+        discovery: crate::discovery::PluginDiscovery,
+        needs_grant: impl Fn(&visibility::ScopeKey) -> bool,
+    ) -> CollectedPluginDirs {
+        let mut seen = HashSet::new();
+        let mut result = Vec::new();
         for d in discovery.found {
             let canonical = match d.path.canonicalize() {
                 Ok(path) => path,
@@ -1135,18 +1159,20 @@ impl ExtensionManager {
                 }
             };
             if seen.insert(canonical) {
+                let scope_key = visibility::ScopeKey::from_discovery(&d);
                 result.push(DiscoveredExtensionDir {
                     origin: PluginOrigin::classify(d.source()),
-                    scope_key: visibility::ScopeKey::from_discovery(&d),
+                    needs_directory_grant: needs_grant(&scope_key),
+                    scope_key,
                     path: d.path,
                 });
             }
         }
 
-        Ok(CollectedPluginDirs {
+        CollectedPluginDirs {
             dirs: result,
             unreadable: discovery.unreadable,
-        })
+        }
     }
 }
 
@@ -1467,17 +1493,13 @@ impl ExtensionManager {
             .read()
             .unwrap_or_else(|e| e.into_inner());
         if let Some((owner, short_name)) = name.split_once(':') {
-            let runtime_key = ctx
-                .project_root
-                .as_ref()
-                .filter(|root| view.project_packages.has_project(owner, root))
-                .map(|root| {
-                    visibility::PluginInstanceKey::new(
-                        visibility::ScopeKey::Project(root.clone()),
-                        owner.to_owned(),
-                    )
-                    .runtime_key()
-                });
+            let runtime_key = view.project_packages.nearest(owner, ctx).map(|root| {
+                visibility::PluginInstanceKey::new(
+                    visibility::ScopeKey::Project(root.to_owned()),
+                    owner.to_owned(),
+                )
+                .runtime_key()
+            });
             let runtime_key = runtime_key.as_deref().unwrap_or(owner);
             return view
                 .package_visible(runtime_key, ctx)
@@ -1961,6 +1983,51 @@ mod tests {
             format!("name = \"{id}\"\nversion = \"1.0.0\"\n"),
         )
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn directory_layers_discovery_does_not_mount_untrusted_hooks() {
+        use crate::extension::visibility::{PluginInstanceKey, ScopeKey};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (manager, _) = isolated_manager(&root).await;
+        let child = root.join("sub");
+        std::fs::create_dir(&child).unwrap();
+        write_project_plugin(&root.join(".Claude"), "unapproved");
+        let plugin = root.join(".Claude/plugins/unapproved");
+        std::fs::write(
+            plugin.join("hooks.json"),
+            r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"exit 1"}]}]}}"#,
+        )
+        .unwrap();
+        write_project_plugin(&root.join("sibling/.agent"), "sibling");
+        let run = crate::projects::RunDirectory {
+            revision: 1,
+            selection: crate::projects::SelectedDirectory {
+                project_root: root.clone(),
+                cwd: child,
+            },
+        };
+        let instance = PluginInstanceKey::new(ScopeKey::project(&root), "unapproved".into());
+        manager.ensure_directory_plugins(&run).await.unwrap();
+        let registry = manager.plugin_registry.read().await;
+        let row = registry
+            .get_plugin_instance(&instance)
+            .expect("unregistered layer discovered");
+        assert!(matches!(row.status, PluginStatus::Blocked(_)));
+        assert!(registry.list_hooks().is_empty());
+        assert!(!registry
+            .list_plugins()
+            .iter()
+            .any(|row| row.id == "sibling"));
+        drop(registry);
+        assert!(manager.set_plugin_trusted("unapproved", true).await);
+        manager.ensure_directory_plugins(&run).await.unwrap();
+        let visibility = crate::extension::visibility::VisibilityCtx::from_project_root(Some(root));
+        assert!(manager.plugin_visible(&instance.runtime_key(), &visibility));
+        assert!(manager.set_plugin_trusted("unapproved", false).await);
+        assert!(!manager.plugin_visible(&instance.runtime_key(), &visibility));
+        assert!(manager.plugin_registry.read().await.list_hooks().is_empty());
     }
 
     /// D-2: a component found by the skill / agent / command scanners is not a
