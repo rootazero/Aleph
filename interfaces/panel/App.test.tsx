@@ -15366,7 +15366,7 @@ test("appearance commands stay local with queued drafts, force insert and attach
       messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
     "chat.send": (params) => { sent.push(params); return new FixtureRefusal("Unexpected send"); },
   });
-  const app = await openChat(handlers);
+  const app = await openChat(handlers, { clock: {}, reducedMotion: true });
   app.onPick(() => [{ name: "note.txt", type: "text/plain", data: new Uint8Array([65]) }]);
   await app.press("label:Attach files");
   await app.waitFor("note.txt");
@@ -15384,6 +15384,8 @@ test("appearance commands stay local with queued drafts, force insert and attach
   expect(rpcCalls(app, "chat.abort")).toBe(0);
   expect(sent.length).toBe(0);
   expect(app.host.calls().filter(call => call.name === "aleph.appearance.edit")).toHaveLength(0);
+  // Composer focus returns on the next animation frame after the sheet closes.
+  await app.clock!.runFor(32);
   await app.keyboard.press("x");
   expect(app.value("label:Message")).toBe("/themex");
 });
