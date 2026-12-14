@@ -65,7 +65,14 @@ fn shell_authority_menu_renders_exact_enroll_inspect_and_revoke_scopes() {
     );
     let rendered = format!(
         "{:?}",
-        menu(&[enroll, inspect, revoke], |_| {}, || {}, || true).unwrap()
+        menu(
+            nsh_core::element::reactive::Owner::detached(),
+            &[enroll, inspect, revoke],
+            |_| {},
+            || {},
+            || true
+        )
+        .unwrap()
     );
     for label in [
         "Shell Authority",
@@ -103,7 +110,14 @@ fn shell_authority_menu_selection_is_shared_once_and_hidden_after_use() {
     let second_menu = selection.clone();
     let permit = selection.take().unwrap();
     assert!(second_menu.take().is_none());
-    assert!(menu(&[selection, second_menu], |_| {}, || {}, || true).is_none());
+    assert!(menu(
+        nsh_core::element::reactive::Owner::detached(),
+        &[selection, second_menu],
+        |_| {},
+        || {},
+        || true
+    )
+    .is_none());
     assert_eq!(permit().unwrap().get(), 27);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 }
@@ -121,7 +135,14 @@ fn shell_authority_menu_hides_retired_and_expired_offers_and_blocks_stale_clicks
         Instant::now(),
     );
     cancel.cancel();
-    assert!(menu(&[retired.clone(), expired.clone()], |_| {}, || {}, || true).is_none());
+    assert!(menu(
+        nsh_core::element::reactive::Owner::detached(),
+        &[retired.clone(), expired.clone()],
+        |_| {},
+        || {},
+        || true
+    )
+    .is_none());
     assert!(retired.take().is_none());
     assert!(expired.take().is_none());
     assert_eq!(calls.load(Ordering::Relaxed), 0);
@@ -224,4 +245,31 @@ fn retiring_a_menu_drops_the_idle_rendezvous_even_if_a_stale_callback_survives()
     assert_eq!(Arc::strong_count(&listener), 1);
     assert!(!owner.is_cancelled());
     assert!(!callback.can_reopen());
+}
+
+#[test]
+fn shell_result_lives_through_menu_refresh_and_ends_with_the_window() {
+    use nsh_core::element::reactive::{create_root, effect, signal, Owner, Runtime};
+    let runtime = Runtime::default();
+    let _entry = runtime.enter();
+    let active = CancellationToken::new();
+    let observed = active.clone();
+    let (window, revision) = create_root(|| {
+        let revision = signal(0_u32);
+        let window = Owner::current();
+        effect(move || {
+            if revision.get() == 0 {
+                let result = observed.clone();
+                in_window(window, move || cleanup(move || result.cancel()));
+            }
+        });
+        revision
+    });
+    revision.set(1);
+    assert!(
+        !active.is_cancelled(),
+        "refresh cancelled an in-flight menu result"
+    );
+    window.dispose();
+    assert!(active.is_cancelled());
 }

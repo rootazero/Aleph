@@ -4,7 +4,7 @@ use aleph_desktop::shell_auth::enrollment::{
     BindingAction, EnrollmentEndpoint, EnrollmentPurpose, HostEnrollment, NativeEnrollmentIntent,
 };
 use aleph_desktop::shell_auth::identity::{IdentityError, VerifiedRelease};
-use nsh_core::element::desktop::MenuItem;
+use nsh_core::element::{desktop::MenuItem, reactive::Owner};
 use nsh_core::prelude::{blocking, cleanup, spawn};
 use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
@@ -159,6 +159,7 @@ impl NativeEnrollmentSelection {
 
     fn item(
         &self,
+        window: Owner,
         refresh: impl Fn() + Clone + 'static,
         visible: impl Fn() -> bool + Clone + 'static,
     ) -> Option<MenuItem> {
@@ -181,32 +182,34 @@ impl NativeEnrollmentSelection {
             let selection = selection.clone();
             let action = selection.review.action;
             let visible = visible.clone();
-            let result = blocking(permit);
-            spawn(async move {
-                let outcome = result.await;
-                if !selection.can_report(visible()) {
-                    return;
-                }
-                let message = match outcome {
-                    Ok(Ok(generation)) => match action {
-                        BindingAction::Enroll => {
-                            format!("Enrolled binding generation {generation}.")
-                        }
-                        BindingAction::Inspect => {
-                            format!("Current binding generation is {generation}.")
-                        }
-                        BindingAction::Revoke { .. } => {
-                            format!("Revoked binding generation {generation}.")
-                        }
-                    },
-                    _ => "Aleph could not confirm the binding result.".into(),
-                };
-                let _ = nsh_base::alert_dialog()
-                    .title("Shell Authority")
-                    .description(message)
-                    .action("close", "OK")
-                    .show()
-                    .await;
+            in_window(window, move || {
+                let result = blocking(permit);
+                spawn(async move {
+                    let outcome = result.await;
+                    if !selection.can_report(visible()) {
+                        return;
+                    }
+                    let message = match outcome {
+                        Ok(Ok(generation)) => match action {
+                            BindingAction::Enroll => {
+                                format!("Enrolled binding generation {generation}.")
+                            }
+                            BindingAction::Inspect => {
+                                format!("Current binding generation is {generation}.")
+                            }
+                            BindingAction::Revoke { .. } => {
+                                format!("Revoked binding generation {generation}.")
+                            }
+                        },
+                        _ => "Aleph could not confirm the binding result.".into(),
+                    };
+                    let _ = nsh_base::alert_dialog()
+                        .title("Shell Authority")
+                        .description(message)
+                        .action("close", "OK")
+                        .show()
+                        .await;
+                });
             });
         }))
     }
@@ -264,6 +267,7 @@ impl NativeEnrollmentSelection {
 }
 
 pub(crate) fn menu(
+    window: Owner,
     selections: &[NativeEnrollmentSelection],
     publish: impl Fn(Vec<NativeEnrollmentSelection>) + Clone + 'static,
     refresh: impl Fn() + Clone + 'static,
@@ -271,7 +275,7 @@ pub(crate) fn menu(
 ) -> Option<MenuItem> {
     let mut items: Vec<_> = selections
         .iter()
-        .filter_map(|selection| selection.item(refresh.clone(), visible.clone()))
+        .filter_map(|selection| selection.item(window, refresh.clone(), visible.clone()))
         .collect();
     if let Some(old) = selections
         .first()
@@ -289,16 +293,17 @@ pub(crate) fn menu(
             let visible = visible.clone();
             let old = old.clone();
             let publish = publish.clone();
-            let result = blocking(exchange);
-            spawn(async move {
-                let result = result.await;
-                if !old.can_report(visible()) {
-                    return;
-                }
-                if let Ok(Ok(fresh)) = result {
-                    publish(fresh);
-                } else {
-                    let _ = nsh_base::alert_dialog()
+            in_window(window, move || {
+                let result = blocking(exchange);
+                spawn(async move {
+                    let result = result.await;
+                    if !old.can_report(visible()) {
+                        return;
+                    }
+                    if let Ok(Ok(fresh)) = result {
+                        publish(fresh);
+                    } else {
+                        let _ = nsh_base::alert_dialog()
                         .title("Shell Authority")
                         .description(
                             "Could not verify a fresh local connection. No action was replayed.",
@@ -306,11 +311,18 @@ pub(crate) fn menu(
                         .action("close", "OK")
                         .show()
                         .await;
-                }
+                    }
+                });
             });
         }));
     }
     (!items.is_empty()).then(|| MenuItem::submenu("Shell Authority", items))
+}
+
+fn in_window(owner: Owner, task: impl FnOnce()) {
+    if owner.is_live() {
+        owner.run(task);
+    }
 }
 
 struct Permit {

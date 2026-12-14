@@ -375,6 +375,7 @@ fn window_content(
         }
     });
     let active_view = switch.view;
+    let window_owner = nsh_core::element::reactive::Owner::current();
     nsh_core::element::effect(move || {
         revision.get();
         let local = matches!(
@@ -392,6 +393,7 @@ fn window_content(
         }
         let owner = authority_window.clone();
         install_menus(crate::shell_operator::menu(
+            window_owner,
             &group,
             publish.clone(),
             refresh,
