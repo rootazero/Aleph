@@ -748,7 +748,16 @@ jobs:
           nsh check interfaces/panel
           node --test interfaces/panel/web/host.test.mjs interfaces/panel/modules/nebulaViewport.test.mjs
 
+      - name: Build the Panel for packaged shell tests
+        run: nsh build interfaces/panel -o interfaces/panel/out-bundle
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nsh-shell-test-bundle
+          path: interfaces/panel/out-bundle/
+          if-no-files-found: error
+
   desktop-shell:
+    needs: panel-tsx
     name: Desktop Shell Check (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -773,14 +782,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-4-dev libssl-dev
 
-      - name: Clippy
-        run: cargo clippy --locked -p aleph-nsh-shell --all-targets -- -D warnings
-
+      - uses: actions/download-artifact@v8
+        with:
+          name: nsh-shell-test-bundle
+          path: interfaces/panel/out-bundle
       - name: Test desktop host and shell
         shell: bash
         run: |
           set -eo pipefail
-          cargo test --locked -p aleph-desktop-host -p aleph-nsh-shell | tee "$RUNNER_TEMP/nsh.log"
+          cargo test --locked -p aleph-desktop-host -p aleph-nsh-shell
+          cargo test --locked -p aleph-nsh-shell --features packaged-tsx-panel --lib | tee "$RUNNER_TEMP/nsh.log"
           if [[ "$RUNNER_OS" == Linux || "$RUNNER_OS" == macOS ]]; then
             python3 qa/sandbox/replay_shell_gates.py --nsh "$RUNNER_TEMP/nsh.log"
           fi
+
+      - name: Clippy
+        run: |
+          cargo clippy --locked -p aleph-nsh-shell --all-targets --features packaged-tsx-panel --no-deps -- -D warnings
+          cargo clippy --locked -p aleph-nsh-shell --all-targets -- -D warnings

@@ -37,6 +37,7 @@ def gates():
         'commands::start::shell_enrollment::tests::interrupted_reopen_waits_for_another_explicit_request',
     ]
     output['nsh.log'] = [
+        'local_service::shell_enrollment::initial_transport_expiry_keeps_only_a_live_launch_recoverable',
         'local_service::tests::a_failed_probe_disables_restart_but_does_not_retire_the_same_live_child',
         'local_service::tests::a_queued_restart_waits_for_the_status_reader_after_hello',
         'shell_operator::tests::protected_store_recovery_requires_a_new_explicit_exchange',
