@@ -8,9 +8,9 @@ export type ModeAction = { kind: "set"; id: string } | { kind: "configure" };
 export type CommandGroup = Command & { children?: Command[]; is_namespace: boolean; mode_action?: ModeAction };
 type Choice = Omit<Command, "name"> & { syntax: string };
 
-export async function loadChatCommands(sdk: PanelSdk, agent: string | null): Promise<CommandGroup[]> {
+export async function loadChatCommands(sdk: PanelSdk, agent: string | null, session: string | null): Promise<CommandGroup[]> {
   const result = await sdk.invoke("commands.list", {
-    interface: "panel", ...(agent ? { agent_id: agent } : {}),
+    interface: "panel", ...(session ? { session_key: session } : agent ? { agent_id: agent } : {}),
   }) as { commands?: CommandGroup[] } | null;
   if (!Array.isArray(result?.commands)) throw new Error("Missing command catalog");
   return result.commands;

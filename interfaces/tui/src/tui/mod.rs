@@ -619,6 +619,7 @@ async fn main_loop<'c>(
     let mut replay_sequence = 0_u64;
     let mut pending_refresh_after = std::time::Instant::now();
     let mut submissions = std::collections::HashMap::<String, interaction::Submission>::new();
+    let mut catalog_request: Option<rpc_jobs::RpcTag> = None;
     let mut modal_scope: Option<rpc_jobs::RpcScope> = None;
     let mut plan_read: Option<PlanRead> = None;
     let mut side_recovery_due = false;
@@ -815,6 +816,13 @@ async fn main_loop<'c>(
             completed = rpc_jobs.next() => {
                 if completed.tag.scope == rpc_scope {
                     match completed.tag.method {
+                        "commands.list" if state.is_connected
+                            && catalog_request.as_ref() == Some(&completed.tag)
+                            && state.directory.catalog_revision().map(|n| n.to_string()).unwrap_or_default() == completed.tag.identity => {
+                            if let Ok(value) = completed.result {
+                                state.gateway_commands = command_tree::CommandEntry::parse_from_json(&value);
+                            }
+                        }
                         directory::RPC if state.is_connected => {
                             state.directory.finish_refresh(&completed.tag.identity, completed.result.ok());
                         }
@@ -1027,6 +1035,27 @@ async fn main_loop<'c>(
                     },
                     Some(directory::inspect(&state.session_key)),
                 );
+            }
+        }
+        // Refresh the slash palette on the same session/revision boundary as the directory.
+        if state.is_connected && state.plan_subscription.is_some() {
+            let revision = state.directory.catalog_revision();
+            let tag = rpc_jobs::RpcTag {
+                scope: rpc_scope.clone(),
+                method: "commands.list",
+                identity: revision.map(|n| n.to_string()).unwrap_or_default(),
+            };
+            if catalog_request.as_ref() != Some(&tag) {
+                if catalog_request.is_some() {
+                    state.gateway_commands.clear();
+                }
+                let mut params = json!({"interface": "tui"});
+                if revision.is_some() && !state.session_key.is_empty() {
+                    params["session_key"] = json!(state.session_key);
+                }
+                if rpc_jobs.enqueue(client, tag.clone(), Some(params)) {
+                    catalog_request = Some(tag);
+                }
             }
         }
         if state.transcript_needs_resync

@@ -1618,14 +1618,16 @@ export function Chat(props: {
   const sendMessage = (text: string, canvasAttachments?: CanvasAttachment[], queueMode?: QueueMode): Promise<CanvasSendResult> =>
     sendMessageInternal(text, canvasAttachments, queueMode);
 
-  let catalog: { agent: string | null; promise: Promise<CommandGroup[]> } | null = null;
+  let catalog: { agent: string | null; session: string | null; revision?: number; promise: Promise<CommandGroup[]> } | null = null;
   const commands = () => {
-    const agent = sessionKey() ? null : newChatAgent();
-    if (catalog?.agent === agent) return catalog.promise;
-    const promise = loadChatCommands(sdk, agent).finally(() => {
+    const session = sessionKey();
+    const agent = session ? null : newChatAgent();
+    const revision = directory.snapshot()?.revision;
+    if (catalog?.agent === agent && catalog.session === session && catalog.revision === revision) return catalog.promise;
+    const promise = loadChatCommands(sdk, agent, session).finally(() => {
       if (catalog?.promise === promise) catalog = null;
     });
-    catalog = { agent, promise };
+    catalog = { agent, session, revision, promise };
     return promise;
   };
 
@@ -1766,7 +1768,7 @@ export function Chat(props: {
 
   const desktop = () => props.desktop !== undefined && horizontalSizeClass() !== "compact";
   const wideComposer = () => horizontalSizeClass() !== "compact" && (props.desktop !== undefined || platform.os === "web");
-  const showCommands = () => desktop() && !fullscreen() && !sending()
+  const showCommands = () => desktop() && !fullscreen() && !sending() && !directory.busy()
     && draft().trimStart().startsWith("/") && parseDirectoryCommand(draft()) === null && draft() !== dismissedCommandDraft();
   const chinese = props.chinese;
   const openTeam = (selected: TeamConversation) => {
