@@ -316,6 +316,35 @@ fn run(fixture: &Fixture, before_release: impl FnOnce()) -> NativeStatus {
 }
 
 #[test]
+fn retired_install_never_accepts_a_core_release() {
+    for generation in [false, true] {
+        let fixture = Fixture::new();
+        let ControlFlow::Continue((mut release, waiting)) = fixture.execution().prepare() else {
+            panic!("expected consent");
+        };
+        let cancel = if generation {
+            &fixture.generation
+        } else {
+            &fixture.cancelled
+        };
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !release.is_waiting() && Instant::now() < deadline {
+                    thread::yield_now();
+                }
+                assert!(Instant::now() < deadline);
+                cancel.cancel();
+                assert!(!release.is_waiting());
+                assert!(!release.try_release_before(deadline));
+            });
+            assert_eq!(waiting.run(), NativeStatus::Denied);
+        });
+        assert_eq!(fixture.count(Step::Start), 0);
+    }
+}
+
+#[test]
 fn installation_preserves_the_earlier_core_release_deadline() {
     let fixture = Fixture::new();
     let ControlFlow::Continue((mut release, waiting)) = fixture.execution().prepare() else {

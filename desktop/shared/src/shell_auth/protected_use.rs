@@ -9,12 +9,18 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
 pub(super) struct Protection {
-    deadline: Instant,
-    cancelled: CancellationToken,
-    retired: CancellationToken,
+    pub(super) deadline: Instant,
+    pub(super) cancelled: CancellationToken,
+    pub(super) retired: CancellationToken,
 }
 
 impl Protection {
+    pub(super) fn rendezvous(&self) -> (NativeRelease, WaitingNativeExecutor) {
+        let (mut release, waiter) = native_rendezvous();
+        release.protection = Some(self.clone());
+        (release, waiter)
+    }
+
     pub(super) fn current(&self) -> bool {
         Instant::now() < self.deadline
             && !self.cancelled.is_cancelled()
@@ -81,8 +87,7 @@ impl NativeTarget {
         {
             return Err(NativeStatus::Denied);
         }
-        let (mut release, waiter) = native_rendezvous();
-        release.protection = Some(protection.clone());
+        let (release, waiter) = protection.rendezvous();
         Ok((
             release,
             WaitingProtectedOperation {
