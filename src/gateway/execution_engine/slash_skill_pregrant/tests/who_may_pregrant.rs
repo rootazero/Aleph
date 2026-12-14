@@ -85,7 +85,7 @@ async fn a_non_operator_skill_runs_on_the_whole_surface_with_nothing_pregranted(
 #[tokio::test]
 async fn a_slash_no_person_typed_pregrants_nothing() {
     let w = World::new().await;
-    write_skill(&w.user, SKILL, "[bash]");
+    write_skill(&w.user, SKILL, "[bash, file_write]");
     w.scan(std::slice::from_ref(&w.user)).await;
     let input = format!("/{SKILL} go");
     let unattended = super::super::super::UNATTENDED_KEY;
@@ -104,16 +104,21 @@ async fn a_slash_no_person_typed_pregrants_nothing() {
             "{shape}: precondition — the safety net stamped the skill's mode"
         );
         assert!(t.pregrant().is_empty(), "{shape}: {:?}", t.pregrant());
+        assert!(
+            !t.runs("file_write").await,
+            "{shape}: file_write ran without a card"
+        );
         assert!(!t.runs("bash").await, "{shape}: bash ran without a card");
     }
 
     let t = w.turn(&engine(None), w.skill_request(None).await).await;
     assert_eq!(
         t.pregrant(),
-        names(&["bash"]),
+        names(&["bash", "file_write"]),
         "control: a handler's /skill"
     );
-    assert!(t.runs("bash").await, "control: a handler's /skill");
+    assert!(t.runs("file_write").await, "control: a handler's /skill");
+    assert!(!t.runs_with("bash", json!({"cmd": "echo probe"})).await);
 }
 
 /// A typed `/skill` on a run with nobody there pre-grants nothing either.
