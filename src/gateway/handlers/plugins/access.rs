@@ -5,6 +5,51 @@ use crate::gateway::caller_identity::{
     current_caller_is_loopback, current_caller_role, current_caller_verified_user,
 };
 use crate::gateway::panel_project_context::PanelRequestContext;
+use crate::gateway::{
+    handlers::{agent::AgentRunManager, session},
+    router::SessionKey,
+    session_store::SessionStore,
+    visibility,
+};
+use crate::projects::RunDirectory;
+use crate::sync_primitives::Arc;
+
+pub(crate) struct PluginSessions {
+    pub store: Arc<dyn SessionStore>,
+    pub runs: Arc<AgentRunManager>,
+}
+
+impl PluginSessions {
+    async fn directory(&self, key: &str) -> Result<Option<RunDirectory>, ()> {
+        let key = SessionKey::from_key_string(key).ok_or(())?;
+        let meta = self
+            .store
+            .get_metadata(&key)
+            .await
+            .map_err(|_| ())?
+            .ok_or(())?;
+        if !visibility::session_visible(&meta) {
+            return Err(());
+        }
+        if !session::personal_key(&key) || session::is_room(&meta) {
+            return Ok(None);
+        }
+        let Some(run) = session::read_directory(&meta).map_err(|_| ())?.into_run() else {
+            return Ok(None);
+        };
+        if !crate::gateway::caller_identity::caller_may_choose_directory()
+            || self.runs.directory_default(&meta.agent_id).await.is_none()
+        {
+            return Err(());
+        }
+        let current =
+            session::checked_selection(run.selection.cwd.to_str().ok_or(())?).map_err(|_| ())?;
+        if current != run.selection {
+            return Err(());
+        }
+        Ok(Some(run))
+    }
+}
 
 // Propagate authenticated dispatch context into the existing plugin and Hub
 // handlers, including closures registered through the plain handler API.
@@ -27,6 +72,8 @@ pub(crate) fn current_plugin_access() -> PluginAccess {
 
 pub(crate) async fn with_plugin_access<T>(
     context: Option<&PanelRequestContext>,
+    sessions: Option<&PluginSessions>,
+    session_key: Option<&serde_json::Value>,
     handle: impl Future<Output = T>,
 ) -> T {
     let legacy_local = current_caller_is_loopback()
@@ -43,7 +90,37 @@ pub(crate) async fn with_plugin_access<T>(
         None if legacy_local => PluginAccess::LocalOperator,
         None => PluginAccess::global(),
     };
-    PLUGIN_ACCESS.scope(access, handle).await
+    let directory = match session_key {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(key)) if !matches!(access, PluginAccess::Denied) => {
+            match sessions {
+                Some(sessions) => sessions.directory(key).await,
+                None => Err(()),
+            }
+        }
+        Some(_) => Err(()),
+    };
+    with_directory_access(access, directory, handle).await
+}
+
+async fn with_directory_access<T>(
+    access: PluginAccess,
+    directory: Result<Option<RunDirectory>, ()>,
+    handle: impl Future<Output = T>,
+) -> T {
+    let (run, access) = match directory {
+        Err(()) => (None, PluginAccess::Denied),
+        Ok(_) if matches!(access, PluginAccess::Denied) => (None, access),
+        Ok(None) => (None, access),
+        Ok(Some(run)) => {
+            let scoped = crate::extension::visibility::VisibilityCtx {
+                project_root: Some(run.selection.cwd.clone()),
+            };
+            (Some(run), PluginAccess::Scoped(scoped))
+        }
+    };
+    let cwd = run.as_ref().map(|run| run.selection.cwd.clone());
+    crate::projects::with_run_directory(cwd, run, PLUGIN_ACCESS.scope(access, handle)).await
 }
 
 #[cfg(test)]
@@ -77,7 +154,12 @@ mod tests {
             (true, false)
         );
         assert_eq!(
-            with_directory_access(access(), Ok(None), visible()).await,
+            crate::projects::with_run_directory(
+                Some(child.clone()),
+                Some(run.clone()),
+                with_directory_access(access(), Ok(None), visible()),
+            )
+            .await,
             (false, false)
         );
         assert_eq!(

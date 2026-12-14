@@ -19,6 +19,11 @@ pub(in crate::commands::start) fn register_session_handlers(
     app_config: Option<Arc<tokio::sync::RwLock<alephcore::Config>>>,
     daemon: bool,
 ) {
+    if let Some(runs) = &run_manager {
+        server
+            .handlers_mut()
+            .install_plugin_sessions(Arc::clone(session_store), Arc::clone(runs));
+    }
     let activity = Arc::new(session_handlers::ActivitySources {
         runs: run_manager.clone(),
         approvals,
