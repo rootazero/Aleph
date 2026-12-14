@@ -1,6 +1,7 @@
 //! The Core owns path resolution and authorization. Only a keyless draft can
 //! have a provisional directory, carried once by its first send.
 use aleph_client::AlephClient;
+use aleph_protocol::{DirectoryState as Status, SessionDirectory};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -9,21 +10,10 @@ use super::app::AppState;
 pub(super) const RPC: &str = "sessions.directory";
 pub(super) const TOPIC: &str = "sessions.directory.changed";
 
-#[derive(Debug, Deserialize, PartialEq)]
-#[serde(rename_all = "snake_case")]
-enum Status {
-    Default,
-    Selected,
-    Restricted,
-    Unavailable,
-}
-
 #[derive(Deserialize)]
 struct Reply {
-    revision: u64,
-    state: Status,
-    cwd: Option<String>,
-    project_root: Option<String>,
+    #[serde(flatten)]
+    directory: SessionDirectory,
     error: Option<String>,
     suggestions: Option<Vec<String>>,
     confirmation: Option<String>,
@@ -102,20 +92,21 @@ impl Directory {
             self.view = View::Failed;
             return "Core directory unavailable. Retry /cwd. / 无法读取目录，请重试 /cwd。".into();
         };
-        if Some(reply.revision) < self.revision {
+        let directory = reply.directory;
+        if Some(directory.revision) < self.revision {
             if matches!(self.view, View::Pending) {
                 self.view = View::Failed;
             }
             return "Directory changed. Retry /cwd. / 目录已变化，请重试 /cwd。".into();
         }
-        self.revision = Some(reply.revision);
-        let label = match reply.state {
+        self.revision = Some(directory.revision);
+        let label = match directory.state {
             Status::Restricted => {
                 self.view = View::Restricted;
                 return "Core directory restricted / 无权查看 Core 目录".into();
             }
             Status::Unavailable => "unavailable / 不可用 · /cwd --reset".to_string(),
-            Status::Default | Status::Selected => reply
+            Status::Default | Status::Selected => directory
                 .cwd
                 .as_deref()
                 .filter(|p| safe(p))
@@ -124,8 +115,8 @@ impl Directory {
         };
         let mut message = format!("Core · {label}");
         self.view = View::Ready(label);
-        if let Some(root) = reply.project_root.as_deref().filter(|p| safe(p)) {
-            if reply.cwd.as_deref() != Some(root) {
+        if let Some(root) = directory.project_root.as_deref().filter(|p| safe(p)) {
+            if directory.cwd.as_deref() != Some(root) {
                 message.push_str(&format!("\nProject / 项目 · {root}"));
             }
         }

@@ -22,7 +22,7 @@ use std::path::PathBuf;
 
 tokio::task_local! {
     static CURRENT_PROJECT_ROOT: Option<PathBuf>;
-    static DIRECTORY: Option<super::RunDirectory>;
+    static DIRECTORY: Option<super::DirectoryBinding>;
 }
 
 /// Run `fut` with the given project root visible to [`current`] for the
@@ -40,12 +40,28 @@ pub async fn with_run_directory<F: std::future::Future>(
     directory: Option<super::RunDirectory>,
     fut: F,
 ) -> F::Output {
+    let binding = directory.map(|run| super::DirectoryBinding {
+        revision: run.revision,
+        selection: Some(run.selection),
+    });
+    with_directory_binding(root, binding, fut).await
+}
+
+pub(crate) async fn with_directory_binding<F: std::future::Future>(
+    root: Option<PathBuf>,
+    directory: Option<super::DirectoryBinding>,
+    fut: F,
+) -> F::Output {
     CURRENT_PROJECT_ROOT
         .scope(root, DIRECTORY.scope(directory, fut))
         .await
 }
 
 pub fn current_directory() -> Option<super::RunDirectory> {
+    current_binding()?.into_run()
+}
+
+pub(crate) fn current_binding() -> Option<super::DirectoryBinding> {
     DIRECTORY.try_with(Clone::clone).ok().flatten()
 }
 
