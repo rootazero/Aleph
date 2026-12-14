@@ -1620,3 +1620,16 @@ test("rpc_forwards_structured_error_data_and_preserves_generic_errors", async ()
     assert.deepEqual(await call, { error });
   }
 });
+
+test("size applies once across custom sizes and system reset", async () => {
+  const { player, env } = harness();
+  const root = { style: { fontSize: "" } };
+  env.document = { documentElement: root };
+  const host = await createHost(player, env);
+  for (const px of [8, 23, 48, 23]) {
+    await host.call("aleph.fontScale", px / 16);
+    assert.equal(root.style.fontSize, `${px}px`);
+  }
+  await host.call("aleph.fontScale", null);
+  assert.equal(root.style.fontSize, "");
+});

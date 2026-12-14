@@ -73,7 +73,8 @@ export type Appearance = {
   light: LightAltitude;
   dark: DarkAltitude;
   translucency: Translucency;
-  fontScale: FontScale;
+  fontFamily?: string;
+  fontScale: FontScale | { custom: number };
   roundness: Roundness;
   density: Density;
   pixelCompanion: "on" | "off";
@@ -153,15 +154,171 @@ export function persistPrefs(stored: string): Promise<boolean> {
  * Apply colours, corners and light/dark to this app, and hand the text size
  * to the host. The answer says whether the host could apply the text size.
  */
-export async function applyPrefs(prefs: Prefs): Promise<{ fontScale: "applied" | "unsupported" }> {
+async function applyPrefs(prefs: Prefs, resize: boolean): Promise<boolean | undefined> {
   setTheme(prefs.theme);
   setColorScheme(prefs.appearance.scheme);
   backdrop.set(prefs.appearance.translucency !== "solid" && backdropBlurred() ? PANE_BLUR : null);
-  if (!host.available()) return { fontScale: "unsupported" };
+  if (!resize) return;
+  if (!host.available()) return false;
   try {
     await host.call("aleph.fontScale", prefs.fontFactor);
-    return { fontScale: "applied" };
+    return true;
   } catch {
-    return { fontScale: "unsupported" };
+    return false;
   }
+}
+
+type Target = "desktop" | "tui";
+type Snapshot = {
+  revision: number;
+  desktop: unknown;
+  tui: { family?: string; size?: number; theme: string };
+  warnings: string[];
+};
+export type Browse = { step: "root" | "font" | "theme" }
+  | { step: "typography" | "family" | "size" | "palette"; target: Target };
+type Mutation = { edit: object; target: Target; stored?: string };
+type Result = Mutation | { error: string } | { browse: Browse; themes: string[] };
+export type AppearancePickerState = { browse: Browse; themes: string[]; finish: (saved: boolean) => void };
+
+export function createPreferences(chinese: () => boolean) {
+  const native = platform.os !== "web";
+  const prefs = signal<Prefs | null>(null);
+  const snapshot = signal<Snapshot | null>(null);
+  const picker = signal<AppearancePickerState | null>(null);
+  const status = signal("");
+  const saveFailed = signal(false);
+  const fontScaleSupported = signal(true);
+  const t = (en: string, zh: string) => chinese() ? zh : en;
+  let resizeId = 0;
+  let operation = 0;
+  let legacy: string | null = null;
+
+  const show = (next: Prefs) => {
+    const resize = prefs()?.fontFactor !== next.fontFactor;
+    prefs.set(next);
+    if (resize) ++resizeId;
+    const id = resizeId;
+    void applyPrefs(next, resize).then(supported => {
+      if (supported !== undefined && id === resizeId) fontScaleSupported.set(supported);
+    });
+  };
+  const write = async (stored: string) => {
+    const saved = await persistPrefs(native && snapshot() ? PanelModel.devicePrefs(stored) : stored);
+    saveFailed.set(!saved);
+    return saved;
+  };
+  const keep = (stored: string) => {
+    show(readPrefs(stored));
+    return write(stored);
+  };
+  const reconcile = (next: Snapshot) => {
+    if (!Number.isSafeInteger(next.revision)) throw new Error("Invalid appearance revision");
+    if (next.revision <= (snapshot()?.revision ?? -1)) return;
+    const stored = PanelModel.withDesktop(prefs()?.stored ?? readPrefs(legacy).stored, next.desktop);
+    if (!stored) throw new Error("Invalid desktop appearance");
+    snapshot.set(next);
+    if (stored !== prefs()?.stored) show(readPrefs(stored));
+  };
+  const refresh = async () => {
+    if (!native || !host.available()) return;
+    const initial = !snapshot();
+    try {
+      const next = await host.call("aleph.appearance.read", initial ? { legacy } : {}) as Snapshot;
+      reconcile(next);
+      if (initial && legacy !== null && PanelModel.devicePrefs(prefs()!.stored) !== legacy) {
+        await write(prefs()!.stored);
+      }
+    } catch (error) {
+      status.set(`${t("Could not read local appearance", "无法读取本机外观")} · ${String(error)}`);
+    }
+  };
+  const load = async () => {
+    legacy = await loadStored();
+    await refresh();
+    if (snapshot()) return;
+    const loaded = readPrefs(legacy);
+    show(loaded);
+    if (legacy !== null && loaded.stored !== legacy) await write(loaded.stored);
+  };
+  const save = async (mutation: Mutation) => {
+    const id = ++operation;
+    const before = prefs();
+    const tui = mutation.target === "tui";
+    const preview = t("Preview only · not saved", "仅预览 · 未保存");
+    status.set(t("Saving appearance…", "正在保存外观…"));
+    try {
+      if (native) {
+        const next = await host.call("aleph.appearance.edit", mutation.edit) as Snapshot;
+        reconcile(next);
+      } else if (!mutation.stored || !await keep(mutation.stored)) {
+        if (id === operation) status.set(preview);
+        return false;
+      }
+      if (id === operation) {
+        const saved = native ? t("Saved Desktop appearance", "已保存桌面外观") : t("Saved in this browser", "已保存到此浏览器");
+        const family = prefs()?.appearance.fontFamily;
+        status.set(tui ? t("Saved TUI appearance · check each terminal for results", "已保存 TUI 外观 · 实际效果请查看各终端")
+          : family ? saved + t(" · requested family unverified", " · 请求的字体未验证") : saved);
+      }
+      return true;
+    } catch (error) {
+      if (id === operation) {
+        const canPreview = mutation.stored && before === prefs() && snapshot();
+        if (canPreview && mutation.stored) show(readPrefs(mutation.stored));
+        const failed = tui ? t("TUI appearance not saved", "未保存 TUI 外观") : t("Desktop appearance not saved", "未保存桌面外观");
+        status.set(`${canPreview ? preview : failed} · ${String(error)}`);
+      }
+      return false;
+    }
+  };
+  const apply = async (result: Result): Promise<boolean> => {
+    if ("error" in result) {
+      status.set(result.error);
+      return false;
+    }
+    if ("browse" in result) {
+      status.set("");
+      picker()?.finish(false);
+      return new Promise(resolve => picker.set({ ...result, finish: resolve }));
+    }
+    return save(result);
+  };
+  const select = async (text: string | null) => {
+    const current = picker();
+    if (!current) return;
+    const result = text && PanelModel.appearanceCommand(prefs()!.stored, text, native) as Result;
+    if (result && "browse" in result) {
+      picker.set({ ...result, finish: current.finish });
+      return;
+    }
+    picker.set(null);
+    current.finish(result ? await apply(result) : false);
+  };
+  const command = async (text: string, saved?: () => void) => {
+    const result = PanelModel.appearanceCommand(prefs()!.stored, text, native) as Result | null;
+    if (!result) return false;
+    if (await apply(result)) saved?.();
+    return true;
+  };
+  const edit = (data: object) => apply(PanelModel.appearanceEdit(prefs()!.stored, data, native) as Result);
+  const change = (axis: string, value: string) => {
+    switch (axis) {
+      case "scheme": case "light": case "dark": return void edit({ op: axis, value });
+      case "fontScale": return void edit({ op: "desktopSize", value });
+      case "fontFamily": return void edit({ op: "family", target: "desktop", value: value || null });
+      case "size": return void command(`/config font desktop size ${value || "system"}`);
+      case "resetFont": return void edit({ op: "resetFont", target: "desktop" });
+      default: {
+        const stored = PanelModel.setAppearance(prefs()!.stored, axis, value);
+        if (stored) void keep(stored);
+      }
+    }
+  };
+  const reset = async () => {
+    if (!await edit({ op: "resetTheme", target: "desktop" })) return;
+    if (!await edit({ op: "resetFont", target: "desktop" })) return;
+    await keep(PanelModel.resetAppearance(prefs()!.stored));
+  };
+  return { prefs, saveFailed, fontScaleSupported, keep, load, refresh, change, reset, command, picker, select, status, snapshot };
 }

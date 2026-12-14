@@ -11,7 +11,7 @@ import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type ChatWorkingDir
 import type { ComposerVoiceScope } from "./voiceTurn";
 import { TranscriptList } from "./chat/TranscriptList";
 import { ChatAgentPicker } from "./chat/ChatAgentPicker";
-import { ChatCommands, loadChatCommands, type CommandGroup } from "./chat/ChatCommands";
+import { ChatCommands, isAppearanceCompletion, loadChatCommands, type CommandGroup } from "./chat/ChatCommands";
 import { ChatHero } from "./chat/ChatHero";
 import type { ChatSidebarContent } from "../shell/ChatSidebar";
 import { PaneFrame, PanelMeta } from "../ui";
@@ -1538,7 +1538,18 @@ export function Chat(props: {
     }
   };
   const send = async (insert?: "force_insert") => {
-    const text = draft().trim();
+    const raw = draft();
+    const text = raw.trim();
+    if (text.startsWith("/")) {
+      const epoch = conversationEpoch;
+      const revision = draftRevision;
+      const current = () => sdk.active() && epoch === conversationEpoch && revision === draftRevision;
+      if (await sdk.handleAppearanceCommand(raw, () => { if (current()) draft.set(""); })) {
+        if (sdk.active() && epoch === conversationEpoch) focusComposer();
+        return;
+      }
+      if (!current()) return;
+    }
     const tier = /^\/tier(?:\s+(.+))?$/is.exec(text);
     if (tier) return runTierCommand(tier[1]);
     const command = parseModeCommand(text);
@@ -1602,7 +1613,7 @@ export function Chat(props: {
 
   const desktop = () => props.desktop !== undefined && horizontalSizeClass() !== "compact";
   const wideComposer = () => horizontalSizeClass() !== "compact" && (props.desktop !== undefined || platform.os === "web");
-  const showCommands = () => desktop() && !fullscreen() && !sending()
+  const showCommands = () => (desktop() || isAppearanceCompletion(draft())) && !fullscreen() && !sending()
     && draft().trimStart().startsWith("/") && draft() !== dismissedCommandDraft();
   const chinese = props.chinese;
   const openTeam = (selected: TeamConversation) => {
