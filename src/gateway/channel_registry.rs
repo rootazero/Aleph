@@ -2980,6 +2980,17 @@ impl ChannelRegistry {
         message: OutboundMessage,
         delivery: &crate::event::global_bus::LiveDelivery,
     ) -> SendReport {
+        self.send_guarded_reply(channel_id, message, delivery, BoundSendMode::Ordinary)
+            .await
+    }
+
+    async fn send_guarded_reply(
+        &self,
+        channel_id: &ChannelId,
+        message: OutboundMessage,
+        delivery: &crate::event::global_bus::LiveDelivery,
+        mode: BoundSendMode,
+    ) -> SendReport {
         let rejected = |error| SendReport {
             result: Err(error),
             queue: QueueDisposition::NotQueueable,
@@ -3013,7 +3024,7 @@ impl ChannelRegistry {
             channel_id,
             receipt.observation.clone(),
             message,
-            BoundSendMode::Ordinary,
+            mode,
             Some(receipt),
             Some(delivery),
         )
@@ -3237,6 +3248,11 @@ impl ChannelRegistry {
         mode: BoundSendMode,
     ) -> SendReport {
         use super::inbound_router::BoundRoute;
+        if let Some(delivery) = receipt.shell_delivery() {
+            return self
+                .send_guarded_reply(channel_id, message, &delivery, mode)
+                .await;
+        }
         let (BoundRoute::Authorized(context) | BoundRoute::Pairing(context)) =
             receipt.route.as_ref();
         if !receipt.is_live()

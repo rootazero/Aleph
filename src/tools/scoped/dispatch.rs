@@ -2155,7 +2155,14 @@ impl ScopedToolService {
                                 Self::validate_entry_after_journal(
                                     registry.as_deref(), &lease, &facade, &backend_lease, &entry_cancel,
                                 )?;
-                                Self::admit_channel_shell(shell_ingress.as_deref(), ())
+                                Self::admit_channel_shell(shell_ingress.as_deref(), ())?;
+                                if let Some(source) = shell_ingress.as_ref() {
+                                    source.bind_replies().ok_or_else(|| ToolError::PermissionDenied {
+                                        name: "bash".into(),
+                                        reason: "The reply already belongs to another Shell scope.".into(),
+                                    })?;
+                                }
+                                Ok(())
                             },
                             Box::pin(invocation),
                         ).await?;

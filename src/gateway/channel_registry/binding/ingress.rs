@@ -47,6 +47,11 @@ pub(crate) struct IngressReceipt {
     pub(crate) observation: BoundObservation,
     pub(super) lineage: uuid::Uuid,
     id: uuid::Uuid,
+    pub(crate) shell_scope: Arc<
+        std::sync::OnceLock<
+            Arc<crate::gateway::execution_engine::shell_authority::ShellReplyScope>,
+        >,
+    >,
     pub(crate) cancellation: Arc<CancellationToken>,
     pub(crate) route: Arc<BoundRoute>,
     pub(crate) policy: Arc<crate::gateway::inbound_router::ChannelConfig>,
@@ -55,6 +60,16 @@ pub(crate) struct IngressReceipt {
 }
 
 impl IngressReceipt {
+    pub(crate) fn shell_delivery(&self) -> Option<crate::event::global_bus::LiveDelivery> {
+        let scope = self.shell_scope.get()?;
+        Some(
+            crate::gateway::execution_engine::shell_authority::ShellIngress::for_reply(
+                self.clone(),
+                scope.clone(),
+            ),
+        )
+    }
+
     pub(in crate::gateway::channel_registry) fn run_origin(&self) -> super::BoundRunOrigin {
         let context = match self.route.as_ref() {
             BoundRoute::Authorized(context) | BoundRoute::Pairing(context) => context,
@@ -543,6 +558,7 @@ impl ChannelRegistry {
                 approval.bind_receipt(&cancellation);
                 let receipt = IngressReceipt {
                     id: receipt_id,
+                    shell_scope: Default::default(),
                     observation,
                     lineage: lineage.nonce,
                     cancellation,

@@ -385,12 +385,21 @@ impl Duplex {
         deadline: Instant,
         admission: Arc<dyn WriteAdmission>,
     ) -> Result<FrameBody, CallError> {
-        self.call_inner(
-            FrameBody::CoreRequest(CoreRequest::Send(send)),
-            deadline,
-            Some(admission),
-        )
-        .await
+        self.call_guarded_reply(CoreRequest::Send(send), deadline, admission)
+            .await
+    }
+
+    pub async fn call_guarded_reply(
+        &self,
+        request: CoreRequest,
+        deadline: Instant,
+        admission: Arc<dyn WriteAdmission>,
+    ) -> Result<FrameBody, CallError> {
+        if matches!(request, CoreRequest::Stop) {
+            return Err(CallError::Unwritten);
+        }
+        self.call_inner(FrameBody::CoreRequest(request), deadline, Some(admission))
+            .await
     }
 
     pub async fn call(&self, body: FrameBody, deadline: Instant) -> Result<FrameBody, CallError> {

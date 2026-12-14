@@ -212,6 +212,11 @@ async fn queued_shell_send_rechecks_admission_after_the_writer_unblocks() {
     let guarded = core.call_guarded_send(send_request("stale"), deadline(), admission.clone());
     let mut guarded = std::pin::pin!(guarded);
     assert!(std::future::poll_fn(|cx| Poll::Ready(guarded.as_mut().poll(cx).is_pending())).await);
+    let FrameBody::CoreRequest(update) = snapshot(1) else {
+        unreachable!()
+    };
+    let mut stream = Box::pin(core.call_guarded_reply(update, deadline(), admission.clone()));
+    assert!(std::future::poll_fn(|cx| Poll::Ready(stream.as_mut().poll(cx).is_pending())).await);
     let mut cancelled = Box::pin(core.call_guarded_send(
         send_request("cancelled"),
         deadline(),
@@ -229,6 +234,10 @@ async fn queued_shell_send_rechecks_admission_after_the_writer_unblocks() {
         FrameBody::CoreRequest(CoreRequest::Snapshot { .. })
     ));
     assert!(matches!(guarded.await, Err(CallError::Unwritten)));
+    tokio::select! {
+        result = &mut stream => assert!(matches!(result, Err(CallError::Unwritten))),
+        byte = writer_peer.read_u8() => panic!("stale snapshot reached the writer: {byte:?}"),
+    }
 
     *admission.0.lock().unwrap() = true;
     let live = core.call_guarded_send(send_request("live"), deadline(), admission);

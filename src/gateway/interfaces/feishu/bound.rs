@@ -788,14 +788,10 @@ impl ReplyStreamTransport for FeishuBoundTransport {
             return unknown;
         };
         let Ok(FrameBody::ProviderReply(ProviderReply::Settled(outcome))) = live
-            .connection
-            .call(
-                FrameBody::CoreRequest(CoreRequest::Settle {
-                    stream: StreamId(id.into()),
-                    text,
-                }),
-                Instant::now() + DELIVERY_TIMEOUT,
-            )
+            .stream_call(CoreRequest::Settle {
+                stream: StreamId(id.into()),
+                text,
+            })
             .await
         else {
             return unknown;
@@ -817,16 +813,27 @@ impl ReplyStreamTransport for FeishuBoundTransport {
         }
     }
 }
+impl Live {
+    async fn stream_call(&self, request: CoreRequest) -> Result<FrameBody, CallError> {
+        let deadline = Instant::now() + DELIVERY_TIMEOUT;
+        match crate::event::global_bus::current_delivery() {
+            Some(source) => {
+                self.connection
+                    .call_guarded_reply(request, deadline, Arc::new(source))
+                    .await
+            }
+            None => {
+                self.connection
+                    .call(FrameBody::CoreRequest(request), deadline)
+                    .await
+            }
+        }
+    }
+}
+
 impl FeishuBoundTransport {
     async fn stream_effect(&self, request: CoreRequest) -> ChannelResult<()> {
-        let response = self
-            .current()?
-            .connection
-            .call(
-                FrameBody::CoreRequest(request),
-                Instant::now() + DELIVERY_TIMEOUT,
-            )
-            .await;
+        let response = self.current()?.stream_call(request).await;
         match response {
             Ok(FrameBody::ProviderReply(
                 ProviderReply::Opened(effect) | ProviderReply::Snapshot(effect),
