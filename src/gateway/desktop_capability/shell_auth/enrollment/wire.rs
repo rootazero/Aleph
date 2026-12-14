@@ -20,6 +20,7 @@ use zeroize::Zeroizing;
 pub async fn admit_local_enrollment(
     authorization: GatewayAuthorization,
     channel: EnrollmentChannel,
+    lifetime: Arc<super::EnrollmentLifetime>,
 ) -> Result<Binding, BindingError> {
     let store = authorization.store.ok_or(BindingError::Unauthorized)?;
     let devices = authorization.devices.ok_or(BindingError::Unauthorized)?;
@@ -27,7 +28,7 @@ pub async fn admit_local_enrollment(
         return Err(BindingError::Unauthorized);
     }
     let _cancel_waiter = channel.cancel_on_drop();
-    tokio::task::spawn_blocking(move || run(store, channel))
+    tokio::task::spawn_blocking(move || run(store, channel, lifetime))
         .await
         .map_err(|_| BindingError::Stale)?
 }
@@ -143,7 +144,11 @@ fn choices(
     Ok(choices)
 }
 
-fn run(store: Arc<SecurityStore>, mut channel: EnrollmentChannel) -> Result<Binding, BindingError> {
+fn run(
+    store: Arc<SecurityStore>,
+    mut channel: EnrollmentChannel,
+    lifetime: Arc<super::EnrollmentLifetime>,
+) -> Result<Binding, BindingError> {
     let deadline = channel.deadline();
     let started = deadline
         .checked_sub(ENROLLMENT_TIMEOUT)
@@ -215,6 +220,7 @@ fn run(store: Arc<SecurityStore>, mut channel: EnrollmentChannel) -> Result<Bind
     match &mut session.link.source {
         super::PeerSource::Live { selected, .. } => {
             *selected = Some(Box::new(super::SelectedOperator {
+                lifetime,
                 issuer: Arc::clone(issuer),
                 session: operator.clone(),
                 requester: requester.clone(),

@@ -564,7 +564,7 @@ impl EnrollmentValidity {
             let Some(tx) = tx.take() else {
                 return false;
             };
-            result = (|| {
+            result = self.link.commit(|| {
                 // Recheck the credential after the final live peer observation.
                 // The writer transaction keeps user and device changes out through commit.
                 self.device.require_operator(&tx, actor)?;
@@ -573,7 +573,7 @@ impl EnrollmentValidity {
                 }
                 tx.commit()?;
                 Ok(())
-            })();
+            });
             result.is_ok()
         });
         result

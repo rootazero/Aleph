@@ -313,6 +313,7 @@ jobs:
             gateway::channel_registry::binding::ingress::tests::shell_channel_rechecks_source_while_ordinary_replies_keep_lineage \
             gateway::desktop_capability::shell_auth::enrollment::tests::local_enrollment_drains_automation_and_cancels_before_key_access \
             gateway::desktop_capability::shell_auth::enrollment::tests::shell_operator_never_issues_a_challenge_after_the_launch_deadline \
+            gateway::desktop_capability::shell_auth::enrollment::tests::shell_operator_shutdown_and_binding_commit_share_one_boundary \
             gateway::desktop_capability::shell_auth::enrollment::wire::tests::local_enrollment_requires_one_live_session_matching_the_private_link \
             gateway::security::store::shell_operators::tests::local_enrollment_rejects_a_recreated_requester_before_key_access \
             gateway::security::store::tests::shell_operator_management_survives_catalog_removal_without_crossing_accounts \

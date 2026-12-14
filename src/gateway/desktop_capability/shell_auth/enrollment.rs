@@ -50,7 +50,39 @@ pub(crate) struct EnrollmentLink {
     retired: CancellationToken,
 }
 
+#[derive(Default)]
+pub struct EnrollmentLifetime {
+    commit: std::sync::Mutex<()>,
+    retired: CancellationToken,
+}
+
+impl EnrollmentLifetime {
+    pub fn child_token(&self) -> CancellationToken {
+        self.retired.child_token()
+    }
+
+    pub fn retire(&self) {
+        let _guard = self
+            .commit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.retired.cancel();
+    }
+
+    fn commit<T>(
+        &self,
+        write: impl FnOnce() -> Result<T, BindingError>,
+    ) -> Result<T, BindingError> {
+        let _guard = self.commit.lock().map_err(|_| BindingError::Stale)?;
+        if self.retired.is_cancelled() {
+            return Err(BindingError::Stale);
+        }
+        write()
+    }
+}
+
 struct SelectedOperator {
+    lifetime: Arc<EnrollmentLifetime>,
     issuer: Arc<dyn aleph_desktop::platform::ShellAuthCapability>,
     session: aleph_desktop::shell_auth::OperatorSession,
     requester: String,
@@ -81,6 +113,21 @@ impl EnrollmentLink {
             PeerSource::Live { generation, .. } => Some(generation),
             #[cfg(test)]
             PeerSource::Fixture(generation) => generation.as_ref(),
+        }
+    }
+
+    pub(crate) fn commit(
+        &self,
+        write: impl FnOnce() -> Result<(), BindingError>,
+    ) -> Result<(), BindingError> {
+        match &self.source {
+            PeerSource::Live {
+                selected: Some(operator),
+                ..
+            } => operator.lifetime.commit(write),
+            PeerSource::Live { selected: None, .. } => Err(BindingError::Stale),
+            #[cfg(test)]
+            PeerSource::Fixture(_) => write(),
         }
     }
 
@@ -543,6 +590,25 @@ mod tests {
                 signature: signature.as_ref().to_owned(),
             },
         ))
+    }
+
+    #[test]
+    fn shell_operator_shutdown_and_binding_commit_share_one_boundary() {
+        let lifetime = EnrollmentLifetime::default();
+        let child = lifetime.child_token();
+        lifetime
+            .commit(|| {
+                assert!(lifetime.commit.try_lock().is_err());
+                assert!(!child.is_cancelled());
+                Ok(())
+            })
+            .unwrap();
+        lifetime.retire();
+        assert!(child.is_cancelled());
+        assert!(matches!(
+            lifetime.commit::<()>(|| panic!("retired write")),
+            Err(BindingError::Stale)
+        ));
     }
 
     #[test]

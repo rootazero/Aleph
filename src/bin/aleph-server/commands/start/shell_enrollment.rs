@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Instant;
 use tokio::net::UnixStream;
 use tokio::task::JoinHandle;
-use tokio_util::sync::{CancellationToken, DropGuard};
+use tokio_util::sync::DropGuard;
 
 pub(super) struct EnrollmentLaunch {
     lifetime: DropGuard,
@@ -16,13 +16,14 @@ impl EnrollmentLaunch {
     pub(super) fn start(
         endpoint: Option<&Path>,
         authorization: alephcore::gateway::security::GatewayAuthorization,
-        retired: CancellationToken,
+        enrollment: std::sync::Arc<alephcore::gateway::desktop_capability::EnrollmentLifetime>,
     ) -> Option<Self> {
         let endpoint = endpoint?.to_owned();
         if !endpoint.is_absolute() {
             return None;
         }
         let deadline = Instant::now() + ENROLLMENT_TIMEOUT;
+        let retired = enrollment.child_token();
         let lifetime = retired.clone().drop_guard();
         let task = tokio::spawn(async move {
             let stream = tokio::select! {
@@ -47,6 +48,7 @@ impl EnrollmentLaunch {
             if alephcore::gateway::desktop_capability::admit_local_enrollment(
                 authorization,
                 channel,
+                enrollment,
             )
             .await
             .is_err()

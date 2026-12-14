@@ -466,7 +466,7 @@ enum ShutdownState {
 
 pub(super) struct ShutdownRequest {
     state: Mutex<ShutdownState>,
-    enrollment: tokio_util::sync::CancellationToken,
+    enrollment: Arc<alephcore::gateway::desktop_capability::EnrollmentLifetime>,
     policy: Option<Arc<PolicyEngine>>,
     sandbox_provider: Option<Arc<alephcore::sandbox::provider::SandboxProvider>>,
 }
@@ -479,14 +479,16 @@ impl ShutdownRequest {
     ) -> Self {
         Self {
             state: Mutex::new(ShutdownState::Listening(shutdown)),
-            enrollment: tokio_util::sync::CancellationToken::new(),
+            enrollment: Arc::default(),
             policy,
             sandbox_provider,
         }
     }
 
-    pub(super) fn enrollment_lifetime(&self) -> tokio_util::sync::CancellationToken {
-        self.enrollment.child_token()
+    pub(super) fn enrollment_lifetime(
+        &self,
+    ) -> Arc<alephcore::gateway::desktop_capability::EnrollmentLifetime> {
+        Arc::clone(&self.enrollment)
     }
 
     fn claim(&self, source: ShutdownSource) -> Option<ShutdownSource> {
@@ -499,12 +501,12 @@ impl ShutdownRequest {
             ShutdownState::Finished => return None,
             ShutdownState::Listening(_) => {}
         }
+        self.enrollment.retire();
         let ShutdownState::Listening(shutdown) =
             std::mem::replace(&mut *state, ShutdownState::Claimed(source))
         else {
             unreachable!("the shutdown handle is still owned under this lock");
         };
-        self.enrollment.cancel();
         if let Some(provider) = &self.sandbox_provider {
             provider.seal_admission();
         }
@@ -562,7 +564,7 @@ impl ShutdownRequest {
         if matches!(*state, ShutdownState::Claimed(_)) {
             return true;
         }
-        self.enrollment.cancel();
+        self.enrollment.retire();
         *state = ShutdownState::Finished;
         if let Some(provider) = &self.sandbox_provider {
             provider.seal_admission();
@@ -703,7 +705,7 @@ mod tests {
             let (shutdown, _control, _ready) =
                 alephcore::gateway::server::GatewayRunControl::channel();
             let request = ShutdownRequest::new(shutdown, None, None);
-            let enrollment = request.enrollment_lifetime();
+            let enrollment = request.enrollment_lifetime().child_token();
             assert!(!enrollment.is_cancelled());
             if let Some(source) = source {
                 assert!(request.claim(source).is_some());
