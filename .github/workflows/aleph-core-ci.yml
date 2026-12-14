@@ -14,6 +14,7 @@ on:
       - 'scripts/*check_core_regressions.py'
       - 'docs/superpowers/runs/2026-12-12-browser-provider-verification/core.json'
       - 'crates/aleph-sandbox-provider*/**'
+      - 'crates/aleph-feishu-provider-ipc/**'
       - 'qa/sandbox/**'
       - 'crates/aleph-browser-provider*/**'
       - 'qa/browser_live/*provider_authorization.py'
@@ -59,6 +60,7 @@ on:
       - 'scripts/*check_core_regressions.py'
       - 'docs/superpowers/runs/2026-12-12-browser-provider-verification/core.json'
       - 'crates/aleph-sandbox-provider*/**'
+      - 'crates/aleph-feishu-provider-ipc/**'
       - 'qa/sandbox/**'
       - 'crates/aleph-browser-provider*/**'
       - 'qa/browser_live/*provider_authorization.py'
@@ -323,7 +325,13 @@ jobs:
             shell_auth::install::tests::install_rejects_drift_before_consent_or_after_release \
             shell_auth::proof_tests::github_login_opens_only_the_official_url_and_requires_guarded_storage_and_fresh_readback \
             shell_auth::proof_tests::unlock_requires_current_session_and_fresh_protected_key_use
-          cargo test --locked -p aleph-sandbox-provider-ipc -p aleph-sandbox-provider
+          cargo test --locked -p aleph-sandbox-provider-ipc -p aleph-sandbox-provider -p aleph-feishu-provider-ipc | tee "$RUNNER_TEMP/shell-ipc.log"
+          require_shell_tests "$RUNNER_TEMP/shell-ipc.log" \
+            duplex::tests::queued_shell_send_rechecks_admission_after_the_writer_unblocks \
+            duplex::tests::shell_send_rechecks_between_partial_writes_and_closes_on_revocation \
+            sandbox::shell_lifecycle::launch_tests::shell_channel_cancel_while_waiting_for_core_prevents_creation \
+            sandbox::shell_lifecycle::launch_tests::shell_channel_lost_core_after_grant_cannot_launch \
+            sandbox::shell_lifecycle::launch_tests::shell_channel_timeout_consumes_endpoint_and_never_replays
 
       # `--lib` does not reach `src/bin/`. Those 94 tests — among them the
       # census that pins boot to installing the spend policy and the spend
