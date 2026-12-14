@@ -307,6 +307,7 @@ jobs:
           require_shell_tests "$RUNNER_TEMP/core.log" \
             extension::manifest::inputs::tests::rejects_different_bytes_when_path_metadata_matches \
             secrets::ssh_config::unix::tests::pinned_files_reject_different_bytes_when_metadata_matches \
+            gateway::interfaces::telegram::delivery::tests::shell_delivery_stops_on_partial_text_or_attachment_failure \
             gateway::interfaces::feishu::bound::tests::staged_image_waits_for_the_filesystem_before_publication \
             gateway::interfaces::feishu::bound::tests::feishu_adapter_stages_media_and_maps_rate_limit_and_stream_settlement \
             builtin_tools::bash_interaction::tests::git_prompt_binds_the_question_and_the_object_format \

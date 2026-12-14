@@ -395,6 +395,7 @@ pub async fn send_message(
         }
     }
 
+    let guarded = crate::event::global_bus::delivery_requires_source();
     // Voice-only: if text is empty but attachments exist, skip text and send attachments only
     if message.text.is_empty() && !message.attachments.is_empty() {
         let mut first_msg_id: Option<i64> = None;
@@ -405,6 +406,7 @@ pub async fn send_message(
                 Ok(id) => {
                     first_msg_id.get_or_insert(id);
                 }
+                Err(_) if guarded => return Err(ChannelError::DeliveryIndeterminate),
                 Err(e) => {
                     tracing::warn!("Failed to send voice attachment: {}", e);
                     if first_error.is_none() {
@@ -492,7 +494,6 @@ pub async fn send_message(
 
     // Send each chunk with retry logic. Only the first chunk carries
     // reply_to and inline_keyboard; subsequent chunks are plain continuations.
-    let guarded = crate::event::global_bus::delivery_requires_source();
     let max_retries = if guarded { 0 } else { config.max_retries };
     let mut first_msg: Option<teloxide::types::Message> = None;
 
@@ -517,6 +518,7 @@ pub async fn send_message(
                 build_request(Some(ParseMode::Html), chunk, reply_to_ref, keyboard_ref).await;
             match result {
                 Ok(msg) => break msg,
+                Err(_) if guarded && !is_first => return Err(ChannelError::DeliveryIndeterminate),
                 Err(e) => {
                     attempts += 1;
                     match classify_error(&e) {
@@ -590,9 +592,6 @@ pub async fn send_message(
                             }
                         }
                         ErrorClass::RateLimited(secs) => {
-                            if guarded && i > 0 {
-                                return Err(ChannelError::DeliveryIndeterminate);
-                            }
                             if attempts > max_retries {
                                 cooldown.record_failure(conv_id, ErrorKind::Retryable);
                                 if !cooldown.should_send_error(conv_id, &config.error_policy, "") {
@@ -718,7 +717,15 @@ pub async fn send_message(
     // image/*, send them as a single `sendMediaGroup` so Telegram renders
     // them as one album instead of N separate messages).
     if !message.attachments.is_empty() {
-        send_attachments(bot, chat_id, thread_id, &message.attachments).await?;
+        send_attachments(bot, chat_id, thread_id, &message.attachments)
+            .await
+            .map_err(|error| {
+                if guarded {
+                    ChannelError::DeliveryIndeterminate
+                } else {
+                    error
+                }
+            })?;
     }
 
     // Delivery succeeded — clear any cooldown for this conversation
@@ -1267,6 +1274,68 @@ impl TelegramDelivery {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn shell_delivery_stops_on_partial_text_or_attachment_failure() {
+        use super::super::{ConfigResolver, TelegramConfigV2};
+        use crate::event::global_bus::{DeliveryGuard, LiveDelivery};
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+        struct Active;
+        impl DeliveryGuard for Active {
+            fn submit(&self, send: Box<dyn FnOnce() + '_>) {
+                send();
+            }
+        }
+        let config: TelegramConfigV2 = serde_json::from_value(serde_json::json!({
+            "accounts": [{"id":"a", "bot_token":"123:test", "send_typing":false}]
+        }))
+        .unwrap();
+        let resolver = ConfigResolver::from_v2(&config);
+        let resolved = resolver.resolve("a", 0, None).unwrap();
+        let attachment = Attachment {
+            id: "one".into(),
+            mime_type: "image/png".into(),
+            filename: None,
+            size: None,
+            url: None,
+            path: None,
+            data: Some(vec![1, 2, 3]),
+            is_voice_note: false,
+            is_video_note: false,
+        };
+        let mut images = OutboundMessage::text("123", "");
+        images.attachments = vec![attachment; 3];
+        for message in [OutboundMessage::text("123", "a".repeat(6000)), images] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "ok":true, "result":{"message_id":42,"date":1700000000,
+                        "chat":{"id":123,"type":"private"}}
+                })))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                    "ok":false, "error_code":400, "description":"Bad Request: message is too long"
+                })))
+                .mount(&server)
+                .await;
+            let bot = Bot::new("123:test").set_api_url(server.uri().parse().unwrap());
+            let result = LiveDelivery::new(Arc::new(Active))
+                .run(send_message(
+                    &bot,
+                    &resolved,
+                    &message,
+                    &ErrorCooldown::new(),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(server.received_requests().await.unwrap().len(), 2);
+            assert!(matches!(result, Err(ChannelError::DeliveryIndeterminate)));
+        }
+    }
 
     #[test]
     fn test_link_preview_enabled_leaves_request_untouched() {
