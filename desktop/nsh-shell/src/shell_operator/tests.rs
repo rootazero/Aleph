@@ -108,8 +108,9 @@ fn shell_authority_menu_selection_is_shared_once_and_hidden_after_use() {
         Instant::now() + Duration::from_secs(60),
     );
     let second_menu = selection.clone();
-    let permit = selection.take().unwrap();
-    assert!(second_menu.take().is_none());
+    assert!(selection.take(false).is_none());
+    let permit = selection.take(true).unwrap();
+    assert!(second_menu.take(true).is_none());
     assert!(menu(
         nsh_core::element::reactive::Owner::detached(),
         &[selection, second_menu],
@@ -143,8 +144,8 @@ fn shell_authority_menu_hides_retired_and_expired_offers_and_blocks_stale_clicks
         || true
     )
     .is_none());
-    assert!(retired.take().is_none());
-    assert!(expired.take().is_none());
+    assert!(retired.take(true).is_none());
+    assert!(expired.take(true).is_none());
     assert_eq!(calls.load(Ordering::Relaxed), 0);
     assert_eq!(expiry_calls.load(Ordering::Relaxed), 0);
 
@@ -153,7 +154,7 @@ fn shell_authority_menu_hides_retired_and_expired_offers_and_blocks_stale_clicks
         EnrollmentPurpose::Install,
         Instant::now() + Duration::from_secs(60),
     );
-    let permit = selected.take().unwrap();
+    let permit = selected.take(true).unwrap();
     selected.retire();
     assert!(cancel.is_cancelled());
     assert_eq!(permit(), Err(IdentityError::Retired));
@@ -168,7 +169,7 @@ fn shell_authority_only_reports_to_the_original_local_view() {
         Instant::now() + Duration::from_secs(60),
     );
     let callback = selected.clone();
-    assert!(selected.take().unwrap()().is_ok());
+    assert!(selected.take(true).unwrap()().is_ok());
     assert!(retired.is_cancelled());
     selected.cancel_offer();
     assert!(callback.can_report(true));
@@ -193,18 +194,18 @@ fn shell_authority_reopen_requires_a_fresh_exchange_and_a_live_local_view() {
     old.allow_reopen(owner.clone(), move |_| Ok(vec![next.clone()]));
     assert!(old.take_reopen().is_none());
     let stale = old.clone();
-    let pending = old.take().unwrap();
+    let pending = old.take(true).unwrap();
     assert!(old.take_reopen().is_none());
     pending().unwrap();
     let reopen = old
         .take_reopen()
         .expect("consumed menu must support explicit reopening");
     assert!(stale.take_reopen().is_none());
-    assert!(stale.take().is_none());
+    assert!(stale.take(true).is_none());
     let fresh = reopen().unwrap().pop().unwrap();
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     assert_eq!(fresh_calls.load(Ordering::Relaxed), 0);
-    fresh.take().unwrap()().unwrap();
+    fresh.take(true).unwrap()().unwrap();
     assert_eq!(fresh_calls.load(Ordering::Relaxed), 1);
     for close_view in [true, false] {
         let (mut old, cancel, _) = fixture(
@@ -305,7 +306,7 @@ fn leaving_during_reopen_cancels_before_loading_the_local_credential() {
     ));
     assert!(!leave.can_report(true));
     let returned = parked.expect("the launch survives a cancelled exchange");
-    assert!(returned.take().is_none());
+    assert!(returned.take(true).is_none());
     assert!(returned.take_reopen().is_some());
 }
 
@@ -321,7 +322,7 @@ fn returning_local_keeps_only_the_right_to_request_a_fresh_exchange() {
     let returned = old.park().unwrap();
     assert!(!old.can_report(true));
     assert!(old.take_reopen().is_none());
-    assert!(old.take().is_none() && returned.take().is_none());
+    assert!(old.take(true).is_none() && returned.take(true).is_none());
     assert_eq!(calls.load(Ordering::Relaxed), 0);
     assert!(returned.can_reopen());
     owner.cancel();
