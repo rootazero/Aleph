@@ -32,28 +32,57 @@ fn shell_operator_add_users(store: &SecurityStore) {
 }
 
 #[test]
+fn shell_operator_management_survives_catalog_removal_without_crossing_accounts() {
+    let store = SecurityStore::in_memory().unwrap();
+    shell_operator_add_users(&store);
+    let account = "os-account-incarnation";
+    let list = |id, actor, os| store.operator_bindings(id, actor, os).unwrap();
+    let mut expected = Vec::new();
+    for purpose in [
+        Purpose::Install,
+        Purpose::Unlock("fixture".into()),
+        Purpose::Login {
+            host: "github.com".into(),
+            account: "alice".into(),
+            scopes: vec!["read:org".into()],
+        },
+    ] {
+        let key = BindingKey {
+            purpose,
+            ..shell_operator_key()
+        };
+        expected.push(
+            store
+                .enroll_operator(shell_operator_test_proof(&store, &key, "operator"))
+                .unwrap(),
+        );
+    }
+    assert_eq!(list([7; 32], "operator", account), expected);
+    assert!(list([8; 32], "operator", account).is_empty());
+    assert!(list([7; 32], "other-operator", account).is_empty());
+    assert!(list([7; 32], "operator", "new-os-account").is_empty());
+    let first = expected.remove(0);
+    store
+        .revoke_operator(&first.key, first.generation, "operator")
+        .unwrap();
+    assert_eq!(list([7; 32], "operator", account), expected);
+}
+
+#[test]
 fn shell_operator_menu_restricts_existing_binding_to_its_operator_account_and_generation() {
-    use aleph_desktop::shell_auth::enrollment::BindingAction::*;
     let store = SecurityStore::in_memory().unwrap();
     shell_operator_add_users(&store);
     let key = shell_operator_key();
-    let actions = |actor, account| store.enrollment_actions(&key, actor, account).unwrap();
-    let account = "os-account-incarnation";
-    assert_eq!(actions("operator", account), [Enroll]);
+    assert!(store.can_enroll(&key, "operator").unwrap());
     let binding = store
         .enroll_operator(shell_operator_test_proof(&store, &key, "operator"))
         .unwrap();
-    assert!(actions("other-operator", account).is_empty());
-    assert!(actions("operator", "new-os-account").is_empty());
-    assert_eq!(
-        actions("operator", account),
-        [
-            Inspect,
-            Revoke {
-                binding_generation: binding.generation.try_into().unwrap()
-            }
-        ]
-    );
+    assert!(!store.can_enroll(&key, "operator").unwrap());
+    assert!(!store.can_enroll(&key, "other-operator").unwrap());
+    let owned = store
+        .operator_bindings(key.installation, "operator", "os-account-incarnation")
+        .unwrap();
+    assert_eq!(owned, [binding]);
 }
 
 #[test]

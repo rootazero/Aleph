@@ -34,7 +34,7 @@ pub async fn admit_local_enrollment(
 
 struct Choice {
     intent: NativeEnrollmentIntent,
-    target: NativeTarget,
+    target: Option<NativeTarget>,
 }
 
 fn unique_session<'a>(
@@ -57,7 +57,40 @@ fn choices(
     account: &str,
 ) -> Result<Vec<Choice>, BindingError> {
     let mut choices = Vec::new();
-    for user in session
+    if let Some((installation, owner)) = operator.binding().identity() {
+        if owner != account {
+            return Err(BindingError::Unauthorized);
+        }
+        for binding in session
+            .store
+            .operator_bindings(installation, &session.operator, account)?
+        {
+            let generation = binding
+                .generation
+                .try_into()
+                .map_err(|_| BindingError::Stale)?;
+            for action in [
+                BindingAction::Inspect,
+                BindingAction::Revoke {
+                    binding_generation: generation,
+                },
+            ] {
+                let intent = NativeEnrollmentIntent::new(
+                    action,
+                    session.operator.clone(),
+                    binding.key.requester.clone(),
+                    binding.key.purpose.clone().enrollment(),
+                )
+                .ok_or(BindingError::Unauthorized)?;
+                choices.push(Choice {
+                    intent,
+                    target: None,
+                });
+            }
+        }
+    }
+    let management = choices.len();
+    'users: for user in session
         .store
         .list_users()?
         .into_iter()
@@ -65,7 +98,8 @@ fn choices(
     {
         let targets = issuer.targets(&user.user_id);
         if targets.len() > MAX_ENROLLMENT_CHOICES {
-            return Err(BindingError::Unauthorized);
+            choices.truncate(management);
+            break;
         }
         for target in targets {
             if &target.binding != operator.binding()
@@ -75,39 +109,32 @@ fn choices(
                 continue;
             }
             let purpose = Purpose::for_target(&target);
-            let actions = match target.binding.identity() {
-                Some((installation, owner)) if owner == account => {
-                    session.store.enrollment_actions(
-                        &BindingKey {
-                            installation,
-                            requester: user.user_id.clone(),
-                            purpose: purpose.clone(),
-                        },
-                        &session.operator,
-                        account,
-                    )?
+            if let Some((installation, _)) = target.binding.identity() {
+                let key = BindingKey {
+                    installation,
+                    requester: user.user_id.clone(),
+                    purpose: purpose.clone(),
+                };
+                if !session.store.can_enroll(&key, &session.operator)? {
+                    continue;
                 }
-                Some(_) => continue,
-                None => vec![BindingAction::Enroll],
-            };
-            for action in actions {
-                let intent = NativeEnrollmentIntent::new(
-                    action,
-                    session.operator.clone(),
-                    user.user_id.clone(),
-                    purpose.clone().enrollment(),
-                )
-                .ok_or(BindingError::Unauthorized)?;
-                if choices.len() == MAX_ENROLLMENT_CHOICES
-                    || choices.iter().any(|c: &Choice| c.intent == intent)
-                {
-                    return Err(BindingError::Unauthorized);
-                }
-                choices.push(Choice {
-                    intent,
-                    target: target.clone(),
-                });
             }
+            let intent = NativeEnrollmentIntent::new(
+                BindingAction::Enroll,
+                session.operator.clone(),
+                user.user_id.clone(),
+                purpose.enrollment(),
+            )
+            .ok_or(BindingError::Unauthorized)?;
+            if choices.len() == MAX_ENROLLMENT_CHOICES || choices.iter().any(|c| c.intent == intent)
+            {
+                choices.truncate(management);
+                break 'users;
+            }
+            choices.push(Choice {
+                intent,
+                target: Some(target),
+            });
         }
     }
     session
@@ -181,28 +208,34 @@ fn run(store: Arc<SecurityStore>, mut channel: EnrollmentChannel) -> Result<Bind
         .into_iter()
         .find(|c| c.intent == scope)
         .ok_or(BindingError::Unauthorized)?;
-    let (_, requester, _) = scope.clone().into_scope();
+    let (action, requester, _) = scope.clone().into_scope();
+    if (action == BindingAction::Enroll) != choice.target.is_some() {
+        return Err(BindingError::Unauthorized);
+    }
     match &mut session.link.source {
         super::PeerSource::Live { selected, .. } => {
             *selected = Some(Box::new(super::SelectedOperator {
                 issuer: Arc::clone(issuer),
                 session: operator.clone(),
                 requester: requester.clone(),
-                operation: choice.target.operation.clone(),
+                enrollment_target: choice.target.as_ref().map(|t| t.operation.clone()),
             }));
         }
         #[cfg(test)]
         super::PeerSource::Fixture(_) => return Err(BindingError::Unauthorized),
     }
     let current = || {
+        if is_retired() || Instant::now() >= deadline {
+            return false;
+        }
+        let Some(target) = &choice.target else {
+            return true;
+        };
         let mut candidates = issuer
             .targets(&requester)
             .into_iter()
-            .filter(|t| Purpose::for_target(t) == Purpose::for_target(&choice.target));
-        candidates.next().as_ref() == Some(&choice.target)
-            && candidates.next().is_none()
-            && !is_retired()
-            && Instant::now() < deadline
+            .filter(|t| Purpose::for_target(t) == Purpose::for_target(target));
+        candidates.next().as_ref() == Some(target) && candidates.next().is_none()
     };
     // This runs on the blocking transport worker. Drain ordinary desktop work
     // only after authenticating both ends and the operator, with no store lock.
@@ -215,14 +248,9 @@ fn run(store: Arc<SecurityStore>, mut channel: EnrollmentChannel) -> Result<Bind
     }
     channel.admit_device(&is_retired).map_err(transport_error)?;
     let public_key = channel.receive_key(&is_retired).map_err(transport_error)?;
-    if choice
-        .target
-        .binding
-        .identity()
-        .is_some_and(|(expected, _)| {
-            ring::digest::digest(&ring::digest::SHA256, &public_key).as_ref() != expected
-        })
-        || !current()
+    if operator.binding().identity().is_some_and(|(expected, _)| {
+        ring::digest::digest(&ring::digest::SHA256, &public_key).as_ref() != expected
+    }) || !current()
     {
         return Err(BindingError::Stale);
     }
