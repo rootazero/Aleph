@@ -26,6 +26,28 @@ Use the pinned local main to measure constructed instances, retained authority a
 - 更新架构与定位文档，交付双语计划和报告。引用相邻持久目录 zahir-provider-incremental-lab/evidence 的 SHA256SUMS 和命令索引，保留所有排除组。补充验证使用独立目录及清单，不修改已封存证据。
   Update architecture and feature references, deliver bilingual plan and report. Reference the sibling evidence inventory and command index, retain exclusions and seal follow-up verification separately.
 
+## 设计审阅后的实施约定 / Builder review decisions
+
+以下为实施者补充。审阅中的八项按编号对应。
+The following implementation decisions address the eight builder questions in order.
+
+1. R6 v1 沿用封存 tools/round6.rs 输出的 R6 前缀和 schema=1。仓库收录其消费端。完整矩阵目录含同前缀 30 份日志，两种挂载各 5 组 a、b、diag。原证据和重采目录均可。采集端的机器相关补丁随证据保存。
+   Consume the archived producer’s R6 lines with schema=1. A matrix directory holds 30 logs under one prefix, five sets of a, b and diag per mount, original or reacquired. Keep machine-specific capture patches in evidence.
+2. 复算合格组，不重采全部历史组。另跑仓库版实服验证，不并入优化计时。
+   Recompute the eligible group. Run shipped live checks separately from optimized timings.
+3. 原始 verify_session.py 复核负载、排除和 accepted 一致性。仓库工具重算给定矩阵并校验结构，不为未附负载证据的矩阵授予计时资格。
+   The archived verifier checks monitor data, exclusions and selection. The portable analyzer validates and recomputes a matrix without certifying eligibility.
+4. Webhook 替换、飞书往返、授权、网络 live 和 bind 需通过。旧网络脚本按历史失败记录，不更改生产以适配旧断言。
+   Require Webhook replacement, Feishu round-trip, authorization, live and bind. Preserve the retired restart expectation as a historical failure.
+5. 以已验证的 channel.patch 为准。合成上游收到模式分类时回复 chat 且不计业务轮次。替换空列表断言，保留既有安装和选择流程。
+   Use channel.patch. The simulated model returns chat to mode selection without counting a business turn. Replace the empty-list expectation and leave installation and selection intact.
+6. 另设实服命令，不接入默认 CI。初始 max_results=5，重复 5、交替 8/9、轮换一个和全部 SearxNG 的 min_request_interval_ms。后者为实例输入。四客户端一写三读，内部计数只来自隔离探针。
+   Use a standalone QA command. Repeat max_results=5, alternate 8/9, then rotate one or all backend intervals. Intervals are constructor inputs. One writer and three readers. Only diagnostic copies count internal events.
+7. 两套旧 DELTA 和 DELTA_HELD 入口、CLI、输出完全不改。
+   Leave both existing DELTA and DELTA_HELD consumers and their CLIs and output unchanged.
+8. 自测用合成最小记录，无外部目录依赖。新进程验证原清单，补充证据单独封存。更新 ARCHITECTURE.md 和 FEATURE_LOCATOR.md，保持路由和红线不变。
+   Tests use synthetic records without external fixtures. Verify the original inventory afresh and seal delivery evidence separately. Update ARCHITECTURE.md and FEATURE_LOCATOR.md only among the references.
+
 ## 测量与校验 / Measurement and validation
 
 1. 分开工厂调度、成功、失败、临时对象、复用、注册、撤回、树代次、令牌、目录 revision、通知和清理。直接应用和持久补丁分开。按真实提交顺序重放全覆盖与独立补丁，拒绝批内混合。跨 Facade 的首代同名内部租约仍互认，外部影响未知。持久化失败可逐项撤销。将两项作为独立限制报告。
