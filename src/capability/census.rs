@@ -2998,7 +2998,7 @@ impl S { fn method(&mut self, cfg: &Cfg) { let _ = cfg; } }
     ///   the else-chain's text, so a decline nested under a further `if` inside
     ///   the `else` still reads as present: both `if args.daemon { decline_… }`
     ///   and `if !args.daemon { decline_… }` are green. Pre-existing — it is a
-    ///   property of the whole gate rule and applies to all sixteen gates, not
+    ///   property of the whole gate rule and applies to all gates, not
     ///   something the hop introduced — but it IS a removal shape for the class
     ///   the hop was built to close, so "the class is closed" carries this
     ///   qualifier. Requiring the call at the alternative's own indent costs
@@ -3033,6 +3033,7 @@ impl S { fn method(&mut self, cfg: &Cfg) { let _ = cfg; } }
         let test_only = test_only_module_files();
         let hop = one_hop(&w, &test_only);
         let mut gates = 0usize;
+        let mut sampling_gates = Vec::new();
         let mut offenders: Vec<String> = Vec::new();
 
         for (rel, text) in sorted_sources(&manifest_src()) {
@@ -3059,6 +3060,12 @@ impl S { fn method(&mut self, cfg: &Cfg) { let _ = cfg; } }
                     continue;
                 }
                 gates += 1;
+                if installed
+                    .strict
+                    .contains("src/mcp/sampling_bridge.rs::SAMPLING_LLM")
+                {
+                    sampling_gates.push(rel.clone());
+                }
                 let declined = gate_declines(&alt, &w.declines, &statics, &rel, &hop.declines);
                 let mut missing: Vec<String> =
                     installed.strict.difference(&declined).cloned().collect();
@@ -3079,9 +3086,14 @@ impl S { fn method(&mut self, cfg: &Cfg) { let _ = cfg; } }
         }
 
         assert_eq!(
-            gates, 16,
-            "examined {gates} gated blocks that install a capability; 16 remain \
-             after the Memory/Dream capability slots moved under MemoryRuntime. \
+            sampling_gates,
+            ["src/bin/aleph-server/commands/start/builder/agent_init/mod.rs"],
+            "the provider registry gate must install and decline MCP sampling exactly once"
+        );
+        assert_eq!(
+            gates, 15,
+            "examined {gates} gated blocks that install a capability; 15 remain \
+             after removing the redundant nested sampling gate. \
              Keep this count aligned with the current source-derived inventory \
              and investigate further drift before editing it."
         );
