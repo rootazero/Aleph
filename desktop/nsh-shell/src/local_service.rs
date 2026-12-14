@@ -189,10 +189,7 @@ impl LocalService {
         owner.cancel();
     }
 
-    #[cfg(all(
-        any(test, feature = "tsx-panel"),
-        any(target_os = "linux", target_os = "macos")
-    ))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn owns_child(&self) -> bool {
         !matches!(self.phase(), ServerPhase::Failed(_)) && (self.ownership)() == Some(true)
     }
@@ -212,6 +209,10 @@ impl LocalService {
         let (attempt, settled) = &*self.running;
         let active = attempt.lock().unwrap();
         let _active = settled.wait_while(active, |active| *active).unwrap();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if restart && !self.owns_child() {
+            return Ok(false);
+        }
         let stopped = (self.stopper)()?;
         if stopped && restart {
             self.phase.send_replace(ServerPhase::Starting);
@@ -403,6 +404,8 @@ mod tests {
         service.start();
         assert!(matches!(settled(&service), ServerPhase::Failed(_)));
         assert!(!service.owns_child());
+        assert_eq!(service.restart_owned(), Ok(false));
+        assert!(matches!(service.phase(), ServerPhase::Failed(_)));
         let watching = service.watch_launch(owner.clone());
         assert!(tokio::time::timeout(Duration::from_millis(25), watching)
             .await
