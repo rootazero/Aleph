@@ -464,6 +464,14 @@ Operator `capabilities.describe` matches an exact namespace. Every result includ
 
 [Channel 往返夹具](../../qa/channels/measure_channel_discovery.py)覆盖 0、1、16、128 个实例。[第四轮报告](../superpowers/runs/2026-12-13-zahir-replacement-write-lock.md)将真实服务器的授权、签名回调和往返延迟与进程内千行替换分开记录。 / The Channel round-trip fixture covers 0, 1, 16 and 128 instances. The fourth report separates live authorization, signed callbacks and client latency from the in-process thousand-row replacement workload.
 
+挂载后，实例创建、启停和删除成功返回时，Core 已确认相应版本或更新版本的完整发布。操作员通过 [capabilities.describe](../../src/gateway/handlers/capabilities.rs) 查询包含实例的范围时，如遇新写入，Core 会丢弃不完整的结果并重新核对授权。发布等待共用一次 5 秒预算。发布失败、等待超时或原挂载丢失时，发现返回 `SERVICE_UNAVAILABLE`。成员查询和排除实例的范围跳过该等待。写入报错后应先核对已保存配置和当前实例，持久化可能已经完成。
+
+Once mounted, successful instance creation, start, stop and deletion acknowledge a complete publication at or beyond the recorded revision. For operator [discovery](../../src/gateway/handlers/capabilities.rs) that includes instances, Core discards an incomplete result on a concurrent write and checks authorization again. One five-second budget covers publication waits. Failed publication, timeout or loss of the original mount returns `SERVICE_UNAVAILABLE` on discovery. Member requests and scopes excluding instances skip this wait. After a failed write, check the saved configuration and live instance before retrying because persistence may have completed.
+
+Legacy 频道一旦开始调用适配器，取消等待的 RPC 只会结束该调用方的等待。Core 保留操作记录，直到适配器操作结束。[关停流程](../../src/gateway/channel_registry.rs) 先关闭启动和重启准入，等待已准入的操作结束，再停止各频道。关停期间仍允许停止。
+
+Once a Legacy adapter operation begins, cancelling the waiting RPC ends the caller's wait. Core retains the reservation until the operation finishes. [Shutdown](../../src/gateway/channel_registry.rs) closes admission for starts and restarts, drains admitted drivers and then stops the channels. Stops remain available during shutdown.
+
 ### Cold declarations / 冷声明
 
 A JSON boolean `enabled: false` (TOML `enabled = false`) leaves the declaration in
@@ -1654,6 +1662,10 @@ Subscribe to `chat.plan.changed` before reading `plan` and `plan_stamp` from `ch
 同会话、同 Core 实例内按十进制无符号整数比较 `revision`。拒绝旧快照。清空时事件和历史明确发送 `plan: null`，终态为兼容旧客户端保留空清单。重连、丢帧或实例变化时重新读取历史。旧服务没有版本时沿用工具回执和终态。显示编号从 1 开始。工具 `item_index` 仍按存储顺序从 0 开始，不能用显示编号减一替代。
 
 Compare the decimal string `revision` numerically only within one session and Core instance. Ignore stale snapshots. On clear, events and history carry `plan: null` and the terminal summary retains an empty list for legacy clients. Refresh history after reconnect, frame loss or an instance change. Legacy servers fall back to tool receipts and terminal summaries. Display numbers start at one. Tool `item_index` uses zero-based storage order, which can differ from display order.
+
+大回执转存后，工具结束帧可能只有转存提示，终态也可能没有清单字段。缺失字段不能当作清空。用 [载荷检查 / Payload check](../../qa/session_plan/payload.py) 分开核对结束帧、转存文件、订阅事件和历史响应的字节数。
+
+When a large tool receipt is offloaded, the end frame may carry only a reference and the terminal summary may omit the checklist. Missing fields do not signal a clear. The payload check measures the end frame, offloaded file, subscribed event and history response separately.
 
 [协议 / Protocol](../../shared/protocol/src/plan.rs) · [双通道验证 / Dual transport QA](../../qa/session_plan/live.py)
 

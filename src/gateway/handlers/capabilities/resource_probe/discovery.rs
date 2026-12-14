@@ -1,6 +1,7 @@
 use super::*;
 
 mod mounted;
+mod pass3;
 
 const SIZE: usize = 1000;
 const SPARSE: &str = "probe/sparse";
@@ -91,6 +92,24 @@ async fn mixed_catalog_matches_the_rpc_contract() {
     assert_eq!(prefix, specials);
     assert_eq!(resources.len(), expected.len());
     let mounted_count = expected.len();
+    let mut by_name = std::collections::HashMap::new();
+    for row in resources {
+        let name = row.descriptor["id"].as_str().unwrap().to_owned();
+        assert!(by_name
+            .insert(name, row.descriptor["revision"].as_u64())
+            .is_none());
+    }
+    // Channels commit first; Gateway and then the probe resources share their own revisions.
+    for name in [
+        "aleph/chat/plan",
+        "aleph/gateway/network",
+        "aleph/gateway/authorization",
+    ] {
+        assert_eq!(by_name.get(name), Some(&Some(2)), "{name}");
+    }
+    for name in ["probe/sparse/test-0001", "probe/sparse/test-0002"] {
+        assert_eq!(by_name.get(name), Some(&Some(3)), "{name}");
+    }
     for (row, registration) in resources.iter().zip(expected) {
         let source = &registration.registration().descriptor;
         let schema = registration.contract.schema.as_ref();

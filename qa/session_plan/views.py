@@ -22,8 +22,11 @@ def terminal(binary, work, url, key):
     env = dict(os.environ, HOME=str(work / 'client'), LANG='zh_CN.UTF-8', LC_ALL='zh_CN.UTF-8')
     Path(env['HOME']).mkdir(exist_ok=True)
 
+    # The checkout path may exceed the platform's Unix socket path limit.
+    socket = Path((work / 'endpoint').read_text()).parent / 'tmux'
+
     def tmux(*args, check=True):
-        return subprocess.run(['tmux', '-u', '-S', str(work / 'tmux'), '-f', '/dev/null', *args],
+        return subprocess.run(['tmux', '-u', '-S', str(socket), '-f', '/dev/null', *args],
                               capture_output=True, text=True, env=env, check=check).stdout
 
     tmux('new-session', '-d', '-x', '120', '-y', '36', '--', str(binary), '--server', url, '--session', key)

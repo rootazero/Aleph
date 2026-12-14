@@ -27,6 +27,11 @@
 pub(crate) mod binding;
 pub(crate) mod capability;
 mod instances;
+mod publication;
+pub(crate) use publication::{
+    confirm_channel_rpc, confirmed_write, publication_deadline, ChannelPublishError,
+    ChannelPublisher, ChannelRevision,
+};
 #[cfg(test)]
 mod resource_matrix;
 #[cfg(test)]
@@ -397,22 +402,65 @@ pub struct ChannelRegistry {
 }
 
 enum LegacyOperation {
-    Lifecycle,
+    Activate,
+    Stop,
     Retire,
 }
 
-/// Keep the outgoing entry reserved across adapter I/O and the map commit.
-/// Dropping a failed or cancelled publication must also release its marker.
-struct LegacyRetirement<'a> {
-    registry: &'a ChannelRegistry,
+/// Retirement owns this through map commit. Lifecycle drivers own it through I/O.
+struct LegacyReservation {
+    changes: tokio::sync::watch::Sender<u64>,
     entry: Arc<ChannelRegistrationEntry>,
     marker: Arc<()>,
+    finished: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
-impl Drop for LegacyRetirement<'_> {
+impl LegacyReservation {
+    fn acquire(
+        registry: &ChannelRegistry,
+        entry: &Arc<ChannelRegistrationEntry>,
+        runtime: &mut binding::EntryRuntime,
+        operation: LegacyOperation,
+    ) -> Self {
+        use futures::FutureExt;
+        let marker = Arc::new(());
+        runtime.operation = Some(marker.clone());
+        runtime.retiring = matches!(operation, LegacyOperation::Retire);
+        // Shutdown must see the driver as soon as it can see the reservation.
+        let finished = (!runtime.retiring).then(|| {
+            let (done, completion) = tokio::sync::oneshot::channel();
+            runtime.driver = Some(completion.map(|result| Ok(result.is_ok())).boxed().shared());
+            done
+        });
+        Self {
+            changes: registry.channel_instance_changes.clone(),
+            entry: entry.clone(),
+            marker,
+            finished,
+        }
+    }
+}
+
+impl Drop for LegacyReservation {
     fn drop(&mut self) {
-        self.registry
-            .release_legacy_operation(&self.entry, &self.marker);
+        let (mut runtime, _) = lock_runtime(&self.entry);
+        if runtime
+            .operation
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, &self.marker))
+        {
+            runtime.operation = None;
+            runtime.retiring = false;
+            runtime.driver = None;
+            drop(runtime);
+            if !self.entry.instance_runtime.is_expired() {
+                self.changes
+                    .send_modify(|revision| *revision = revision.wrapping_add(1));
+            }
+            if let Some(done) = self.finished.take() {
+                let _ = done.send(());
+            }
+        }
     }
 }
 
@@ -529,6 +577,9 @@ impl ChannelRegistry {
     #[allow(dead_code)]
     pub async fn create_channel(&self, config: ChannelConfig) -> ChannelResult<ChannelId> {
         let _source_publication = self.source_publication_sync.lock().await;
+        let _reserved = self
+            .reserve_installation()
+            .map_err(|error| ChannelError::Internal(error.to_string()))?;
         if let Err(error) = self.next_bound_revision() {
             return Err(ChannelError::Internal(error.to_string()));
         }
@@ -588,26 +639,31 @@ impl ChannelRegistry {
 
         let mut channels = self.channels.write().await;
         let mut desired = self.desired_state.write().await;
+        let mut installation = self
+            .instance_installation()
+            .map_err(|error| ChannelError::Internal(error.to_string()))?;
         // Stamp the publication while the map and intent are locked together:
         // the mount built from this entry later carries the stamp, and dispatch
         // compares it against this very entry.
         let publication_revision = self
             .try_advance_source_revision()
             .map_err(|error| ChannelError::Internal(error.to_string()))?;
-        self.publish_channel_instance(
-            &mut channels,
-            &channel_id,
-            Arc::new(ChannelRegistrationEntry {
-                instance_runtime: ChannelInstanceRuntime::new(channel.as_ref()),
-                channel: Arc::new(RwLock::new(channel)),
-                registration: ChannelRegistration::Legacy {
-                    publication_revision,
-                },
-                runtime: Mutex::new(binding::EntryRuntime::default()),
-                drained: tokio::sync::Notify::new(),
-                forwarder_task: Mutex::new(None),
-            }),
-        );
+        installation
+            .publish_channel_instance(
+                &mut channels,
+                &channel_id,
+                Arc::new(ChannelRegistrationEntry {
+                    instance_runtime: ChannelInstanceRuntime::new(channel.as_ref()),
+                    channel: Arc::new(RwLock::new(channel)),
+                    registration: ChannelRegistration::Legacy {
+                        publication_revision,
+                    },
+                    runtime: Mutex::new(binding::EntryRuntime::default()),
+                    drained: tokio::sync::Notify::new(),
+                    forwarder_task: Mutex::new(None),
+                }),
+            )
+            .map_err(|error| ChannelError::Internal(error.to_string()))?;
 
         // Preserve the configured boot intent: a successful replacement is
         // selected by `start_all` only when its config explicitly enables it.
@@ -697,6 +753,9 @@ impl ChannelRegistry {
         boot_intent: DesiredChannelState,
     ) -> ChannelResult<ChannelCapture> {
         let channel_id = channel.id().clone();
+        let _reserved = self
+            .reserve_installation()
+            .map_err(|error| ChannelError::Internal(error.to_string()))?;
         if self.next_bound_revision().is_err() {
             warn!(channel = %channel_id, "legacy registration refused; source revision exhausted");
             return Err(ChannelError::Internal(
@@ -738,6 +797,9 @@ impl ChannelRegistry {
 
         let mut channels = self.channels.write().await;
         let mut desired = self.desired_state.write().await;
+        let mut installation = self
+            .instance_installation()
+            .map_err(|error| ChannelError::Internal(error.to_string()))?;
         // Stamped under the map and intent locks, exactly like `create_channel`:
         // a retained mount is refused once this id denotes a different publication.
         let Ok(publication_revision) = self.try_advance_source_revision() else {
@@ -756,7 +818,9 @@ impl ChannelRegistry {
             drained: tokio::sync::Notify::new(),
             forwarder_task: Mutex::new(None),
         });
-        self.publish_channel_instance(&mut channels, &channel_id, entry.clone());
+        installation
+            .publish_channel_instance(&mut channels, &channel_id, entry.clone())
+            .map_err(|error| ChannelError::Internal(error.to_string()))?;
         let capture = self.capture_entry(&channel_id, &entry);
 
         // This unconditional write is intentional: replacement gets the new
@@ -772,25 +836,29 @@ impl ChannelRegistry {
     /// Publish and start a config-only declaration without replacing an incumbent.
     /// Project its policy under the same publication gate before adapter startup.
     pub(crate) async fn register_and_start_vacant(
-        &self,
+        self: &Arc<Self>,
         channel: Box<dyn Channel>,
         before_publish: impl FnOnce(&ChannelId) + Send,
     ) -> ChannelResult<()> {
         let id = channel.info().id.clone();
-        let marker = Arc::new(());
-        let entry = {
+        let reservation = {
             let _publication = self.source_publication_sync.lock().await;
             let _lifecycle = self.lifecycle_sync.lock().await;
+            self.ensure_legacy_activation_open()?;
             let mut channels = self.channels.write().await;
             if channels.contains_key(&id) {
                 return Err(ChannelError::Busy(format!(
                     "Channel already registered: {id}"
                 )));
             }
-            self.next_bound_revision()
+            self.preflight_instance()
+                .and_then(|()| self.next_bound_revision())
                 .map_err(|error| ChannelError::Internal(error.to_string()))?;
             self.observe_delivery_policy(&id, &*channel, false)?;
             let mut desired = self.desired_state.write().await;
+            let mut installation = self
+                .instance_installation()
+                .map_err(|error| ChannelError::Internal(error.to_string()))?;
             let publication_revision = self
                 .try_advance_source_revision()
                 .map_err(|error| ChannelError::Internal(error.to_string()))?;
@@ -800,47 +868,45 @@ impl ChannelRegistry {
                 registration: ChannelRegistration::Legacy {
                     publication_revision,
                 },
-                runtime: Mutex::new(binding::EntryRuntime {
-                    operation: Some(marker.clone()),
-                    ..Default::default()
-                }),
+                runtime: Mutex::new(binding::EntryRuntime::default()),
                 drained: tokio::sync::Notify::new(),
                 forwarder_task: Mutex::new(None),
             });
             before_publish(&id);
-            self.publish_channel_instance(&mut channels, &id, entry.clone());
+            installation
+                .publish_channel_instance(&mut channels, &id, entry.clone())
+                .map_err(|error| ChannelError::Internal(error.to_string()))?;
             desired.insert(id.clone(), DesiredChannelState::Stopped);
+            let reservation = LegacyReservation::acquire(
+                self,
+                &entry,
+                &mut lock_runtime(&entry).0,
+                LegacyOperation::Activate,
+            );
             self.notify_channel_instances();
-            entry
+            reservation
         };
-        let result = self.start_channel_inner(&id, &entry).await;
-        self.finish_legacy_operation(&entry, &marker).await;
-        result
+        self.start_legacy(id, reservation).await
     }
 
     async fn reserve_legacy_retirement(
         &self,
         channel_id: &ChannelId,
-    ) -> ChannelResult<Option<LegacyRetirement<'_>>> {
+    ) -> ChannelResult<Option<LegacyReservation>> {
         let entry = self.channels.read().await.get(channel_id).cloned();
         let Some(entry) = entry else {
             return Ok(None);
         };
-        let marker = self
-            .begin_legacy_operation(channel_id, &entry, LegacyOperation::Retire)
-            .await?;
-        Ok(Some(LegacyRetirement {
-            registry: self,
-            entry,
-            marker,
-        }))
+        self.begin_legacy_operation(channel_id, &entry, LegacyOperation::Retire)
+            .await
+            .map(Some)
     }
 
     /// Reserve only this entry, leaving other channels free to run during I/O.
     async fn stop_outgoing_channel(
         &self,
         channel_id: &ChannelId,
-    ) -> ChannelResult<Option<LegacyRetirement<'_>>> {
+    ) -> ChannelResult<Option<LegacyReservation>> {
         let retirement = self.reserve_legacy_retirement(channel_id).await?;
         let Some(operation) = &retirement else {
             return Ok(None);
@@ -960,7 +1026,9 @@ impl ChannelRegistry {
     ) -> Option<ChannelCapture> {
         let _lifecycle = self.lifecycle_sync.lock().await;
         let channels = self.channels.read().await;
-        Some(self.capture_entry(channel_id, channels.get(channel_id)?))
+        let entry = channels.get(channel_id)?;
+        self.capture_publication();
+        Some(self.capture_entry(channel_id, entry))
     }
 
     fn capture_entry(
@@ -1165,11 +1233,14 @@ impl ChannelRegistry {
         matches!(field, "app_secret" | "verification_token" | "encrypt_key").then_some(id)
     }
 
-    pub(crate) async fn refresh_feishu_after_secret_change(self: &Arc<Self>, key: &str) {
+    pub(crate) async fn refresh_feishu_after_secret_change(
+        self: &Arc<Self>,
+        key: &str,
+    ) -> Result<(), &'static str> {
         let (Some(id), Some((config, _, _))) =
             (Self::channel_secret_alias(key), &self.feishu_source)
         else {
-            return;
+            return Ok(());
         };
         {
             let mut saved = config.write().await;
@@ -1179,13 +1250,24 @@ impl ChannelRegistry {
                 .and_then(|value| crate::ChannelInstanceConfig::declared_type(id, value))
                 != Some("feishu")
             {
-                return;
+                return Ok(());
             }
             saved.advance_feishu_activation(id);
         }
-        for (id, reason) in self.refresh_feishu_providers(Some(id)).await {
+        let failures = confirmed_write(
+            Some(self.clone()),
+            self.refresh_feishu_providers(Some(id)),
+            |errors| errors.is_empty(),
+        )
+        .await
+        .map_err(|error| error.message())?;
+        if failures.is_empty() {
+            return Ok(());
+        }
+        for (id, reason) in failures {
             warn!(channel = %id, %reason, "Feishu provider reconciliation after vault change failed");
         }
+        Err("Credential persisted but Feishu reconciliation failed")
     }
 
     pub(crate) async fn refresh_feishu_providers(
@@ -2011,9 +2093,11 @@ impl ChannelRegistry {
     ) -> ChannelResult<()> {
         let registry = self.clone();
         let id = id.clone();
-        tokio::spawn(async move { registry.apply_webhook_activation(&id).await })
-            .await
-            .map_err(|error| ChannelError::Internal(error.to_string()))?
+        tokio::spawn(publication::activation(async move {
+            registry.apply_webhook_activation(&id).await
+        }))
+        .await
+        .map_err(|error| ChannelError::Internal(error.to_string()))?
     }
 
     async fn apply_webhook_activation(self: &Arc<Self>, id: &ChannelId) -> ChannelResult<()> {
@@ -2083,11 +2167,11 @@ impl ChannelRegistry {
     ) -> ChannelResult<()> {
         let registry = self.clone();
         let id = id.clone();
-        tokio::spawn(async move {
+        tokio::spawn(publication::activation(async move {
             registry
                 .apply_webhook_config(&id, expected.as_ref(), config, install_policy)
                 .await
-        })
+        }))
         .await
         .map_err(|error| ChannelError::Internal(error.to_string()))?
     }
@@ -2222,6 +2306,7 @@ impl ChannelRegistry {
             ChannelRegistration::Bound(bound) => bound,
             _ => return Err(ChannelBindingError::InvalidContract),
         };
+        let mut installation = self.instance_installation()?;
         if claim_ownership {
             let descriptor = &bound.descriptor;
             bound.owner_registration = Some(
@@ -2243,7 +2328,7 @@ impl ChannelRegistry {
         bound.descriptor_revision = descriptor_revision;
         bound.descriptor.revision = CapabilityRevision(descriptor_revision);
         bound.descriptor_fingerprint = canonical_descriptor_fingerprint(&bound.descriptor);
-        self.publish_channel_instance(&mut channels, &channel_id, entry.clone());
+        installation.publish_channel_instance(&mut channels, &channel_id, entry.clone())?;
         self.allow_bound_ingress_publication_locked(&channel_id);
         let desired_state = if claim_ownership && matches!(initial, ChannelInitialState::Cold) {
             DesiredChannelState::Enabled
@@ -2347,16 +2432,35 @@ impl ChannelRegistry {
 
     /// Legacy execution adapters must never receive a Bound raw handle.
     async fn legacy_channel(&self, id: &ChannelId) -> ChannelResult<ChannelHandle> {
+        Ok(self.legacy_entry(id).await?.channel.clone())
+    }
+
+    // Validate the same registration after the last adapter wait. Re-entering
+    // the map here would invert the lock order used by lifecycle operations.
+    fn admit_legacy(entry: &ChannelRegistrationEntry) -> ChannelResult<()> {
+        let (runtime, poisoned) = lock_runtime(entry);
+        if poisoned || runtime.retiring || entry.instance_runtime.is_expired() {
+            return Err(Self::stale_capture());
+        }
+        Ok(())
+    }
+
+    async fn legacy_entry(&self, id: &ChannelId) -> ChannelResult<Arc<ChannelRegistrationEntry>> {
         let channels = self.channels.read().await;
         let entry = channels
             .get(id)
             .ok_or_else(|| ChannelError::NotConnected(format!("Channel not found: {id}")))?;
         match entry.registration {
-            ChannelRegistration::Legacy { .. } => Ok(entry.channel.clone()),
+            ChannelRegistration::Legacy { .. } => Ok(entry.clone()),
             ChannelRegistration::Bound(_) => Err(ChannelError::UnsupportedFeature(
                 "bound channel runtime is not implemented".into(),
             )),
         }
+    }
+
+    fn ensure_legacy_activation_open(&self) -> ChannelResult<()> {
+        self.ensure_channel_admission_open()
+            .map_err(|_| ChannelError::Busy("Channel registry is shutting down".into()))
     }
 
     async fn begin_legacy_operation(
@@ -2364,8 +2468,11 @@ impl ChannelRegistry {
         id: &ChannelId,
         entry: &Arc<ChannelRegistrationEntry>,
         operation: LegacyOperation,
-    ) -> ChannelResult<Arc<()>> {
+    ) -> ChannelResult<LegacyReservation> {
         let _source = self.lifecycle_sync.lock().await;
+        if matches!(operation, LegacyOperation::Activate) {
+            self.ensure_legacy_activation_open()?;
+        }
         // Pin the map through marker acquisition. A retirement may release
         // its marker as soon as it has replaced this entry under the write lock.
         let channels = self.channels.read().await;
@@ -2395,36 +2502,29 @@ impl ChannelRegistry {
                 "Channel lifecycle operation already active: {id}"
             )));
         }
-        let marker = Arc::new(());
-        runtime.operation = Some(marker.clone());
-        runtime.retiring = matches!(operation, LegacyOperation::Retire);
-        Ok(marker)
+        Ok(LegacyReservation::acquire(
+            self,
+            entry,
+            &mut runtime,
+            operation,
+        ))
     }
 
-    async fn finish_legacy_operation(
+    /// Once adapter I/O begins, cancelling the observer must not cancel the commit.
+    async fn drive_legacy(
         &self,
-        entry: &Arc<ChannelRegistrationEntry>,
-        marker: &Arc<()>,
-    ) {
-        let _source = self.lifecycle_sync.lock().await;
-        self.release_legacy_operation(entry, marker);
-    }
-
-    fn release_legacy_operation(&self, entry: &Arc<ChannelRegistrationEntry>, marker: &Arc<()>) {
-        let (mut runtime, _poisoned) = lock_runtime(entry);
-        if runtime
-            .operation
-            .as_ref()
-            .is_some_and(|active| Arc::ptr_eq(active, marker))
-        {
-            runtime.operation = None;
-            runtime.retiring = false;
-            drop(runtime);
-            // Replacement/removal already signalled the new snapshot.
-            if !entry.instance_runtime.is_expired() {
-                self.notify_channel_instances();
-            }
-        }
+        reservation: LegacyReservation,
+        work: impl std::future::Future<Output = ChannelResult<()>> + Send + 'static,
+    ) -> ChannelResult<()> {
+        let lifecycle = self.lifecycle_sync.clone();
+        tokio::spawn(async move {
+            let result = work.await;
+            let _source = lifecycle.lock().await;
+            drop(reservation);
+            result
+        })
+        .await
+        .map_err(|error| ChannelError::Internal(error.to_string()))?
     }
 
     pub(crate) async fn contains(&self, id: &ChannelId) -> bool {
@@ -2588,12 +2688,10 @@ impl ChannelRegistry {
                 .map(|(result, _)| result);
             return Self::observe_bound_lifecycle(result).await;
         }
-        let marker = self
-            .begin_legacy_operation(channel_id, entry, LegacyOperation::Lifecycle)
+        let reservation = self
+            .begin_legacy_operation(channel_id, entry, LegacyOperation::Activate)
             .await?;
-        let result = self.start_channel_inner(channel_id, entry).await;
-        self.finish_legacy_operation(entry, &marker).await;
-        result
+        self.start_legacy(channel_id.clone(), reservation).await
     }
 
     async fn observe_bound_lifecycle(
@@ -2604,6 +2702,19 @@ impl ChannelRegistry {
             .await
             .map_err(|error| ChannelError::Internal(error.to_string()))?
             .map_err(|error| ChannelError::Internal(error.to_string()))
+    }
+
+    async fn start_legacy(
+        self: &Arc<Self>,
+        id: ChannelId,
+        reservation: LegacyReservation,
+    ) -> ChannelResult<()> {
+        let registry = self.clone();
+        let entry = reservation.entry.clone();
+        self.drive_legacy(reservation, async move {
+            registry.start_channel_inner(&id, &entry).await
+        })
+        .await
     }
 
     async fn start_channel_inner(
@@ -2712,12 +2823,16 @@ impl ChannelRegistry {
                 .await;
             return Self::observe_bound_lifecycle(result).await;
         }
-        let marker = self
-            .begin_legacy_operation(channel_id, entry, LegacyOperation::Lifecycle)
+        let reservation = self
+            .begin_legacy_operation(channel_id, entry, LegacyOperation::Stop)
             .await?;
-        let result = self.stop_channel_inner(channel_id, entry).await;
-        self.finish_legacy_operation(entry, &marker).await;
-        result
+        let registry = self.clone();
+        let id = channel_id.clone();
+        let entry = entry.clone();
+        self.drive_legacy(reservation, async move {
+            registry.stop_channel_inner(&id, &entry).await
+        })
+        .await
     }
 
     async fn stop_channel_inner(
@@ -2831,9 +2946,10 @@ impl ChannelRegistry {
         channel_id: &ChannelId,
         message: OutboundMessage,
     ) -> ChannelResult<SendResult> {
-        let channel_arc = self.legacy_channel(channel_id).await?;
+        let entry = self.legacy_entry(channel_id).await?;
         let operation = {
-            let channel = channel_arc.read().await;
+            let channel = entry.channel.read().await;
+            Self::admit_legacy(&entry)?;
             channel.send(message)
         };
         operation.await
@@ -2855,15 +2971,15 @@ impl ChannelRegistry {
         if cancel.is_cancelled() {
             return Ok(None);
         }
-        let channel_arc = tokio::select! {
+        let entry = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Ok(None),
-            channel = self.legacy_channel(channel_id) => channel?,
+            channel = self.legacy_entry(channel_id) => channel?,
         };
         let channel = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Ok(None),
-            channel = channel_arc.read() => channel,
+            channel = entry.channel.read() => channel,
         };
         if cancel.is_cancelled() {
             return Ok(None);
@@ -2871,6 +2987,7 @@ impl ChannelRegistry {
         // No await or cancellation select between this fence and the first
         // poll of send. Once committed, only the caller's delivery timeout can
         // abandon an ACK (with an unknown external outcome, never retracted).
+        Self::admit_legacy(&entry)?;
         let operation = channel.send(message);
         drop(channel);
         operation.await.map(Some)
@@ -2904,17 +3021,17 @@ impl ChannelRegistry {
         if !lease.is_active() {
             return Ok(ApprovedTelecomSend::Invalid);
         }
-        let channel_arc = tokio::select! {
+        let entry = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Ok(ApprovedTelecomSend::Cancelled),
             _ = lease.revoked() => return Ok(ApprovedTelecomSend::Invalid),
-            channel = self.legacy_channel(channel_id) => channel?,
+            channel = self.legacy_entry(channel_id) => channel?,
         };
         let channel = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Ok(ApprovedTelecomSend::Cancelled),
             _ = lease.revoked() => return Ok(ApprovedTelecomSend::Invalid),
-            channel = channel_arc.read() => channel,
+            channel = entry.channel.read() => channel,
         };
         if cancel.is_cancelled() {
             return Ok(ApprovedTelecomSend::Cancelled);
@@ -2928,6 +3045,7 @@ impl ChannelRegistry {
         if !lease.is_active() {
             return Ok(ApprovedTelecomSend::Invalid);
         }
+        Self::admit_legacy(&entry)?;
         // No ordinary-send fallback, observers, persistence, queue or retry.
         // The pinned transport checks again under its own last async lock.
         channel
@@ -3647,11 +3765,7 @@ impl ChannelRegistry {
             let entry = self.channels.read().await.get(channel_id).cloned();
             let channel = channel_arc.read().await;
             let current = entry.is_some_and(|entry| {
-                let (runtime, poisoned) = lock_runtime(&entry);
-                !poisoned
-                    && !runtime.retiring
-                    && !entry.instance_runtime.is_expired()
-                    && Arc::ptr_eq(&entry.channel, channel_arc)
+                Arc::ptr_eq(&entry.channel, channel_arc) && Self::admit_legacy(&entry).is_ok()
             });
             if !current {
                 return Attempt {
@@ -3928,7 +4042,6 @@ impl ChannelRegistry {
         channel_arc: ChannelHandle,
     ) -> tokio::task::JoinHandle<()> {
         let inbound_tx = self.inbound_tx.clone();
-
         tokio::spawn(async move {
             // Capture the health handle once up-front so each forwarded message
             // can stamp `last_event_at` without re-locking the channel. Every
@@ -4111,12 +4224,15 @@ impl ChannelRegistry {
             return self.start_captured(&capture).await;
         }
         let entry = capture.entry;
-        let marker = self
-            .begin_legacy_operation(channel_id, &entry, LegacyOperation::Lifecycle)
+        let reservation = self
+            .begin_legacy_operation(channel_id, &entry, LegacyOperation::Activate)
             .await?;
-        let result = self.restart_channel_inner(channel_id, &entry).await;
-        self.finish_legacy_operation(&entry, &marker).await;
-        result
+        let registry = self.clone();
+        let id = channel_id.clone();
+        self.drive_legacy(reservation, async move {
+            registry.restart_channel_inner(&id, &entry).await
+        })
+        .await
     }
 
     async fn restart_channel_inner(
@@ -6290,12 +6406,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn legacy_cancellation_keeps_start_owned_until_stop_can_run() {
+        use super::test_support::{HeldWebhook, LifecycleBlock, ResourceProbe};
+        use tokio::sync::oneshot;
+
+        let registry = Arc::new(ChannelRegistry::new());
+        let probe = ResourceProbe::default();
+        let (entered, waiting) = oneshot::channel();
+        let (release, blocked) = oneshot::channel();
+        let id = registry
+            .register(Box::new(HeldWebhook {
+                channel: observed_webhook(
+                    "held-legacy",
+                    "http://127.0.0.1:1/callback".into(),
+                    "/webhook/held-legacy",
+                    "held-secret",
+                    &probe,
+                ),
+                start: Some(LifecycleBlock {
+                    entered,
+                    release: blocked,
+                }),
+                stop: None,
+            }))
+            .await;
+        tokio::select! {
+            result = registry.start_channel(&id) => panic!("unexpected completion: {result:?}"),
+            result = waiting => result.unwrap(),
+        }
+        assert!(matches!(
+            registry.stop_channel(&id).await,
+            Err(ChannelError::Busy(_))
+        ));
+        let mut changes = registry.subscribe_channel_instances();
+        release
+            .send(())
+            .expect("the adapter must still have an owner");
+        tokio::time::timeout(Duration::from_secs(5), changes.changed())
+            .await
+            .expect("start must release its reservation")
+            .unwrap();
+        assert_eq!(probe.count("client_built"), 1);
+        assert_eq!(
+            desired_of(&registry.health_states().await, &id),
+            DesiredChannelState::Running
+        );
+        registry.stop_channel(&id).await.unwrap();
+        assert_eq!(probe.count("client_drop"), 1);
+    }
+
+    #[tokio::test]
+    async fn legacy_cancellation_shutdown_fences_activation_but_allows_stop() {
+        let registry = Arc::new(ChannelRegistry::new());
+        let channel = || Box::new(FlakyChannel::new(0, false, Arc::default()));
+        let id = registry.register(channel()).await;
+        registry.start_channel(&id).await.unwrap();
+        let lifecycle = registry.lifecycle_sync.lock().await;
+        let mut close = Box::pin(registry.close_channel_admission());
+        let mut restart = Box::pin(registry.restart_channel(&id));
+        assert!(futures::poll!(&mut close).is_pending());
+        assert!(futures::poll!(&mut restart).is_pending());
+        drop(lifecycle);
+        close.await;
+        assert!(matches!(restart.await, Err(ChannelError::Busy(_))));
+        registry.stop_channel(&id).await.unwrap();
+        assert!(matches!(
+            registry.start_channel(&id).await,
+            Err(ChannelError::Busy(_))
+        ));
+        assert_eq!(
+            desired_of(&registry.health_states().await, &id),
+            DesiredChannelState::Stopped
+        );
+        let vacant = Arc::new(ChannelRegistry::new());
+        vacant.close_channel_admission().await;
+        assert!(matches!(
+            vacant
+                .register_and_start_vacant(channel(), |_| panic!("closed"))
+                .await,
+            Err(ChannelError::Busy(_))
+        ));
+    }
+
+    #[tokio::test]
     async fn vacant_activation_publishes_policy_before_start() {
         use crate::gateway::{
             channel_policy::ChannelPolicyProjection, inbound_router::GroupPolicy,
         };
 
-        let registry = ChannelRegistry::new();
+        let registry = Arc::new(ChannelRegistry::new());
         let policy = Arc::new(ChannelPolicyProjection::default());
         let check = policy.clone();
         let mut channel = FlakyChannel::new(0, false, Arc::new(AtomicU32::new(0)));
@@ -6327,7 +6526,7 @@ mod tests {
 
     #[tokio::test]
     async fn vacant_activation_refuses_incumbent_without_publishing() {
-        let registry = ChannelRegistry::new();
+        let registry = Arc::new(ChannelRegistry::new());
         let starts = Arc::new(AtomicU32::new(0));
         let start_count = starts.clone();
         let mut incumbent = FlakyChannel::new(0, false, Arc::new(AtomicU32::new(0)));
@@ -6355,7 +6554,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("delivery.sqlite");
         let store = Arc::new(DeliveryStore::open(&path, DeliveryQueueConfig::default()).unwrap());
-        let registry = ChannelRegistry::new().with_delivery_store(store.clone());
+        let registry = Arc::new(ChannelRegistry::new().with_delivery_store(store.clone()));
         let message = OutboundMessage::text("room", "old automatic delivery");
         assert!(matches!(
             store
@@ -6391,7 +6590,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("delivery.sqlite");
         let store = Arc::new(DeliveryStore::open(&path, DeliveryQueueConfig::default()).unwrap());
-        let registry = ChannelRegistry::new().with_delivery_store(store);
+        let registry = Arc::new(ChannelRegistry::new().with_delivery_store(store));
         rusqlite::Connection::open(path)
             .unwrap()
             .execute_batch(

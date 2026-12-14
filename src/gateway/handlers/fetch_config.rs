@@ -751,6 +751,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fetch_replay_has_no_resource_event() {
+        use crate::capability::{
+            ownership::{OwnershipChange, OwnershipTree},
+            zahir_facade::ZahirFacade,
+        };
+        use crate::gateway::events::GatewayEventFrame;
+
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let dir = tempfile::tempdir().unwrap();
+        let config = Arc::new(RwLock::new(Config::default()));
+        let tree = Arc::new(OwnershipTree::new());
+        let facade = ZahirFacade::new(Default::default(), tree.clone());
+        let context =
+            FetchContext::mount(&mut *config.write().await, test_vault(&dir), facade).unwrap();
+        let bus = Arc::new(GatewayEventBus::new());
+        let mut notices = bus.subscribe_typed();
+        let mut changes = tree.subscribe_changes();
+
+        let mut save = async |id: u64| {
+            let request = JsonRpcRequest::with_id(
+                "fetch_config.update",
+                Some(serde_json::json!({"patch": {"backends": [
+                    {"name": "crawl4ai", "base_url": "https://crawl.invalid"}
+                ]}})),
+                serde_json::json!(id),
+            );
+            let response =
+                handle_update(request, config.clone(), bus.clone(), context.clone()).await;
+            assert!(response.is_success());
+            assert!(matches!(
+                notices.try_recv(),
+                Ok(GatewayEventFrame::ConfigChanged { section: Some(section), value })
+                    if section == "fetch" && value["backends"] == serde_json::json!(["crawl4ai"])
+            ));
+            assert!(notices.is_empty());
+        };
+        save(1).await;
+        assert_eq!(
+            changes.try_recv().unwrap(),
+            OwnershipChange::SourceBindingsChanged
+        );
+        assert!(changes.is_empty());
+
+        save(2).await;
+        let resource_events = changes.len();
+        assert_eq!(resource_events, 0);
+    }
+
+    #[tokio::test]
     async fn saved_fetch_replay_replacement_and_shared_deletion_fence_only_retired_leases() {
         let _home = crate::utils::paths::IsolatedAlephHome::new();
         let dir = tempfile::tempdir().unwrap();

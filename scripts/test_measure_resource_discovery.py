@@ -54,6 +54,25 @@ class Measurement(unittest.TestCase):
             timing.validate_wire_sizes([(9, 428866), (10, 428866)])
         timing.validate_wire_sizes([(9, 428866), (9, 428866), (10, 429866)])
 
+    def test_provider_matrix_requires_races_and_checks_turnover(self):
+        rows = []
+        for size in (1, 100, 1000):
+            for mode in ('noop', 'single', 'all', 'concurrent'):
+                n = size if mode == 'all' else int(mode != 'noop')
+                rows.extend(f'DELTA,{size},{mode},{i},10,20,{n},{n},{int(n > 0)},0' for i in range(35))
+        base = '\n'.join(run_log()).replace('2 passed', '3 passed')
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'providers'
+            path.write_text('\n'.join(rows + [base]))
+            with self.assertRaisesRegex(ValueError, 'missing race records'):
+                timing.samples(path, providers=True, candidate=True)
+            metrics = timing.samples(path, providers=True, candidate=True, legacy=True)
+            self.assertEqual(metrics['providers/1000/single/builds'], [1] * 30)
+            rows[0] = 'DELTA,1,noop,0,10,20,1,1,1,0'
+            path.write_text('\n'.join(rows + [base]))
+            with self.assertRaisesRegex(ValueError, 'turnover'):
+                timing.samples(path, providers=True, candidate=True, legacy=True)
+
     def test_race_windows_and_revisions(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / 'run'
@@ -95,7 +114,16 @@ class Measurement(unittest.TestCase):
             path = Path(root) / 'run'
             text = '\n'.join(run_log())
             path.write_text(text)
-            self.assertEqual(timing.samples(path)['during_write/replace'], [23] * 30)
+            with self.assertRaisesRegex(ValueError, 'missing.*race'):
+                timing.samples(path)
+            self.assertEqual(timing.samples(path, legacy=True)['during_write/replace'], [23] * 30)
+            with self.assertRaisesRegex(ValueError, 'DISCOVERY,dense,5,999'):
+                path.write_text(text.replace('dense,5,1000', 'dense,5,999'))
+                timing.samples(path, legacy=True)
+            with self.assertRaisesRegex(ValueError, "missing sample .*'dense', '5'"):
+                path.write_text(text.replace('DISCOVERY,dense,5,1000,123,2000000,1', '')
+                                .replace('WRITE,7,23', ''))
+                timing.samples(path, legacy=True)
             for old, new in [('PROBES_OK', ''), ('WRITE,7,23', ''), ('WRITE,7,23', 'WRITE,8,23'),
                              ('ok. 2 passed', 'FAILED. 1 passed'), ('dense,6,1000', 'dense,6,999'),
                              ('1000,123,', '1000,0,'), ('dense,6,1000,123', 'dense,6,1000,121'), ('STAGE', 'STAGE'), ('LOCK', 'LOCK'),
@@ -105,12 +133,12 @@ class Measurement(unittest.TestCase):
                              ('PROBES_OK', 'COST,cpu_ns,0\nPROBES_OK')]:
                 with self.subTest(old=old, new=new):
                     path.write_text(text.replace(old, new) if old != new else old + ',x\n' + text)
-                    self.assertRaises(ValueError, timing.samples, path)
+                    self.assertRaises(ValueError, timing.samples, path, legacy=True)
 
     def test_copied_round_cannot_count_twice(self):
         from argparse import Namespace
         with tempfile.TemporaryDirectory() as root:
-            args = Namespace(directory=Path(root), pairs=5, mounted=False, binaries=None)
+            args = Namespace(directory=Path(root), pairs=5, mounted=False, binaries=None, legacy=True)
             for i in range(1, 6):
                 for arm in 'ab':
                     ns = 100 * i + int(arm == 'b')
@@ -142,10 +170,10 @@ class Measurement(unittest.TestCase):
                     lines.append(f'WRITER,{i},{name},1,0,0')
             text = '\n'.join(lines + ['test result: ok. 1 passed; 0 failed;', 'PROBES_OK'])
             path.write_text(text)
-            a = diagnostics(path, True)
+            a = diagnostics(path, True, legacy=True)
             self.assertEqual(a['during_write/old_count'], [1] * 30)
             path.write_text(text.replace('1004,123', '1004,456'))
-            b = diagnostics(path, True)
+            b = diagnostics(path, True, legacy=True)
             with self.subTest('diagnostic wire sizes'), redirect_stdout(StringIO()):
                 with self.assertRaisesRegex(ValueError, 'bytes'):
                     timing.compare([{'a': a, 'b': b}])
@@ -155,7 +183,7 @@ class Measurement(unittest.TestCase):
                              ('encode,1,1', 'encode,1,-1'), ('scan,1,2,3', 'scan,-1,2,3')]:
                 with self.subTest(old=old):
                     path.write_text(text.replace(old, new))
-                    self.assertRaises(ValueError, diagnostics, path, True)
+                    self.assertRaises(ValueError, diagnostics, path, True, legacy=True)
 
     def test_modern_matrix_requires_real_cleanup(self):
         from analyze_resource_contention import diagnostics, HELD
@@ -164,10 +192,12 @@ class Measurement(unittest.TestCase):
             for case, count in timing.CASES.items():
                 rev = i + 2 if case == 'during_write' else 1
                 size = 123 + 1000 * (len(str(rev)) - 1) if count == 1000 else 123
+                thread = 'peer' if case == 'reader2' else 'r'
+                inspected = 148 if case == 'channels' else 1000
                 lines.extend([
                     f'DISCOVERY,{case},{i},{count},{size},10,1',
-                    f'LOCK,{case},{i},1:r,0,browser,21,22,23,24,25,{rev},1,0,0,0,32',
-                    f'LOCK,{case},{i},1:r,1,scan,21,26,27,28,29,{rev},1000,0,0,0,32',
+                    f'LOCK,{case},{i},1:{thread},0,browser,21,22,23,24,25,{rev},1,0,0,0,32',
+                    f'LOCK,{case},{i},1:{thread},1,scan,21,26,27,28,29,{rev},{inspected},0,0,0,32',
                     f'SPAN,{case},{i},0,describe,21,31,0,0,0,0',
                     f'SPAN,{case},{i},1,encode,31,32,0,0,0,0',
                 ])
@@ -185,10 +215,21 @@ class Measurement(unittest.TestCase):
             text = '\n'.join(lines)
             path.write_text(text)
             self.assertEqual(diagnostics(path, False)['writer/stage_tokens_free_count'], [1]*30)
-            for before, after in [('tokens,33,34,0,0,1,16', 'tokens,33,34,0,0,0,0'),
+            path.write_text('\n'.join(line for line in lines if not line.startswith('RACE,')))
+            with self.subTest('all races removed'), self.assertRaisesRegex(ValueError, 'missing.*race'):
+                diagnostics(path, False)
+            for before, after in [('1:peer,', '1:r,'),
+                                  ('1:peer,1,scan,21,26,27,28,29,1,', '1:peer,1,scan,21,26,27,28,29,999,'),
+                                  ('29,1,1000,', '29,1,0,'), ('29,1,148,', '29,1,128,'),
+                                  ('RACE,during_write,5,7,7,30', 'RACE,during_write,5,7,7,18'),
+                                  ('dense,5,1000,123,10,1', 'dense,5,1000,123,1,1'),
+                                  ('dense,5,1000,123,10,1', 'dense,5,1000,123,10,0'),
+                                  ('tokens,33,34,0,0,1,16', 'tokens,33,34,0,0,0,0'),
                                   ('0,build', '1,build'), ('1:w', '2:w'), ('1,scan,21', '2,scan,21')]:
                 with self.subTest(before=before), self.assertRaises(ValueError):
-                    path.write_text(text.replace(before, after, 1))
+                    mutant = text.replace(before, after, -1 if before == '1:peer,' else 1)
+                    self.assertNotEqual(text, mutant)
+                    path.write_text(mutant)
                     diagnostics(path, False)
 
     def test_impossible_writer_intervals(self):
@@ -226,6 +267,22 @@ class Measurement(unittest.TestCase):
                           ('call', (0, 22, 1)), ('notify', (17, 19, 1))]:
             with self.subTest(name=name), self.assertRaises(ValueError):
                 add_intervals(metrics, {**spans, name: bad}, writer, reads, 21)
+
+    def test_delta_commit_happens_before_tree_release(self):
+        from analyze_resource_contention import add_intervals, DELTA_HELD
+        from collections import defaultdict
+        spans = dict(build=(0, 1, 1), call=(1, 22, 1), prepare=(1, 3, 1),
+                     notify=(18, 20, 1), tokens=(22, 23, 1))
+        spans.update({name: (i, i+1, 1) for i, name in enumerate(DELTA_HELD, 4)})
+        metrics = defaultdict(list)
+        for commit in (14, 15):
+            writer = ('write', 'w', 1, 3, 4, 16, 18, 7, 2000, commit, 0, 0, 22)
+            if commit == 14:
+                add_intervals(metrics, spans, writer, [(7, 17, 25)], 21)
+                self.assertEqual(metrics['writer/tree_held'], [5])
+            else:
+                with self.assertRaisesRegex(ValueError, 'outside tree lock'):
+                    add_intervals(metrics, spans, writer, [], 21)
 
     def test_writer_overlap(self):
         from analyze_resource_contention import writer_overlap
