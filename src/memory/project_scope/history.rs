@@ -93,6 +93,14 @@ impl Segment {
     }
 }
 
+/// A directory continuation can only follow a verified human marker. The
+/// dispatcher leaves that marker open and reuses its id for one new revision.
+struct HumanRun {
+    id: String,
+    revision: Option<u64>,
+    continued: bool,
+}
+
 /// Associate each seed by turn id, never by its position relative to a marker.
 /// Only the matching run's bracket can contribute assistant output.
 pub(super) fn segments(
@@ -100,9 +108,14 @@ pub(super) fn segments(
     base: &str,
     owner: &str,
 ) -> Vec<Segment> {
-    let mut seeds = std::collections::HashMap::new();
+    use sha2::{Digest, Sha256};
+    use std::collections::{hash_map::Entry, HashMap, HashSet};
+
+    let mut seeds = HashMap::new();
+    let mut replies = HashSet::new();
     let mut groups: Vec<Segment> = Vec::new();
-    let mut active = None;
+    let mut active: Option<HumanRun> = None;
+    let mut retry = None;
     let mut boundary = true;
     let personal = super::scoped_agent_id(base, owner);
     for event in events {
@@ -113,7 +126,11 @@ pub(super) fn segments(
                 synthetic: false,
                 ..
             } => {
-                seeds.insert(turn_id, content.text);
+                if let Entry::Vacant(slot) = seeds.entry(turn_id) {
+                    active = None;
+                    retry = None;
+                    slot.insert(Some(content.text));
+                }
             }
             SessionEvent::RunStarted {
                 run_id,
@@ -123,27 +140,57 @@ pub(super) fn segments(
             } => {
                 let split = boundary;
                 boundary = true;
-                active = None;
+                let previous = active.take();
+                let failed = retry.take();
                 let Some(env) = envelope else { continue };
-                let Some(seed) = env.human_turn_id.and_then(|id| seeds.remove(&id)) else {
-                    continue;
+                let seed = match env.human_turn_id {
+                    Some(id) => match seeds.get_mut(&id).and_then(Option::take) {
+                        Some(text) => Some(text),
+                        None => continue,
+                    },
+                    None => None,
                 };
                 let Some(partition) = env.memory_partition else {
                     continue;
                 };
-                let expected = match workspace_evidence {
+                let (expected, revision) = match workspace_evidence {
                     Some(WorkspaceEvidence::SessionDirectory {
                         project_root,
                         cwd,
                         revision,
-                    }) if revision != 0 && Path::new(&cwd).starts_with(&project_root) => {
-                        super::project_memory_id(base, Some(owner), Path::new(&project_root))
+                    }) if revision > 0
+                        && Path::new(&project_root).has_root()
+                        && Path::new(&cwd).starts_with(&project_root) =>
+                    {
+                        if seed.is_none() {
+                            let switched = previous.is_some_and(|run| {
+                                !run.continued
+                                    && !run_id.trim().is_empty()
+                                    && run.id == run_id
+                                    && run.revision == Some(revision - 1)
+                            });
+                            let retried = failed.is_some_and(|(id, rev)| {
+                                id == run_id
+                                    && rev == revision
+                                    && groups.last().is_some_and(|s| s.partition == partition)
+                            });
+                            if !switched && !retried {
+                                continue;
+                            }
+                        }
+                        (
+                            super::project_memory_id(base, Some(owner), Path::new(&project_root)),
+                            Some(revision),
+                        )
                     }
-                    Some(
-                        WorkspaceEvidence::SessionDefault { .. }
-                        | WorkspaceEvidence::Verified { .. }
-                        | WorkspaceEvidence::NoWorkspace,
-                    ) => personal.clone(),
+                    Some(WorkspaceEvidence::SessionDefault { revision, .. }) if seed.is_some() => {
+                        (personal.clone(), Some(revision))
+                    }
+                    Some(WorkspaceEvidence::Verified { .. } | WorkspaceEvidence::NoWorkspace)
+                        if seed.is_some() =>
+                    {
+                        (personal.clone(), None)
+                    }
                     _ => continue,
                 };
                 if partition != expected {
@@ -155,18 +202,47 @@ pub(super) fn segments(
                         pairs: Vec::new(),
                     });
                 }
-                let group = groups.last_mut().expect("new or matching segment");
-                group.pairs.push(("user".into(), seed));
-                active = Some(run_id);
+                active = Some(HumanRun {
+                    id: run_id,
+                    revision,
+                    continued: seed.is_none(),
+                });
+                if let Some(seed) = seed {
+                    let group = groups.last_mut().expect("new or matching segment");
+                    group.pairs.push(("user".into(), seed));
+                }
                 boundary = false;
             }
-            SessionEvent::AssistantMessage { content, .. } if active.is_some() => {
-                if let Some(group) = groups.last_mut() {
+            SessionEvent::AssistantMessage {
+                turn_id,
+                at,
+                content,
+                ..
+            } => {
+                // A tool loop may emit multiple answers in one turn. Ignore exact
+                // replays, including ones crossing the switch, without retaining
+                // another copy of the transcript.
+                if replies.insert((turn_id, at, Sha256::digest(content.text.as_bytes())))
+                    && active.is_some()
+                {
+                    let group = groups.last_mut().expect("verified run has a segment");
                     group.pairs.push(("assistant".into(), content.text));
                 }
             }
-            SessionEvent::RunFinished { run_id, .. } if active.as_ref() == Some(&run_id) => {
-                active = None
+            SessionEvent::RunFinished {
+                run_id, outcome, ..
+            } if active.as_ref().is_some_and(|run| run.id == run_id) => {
+                // A provider fallback retries the continuation without a seed.
+                if let Some(HumanRun {
+                    id,
+                    revision: Some(revision),
+                    continued: true,
+                }) = active.take()
+                {
+                    if matches!(outcome, crate::session::events::RunOutcome::Errored) {
+                        retry = Some((id, revision));
+                    }
+                }
             }
             _ => {}
         }
@@ -251,7 +327,8 @@ pub(crate) mod tests {
         let SessionEvent::RunFinished { ref run_id, .. } = finish else {
             unreachable!()
         };
-        events.push(reply("answer in A"));
+        let original = reply("answer in A");
+        events.push(original.clone());
         let resume = |id: &str, revision: u64| SessionEvent::RunStarted {
             run_id: id.to_owned(),
             at: 2,
@@ -268,7 +345,28 @@ pub(crate) mod tests {
                 ..Default::default()
             }),
         };
+        let mut missing = events.clone();
+        for event in &mut missing {
+            if let SessionEvent::RunStarted { run_id, .. } = event {
+                run_id.clear();
+            }
+        }
+        missing.extend([resume("", 2), reply("no run identity")]);
+        assert_eq!(segments(missing, "main", "u-alice").len(), 1);
+        let mut wrong_owner = resume(run_id, 2);
+        if let SessionEvent::RunStarted {
+            envelope: Some(ref mut envelope),
+            ..
+        } = wrong_owner
+        {
+            envelope.memory_partition = Some(super::super::project_memory_id(
+                "main",
+                Some("u-bob"),
+                Path::new("/b"),
+            ));
+        }
         for rejected in [
+            vec![wrong_owner],
             vec![resume("another", 2)],
             vec![resume(run_id, 1)],
             vec![resume(run_id, 3)],
@@ -290,7 +388,9 @@ pub(crate) mod tests {
             );
         }
         events.push(resume(run_id, 2));
-        events.push(reply("answer in B"));
+        events.push(original);
+        let answer = reply("answer in B");
+        events.extend([answer.clone(), answer]);
         events.push(finish);
         events.push(reply("outside"));
         let groups = segments(events, "main", "u-alice");
@@ -302,6 +402,67 @@ pub(crate) mod tests {
         );
         assert_eq!(groups[1].partition, b);
         assert_eq!(groups[1].tail(64), "assistant: answer in B");
+    }
+
+    #[test]
+    fn directory_memory_first_switch_preserves_distinct_messages_in_one_turn() {
+        let mut events = run(
+            "main__u-alice",
+            "switch to B",
+            WorkspaceEvidence::SessionDefault {
+                revision: 0,
+                path: None,
+            },
+        );
+        let finish = events.pop().unwrap();
+        let SessionEvent::RunFinished { ref run_id, .. } = finish else {
+            unreachable!()
+        };
+        let b = super::super::project_memory_id("main", Some("u-alice"), Path::new("/b"));
+        let marker = SessionEvent::RunStarted {
+            run_id: run_id.clone(),
+            at: 2,
+            project_root: Some("/b".into()),
+            workspace_evidence: Some(WorkspaceEvidence::SessionDirectory {
+                revision: 1,
+                cwd: "/b".into(),
+                project_root: "/b".into(),
+            }),
+            telecom_provenance:
+                crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::Legacy,
+            envelope: Some(RunEnvelopeSnapshot {
+                memory_partition: Some(b.clone()),
+                ..Default::default()
+            }),
+        };
+        let first = reply("one");
+        let mut second = first.clone();
+        if let SessionEvent::AssistantMessage {
+            ref mut content,
+            ref mut at,
+            ..
+        } = second
+        {
+            content.text = "two".into();
+            *at += 1;
+        }
+        events.extend([
+            marker.clone(),
+            first,
+            SessionEvent::RunFinished {
+                run_id: run_id.clone(),
+                at: 3,
+                outcome: RunOutcome::Errored,
+            },
+            marker,
+            second,
+            finish,
+        ]);
+        let groups = segments(events, "main", "u-alice");
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].tail(64), "user: switch to B");
+        assert_eq!(groups[1].partition, b);
+        assert_eq!(groups[1].tail(64), "assistant: one\nassistant: two");
     }
 
     #[test]

@@ -95,6 +95,26 @@ impl RunContextOccupancy {
 pub(crate) struct RunOutput {
     pub occupancy: std::sync::Mutex<Option<RunContextOccupancy>>,
     pub(super) mode: std::sync::OnceLock<super::turn_mode::ResolvedMode>,
+    pub(super) compaction: std::sync::OnceLock<CompactionTarget>,
+}
+
+#[derive(Clone)]
+pub(super) struct CompactionTarget {
+    pub partition: String,
+    pub scope: Option<crate::scope::ScopeAttribution>,
+}
+
+impl CompactionTarget {
+    pub(super) fn capture(agent: &str, project_scoped: bool) -> Self {
+        Self {
+            partition: crate::memory::project_scope::session_write_id(
+                agent,
+                project_scoped,
+                crate::projects::current_project_root().as_deref(),
+            ),
+            scope: crate::scope::current_scope(),
+        }
+    }
 }
 
 pub(super) fn run_meta_event(
@@ -1299,6 +1319,42 @@ mod stamp_run_meta_tests {
             model: Some("claude".into()),
             model_provider: Some("anthropic".into()),
         }
+    }
+
+    #[tokio::test]
+    async fn directory_memory_compaction_keeps_final_project_and_owner_across_spawn() {
+        use crate::projects::{with_run_directory, RunDirectory, SelectedDirectory};
+        use crate::scope::{with_scope, ScopeAttribution};
+
+        let owner = ScopeAttribution::personal("u-alice");
+        let selected = RunDirectory {
+            revision: 2,
+            selection: SelectedDirectory {
+                cwd: "/b/frontend".into(),
+                project_root: "/b".into(),
+            },
+        };
+        let target = with_scope(
+            Some(owner.clone()),
+            with_run_directory(
+                Some(selected.selection.cwd.clone()),
+                Some(selected),
+                async { CompactionTarget::capture("main", false) },
+            ),
+        )
+        .await;
+        let observed = tokio::spawn(with_scope(target.scope, async move {
+            assert!(crate::projects::current_directory().is_none());
+            (target.partition, crate::scope::current_scope())
+        }))
+        .await
+        .unwrap();
+        let expected = crate::memory::project_scope::project_memory_id(
+            "main",
+            Some("u-alice"),
+            std::path::Path::new("/b"),
+        );
+        assert_eq!(observed, (expected, Some(owner)));
     }
 
     #[test]
