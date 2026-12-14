@@ -1,10 +1,10 @@
-# Zahir 第七轮原版实测 / Staggered reads on the baseline
+# Zahir 第七轮错峰读取与候选复验 / Staggered discovery and candidate trials
 
-2026-12-14 · `codex/zahir-staggered-reads` · 设计审批前 / Before candidate approval
+2026-12-14 – 2026-12-15 · `codex/zahir-staggered-reads` · [设计 / Design](../specs/2026-12-14-zahir-staggered-reads-design.md) · [计划 / Plan](../plans/2026-12-14-zahir-staggered-reads.md)
 
-**保留现有原子发布。优先实验响应行装配。** 错峰使读者遇到不同提交，也减少了读者相互重叠的机会。同步全旧可复现，不能外推。目录竞争会拖慢少数请求，逐行树查询和响应装配则出现在全部千行请求。WebSocket 发送前另有一次完整 JSON 树构造。没有测量任何生产候选，没有已证明的加速。见[设计](../specs/2026-12-14-zahir-staggered-reads-design.md)。
+**保留原版。** 同步组 6,000 次全读到旧批。错峰组 6,000 次中 2,282 次读到新批。目录竞争集中在少数慢读，按计划时刻计算时，发起延迟会改变结论。直接拼响应行和替换枚举格式化都未通过双挂载、双尾初筛。完整描述符有消费者依赖。保留现有发布结构，未取得可重复的生产加速。
 
-**Keep atomic publication and test response assembly first.** Staggering changes which batch a reader sees and how often readers overlap. The simultaneous all-old result does not generalize. Some reads contend for the catalog. Every thousand-row read does tree lookups and prepares a response. WebSocket dispatch also builds another JSON tree. No production candidate or speedup has been measured. See the [design](../specs/2026-12-14-zahir-staggered-reads-design.md).
+**Keep the baseline.** All 6,000 simultaneous reads saw the old batch. Staggered reads saw the new batch 2,282 times in 6,000 requests. Catalog contention concentrated in the tail. Including launch delay changes the comparison. Neither direct row assembly nor enum formatting passed screening across both mounts and both tails. A consumer requires full descriptors. The publication structure stays unchanged. No repeatable production speedup was established.
 
 ## 边界与测量 / Scope and timing
 
@@ -260,10 +260,118 @@ The reference index records file-level ingestion, structure and digests. Key sou
 
 ## 决策和推翻条件 / Decision and falsification
 
-H1 仅在同步组成立。H2、H3 没有达到预注册的主导判据。H4 在稳定有效输入下成立。保留 A。B 在响应装配局部删除中间表示，先验证字节与真实双尾。C 的映射维护成本与 D 的消费者范围是停止条件。E 有重复分配证据，须单独测优化实服。预检复用、锁顺序和原子发布结构均未进入候选。当前未实施或撤回生产候选，生产、仓内测试和工具增删均为零。临时工具在独立证据目录。审批后才编写实施计划、提交可复用工具、更新参考文档和终审。没有跨平台、线上持续负载或生产优化实服的性能结论。
+H1 仅在同步组成立。H2、H3 没有达到预注册的主导判据。H4 在稳定有效输入下成立。保留 A。下一轮优先验证 E 在优化实服上复用已有 JSON 结果的净收益。它涉及公共分发出口，需要单独设计与批准。预检复用、锁顺序和原子发布结构不在本轮生产变更内。没有跨平台或线上持续负载的结论。
 
-H1 holds for simultaneous starts only. H2 and H3 fail the preregistered dominance tests. H4 holds for stable valid inputs. Keep A pending evidence. Test B locally first. Stop C or D if maintenance or consumers invalidate the premise. E needs its own optimized live comparison. No production, tracked test or tooling change at this stage. No candidate was implemented or withdrawn. The plan, reusable tooling, reference updates and final review follow approval. No cross-platform, sustained-production or optimized-live claim.
+H1 holds only for simultaneous starts. H2 and H3 miss the dominance criteria. H4 holds for stable valid inputs. Keep A. Next, test whether reusing the existing JSON result in E improves optimized live latency. The shared dispatch path needs separate design and approval. Preflight reuse, lock order and publication stayed unchanged. No cross-platform or sustained production claim.
 
 若真实到达记录、优化实服取锁区间和独立移窗实验共同满足 H2，可重开发布协调。若候选在固定批次比例后仍同时通过四个指标和相邻路径门禁，再改变 A 的选择。若额外计时使慢读分组发生明显漂移，重新测量更低扰动的读路径。若出现任何混合批次、少发通知或授权回归，立即停止相应候选。
 
 Reopen publication coordination if representative arrivals, optimized live intervals and independent window shifts jointly satisfy H2. Change the baseline decision only after all four primary gates and neighboring paths pass with stable batch composition. Reassess attribution if instrumentation shifts the slow cohort. Reject mixed batches, lost events or authorization regressions.
+
+## 审批后的对照 / Approved comparisons
+
+候选证据根目录为实验目录下的 `candidates/evidence/`。A、B、C 各导出 11,143 个源文件，叠加探针后各 11,145 个。每个版本的普通版与诊断版均核对生产差异、可逆叠加层、编译参数与二进制散列。A 无差异，B 仅改 Gateway 行装配（+22/−32），C 仅改同文件的枚举转换（+31/−3）。B、C 都从 A 单独生成，撤回后仅在证据目录保留。没有增加依赖、服务状态或生产代码。
+
+The candidate evidence root is `candidates/evidence/` in the lab. Each of A, B and C had 11,143 source files and 11,145 after overlays. Each plain and diagnostic build passed source, overlay reversal, argument and hash checks. B assembled final rows (+22/−32). C replaced Debug formatting (+31/−3). Each independent diff changed only the Gateway handler. Both were withdrawn and kept as evidence. Production code, dependencies and runtime state are unchanged.
+
+### 配对判定 / Paired decisions
+
+主测沿用原版校准 T 与种子。每种挂载 A/A、A/B、A/C 各 5 对进程，奇偶轮交换顺序。每进程预热 5 轮，再测 100 轮、300 次读。每对取候选分位数除以对照分位数。±1% 内平。表中给出胜/平/负、中位比和 10,000 次按进程对重采样的 95% 区间。五对区间分辨率低。各半列对每进程的新旧批各赋 50% 权重，全部请求保留。主测四项均须至少胜 4 对。B、C 均未达到，按约定停止，未进行 20 对正式或 5 对复测。
+
+Each mount used five alternating process pairs per comparison, five warmups and 100 measured rounds of three reads per process. The numerator is the candidate quantile. Ties include ±1%. Intervals resample whole pairs 10,000 times and have limited resolution with five pairs. Equal weighting keeps every observation and gives each batch half the mass within a process. Both candidates failed the four-of-five screen on at least one primary tail. Neither advanced to 20 formal pairs or five repeat pairs.
+
+| 方案 / Arm | 挂载 / Mount | 尾 / Tail | 胜平负 W/T/L | 中位比与区间 / Ratio [95% CI] | 各半 W/T/L | 各半比 / Balanced |
+|---|---|---|---|---|---|---|
+| B | default | p95 | 3/0/2 | 0.9832 [0.8358, 1.0429] | 4/0/1 | 0.9382 |
+| B | default | p99 | 5/0/0 | 0.8632 [0.7703, 0.9578] | 3/0/2 | 0.9394 |
+| B | extra | p95 | 3/0/2 | 0.9818 [0.8143, 1.1358] | 2/1/2 | 1.0099 |
+| B | extra | p99 | 3/0/2 | 0.8899 [0.8452, 1.1610] | 4/0/1 | 0.9297 |
+| C | default | p95 | 3/0/2 | 0.9490 [0.8517, 1.0950] | 4/0/1 | 0.8747 |
+| C | default | p99 | 4/0/1 | 0.8734 [0.6614, 1.1391] | 4/0/1 | 0.8688 |
+| C | extra | p95 | 2/1/2 | 0.9965 [0.8852, 1.0641] | 2/0/3 | 1.0398 |
+| C | extra | p99 | 2/0/3 | 1.0375 [0.9249, 1.4439] | 1/1/3 | 1.1294 |
+
+本批 A/A 的噪声下限取 5% 和配对相对差绝对值中位数的较大值。默认 7.272% / 5.246%，额外 5% / 5%。与冻结下限取高再乘二，正式门槛约 14.54% / 10.49% 和 19.68% / 33.03%。初筛结论不依赖这些四舍五入值。
+
+A/A noise uses the larger of 5% and median absolute relative deviation. The new floors were 7.272% / 5.246% and 5% / 5%. The formal bounds take twice the higher of frozen and current floors. Screening uses win counts independently of rounding.
+
+### 合并明细 / Pooled observations
+
+每行 1,500 次读，时间均为 ms，按 p50 / p95 / p99 排列。两次 A 来自各自的交替进程。超过计划 1 ms 计入积压。合并分位数只描述请求分布。配对结论见上表。
+
+Each row covers 1,500 reads. Times are p50 / p95 / p99 in ms. Each A belongs to the indicated comparison. Late means launch lag over 1 ms. The pooled distribution is descriptive. Decisions use process pairs above.
+
+| 对照 / Trial | 挂载 / Mount | 版本 / Side | 旧 / 新 Old / new | 积压 / Late | 实际发起 / Actual | 计划起点 / Planned | 写入 / Write |
+|---|---|---|---|---|---|---|---|
+| B | default | A | 1028 / 472 | 1242 | 2.273 / 3.535 / 4.854 | 8.642 / 12.627 / 13.916 | 125.510 / 140.765 / 156.691 |
+| B | default | B | 1089 / 411 | 1238 | 2.304 / 3.306 / 4.329 | 8.207 / 12.670 / 13.431 | 126.667 / 141.952 / 152.404 |
+| B | extra | A | 1055 / 445 | 1216 | 2.333 / 3.377 / 4.601 | 8.212 / 12.719 / 13.435 | 126.929 / 141.632 / 150.456 |
+| B | extra | B | 1052 / 448 | 1249 | 2.353 / 3.283 / 4.494 | 8.787 / 12.689 / 13.655 | 126.447 / 139.487 / 152.539 |
+| C | default | A | 1116 / 384 | 1233 | 2.263 / 3.198 / 4.707 | 9.395 / 12.626 / 14.142 | 128.015 / 146.846 / 155.219 |
+| C | default | C | 1099 / 401 | 1238 | 2.229 / 2.999 / 4.019 | 9.166 / 12.548 / 13.310 | 128.093 / 145.011 / 154.762 |
+| C | extra | A | 1095 / 405 | 1237 | 2.290 / 3.120 / 4.213 | 9.603 / 12.689 / 13.859 | 128.086 / 144.296 / 154.900 |
+| C | extra | C | 1076 / 424 | 1228 | 2.270 / 3.049 / 4.562 | 8.504 / 12.619 / 13.870 | 127.414 / 139.793 / 150.524 |
+
+B 的默认 p99 自然构成胜 5 对，固定构成后胜 3 对。默认读 CPU p95 的配对比中位数为 1.0528。额外同步 p99 在单独对照进程由 4.779 到 5.917。C 的额外错峰 p99 中位比为 1.0375，固定构成后为 1.1294。单进程对照只用于检查，不推断稳定退化。独立诊断下，默认响应准备至装配结束的中位数 A/B/C 分别 1.334/1.292/1.295，编码 0.484/0.532/0.485。B 把部分工作移入逐行构造，使用共同外边界。C 仍要构造持有字符串。不能用局部差额推算整条请求收益。
+
+B won all five default p99 pairs under the natural mix and three under equal weighting. Its median default p95 CPU ratio was 1.0528. One extra-mount sync control went from 4.779 to 5.917 at p99. C had an extra-mount p99 ratio of 1.0375 naturally and 1.1294 balanced. Single control processes cannot establish stable regressions. In separate diagnostic processes, default preparation through assembly medians were 1.334/1.292/1.295 for A/B/C and encoding medians were 0.484/0.532/0.485. The common assembly boundary captures work moved into B's loop. C still owns each string. Local differences do not establish end-to-end savings.
+
+### 正确性、复跑和审阅 / Correctness, replay and review
+
+B、C 的 8 个序列化夹具各 1,711 字节，与独立 A 完全一致。空集、special、status、owned、混合行和错误信封含合成数据。错误信封只核对协议字节与未变的错误分支，未强制候选实服出现每种发布错误。实际挂载测试另对比 4 种查询 × 2 种角色 × 2 种可见范围。B 通过 24 项，C 通过 25 项及 17 项策略测试。两组各 6 个默认忽略的计量入口在最终 A 单跑。枚举覆盖 12 种 kind 和 5 种 lifetime。`Ui` 改成 `UI` 后断言失败。行序、缺 schema 和改 cursor 均能被字节比较区分。
+
+Eight serialization fixtures produced 1,711 bytes per arm, identical to A. The error envelope checks serialization and the unchanged branch. Candidate live servers were not forced through every publication failure. Mounted tests compare four queries across two roles and two visibility settings. B passed 24 tests. C passed 25 plus 17 policy tests. Six ignored measurements run separately on A. All 12 kinds and five lifetimes matched Debug. Changing Ui to UI failed. Reordering, deleting schema or changing cursor altered the bytes.
+
+D 的 `consumer-mutation.patch` 只在测试中把发现行的 `metadata.surface` 从 None 改成 Some。固定 A 的 `projected_config_conflict_keeps_the_previous_routes_and_catalogue` 通过。变异触发 `src/search/handle.rs:1264` 的等值断言，退出 101，左右仅该字段不同。恢复后再次通过。按消费者门禁停止，未创建 D 生产差异。E 仅有原版诊断，未获独立实施批准。
+
+D changed only a non-wire surface field in the test return value. The pinned consumer passed. The mutant failed the existing descriptor equality assertion at the stated location with exit 101. The restored test passed. This stops D before a production diff. E has baseline diagnostics only and awaits separate approval.
+
+B 首次定向测试退出 101，旧测试依赖父模块导入的类型，新增差分测试还移动了循环使用的 role。仅在测试层显式导入、适配行并克隆 role。初次 C 和 D 原版命令共用 Cargo 目录，均退出 0 但缺编译来源，C 还缺专属拼写测试。两份记录作废。以独立 C 目标目录和固定 A 复核，新增检查能拒绝原始 C 日志。构建时发生换出，后续仅串行调度本任务编译。正式计时前重新验证六个产物。无测量进程与构建并行。
+
+The first B test build exited 101 on inherited imports and a moved role. Test adapters preserve the protocol oracle. The first C and original D commands shared a target and exited successfully without rebuilding. C lacked its spelling witness. Discard both. A dedicated C target and pinned A replaced them. The new gate rejects the cached C log. Swap during compilation led to serialized local builds. All six artifacts were rechecked before timing.
+
+审阅 `2229aa27` 的五项处置。保留自然样本并同时比较等权结果，拒绝按版本删样。新增阶段合取、对照与排除记录，缺少相邻范围证据不能判合格。D 因消费者反例停止。RSS 为进程峰值，配对取峰值比的中位数，池化分位数仅描述分布。保留原有较宽的编译器和链接器监测，本轮无命中。78 个独立进程覆盖 20,880 条正式读，含 16,301 条积压，5,464 条新批，零漏发、失败或超时，RSS 峰值 66,535,424 至 90,112,000 字节。详见 `extras/{process-health,windows,cohorts}.tsv` 及 `replay-1/` 各表。所有四组首轮有效。合成到达偏差明显，不能解释为线上分布。
+
+Review 2229aa27 led to paired natural and equal-weight reporting without sample selection, combined stage checks, controls and an exclusion ledger. Missing adjacent evidence cannot qualify an arm. The D witness stops that arm. RSS ratios compare process peaks. Pooled quantiles are descriptive. The original broader build monitor saw no compiler or linker. Across 78 processes, 20,880 measured reads included 16,301 late starts and 5,464 new batches. No missed, failed or timed-out reads. Process peaks ranged from 66,535,424 to 90,112,000 bytes. All four blocks passed on the first attempt. The synthetic schedule has substantial launch lag.
+
+实验目录内复跑下列命令，保留每次独立输出。初次测量命令、运行顺序与退出状态在 `run.json` 和同名进程 JSON 中。二进制和生成参数分别由 `hash-*.log` 和 `*-rustc.json` 标识。测试适配层不进入普通或诊断测量。历史源、已归档可执行文件和本机依赖保留在原路径。重采时需另建输出目录，保持归档只读。
+
+Run from the lab on this host. Each replay gets a new directory. Run manifests and per-process JSON preserve order, command and exit. Binary digests and compiler records are separate. Test adapters never enter timed binaries. Keep the archives read-only and collect any new data in fresh directories.
+
+```bash
+source ./candidates/env.sh
+cd "$P"
+export PYTHONPATH="$Z:$L"
+run=$(mktemp -d "$P/recheck.XXXXXXXX")
+python3 -B "$Z/test_gate.py" "$E"
+python3 -B identity.py built A B C
+python3 -B "$Z/decision.py" "$E" "$L/evidence/tables-2/pairs.tsv" "$run/replay"
+diff -ru "$E/replay-1" "$run/replay"
+python3 -B additional.py "$run/extras"
+diff -ru "$E/extras" "$run/extras"
+python3 -B check_report.py "$run/replay" check
+```
+
+## 最终复核 / Final verification
+
+保留 A 后，使用独立临时目录复跑 Core lib。8 线程、128 MiB 栈用时 159.50 秒，默认线程和栈用时 127.47 秒，均为 22,102 通过、0 失败、45 忽略。macOS 两次各 70 项通过。`final-hashes.log`、`hash-after-final8.log` 和原版 SHA-256 完全一致。定向范围仍为 346 通过、12 忽略，12 项单跑均通过。Capability 扩展范围 454 通过、1 忽略。六个忽略的计量入口、单独受控交错及投影示例 8 项均通过。原版与最终版都没有复现历史安装事件超时。
+
+The retained A passed both Core lib configurations with 22,102 passes, no failures and 45 ignored in 159.50 and 127.47 seconds. Both macOS checks passed 70. Both executables match the pinned baseline. Focused runs passed 346, plus all 12 ignored cases separately. The overlapping capability suite passed 454 with one ignored. All six measurement probes, controlled discovery and eight projection example tests passed. The prior install event timeout did not recur.
+
+复核入口为实验目录的 `candidates/verify.sh`，使用同机已封存的依赖、二进制和数据。先运行 `python3 -B seal7.py check` 和 `python3 -B candidates/seal.py check` 校验两份清单，再运行 `bash candidates/verify.sh`。回放生成新目录，逐字节比较基线 26 张表及候选表，另核对报告关键行。原始 Channel 计数断言必须按预期失败，事后表另行验证。分支上的 `scripts/zahir_staggered/` 保存原版探针生成、逐读校验与配对统计。真实进程驱动、诊断补测及编译导出在同机实验目录，单独拉取分支无法恢复全部本地实测资料。
+
+From the lab directory verify both manifests with the two Python commands above, then run the shell verifier. Fresh output must match 26 baseline tables and the candidate results. Check key report rows too. The original Channel count assertion must fail as recorded. Its exploratory tables have a separate replay. The branch includes probe generation, read validation and pair analysis. Reproducing the complete experiments also requires the local lab, its process drivers, diagnostic scripts, compiler exports and archived inputs.
+
+最终 Gateway 千后端更新、发布、Channel 四种规模、Webhook 替换、飞书本地往返、授权、网络启停与绑定均退出 0。额外旧入口 `qa/gateway_network_access.py:159` 仍退出 1，预期 `restart_required`，实际 `applied`，和原版两次相同。未改该断言。Clippy 退出 0，lib test 保留 113 条警告。fmt、两项接线审计、七份独立补丁检查、52 项既有 Python 测试、29 项历史自测及 80 张历史表比对均通过。
+
+All eight final live suites passed. The extra legacy script exited 1 on the same restart expectation as both baseline runs. Clippy exited 0 with 113 test-target warnings. Formatting, both wiring audits, seven patch checks, 52 existing Python tests, 29 archived tests and 80 historical table comparisons passed.
+
+### 逐次记录 Channel 重试 / Channel retry history
+
+在已封存的诊断服务器副本上独立叠加 `candidates/evidence/cycle.patch`。仅记录计数、时刻、目录版本和合成实例存在性。保留原先的单提交假设失败。新增反例先复现首次映射版本丢失，补记每次映射关联的确认序号后通过。`cycle-freeze.sha256` 固定采集与原始回放。首版回放退出 1，`unmatched event`。最后一次回复后另有三次提交。修订版 `cycle2.py` 对三次都验证写区、版本连续和实例持续不存在，单列 93→96。原始日志未改。回放前在 `candidates` 目录加载 `env.sh` 后执行 `cd "$P" && PYTHONPATH="$L" python3 -B cycle2.py replay`。
+
+An independent diagnostic copy added numbered map attempts and presence of the synthetic instance. The old single-commit assumption remains falsified. A test reproduced lost first-map history before the change. The initial replay failed on three further commits after the last response. A separate post hoc checker validates their intervals, contiguous revisions 93 through 96 and absence of the instance. It reuses the unmodified capture. See the command above.
+
+服务进程 36822 的 70 次操作含 10 次预热，期间 82 次提交。正式 30 次新增中 20 次只见一次提交，10 次先出现实例再见一次仍存在的提交。30 次删除中 28 次只有一次提交，2 次先保持存在再消失。每次操作恰有一次存在性切换。其他提交的来源未知。变更期间 Channel 与全量各 60 读，分别 13、14 次二次确认。全量请求 300133 两次映射版本为 88、90，实例由无到有，返回后者。其余二次确认都只映射一次。写后两组各 60 次均只确认一次。Search 共 120 次均一次映射、无确认。补测只解释机制，不并入主测。
+
+PID 36822 recorded 82 commits across 70 operations including ten warmups. In measured windows 10 of 30 creations and two of 30 deletions had an additional commit with the instance present on both sides. Every operation changed presence once. The extra commits cannot be assigned to a writer. During changes 13 of 60 Channel and 14 of 60 full reads confirmed twice. Only full request 300133 mapped twice, at revisions 88 and 90. It returned the latter with the instance present. All 120 post-write Channel and full reads confirmed once. Each of 120 Search reads mapped once without confirmation. This supplement contributes no primary timing samples.
