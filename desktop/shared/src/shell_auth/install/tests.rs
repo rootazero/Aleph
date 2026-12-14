@@ -49,6 +49,7 @@ struct Fixture {
     busy: bool,
     loses_start_reply: bool,
     unsettled: bool,
+    settled_until: Cell<Option<Instant>>,
     steps: RefCell<Vec<Step>>,
 }
 
@@ -104,6 +105,7 @@ impl Fixture {
             busy: false,
             loses_start_reply: false,
             unsettled: false,
+            settled_until: Cell::new(None),
             steps: RefCell::new(Vec::new()),
         }
     }
@@ -267,7 +269,8 @@ impl LockedInstall for Lock<'_> {
         Ok(())
     }
 
-    fn settle(&mut self, _: Instant) -> Result<(), InstallFailure> {
+    fn settle(&mut self, deadline: Instant) -> Result<(), InstallFailure> {
+        self.0.settled_until.set(Some(deadline));
         assert!(self.0.lock.get() && !self.0.guard.get());
         self.0.step(Step::Settle);
         if self.0.unsettled {
@@ -306,6 +309,25 @@ fn run(fixture: &Fixture, before_release: impl FnOnce()) -> NativeStatus {
             })
         }
     }
+}
+
+#[test]
+fn installation_preserves_the_earlier_core_release_deadline() {
+    let fixture = Fixture::new();
+    let ControlFlow::Continue((mut release, waiting)) = fixture.execution().prepare() else {
+        panic!("expected consent");
+    };
+    let deadline = Instant::now() + Duration::from_secs(1);
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            while !release.is_waiting() && Instant::now() < deadline {
+                thread::yield_now();
+            }
+            assert!(release.try_release_before(deadline));
+        });
+        assert_eq!(waiting.run(), NativeStatus::Verified);
+    });
+    assert_eq!(fixture.settled_until.get(), Some(deadline));
 }
 
 #[test]
