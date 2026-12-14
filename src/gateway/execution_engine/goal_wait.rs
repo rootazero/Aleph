@@ -519,16 +519,14 @@ impl GoalWakeService {
         };
         // `origin` is the goal CREATOR's telecom origin, resolved atomically
         // with the claim (see `claim_and_spawn`), never re-read here.
-        let policy_meta = rehydrate_owner_scope(goal, wake_identity(&agent, &key).await);
-        // Rebuild the wake run in the project the last claiming run recorded
-        // (the post-run hook writes it into the goal row); `None` falls back
-        // to the agent workspace exactly as before.
-        let workspace = goal.workspace.as_ref().map(|root| {
-            crate::sandbox::context::ExecWorkspace::restore_directory(
-                root.into(),
-                goal.workspace_evidence.as_ref(),
-            )
-        });
+        let mut policy_meta = rehydrate_owner_scope(goal, wake_identity(&agent, &key).await);
+        let workspace = match restore_goal_workspace(goal, &mut policy_meta) {
+            Ok(workspace) => workspace,
+            Err(reason) => {
+                warn!(session = %session, %reason, "goal wake: inconsistent workspace evidence");
+                return;
+            }
+        };
         // `agent` above is still live right now, but the closure sleeps
         // `delay_ms` before firing — the same agent-deletion race
         // `spawn_continuation_run` guards against elsewhere. Hand it the
@@ -641,6 +639,29 @@ fn rehydrate_owner_scope(
     policy_meta
 }
 
+/// Restore the frozen binding before scheduling. The normal continuation
+/// gate rechecks the actor and resolves the directory again after the delay.
+fn restore_goal_workspace(
+    goal: &Goal,
+    policy: &mut HashMap<String, String>,
+) -> Result<Option<crate::sandbox::context::ExecWorkspace>, &'static str> {
+    let evidence = goal.workspace_evidence.as_ref();
+    if let Some(evidence) = evidence {
+        if let Some(binding) = evidence.directory_binding() {
+            if evidence.verified_path()? != goal.workspace.as_deref() {
+                return Err("goal path disagrees with session directory");
+            }
+            policy.insert(
+                crate::projects::DIRECTORY_KEY.into(),
+                serde_json::to_string(&binding).map_err(|_| "invalid session directory")?,
+            );
+        }
+    }
+    Ok(goal.workspace.as_ref().map(|root| {
+        crate::sandbox::context::ExecWorkspace::restore_directory(root.into(), evidence)
+    }))
+}
+
 /// Fail-closed identity for a wake run with no completing run to inherit from.
 /// With an origin route: the shared `system_continuation_identity` stamp —
 /// `guest` role floor PLUS the channel's `tool_permissions` DENY layer (so a
@@ -666,6 +687,115 @@ async fn wake_identity(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn directory_goal_timer_reopens_the_claimed_project_and_rechecks_access() {
+        use crate::gateway::busy_queue::verify_directory_replay;
+        use crate::gateway::execution_engine::{
+            continuation_request, helpers::assert_selected_run,
+        };
+        use crate::gateway::session_store::types::SessionMetadata;
+        use crate::goal::{BoundClaim, GoalStore, PursuitMode};
+        use crate::projects::{resolve_directory, DirectoryBinding};
+        use crate::sandbox::context::ExecWorkspace;
+        use crate::session::events::WorkspaceEvidence;
+
+        let temp = tempfile::tempdir().unwrap();
+        let db = temp.path().join("goals.db");
+        let root = temp.path().canonicalize().unwrap();
+        let cwd = root.join("src");
+        std::fs::create_dir(&cwd).unwrap();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let binding = DirectoryBinding {
+            revision: 9,
+            selection: Some(resolve_directory(&cwd).unwrap()),
+        };
+        let workspace = ExecWorkspace::Directory(cwd.clone());
+        let key = SessionKey::main("wake");
+        let goal = Goal::new(&key.to_key_string(), "resume", 0, 1_000)
+            .with_pursuit(PursuitMode::Active { max_iterations: 5 })
+            .with_wait_until(61_000, None, 1_000);
+        let store = GoalStore::open(&db).unwrap();
+        store.put_without_origin(&goal).unwrap();
+        assert!(matches!(
+            store
+                .try_claim_continuation_in_directory(
+                    &goal,
+                    None,
+                    1_000,
+                    false,
+                    Some(&workspace),
+                    Some(&binding),
+                )
+                .unwrap(),
+            BoundClaim::Claimed {
+                decision: ContinuationDecision::Fire {
+                    wake_ms: 61_000,
+                    ..
+                },
+                ..
+            }
+        ));
+        // A later turn cannot rebind a parked timer across a restart.
+        let reset = DirectoryBinding {
+            revision: 10,
+            selection: None,
+        };
+        store
+            .try_claim_continuation_in_directory(&goal, None, 2_000, false, None, Some(&reset))
+            .unwrap();
+        drop(store);
+        let store = GoalStore::open(&db).unwrap();
+        let saved = store.get(&goal.session_id).unwrap().unwrap();
+        assert_eq!(
+            saved.workspace_evidence,
+            Some(WorkspaceEvidence::SessionDirectory {
+                revision: 9,
+                cwd: cwd.to_str().unwrap().into(),
+                project_root: root.to_str().unwrap().into(),
+            })
+        );
+        let mut inconsistent = saved.clone();
+        inconsistent.workspace = Some(root.to_string_lossy().into_owned());
+        assert!(restore_goal_workspace(&inconsistent, &mut HashMap::new()).is_err());
+        let mut policy = rehydrate_owner_scope(&saved, HashMap::new());
+        let restored = restore_goal_workspace(&saved, &mut policy).unwrap();
+        let request = continuation_request(&key, "continue".into(), policy, restored, None);
+        assert_selected_run(&request, &binding).await;
+        let row = SessionMetadata::default();
+        let check = |granted| {
+            verify_directory_replay(
+                &request.metadata,
+                request.workspace_path(),
+                &key,
+                Some(&row),
+                granted,
+                false,
+            )
+        };
+        assert!(check(true).is_ok());
+        assert!(check(false).is_err());
+        std::fs::remove_dir(&cwd).unwrap();
+        assert!(check(true).is_err());
+
+        // An explicit reset on a fresh claim clears the old path, retaining its own revision.
+        store
+            .confirm_fire(&goal.session_id, 61_000, 61_000)
+            .unwrap();
+        store
+            .try_claim_continuation_in_directory(&saved, None, 62_000, false, None, Some(&reset))
+            .unwrap();
+        let cleared = store.get(&goal.session_id).unwrap().unwrap();
+        let mut policy = HashMap::new();
+        assert!(restore_goal_workspace(&cleared, &mut policy)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            crate::gateway::busy_queue::directory_binding(&policy).unwrap(),
+            Some(reset)
+        );
+    }
 
     fn owned_goal() -> Goal {
         let attr = crate::scope::ScopeAttribution::personal("u-alice");
