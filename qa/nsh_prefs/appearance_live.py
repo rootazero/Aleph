@@ -140,7 +140,12 @@ async def exercise(server, tui, out, home, port, rpc, process, calls, web_dir):
             await asyncio.to_thread(wait_for, lambda: json.loads(terminal.read_text())['theme'] == 'amber')
             assert process.poll() is None and not calls
             wait_state(rpc, 'disabled')
-            print(json.dumps(dict(migration=True, restarted=True, local_cross_edit=True, denied_after_close=True,
+            submit('/quit')
+            await asyncio.to_thread(wait_for, lambda: mux('display-message', '-p', '#{pane_dead}').strip() == '1')
+            exit_code = mux('display-message', '-p', '#{pane_dead_status}').strip()
+            assert exit_code == '0', exit_code
+            print(json.dumps(dict(tui_exit=int(exit_code), migration=True, restarted=True,
+                                  local_cross_edit=True, denied_after_close=True,
                                   unverified_denied=True, live_theme_sync=True,
                                   ipc_after_network_off=True, provider_calls=len(calls))))
         finally:

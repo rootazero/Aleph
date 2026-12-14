@@ -83,6 +83,8 @@ NSH 0.8.0 的 macOS 发布包已包含嵌入式 `AppView` 内联挂载修复。A
 
 「设置 → 外观」和单行 `/config` 都能设置 Panel 界面字体、字号与主题。字体和字号默认分别跟随系统。字号可选 6–72 整数点或原有五档缩放。固定点数以聊天正文为基准，标题和小字保留比例。明确指定的等宽字体及内嵌终端设置保持独立。字体缺失或宿主无法验证时，查看界面中的应用状态。 / Settings → Appearance and single-line `/config` commands set the Panel family, size and theme. Family and size inherit separately. Choose 6–72 whole points or a scale preset. Points refer to chat body text, with proportional titles and captions. Explicit monospace styles and embedded terminal settings stay independent. Check the reported status for missing or unverified fonts.
 
+Linux 使用 GTK 选中的 Pango 字体及其 Fontconfig 家族别名判断可用性。Windows 查询 DirectWrite 系统字体集合。macOS 当前显示 `unverified`。家族可用不保证每个字形都来自该字体。 / Linux checks the selected Pango face and its Fontconfig family aliases. Windows queries the DirectWrite system collection. macOS currently reports `unverified`. Individual glyphs may still use fallback fonts.
+
 ```text
 /config
 /config font desktop family "Noto Sans CJK SC"
