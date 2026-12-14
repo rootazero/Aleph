@@ -23,6 +23,9 @@ export function DirectoryStatus(props: {
       <Text class="text-xs text-muted-foreground">{props.draftPath ? label("Core 主机 · 首发时验证", "Core host · checked on send") : label("Core 主机", "Core host")}</Text>
       <Text class="flex-1 truncate text-xs text-foreground" accessibilityLabel={path()}>{path()}</Text>
     </View>}</If>
+    <If when={props.state.recentsFailed()}>
+      <PanelStatus message={label("已切换目录，但未能保存到最近项目。", "Folder switched. Could not save it to recent projects.")} />
+    </If>
     <If when={current()?.state === "restricted"}>
       <PanelStatus error message={label("目录访问受限", "Directory access restricted")} />
     </If>

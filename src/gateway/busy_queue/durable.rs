@@ -1017,6 +1017,19 @@ mod tests {
         };
         let mut first = draft("first", 7, Some("/repo/a"));
         let _first = register_panel_draft(&mut first, "alice".into(), 3, false).unwrap();
+        let pending = |user, authorized| {
+            super::super::pending_for_issuer(&session.to_key_string(), Some(user), authorized)
+                .into_iter()
+                .find(|row| row.run_id == "first")
+                .unwrap()
+                .directory
+        };
+        assert_eq!(
+            pending("alice", true).unwrap().cwd.as_deref(),
+            Some("/repo/a")
+        );
+        assert!(pending("alice", false).is_none());
+        assert!(pending("bob", true).is_none());
         for (revision, cwd) in [(8, Some("/repo/a")), (7, Some("/repo/b")), (9, None)] {
             let mut next = draft("next", revision, cwd);
             assert!(register_panel_draft(&mut next, "alice".into(), 3, true).is_err());

@@ -76,6 +76,28 @@ async fn directory_cas_legacy_and_shared_commit_once_and_failed_cas_is_silent() 
 }
 
 #[test]
+fn directory_cas_recent_failure_only_announces_the_committed_revision() {
+    let bus = GatewayEventBus::new();
+    let mut events = bus.subscribe();
+    let tmp = tempfile::tempdir().unwrap();
+    let key = SessionKey::main("recent-failure");
+    register_recent(
+        &tmp.path().join("missing"),
+        None,
+        Some(&bus),
+        &key.to_key_string(),
+        9,
+    );
+    let event: Value = serde_json::from_str(&events.try_recv().unwrap()).unwrap();
+    assert_eq!(event["topic"], "sessions.directory.changed");
+    assert_eq!(
+        event["data"],
+        json!({"session_key":key.to_key_string(),"revision":9,"recents_failed":true})
+    );
+    assert!(events.try_recv().is_err());
+}
+
+#[test]
 fn directory_cas_failed_commit_and_reread_report_created_directory_without_path() {
     let response = unreadable_after_commit(Some(json!(1)), true);
     let error = response.error.unwrap();

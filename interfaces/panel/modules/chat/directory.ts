@@ -40,6 +40,7 @@ const errors: Record<string, [string, string]> = {
 export function createSessionDirectory(sdk: PanelSdk, session: () => string | null, draft: Signal<string>, chinese: () => boolean) {
   const snapshot = signal<Directory | null>(null);
   const correction = signal<Correction | null>(null);
+  const registrationFailure = signal<number | null>(null);
   const pendingRead = signal<number | null>(null);
   const changing = signal(false);
   const busy = computed(() => pendingRead() !== null || changing());
@@ -108,6 +109,7 @@ export function createSessionDirectory(sdk: PanelSdk, session: () => string | nu
     const active = key();
     ++generation;
     minimumRevision = 0;
+    registrationFailure.set(null);
     snapshot.set(null);
     correction.set(null);
     pendingRead.set(null);
@@ -115,12 +117,15 @@ export function createSessionDirectory(sdk: PanelSdk, session: () => string | nu
     if (active) void request({ action: "inspect" }, undefined, true);
   });
   cleanup(sdk.on("sessions.directory.changed", ({ data }) => {
-    const update = data as { session_key?: string; revision?: number } | null;
+    const update = data as { session_key?: string; revision?: number; recents_failed?: boolean } | null;
     if (!update?.session_key || update.session_key !== key() || typeof update.revision !== "number" ||
-      !Number.isSafeInteger(update.revision) || update.revision <= minimumRevision) return;
+      !Number.isSafeInteger(update.revision) || update.revision < minimumRevision) return;
+    if (update.recents_failed) registrationFailure.set(update.revision);
+    if (update.revision === minimumRevision) return;
     minimumRevision = update.revision;
     correction.set(null);
     void request({ action: "inspect" }, undefined, true);
   }));
-  return { snapshot, busy, correction, request, guardSubmission };
+  const recentsFailed = () => snapshot()?.state === "selected" && registrationFailure() === snapshot()?.revision;
+  return { snapshot, busy, correction, recentsFailed, request, guardSubmission };
 }

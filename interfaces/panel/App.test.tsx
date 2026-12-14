@@ -14812,7 +14812,7 @@ test("desktop Chat creates a roster team from the sidebar and reuses the key aft
 test("desktop composer force insert keeps the draft on a stale target", async () => {
   const { handlers } = chatGateway({
     "chat.history": () => ({ session_key: "s-1", queue_controls: true, active_run: "observed",
-      pending: [{ run_id: "waiting", ahead: 0, owned: true, message: "Existing follow-up" }],
+      pending: [{ run_id: "waiting", ahead: 0, owned: true, message: "Existing follow-up", directory: { state: "selected", cwd: "/work/queued-A", revision: 3 } }],
       messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
     "chat.send": () => new FixtureRefusal("The run has changed. Try again.", -32004),
   });
@@ -14822,6 +14822,7 @@ test("desktop composer force insert keeps the draft on a stale target", async ()
   await app.waitFor("The run has changed. Try again.");
   expect(app.value("label:Message")).toBe("Retain my draft");
   expect(app.shows("Existing follow-up")).toBe(true);
+  expect(app.shows("Queued in /work/queued-A")).toBe(true);
   expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-1", message: "Retain my draft",
     queue_mode: "force_insert", interrupt_run_id: "observed" });
   expect(rpcParams(app, "chat.abort")).toEqual([]);
@@ -15333,6 +15334,16 @@ test("desktop composer directory ignores late inspections and refreshes only the
   }
   expect(app.shows("/work/3")).toBe(true);
   expect(app.shows("/work/2")).toBe(false);
+  const failedRegistration = (revision: number) => app.host.send("aleph.event", {
+    topic: "sessions.directory.changed", data: { session_key: "s-1", revision, recents_failed: true },
+  });
+  const warning = "Folder switched. Could not save it to recent projects.";
+  await failedRegistration(2);
+  expect(app.shows(warning)).toBe(false);
+  await failedRegistration(3);
+  expect(app.shows(warning)).toBe(true);
+  expect(app.shows("/work/3")).toBe(true);
+  expect(reads).toBe(3);
 });
 
 test("desktop composer directory hides the old path and holds the draft until the latest refresh", async () => {

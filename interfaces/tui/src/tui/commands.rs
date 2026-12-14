@@ -3576,6 +3576,11 @@ mod tests {
                 "sessions.directory.changed",
                 json!({"session_key":"s", "revision":2}),
             );
+            s.handle_topic_event(
+                "sessions.directory.changed",
+                json!({"session_key":"s", "revision":2, "recents_failed":true}),
+            );
+            assert!(notices(&s).join("\n").contains("recent projects"));
             cwd(&mut s, &h, "--create").await;
             s.switch_session("other");
             cwd(&mut s, &h, "").await;

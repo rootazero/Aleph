@@ -74,6 +74,10 @@ impl Directory {
         self.confirmation = None;
     }
 
+    pub fn registration_failed(&self, revision: Option<u64>) -> bool {
+        revision.is_some() && revision == self.revision
+    }
+
     pub fn catalog_revision(&self) -> Option<u64> {
         match self.view {
             View::Ready(_) => self.revision,

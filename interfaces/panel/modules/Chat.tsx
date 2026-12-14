@@ -55,7 +55,13 @@ const HISTORY_LIMIT = 200;
 const COMMIT_REREAD_MS = 350;
 const DETAIL_RUN_LIMIT = 12;
 
-type QueuedFollowUp = { run_id: string; ahead: number; owned?: boolean; message?: string };
+type QueuedFollowUp = {
+  run_id: string;
+  ahead: number;
+  owned?: boolean;
+  message?: string;
+  directory?: { state: "selected" | "default"; cwd?: string; revision: number };
+};
 type RecoverableDraft = { run_id: string; recovery_id: string; byte_len: number };
 type QueueAction = "edit" | "remove";
 type QueueMode = "queue" | "force_insert";
@@ -2439,6 +2445,11 @@ export function Chat(props: {
                 <Text class="min-w-0 flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>
                   {entry().message || (chinese() ? "仅附件" : "Attachments only")}
                 </Text>
+                <If when={entry().directory}>{(origin) =>
+                  <Text class="max-w-48 truncate text-xs text-muted-foreground" accessibilityLabel={origin().cwd}>
+                    {chinese() ? `提交目录 · ${origin().cwd ?? "智能体默认目录"}` : `Queued in ${origin().cwd ?? "agent default folder"}`}
+                  </Text>
+                }</If>
                 <If when={entry().owned && queueControls()}>
                   <PanelAction tone="quiet" testID={`queued-edit-${entry().run_id}`} disabled={draftQueueBusy()} onPress={() => void changeQueuedDraft(entry(), "edit")}>
                     <Text>{chinese() ? "取回编辑" : "Edit draft"}</Text>

@@ -364,15 +364,32 @@ pub(crate) async fn commit_directory(
     if let Some(selected) = &next.selection {
         let path = selected.cwd.clone();
         let owner = crate::scope::ambient_owner();
+        let bus = bus.cloned();
+        let session = key.to_key_string();
+        let revision = next.revision;
         tokio::task::spawn_blocking(move || {
-            if let Err(error) =
-                crate::projects::ProjectStore::shared().add_for(&path, None, owner.as_deref())
-            {
-                tracing::debug!(%error, "project recents update failed");
-            }
+            register_recent(&path, owner.as_deref(), bus.as_ref(), &session, revision);
         });
     }
     Ok(next)
+}
+
+fn register_recent(
+    path: &std::path::Path,
+    owner: Option<&str>,
+    bus: Option<&GatewayEventBus>,
+    session: &str,
+    revision: u64,
+) {
+    if let Err(error) = crate::projects::ProjectStore::shared().add_for(path, None, owner) {
+        tracing::debug!(%error, "project recents update failed");
+        if let Some(bus) = bus {
+            let _ = bus.publish_json(&TopicEvent::new(
+                "sessions.directory.changed",
+                json!({"session_key":session,"revision":revision,"recents_failed":true}),
+            ));
+        }
+    }
 }
 
 /// Only the trusted continuation boundary calls this after validating user intent.
