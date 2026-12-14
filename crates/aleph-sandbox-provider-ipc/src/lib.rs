@@ -179,6 +179,22 @@ impl TerminalFrame {
     pub fn as_bytes(&self) -> &[u8] {
         self.0.as_bytes()
     }
+
+    /// Both peers validate the accumulated object ID before committing a
+    /// frame. A zero next prefix means the complete line ends in LF.
+    pub fn git_prefix(&self, prefix: usize, width: usize) -> Option<usize> {
+        let bytes = self.as_bytes();
+        let digits = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+        let length = prefix.checked_add(digits.len())?;
+        if !matches!(width, 40 | 64) || length > width || !digits.iter().all(u8::is_ascii_hexdigit)
+        {
+            return None;
+        }
+        if digits.len() != bytes.len() {
+            return (length == width).then_some(0);
+        }
+        Some(length)
+    }
 }
 
 impl std::fmt::Debug for TerminalFrame {

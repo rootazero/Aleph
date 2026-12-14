@@ -96,6 +96,7 @@ pub trait OsSandboxDriverTrait: Send + Sync + 'static {
         _root: &Path,
         _repository: &std::fs::File,
         _stdin: std::fs::File,
+        _terminal: bool,
         _lifecycle: &super::shell_lifecycle::ShellLifecycle,
     ) -> Result<super::managed::ManagedChild, SandboxError> {
         Err(SandboxError::UnsupportedPolicy {

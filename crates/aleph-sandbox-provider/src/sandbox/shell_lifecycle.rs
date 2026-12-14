@@ -79,6 +79,26 @@ impl ShellLifecycle {
         self.cancel.cancel();
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn terminal_write(
+        &self,
+        write: impl FnOnce() -> std::io::Result<usize>,
+    ) -> std::io::Result<usize> {
+        let _fence = self
+            .spawn_fence
+            .try_lock()
+            .map_err(|_| std::io::Error::other("terminal unavailable"))?;
+        if self.phase.load(Ordering::Acquire) != RUNNING
+            || self.cancellation_requested()
+            || self.reports.as_ref().is_some_and(|r| {
+                r.disconnected.is_cancelled() || tokio::time::Instant::now() >= r.deadline
+            })
+        {
+            return Err(std::io::Error::other("terminal retired"));
+        }
+        write()
+    }
+
     pub fn cancellation_requested(&self) -> bool {
         self.cancel.is_cancelled()
     }

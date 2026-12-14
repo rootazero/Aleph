@@ -8,6 +8,23 @@ pub const ARGS: [&str; 3] = [
     "--batch-check=%(objecttype)",
 ];
 
+pub fn output_handles(
+    stdin: &std::fs::File,
+    terminal: bool,
+) -> Result<(std::process::Stdio, std::process::Stdio), super::SandboxError> {
+    use std::process::Stdio;
+    if !terminal {
+        return Ok((Stdio::piped(), Stdio::null()));
+    }
+    let duplicate = || {
+        stdin
+            .try_clone()
+            .map(Stdio::from)
+            .map_err(|e| super::SandboxError::Io(e.to_string()))
+    };
+    Ok((duplicate()?, duplicate()?))
+}
+
 pub fn environment(git_dir: String) -> HashMap<String, String> {
     [
         ("GIT_DIR", git_dir.clone()),

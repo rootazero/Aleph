@@ -621,6 +621,7 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
         _root: &Path,
         repository: &std::fs::File,
         stdin: std::fs::File,
+        terminal: bool,
         lifecycle: &crate::sandbox::shell_lifecycle::ShellLifecycle,
     ) -> Result<crate::sandbox::managed::ManagedChild, SandboxError> {
         use crate::sandbox::{
@@ -629,7 +630,7 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
             sandbox_init::{LinuxInitPolicy, SeccompNetworkMode},
         };
         use aleph_sandbox_provider_ipc::linux_preflight::BWRAP;
-        use std::{os::fd::AsRawFd, process::Stdio};
+        use std::os::fd::AsRawFd;
 
         let setup = |err: std::io::Error| {
             SandboxError::ExecutionFailed(format!("fixed Git startup refused: {err}"))
@@ -638,6 +639,7 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
         let repository_fd = repository.as_raw_fd();
         let init_fd = init.as_raw_fd();
 
+        let (stdout, stderr) = git::output_handles(&stdin, terminal)?;
         let mut cmd = Command::new(BWRAP);
         cmd.args([
             "--unshare-all",
@@ -696,8 +698,8 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
             .env_clear()
             .envs(git::environment(".".into()))
             .stdin(stdin)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stdout(stdout)
+            .stderr(stderr)
             .kill_on_drop(true);
         // SAFETY: the repository and init descriptors remain owned through spawn.
         // Only the forked child's copies are handed to bwrap for read-only mounts.

@@ -1010,6 +1010,7 @@ impl OsSandboxDriverTrait for SeatbeltDriver {
         root: &Path,
         repository: &std::fs::File,
         stdin: std::fs::File,
+        terminal: bool,
         lifecycle: &crate::sandbox::shell_lifecycle::ShellLifecycle,
     ) -> Result<crate::sandbox::managed::ManagedChild, SandboxError> {
         use crate::sandbox::{
@@ -1035,6 +1036,7 @@ impl OsSandboxDriverTrait for SeatbeltDriver {
             );
         let profile = format!("{profile}\n(allow file-read* (literal \"{executable}\"))\n(deny file-write* (subpath \"{root_literal}\"))\n(deny file-read* (regex #\"/objects/info/alternates$\"))");
 
+        let (stdout, stderr) = git::output_handles(&stdin, terminal)?;
         let mut cmd = Command::new(SANDBOX_EXEC_PATH);
         cmd.arg("-p")
             .arg(profile)
@@ -1043,8 +1045,8 @@ impl OsSandboxDriverTrait for SeatbeltDriver {
             .env_clear()
             .envs(git::environment(".".into()))
             .stdin(stdin)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
+            .stdout(stdout)
+            .stderr(stderr)
             .kill_on_drop(true);
         let fd = repository.as_raw_fd();
         // SAFETY: the verified directory FD remains open through spawn.

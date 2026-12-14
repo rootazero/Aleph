@@ -1714,3 +1714,197 @@ async fn raw_peer_above_job_budget_fails_closed_and_reaps_live_child() {
         assert_windows_process_exited(process);
     }
 }
+
+#[cfg(all(debug_assertions, any(target_os = "linux", target_os = "macos")))]
+#[tokio::test]
+async fn shell_policy_terminal_git_round_trips_and_reaps() {
+    use aleph_sandbox_provider_ipc::{
+        capabilities::TerminalAdapter,
+        git_workspace::{open_git_directory, WorkspaceIdentity},
+        ObservationVersion, PreflightOutcome, TerminalFrame, TerminalLaunch, TerminalState,
+    };
+    let Some(git) = native_git_for_test() else {
+        return;
+    };
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let invoke = |args: &[&str]| {
+        let output = std::process::Command::new(&git)
+            .current_dir(&root)
+            .env_clear()
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    };
+    invoke(&["init", "--object-format=sha1"]);
+    let oid = invoke(&["hash-object", "-w", "--stdin"]);
+    let (identity, _workspace) = WorkspaceIdentity::open(&root).unwrap();
+    let repository =
+        WorkspaceIdentity::from_file(&open_git_directory(&_workspace).unwrap()).unwrap();
+    let mut provider = Provider::spawn(Stdio::inherit(), Some(ObservationVersion::V1_ENV_VALUE));
+    let SandboxEvent::Hello {
+        terminal_adapters, ..
+    } = provider.event().await
+    else {
+        panic!()
+    };
+    assert_eq!(terminal_adapters, [TerminalAdapter::GitObjectType]);
+    provider
+        .send(SandboxRequest::Configure {
+            generation: GENERATION,
+            config: Default::default(),
+        })
+        .await;
+    let SandboxEvent::Configured {
+        native: Some(native),
+        ..
+    } = provider.event().await
+    else {
+        panic!()
+    };
+    assert!(
+        native
+            .modes
+            .iter()
+            .any(|entry| entry.mode == ExecutionMode::GitObjectType
+                && entry.outcome == PreflightOutcome::PreconditionsChecked),
+        "fixed Git sandbox preflight required"
+    );
+    for sequence in 1..=4 {
+        let id = ExecutionId {
+            generation: GENERATION,
+            sequence,
+        };
+        #[cfg(target_os = "linux")]
+        provider
+            .descriptors
+            .as_ref()
+            .unwrap()
+            .send(
+                aleph_sandbox_provider_ipc::workspace_fd::RecordKind::Workspace,
+                id,
+                &_workspace,
+            )
+            .unwrap();
+        let timeout = if sequence == 4 {
+            Duration::from_secs(3)
+        } else {
+            LIMIT
+        };
+        provider
+            .send(SandboxRequest::ExecuteTerminal {
+                id,
+                root: root.clone(),
+                identity,
+                launch: TerminalLaunch::GitObjectType {
+                    repository,
+                    object_id_hex_len: 40,
+                },
+                timeout,
+                expires_at: std::time::SystemTime::now() + timeout,
+                max_output_bytes: 256,
+            })
+            .await;
+        assert!(matches!(provider.event().await,SandboxEvent::Ready{id: job,..} if job == id));
+        let SandboxEvent::TerminalState {
+            id: job,
+            mut binding,
+            state:
+                TerminalState::GitObjectType {
+                    object_id_hex_len: 40,
+                },
+        } = provider.event().await
+        else {
+            panic!("missing terminal question")
+        };
+        assert_eq!(job, id);
+        match sequence {
+            1 => {
+                for (input, expected) in [
+                    (&oid[..3], None),
+                    (&format!("{}\n", &oid[3..]), Some("blob\n")),
+                    (&format!("{}\n", "0".repeat(40)), Some("missing\n")),
+                ] {
+                    provider
+                        .send(SandboxRequest::TerminalWrite {
+                            id,
+                            binding,
+                            frame: TerminalFrame::parse(input).unwrap(),
+                        })
+                        .await;
+                    if let Some(expected) = expected {
+                        let SandboxEvent::Output {
+                            id: job,
+                            stream: OutputStream::Stdout,
+                            chunk,
+                        } = provider.event().await
+                        else {
+                            panic!("missing terminal output")
+                        };
+                        assert_eq!(job, id);
+                        assert_eq!(chunk.into_bytes(), expected.as_bytes());
+                        provider
+                            .send(SandboxRequest::OutputCredit {
+                                id,
+                                stream: OutputStream::Stdout,
+                            })
+                            .await;
+                    }
+                    let SandboxEvent::TerminalState {
+                        id: job,
+                        binding: next,
+                        ..
+                    } = provider.event().await
+                    else {
+                        panic!("missing next question")
+                    };
+                    assert_eq!(job, id);
+                    assert_eq!(next.consumer, binding.consumer);
+                    assert_eq!(next.sequence, binding.sequence + 1);
+                    binding = next;
+                }
+                provider.send(SandboxRequest::Cancel { id }).await;
+            }
+            2 => {
+                provider
+                    .send(SandboxRequest::TerminalInterrupt { id, binding })
+                    .await
+            }
+            3 => {
+                binding.sequence += 1;
+                provider
+                    .send(SandboxRequest::TerminalWrite {
+                        id,
+                        binding,
+                        frame: TerminalFrame::parse(&format!("{oid}\n")).unwrap(),
+                    })
+                    .await;
+            }
+            _ => {} // Leave the last question pending until its deadline.
+        }
+        loop {
+            match provider.event().await {
+                SandboxEvent::OutputEof { id: job, .. } if job == id => {}
+                SandboxEvent::Finished {
+                    id: job,
+                    completion,
+                } if job == id => {
+                    assert!(completion.spawned && completion.reaped, "{completion:?}");
+                    if sequence == 4 {
+                        assert!(matches!(
+                            completion.error,
+                            Some(ExecutionFailure::Timeout { .. })
+                        ));
+                    }
+                    break;
+                }
+                event => panic!("unexpected terminal event {event:?}"),
+            }
+        }
+    }
+    provider.stop().await;
+}
