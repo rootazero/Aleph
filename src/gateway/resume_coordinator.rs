@@ -687,7 +687,8 @@ enum ReplayRunContext<'a> {
 /// struct, so `session` keeps depending on nothing in `gateway`. The census
 /// `session::events::tests::the_envelope_carries_exactly_the_published_knob_keys`
 /// asserts the envelope's key set == KNOB ∪ FACT.
-pub const RUN_ENVELOPE_FACT_KEYS: [&str; 4] = [
+pub const RUN_ENVELOPE_FACT_KEYS: [&str; 5] = [
+    "memory_partition",
     "allowed_tools",
     crate::gateway::btw::BTW_METADATA_KEY,
     "mode_route_reason",

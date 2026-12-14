@@ -14,10 +14,8 @@
 //!
 //! ## Invariants
 //!
-//! - **Gated, default-off.** With no active project (the common case, and the
-//!   only case when `MemoryConfig.project_scoped` is false) the namespace is
-//!   the sentinel [`GLOBAL_NS`] and [`scoped_agent_id`] returns the base id
-//!   unchanged — byte-for-byte the pre-feature behaviour.
+//! - **Legacy scoping is default-off.** Explicit personal selections always
+//!   use the canonical project root captured at admission.
 //! - **Stable.** The project hash uses SHA-256 (already a dependency) rather
 //!   than `DefaultHasher`, whose `SipHash` output is not guaranteed stable across
 //!   Rust versions. A persisted namespace key MUST be reproducible across
@@ -43,23 +41,11 @@
 //!
 //! ## Session scope vs. the legacy project-directory feature
 //!
-//! [`crate::scope`] (P1) adds a second, independent scoping axis on top of the
-//! project-directory feature this module originally shipped with. The two
-//! compose through the SAME suffix mechanism ([`scoped_agent_id`]) but are
-//! resolved differently: project-directory scoping is a config toggle
-//! (`MemoryConfig.project_scoped`) that derives its suffix from the *active
-//! project root* ([`project_namespace`]); session scoping reads the *ambient
-//! task-local* ([`crate::scope::current_scope`]) set once per run/session and
-//! is never gated by that config flag. [`session_write_id`]/[`session_read_ids`]
-//! are the composition points that decide which axis wins for a given call:
-//! **personal scope always wins over the project-directory feature** — a
-//! personal session's memories are the user's own even while working inside a
-//! project directory, so the two axes are siblings, never nested (see
-//! [`crate::scope`]'s module doc: `proj-*` / `u-*` / `p-*` are sibling suffix
-//! families). Every pre-P1 write/read seam that predates [`crate::scope`]
-//! keeps calling [`scoped_or_base`]/[`read_scope_ids`] directly and is
-//! unaffected; new session-scope-aware seams call `session_write_id`/
-//! `session_read_ids` instead.
+//! A verified personal selection adds a private directory key to the user's
+//! partition. The legacy directory toggle applies only to unselected sessions.
+//! Room identity always takes precedence, including for delayed writes.
+
+pub(crate) mod history;
 
 use std::path::Path;
 
@@ -259,29 +245,78 @@ pub fn list_scoped_agent_ids(memory_dir: &Path, base: &str) -> Vec<String> {
         .collect()
 }
 
-/// Resolve the storage agent id for a memory WRITE within the *current
-/// session's* scope (spec §5.2, §13). This is [`scoped_or_base`]'s
-/// session-scope-aware sibling, with one arm per [`ScopeId`]:
-///
-/// - `Personal(u)` → the user's own partition. Wins over the legacy
-///   project-directory feature unconditionally — a personal session's writes
-///   are always the user's own, even while working inside a project directory.
-/// - `Project(p)` → the ROOM's partition (P2). This is what "项目记忆共享"
-///   means mechanically: every member's turns in the room write to one
-///   partition, so what one member taught the agent, the next member's turn
-///   recalls. Also wins over the project-directory feature, for the same
-///   reason `Personal` does — the three suffix families are siblings, never
-///   nested (see module doc).
-/// - `Org` / no scope at all → byte-for-byte [`scoped_or_base`], so every
-///   pre-P1 caller is unaffected.
+/// `root` is the canonical worktree root captured at admission. Never resolve
+/// it again here. A delayed write may outlive a rename or a symlink change.
+#[must_use]
+pub fn project_memory_id(base: &str, personal: Option<&str>, root: &Path) -> String {
+    let digest = Sha256::digest(root.as_os_str().as_encoded_bytes());
+    let user = personal.unwrap_or(OWNER_USER_ID);
+    scoped_agent_id(base, &format!("{user}{NS_SEP}cwd-{digest:x}"))
+}
+
+/// Private directory partitions belong to the personal family, so existing
+/// per-corpus maintenance discovers them even with legacy scoping disabled.
+#[must_use]
+pub(crate) fn directory_owner(partition: &str) -> Option<&str> {
+    let (_, suffix) = partition.split_once(NS_SEP)?;
+    let (user, id) = suffix.split_once(NS_SEP)?;
+    let digest = id.strip_prefix("cwd-")?;
+    (user.starts_with("u-") && digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then_some(user)
+}
+
+/// A model-selected workspace may narrow a directory search, never widen it.
+/// Outside directory mode retain existing cross-workspace permissions for
+/// legacy corpora, excluding private directories from their fan-out.
+pub(crate) fn search_matches_directory(id: &str, reads: &[String]) -> bool {
+    if directory_owner(id).is_some() || reads.iter().any(|p| directory_owner(p).is_some()) {
+        return reads.iter().any(|p| p == id);
+    }
+    true
+}
+
+pub(crate) fn write_id(
+    base: &str,
+    scope: Option<&ScopeId>,
+    project_scoped: bool,
+    legacy_root: Option<&Path>,
+    selected_root: Option<&Path>,
+) -> String {
+    match (scope, selected_root) {
+        (Some(ScopeId::Project(room)), _) => scoped_agent_id(base, room),
+        (Some(ScopeId::Personal(user)), Some(root)) => project_memory_id(base, Some(user), root),
+        (Some(ScopeId::Personal(user)), None) => scoped_agent_id(base, user),
+        (_, Some(root)) => project_memory_id(base, None, root),
+        (_, None) => scoped_or_base(base, project_scoped, legacy_root),
+    }
+}
+
+/// Session-end hooks receive either the legacy base id or an already verified
+/// partition from the event log. Never rebind the latter to the closing task.
+pub(crate) fn session_end_identity(agent: &str) -> (&str, String) {
+    if is_composed_id(agent) {
+        let (base, _) = agent
+            .split_once(NS_SEP)
+            .expect("composed agent has a suffix");
+        (base, agent.to_owned())
+    } else {
+        (agent, session_write_id(agent, false, None))
+    }
+}
+
+/// Resolve while both task-locals are live. Pass the result to spawned work.
 #[must_use]
 pub fn session_write_id(base: &str, project_scoped: bool, project_root: Option<&Path>) -> String {
-    match current_scope().map(|attr| attr.scope) {
-        Some(ScopeId::Personal(ref_id)) | Some(ScopeId::Project(ref_id)) => {
-            scoped_agent_id(base, &ref_id)
-        }
-        _ => scoped_or_base(base, project_scoped, project_root),
-    }
+    let directory = crate::projects::current_directory();
+    write_id(
+        base,
+        current_scope().as_ref().map(|attr| &attr.scope),
+        project_scoped,
+        project_root,
+        directory
+            .as_ref()
+            .map(|d| d.selection.project_root.as_path()),
+    )
 }
 
 /// The set of partition keys to query when *reading* memory within the
@@ -305,18 +340,12 @@ pub fn session_read_ids(
     project_scoped: bool,
     project_root: Option<&Path>,
 ) -> Vec<String> {
-    match current_scope().map(|attr| attr.scope) {
-        Some(ScopeId::Personal(ref_id)) | Some(ScopeId::Project(ref_id)) => {
-            vec![base.to_string(), scoped_agent_id(base, &ref_id)]
-        }
-        _ => {
-            if project_scoped {
-                read_scope_ids(base, &project_namespace(project_root))
-            } else {
-                vec![base.to_string()]
-            }
-        }
+    let own = session_write_id(base, project_scoped, project_root);
+    let mut reads = vec![base.to_owned()];
+    if own != base {
+        reads.push(own);
     }
+    reads
 }
 
 /// The partition whose user profile may be injected as THIS session's
@@ -345,11 +374,8 @@ pub fn profile_floor_id(
     project_scoped: bool,
     project_root: Option<&Path>,
 ) -> Option<String> {
-    match current_scope().map(|attr| attr.scope) {
-        Some(ScopeId::Personal(ref_id)) => Some(scoped_agent_id(base, &ref_id)),
-        Some(ScopeId::Project(_)) => None,
-        _ => Some(scoped_or_base(base, project_scoped, project_root)),
-    }
+    let id = session_write_id(base, project_scoped, project_root);
+    (!partition_is_shared_room(&id)).then_some(id)
 }
 
 /// Does this composed partition id belong to a room with more than one person
@@ -591,6 +617,98 @@ mod tests {
             ids,
             vec!["main__proj-x".to_string(), "main__u-a".to_string()]
         );
+    }
+
+    async fn in_project(scope: ScopeId, root: &Path, folder: &str) -> (String, Vec<String>) {
+        let cwd = root.join(folder);
+        let run = crate::projects::RunDirectory {
+            revision: 1,
+            selection: crate::projects::SelectedDirectory {
+                cwd: cwd.clone(),
+                project_root: root.to_owned(),
+            },
+        };
+        let attribution = crate::scope::ScopeAttribution {
+            owner_user_id: "u-alice".into(),
+            scope,
+        };
+        crate::projects::with_run_directory(
+            Some(cwd.clone()),
+            Some(run),
+            crate::scope::with_scope(Some(attribution), async {
+                (
+                    session_write_id("main", false, Some(&cwd)),
+                    session_read_ids("main", true, Some(&cwd)),
+                )
+            }),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn directory_memory_follows_the_admitted_project_after_a_switch() {
+        let a = tempdir().unwrap();
+        let b = tempdir().unwrap();
+        let alice = ScopeId::Personal("u-alice".into());
+        let (front, reads) = in_project(alice.clone(), a.path(), "front").await;
+        let (back, _) = in_project(alice.clone(), a.path(), "back").await;
+        assert_eq!(front, back);
+        assert_eq!(reads, ["main".to_owned(), front.clone()]);
+        assert_ne!(
+            front,
+            in_project(ScopeId::Personal("u-bob".into()), a.path(), "front")
+                .await
+                .0
+        );
+        assert_ne!(front, project_memory_id("other", Some("u-alice"), a.path()));
+        assert_eq!(directory_owner(&front), Some("u-alice"));
+        assert!(is_composed_id(&front));
+        let late = tokio::spawn(async move { session_end_identity(&back).1 });
+        let current = in_project(alice.clone(), b.path(), "front").await.0;
+        assert_ne!(current, front);
+        assert_eq!(late.await.unwrap(), front);
+        assert_eq!(
+            in_project(ScopeId::Project("p-room".into()), a.path(), "back")
+                .await
+                .1,
+            ["main", "main__p-room"]
+        );
+        assert_eq!(
+            write_id("main", Some(&alice), false, Some(a.path()), None),
+            "main__u-alice"
+        );
+    }
+
+    #[test]
+    fn directory_memory_named_search_respects_the_active_project() {
+        let a = project_memory_id("main", Some("u-alice"), Path::new("/a"));
+        let b = project_memory_id("main", Some("u-alice"), Path::new("/b"));
+        let reads = ["main".to_owned(), a.clone()];
+        assert!(search_matches_directory("main", &reads));
+        assert!(search_matches_directory(&a, &reads));
+        assert!(!search_matches_directory(&b, &reads));
+        assert!(!search_matches_directory("main__u-alice", &reads));
+        assert!(!search_matches_directory(
+            &a,
+            &["main".into(), "main__p-room".into()]
+        ));
+        assert!(search_matches_directory("other__u-alice", &["main".into()]));
+    }
+
+    #[tokio::test]
+    async fn directory_memory_resume_keeps_agent_and_storage_identity_separate() {
+        let saved = project_memory_id("main", Some("u-alice"), Path::new("/a"));
+        crate::scope::with_scope(
+            Some(crate::scope::ScopeAttribution::personal("u-alice")),
+            async {
+                assert_eq!(session_end_identity(&saved), ("main", saved.clone()));
+                assert_eq!(
+                    session_end_identity("main"),
+                    ("main", "main__u-alice".into())
+                );
+            },
+        )
+        .await;
     }
 
     #[tokio::test]

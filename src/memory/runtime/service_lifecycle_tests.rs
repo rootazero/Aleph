@@ -130,6 +130,7 @@ async fn session_end_archives_raw_when_derived_memory_is_off() {
                 .with_session("closed-session"),
                 None,
                 true,
+                false,
             )
             .await;
         sent.send(()).unwrap();

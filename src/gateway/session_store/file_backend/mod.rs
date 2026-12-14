@@ -1356,6 +1356,7 @@ impl SessionStore for FileSessionStore {
                         meta.scope_id.as_deref(),
                     ),
                     true,
+                    crate::memory::project_scope::history::switched(meta.identity_meta.as_ref()),
                 )
                 .await;
             }

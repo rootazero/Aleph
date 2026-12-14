@@ -337,8 +337,14 @@ impl WorkingMemoryAssembler for HybridAssembler {
         // Readiness gate (Pillar 2): if a prior session's end-flush is still
         // consolidating this agent's memory, briefly wait so this session sees
         // the linked notes. Returns immediately when no flush is in progress.
+        let partition = crate::memory::project_scope::session_write_id(agent_id, false, None);
+        let flush_id = if crate::memory::project_scope::directory_owner(&partition).is_some() {
+            partition.as_str()
+        } else {
+            agent_id
+        };
         crate::memory::flush::global_registry()
-            .await_ready(agent_id, std::time::Duration::from_secs(2))
+            .await_ready(flush_id, std::time::Duration::from_secs(2))
             .await;
 
         if !self.config.enabled {

@@ -268,13 +268,24 @@ impl HarnessRunner for AgentHarnessRunner {
         // a re-derivation of it. Always `Some` from this writer: an empty
         // snapshot means "the gateway resolved nothing", which is a different
         // fact from the `None` a legacy marker carries.
-        let run_envelope_snapshot = run_envelope_snapshot(
+        let mut run_envelope_snapshot = run_envelope_snapshot(
             &envelope,
             think_level,
             snapshot_model.as_ref(),
             seeded_turn_id,
         );
 
+        let memory_partition = crate::memory::project_scope::session_write_id(
+            &spec.agent,
+            self.memory_project_scoped,
+            crate::projects::current_project_root().as_deref(),
+        );
+        if memory_partition
+            .split_once(crate::memory::project_scope::NS_SEP)
+            .is_some_and(|(_, suffix)| suffix.starts_with("u-"))
+        {
+            run_envelope_snapshot.memory_partition = Some(memory_partition.clone());
+        }
         let context_window = self.bound_context_window(&gauge_model, &cost_provider);
         let refined_context_budget = self.bound_context_budget(&gauge_model, &cost_provider);
         let prompt_token_budget = refined_context_budget.as_ref().map(|cfg| cfg.token_budget);
@@ -470,12 +481,8 @@ impl HarnessRunner for AgentHarnessRunner {
                 // sees the same root the writes see at call time.
                 // rust-doctor-disable-next-line excessive-clone
                 if let Some(backend) = self.raw_memory_store.clone() {
-                    let reuse_agent_id = crate::memory::project_scope::session_write_id(
-                        &spec.agent,
-                        self.memory_project_scoped,
-                        crate::projects::current_project_root().as_deref(),
-                    );
-                    compactor_inner = compactor_inner.with_summary_reuse(backend, reuse_agent_id);
+                    compactor_inner =
+                        compactor_inner.with_summary_reuse(backend, memory_partition.clone());
                 }
                 // Cheap-tier summarization (Reasonix parity).
                 // When the bridge was built with `with_cheap_provider(...)`
@@ -660,14 +667,9 @@ impl HarnessRunner for AgentHarnessRunner {
                     // principal's tool failures into the one partition they can
                     // all see AND left every `__u-*` / `__p-*` corpus with no
                     // rows for the stage that exists to distil them.
-                    let sink_agent_id = crate::memory::project_scope::session_write_id(
-                        &spec.agent,
-                        self.memory_project_scoped,
-                        crate::projects::current_project_root().as_deref(),
-                    );
                     std::sync::Arc::new(crate::memory::tool_signal_sink::RawMemoryToolSink::new(
                         store,
-                        sink_agent_id,
+                        memory_partition,
                         session_key_str.clone(),
                     ))
                         as std::sync::Arc<dyn crate::memory::tool_signal_sink::ToolSignalSink>

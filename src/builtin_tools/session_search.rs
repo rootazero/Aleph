@@ -333,8 +333,11 @@ impl SessionSearchTool {
                 break;
             }
 
+            let Some(partition) = self.raw_partition(&raw).await else {
+                continue;
+            };
             let summary = if let Some(ref synth) = self.synthesizer {
-                match synth.lazy_for(&raw.agent_id, &raw.session_key).await {
+                match synth.lazy_for(&partition, &raw.session_key).await {
                     Ok(fact) => truncate(&fact.content, 1500),
                     Err(_) => "[summary unavailable]".to_string(),
                 }
@@ -374,6 +377,31 @@ impl SessionSearchTool {
         })
     }
 
+    /// FTS indexes the whole session. A hit from a switched session can only
+    /// be quoted or synthesized if it occurs in this run's verified window.
+    async fn raw_partition(
+        &self,
+        hit: &crate::gateway::session_store::types::SearchHit,
+    ) -> Option<String> {
+        let partition = crate::memory::project_scope::session_write_id(&hit.agent_id, false, None);
+        let Some(key) = crate::routing::session_key::SessionKey::parse(&hit.session_key) else {
+            return crate::projects::current_directory()
+                .is_none()
+                .then(|| hit.agent_id.clone());
+        };
+        let store = self.context.session_store();
+        match crate::memory::project_scope::history::window(store.as_ref(), &key, &partition)
+            .await
+            .ok()?
+        {
+            None => Some(hit.agent_id.clone()),
+            Some(pairs) => pairs
+                .iter()
+                .any(|(role, text)| role == &hit.role && text == &hit.content)
+                .then_some(partition),
+        }
+    }
+
     /// Fetch up to `max_quotes` raw FTS5 snippets for the given session.
     async fn fetch_evidence_quotes(
         &self,
@@ -390,13 +418,15 @@ impl SessionSearchTool {
             .search_messages(query, max_quotes.saturating_mul(8))
             .await
             .map_err(|e| crate::error::AlephError::tool(format!("evidence search: {e}")))?;
-        let mut quotes: Vec<String> = raw
-            .into_iter()
-            .filter(|r| r.session_key == session_key)
-            .take(max_quotes)
-            .map(|r| truncate(&r.content, 200))
-            .collect();
-        quotes.truncate(max_quotes);
+        let mut quotes = Vec::new();
+        for hit in raw.into_iter().filter(|r| r.session_key == session_key) {
+            if quotes.len() >= max_quotes {
+                break;
+            }
+            if self.raw_partition(&hit).await.is_some() {
+                quotes.push(truncate(&hit.content, 200));
+            }
+        }
         Ok(quotes)
     }
 }
