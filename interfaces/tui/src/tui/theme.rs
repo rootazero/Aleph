@@ -395,7 +395,7 @@ fn current() -> &'static Mutex<SessionTheme> {
         let state = {
             let root = theme_root().unwrap_or_default();
             let mut read_warnings = Vec::new();
-            let saved = stored_theme(&root)
+            let saved = stored_theme(&root, &mut read_warnings)
                 .map_err(|error| read_warnings.push(format!("stored preference ignored: {error}")))
                 .ok();
             let stored = saved.as_ref().and_then(|s| s.theme.as_deref());
@@ -485,7 +485,7 @@ pub(super) fn boot_revision() -> u64 {
 }
 
 #[cfg_attr(test, allow(dead_code))]
-fn stored_theme(root: &Path) -> io::Result<Snapshot> {
+fn stored_theme(root: &Path, warnings: &mut Vec<String>) -> io::Result<Snapshot> {
     let store = AppearanceStore::new(root.to_owned());
     let saved = store.read(Surface::Tui)?;
     let path = root.join("tui-theme");
@@ -493,7 +493,15 @@ fn stored_theme(root: &Path) -> io::Result<Snapshot> {
         return Ok(saved);
     }
     let name = shared_ui_logic::prefs::tui_theme::read_bounded(&path).map_err(io::Error::other)?;
-    store.update(Surface::Tui, Change::ImportTui(name.trim().into()), || true)
+    match store.update(Surface::Tui, Change::ImportTui(name.trim().into()), || true) {
+        Ok(snapshot) => Ok(snapshot),
+        Err(error) => {
+            warnings.push(format!("Could not migrate tui-theme: {error}"));
+            let mut current = store.read(Surface::Tui)?;
+            current.theme.get_or_insert_with(|| name.trim().into());
+            Ok(current)
+        }
+    }
 }
 
 fn remember_theme_at(root: &Path, name: &str, _truecolor: bool) -> io::Result<PathBuf> {

@@ -587,6 +587,7 @@ async fn main_loop<'c>(
     // a parameter that only one caller can supply is a parameter that only
     // spends the argument budget.
     let mut appearance = appearance::Appearance::start(state);
+    let mut appearance_commands = appearance::Commands::default();
     let mut tick_interval = tokio::time::interval(Duration::from_millis(50));
     // The topic plane (`{"method":"event"}` frames — `run.subagent_tree` and
     // friends), claimed once. `shared/client` used to drop these frames with a
@@ -695,7 +696,12 @@ async fn main_loop<'c>(
 
         // Wait for next event
         let action = tokio::select! {
-            Some(())=appearance.rx.recv()=>{
+            reply = appearance_commands.next() => {
+                appearance.finish(state, reply);
+                needs_redraw = true;
+                Action::None
+            }
+            Some(()) = appearance.rx.recv() => {
                 appearance.reconcile(state).await;
                 needs_redraw=true;
                 Action::None
@@ -1266,7 +1272,9 @@ async fn main_loop<'c>(
                 send_to_agent(state, client, &msg, "Send error").await;
             }
             Action::LocalCommand(slash::LocalCommand::Config(line)) => {
-                appearance.run(state, client, &line).await;
+                if let Err(error) = appearance_commands.submit(client, &state.session_key, &line) {
+                    state.add_system_message(format!("/config: {error}"));
+                }
                 needs_redraw = true;
             }
             Action::LocalCommand(cmd) => {
