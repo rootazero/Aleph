@@ -18,7 +18,9 @@ for name in test_partial_frame_fails test_silent_subscription_cannot_pass test_b
     test_control_units test_failed_batch test_no_gain_on_primary_regression \
     test_only_exact_source_rank_and_body_are_accepted test_background_messages_do_not_consume_search_steps \
     test_hit_must_follow_receipt_before_completion test_receipt_timeout_cannot_dispatch_or_retry \
-    test_workload_drift_is_separate_from_search_failure \
+    test_workload_drift_is_separate_from_search_failure test_matched_prefix_checks_identity_and_bytes \
+    test_only_number_and_stamp_change test_unlogged_window_is_independent_of_vocab_audit \
+    test_wrong_pair_identity test_cannot_drop_a_conditional_stage \
     test_control test_fixed_snapshots test_paired_runs test_percentiles_and_failures; do
     grep -Eq "^$name .* \.\.\. ok$" "$log" || { echo "Missing passing measurement test $name" >&2; exit 1; }
 done

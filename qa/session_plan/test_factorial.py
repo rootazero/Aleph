@@ -90,6 +90,22 @@ class FactorialTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 f.validate_rows([*rows[:-1], rows[-1] | patch], items)
 
+    def test_unlogged_window_is_independent_of_vocab_audit(self):
+        seeds = {name: (None, 'seed', 0) for name, _ in f.STATES.values()}
+        grid = f.grid(seeds, {})
+        for state in f.STATES:
+            pairs = [r for r in grid if r['state'] == state]
+            self.assertEqual(len(pairs), 160)
+            self.assertEqual([r['cell'] for r in pairs[::2]], [r['cell'] for r in f.schedule(state, 'seed')])
+            self.assertTrue(all(not f.measured_request(r)['audit'] for r in pairs))
+        summary = dict(window_ns=10, window_calls=100, window_bytes=500, audited=False)
+        self.assertEqual(f.window(summary, {}, False)['window_ns'], 10)
+        for patch in [dict(window_ns=0), dict(window_bytes=-1), dict(audited=True)]:
+            with self.assertRaises(ValueError):
+                f.window(summary | patch, {}, False)
+        with self.assertRaises(ValueError):
+            f.window(summary, {'through': 9}, True)
+
     def test_process_comparison_balanced(self):
         pairs = f.logging_pairs('db')
         self.assertEqual(len(pairs), 160)
