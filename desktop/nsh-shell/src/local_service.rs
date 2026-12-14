@@ -76,12 +76,13 @@ impl LocalService {
         let ownership = owned.clone();
         Self::new(
             Box::new(move || {
-                tokio::runtime::Builder::new_current_thread()
+                let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
-                    .map_err(|_| "could not initialize the local service runtime".to_owned())?
-                    .block_on(async {
-                        let mut bundled = child.lock().unwrap();
+                    .map_err(|_| "could not initialize the local service runtime".to_owned())?;
+                // The attempt guard serializes launch and stop. Publish ownership only after readiness.
+                let mut bundled = std::mem::take(&mut *child.lock().unwrap());
+                let outcome = runtime.block_on(async {
                         bundled.owns_listener = false;
                         #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "tsx-panel"))]
                         let mut prepared = None;
@@ -94,7 +95,7 @@ impl LocalService {
                             BundledMode::DesktopIpc(hello) => {
                                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                                 {
-                                    let Bundled { child, enrollment, .. } = &mut *bundled;
+                                    let Bundled { child, enrollment, .. } = &mut bundled;
                                     Some(
                                         aleph_desktop_host::local_server::ensure_desktop_ready_with_enrollment(
                                             child, hello, || {
@@ -131,7 +132,9 @@ impl LocalService {
                             }
                         }
                         Ok(bundled.owns_listener)
-                    })
+                    });
+                *child.lock().unwrap() = bundled;
+                outcome
             }),
             Box::new(move || {
                 let mut bundled = owned.lock().unwrap();
@@ -149,7 +152,7 @@ impl LocalService {
                 Ok(running)
             }),
         )
-        // Readiness and shutdown hold the child lock; status calls must not block the UI.
+        // Status calls must not block the UI during shutdown.
         .with_ownership(move || {
             ownership.try_lock().is_ok_and(|mut bundled| {
                 bundled.owns_listener
@@ -180,6 +183,10 @@ impl LocalService {
         owner.cancel();
     }
 
+    #[cfg(all(
+        any(test, feature = "tsx-panel"),
+        any(target_os = "linux", target_os = "macos")
+    ))]
     pub(crate) fn owns_child(&self) -> bool {
         (self.ownership)()
     }
