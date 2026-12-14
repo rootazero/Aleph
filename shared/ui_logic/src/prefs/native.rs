@@ -34,6 +34,8 @@ pub struct Snapshot {
     pub desktop: DesktopPrefs,
     pub tui: TuiPrefs,
     pub warnings: Vec<String>,
+    #[serde(skip)]
+    pub invalid_tui_theme: bool,
 }
 
 impl Snapshot {
@@ -76,7 +78,9 @@ fn project<T: DeserializeOwned + Default>(
     T::deserialize(Value::Object(valid)).unwrap_or_default()
 }
 
-fn patch(doc: &mut Document, edit: Edit, prefs: &mut AppearancePrefs) -> Result<(), StoreError> {
+fn patch(doc: &mut Document, edit: Edit) -> Result<(), StoreError> {
+    // Each edit fully specifies the fields copied below, including explicit resets.
+    let mut prefs = AppearancePrefs::default();
     let target = edit.target();
     let fields: &[&str] = match &edit {
         Edit::Family { .. } => &["family"],
@@ -93,7 +97,7 @@ fn patch(doc: &mut Document, edit: Edit, prefs: &mut AppearancePrefs) -> Result<
             target: Surface::Desktop,
         } => &["scheme", "light", "dark"],
     };
-    apply_edit(prefs, edit).map_err(|e| StoreError::Invalid(e.to_string()))?;
+    apply_edit(&mut prefs, edit).map_err(|e| StoreError::Invalid(e.to_string()))?;
     let (raw, values) = match target {
         Surface::Desktop => (&mut doc.desktop, serde_json::to_value(&prefs.desktop)?),
         Surface::Tui => (&mut doc.tui, serde_json::to_value(&prefs.tui)?),
@@ -206,12 +210,11 @@ impl AppearanceStore {
                 }
             }
         }
-        let mut prefs = AppearancePrefs {
-            desktop: project(&doc.desktop, "desktop", &mut warnings),
-            tui: project(&doc.tui, "tui", &mut warnings),
-        };
         if let Some(edit) = edit {
-            patch(&mut doc, edit, &mut prefs)?;
+            patch(&mut doc, edit)?;
+            if doc.tui.contains_key("theme") {
+                warnings.clear();
+            }
             dirty = true;
         }
         if dirty {
@@ -226,8 +229,12 @@ impl AppearanceStore {
         }
         Ok(Snapshot {
             revision: doc.revision,
-            desktop: prefs.desktop,
-            tui: prefs.tui,
+            desktop: project(&doc.desktop, "desktop", &mut warnings),
+            tui: project(&doc.tui, "tui", &mut warnings),
+            invalid_tui_theme: doc
+                .tui
+                .get("theme")
+                .is_some_and(|v| ThemeName::deserialize(v).is_err()),
             warnings,
         })
     }
