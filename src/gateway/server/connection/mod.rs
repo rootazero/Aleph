@@ -352,6 +352,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     aleph_protocol::memory_graph::GRAPH_NODE_DETAIL_METHOD,
     aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD,
     "chat.history",
+    "commands.list",
     "chat.queue.withdraw",
     "chat.queue.recovery.read",
     "chat.queue.recovery.ack",
@@ -506,10 +507,11 @@ fn activity_stats_is_a_v1_operator_query() {
 #[test]
 fn v1_mounts_session_directory_controls() {
     use crate::gateway::protocol::JsonRpcRequest;
-    assert!(v1_request_mounted(&JsonRpcRequest::notification(
-        "sessions.directory",
-        None
-    )));
+    for method in ["sessions.directory", "commands.list"] {
+        assert!(v1_request_mounted(&JsonRpcRequest::notification(
+            method, None
+        )));
+    }
 }
 
 #[cfg(test)]
