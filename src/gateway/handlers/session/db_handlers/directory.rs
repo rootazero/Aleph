@@ -363,7 +363,7 @@ pub(crate) async fn commit_directory(
     }
     if let Some(selected) = &next.selection {
         let path = selected.cwd.clone();
-        let owner = crate::scope::ambient_owner();
+        let owner = visibility::ambient_principal();
         let bus = bus.cloned();
         let session = key.to_key_string();
         let revision = next.revision;
@@ -433,7 +433,7 @@ async fn switch_with_approval(
     {
         return Err(REFUSED.into());
     }
-    let actor = crate::scope::ambient_owner();
+    let actor = visibility::ambient_principal();
     let validate = || async {
         let meta = store
             .get_metadata(key)

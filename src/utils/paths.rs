@@ -1431,11 +1431,6 @@ mod tests {
              one that daemon will actually resolve. The other `.aleph` matches \
              are the `ai.aleph.server` service label, not a path",
         ),
-        (
-            "src/thinker/project_instructions.rs",
-            "home_dir is the upward-walk boundary (real home); its `.aleph/…` \
-             strings are *project*-relative directory names, not home-rooted",
-        ),
     ];
 
     /// Split a source file into the lines that are real code — the guard's
