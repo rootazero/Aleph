@@ -1,6 +1,6 @@
 # Aleph 桌面项目工作目录 / Desktop project working directories
 
-2026-12-14 · `feat/desktop-project-cwd` · 基线 / Base `73d303f437` · 待用户批准 / Proposed for approval
+2026-12-14 · `feat/desktop-project-cwd` · 基线 / Base `73d303f437` · 已批准 / Approved · [实测 / Verification](../runs/2026-12-14-desktop-project-cwd.md)
 
 ## 目标和选择 / Intent and decisions
 
