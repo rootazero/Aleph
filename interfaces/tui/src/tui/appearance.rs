@@ -14,6 +14,7 @@ pub(super) struct AppearanceState {
     prefs: AppearancePrefs,
     warnings: Vec<String>,
     theme_source: &'static str,
+    retry_saved_theme: bool,
     font_status: String,
     pub notice: Option<String>,
 }
@@ -76,6 +77,7 @@ pub(super) fn initialize(state: &mut AppState, home: Option<PathBuf>, env: Optio
     } else {
         "local preferences"
     };
+    state.appearance.retry_saved_theme = boot.retry_stored;
     theme::install(boot.palette);
     notices.extend(boot.warnings);
     state.appearance.font_status = apply_font(state, &tui);
@@ -94,15 +96,29 @@ pub(super) fn reconcile(state: &mut AppState) {
     }
 }
 
-fn select(state: &mut AppState, name: &str, source: &'static str) -> String {
+enum Selection {
+    Saved,
+    Reload,
+    Preview,
+}
+
+fn select(state: &mut AppState, name: &str, selection: Selection) -> String {
     let root = state
         .appearance
         .home
         .as_deref()
         .unwrap_or_else(|| std::path::Path::new(""));
-    match theme::select_at(root, name, theme::supports_truecolor()) {
+    let result = theme::select_at(root, name, theme::supports_truecolor());
+    if matches!(selection, Selection::Saved) {
+        state.appearance.retry_saved_theme = result.is_err();
+    }
+    match result {
         Ok(()) => {
-            state.appearance.theme_source = source;
+            state.appearance.theme_source = match selection {
+                Selection::Saved => "local preferences",
+                Selection::Preview => "this session only",
+                Selection::Reload => state.appearance.theme_source,
+            };
             state.invalidate_rendered_lines();
             format!("Theme: {} · applied", theme::current_theme_name())
         }
@@ -116,7 +132,8 @@ fn select(state: &mut AppState, name: &str, source: &'static str) -> String {
 pub(super) fn refresh_appearance(state: &mut AppState, snapshot: Snapshot) {
     let old = &state.appearance.prefs.tui;
     let typography_changed = old.family != snapshot.tui.family || old.size != snapshot.tui.size;
-    let theme_changed = !snapshot.invalid_tui_theme && old.theme != snapshot.tui.theme;
+    let theme_changed = !snapshot.invalid_tui_theme
+        && (old.theme != snapshot.tui.theme || state.appearance.retry_saved_theme);
     let mut notices = Vec::new();
     if snapshot.warnings != state.appearance.warnings {
         notices.extend(snapshot.warnings.iter().cloned());
@@ -126,11 +143,7 @@ pub(super) fn refresh_appearance(state: &mut AppState, snapshot: Snapshot) {
         notices.push(state.appearance.font_status.clone());
     }
     if theme_changed {
-        notices.push(select(
-            state,
-            snapshot.tui.theme.as_str(),
-            "local preferences",
-        ));
+        notices.push(select(state, snapshot.tui.theme.as_str(), Selection::Saved));
     }
     let mut next = snapshot.prefs();
     if snapshot.invalid_tui_theme {
@@ -164,13 +177,10 @@ pub(super) fn execute_appearance(state: &mut AppState, action: ConfigAction) {
     use Surface::{Desktop, Tui};
     let (step, feedback) = match action {
         ConfigAction::Browse(step) => return browse(state, step),
-        ConfigAction::ReloadTui => {
-            let source = state.appearance.theme_source;
-            (
-                Browse::Palette(Tui),
-                select(state, &theme::current_theme_name(), source),
-            )
-        }
+        ConfigAction::ReloadTui => (
+            Browse::Palette(Tui),
+            select(state, &theme::current_theme_name(), Selection::Reload),
+        ),
         ConfigAction::Edit(edit) => {
             let target = edit.target();
             let font = matches!(
@@ -193,7 +203,8 @@ pub(super) fn execute_appearance(state: &mut AppState, action: ConfigAction) {
             let feedback = match saved {
                 Ok(snapshot) => {
                     let old = &state.appearance.prefs.tui;
-                    let unchanged = snapshot.tui.theme == old.theme;
+                    let unchanged =
+                        snapshot.tui.theme == old.theme && !state.appearance.retry_saved_theme;
                     if target == Tui
                         && font
                         && old.family == snapshot.tui.family
@@ -211,7 +222,7 @@ pub(super) fn execute_appearance(state: &mut AppState, action: ConfigAction) {
                             state.appearance.font_status.clone()
                         } else if unchanged {
                             // An explicit selection can supersede an environment override.
-                            select(state, name.as_str(), "local preferences")
+                            select(state, name.as_str(), Selection::Saved)
                         } else {
                             state.appearance.notice.clone().unwrap_or_default()
                         };
@@ -223,7 +234,7 @@ pub(super) fn execute_appearance(state: &mut AppState, action: ConfigAction) {
                         Edit::TuiTheme { value } => value.as_str(),
                         _ => "amber",
                     };
-                    let outcome = select(state, name, "this session only");
+                    let outcome = select(state, name, Selection::Preview);
                     format!("Save failed: {error} · this session only · {outcome}")
                 }
                 Err(error) => format!("{} {what} save failed: {error}", label(target)),
