@@ -58,6 +58,10 @@ impl QueuedWrite {
         }
     }
 
+    pub(crate) fn is_guarded(&self) -> bool {
+        self.delivery.is_some()
+    }
+
     pub(crate) async fn run<A, F: Future>(
         self,
         ack: &mut oneshot::Sender<A>,

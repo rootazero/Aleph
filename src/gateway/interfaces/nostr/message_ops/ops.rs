@@ -9,6 +9,26 @@ pub struct PublishCommand {
     pub(crate) result: tokio::sync::oneshot::Sender<ChannelResult<()>>,
 }
 
+// Once a WebSocket accepts a frame, cancellation can require closing it.
+// Keep reading earlier acknowledgements before risking that connection.
+async fn next_publish(
+    queue: &mut tokio::sync::mpsc::Receiver<PublishCommand>,
+    held: &mut Option<PublishCommand>,
+    awaiting_ack: bool,
+) -> Option<PublishCommand> {
+    loop {
+        if held.is_none() {
+            *held = Some(queue.recv().await?);
+        }
+        let command = held.as_mut()?;
+        if !awaiting_ack || !command.raw.is_guarded() {
+            return held.take();
+        }
+        command.result.closed().await;
+        *held = None;
+    }
+}
+
 /// Publish attempts that are waiting for the relay acknowledgement, keyed by event id.
 type PendingWaiters =
     std::collections::HashMap<String, Vec<tokio::sync::oneshot::Sender<ChannelResult<()>>>>;
@@ -143,13 +163,14 @@ impl NostrMessageOps {
 
             // Dropping a connection fails all of its unconfirmed attempts.
             let mut pending: PendingWaiters = std::collections::HashMap::new();
+            let mut held = None;
             let mut expiry_tick = tokio::time::interval(Duration::from_secs(1));
 
             // Inner message loop
             let should_reconnect = 'inner: loop {
                 let msg = tokio::select! {
                     msg = ws_rx.next() => msg,
-                    Some(mut cmd) = write_cmd_rx.recv() => {
+                    Some(mut cmd) = next_publish(&mut write_cmd_rx, &mut held, !pending.is_empty()) => {
                         if cmd.result.is_closed() {
                             continue;
                         }
@@ -325,6 +346,65 @@ impl NostrMessageOps {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn shell_queue_keeps_a_relay_ack_live_before_a_guarded_frame() {
+        use crate::event::global_bus::{DeliveryGuard, LiveDelivery};
+        use crate::gateway::interfaces::queued_write::QueuedWrite;
+        struct Allowed;
+        impl DeliveryGuard for Allowed {
+            fn submit(&self, write: Box<dyn FnOnce() + '_>) {
+                write()
+            }
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+        let mut held = None;
+        for cancel in [true, false] {
+            let (result, reply) = tokio::sync::oneshot::channel();
+            let raw = LiveDelivery::new(std::sync::Arc::new(Allowed))
+                .run(async { QueuedWrite::new("guarded".into()) })
+                .await
+                .unwrap();
+            tx.try_send(PublishCommand {
+                event_id: "guarded".into(),
+                raw,
+                result,
+            })
+            .unwrap();
+            let (result, _ordinary) = tokio::sync::oneshot::channel();
+            tx.try_send(PublishCommand {
+                event_id: "ordinary".into(),
+                raw: QueuedWrite::new("ordinary".into()),
+                result,
+            })
+            .unwrap();
+            std::future::poll_fn(|cx| {
+                use std::future::Future;
+                let next = next_publish(&mut rx, &mut held, true);
+                assert!(std::pin::pin!(next).poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            if cancel {
+                drop(reply);
+            } else {
+                assert_eq!(
+                    next_publish(&mut rx, &mut held, false)
+                        .await
+                        .unwrap()
+                        .event_id,
+                    "guarded"
+                );
+            }
+            assert_eq!(
+                next_publish(&mut rx, &mut held, true)
+                    .await
+                    .unwrap()
+                    .event_id,
+                "ordinary"
+            );
+        }
+    }
 
     /// A dropped relay connection must fail the pending publish attempts
     /// instead of leaving the callers waiting for their own timeout.
