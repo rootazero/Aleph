@@ -96,12 +96,16 @@ pub(crate) fn ready() -> bool {
     })
 }
 
+pub(crate) fn is_switch(name: &str, args: &serde_json::Value) -> bool {
+    name == "project_manage"
+        && args.get("action").and_then(|v| v.as_str()) == Some("switch_directory")
+}
+
 /// Run after identifier repair, before concurrency planning or admission.
 pub(crate) fn isolate(calls: &mut Vec<Call>) -> Option<Vec<Call>> {
-    let index = calls.iter().position(|(call, _)| {
-        call.name == "project_manage"
-            && call.arguments.get("action").and_then(|v| v.as_str()) == Some("switch_directory")
-    })?;
+    let index = calls
+        .iter()
+        .position(|(call, _)| is_switch(&call.name, &call.arguments))?;
     let switch = calls.remove(index);
     Some(std::mem::replace(calls, vec![switch]))
 }
@@ -124,8 +128,12 @@ fn explicit_path(input: &str, path: &str) -> bool {
             Some('‘') => right == Some('’'),
             Some('“') => right == Some('”'),
             _ => {
+                let suffix = input[index + path.len()..].trim_start();
                 left.is_none_or(|c| c.is_whitespace() || "(:：".contains(c))
-                    && right.is_none_or(|c| c.is_whitespace() || ",，。；;)".contains(c))
+                    && suffix
+                        .chars()
+                        .next()
+                        .is_none_or(|c| ",，。；;)".contains(c))
             }
         }
     })
@@ -158,7 +166,7 @@ pub(crate) fn arm(
     }
 }
 
-const REFUSED: &str = "Directory switch requires the exact absolute path in the current authorized user request. Use /cwd to select it explicitly.";
+const REFUSED: &str = "Directory switch requires the exact absolute path in the current user request. Quote the path when followed by more text, or select it with /cwd.";
 
 pub(crate) async fn switch(
     session: &str,
