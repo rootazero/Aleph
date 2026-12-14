@@ -14696,6 +14696,23 @@ test("appearance_config keeps a usable compact input with enlarged text", async 
   expect(app.layout("id:chat-conversation-title")!.width).toBeGreaterThan(60);
 });
 
+test("appearance_config keeps the theme alias and interactive choices local", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers, { platform: "web" });
+  await app.type("label:Message", "\uFEFF/theme dark\uFEFF");
+  await app.submit("label:Message");
+  await app.waitUntil(() => app.value("label:Message") === "");
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.scheme).toBe("dark");
+  await app.type("label:Message", "/config");
+  await app.submit("label:Message");
+  await app.waitFor("label:Configure font");
+  await app.press("label:Configure font");
+  await app.press("label:Configure Desktop");
+  await app.press("label:Font size");
+  expect(app.value("label:Message")).toBe("/config font desktop size ");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
 test("appearance_config keeps Web edits local and never dispatches TUI operations", async () => {
   const { handlers } = chatGateway();
   const app = await openChat(handlers, { platform: "web" });
@@ -14717,7 +14734,7 @@ test("appearance_config forwards raw queries and local errors only for complete 
     return input.includes("73") ? "Invalid size" : "Desktop font";
   } };
   for (const ordinary of ["/configuration", "/config/theme", "explain /config", "`/config`", "\r/config", "/config\n",
-    "/config\u0085font", "/config\u2028font", "/config\u2029font"]) {
+    "/config\u0085font", "/config\u2028font", "/config\u2029font", "/themes", "/theme\ndark", "/theme\n"]) {
     expect(dispatchAppearanceCommand(sdk, ordinary, false)).toBe(null);
   }
   const query = "  /config font desktop  ";

@@ -104,7 +104,7 @@ export function Settings(props: FontStatusProps & {
     const presentation = { sdk, chinese: props.chinese, wide: modelWide };
     return <View class="min-h-0 flex-1" onLayout={({ bounds }) => modelWidth.set(bounds.size.width)}>
       <If when={!props.sidebarVisible()}>
-        <BackToSettings class="ml-6 mt-3" chinese={props.chinese()} onPress={() => props.openSection("all")} />
+        <BackToSettings class="ml-6 mt-3" chinese={props.chinese} onPress={() => props.openSection("all")} />
       </If>
       {section === "search" ? <GatewaySearch {...presentation} />
         : section === "acp" ? <GatewayAcp {...presentation} capabilitySettings={capabilities} />
@@ -125,7 +125,7 @@ export function Settings(props: FontStatusProps & {
           </If>
         </If>
         <If when={directPage && !props.sidebarVisible()}>
-          <BackToSettings chinese={props.chinese()} onPress={() => props.openSection("all")} />
+          <BackToSettings chinese={props.chinese} onPress={() => props.openSection("all")} />
         </If>
         <If when={page && !(sdk && (showsChannels() || shows("skills")))}>
           <PanelHeading level={1}>{page?.[props.chinese() ? 2 : 1] ?? ""}</PanelHeading>
@@ -232,9 +232,9 @@ export function Settings(props: FontStatusProps & {
 }
 
 /** Back from a settings page to the list, where the list is not beside it. */
-function BackToSettings(props: { chinese: boolean; class?: string; onPress: () => void }) {
-  const label = props.chinese ? "返回设置" : "Back to Settings";
-  return <PanelAction tone="quiet" accessibilityLabel={label} onPress={props.onPress} class={`-ml-2 self-start gap-1 ${props.class ?? ""}`}>
-    <Text class="text-sm text-muted-foreground">{`‹ ${label}`}</Text>
+function BackToSettings(props: { chinese: () => boolean; class?: string; onPress: () => void }) {
+  const label = () => props.chinese() ? "返回设置" : "Back to Settings";
+  return <PanelAction tone="quiet" accessibilityLabel={label()} onPress={props.onPress} class={`-ml-2 self-start gap-1 ${props.class ?? ""}`}>
+    <Text class="text-sm text-muted-foreground">{`‹ ${label()}`}</Text>
   </PanelAction>;
 }

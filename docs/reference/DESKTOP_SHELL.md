@@ -101,6 +101,8 @@ Linux 使用 GTK 选中的 Pango 字体及其 Fontconfig 家族别名判断可�
 /config theme desktop reset
 ```
 
+在 Panel 聊天输入框单独提交 `/config` 可逐级选择设置，选中后在输入框补充或确认命令。`/theme dark` 等同于 `/config theme desktop dark`。 / Submit `/config` in Panel chat to browse choices, then complete or confirm the command in the composer. `/theme dark` is shorthand for `/config theme desktop dark`.
+
 省略目标之后的参数可查询保存值。接受 `fond` 和 `panel` 别名。恢复系统模式保留色板，重置主题才会恢复默认色板。字体重置同时清除字体和字号。 / Stop after the target to query. The parser accepts `fond` and `panel` aliases. System mode keeps the palettes. Theme reset restores the default pair. Font reset clears family and size together.
 
 | 客户端 / Client | 范围与持久化 / Access and persistence |

@@ -14,6 +14,8 @@ mod btw_overlay;
 mod clipboard;
 mod command_tree;
 mod commands;
+mod config_picker;
+mod console_font;
 mod event;
 mod gateway_error;
 mod highlight;
@@ -1272,7 +1274,15 @@ async fn main_loop<'c>(
                 send_to_agent(state, client, &msg, "Send error").await;
             }
             Action::LocalCommand(slash::LocalCommand::Config(line)) => {
-                if let Err(error) = appearance_commands.submit(client, &state.session_key, &line) {
+                if line.trim() == "/config" {
+                    config_picker::open(state, config_picker::Browse::Root);
+                }
+                if let Err(error) = appearance_commands.submit(
+                    client,
+                    &state.session_key,
+                    &line,
+                    appearance.direct_console(),
+                ) {
                     state.add_system_message(format!("/config: {error}"));
                 }
                 needs_redraw = true;

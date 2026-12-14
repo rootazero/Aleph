@@ -1,6 +1,7 @@
 //! Direct client commands and the per-window appearance subscription.
 use super::{
     appearance_scope::AppearanceScope,
+    console_font::{ConsoleFont, FontOutcome},
     terminal_font::{self, Host},
     theme, AlephClient, AppState,
 };
@@ -11,7 +12,7 @@ use shared_ui_logic::prefs::{
 use std::{collections::VecDeque, future::Future, pin::Pin};
 use tokio::sync::mpsc;
 
-type Reply = Result<(Surface, String, Snapshot, bool), String>;
+type Reply = Result<(Surface, String, Snapshot, bool, bool), String>;
 type Pending<'a> = Pin<Box<dyn Future<Output = Reply> + Send + 'a>>;
 
 /// Poll only the first job. Other terminal and Gateway events remain responsive.
@@ -24,21 +25,29 @@ impl<'a> Commands<'a> {
         client: &'a AlephClient,
         session: &str,
         input: &str,
+        console: bool,
     ) -> Result<(), String> {
         if self.0.len() >= 8 {
             return Err("Appearance commands busy, try again shortly".into());
         }
-        use ConfigCommand::*;
+        use ConfigCommand::{Edit as ChangeCommand, List, Query};
         let cmd = parse_config(input)
             .ok_or("Expected a single-line /config command")?
             .map_err(|e| e.to_string())?;
         let target = match cmd {
-            Query { target, .. } | Edit { target, .. } => target,
+            Query { target, .. } | ChangeCommand { target, .. } => target,
             _ => Surface::Tui,
         };
         // Pin the submitting connection before the queue can yield to a reconnect.
         let verify = (target == Surface::Desktop || matches!(cmd, List))
             .then(|| AppearanceScope::verify_desktop(client));
+        let edit_font = matches!(
+            cmd,
+            ChangeCommand {
+                edit: Edit::Family(_) | Edit::Size(_) | Edit::ResetFont,
+                ..
+            }
+        );
         let host = terminal_font::for_session(session);
         self.0.push_back(Box::pin(async move {
             let scope = match verify {
@@ -47,11 +56,11 @@ impl<'a> Commands<'a> {
             };
             let (message, value, explicit) = tokio::task::spawn_blocking(move || {
                 let store = AppearanceStore::local().map_err(|e| e.to_string())?;
-                execute_local(&store, &host, &scope, target, cmd)
+                execute_local(&store, &host, &scope, target, cmd, console)
             })
             .await
             .map_err(|e| e.to_string())??;
-            Ok((target, message, value, explicit))
+            Ok((target, message, value, explicit, edit_font))
         }));
         Ok(())
     }
@@ -66,6 +75,9 @@ impl<'a> Commands<'a> {
 }
 
 pub(super) struct Appearance {
+    console: ConsoleFont,
+    last_font: (Option<String>, Option<u8>),
+    font_status: String,
     revision: u64,
     theme_revision: u64,
     _watch: Option<Subscription>,
@@ -85,6 +97,9 @@ impl Appearance {
             state.add_system_message(format!("Live appearance updates unavailable: {error}"));
         }
         let this = Self {
+            console: ConsoleFont::capture(),
+            last_font: (None, None),
+            font_status: String::new(),
             revision: 0,
             theme_revision: theme::boot_revision(),
             _watch: watch.ok(),
@@ -94,6 +109,9 @@ impl Appearance {
         this.refresh();
         this
     }
+    pub(super) fn direct_console(&self) -> bool {
+        self.console.available()
+    }
     pub(super) fn refresh(&self) {
         let _ = self.tx.try_send(());
     }
@@ -101,16 +119,32 @@ impl Appearance {
         let result =
             tokio::task::spawn_blocking(|| AppearanceStore::local()?.read(Surface::Tui)).await;
         match result {
-            Ok(Ok(snapshot)) => self.apply(state, &snapshot, false),
+            Ok(Ok(snapshot)) => self.apply(state, &snapshot, false, false),
             Ok(Err(error)) => state.add_system_message(format!("Appearance unchanged: {error}")),
             Err(error) => state.add_system_message(error.to_string()),
         }
     }
-    fn apply(&mut self, state: &mut AppState, value: &Snapshot, explicit: bool) {
+    fn apply(&mut self, state: &mut AppState, value: &Snapshot, explicit: bool, edit_font: bool) {
         if value.revision < self.revision {
             return;
         }
         self.revision = value.revision;
+        let font = (value.family().map(str::to_owned), value.points());
+        if cfg!(windows) && (edit_font || self.last_font != font) {
+            self.last_font = font;
+            self.font_status = match self.console.apply_points(value.family(), value.points()) {
+                FontOutcome::Applied(actual) => format!("Console applied: {actual} px"),
+                FontOutcome::Unsupported(hint) => hint.into(),
+                FontOutcome::Substituted(actual) => {
+                    format!("Console substituted {actual} px; restored previous font")
+                }
+                FontOutcome::Failed(error) => format!("Console font error: {error}"),
+                FontOutcome::Unchanged => String::new(),
+            };
+            if !edit_font && !self.font_status.is_empty() {
+                state.add_system_message(self.font_status.clone());
+            }
+        }
         if !explicit && value.theme_revision <= self.theme_revision {
             return;
         }
@@ -126,8 +160,12 @@ impl Appearance {
     }
     pub(super) fn finish(&mut self, state: &mut AppState, reply: Reply) {
         let message = match reply {
-            Ok((Surface::Tui, message, value, explicit)) => {
-                self.apply(state, &value, explicit);
+            Ok((Surface::Tui, mut message, value, explicit, edit_font)) => {
+                self.apply(state, &value, explicit, edit_font);
+                if !self.font_status.is_empty() {
+                    message.push_str(" · ");
+                    message.push_str(&self.font_status);
+                }
                 format!("{message} · active theme {}", theme::current_theme_name())
             }
             Ok((Surface::Desktop, message, ..)) => message,
@@ -143,6 +181,7 @@ fn execute_local(
     scope: &AppearanceScope,
     target: Surface,
     cmd: ConfigCommand,
+    console: bool,
 ) -> Result<(String, Snapshot, bool), String> {
     let allowed = || target == Surface::Tui || scope.allows_desktop();
     let denied = "Desktop settings require a verified local Gateway and Desktop IPC";
@@ -193,13 +232,12 @@ fn execute_local(
             let size = snapshot
                 .points()
                 .map_or_else(|| "system".to_owned(), |n| format!("{n} pt"));
-            format!(
-                "{help}TUI saved · font {family} ({:?}) · {size} ({:?}) · theme {}{status} {}",
-                plan.family,
-                plan.size,
-                snapshot.theme.as_deref().unwrap_or("amber"),
-                plan.reason.unwrap_or_default()
-            )
+            let theme = snapshot.theme.as_deref().unwrap_or("amber");
+            if console {
+                format!("{help}TUI saved · font {family} · {size} · theme {theme}")
+            } else {
+                format!("{help}TUI saved · font {family} ({:?}) · {size} ({:?}) · theme {theme}{status} {}", plan.family, plan.size, plan.reason.unwrap_or_default())
+            }
         }
     };
     Ok((message, snapshot, explicit))
@@ -239,6 +277,7 @@ mod tests {
                 &scope,
                 target,
                 parse_config(input).unwrap().unwrap(),
+                false,
             )
         };
         assert!(run(Surface::Desktop, "/config theme desktop dark").is_err());

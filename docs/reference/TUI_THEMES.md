@@ -33,7 +33,11 @@ See [Panel appearance](DESKTOP_SHELL.md#panel-appearance) for Desktop and Web co
 /config theme tui reset
 ```
 
-未设置时，终端决定字体与字号。独立 TUI 字体只通过 `/config` 设置。用 `family system` 或 `size system` 单独恢复继承，字号范围为 6–72 整数点。字体重置清除两项，主题重置选择琥珀。重置不会改变已打开终端的字体。 / The terminal supplies both defaults. Configure the standalone TUI font only with `/config`. Restore either field with `family system` or `size system`. Size accepts 6–72 whole points. Font reset clears both fields. Theme reset selects Amber. An existing terminal keeps its font.
+未设置时，终端决定字体与字号。独立 TUI 字体只通过 `/config` 设置。用 `family system` 或 `size system` 单独恢复继承，字号范围为 6–72 整数点。字体重置清除两项，主题重置选择琥珀。 / The terminal supplies both defaults. Configure the standalone TUI font only with `/config`. Restore either field with `family system` or `size system`. Size accepts 6–72 whole points. Font reset clears both fields. Theme reset selects Amber.
+
+单独输入 `/config` 打开本地选择器。方向键选择，回车确认，退格删除输入或返回上一级。跨端操作沿用直接命令的本机连接验证。 / Enter `/config` alone for the local picker. Use arrows to select, Enter to confirm and Backspace to edit or go back. Cross-client edits require the same verified local connection as direct commands.
+
+Windows 经典控制台直接显示 TUI 时，Aleph 按窗口 DPI 将磅换算为字符格高度，并回读实际字体。重置或正常退出时，仅恢复仍由 Aleph 控制的改动。Windows Terminal 和 ConPTY 的字体由外层终端管理。 / On a directly attached classic Windows console, Aleph converts points to cell height using the window DPI and reads the font back. Reset and normal exit restore only changes still owned by Aleph. Windows Terminal and ConPTY leave fonts to the hosting terminal. [Console test](../../qa/nsh_prefs/console_font.py)
 
 本机 Linux foot 需要两项均显式设置、字体可用且连接与会话可恢复。只能在 TUI 执行 `reopen`，使用单窗口参数打开同一会话并保留原窗口。启动成功只表示已请求新窗口。在 SSH、终端复用器、其他宿主或仅指定一项时，偏好仍可保存，提示会说明限制。 / Local Linux foot needs both fields, an available family and a resumable connection and session. Run `reopen` from the TUI to open the same session in a second window with per-window arguments. A successful spawn confirms the request only. SSH, multiplexers, other hosts and incomplete pairs retain the preferences and report the limitation. [Adapter](../../interfaces/tui/src/tui/terminal_font.rs)
 

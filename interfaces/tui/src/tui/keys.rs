@@ -35,6 +35,10 @@ pub(super) fn handle_terminal_event(
             Action::None
         }
         event::TermEvent::Paste(text) => {
+            if state.focus == Focus::ThemePicker {
+                super::config_picker::type_value(state, text);
+                return Action::None;
+            }
             // Insert a bracketed paste verbatim (multi-line safe) — never route
             // it through the Enter/send path, so a multi-line paste no longer
             // auto-sends its first line.
@@ -1119,7 +1123,15 @@ fn handle_theme_picker_key(state: &mut AppState, key: KeyEvent) -> Action {
                 }
             }
         }
-        KeyCode::Enter => crate::tui::commands::confirm_theme_pick(state),
+        KeyCode::Enter => return super::config_picker::confirm(state),
+        KeyCode::Backspace => super::config_picker::back(state),
+        KeyCode::Char(c)
+            if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            super::config_picker::type_value(state, &c.to_string());
+        }
         _ => {}
     }
     Action::None

@@ -309,6 +309,7 @@ export function Chat(props: {
   };
   const projectConversation = () => roomProjectId() !== null || activeProjectId() !== null;
   const appearanceReceipt = signal<string | null>(null);
+  const appearanceMenu = signal("");
   const clarification = useClarification(sdk, sessionKey, props.chinese, result => appearanceReceipt.set(result));
   model.reset(sessionKey() ?? "");
   const keys = signal<string[]>([]);
@@ -1337,7 +1338,7 @@ export function Chat(props: {
   const canForceInsert = () => canQueue() && (hasFollowUpDraft() || queuedFollowUps().some((entry) => entry.owned));
 
   let draftRevision = 0;
-  effect(() => { draft(); sessionKey(); ++draftRevision; appearanceReceipt.set(null); });
+  effect(() => { draft(); sessionKey(); ++draftRevision; appearanceReceipt.set(null); appearanceMenu.set(""); });
   let recoveryDraftRevision = 0;
   effect(() => { draft(); attachments.files(); team(); ++recoveryDraftRevision; });
   const canRecoverDraft = () => historyReady() && !waitingForAdmission() && !team() && !composing &&
@@ -1684,6 +1685,10 @@ export function Chat(props: {
       if (sdk.active() && epoch === conversationEpoch && revision === draftRevision) {
         draft.set("");
         appearanceReceipt.set(result);
+        const submitted = input.trim().toLowerCase();
+        if (submitted === "/config" || submitted === "/theme") {
+          appearanceMenu.set(submitted === "/config" ? "root" : "theme desktop");
+        }
       }
       return;
     }
@@ -1757,6 +1762,19 @@ export function Chat(props: {
   const showCommands = () => desktop() && !fullscreen() && !sending()
     && draft().trimStart().startsWith("/") && !isAppearanceCommand(draft()) && draft() !== dismissedCommandDraft();
   const chinese = props.chinese;
+  const appearanceChoices = () => {
+    const menu = appearanceMenu();
+    const choice = (en: string, zh: string, next: string) => ({ label: chinese() ? zh : en, next });
+    if (menu === "root") return [choice("Configure font", "设置字体", "font"), choice("Configure theme", "设置主题", "theme")];
+    if (menu === "font" || menu === "theme") return [choice("Configure Desktop", "设置桌面", menu + " desktop"),
+      ...(platform.os === "web" ? [] : [choice("Configure TUI", "设置 TUI", menu + " tui")])];
+    const prefix = "/config " + menu + " ";
+    if (menu.startsWith("font ")) return [choice("Font family", "字族", prefix + "family "),
+      choice("Font size", "字号", prefix + "size "), choice("Reset font", "重置字体", prefix + "reset")];
+    if (menu === "theme tui") return [choice("Theme name", "主题名", prefix), choice("Reset theme", "重置主题", prefix + "reset")];
+    return [choice("System", "系统", "/theme system"), choice("Light", "浅色", "/theme light"),
+      choice("Dark", "深色", "/theme dark"), choice("Reset theme", "重置主题", "/theme reset")];
+  };
   const openTeam = (selected: TeamConversation) => {
     resetWorkspace();
     thoughtTarget.set(null);
@@ -2346,6 +2364,19 @@ export function Chat(props: {
         <If when={haltLabel()}>{(label) => <PanelStatus message={"Run ended: " + label()} />}</If>
         <If when={notice()}>{(text) => <PanelStatus error message={text()} />}</If>
         <If when={appearanceReceipt()}>{(text) => <PanelStatus message={text()} />}</If>
+        <If when={!!appearanceMenu()}>
+          <View class="flex-row flex-wrap gap-1">
+            <Each of={appearanceChoices()} key={item => item.next}>{item => (
+              <PanelAction tone="quiet" label={item().label} onPress={() => {
+                const next = item().next;
+                if (!next.startsWith("/")) return appearanceMenu.set(next);
+                draft.set(next);
+                focusComposer();
+              }} />
+            )}</Each>
+            <PanelAction tone="quiet" label={chinese() ? "关闭设置选项" : "Dismiss choices"} onPress={() => appearanceMenu.set("")} />
+          </View>
+        </If>
         <If when={fullscreen() ? null : turnRoute()}>{(route) =>
           <PanelStatus message={modeRouteLabel(route(), !!activeRun(), chinese())} />
         }</If>

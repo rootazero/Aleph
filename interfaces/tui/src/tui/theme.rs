@@ -344,6 +344,17 @@ fn theme_root() -> Option<PathBuf> {
 struct BootState {
     palette: Palette,
     warnings: Vec<String>,
+    retry_stored: bool,
+}
+
+impl BootState {
+    fn applied_revision(&self, saved: u64) -> u64 {
+        if self.retry_stored {
+            0
+        } else {
+            saved
+        }
+    }
 }
 
 fn boot_at(root: &Path, env: Option<&str>, stored: Option<&str>, truecolor: bool) -> BootState {
@@ -353,13 +364,23 @@ fn boot_at(root: &Path, env: Option<&str>, stored: Option<&str>, truecolor: bool
             continue;
         };
         match load_named(root, candidate, truecolor) {
-            Ok(palette) => return BootState { palette, warnings },
+            Ok(palette) => {
+                return BootState {
+                    palette,
+                    warnings,
+                    retry_stored: false,
+                }
+            }
             Err(error) => warnings.push(format!("{source} {candidate:?} ignored: {error}")),
         }
     }
     let palette = load_named(root, "amber", truecolor)
         .unwrap_or_else(|_| Palette::for_preset(Preset::Amber, truecolor));
-    BootState { palette, warnings }
+    BootState {
+        palette,
+        warnings,
+        retry_stored: stored.is_some(),
+    }
 }
 
 #[derive(Debug)]
@@ -405,8 +426,10 @@ fn current() -> &'static Mutex<SessionTheme> {
                 stored,
                 supports_truecolor(),
             );
+            // An unavailable community theme can be repaired without changing its name.
+            let applied = boot.applied_revision(saved.map_or(0, |s| s.theme_revision));
             let mut state = SessionTheme::new(boot.palette);
-            state.boot_revision = saved.map_or(0, |s| s.theme_revision);
+            state.boot_revision = applied;
             state.warnings = read_warnings;
             state.warnings.extend(boot.warnings);
             state
