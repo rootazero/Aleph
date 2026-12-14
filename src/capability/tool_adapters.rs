@@ -643,6 +643,12 @@ impl TerminalCapabilitySource {
                 name: "terminal_capability".into(),
                 cause: error.to_string(),
             })?;
+        if !matches!(params, PtyToolParams::List {}) {
+            return Err(ToolError::PermissionDenied {
+                name: "terminal_capability".into(),
+                reason: "Human terminal sessions are reserved for the operator. Use an advertised interactive bash job instead.".into(),
+            });
+        }
         let call = super::special_dispatch::DOMAIN_TOOL_CALL
             .try_with(Clone::clone)
             .map_err(|_| ToolError::Execution {

@@ -2,12 +2,12 @@
 use super::shell_authority::ShellAuthority;
 use crate::approval::OperatorApprovalRequester;
 use crate::builtin_tools::{
-    bash_interaction::{Interaction, Prompt},
+    bash_interaction::{Interaction, Prompt, TerminalAdapter, TerminalPrompts},
     code_exec::CodeExecOutput,
     process_registry::{encode_session_label, process_registry, RegisterOutcome},
 };
 use crate::sandbox::{
-    provider::{GitJob, GitSubmission},
+    provider::{GitJob, GitSubmission, TerminalJob},
     shell_lifecycle::{ShellEffectDenied as Denied, ShellLifecycle},
 };
 use crate::tools::ScopedToolService;
@@ -29,9 +29,64 @@ pub(crate) struct Dialogue {
     state: Mutex<State>,
 }
 struct State {
-    job: Option<GitJob>,
+    job: Option<DialogueJob>,
+    output: Option<crate::builtin_tools::process_registry::TerminalOutput<'static>>,
     question: Prompt,
     closed: bool,
+}
+
+enum DialogueJob {
+    Typed(GitJob),
+    Terminal(TerminalJob, TerminalPrompts),
+}
+
+impl DialogueJob {
+    fn retirement(&self) -> CancellationToken {
+        match self {
+            Self::Typed(job) => job.retirement(),
+            Self::Terminal(job, _) => job.retirement(),
+        }
+    }
+
+    async fn stop(&mut self) -> bool {
+        match self {
+            Self::Typed(job) => job.stop().await,
+            Self::Terminal(job, _) => job.stop().await,
+        }
+    }
+
+    fn approval_guard(&self) -> Result<impl Sized + '_, Denied> {
+        use futures::future::Either;
+        match self {
+            Self::Typed(job) => job.approval_guard().map(Either::Left),
+            Self::Terminal(job, _) => job.approval_guard().map(Either::Right),
+        }
+    }
+
+    async fn ready(&mut self, wait: Duration) -> Result<(), Denied> {
+        match self {
+            Self::Typed(job) => job.ready().await,
+            Self::Terminal(job, prompts) => {
+                // The initial transition contains no user input or output credits.
+                if let Ok(result) = tokio::time::timeout(wait, job.next_state()).await {
+                    let (binding, state, _) = result?;
+                    prompts
+                        .update(binding, state)
+                        .map_err(|_| Denied::NotWritable)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn terminal_prompt(id: u64, prompts: &TerminalPrompts, reply: Option<&str>) -> Value {
+    match prompts.input_id() {
+        Some(input_id) => {
+            json!({"process_id":id,"status":"awaiting_input","input_id":input_id,"object_type":reply,"supports_eof":false})
+        }
+        None => json!({"process_id":id,"status":"running","supports_eof":false}),
+    }
 }
 
 struct CancelOnDrop(Option<Arc<ShellLifecycle>>);
@@ -70,6 +125,7 @@ impl Dialogue {
         service: &ScopedToolService,
         approval: &OperatorApprovalRequester,
         cancel: &CancellationToken,
+        terminal: Option<(TerminalAdapter, Option<u64>)>,
     ) -> Result<Value, Denied> {
         let started = Instant::now();
         let deadline = started + LIFETIME;
@@ -107,8 +163,15 @@ impl Dialogue {
             .await
             .map_err(|_| Denied::PolicyBlocked)?;
         repository.current(auth.workspace().path())?;
+        if let Some((adapter, _)) = terminal {
+            if adapter != TerminalAdapter::GitObjectType
+                || !launch.terminal_adapters().contains(&adapter)
+            {
+                return Err(Denied::NotWritable);
+            }
+        }
         let attempt = auth
-            .prepare_start(service, &launch, approval, cancel)
+            .prepare_start(service, &launch, terminal.is_some(), approval, cancel)
             .await?;
         let control = Arc::new(ShellLifecycle::default());
         let registry = process_registry();
@@ -120,11 +183,37 @@ impl Dialogue {
             return Err(Denied::Busy);
         };
         let mut guard = CancelOnDrop(Some(control.clone()));
+        let output = if terminal.is_some() {
+            let Some(output) =
+                crate::builtin_tools::process_registry::attach_terminal_output(id, &control)
+            else {
+                let _ = control.cancel_before_spawn();
+                finish(id, started, false);
+                return Err(Denied::Stale);
+            };
+            Some(output)
+        } else {
+            None
+        };
         let result = attempt
             .commit_git(|| {
                 control.with_live_shell(|| {
                     let identity = repository.current(auth.workspace().path())?;
-                    let job = launch.start(auth.workspace(), identity, repository.hex_len as u8)?;
+                    let job = match terminal {
+                        Some((adapter, _)) => DialogueJob::Terminal(
+                            launch.start_terminal(
+                                auth.workspace(),
+                                identity,
+                                repository.hex_len as u8,
+                            )?,
+                            TerminalPrompts::new(id, adapter),
+                        ),
+                        None => DialogueJob::Typed(launch.start(
+                            auth.workspace(),
+                            identity,
+                            repository.hex_len as u8,
+                        )?),
+                    };
                     control.dispatched_to_provider();
                     Ok(job)
                 })
@@ -146,6 +235,7 @@ impl Dialogue {
             control: control.clone(),
             state: Mutex::new(State {
                 job: Some(job),
+                output,
                 question,
                 closed: false,
             }),
@@ -163,18 +253,27 @@ impl Dialogue {
             let Some(mut job) = state.job.take() else {
                 return;
             };
-            if job.stop().await {
+            let reaped = job.stop().await;
+            if let Some(output) = state.output.take() {
+                // This path is cancellation, so incomplete output remains explicit.
+                output.drain(async |_| false).await;
+            }
+            if reaped {
                 supervisor.control.reaped(true);
             }
             finish(id, started, false);
         });
         let job = state.job.as_mut().ok_or(Denied::Stale)?;
-        tokio::select! {biased; _=cancel.cancelled()=>return Err(Denied::Expired),_=control.cancelled()=>return Err(Denied::Expired), result=job.ready()=>result?}
+        let wait = Duration::from_millis(terminal.and_then(|(_, ms)| ms).unwrap_or(1000));
+        tokio::select! {biased; _=cancel.cancelled()=>return Err(Denied::Expired),_=control.cancelled()=>return Err(Denied::Expired), result=job.ready(wait)=>result?}
         control.ready();
         let first = publication
             .publish(|| {
                 dialogue.repository.current(auth.workspace().path())?;
-                let _job = state.job.as_ref().ok_or(Denied::Stale)?.approval_guard()?;
+                let job = state.job.as_ref().ok_or(Denied::Stale)?;
+                let pending =
+                    matches!(job, DialogueJob::Terminal(job, _) if job.binding().is_none());
+                let _job = (!pending).then(|| job.approval_guard()).transpose()?;
                 // The registry may cancel while holding its lock. Do not hold the
                 // lifecycle fence while attaching the dialogue.
                 if !registry.attach_dialogue(id, &control, dialogue.clone())
@@ -182,11 +281,151 @@ impl Dialogue {
                 {
                     return Err(Denied::Stale);
                 }
-                Ok(prompt(id, &state.question, None))
+                Ok(match job {
+                    DialogueJob::Typed(_) => prompt(id, &state.question, None),
+                    DialogueJob::Terminal(_, prompts) => terminal_prompt(id, prompts, None),
+                })
             })
             .await?;
         guard.0 = None;
         Ok(first)
+    }
+
+    async fn terminal(
+        &self,
+        service: &ScopedToolService,
+        approval: &OperatorApprovalRequester,
+        cancel: &CancellationToken,
+        action: Interaction,
+        state: &mut State,
+    ) -> Result<Value, Denied> {
+        let Some(DialogueJob::Terminal(job, prompts)) = state.job.as_mut() else {
+            return Err(Denied::Stale);
+        };
+        let id = match &action {
+            Interaction::Input {
+                id,
+                input_id,
+                frame,
+            } => {
+                if prompts.input_id() != Some(input_id.as_str()) {
+                    return Err(Denied::NotWritable);
+                }
+                job.validate_frame(frame)?;
+                *id
+            }
+            Interaction::Observe { id } | Interaction::Interrupt { id } => *id,
+            _ => return Err(Denied::NotWritable),
+        };
+        let attempt = tokio::select! {
+            biased;
+            _ = self.control.cancelled() => return Err(Denied::Stale),
+            result = self.authorization.prepare(service, &action, || {
+                let live = self.control.live_guard().ok()?;
+                self.repository.current(self.authorization.workspace().path()).ok()?;
+                Some((live, job.approval_guard().ok()?))
+            }, approval, cancel) => result?,
+        };
+        let observe = matches!(action, Interaction::Observe { .. });
+        let interrupt = matches!(action, Interaction::Interrupt { .. });
+        let mut guard = CancelOnDrop(None);
+        let (sent, publication) = attempt
+            .commit_git(|| {
+                self.control.with_live_shell(|| {
+                    self.repository
+                        .current(self.authorization.workspace().path())?;
+                    let sent = match action {
+                        Interaction::Observe { .. } => return Ok(true),
+                        Interaction::Input {
+                            input_id, frame, ..
+                        } => {
+                            let binding = job.binding().ok_or(Denied::NotWritable)?;
+                            job.validate_frame(&frame)?;
+                            prompts
+                                .consume(id, &input_id, binding)
+                                .map_err(|_| Denied::NotWritable)?;
+                            guard.0 = Some(self.control.clone());
+                            job.submit(frame)
+                        }
+                        Interaction::Interrupt { .. } => {
+                            guard.0 = Some(self.control.clone());
+                            job.interrupt()
+                        }
+                        _ => return Err(Denied::NotWritable),
+                    };
+                    match sent {
+                        Ok(()) => Ok(true),
+                        Err(Denied::ReaderGone) => Ok(false),
+                        Err(error) => Err(error),
+                    }
+                })
+            })
+            .await?;
+        let unknown = || json!({"process_id":id,"status":"outcome_unknown","stopping":true});
+        if !sent {
+            return Ok(unknown());
+        }
+        if interrupt {
+            let reaped = job.stop().await;
+            if reaped {
+                self.control.reaped(true);
+            }
+            return Ok(if reaped {
+                json!({"process_id":id,"status":"interrupted"})
+            } else {
+                unknown()
+            });
+        }
+        let mut reply = None;
+        if job.binding().is_none() {
+            let wait = if observe {
+                Duration::from_millis(100)
+            } else {
+                Duration::from_secs(5)
+            };
+            let next = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => None,
+                _ = self.control.cancelled() => None,
+                result = tokio::time::timeout(wait, job.next_state()) => result.ok(),
+            };
+            match next {
+                Some(Ok((binding, transition, value))) => {
+                    prompts
+                        .update(binding, transition)
+                        .map_err(|_| Denied::NotWritable)?;
+                    reply = value;
+                }
+                None if observe => (),
+                _ if !observe => return Ok(unknown()),
+                _ => {
+                    self.control.request_cancel();
+                    return Err(Denied::ReaderGone);
+                }
+            }
+        }
+        let result = publication
+            .publish(|| {
+                let _live = self.control.live_guard()?;
+                self.repository
+                    .current(self.authorization.workspace().path())?;
+                let _job = job.binding().map(|_| job.approval_guard()).transpose()?;
+                if let Some(value) = reply {
+                    let output = state.output.as_mut().ok_or(Denied::Stale)?;
+                    output.push(value.as_bytes());
+                    output.push(b"\n");
+                }
+                Ok(terminal_prompt(id, prompts, reply))
+            })
+            .await;
+        match result {
+            Ok(value) => {
+                guard.0 = None;
+                Ok(value)
+            }
+            Err(_) if !observe => Ok(unknown()),
+            Err(reason) => Err(reason),
+        }
     }
 
     pub(crate) async fn interact(
@@ -197,6 +436,11 @@ impl Dialogue {
         action: Interaction,
     ) -> Result<Value, Denied> {
         let mut state = self.state.try_lock().map_err(|_| Denied::Busy)?;
+        if matches!(state.job, Some(DialogueJob::Terminal(..))) {
+            return self
+                .terminal(service, approval, cancel, action, &mut state)
+                .await;
+        }
         let (id, bytes) = match &action {
             Interaction::Answer {
                 id,
@@ -221,7 +465,9 @@ impl Dialogue {
             _ => return Err(Denied::NotWritable),
         };
         let close = bytes.is_none();
-        let job = state.job.as_mut().ok_or(Denied::Stale)?;
+        let Some(DialogueJob::Typed(job)) = state.job.as_mut() else {
+            return Err(Denied::Stale);
+        };
         let attempt = tokio::select! {
             biased;
             _ = self.control.cancelled() => return Err(Denied::Stale),

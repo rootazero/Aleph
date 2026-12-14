@@ -202,6 +202,20 @@ impl ShellAuthCapability for Host {
     }
 }
 
+#[test]
+fn shell_policy_recovery_reports_verified_ingress() {
+    use crate::config::types::policies::PanelIngress;
+    for (ingress, label) in [
+        (PanelIngress::DesktopIpc, "local_desktop"),
+        (PanelIngress::GatewayPanel, "paired_panel"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(NativeOrigin::from(ingress)).unwrap(),
+            label
+        );
+    }
+}
+
 fn request() -> NativeHandoffRequest {
     NativeHandoffRequest {
         action_id: "action-1".into(),

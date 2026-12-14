@@ -147,15 +147,6 @@ fn canonical_tool_service(
         .with_confirmation(Arc::new(AlwaysApprove))
 }
 
-fn parse_tool_value(value: &serde_json::Value) -> serde_json::Value {
-    match value {
-        serde_json::Value::String(value) => {
-            serde_json::from_str(value).unwrap_or_else(|_| value.clone().into())
-        }
-        other => other.clone(),
-    }
-}
-
 async fn execute_terminal_tool(
     service: &ScopedToolService,
     call_id: &str,
@@ -181,7 +172,7 @@ fn terminal_rpc(method: &str, params: serde_json::Value) -> JsonRpcRequest {
 
 #[tokio::test]
 #[ignore = "set ALEPH_TASK4A_COMPANION to a built companion"]
-async fn terminal_mixed_first_spawns_share_one_provider() {
+async fn shell_policy_terminal_isolation() {
     crate::session::in_process::install_test_session_service();
     let _journal = crate::builtin_tools::process_journal::test_gate();
     let (installed, executable) = pty::provider_install::tests::install_companion();
@@ -198,6 +189,12 @@ async fn terminal_mixed_first_spawns_share_one_provider() {
     server.register_terminal_handlers(source.clone());
     let _router = server.build_router();
     let service = canonical_tool_service(facade, tools);
+    let definition = service.describe("terminal_capability").await.unwrap();
+    assert_eq!(
+        definition.input_schema["properties"]["operation"]["const"],
+        "list"
+    );
+    assert_eq!(definition.input_schema["additionalProperties"], false);
     let (provider, before) = source.native_provider_generation().unwrap();
 
     let tool_request = json!({"operation": "spawn", "params": {}});
@@ -206,11 +203,11 @@ async fn terminal_mixed_first_spawns_share_one_provider() {
         execute_terminal_tool(&service, "mixed-terminal-first-spawn", tool_request),
         server.handlers().handle(&rpc_request),
     );
-    let tool = parse_tool_value(&tool.expect("registered Tool spawn").value);
+    assert!(matches!(tool, Err(ToolError::PermissionDenied { .. })));
     let rpc = rpc
         .result
         .unwrap_or_else(|| panic!("registered Gateway spawn: {:?}", rpc.error));
-    assert_ne!(rpc["session_id"], tool["session_id"]);
+    assert!(rpc["session_id"].is_string());
     let (actual, generation) = source.native_provider_generation().unwrap();
     assert!(provider.same_instance(&actual));
     assert_eq!(before + 1, generation);
@@ -228,10 +225,7 @@ async fn terminal_mixed_first_spawns_share_one_provider() {
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(
         ids,
-        std::collections::BTreeSet::from([
-            tool["session_id"].as_str().unwrap(),
-            rpc["session_id"].as_str().unwrap()
-        ])
+        std::collections::BTreeSet::from([rpc["session_id"].as_str().unwrap()])
     );
     source.shutdown_terminal().await.unwrap();
 }

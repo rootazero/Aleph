@@ -113,6 +113,10 @@ pub trait OsSandboxDriverTrait: Send + Sync + 'static {
 
     /// Cheap, side-effect-free answer to "can this driver ever hand the live
     /// service child to an owner?" - asked BEFORE any approval card is raised.
+    fn terminal_adapters(&self) -> Vec<aleph_sandbox_provider_ipc::capabilities::TerminalAdapter> {
+        Vec::new()
+    }
+
     fn can_run_git(&self, _root: &std::path::Path) -> bool {
         false
     }

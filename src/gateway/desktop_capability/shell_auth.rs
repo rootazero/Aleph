@@ -31,6 +31,17 @@ const MAX_HANDOFFS: usize = 64;
 #[serde(rename_all = "snake_case")]
 pub(crate) enum NativeOrigin {
     PairedPanel,
+    LocalDesktop,
+}
+
+impl From<crate::config::types::policies::PanelIngress> for NativeOrigin {
+    fn from(ingress: crate::config::types::policies::PanelIngress) -> Self {
+        use crate::config::types::policies::PanelIngress;
+        match ingress {
+            PanelIngress::DesktopIpc => Self::LocalDesktop,
+            PanelIngress::GatewayPanel => Self::PairedPanel,
+        }
+    }
 }
 
 /// Created only by the live Shell policy route after admission. The requester

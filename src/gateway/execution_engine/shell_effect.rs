@@ -64,6 +64,7 @@ impl PairedShellRoute {
     pub(crate) async fn launch(
         &self,
         service: &ScopedToolService,
+        approval: &OperatorApprovalRequester,
         timeout: Duration,
         cancel: &CancellationToken,
     ) -> Result<u64, ShellEffectDenied> {
@@ -102,7 +103,10 @@ impl PairedShellRoute {
             )
             .await?,
         );
-        authority.check_launch().await?;
+        let approved_until = authority
+            .authorize_launch(service, approval, cancel)
+            .await?;
+        authority.check_launch(approved_until).await?;
         if cancel.is_cancelled() || Instant::now() >= deadline {
             return Err(ShellEffectDenied::Expired);
         }
@@ -145,6 +149,14 @@ impl PairedShellRoute {
             let workspace = ExecWorkspace::Directory(authority.workspace.path().to_path_buf());
             let run = async {
                 let Some(parent) = launch_journal else {
+                    authority
+                        .check_launch(approved_until)
+                        .await
+                        .map_err(|error| {
+                            SandboxError::ExecutionFailed(format!(
+                                "fixed JSONL launch denied: {error:?}"
+                            ))
+                        })?;
                     return authority.run().await;
                 };
                 parent
@@ -156,12 +168,13 @@ impl PairedShellRoute {
                             Some(authority.lease.owner_generation.0),
                             || Ok(()),
                             async {
-                                authority.check_launch().await.map_err(|error| {
-                                    ToolError::PermissionDenied {
+                                authority
+                                    .check_launch(approved_until)
+                                    .await
+                                    .map_err(|error| ToolError::PermissionDenied {
                                         name: "bash".into(),
                                         reason: format!("{error:?}"),
-                                    }
-                                })?;
+                                    })?;
                                 authority.run().await.map_err(|error| ToolError::Execution {
                                     name: "bash".into(),
                                     cause: error.to_string(),
@@ -302,10 +315,56 @@ impl ShellInputAuthority {
         })
     }
 
-    async fn check_launch(&self) -> Result<(), ShellEffectDenied> {
+    async fn authorize_launch(
+        &self,
+        service: &ScopedToolService,
+        approval: &OperatorApprovalRequester,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Instant>, ShellEffectDenied> {
+        use crate::sandbox::exec_approval::{
+            gate::record_gate_decision, ApprovalAction, ApprovalOutcome,
+        };
+        let tier = service.shell_effect_permission(
+            crate::config::types::policies::exec_tier::ShellEffect::Launch,
+        );
+        if tier == PermissionAction::Deny {
+            return Err(ShellEffectDenied::PolicyBlocked);
+        }
+        let session = self.route.session_guard(Some(&self.session)).await?;
+        let card = ApprovalAction::for_shell_effect("Start a fixed JSONL inspection job".into());
+        let deadline = self
+            .deadline
+            .min(Instant::now() + OperatorApprovalRequester::ONCE_WINDOW);
+        let pending = self.with_authority(session, |account, permission| {
+            if permission == PermissionAction::Allow && tier == PermissionAction::Allow {
+                return Ok(None);
+            }
+            self.facade.commit_shell_effect(&self.lease, || {
+                account.role_at_effect().ok_or(ShellEffectDenied::Expired)?;
+                approval
+                    .begin_operator_once(&card, cancel.clone(), deadline.into(), || Some(()))
+                    .map(Some)
+                    .map_err(|_| ShellEffectDenied::ApprovalRequired)
+            })
+        })?;
+        let Some(pending) = pending else {
+            return Ok(None);
+        };
+        let decision = pending.wait().await;
+        if decision.outcome != ApprovalOutcome::Approved {
+            return Err(ShellEffectDenied::ApprovalRequired);
+        }
+        record_gate_decision(&card, &decision).await;
+        Ok(Some(deadline))
+    }
+
+    async fn check_launch(&self, approved_until: Option<Instant>) -> Result<(), ShellEffectDenied> {
         let session = self.route.session_guard(Some(&self.session)).await?;
         self.with_authority(session, |_, permission| {
-            if permission != PermissionAction::Allow {
+            if approved_until.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Err(ShellEffectDenied::Expired);
+            }
+            if permission != PermissionAction::Allow && approved_until.is_none() {
                 return Err(ShellEffectDenied::ApprovalRequired);
             }
             self.facade
@@ -323,6 +382,7 @@ impl ShellInputAuthority {
         let permission = turn_permissions::panel_shell_permission(
             config,
             self.route.origin.ingress(),
+            crate::config::types::policies::exec_tier::ShellEffect::Launch,
             metadata,
             &self.route.agent,
             role,
@@ -721,6 +781,19 @@ pub(super) mod tests {
                 );
                 assert!(PairedShellRoute::for_turn(&wrong_scope, agent.clone()).is_none());
 
+                let mut requested = request.clone();
+                requested
+                    .metadata
+                    .insert(EXEC_TIER_SESSION_KEY.into(), "full".into());
+                let pending = PairedShellRoute::for_turn(&requested, agent.clone()).unwrap();
+                assert!(
+                    pending.session_guard(None).await.is_err(),
+                    "requested Full was not saved"
+                );
+                requested
+                    .metadata
+                    .insert(EXEC_TIER_SESSION_KEY.into(), "invalid".into());
+                assert!(PairedShellRoute::for_turn(&requested, agent.clone()).is_none());
                 PairedShellRoute::for_turn(&request, agent).unwrap()
             })
             .await;
@@ -852,10 +925,20 @@ pub(super) mod tests {
         if native {
             use crate::builtin_tools::process_registry::{ReadOutcome, WaitOutcome};
 
-            let id = service
-                .launch_paired_shell(Duration::from_secs(15), &cancel)
+            let mut launch =
+                Box::pin(service.launch_paired_shell(Duration::from_secs(15), &cancel));
+            let GatewayEventFrame::ApprovalRequested { approval_id, .. } = (tokio::select! {
+                event = events.recv() => event.unwrap(),
+                result = &mut launch => panic!("Ask launch settled before approval: {result:?}"),
+                _ = tokio::time::sleep_until(deadline.into()) => panic!("missing launch approval"),
+            }) else {
+                panic!("expected launch approval")
+            };
+            assert!(approvals.resolve(&approval_id, ApprovalDecisionType::AllowOnce, None));
+            let id = launch
                 .await
                 .expect("reserve fixed jq through the scoped dispatcher");
+            check_resolved(&mut events);
             let registry = process_registry();
             let caller = encode_session_label(&current.session);
             assert!(registry
