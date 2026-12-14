@@ -299,7 +299,7 @@ impl StartupResources {
         daemon_shutdown: Arc<Notify>,
     ) -> Result<(), GatewayError> {
         let gateway = server.serve_listeners(control, listeners);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let enrollment = super::super::shell_enrollment::EnrollmentLaunch::start(
             args.desktop_enrollment.as_deref(),
         );
@@ -328,7 +328,7 @@ impl StartupResources {
                 (result, terminal)
             }
         };
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(enrollment) = enrollment {
             enrollment.shutdown().await;
         }

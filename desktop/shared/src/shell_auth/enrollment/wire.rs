@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 use unix as transport;
 #[cfg(windows)]
 use windows as transport;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod launch;
 #[cfg(unix)]
 mod unix;
@@ -75,7 +75,7 @@ impl EnrollmentChannel {
         )
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn open_launched_core(
         stream: EnrollmentEndpoint,
         retired: CancellationToken,
@@ -88,7 +88,7 @@ impl EnrollmentChannel {
         };
         let parent = unsafe { libc::getppid() };
         let peer = launch::open_core(&wire, parent as u32, || {
-            VerifiedRelease::from_macos_installation(PeerRole::Core).map(Arc::new)
+            VerifiedRelease::from_unix_installation(PeerRole::Core).map(Arc::new)
         })?;
         Ok(Self { peer, wire })
     }
@@ -219,7 +219,7 @@ pub fn serve_local_enrollment(
 pub struct HostEnrollment(EnrollmentChannel);
 
 impl HostEnrollment {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn open_launched(
         stream: EnrollmentEndpoint,
         release: Arc<VerifiedRelease>,
@@ -533,7 +533,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::Shutdown;
 
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     #[test]
     fn enrollment_launch_rejects_an_unexpected_kernel_peer_before_sending_nonce() {
         let (wire, mut peer) = pair(Instant::now() + Duration::from_secs(1));
@@ -549,13 +549,18 @@ mod tests {
         assert_eq!(peer.read(&mut [0; 1]).unwrap(), 0);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     #[test]
     fn enrollment_launch_sends_no_nonce_to_a_live_unverified_child() {
         use std::os::unix::net::UnixListener;
         use std::process::{Command, Stdio};
 
-        let directory = tempfile::tempdir_in("/private/tmp").unwrap();
+        let directory = tempfile::tempdir_in(if cfg!(target_os = "macos") {
+            "/private/tmp"
+        } else {
+            "/tmp"
+        })
+        .unwrap();
         let socket = directory.path().join("enrollment.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -601,7 +606,7 @@ mod tests {
         assert!(output.stdout.is_empty());
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     #[test]
     fn enrollment_launch_rejects_an_expired_link_before_reading_the_nonce() {
         let (wire, _peer) = pair(Instant::now());

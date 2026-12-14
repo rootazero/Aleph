@@ -13,6 +13,15 @@ mod broker;
 pub(super) use broker::{Key, Scope};
 
 const SO_PEERPIDFD: i32 = 77;
+
+pub(super) const INSTALL_ROOT: &str = "/opt";
+
+pub(crate) fn launch_peer_pid(socket: &UnixStream) -> Result<u32, IdentityError> {
+    unix::check_socket(socket)?;
+    let credentials: libc::ucred =
+        unix::socket_option(socket, libc::SOL_SOCKET, libc::SO_PEERCRED)?;
+    u32::try_from(credentials.pid).map_err(|_| IdentityError::EndpointUnverified)
+}
 const FS_IOC_MEASURE_VERITY: libc::c_ulong = 0xc004_6686;
 
 pub(super) struct Endpoint {
@@ -57,7 +66,7 @@ impl Endpoint {
         }
         let (local_process, install_root) = verified_process(release, local, local_pid, uid)?;
         let (peer_process, remote_root) = verified_process(release, remote, remote_pid, uid)?;
-        if install_root != remote_root || install_root != Path::new("/opt") {
+        if install_root != remote_root || install_root != Path::new(INSTALL_ROOT) {
             return Err(IdentityError::InstallUntrusted);
         }
         let login = desktop(local_pid, remote_pid, uid)?;

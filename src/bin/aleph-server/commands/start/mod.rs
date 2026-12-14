@@ -34,9 +34,9 @@ use alephcore::tasks::heartbeat::store::HeartbeatStore;
 use alephcore::tasks::heartbeat::{HeartbeatService, SharedHeartbeatService};
 
 mod builder;
-#[cfg(target_os = "macos")]
-mod shell_enrollment;
 mod capability_init;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod shell_enrollment;
 use builder::{
     initialize_channels, initialize_inbound_router, initialize_vault, load_app_config,
     register_agent_handlers, register_agents_handlers, register_artifact_handlers,

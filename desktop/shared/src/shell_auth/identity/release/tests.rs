@@ -75,12 +75,15 @@ fn enrollment_rejects_same_process_on_both_ends_before_any_exchange() {
     assert_eq!(other.read(&mut [0; 1]).unwrap(), 0);
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 #[test]
 fn shell_auth_installed_release_refuses_the_uninstalled_test_process() {
     for role in [PeerRole::Host, PeerRole::Core] {
         assert_eq!(
-            VerifiedRelease::from_macos_installation(role).err(),
+            VerifiedRelease::from_unix_installation(role).err(),
             Some(IdentityError::InstallUntrusted)
         );
     }
