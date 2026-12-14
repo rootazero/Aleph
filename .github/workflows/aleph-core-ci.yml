@@ -305,6 +305,10 @@ jobs:
             done
           }
           require_shell_tests "$RUNNER_TEMP/core.log" \
+            extension::manifest::inputs::tests::rejects_different_bytes_when_path_metadata_matches \
+            secrets::ssh_config::unix::tests::pinned_files_reject_different_bytes_when_metadata_matches \
+            gateway::interfaces::feishu::bound::tests::staged_image_waits_for_the_filesystem_before_publication \
+            gateway::interfaces::feishu::bound::tests::feishu_adapter_stages_media_and_maps_rate_limit_and_stream_settlement \
             builtin_tools::bash_interaction::tests::git_prompt_binds_the_question_and_the_object_format \
             exec::approval::channel_bridge::tests::native_channel_approval_rechecks_revocation_after_transport_wait \
             exec::approval::channel_bridge::tests::retired_shell_approval_cannot_resolve_a_fresh_identical_card \
@@ -370,7 +374,13 @@ jobs:
       # Cheap to close (the targets are already linked for `--lib`, and the
       # tests themselves finish in well under a second).
       - name: Run binary-target tests
-        run: cargo test -p alephcore --bins
+        shell: bash
+        run: |
+          set -eo pipefail
+          cargo test -p alephcore --bins | tee "$RUNNER_TEMP/bins.log"
+          if [[ $RUNNER_OS == Linux ]]; then
+            python3 qa/sandbox/replay_shell_gates.py --bins "$RUNNER_TEMP/bins.log"
+          fi
 
       # `--test '*'` runs every binary in tests/, rather than a hand-kept list
       # of names. The list is what let 6 of the 132 targets that existed then run
