@@ -97,6 +97,7 @@ pub(crate) fn project_directory(meta: &SessionMetadata) -> Option<SessionDirecto
 enum Action {
     Inspect,
     Switch,
+    CheckCreate,
     Reset,
     Create,
 }
@@ -290,6 +291,9 @@ pub async fn handle_directory(
             }
         } else {
             match attempt {
+                Ok(_) if params.action == Action::CheckCreate => {
+                    return response(&binding, Some("already_exists"), None);
+                }
                 Ok(d) => Some(d),
                 Err(code) => return response(&binding, Some(&code), None),
             }
