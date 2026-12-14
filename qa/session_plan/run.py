@@ -488,7 +488,10 @@ def control(server, out):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--case', required=True, choices=('control', 'live', 'views', 'web-tui'))
+    parser.add_argument('--case', required=True, choices=('control', 'live', 'views', 'web-tui', 'panel-timing', 'in-process'))
+    parser.add_argument('--client', choices=('native', 'web'))
+    parser.add_argument('--relaunch-delay', type=int, choices=(0, 61), default=0)
+    parser.add_argument('--items', choices=(6, 1000), type=int)
     parser.add_argument('--root', required=True, type=Path)
     parser.add_argument('--out', required=True, type=Path)
     args = parser.parse_args()
@@ -496,6 +499,16 @@ def main():
     if args.case == 'live':
         from live import verify
         result = verify(server, args.out)
+    elif args.case == 'in-process':
+        from terminal_latency import in_process
+        if not args.items:
+            parser.error('in-process requires --items')
+        result = in_process(server, server.with_name('aleph-tui'), args.items, args.out.resolve())
+    elif args.case == 'panel-timing':
+        from views import panel_timing
+        if not args.client or not args.items:
+            parser.error('panel-timing requires --client and --items')
+        result = panel_timing(args.root.resolve(), args.out, args.items, args.client, args.relaunch_delay)
     elif args.case in ('views', 'web-tui'):
         from views import verify
         result = verify(args.root.resolve(), args.out, native=args.case == 'views')

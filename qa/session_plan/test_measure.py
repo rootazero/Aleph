@@ -248,6 +248,79 @@ class PairedMeasurements(unittest.TestCase):
         with self.assertRaises(ValueError):
             provenance.live_executable(os.getpid(), HERE / 'run.py')
 
+    def test_native_textarea_not_placeholder(self):
+        from views import composer_label
+        rows = [dict(role='AXStaticText', labels=['发送消息…']),
+                dict(role='AXTextField', labels=['搜索对话']),
+                dict(role='AXTextArea', labels=['消息'])]
+        self.assertEqual(composer_label(rows), '消息')
+        for bad in [rows[:2], rows + rows]:
+            with self.assertRaises(ValueError):
+                composer_label(bad)
+
+    def test_panel_relaunch_records_delay(self):
+        from unittest.mock import patch
+        import views
+        with patch.object(views.time, 'sleep') as wait, patch.object(
+                views.time, 'monotonic_ns', side_effect=[10, 61_000_000_011]):
+            self.assertEqual(views.relaunch_window(61),
+                             {'delay_seconds': 61, 'paused_ns': 61_000_000_001,
+                              'start_ns': 61_000_000_011})
+            wait.assert_called_once_with(61)
+
+    def test_panel_needs_one_complete_current_row(self):
+        from views import panel_hit
+        valid = ['2/1000', '进行中 #3 Check 3', '再显示 999 条任务', 'draft']
+        self.assertTrue(panel_hit(valid, 1000, 3, 'draft'))
+        self.assertTrue(panel_hit(['2/6', '◐ #3 Check 3', '5 more'], 6, 3, None))
+        self.assertFalse(panel_hit(valid, 1000, 3, 'draf'))
+        self.assertFalse(panel_hit(valid + ['◐ #2 Check 2'], 1000, 3, 'draft'))
+        self.assertFalse(panel_hit(valid[1:], 1000, 3, 'draft'))
+        self.assertFalse(panel_hit(valid, 100, 3, None))
+
+    def test_visible_interval_includes_capture(self):
+        from terminal_latency import bounds, audit_polls
+        self.assertEqual(bounds(10, None, 25), (0, 15))
+        self.assertEqual(bounds(10, 18, 32), (8, 22))
+        polls = [[11, 17, False], [18, 20, False], [25, 32, True]]
+        self.assertEqual(audit_polls(10, polls), (8, 22))
+        for bad in [[], polls[:-1], polls[::-1], polls + polls, [[9, 18, True]], [[11, 10, True]]]:
+            with self.assertRaises(ValueError):
+                audit_polls(10, bad)
+
+    def test_replay_visible_frame_and_bounds(self):
+        import hashlib
+        from terminal_latency import audit_screen
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            key = 'agent:main:main:s5'
+            frame = '2/6  ◐ #3 Check 3  5 more\n❯ draft-6-1\n ● model │ agent:main:main:s5 │ test'
+            file = folder / '6-1-submit_to_row.txt'
+            file.write_text(frame)
+            row = dict(case='6', phase='submit_to_row', session=key, draft='draft-6-1', trial=1,
+                       start_ns=10, captures=[[12, 14, False], [20, 30, True]], polls=2,
+                       lower_ns=2, upper_ns=20, elapsed_ns=20, last_gap_ns=18, screen=file.name,
+                       screen_sha256=hashlib.sha256(frame.encode()).hexdigest())
+            audit_screen(folder, row)
+            for change in [dict(lower_ns=3), dict(upper_ns=19), dict(session='s5'), dict(draft=None),
+                           dict(trial=2), dict(screen='../test'), dict(screen_sha256=''), dict(polls=1)]:
+                with self.assertRaises(ValueError):
+                    audit_screen(folder, row | change)
+            file.write_text(frame.replace('draft-6-1', 'draft-6-10'))
+            with self.assertRaises(ValueError):
+                audit_screen(folder, row)
+
+    def test_wrong_draft_or_stale_row(self):
+        from terminal_latency import matches_update
+        key = 'agent:main:main:s5'
+        text = '2/6  ◐ #3 Check 3  5 more\n❯ draft-6-1\n ● model │ agent:main:main:s5 │ test'
+        self.assertTrue(matches_update(text, 6, 'draft-6-1', key))
+        self.assertFalse(matches_update(text, 6, 'draft-6-1', key[:-1]))
+        for bad in [text+'\n1/6 ◐ #2 Check 2 5 more', text.replace('-1', '-10'), text.replace('❯ ', ''),
+                    text.replace('s5', 's50'), text.replace('Check 3', 'Check 30'), text.replace('5 more', '4 more'),
+                    text.replace('2/6', '1/6'), text.replace('◐', '✓'), text.replace('#3', '#2')]:
+            self.assertFalse(matches_update(bad, 6, 'draft-6-1', key), bad)
+
     def test_stale_row_is_not_visible(self):
         from terminal_latency import visible
         for text in ('◐ #2 New', '◐ #3 Old', '✓ #3 New', '◐ #3 New1'):
