@@ -33,6 +33,8 @@ def gates():
             if not any(pattern in name for pattern in filters):
                 raise ValueError(f'Desktop CI filters exclude {name}')
     output['bins.log'] = [
+        'commands::start::capability_init::tests::actual_startup_and_raw_registration_share_the_factory_arc',
+        'commands::start::tests::disabled_startup_does_not_construct_diagnostic_control',
         'commands::start::shell_enrollment::tests::only_a_new_explicit_request_wakes_a_live_launch',
         'commands::start::shell_enrollment::tests::interrupted_reopen_waits_for_another_explicit_request',
     ]

@@ -123,7 +123,7 @@ mod tests {
             "startup_resources.install_capability_events",
             "capability_policy.clone(), capability_events.clone(), capability_event_bridge",
         );
-        let host = exact_startup_call(&compact, "ProjectionHost::mount_with_runtime_sources", "(*tool_registry_phase2).clone(), Arc::clone(&ownership_tree), memory_runtime.clone(), special_registry, Arc::clone(&capability_policy), capability_events, diagnostics_enabled, Some(&browser_source), Some(sandbox_provider.clone())");
+        let host = exact_startup_call(&compact, "ProjectionHost::mount_with_runtime_sources", "(*tool_registry_phase2).clone(), Arc::clone(&ownership_tree), memory_runtime.clone(), special_registry, Arc::clone(&capability_policy), capability_events, diagnostics_enabled, Some(&browser_source), Some(&voice_provider), Some(sandbox_provider.clone())");
         assert!(
             tree_owner < factory
                 && factory < bridge
