@@ -55,6 +55,10 @@ const DEFAULT_BUFFER_SIZE: usize = 1024;
 pub(crate) trait DeliveryGuard: std::any::Any + Send + Sync {
     fn submit(&self, send: Box<dyn FnOnce() + '_>);
 
+    fn is_panel_submission(&self) -> bool {
+        false
+    }
+
     fn matches_channel_destination(&self, _channel: &str, _conversation: &str) -> bool {
         false
     }

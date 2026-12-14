@@ -151,6 +151,8 @@ pub struct ScopedToolService {
     pub(super) remote_clarification: Option<crate::gateway::execution_adapter::ChatRunCancellation>,
     pub(super) shell_ingress:
         Option<Arc<crate::gateway::execution_engine::shell_authority::ShellIngress>>,
+    pub(super) panel_submission:
+        Option<Arc<crate::gateway::execution_engine::shell_authority::PanelShellSubmission>>,
     pub(super) paired_shell:
         Option<crate::gateway::execution_engine::shell_authority::PairedShellRoute>,
     /// Layer 2 of the tool-result budget: persists oversized outputs to

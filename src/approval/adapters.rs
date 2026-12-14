@@ -175,7 +175,10 @@ impl ApprovalRequester for FallbackApprovalRequester {
 
     async fn request_approval(&self, action: &ApprovalAction) -> ApprovalResponse {
         // A Shell source binds the approval to its original channel destination.
-        if crate::sandbox::context::shell_submission().is_some() {
+        if let Some(source) = crate::sandbox::context::shell_submission() {
+            if source.is_panel_submission() {
+                return self.operator.request_approval(action).await;
+            }
             return self.channel.request_approval(action).await;
         }
         if self.channel.can_reach_user().await {

@@ -89,6 +89,21 @@ fn terminal_prompt(id: u64, prompts: &TerminalPrompts, reply: Option<&str>) -> V
     }
 }
 
+// Created before the output writer so cancellation seals the tail before settlement.
+struct PendingStart<'a> {
+    id: u64,
+    started: Instant,
+    control: Option<&'a ShellLifecycle>,
+}
+impl Drop for PendingStart<'_> {
+    fn drop(&mut self) {
+        if let Some(control) = self.control {
+            let _ = control.cancel_before_spawn();
+            finish(self.id, self.started, false);
+        }
+    }
+}
+
 struct CancelOnDrop(Option<Arc<ShellLifecycle>>);
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
@@ -182,20 +197,18 @@ impl Dialogue {
         ) else {
             return Err(Denied::Busy);
         };
-        let mut guard = CancelOnDrop(Some(control.clone()));
-        let output = if terminal.is_some() {
-            let Some(output) =
-                crate::builtin_tools::process_registry::attach_terminal_output(id, &control)
-            else {
-                let _ = control.cancel_before_spawn();
-                finish(id, started, false);
-                return Err(Denied::Stale);
-            };
-            Some(output)
-        } else {
-            None
+        let mut reservation = PendingStart {
+            id,
+            started,
+            control: Some(&control),
         };
-        let result = attempt
+        let output = terminal
+            .map(|_| {
+                crate::builtin_tools::process_registry::attach_terminal_output(id, &control)
+                    .ok_or(Denied::Stale)
+            })
+            .transpose()?;
+        let (job, publication) = attempt
             .commit_git(|| {
                 control.with_live_shell(|| {
                     let identity = repository.current(auth.workspace().path())?;
@@ -218,15 +231,9 @@ impl Dialogue {
                     Ok(job)
                 })
             })
-            .await;
-        let (job, publication) = match result {
-            Ok(job) => job,
-            Err(error) => {
-                let _ = control.cancel_before_spawn();
-                finish(id, started, false);
-                return Err(error);
-            }
-        };
+            .await?;
+        reservation.control = None;
+        let mut guard = CancelOnDrop(Some(control.clone()));
         let retired = job.retirement();
         let dialogue = Arc::new(Self {
             started,
@@ -254,10 +261,8 @@ impl Dialogue {
                 return;
             };
             let reaped = job.stop().await;
-            if let Some(output) = state.output.take() {
-                // This path is cancellation, so incomplete output remains explicit.
-                output.drain(async |_| false).await;
-            }
+            // Cancellation cannot certify EOF. Drop seals the frame before settlement.
+            drop(state.output.take());
             if reaped {
                 supervisor.control.reaped(true);
             }
@@ -591,9 +596,32 @@ fn object_width(file: std::fs::File) -> Result<usize, Denied> {
     Ok(width.unwrap_or(40))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_policy_terminal_failed_admission_releases_reservation() {
+        use crate::builtin_tools::process_registry::{attach_terminal_output, PollOutcome};
+        let _journal = crate::builtin_tools::process_journal::test_gate();
+        let registry = process_registry();
+        let control = Arc::new(ShellLifecycle::default());
+        let RegisterOutcome::Registered(id) = registry.reserve_shell("git", None, control.clone())
+        else {
+            panic!()
+        };
+        {
+            let _reservation = PendingStart {
+                id,
+                started: Instant::now(),
+                control: Some(&control),
+            };
+            let _output = attach_terminal_output(id, &control).unwrap();
+        }
+        assert!(matches!(registry.poll(id, None), PollOutcome::Killed));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn shell_dialogue_rejects_replaced_repository_before_dispatch() {
         let dir = tempfile::tempdir().unwrap();
