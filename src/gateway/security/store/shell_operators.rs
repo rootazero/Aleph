@@ -345,29 +345,60 @@ impl SecurityStore {
         current_epoch(&conn)
     }
 
-    pub(crate) fn enrollment_actions(
+    pub(crate) fn operator_bindings(
         &self,
-        key: &BindingKey,
+        installation: [u8; 32],
         actor: &str,
         os_account: &str,
-    ) -> Result<Vec<BindingAction>, BindingError> {
+    ) -> Result<Vec<Binding>, BindingError> {
         let conn = self.conn.lock().map_err(|_| BindingError::Stale)?;
-        require_enrollment_users(&conn, actor, &key.requester)?;
-        match matching_binding(&conn, key, actor, os_account, BindingAction::Inspect) {
-            Ok(binding) => Ok(vec![
-                BindingAction::Inspect,
-                BindingAction::Revoke {
-                    binding_generation: binding
-                        .generation
-                        .try_into()
+        require_active_operator(&conn, actor)?;
+        let mut query = conn.prepare(
+            "SELECT b.requester_id, b.purpose_kind, b.target, b.account, b.scopes,
+                    b.created_at_ms, b.generation
+             FROM shell_operator_bindings b JOIN users r ON b.requester_id = r.user_id
+             WHERE b.installation = ?1 AND b.operator_id = ?2 AND b.os_account_incarnation = ?3
+               AND b.revoked_at_ms IS NULL AND r.status = ?4 ORDER BY b.generation LIMIT ?5",
+        )?;
+        let mut rows = query.query(params![
+            installation.as_slice(),
+            actor,
+            os_account,
+            UserStatus::Active.as_str(),
+            aleph_desktop::shell_auth::enrollment::MAX_ENROLLMENT_CHOICES / 2
+        ])?;
+        let mut result = Vec::new();
+        while let Some(row) = rows.next()? {
+            let purpose = match row.get::<_, String>(1)?.as_str() {
+                "install" => Purpose::Install,
+                "unlock" => Purpose::Unlock(row.get(2)?),
+                "login" => Purpose::Login {
+                    host: row.get(2)?,
+                    account: row.get(3)?,
+                    scopes: serde_json::from_str(&row.get::<_, String>(4)?)
                         .map_err(|_| BindingError::Stale)?,
                 },
-            ]),
-            Err(BindingError::Unauthorized) => Ok(Vec::new()),
-            Err(BindingError::Stale) if !occupied(&conn, key)? => Ok(vec![BindingAction::Enroll]),
-            Err(BindingError::Stale) => Ok(Vec::new()),
-            Err(error) => Err(error),
+                _ => return Err(BindingError::Stale),
+            };
+            result.push(Binding {
+                key: BindingKey {
+                    installation,
+                    requester: row.get(0)?,
+                    purpose,
+                },
+                operator_id: actor.into(),
+                os_account_incarnation: os_account.into(),
+                created_at_ms: row.get(5)?,
+                generation: row.get(6)?,
+            });
         }
+        Ok(result)
+    }
+
+    pub(crate) fn can_enroll(&self, key: &BindingKey, actor: &str) -> Result<bool, BindingError> {
+        let conn = self.conn.lock().map_err(|_| BindingError::Stale)?;
+        require_enrollment_users(&conn, actor, &key.requester)?;
+        Ok(!occupied(&conn, key)?)
     }
 
     pub(crate) fn begin_enrollment(

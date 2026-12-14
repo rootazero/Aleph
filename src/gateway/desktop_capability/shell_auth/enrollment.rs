@@ -54,7 +54,7 @@ struct SelectedOperator {
     issuer: Arc<dyn aleph_desktop::platform::ShellAuthCapability>,
     session: aleph_desktop::shell_auth::OperatorSession,
     requester: String,
-    operation: aleph_desktop::shell_auth::NativeRequest,
+    enrollment_target: Option<aleph_desktop::shell_auth::NativeRequest>,
 }
 
 enum PeerSource {
@@ -132,12 +132,17 @@ impl EnrollmentLink {
                 PeerSource::Live {
                     selected: Some(selected),
                     ..
-                } => selected.issuer.try_with_operator(
-                    &selected.session,
-                    &selected.requester,
-                    &selected.operation,
-                    effect,
-                ),
+                } => match &selected.enrollment_target {
+                    Some(operation) => selected.issuer.try_with_operator(
+                        &selected.session,
+                        &selected.requester,
+                        operation,
+                        effect,
+                    ),
+                    None => selected
+                        .issuer
+                        .try_with_management_session(&selected.session, effect),
+                },
                 _ => effect(),
             }
         };

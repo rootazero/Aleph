@@ -66,6 +66,16 @@ pub trait ShellAuthCapability: Send + Sync {
         generation_retired: CancellationToken,
     ) -> ConsentResponse;
 
+    /// Guard inspection or revocation of an existing binding, even after catalog removal.
+    /// This guard can never authorize creation or an execution effect.
+    fn try_with_management_session(
+        &self,
+        _operator: &OperatorSession,
+        _commit: &mut dyn FnMut() -> bool,
+    ) -> bool {
+        false
+    }
+
     /// Hold the authenticated session and the exact, freshly resolved requester target
     /// through release. The waiting installer must retain the verified immutable artifacts.
     /// Return false on contention, user switch, ambiguity or unavailable proof.
