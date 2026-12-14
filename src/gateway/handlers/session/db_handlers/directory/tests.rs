@@ -5,7 +5,7 @@ use crate::gateway::{
 };
 
 #[tokio::test]
-async fn directory_cas_legacy_and_model_commit_once_and_failed_cas_is_silent() {
+async fn directory_cas_legacy_and_shared_commit_once_and_failed_cas_is_silent() {
     let temp = tempfile::tempdir().unwrap();
     let store: Arc<dyn SessionStore> = Arc::new(
         FileSessionStore::new(FileSessionStoreConfig {
@@ -38,8 +38,8 @@ async fn directory_cas_legacy_and_model_commit_once_and_failed_cas_is_silent() {
     );
     let child = path.join("other");
     std::fs::create_dir(&child).unwrap();
-    let switch =
-        || switch_model_directory(store.as_ref(), &key, child.to_str().unwrap(), 1, Some(&bus));
+    let selection = checked_selection(child.to_str().unwrap()).unwrap();
+    let switch = || commit_directory(store.as_ref(), &key, 1, Some(selection.clone()), Some(&bus));
     assert_eq!(switch().await.unwrap().revision, 2);
     assert!(switch().await.is_err());
     let inspect = || {
