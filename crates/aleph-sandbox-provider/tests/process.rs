@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::Stdio;
-use std::time::Duration;
+use std::process::{ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use aleph_sandbox_provider_ipc::capabilities::NetworkPolicy;
@@ -16,7 +16,65 @@ use tokio::time::timeout;
 const GENERATION: u64 = 7;
 const LIMIT: Duration = Duration::from_secs(10);
 
+async fn read_provider_event(
+    output: &mut (impl tokio::io::AsyncRead + Unpin),
+    phase: &str,
+    limit: Duration,
+    started: Instant,
+) -> std::io::Result<SandboxEvent> {
+    let waiting = Instant::now();
+    eprintln!(
+        "provider IPC waiting for {phase}: elapsed={:?}",
+        started.elapsed()
+    );
+    let event = match timeout(limit, read_frame(output)).await {
+        Err(_) => Err((std::io::ErrorKind::TimedOut, "timed out")),
+        Ok(Err(error)) => Err((error.kind(), "read failed")),
+        Ok(Ok(None)) => Err((std::io::ErrorKind::UnexpectedEof, "closed")),
+        Ok(Ok(Some(event))) => Ok(event),
+    };
+    let timing = format!(
+        "elapsed={:?} wait={:?}",
+        started.elapsed(),
+        waiting.elapsed()
+    );
+    match event {
+        Ok(event) => {
+            eprintln!("provider IPC frame while waiting for {phase}: {timing}");
+            Ok(event)
+        }
+        Err((kind, outcome)) => Err(std::io::Error::new(
+            kind,
+            format!("provider IPC {outcome} waiting for {phase}: {timing} kind={kind:?}"),
+        )),
+    }
+}
+
+#[tokio::test]
+async fn provider_ipc_timeout_reports_the_wait_phase() {
+    let (mut reader, writer) = tokio::io::duplex(64);
+    let error = read_provider_event(
+        &mut reader,
+        "Hello",
+        Duration::from_millis(1),
+        Instant::now(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert!(error.to_string().contains("timed out waiting for Hello"));
+
+    drop(writer);
+    let error = read_provider_event(&mut reader, "Hello", LIMIT, Instant::now())
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+    assert!(error.to_string().contains("closed waiting for Hello"));
+}
+
 struct Provider {
+    started: Instant,
+    pid: u32,
     child: Child,
     input: ChildStdin,
     output: ChildStdout,
@@ -42,6 +100,8 @@ impl Provider {
             .stdout(Stdio::piped())
             .stderr(stderr)
             .kill_on_drop(true);
+        #[cfg(windows)]
+        command.env("ALEPH_SANDBOX_PROVIDER_STARTUP_TRACE", "1");
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let (descriptors, inherited) = {
             use aleph_sandbox_provider_ipc::workspace_fd::{set_close_on_exec, DescriptorSocket};
@@ -55,12 +115,26 @@ impl Provider {
             }
             (parent, inherited)
         };
-        let mut child = command.spawn().unwrap();
+        let started = Instant::now();
+        eprintln!("provider IPC process spawn starting");
+        let mut child = command.spawn().unwrap_or_else(|error| {
+            panic!(
+                "provider IPC process spawn failed: elapsed={:?} {error}",
+                started.elapsed()
+            )
+        });
+        let pid = child.id().unwrap();
+        eprintln!(
+            "provider IPC process spawned: pid={pid} elapsed={:?}",
+            started.elapsed()
+        );
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         drop(inherited);
         let output = child.stdout.take().unwrap();
         let input = child.stdin.take().unwrap();
         Self {
+            started,
+            pid,
             child,
             input,
             output,
@@ -71,7 +145,7 @@ impl Provider {
 
     async fn start_with_stderr(stderr: Stdio) -> Self {
         let mut provider = Self::spawn(stderr, None);
-        assert!(matches!(provider.event().await,
+        assert!(matches!(provider.event_at("Hello").await,
             SandboxEvent::Hello { provider, protocol, generation: GENERATION, modes, observations: None }
             if provider == aleph_sandbox_provider_ipc::PROVIDER_ID
                 && protocol == aleph_sandbox_provider_ipc::PROTOCOL_VERSION
@@ -83,7 +157,7 @@ impl Provider {
             })
             .await;
         assert!(matches!(
-            provider.event().await,
+            provider.event_at("Configured").await,
             SandboxEvent::Configured {
                 generation: GENERATION,
                 native: None,
@@ -107,6 +181,47 @@ impl Provider {
             .unwrap()
     }
 
+    async fn event_at(&mut self, phase: &str) -> SandboxEvent {
+        match read_provider_event(&mut self.output, phase, LIMIT, self.started).await {
+            Ok(event) => event,
+            Err(error) => {
+                eprintln!("{error} pid={}", self.pid);
+                let exit = self.reap_after_ipc_failure().await;
+                panic!("{error} pid={} cleanup={exit:?}", self.pid);
+            }
+        }
+    }
+
+    async fn reap_after_ipc_failure(&mut self) -> std::io::Result<ExitStatus> {
+        let pid = self.pid;
+        let status = self.child.try_wait();
+        eprintln!("provider IPC process status before cleanup: pid={pid} status={status:?}");
+        if let Ok(Some(status)) = status {
+            return Ok(status);
+        }
+        let kill = self.child.start_kill();
+        eprintln!("provider IPC process termination requested: pid={pid} result={kill:?}");
+        Self::wait_for_exit(&mut self.child, pid, "cleanup").await
+    }
+
+    async fn wait_for_exit(
+        child: &mut Child,
+        pid: u32,
+        phase: &str,
+    ) -> std::io::Result<ExitStatus> {
+        let waiting = Instant::now();
+        eprintln!("provider IPC process wait starting: pid={pid} phase={phase}");
+        let result = match timeout(LIMIT, child.wait()).await {
+            Ok(status) => status,
+            Err(error) => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, error)),
+        };
+        eprintln!(
+            "provider IPC process wait finished: pid={pid} phase={phase} wait={:?} result={result:?}",
+            waiting.elapsed()
+        );
+        result
+    }
+
     async fn event_json(&mut self) -> serde_json::Value {
         timeout(LIMIT, read_frame(&mut self.output))
             .await
@@ -121,17 +236,72 @@ impl Provider {
         })
         .await;
         assert!(matches!(
-            self.event().await,
+            self.event_at("Stop (Stopped)").await,
             SandboxEvent::Stopped {
                 generation: GENERATION
             }
         ));
         drop(self.input);
-        assert!(timeout(LIMIT, self.child.wait())
-            .await
-            .unwrap()
-            .unwrap()
-            .success());
+        assert!(
+            Self::wait_for_exit(&mut self.child, self.pid, "after Stopped")
+                .await
+                .unwrap()
+                .success()
+        );
+    }
+}
+
+#[tokio::test]
+async fn provider_ipc_failure_cleanup_reaps_a_provider_waiting_for_configure() {
+    let mut provider = Provider::spawn(Stdio::inherit(), None);
+    assert!(matches!(
+        provider.event_at("Hello").await,
+        SandboxEvent::Hello { .. }
+    ));
+    assert!(provider.child.try_wait().unwrap().is_none());
+    let error = read_provider_event(
+        &mut provider.output,
+        "Configured",
+        Duration::from_millis(1),
+        provider.started,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    let status = provider.reap_after_ipc_failure().await.unwrap();
+    assert!(!status.success());
+    assert_eq!(provider.child.try_wait().unwrap(), Some(status));
+    assert_eq!(provider.reap_after_ipc_failure().await.unwrap(), status);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_provider_startup_trace_reaches_stderr_through_hello_flush() {
+    use tokio::io::AsyncReadExt;
+
+    let mut provider = Provider::start_with_stderr(Stdio::piped()).await;
+    let mut stderr = provider.child.stderr.take().unwrap();
+    let read_trace = tokio::spawn(async move {
+        let mut trace = String::new();
+        stderr.read_to_string(&mut trace).await?;
+        Ok::<_, std::io::Error>(trace)
+    });
+    provider.stop().await;
+    let trace = timeout(LIMIT, read_trace).await.unwrap().unwrap().unwrap();
+    let mut lines = trace.lines();
+    for phase in [
+        "entered serve",
+        "arguments validated",
+        "protocol handles sealed",
+        "tracing initialized",
+        "runtime initialized",
+        "writing Hello",
+        "Hello flushed",
+    ] {
+        assert!(
+            lines.any(|line| line.starts_with("provider IPC startup ") && line.ends_with(phase)),
+            "missing or out-of-order stage {phase}"
+        );
     }
 }
 
@@ -644,6 +814,26 @@ async fn git_object_type_rejects_the_generic_execution_envelope() {
         generation: GENERATION,
         sequence: 1,
     };
+    #[cfg(windows)]
+    {
+        use aleph_sandbox_provider_ipc::git_workspace::WorkspaceIdentity;
+        let repository = root.path().join(".git");
+        std::fs::create_dir(&repository).unwrap();
+        // Even a fixed request with filesystem identities cannot admit a Windows Git job.
+        // Its ID must remain available for the generic envelope refusal below.
+        provider
+            .send(SandboxRequest::ExecuteGitObjectType {
+                id,
+                root: root.path().to_owned(),
+                identity: WorkspaceIdentity::open(root.path()).unwrap().0,
+                repository: WorkspaceIdentity::open(&repository).unwrap().0,
+                object_id_hex_len: 40,
+                timeout: LIMIT,
+                expires_at: std::time::SystemTime::now() + LIMIT,
+                max_output_bytes: 128,
+            })
+            .await;
+    }
     let mut execution = plan(ExecutionMode::GitObjectType, root.path());
     execution.program = "/usr/bin/true".into();
     execution.live_output = false;
@@ -653,15 +843,26 @@ async fn git_object_type_rejects_the_generic_execution_envelope() {
             plan: Box::new(execution),
         })
         .await;
-    let completion = loop {
+    let mut eof = [false; 2];
+    for _ in 0..2 {
         match provider.event().await {
-            SandboxEvent::OutputEof { id: received, .. } if received == id => {}
-            SandboxEvent::Finished {
+            SandboxEvent::OutputEof {
                 id: received,
-                completion,
-            } if received == id => break completion,
-            event => panic!("generic Git envelope produced an unexpected event: {event:?}"),
+                stream,
+            } if received == id => {
+                let index = usize::from(stream == OutputStream::Stderr);
+                assert!(!eof[index], "duplicate EOF for {stream:?}");
+                eof[index] = true;
+            }
+            event => panic!("expected EOF before the generic Git refusal: {event:?}"),
         }
+    }
+    let completion = match provider.event().await {
+        SandboxEvent::Finished {
+            id: received,
+            completion,
+        } if received == id => completion,
+        event => panic!("expected the generic Git terminal refusal: {event:?}"),
     };
     assert!(!completion.spawned && !completion.reaped);
     #[cfg(windows)]
@@ -952,6 +1153,25 @@ async fn git_object_type_keeps_writer_in_parent_and_drains_on_parent_eof() {
     }
     assert!(other.try_wait().unwrap().is_none());
     other.kill().await.unwrap();
+    // A completed execution ID stays retired even with fresh input descriptors.
+    let descriptors = provider.descriptors.as_ref().unwrap();
+    #[cfg(target_os = "linux")]
+    descriptors
+        .send(RecordKind::Workspace, id, &_workspace)
+        .unwrap();
+    let (replay_reader, replay_writer) =
+        aleph_sandbox_provider_ipc::workspace_fd::git_pipe().unwrap();
+    descriptors
+        .send(RecordKind::GitReader, id, &replay_reader)
+        .unwrap();
+    drop(replay_reader);
+    provider.send(request(id)).await;
+    let replay = timeout(Duration::from_millis(250), provider.event()).await;
+    assert!(
+        replay.is_err(),
+        "completed Git ID produced a replay event: {replay:?}"
+    );
+    drop(replay_writer);
     provider.stop().await;
 
     #[cfg(target_os = "macos")]
@@ -1126,9 +1346,9 @@ async fn windows_live_child_with_output_credit_withheld(
         })
         .await;
     assert!(
-        matches!(provider.event().await, SandboxEvent::Ready { id: received, .. } if received == id)
+        matches!(provider.event_at("Ready").await, SandboxEvent::Ready { id: received, .. } if received == id)
     );
-    let SandboxEvent::LivePid { id: received, pid } = provider.event().await else {
+    let SandboxEvent::LivePid { id: received, pid } = provider.event_at("LivePid").await else {
         panic!("live PID missing")
     };
     assert_eq!(received, id);
@@ -1138,7 +1358,7 @@ async fn windows_live_child_with_output_credit_withheld(
     // SAFETY: OpenProcess returned a new handle, now owned by this guard.
     let process = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(process) };
     loop {
-        match provider.event().await {
+        match provider.event_at("output (before Cancel)").await {
             SandboxEvent::LiveOutput {
                 id: received,
                 stream: OutputStream::Stdout,
@@ -1153,9 +1373,7 @@ async fn windows_live_child_with_output_credit_withheld(
                     .send(SandboxRequest::OutputCredit { id, stream })
                     .await;
             }
-            event => {
-                panic!("native child did not stay live long enough to test cancellation: {event:?}")
-            }
+            _ => panic!("native child did not stay live long enough to test cancellation"),
         }
     }
     let target = windows_child_in_wrapper(pid);
@@ -1231,7 +1449,7 @@ async fn windows_native_cancel_reaps_a_live_child_with_output_credit_withheld() 
             .await;
     }
     loop {
-        match provider.event().await {
+        match provider.event_at("terminal (after Cancel)").await {
             SandboxEvent::LiveOutput { stream, .. } => {
                 provider
                     .send(SandboxRequest::OutputCredit { id, stream })
@@ -1242,7 +1460,7 @@ async fn windows_native_cancel_reaps_a_live_child_with_output_credit_withheld() 
                 completion,
             } => {
                 assert_eq!(received, id);
-                assert!(completion.stopped && completion.reaped, "{completion:?}");
+                assert!(completion.stopped && completion.reaped);
                 break;
             }
             _ => {}
