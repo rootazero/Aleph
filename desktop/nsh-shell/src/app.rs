@@ -37,7 +37,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::io::Write;
 use std::rc::Rc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 // Caption buttons (up to about 138 points on Windows and 136 on Linux), both
@@ -502,7 +502,7 @@ impl Updates {
     /// Downloads and verifies while the app and its server keep running;
     /// only the swap itself waits for the server to stop. A failed swap
     /// leaves the installed app as it was and starts the server again.
-    async fn run_install(&self, available: Available) -> Result<(), String> {
+    async fn run_install(&self, available: Arc<Available>) -> Result<(), String> {
         notify(
             update::NOTIFICATION,
             format!("正在更新到 Aleph {}", available.version),
