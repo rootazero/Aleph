@@ -282,6 +282,14 @@ def matched_prefix(messages, key):
     return dict(messages=4, bytes=size, content_bytes=sum(len(m['content'].encode()) for m in messages))
 
 
+def wait_prefix_window():
+    # Whole seconds lose four RFC3339 bytes per row. Schedule only the untimed
+    # seed command away from rollover. Never retry or normalize a short row.
+    phase = time.time_ns() % 1_000_000_000
+    if not 50_000_000 <= phase < 800_000_000:
+        time.sleep((50_000_000 - phase) % 1_000_000_000 / 1e9)
+
+
 def prepare_prefix(url, root, key):
     # Only the new disposable session is eligible. Do not pre-read chat.history.
     path = root / 'home/data/sessions' / key / 'transcript.jsonl'
@@ -291,6 +299,7 @@ def prepare_prefix(url, root, key):
         cleared = rpc(ws, 'chat.clear', dict(session_key=key), 2)
         if cleared['session_key'] != key or not cleared['cleared'] or not cleared['events_retired']:
             raise ValueError('Failed to retire seed messages')
+        wait_prefix_window()
         sent = rpc(ws, 'chat.send', dict(session_key=key, message='/rename QA', stream=True, mode='work'), 3)
         if sent['session_key'] != key:
             raise ValueError('Wrong prefix session')

@@ -25,6 +25,19 @@ class Subscription:
 
 
 class LiveDelivery(unittest.TestCase):
+    def test_spill_gap_cannot_pass_with_a_stale_or_unpaired_terminal(self):
+        from spill_gap import check_summary
+        current = dict(instance_id='i', revision='2')
+        plan = dict(items=[dict(number=1, text='Check 1', status='completed')])
+        history = dict(plan=plan, plan_stamp=current)
+        for valid in ({}, history):
+            self.assertTrue(check_summary(history, valid, True))
+        for invalid in (dict(plan=plan), dict(plan_stamp=current),
+                        dict(plan=plan, plan_stamp=dict(current, revision='1')),
+                        dict(plan=None, plan_stamp=current)):
+            self.assertFalse(check_summary(history, invalid, True))
+        self.assertFalse(check_summary(history, {}, False))
+
     def test_clear_terminal_uses_legacy_empty_snapshot(self):
         from run import check_terminal
         stamp = dict(instance_id='i', revision='2')
