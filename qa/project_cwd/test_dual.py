@@ -20,6 +20,19 @@ def steps(response):
 
 
 class DualTests(unittest.TestCase):
+    def test_directory_notice_recognizes_topic_events_for_both_audiences(self):
+        payload = {'session_key': 'test', 'revision': 2}
+        frame = {'method': 'event', 'params': {'topic': 'sessions.directory.changed', 'data': payload}}
+        self.assertEqual(dual.directory_notice(frame), payload)
+        self.assertIsNone(dual.directory_notice({'method': 'event', 'params': {'topic': 'other'}}))
+
+    def test_terminal_failure_without_reply_must_match_the_requested_run(self):
+        history = {'messages': [{'role': 'user'}],
+                   'outcome': {'kind': 'failed', 'result': {'run_id': 'denied'}}}
+        self.assertTrue(dual.finished_run(history, 'denied'))
+        self.assertFalse(dual.finished_run(history, 'other'))
+        self.assertFalse(dual.finished_run(dict(history, active_run='denied'), 'denied'))
+
     def test_script_requires_both_real_tool_results_before_reply(self):
         turn = dual.Turn('tool', write=True)
         first, = steps(turn.reply(prompt(turn.marker)))

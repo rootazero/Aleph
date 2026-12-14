@@ -250,6 +250,25 @@ async def send(call, provider, turn, **params):
     return await call('chat.send', {'message': message, 'mode': 'code', 'stream': True, **params})
 
 
+def directory_notice(frame):
+    params = frame.get('params') or {}
+    if frame.get('method') == 'event' and params.get('topic') == 'sessions.directory.changed':
+        return params['data']
+    if frame.get('method') == 'sessions.directory.changed':
+        return params
+    return None
+
+
+def finished_run(history, run):
+    if history.get('active_run'):
+        return False
+    # A failure without an assistant reply has no message carrying the run ID.
+    outcome = history.get('outcome') or {}
+    result = outcome.get('result') or {}
+    return (result.get('run_id') == run or
+            any(row.get('run_id') == run for row in history['messages']))
+
+
 async def finish(call, provider, turn, sent, report):
     key, run = sent['session_key'], sent['run_id']
     async with asyncio.timeout(35):
@@ -257,14 +276,16 @@ async def finish(call, provider, turn, sent, report):
             provider.check()
             history = await call('chat.history', {'session_key': key})
             rows = history['messages']
-            if not history.get('active_run') and any(row.get('run_id') == run for row in rows):
+            if finished_run(history, run):
                 if turn.done or turn.deny or history.get('outcome', {}).get('kind') == 'failed':
                     break
             await asyncio.sleep(.03)
     provider.check()
     assert turn.arrived.is_set(), (turn.label, history.get('outcome'))
     assert sum(row['role'] == 'user' and turn.marker in str(row.get('content')) for row in rows) == 1, turn.label
-    if not turn.deny:
+    if turn.deny:
+        assert history['outcome']['kind'] == 'failed' and not turn.done, history.get('outcome')
+    else:
         assert turn.done and any(row['role'] == 'assistant' and turn.answer in str(row.get('content'))
                                  for row in rows), (turn.label, history.get('outcome'), turn.received)
     turn.times['complete_ms'] = elapsed(turn.started)
@@ -359,7 +380,7 @@ async def permissions(web, local, port, tls, provider, root, owner_key, report):
             audit['absolute_paths'] = absolute_paths([view, blocked, history, listing, attempted, after, frames])
             audit['executions'] = len(blocked_turn.prompts)
             audit['notifications'] = len(frames)
-            audit['directory_notifications'] = sum(frame.get('method') == 'sessions.directory.changed' for frame in frames)
+            audit['directory_notifications'] = sum(directory_notice(frame) is not None for frame in frames)
             assert audit['directory_notifications'] == 0, audit
             assert not audit['absolute_paths'] and not audit['executions'], audit
             assert 'error' in attempted or attempted['result'].get('error'), attempted
@@ -480,8 +501,8 @@ async def drive(binary, out, report):
     report.update(turns={}, notifications=[])
 
     def observe(frame):
-        if frame.get('method') == 'sessions.directory.changed':
-            report['notifications'].append(frame['params'])
+        if (notice := directory_notice(frame)) is not None:
+            report['notifications'].append(notice)
 
     async with profile(out, provider) as (home, port):
         root = home.parent
