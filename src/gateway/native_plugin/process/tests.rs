@@ -18,7 +18,12 @@ fn package() -> PreparedNativePackage {
 async fn process_fixture() -> (NativeProcess, std::path::PathBuf, std::path::PathBuf) {
     use crate::extension::visibility::ScopeKey;
     let owner = PluginInstanceKey::new(ScopeKey::Global, "test-native-process".into());
-    let launch = tempfile::tempdir().unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let launch = private_launch_dir("aleph-test-").unwrap();
+    assert_eq!(
+        launch.path().metadata().unwrap().permissions().mode() & 0o077,
+        0
+    );
     let launch_path = launch.path().to_owned();
     let package = package();
     let package_path = package.state_dir().to_owned();
