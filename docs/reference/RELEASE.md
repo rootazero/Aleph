@@ -61,6 +61,15 @@ Linux 的独立服务和 NSH 包共用紧凑 Gateway 构建。发布构建仅对
 
 Before uploading signed artifacts, CI checks the exact manifest bytes against the configured application key. It checks the app ID, version and all three archive names, sizes and SHA-256 digests. From each verified file handle it requires one nonempty regular file per executable and reports the SHA-256 of the desktop host and Core. Archive measurements alone cannot identify a live peer or enable native authorization.
 
+准备 Shell 安装证据时，使用额外的单平台暂存命令。选择 `macos-aarch64`、`linux-x86_64` 或 `windows-x86_64`，输出父目录必须尚不存在。暂存仅在副本通过签名、版本、摘要和平台成员检查后完成，原发布流程仍需验证全部平台。受信安装程序负责把证据目录放入安装根目录，与应用并列，并设置系统保护。运行时会重新核验。暂存不执行归档内容，也不安装或激活授权。
+
+For Shell installation evidence, run an additional per-platform staging pass with a new output parent. The verifier checks the staged signature, version, digest and required peers before publishing the directory. Keep full release verification for all platforms. The trusted installer must protect the evidence directory alongside the application and runtime identity checks still apply. Staging neither runs the payload nor activates authorization.
+
+```bash
+python3 scripts/verify_nsh_release.py "$RELEASE_DIR" --stage-shell "$PLATFORM" --out "$STAGE"
+export ALEPH_SHELL_RELEASE_DIR="$STAGE/.aleph-shell-release"
+```
+
 在对应平台使用同版本检出和正式签名产物目录，单独复跑 Shell 归档检查。目录需要包含 `aleph-update.json`、`latest.json.sig` 和该平台的原始归档。先用 `--list` 确认恰好命中一项。该检查调用生产校验器，要求版本与编译进应用的 NSH 配置完全一致，并核对本平台定义的成员。Linux 还需要身份服务成员。Windows 尚未定义受信安装助手成员，不能据此验收 UAC。
 
 Run the Shell archive check on the target OS from a matching checkout. Set `ALEPH_SHELL_RELEASE_DIR` to the directory containing the signed manifest, signature and original platform archive. Confirm a single match first. The production verifier requires the exact embedded NSH version and the platform's declared members. Linux also requires the identity broker. Windows has no declared installer helper yet. This check cannot validate UAC.
