@@ -161,10 +161,24 @@ fn plan(mode: ExecutionMode, root: &Path) -> ExecutionPlan {
 #[cfg_attr(target_os = "linux", ignore = "requires native bubblewrap")]
 #[tokio::test]
 async fn shell_channel_requires_live_core_at_process_creation() {
+    exercise_spawn_receipts(1, false).await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[ignore = "release timing with a real local Provider"]
+#[tokio::test]
+async fn shell_channel_measure_spawn_receipts() {
+    exercise_spawn_receipts(35, true).await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn exercise_spawn_receipts(pairs: u64, measure: bool) {
     let root = tempfile::tempdir().unwrap();
     let workspace = root.path().canonicalize().unwrap();
     let mut provider = Provider::start().await;
-    for (sequence, allowed) in [(1, false), (2, true)] {
+    for sequence in 1..=pairs * 2 {
+        let pair = (sequence - 1) / 2;
+        let allowed = (sequence % 2 == 0) != (pair % 2 == 1);
         let id = ExecutionId {
             generation: GENERATION,
             sequence,
@@ -176,6 +190,7 @@ async fn shell_channel_requires_live_core_at_process_creation() {
         use std::io::{Read, Write};
         let (mut core, child) = std::os::unix::net::UnixStream::pair().unwrap();
         core.set_read_timeout(Some(LIMIT)).unwrap();
+        let start = std::time::Instant::now();
         let fd = std::fs::File::from(std::os::fd::OwnedFd::from(child));
         provider
             .descriptors
@@ -193,11 +208,13 @@ async fn shell_channel_requires_live_core_at_process_creation() {
         core.read_exact(&mut event).unwrap();
         assert_eq!(&event, b"R");
         drop(fd);
+        let staged = start.elapsed();
         if allowed {
             core.write_all(b"G").unwrap();
             core.read_exact(&mut event).unwrap();
             assert_eq!(&event, b"D");
         }
+        let grant = start.elapsed() - staged;
         drop(core);
         let mut ready = false;
         loop {
@@ -216,6 +233,15 @@ async fn shell_channel_requires_live_core_at_process_creation() {
                     assert_eq!(completion.reaped, allowed);
                     assert_eq!(ready, allowed);
                     assert_eq!(completion.exit_code, allowed.then_some(0));
+                    if measure {
+                        let elapsed = start.elapsed();
+                        println!(
+                            "receipt,{pair},{sequence},{allowed},{},{},{}",
+                            staged.as_nanos(),
+                            if allowed { grant.as_nanos() } else { 0 },
+                            elapsed.as_nanos()
+                        );
+                    }
                     break;
                 }
                 other => panic!("unexpected event {other:?}"),
