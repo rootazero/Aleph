@@ -92,7 +92,7 @@ impl Broker {
         let root = release
             .check_member(PeerRole::Helper, Path::new(EXECUTABLE), &file)
             .map_err(|_| MISSING)?;
-        if root != Path::new("/opt") || !has_tpm_resource_manager() {
+        if root != Path::new(super::INSTALL_ROOT) || !has_tpm_resource_manager() {
             return Err(MISSING);
         }
         unix::protected_image(Path::new(FRAGMENT)).map_err(|_| MISSING)?;

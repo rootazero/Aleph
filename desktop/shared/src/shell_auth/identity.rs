@@ -7,8 +7,8 @@ mod macos;
 mod release;
 #[cfg(unix)]
 mod unix;
-#[cfg(target_os = "macos")]
-pub(crate) use macos::launch_peer_pid;
+#[cfg(unix)]
+pub(crate) use platform::launch_peer_pid;
 #[cfg(target_os = "windows")]
 mod windows;
 

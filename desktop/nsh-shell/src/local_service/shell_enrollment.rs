@@ -17,11 +17,15 @@ pub(super) struct EnrollmentLaunch {
 
 impl EnrollmentLaunch {
     pub(super) fn prepare() -> Option<Self> {
-        let release = Arc::new(VerifiedRelease::from_macos_installation(PeerRole::Host).ok()?);
+        let release = Arc::new(VerifiedRelease::from_unix_installation(PeerRole::Host).ok()?);
         let directory = tempfile::Builder::new()
             .prefix("aleph-shell-")
             .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir_in("/private/tmp")
+            .tempdir_in(if cfg!(target_os = "macos") {
+                "/private/tmp"
+            } else {
+                "/tmp"
+            })
             .ok()?;
         let listener = UnixListener::bind(directory.path().join("core.sock")).ok()?;
         listener.set_nonblocking(true).ok()?;

@@ -131,10 +131,15 @@ struct Member {
 impl VerifiedRelease {
     #[cfg(target_os = "macos")]
     pub fn from_macos_installation(role: PeerRole) -> Result<Self, IdentityError> {
+        Self::from_unix_installation(role)
+    }
+
+    #[cfg(unix)]
+    pub fn from_unix_installation(role: PeerRole) -> Result<Self, IdentityError> {
         let invalid = IdentityError::ReleaseUnverified;
         let app: App = serde_json::from_slice(APP_CONFIG).map_err(|_| invalid)?;
         let platform = Platform::current()?;
-        let root = Path::new(super::macos::INSTALL_ROOT);
+        let root = Path::new(super::platform::INSTALL_ROOT);
         let executable = platform
             .members(&app.version)
             .into_iter()
@@ -158,7 +163,7 @@ impl VerifiedRelease {
         Ok(release)
     }
 
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, unix))]
     pub(crate) fn untrusted_fixture() -> Self {
         Self {
             archive: [1; 32],
@@ -227,7 +232,7 @@ impl VerifiedRelease {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 fn read_protected(path: &Path, limit: usize) -> Result<Vec<u8>, IdentityError> {
     let invalid = IdentityError::ReleaseUnverified;
     let file = super::unix::protected_image(path)?;
