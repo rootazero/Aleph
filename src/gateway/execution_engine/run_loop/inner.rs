@@ -1749,6 +1749,20 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                         "Orchestrator dispatch completed"
                     );
                     state.retries = attempt - 1;
+                    // A directory change leaves this run open. Only its final phase
+                    // knows the partition to use after the task-local scopes close.
+                    if let Some(compactor) = self
+                        .session_compactor
+                        .as_ref()
+                        .filter(|_| !crate::tools::directory_transition::ready())
+                    {
+                        output.compaction.get_or_init(|| {
+                            super::super::helpers::CompactionTarget::capture(
+                                agent.id(),
+                                compactor.project_scoped,
+                            )
+                        });
+                    }
                     return Ok(response);
                 }
                 Err(super::super::helpers::DispatchFailure::Cancelled) => {

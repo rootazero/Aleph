@@ -600,33 +600,19 @@ pub trait SessionStore: Send + Sync {
             main_key: session_id.to_string(),
             epoch: 0,
         });
-        if let Some(mut pairs) =
-            crate::memory::project_scope::history::window(self, &key, agent_id).await?
-        {
-            pairs.drain(..pairs.len().saturating_sub(max_turns));
-            let mut used = 0usize;
-            let keep = pairs
-                .iter()
-                .take_while(|(_, text)| {
-                    let before = used;
-                    used = used.saturating_add(text.len());
-                    before == 0 || used <= max_chars
-                })
-                .count();
-            pairs.truncate(keep);
-            return Ok(pairs);
-        }
-        let records = self.get_history(&key, Some(max_turns)).await?;
-        let mut pairs: Vec<(String, String)> = Vec::with_capacity(records.len());
-        let mut total_chars = 0usize;
-        for msg in records {
-            let chars = msg.content.len();
-            if total_chars + chars > max_chars && !pairs.is_empty() {
-                break;
-            }
-            total_chars += chars;
-            pairs.push((msg.role, msg.content));
-        }
+        let mut pairs =
+            crate::memory::project_scope::history::pairs(self, &key, agent_id, Some(max_turns))
+                .await?;
+        let mut used = 0usize;
+        let keep = pairs
+            .iter()
+            .enumerate()
+            .take_while(|(index, (_, text))| {
+                used = used.saturating_add(text.len());
+                *index == 0 || used <= max_chars
+            })
+            .count();
+        pairs.truncate(keep);
         Ok(pairs)
     }
 }

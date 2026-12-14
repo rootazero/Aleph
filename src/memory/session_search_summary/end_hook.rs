@@ -127,7 +127,7 @@ mod tests {
     // Exercise the production load_window, including a first switch at the read boundary.
     struct SummarySessions {
         store: SessionManager,
-        switch: std::sync::Mutex<Option<crate::projects::SelectedDirectory>>,
+        switch: crate::sync_primitives::Mutex<Option<crate::projects::SelectedDirectory>>,
         root: tempfile::TempDir,
     }
 
