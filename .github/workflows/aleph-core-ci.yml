@@ -332,6 +332,7 @@ jobs:
           cargo test --locked -p aleph-desktop --lib shell_auth | tee "$RUNNER_TEMP/desktop-shell.log"
           require_shell_tests "$RUNNER_TEMP/desktop-shell.log" \
             shell_auth::enrollment::wire::tests::enrollment_wire_requires_device_admission_before_key_access \
+            platform::enrollment_tests::enrollment_keeps_automation_blocked_until_the_platform_closes \
             shell_auth::enrollment::wire::tests::enrollment_delivers_every_choice_across_bounded_frames \
             shell_auth::enrollment::wire::tests::enrollment_rejects_an_oversized_menu_before_reading_any_choices \
             shell_auth::enrollment::wire::tests::enrollment_choices_reject_ambiguous_local_selection \
