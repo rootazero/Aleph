@@ -209,9 +209,9 @@ def measure_job(workload):
 
 
 class BaselineModel(Model):
-    def arm(self, workload):
+    def arm(self, workload, job=measure_job):
         self.workload = workload
-        self.job = measure_job(workload)
+        self.job = job(workload)
         self.done = asyncio.get_running_loop().create_future()
         self.pending = None
         self.sequence = 0
@@ -349,9 +349,9 @@ def paired_order(count, warmups, streaming=False):
     return order
 
 
-async def measure_turn(rpc, model, workload, warmups, evidence, loads=LOADS):
+async def measure_turn(rpc, model, workload, warmups, evidence, loads=LOADS, *, job=measure_job):
     index = len(evidence["samples"])
-    done = model.arm(workload)
+    done = model.arm(workload, job)
     try:
         async with asyncio.timeout(TURN_TIMEOUT_S):
             sent = await rpc.result("chat.send", {"message": workload.prompt,
