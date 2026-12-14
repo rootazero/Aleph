@@ -138,10 +138,12 @@ struct ApprovalMirror<'a> {
     id: &'a str,
     session: &'a str,
     open: bool,
+    pending: Option<crate::exec::manager::RegisteredApprovalReceiver>,
 }
 
 impl Drop for ApprovalMirror<'_> {
     fn drop(&mut self) {
+        drop(self.pending.take());
         if self.open {
             self.bridge.publish_mirror(
                 self.id,
@@ -258,6 +260,7 @@ impl ChannelApprovalBridge {
             id: &record_id,
             session: &record_session_key,
             open: false,
+            pending: Some(rx),
         };
         let mut announce = || {
             self.announce_request(
@@ -305,6 +308,7 @@ impl ChannelApprovalBridge {
             return ApprovalOutcome::Unavailable.into();
         }
 
+        let rx = mirror.pending.take().expect("registered before delivery");
         let resolved = approval_manager
             .await_registered(record_id.clone(), rx, wait_timeout)
             .await;
@@ -917,6 +921,45 @@ mod tests {
         assert_eq!(task.await.unwrap(), ApprovalOutcome::Unavailable);
         assert!(cap.last_approval_id.lock().unwrap().is_none());
         assert!(mirrors.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn cancelled_ordinary_delivery_unregisters_before_expiring_the_mirror() {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let registry = registry_with_stub(Arc::new(StubCapability {
+            delivery_pause: Some((entered.clone(), Arc::new(tokio::sync::Notify::new()))),
+            ..StubCapability::new()
+        }))
+        .await;
+        let bus = Arc::new(GatewayEventBus::new());
+        let mut events = bus.subscribe_typed();
+        let bridge = ChannelApprovalBridge::for_test_with_bus(registry, bus);
+        let manager = ExecApprovalManager::new();
+        let (action, channel, conversation) = (action(), channel_id(), conversation_id());
+        let mut request = Box::pin(bridge.request_for_tool(
+            &manager,
+            &action,
+            &channel,
+            &conversation,
+            "telegram:dm:user-1",
+            Some("user-1"),
+            10_000,
+        ));
+        tokio::select! {
+            _ = entered.notified() => {},
+            _ = &mut request => panic!("delivery should be blocked"),
+            _ = tokio::time::sleep(Duration::from_secs(2)) => panic!("delivery did not start"),
+        }
+        let GatewayEventFrame::ApprovalRequested { approval_id, .. } = events.try_recv().unwrap()
+        else {
+            panic!("missing ordinary mirror");
+        };
+        drop(request);
+        assert!(
+            matches!(events.try_recv(), Ok(GatewayEventFrame::ApprovalExpired { approval_id: id, .. }) if id == approval_id)
+        );
+        assert!(!manager.resolve(&approval_id, ApprovalDecisionType::AllowOnce, None));
+        assert!(events.try_recv().is_err());
     }
 
     #[tokio::test]
