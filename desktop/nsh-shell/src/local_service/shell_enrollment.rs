@@ -89,10 +89,8 @@ impl EnrollmentLaunch {
             None,
         )
         .map_err(|_| IdentityError::AccountUnverified)?;
-        if attempt.is_cancelled() || Instant::now() >= deadline {
-            return Err(IdentityError::Retired);
-        }
         let load_menu = || {
+            NativeEnrollmentSelection::check_unlock(!attempt.is_cancelled(), deadline)?;
             let credential = aleph_client::DeviceCredentialStore::for_gateway(&settings.gateway)
                 .and_then(|store| store.load_for_connect())
                 .map_err(|_| IdentityError::AccountUnverified)?
@@ -104,7 +102,7 @@ impl EnrollmentLaunch {
             Ok(NativeEnrollmentSelection::from_menu(offer))
         };
         let mut group = if reopen.is_none() {
-            NativeEnrollmentSelection::after_ready(load_menu())?
+            initial_menu(&owner, deadline, load_menu)?
         } else {
             load_menu()?
         };
@@ -119,6 +117,40 @@ impl EnrollmentLaunch {
         });
         Ok(group)
     }
+}
+
+fn initial_menu(
+    owner: &CancellationToken,
+    deadline: Instant,
+    load: impl FnOnce() -> Result<Vec<NativeEnrollmentSelection>, IdentityError>,
+) -> Result<Vec<NativeEnrollmentSelection>, IdentityError> {
+    let menu = load();
+    // Dropping the wire retires the attempt even when its owning launch is still live.
+    if owner.is_cancelled() {
+        return Err(IdentityError::Retired);
+    }
+    NativeEnrollmentSelection::after_ready(match menu {
+        Err(IdentityError::Retired) if Instant::now() >= deadline => {
+            Err(IdentityError::AccountUnverified)
+        }
+        other => other,
+    })
+}
+
+#[test]
+fn initial_transport_expiry_keeps_only_a_live_launch_recoverable() {
+    let owner = CancellationToken::new();
+    let expired = Instant::now();
+    let transport = || Err(IdentityError::Retired);
+    assert!(initial_menu(&owner, expired + ENROLLMENT_TIMEOUT, transport).is_err());
+    assert!(initial_menu(&owner, expired, || Err(IdentityError::InvalidProof)).is_err());
+    let group = initial_menu(&owner, expired, transport).expect("explicit retry after wire expiry");
+    assert_eq!(group.len(), 1);
+    assert!(initial_menu(&owner, expired, || {
+        owner.cancel();
+        Err(IdentityError::AccountUnverified)
+    })
+    .is_err());
 }
 
 fn accept(
