@@ -13,7 +13,7 @@ pub(crate) struct ShellAccountGuard<'a> {
     connection: std::sync::MutexGuard<'a, Connection>,
     previous_timeout: std::time::Duration,
     reserved: bool,
-    expires_at_ms: i64,
+    expires_at_ms: Option<i64>,
     role: UserRole,
     requester: String,
 }
@@ -48,12 +48,14 @@ impl ShellAccountGuard<'_> {
     }
 
     pub(crate) fn role_at_effect(&self) -> Option<UserRole> {
-        (current_timestamp_ms() < self.expires_at_ms).then_some(self.role)
+        self.expires_at_ms
+            .is_none_or(|end| current_timestamp_ms() < end)
+            .then_some(self.role)
     }
 
     #[cfg(target_os = "linux")]
     pub(crate) fn expiry(&self) -> Option<std::time::SystemTime> {
-        let millis = u64::try_from(self.expires_at_ms).ok()?;
+        let millis = u64::try_from(self.expires_at_ms?).ok()?;
         std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_millis(millis))
     }
 }
@@ -375,6 +377,42 @@ impl SecurityStore {
         expected_user: &str,
         expected_role: UserRole,
     ) -> SqliteResult<Option<ShellAccountGuard<'_>>> {
+        let Some(mut guard) = self.reserve_shell_account(expected_user, expected_role)? else {
+            return Ok(None);
+        };
+        let Some((user, role, expires_at_ms)) =
+            active_device_principal_on(&guard.connection, token_id, device_id)?
+        else {
+            return Ok(None);
+        };
+        if user != expected_user || role != expected_role {
+            return Ok(None);
+        }
+        guard.expires_at_ms = Some(expires_at_ms);
+        Ok(Some(guard))
+    }
+
+    pub(crate) fn try_desktop_shell_guard(
+        &self,
+        owner: &super::ActiveUser,
+    ) -> SqliteResult<Option<ShellAccountGuard<'_>>> {
+        if owner.id != super::OWNER_USER_ID {
+            return Ok(None);
+        }
+        let Some(guard) = self.reserve_shell_account(&owner.id, owner.role)? else {
+            return Ok(None);
+        };
+        if !guard.matches_authority(owner) {
+            return Ok(None);
+        }
+        Ok(Some(guard))
+    }
+
+    fn reserve_shell_account(
+        &self,
+        expected_user: &str,
+        expected_role: UserRole,
+    ) -> SqliteResult<Option<ShellAccountGuard<'_>>> {
         let connection = match self.conn.try_lock() {
             Ok(connection) => connection,
             Err(std::sync::TryLockError::WouldBlock) => {
@@ -394,22 +432,13 @@ impl SecurityStore {
             connection,
             previous_timeout,
             reserved: false,
-            expires_at_ms: 0,
+            expires_at_ms: None,
             role: expected_role,
             requester: expected_user.to_owned(),
         };
         guard.connection.busy_timeout(std::time::Duration::ZERO)?;
         guard.connection.execute_batch("BEGIN IMMEDIATE")?;
         guard.reserved = true;
-        let Some((user, role, expires_at_ms)) =
-            active_device_principal_on(&guard.connection, token_id, device_id)?
-        else {
-            return Ok(None);
-        };
-        if user != expected_user || role != expected_role {
-            return Ok(None);
-        }
-        guard.expires_at_ms = expires_at_ms;
         Ok(Some(guard))
     }
 

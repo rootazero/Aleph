@@ -51,7 +51,7 @@ pub use metrics::MetricsPolicy;
 pub use session_mode::{builtin_modes, ModeChoice, SessionMode, MODE_SESSION_KEY};
 pub use spend::{SpendPeriod, SpendPolicy};
 pub use terminal::TerminalConfig;
-pub use tool_permissions::ToolPermissionsConfig;
+pub use tool_permissions::{PanelIngress, PanelIngressPolicies, ToolPermissionsConfig};
 pub use web_fetch::{Crawl4aiConfig, WebFetchPolicy};
 
 use schemars::JsonSchema;
@@ -129,6 +129,10 @@ pub struct PoliciesConfig {
     #[serde(default)]
     pub tool_permissions: ToolPermissionsConfig,
 
+    /// Optional additional policy for each authenticated Panel transport.
+    #[serde(default, skip_serializing_if = "PanelIngressPolicies::is_empty")]
+    pub panel_ingress: PanelIngressPolicies,
+
     /// Source-owned capability restrictions; applied at startup, not hot-reloaded.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub capability_constraints: capability_constraints::CapabilityConstraintsConfig,
@@ -174,6 +178,31 @@ pub struct PoliciesConfig {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shell_policy_same_label_different_origin() {
+        use super::{PanelIngress, PoliciesConfig};
+        use crate::extension::PermissionAction::{Allow, Deny};
+        let cfg: PoliciesConfig = serde_json::from_value(serde_json::json!({
+            "panel_ingress": {"gateway_panel": {"overrides": {"bash": "deny"}}}
+        }))
+        .unwrap();
+        let decide = |origin| {
+            cfg.panel_ingress
+                .merge_into(cfg.tool_permissions.clone(), origin)
+                .resolve("bash")
+        };
+        assert_eq!(decide(PanelIngress::DesktopIpc), Allow);
+        assert_eq!(decide(PanelIngress::GatewayPanel), Deny);
+        assert!(serde_json::from_value::<PoliciesConfig>(serde_json::json!({
+            "panel_ingress": {"gui:chat": {}}
+        }))
+        .is_err());
+        assert!(serde_json::to_value(PoliciesConfig::default())
+            .unwrap()
+            .get("panel_ingress")
+            .is_none());
+    }
+
     use super::*;
 
     #[test]

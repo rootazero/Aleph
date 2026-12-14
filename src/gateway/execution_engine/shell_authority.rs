@@ -10,7 +10,7 @@ use crate::gateway::agent_instance::{AgentInstance, AgentRegistry};
 use crate::gateway::busy_queue::paired_shell_owners_for_run;
 use crate::gateway::router::SessionKey;
 use crate::gateway::security::store::Binding;
-use crate::gateway::server::connection::dispatch::PairedShellOrigin;
+use crate::gateway::server::connection::dispatch::PanelShellOrigin;
 use crate::gateway::session_store::file_backend::{ShellSessionGuard, ShellSessionIdentity};
 use crate::gateway::session_store::SessionStore;
 use crate::sandbox::shell_lifecycle::ShellEffectDenied;
@@ -160,7 +160,7 @@ impl ShellIngress {
 /// In particular no role, session tier, or merged tool permission is cached.
 #[derive(Clone)]
 pub(crate) struct PairedShellRoute {
-    pub(super) origin: PairedShellOrigin,
+    pub(super) origin: PanelShellOrigin,
     pub(super) agents: Arc<AgentRegistry>,
     pub(super) agent: Arc<AgentInstance>,
     pub(super) config: Arc<RwLock<crate::Config>>,
@@ -707,8 +707,9 @@ impl<'a> Attempt<'a> {
         }
         let account = route.origin.try_effect_guard()?;
         let role = account.role_at_effect().ok_or(ShellEffectDenied::Expired)?;
-        let live = super::turn_permissions::paired_shell_permission(
+        let live = super::turn_permissions::panel_shell_permission(
             &config,
+            route.origin.ingress(),
             metadata,
             &route.agent,
             role,

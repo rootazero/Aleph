@@ -1,6 +1,6 @@
 //! Tool permission configuration for global and per-agent permission levels.
 //!
-//! Provides a two-layer permission system: Global (Policies) + Agent-level.
+//! Global and Agent policies can be further restricted by the trusted ingress.
 //! Each tool can be set to Allow, Ask (needs confirmation), or Deny.
 //! When merging global and agent permissions, the most restrictive level wins.
 //!
@@ -16,6 +16,46 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::extension::PermissionAction;
+
+/// Selected by Core from the authenticated transport, never from a chat label.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PanelIngress {
+    DesktopIpc,
+    GatewayPanel,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct PanelIngressPolicies {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop_ipc: Option<ToolPermissionsConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gateway_panel: Option<ToolPermissionsConfig>,
+}
+
+impl PanelIngressPolicies {
+    pub fn is_empty(&self) -> bool {
+        self.desktop_ipc.is_none() && self.gateway_panel.is_none()
+    }
+
+    pub fn get(&self, origin: PanelIngress) -> Option<&ToolPermissionsConfig> {
+        match origin {
+            PanelIngress::DesktopIpc => self.desktop_ipc.as_ref(),
+            PanelIngress::GatewayPanel => self.gateway_panel.as_ref(),
+        }
+    }
+
+    pub(crate) fn merge_into(
+        &self,
+        base: ToolPermissionsConfig,
+        origin: PanelIngress,
+    ) -> ToolPermissionsConfig {
+        match self.get(origin) {
+            Some(policy) => ToolPermissionsConfig::merge(&base, policy),
+            None => base,
+        }
+    }
+}
 
 /// Tool permissions configuration.
 ///

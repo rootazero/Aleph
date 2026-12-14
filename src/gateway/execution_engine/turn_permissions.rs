@@ -396,8 +396,9 @@ fn stored_exec_tier(
 /// Re-derive `bash` permission from the live paired route's guarded facts.
 /// A request tier, channel overlay, skill grant, or plan handoff is not a
 /// durable authority for delivery. The caller excludes those route shapes.
-pub(super) fn paired_shell_permission(
+pub(super) fn panel_shell_permission(
     config: &crate::Config,
+    ingress: crate::config::types::policies::PanelIngress,
     session: &crate::gateway::session_store::types::SessionMetadata,
     agent: &AgentInstance,
     role: crate::gateway::security::store::UserRole,
@@ -417,6 +418,7 @@ pub(super) fn paired_shell_permission(
         &config.policies.tool_permissions,
         &agent.config().tool_permissions(),
     );
+    let merged = config.policies.panel_ingress.merge_into(merged, ingress);
     Ok(effective_permission(
         Some(&merged),
         Some(tier),
@@ -448,12 +450,15 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         request: &RunRequest,
         agent: &AgentInstance,
     ) -> TurnPermissions {
-        let (global_tier, explicit) = match self.app_config.as_ref() {
+        let ingress = crate::gateway::busy_queue::paired_shell_owners_for_run(request)
+            .map(|(origin, _)| origin.ingress());
+        let (global_tier, explicit, ingress_policy) = match self.app_config.as_ref() {
             Some(cfg) => {
                 let guard = cfg.read().await;
                 (
                     guard.policies.exec_tier,
                     guard.policies.tool_permissions.clone(),
+                    ingress.and_then(|key| guard.policies.panel_ingress.get(key).cloned()),
                 )
             }
             None => Default::default(),
@@ -502,6 +507,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
 
         let mut merged =
             ToolPermissionsConfig::merge(&explicit, &agent.config().tool_permissions());
+        if let Some(policy) = ingress_policy {
+            merged = ToolPermissionsConfig::merge(&merged, &policy);
+        }
         if let Some(raw) = request.metadata.get(super::CHANNEL_TOOL_PERMISSIONS_KEY) {
             match serde_json::from_str::<ToolPermissionsConfig>(raw) {
                 Ok(channel_perms) => merged = ToolPermissionsConfig::merge(&merged, &channel_perms),
