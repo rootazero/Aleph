@@ -276,17 +276,14 @@ impl WaitingInstall<'_> {
     /// Consume the waiter on the helper worker. The lock starts after both waits.
     pub fn run(self) -> NativeStatus {
         let Self {
-            execution,
+            mut execution,
             mut staged,
             waiter,
         } = self;
-        let remaining = execution
-            .attempt
-            .deadline
-            .saturating_duration_since(Instant::now());
-        if !waiter.wait(remaining) {
+        let Some(window) = waiter.wait_until(execution.attempt.deadline) else {
             return NativeStatus::Denied;
-        }
+        };
+        execution.attempt.deadline = window.deadline;
         match Self::commit(&execution, staged.as_mut()) {
             Ok(status) => status,
             Err(failure) => failure.into(),
