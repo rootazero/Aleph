@@ -808,7 +808,8 @@ impl HarnessRunner for AgentHarnessRunner {
                 }
                 let retry =
                     attempt.may_retry && matches!(&run_result, Err(FlowError::Transient { .. }));
-                if !retry && attempt.cancellation.begin_terminal_commit().is_err() {
+                let continuing = run_result.is_ok() && crate::tools::directory_transition::ready();
+                if !retry && !continuing && attempt.cancellation.begin_terminal_commit().is_err() {
                     run_result = Err(FlowError::Cancelled);
                 }
             }
