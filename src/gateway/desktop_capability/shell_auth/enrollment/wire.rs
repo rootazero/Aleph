@@ -6,6 +6,7 @@ use crate::gateway::security::{
 };
 use aleph_desktop::shell_auth::enrollment::{
     EnrollmentChannel, EnrollmentOffer, NativeEnrollmentIntent, ENROLLMENT_TIMEOUT, MAX_CREDENTIAL,
+    MAX_ENROLLMENT_CHOICES,
 };
 use aleph_desktop::shell_auth::identity::IdentityError;
 use aleph_desktop::{
@@ -63,7 +64,7 @@ fn choices(
         .filter(|u| u.status == UserStatus::Active)
     {
         let targets = issuer.targets(&user.user_id);
-        if targets.len() > 64 {
+        if targets.len() > MAX_ENROLLMENT_CHOICES {
             return Err(BindingError::Unauthorized);
         }
         for target in targets {
@@ -97,7 +98,9 @@ fn choices(
                     purpose.clone().enrollment(),
                 )
                 .ok_or(BindingError::Unauthorized)?;
-                if choices.len() == 64 || choices.iter().any(|c: &Choice| c.intent == intent) {
+                if choices.len() == MAX_ENROLLMENT_CHOICES
+                    || choices.iter().any(|c: &Choice| c.intent == intent)
+                {
                     return Err(BindingError::Unauthorized);
                 }
                 choices.push(Choice {

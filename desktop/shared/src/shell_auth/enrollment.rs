@@ -25,6 +25,7 @@ pub fn serve_local_enrollment(
     Err(super::identity::IdentityError::PlatformUnavailable)
 }
 
+pub const MAX_ENROLLMENT_CHOICES: usize = 64;
 pub const ENROLLMENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

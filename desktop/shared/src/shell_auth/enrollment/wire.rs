@@ -23,7 +23,8 @@ const MAX_JSON: usize = 8192;
 pub const MAX_CREDENTIAL: usize = 256;
 const COMMITTED: u8 = 1;
 const DEVICE_ADMITTED: u8 = 2;
-const WIRE_VERSION: u8 = 4;
+const WIRE_VERSION: u8 = 5;
+const MAX_OFFER: usize = MAX_JSON * super::MAX_ENROLLMENT_CHOICES;
 const LOCAL_READY: [u8; 2] = [WIRE_VERSION, 3];
 
 #[derive(Deserialize, Serialize)]
@@ -67,7 +68,7 @@ impl EnrollmentOffer {
 
     fn validate(&self) -> Result<(), IdentityError> {
         if self.version != WIRE_VERSION
-            || self.alternatives.len() >= 64
+            || self.alternatives.len() >= super::MAX_ENROLLMENT_CHOICES
             || self.choices().enumerate().any(|(i, intent)| {
                 !intent.is_valid()
                     || intent.operator() != self.intent.operator()
@@ -177,7 +178,7 @@ impl EnrollmentChannel {
         offer: &EnrollmentOffer,
         retired: &impl Fn() -> bool,
     ) -> Result<(), IdentityError> {
-        self.wire.send_json(offer, retired)
+        self.wire.send_offer(offer, retired)
     }
 
     pub fn confirm_intent(
@@ -451,8 +452,40 @@ impl Wire {
         Ok(Arc::new(peer))
     }
 
+    fn send_offer(
+        &self,
+        offer: &EnrollmentOffer,
+        retired: &impl Fn() -> bool,
+    ) -> Result<(), IdentityError> {
+        offer.validate()?;
+        let bytes = serde_json::to_vec(offer).map_err(|_| IdentityError::InvalidProof)?;
+        if bytes.len() > MAX_OFFER {
+            return Err(IdentityError::InvalidProof);
+        }
+        self.send(&(bytes.len() as u32).to_be_bytes(), retired)?;
+        for part in bytes.chunks(MAX_JSON) {
+            self.send(part, retired)?;
+        }
+        Ok(())
+    }
+
     fn receive_offer(&self, connection: &str) -> Result<EnrollmentOffer, IdentityError> {
-        let offer: EnrollmentOffer = self.receive_json(&|| false)?;
+        let mut header = [0; 4];
+        if self.receive(&mut header, &|| false)? != header.len() {
+            return Err(IdentityError::InvalidProof);
+        }
+        let len = u32::from_be_bytes(header) as usize;
+        if !(1..=MAX_OFFER).contains(&len) {
+            return Err(IdentityError::InvalidProof);
+        }
+        let mut bytes = vec![0; len];
+        for part in bytes.chunks_mut(MAX_JSON) {
+            if self.receive(part, &|| false)? != part.len() {
+                return Err(IdentityError::InvalidProof);
+            }
+        }
+        let offer: EnrollmentOffer =
+            serde_json::from_slice(&bytes).map_err(|_| IdentityError::InvalidProof)?;
         offer.validate()?;
         if offer.connection != connection {
             return Err(IdentityError::InvalidProof);
@@ -697,6 +730,25 @@ mod tests {
         )
     }
 
+    fn send_raw_offer(core: &mut EnrollmentEndpoint, bytes: &[u8]) {
+        core.write_all(&4u16.to_be_bytes()).unwrap();
+        core.write_all(&(bytes.len() as u32).to_be_bytes()).unwrap();
+        core.write_all(&(bytes.len() as u16).to_be_bytes()).unwrap();
+        core.write_all(bytes).unwrap();
+    }
+
+    #[test]
+    fn enrollment_rejects_an_oversized_menu_before_reading_any_choices() {
+        let (wire, mut core) = pair(Instant::now() + Duration::from_secs(1));
+        core.write_all(&4u16.to_be_bytes()).unwrap();
+        core.write_all(&((MAX_OFFER + 1) as u32).to_be_bytes())
+            .unwrap();
+        assert!(matches!(
+            wire.receive_offer("link-1"),
+            Err(IdentityError::InvalidProof)
+        ));
+    }
+
     #[test]
     fn enrollment_choices_accept_distinct_scopes_on_the_original_link() {
         let (wire, mut core) = pair(Instant::now() + Duration::from_secs(1));
@@ -705,9 +757,36 @@ mod tests {
             "intent": enrollment_intent("alice"), "alternatives": [enrollment_intent("bob")],
         }))
         .unwrap();
-        core.write_all(&(bytes.len() as u16).to_be_bytes()).unwrap();
-        core.write_all(&bytes).unwrap();
+        send_raw_offer(&mut core, &bytes);
         assert!(wire.receive_offer("link-1").is_ok());
+    }
+
+    #[test]
+    fn enrollment_delivers_every_choice_across_bounded_frames() {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let (wire, stream) = pair(deadline);
+        let peer = Wire {
+            stream,
+            retired: CancellationToken::new(),
+            deadline,
+        };
+        let offer = EnrollmentOffer {
+            version: WIRE_VERSION,
+            connection: "link-1".into(),
+            generation: NonZeroU64::new(4).unwrap(),
+            intent: enrollment_intent("first"),
+            alternatives: (1..64)
+                .map(|i| enrollment_intent(&format!("requester-{i:064}")))
+                .collect(),
+        };
+        offer.validate().unwrap();
+        assert!(serde_json::to_vec(&offer).unwrap().len() > MAX_JSON);
+        std::thread::scope(|scope| {
+            let sender = scope.spawn(|| peer.send_offer(&offer, &|| false));
+            let received = wire.receive_offer("link-1");
+            sender.join().unwrap().unwrap();
+            assert!(received.unwrap().choices().eq(offer.choices()));
+        });
     }
 
     #[test]
@@ -719,8 +798,7 @@ mod tests {
             "intent": intent, "alternatives": [intent],
         }))
         .unwrap();
-        core.write_all(&(bytes.len() as u16).to_be_bytes()).unwrap();
-        core.write_all(&bytes).unwrap();
+        send_raw_offer(&mut core, &bytes);
         assert!(matches!(
             wire.receive_offer("link-1"),
             Err(IdentityError::InvalidProof)
@@ -739,15 +817,11 @@ mod tests {
             alternatives: Vec::new(),
         };
         let encoded = serde_json::to_vec(&offer).unwrap();
-        core.write_all(&(encoded.len() as u16).to_be_bytes())
-            .unwrap();
-        core.write_all(&encoded).unwrap();
+        send_raw_offer(&mut core, &encoded);
         let received = wire.receive_offer("link-1").unwrap();
         assert_eq!(received.generation, offer.generation);
         assert!(received.intent == intent);
-        core.write_all(&(encoded.len() as u16).to_be_bytes())
-            .unwrap();
-        core.write_all(&encoded).unwrap();
+        send_raw_offer(&mut core, &encoded);
         assert!(matches!(
             wire.receive_offer("other-link"),
             Err(IdentityError::InvalidProof)
