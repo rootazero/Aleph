@@ -23,10 +23,18 @@ pi captures a tool during preparation and executes that object. Its session reje
 
 ## 调用契约 / Call contract
 
+**以首次捕获执行绑定为界。** [调度器](../../../src/tools/scoped/mod.rs) 查询并发声明只用于分组。排队本身不持有执行租约。若替换发生在首次捕获之前，只有原来源、声明契约、可见性、权限和最终输入的并发约束都允许时，才可首次绑定 B。若已经持有 A 的执行绑定，排队、审批和延迟轮询均不能将它换成 B。保留现有 Harness 调度方式。
+
+**The first execution binding fixes the identity.** Scheduling reads a concurrency claim for grouping. Queueing alone holds no execution lease. A first capture after replacement can select B only if the source, declared contract, visibility, permissions and final concurrency checks allow it. A queued call already bound to A cannot switch to B. Keep the existing Harness scheduling model.
+
+[调度与派发测试](../../../src/tools/scoped/tests.rs) 已分别覆盖同来源替换后首次捕获、调度后扩大并发声明、审批中替换。补测先分组再换装、并发声明不变且未捕获执行租约的组合，断言 A 执行零次、B 执行一次。声明扩大或已持有旧绑定时，两者均执行零次。
+
+Existing tests separately cover initial capture after a same-source swap, a wider claim after scheduling and a swap during approval. Add the combined case with unchanged claims and no execution lease at the swap. Assert zero executions on A and one on B. A wider claim or a retired execution binding must yield zero on both.
+
 1. 同一作用域中，A 和 B 可以有完全相同的公开 ID、描述符、版本和初始 Provider 代次。实例身份来自来源持有的注册或绑定。状态刷新可以保留未变化的绑定。卸载再装、回退和 A → B → A 必须使被移除的旧租约持续失效。
    Within one scope, A and B can share all public metadata and initial provider generations. The source identifies the registration. Unchanged bindings may survive refresh. Removal, rollback by reinstall and A → B → A can never revive a retired lease.
 2. 以来源提交替换和实际执行准入的先后为准。替换先完成时，持有 A 的未准入调用必须失败，A、B 均无新增执行。包括等待审批、排队和延迟轮询的调用。冷启动只允许同一次声明在同一所有者代次内转为就绪。旧请求不得按名称重新解析后重试 B。
-   Order replacement publication against execution admission at the source. If replacement wins, queued, pending approval and deferred calls holding A fail without invoking either instance. Cold activation may bind only the same declaration and owner generation. Never retry a stale request against B by name.
+   Order replacement publication against execution admission at the source. If replacement wins, calls already bound to A fail before admission without invoking either instance. Cold activation may bind only the same declaration and owner generation. Never retry a stale request against B by name.
 3. 已准入 A 的调用只能使用 A。沿用来源的完成、取消和结果交付规则。保留工具返回前的撤权复验、日志与输出扣留语义。已执行的副作用不得在 B 上重放。不得跨外部 I/O 持有注册表写锁。
    An admitted call stays on A. Preserve cancellation, completion and delivery rules, including tool revalidation, journaling and withheld output. Never replay an effect on B. Keep registry write locks out of external I/O.
 4. 替换成功后的独立新请求按原选择规则重新解析并校验。允许调用 B 时必须命中 B 一次。卸载空窗和撤权期间不得调用。失败的原子发布保留原绑定，迟到的旧清理不得撤掉 B。其他作用域和未变更项不受影响。
