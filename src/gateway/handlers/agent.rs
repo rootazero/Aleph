@@ -3478,21 +3478,10 @@ mod tests {
 
         fn params(project_id: Option<&str>) -> AgentRunParams {
             AgentRunParams {
-                input: "hi".into(),
-                session_key: None,
                 channel: None,
-                peer_id: None,
                 stream: false,
-                thinking: None,
-                attachments: vec![],
-                agent_id: None,
-                project_root: None,
-                model_override: None,
-                exec_tier: None,
-                mode: None,
-                memory: None,
-                voice_input: false,
                 project_id: project_id.map(str::to_string),
+                ..base_params()
             }
         }
 
@@ -4149,20 +4138,8 @@ mod tests {
         fn turn() -> AgentRunParams {
             AgentRunParams {
                 input: "do the thing".to_string(),
-                session_key: None,
                 channel: None,
-                peer_id: None,
-                stream: true,
-                thinking: None,
-                attachments: vec![],
-                agent_id: None,
-                project_root: None,
-                model_override: None,
-                exec_tier: None,
-                mode: None,
-                memory: None,
-                voice_input: false,
-                project_id: None,
+                ..base_params()
             }
         }
 
