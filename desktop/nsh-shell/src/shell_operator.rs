@@ -356,13 +356,22 @@ impl NativeEnrollmentSelection {
     }
 }
 
+pub(crate) fn menu_visibility(
+    read: impl Fn() -> Option<bool> + 'static,
+) -> nsh_core::prelude::Signal<Option<bool>> {
+    let visible = nsh_core::prelude::signal(None);
+    nsh_core::element::effect(move || visible.set(read()));
+    visible
+}
+
 pub(crate) fn active_menu(
     group: &mut Vec<NativeEnrollmentSelection>,
     local: bool,
-    visible: bool,
+    visible: Option<bool>,
 ) -> bool {
-    if local && visible {
-        return true;
+    if local && visible != Some(false) {
+        // Before the first native report, retain the offer without publishing it.
+        return visible.is_some();
     }
     let parked = group.first().and_then(|first| first.park());
     for old in group.drain(..) {

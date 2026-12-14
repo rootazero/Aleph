@@ -280,6 +280,40 @@ fn shell_result_lives_through_menu_refresh_and_ends_with_the_window() {
 }
 
 #[test]
+fn first_window_report_preserves_the_launch_choice_and_ignores_motion() {
+    use nsh_core::element::reactive::{create_root, effect, signal, Runtime};
+    let runtime = Runtime::default();
+    let _entry = runtime.enter();
+    let (choice, retired, _) = fixture(
+        BindingAction::Inspect,
+        EnrollmentPurpose::Install,
+        Instant::now() + Duration::from_secs(60),
+    );
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = calls.clone();
+    let callback = choice.clone();
+    let (root, state) = create_root(|| {
+        let state = signal(None::<(bool, u32)>);
+        let visible = menu_visibility(move || state.get().map(|v| v.0));
+        let group = std::cell::RefCell::new(vec![callback]);
+        effect(move || {
+            count.set(count.get() + 1);
+            let _ = active_menu(&mut group.borrow_mut(), true, visible.get());
+        });
+        state
+    });
+    assert!(!retired.is_cancelled(), "first report not received yet");
+    state.set(Some((true, 1)));
+    let shown = calls.get();
+    state.set(Some((true, 2)));
+    assert_eq!(calls.get(), shown, "motion reinstalled the menu");
+    assert!(!retired.is_cancelled());
+    state.set(Some((false, 2)));
+    assert!(retired.is_cancelled());
+    root.dispose();
+}
+
+#[test]
 fn hiding_then_showing_the_window_rejects_the_previous_exchange() {
     let (mut old, ended, _) = fixture(
         BindingAction::Inspect,
@@ -290,8 +324,8 @@ fn hiding_then_showing_the_window_rejects_the_previous_exchange() {
     old.allow_reopen(CancellationToken::new(), |_| panic!("stale callback"));
     let mut group = vec![old.clone()];
     let queued = old.take_reopen().unwrap();
-    assert!(!active_menu(&mut group, true, false));
-    assert!(active_menu(&mut group, true, true));
+    assert!(!active_menu(&mut group, true, Some(false)));
+    assert!(active_menu(&mut group, true, Some(true)));
     assert!(!old.can_report(true));
     assert!(matches!(queued(), Err(IdentityError::Retired)));
     assert!(group[0].can_reopen());

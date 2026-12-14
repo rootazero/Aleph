@@ -43,6 +43,7 @@ def gates():
         'shell_operator::tests::protected_store_recovery_requires_a_new_explicit_exchange',
         'local_service::tests::a_pending_readiness_check_does_not_retire_the_live_launch',
         'local_service::tests::losing_an_owned_core_retires_the_parked_menu_without_a_click',
+        'shell_operator::tests::first_window_report_preserves_the_launch_choice_and_ignores_motion',
         'shell_operator::tests::hiding_then_showing_the_window_rejects_the_previous_exchange',
         'shell_operator::tests::leaving_during_reopen_cancels_before_loading_the_local_credential',
         'shell_operator::tests::retiring_a_menu_drops_the_idle_rendezvous_even_if_a_stale_callback_survives',
