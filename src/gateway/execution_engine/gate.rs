@@ -860,6 +860,10 @@ mod tests {
             original.selection.as_ref().unwrap().cwd.clone(),
         ));
         initial.metadata.insert(
+            "project_root".into(),
+            initial.workspace_path().unwrap().display().to_string(),
+        );
+        initial.metadata.insert(
             DIRECTORY_KEY.into(),
             serde_json::to_string(&original).unwrap(),
         );
@@ -890,6 +894,11 @@ mod tests {
         assert!(!force(&initial));
         let mut replacement = draft(&session, "new", "alice", "interrupt B");
         replacement.workspace_override = goal.workspace_override;
+        // Live drafts carry both fields, as stamped by build_run_request.
+        replacement.metadata.insert(
+            "project_root".into(),
+            replacement.workspace_path().unwrap().display().to_string(),
+        );
         replacement.metadata.insert(
             DIRECTORY_KEY.into(),
             serde_json::to_string(&selected).unwrap(),
