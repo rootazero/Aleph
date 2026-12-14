@@ -30,11 +30,19 @@ pub(super) fn handle_terminal_event(
             }
             handle_key_event(state, textarea, key)
         }
+        event::TermEvent::FocusGained => {
+            super::appearance::reconcile(state);
+            Action::None
+        }
         event::TermEvent::Resize => {
             // Terminal resize is handled automatically by ratatui
             Action::None
         }
         event::TermEvent::Paste(text) => {
+            if state.focus == Focus::ThemePicker {
+                super::appearance::type_value(state, text);
+                return Action::None;
+            }
             // Insert a bracketed paste verbatim (multi-line safe) — never route
             // it through the Enter/send path, so a multi-line paste no longer
             // auto-sends its first line.
@@ -181,6 +189,7 @@ fn handle_mouse_event(state: &mut AppState, m: MouseEvent) -> Action {
 
 /// Route a key event to an Action based on current focus.
 fn handle_key_event(state: &mut AppState, textarea: &mut TextArea, key: KeyEvent) -> Action {
+    state.appearance.notice = None;
     // Global keys (work in all focus modes)
     if let Some(action) = handle_global_key(state, textarea, &key) {
         return action;
@@ -861,7 +870,7 @@ fn handle_dialog_key(state: &mut AppState, key: KeyEvent) -> Action {
     }
     if key.code == KeyCode::Enter {
         if let Some(dialog) = state.interaction.active_dialog_mut() {
-            if let ParsedInput::Local(command @ LocalCommand::Theme { .. }) =
+            if let ParsedInput::Local(command @ LocalCommand::Appearance(_)) =
                 slash::parse_input(&dialog.input)
             {
                 dialog.input.clear();
@@ -1080,6 +1089,7 @@ fn handle_theme_picker_key(state: &mut AppState, key: KeyEvent) -> Action {
     match key.code {
         KeyCode::Up | KeyCode::Down => {
             if let Some(picker) = &mut state.theme_picker {
+                picker.input.clear();
                 let count = picker.names.len();
                 if count > 0 {
                     picker.selected = if key.code == KeyCode::Up {
@@ -1090,7 +1100,15 @@ fn handle_theme_picker_key(state: &mut AppState, key: KeyEvent) -> Action {
                 }
             }
         }
-        KeyCode::Enter => crate::tui::commands::confirm_theme_pick(state),
+        KeyCode::Enter => super::appearance::confirm(state),
+        KeyCode::Backspace => super::appearance::back(state),
+        KeyCode::Char(c)
+            if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            super::appearance::type_value(state, &c.to_string());
+        }
         _ => {}
     }
     Action::None

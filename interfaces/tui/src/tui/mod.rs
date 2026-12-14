@@ -7,11 +7,13 @@
 // layout into chat area, input area, status bar, and overlays.
 
 mod app;
+mod appearance;
 mod approval;
 mod btw_overlay;
 mod clipboard;
 mod command_tree;
 mod commands;
+mod console_font;
 mod event;
 mod gateway_error;
 mod highlight;
@@ -24,7 +26,6 @@ mod rpc_jobs;
 mod slash;
 mod text_selection;
 pub mod theme;
-mod console_font;
 mod tool_output;
 mod widgets;
 
@@ -191,6 +192,7 @@ pub async fn run(
     // wrap on exit, not an arbitrary pre-existing disabled-wrap setting.
     let terminal_setup = (|| {
         execute!(stdout, DisableLineWrap, EnableBracketedPaste)?;
+        execute!(stdout, crossterm::event::EnableFocusChange)?;
         #[cfg(windows)]
         {
             // ConPTY translates SGR mouse reports to MouseRecords.
@@ -209,6 +211,7 @@ pub async fn run(
             let _ = stdout.flush();
         }
         let _ = execute!(io::stdout(), EnableLineWrap);
+        let _ = execute!(io::stdout(), crossterm::event::DisableFocusChange);
         let _ = execute!(io::stdout(), LeaveAlternateScreen, DisableBracketedPaste);
         let _ = execute!(io::stdout(), DisableMouseCapture);
         let _ = disable_raw_mode();
@@ -229,6 +232,7 @@ pub async fn run(
             let _ = stdout.flush();
         }
         let _ = execute!(io::stdout(), EnableLineWrap);
+        let _ = execute!(io::stdout(), crossterm::event::DisableFocusChange);
         let _ = execute!(io::stdout(), LeaveAlternateScreen, DisableBracketedPaste);
         let _ = execute!(io::stdout(), crossterm::cursor::Show);
         original_hook(info);
@@ -260,9 +264,19 @@ pub async fn run(
     // reports back. Inventing a key here is what used to strand every keyed RPC
     // this client made.
     let mut state = AppState::new(session_key.clone().unwrap_or_default(), model_name);
-    crate::tui::theme::initialize();
-    for warning in crate::tui::theme::take_boot_warnings() {
-        state.add_system_message(format!("Theme: {warning}"));
+    let home = aleph_protocol::paths::aleph_home();
+    let wake = state.appearance.wake.clone();
+    let _appearance_watch = home.clone().map(|path| {
+        shared_ui_logic::prefs::native::AppearanceStore::open(path).watch(move || wake.notify_one())
+    });
+    state.appearance.console = Some(console_font::ConsoleFont::capture());
+    appearance::initialize(
+        &mut state,
+        home,
+        std::env::var("ALEPH_TUI_THEME").ok().as_deref(),
+    );
+    if let Some(Err(error)) = &_appearance_watch {
+        state.appearance.notice = Some(format!("Local appearance sync unavailable: {error}"));
     }
     // Before the first draw, and never again: the rendered-line cache bakes
     // the hint wording in (see `AppState::mouse`).
@@ -326,6 +340,7 @@ pub async fn run(
     )
     .await;
 
+    drop(state.appearance.console.take());
     // 6. Restore terminal (always, even on error). Release capture before
     // raw mode so Windows crossterm can restore its pre-raw console snapshot.
     // Restore wrap while still on the alternate buffer, not the host buffer.
@@ -334,6 +349,7 @@ pub async fn run(
         terminal.backend_mut(),
         LeaveAlternateScreen,
         DisableBracketedPaste,
+        crossterm::event::DisableFocusChange,
         DisableMouseCapture
     );
     let raw_mode_cleanup = disable_raw_mode();
@@ -604,6 +620,11 @@ async fn main_loop<'c>(
 
         // Wait for next event
         let action = tokio::select! {
+            _ = state.appearance.wake.notified() => {
+                appearance::reconcile(state);
+                needs_redraw = true;
+                continue;
+            }
             Some(te) = term_events.recv() => {
                 let action = match &te {
                     event::TermEvent::Mouse(mouse) => {
@@ -655,7 +676,7 @@ async fn main_loop<'c>(
                             keys::handle_terminal_event(state, textarea, &te)
                         }
                     }
-                    event::TermEvent::Paste(_) | event::TermEvent::Resize => {
+                    event::TermEvent::Paste(_) | event::TermEvent::Resize | event::TermEvent::FocusGained => {
                         selection.clear();
                         keys::handle_terminal_event(state, textarea, &te)
                     }
@@ -870,6 +891,7 @@ async fn main_loop<'c>(
             needs_redraw = true;
             match outcome {
                 Ok(()) => {
+                    appearance::reconcile(state);
                     rpc_scope.generation = rpc_scope.generation.wrapping_add(1);
                     continuity = client.stream_continuity();
                     backoff = Duration::ZERO;

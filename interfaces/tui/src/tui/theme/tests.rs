@@ -133,14 +133,14 @@ fn malformed_documents_are_rejected_without_installing() {
         r#"{"schemaVersion":1,"name":"broken","name":"broken"}"#,
     ] {
         custom(root.path(), "broken", json);
-        let mut state = SessionTheme::new(Palette::for_preset(Preset::Jade, true));
+        install(Palette::for_preset(Preset::Jade, true));
         assert!(
-            state.select(root.path(), "broken", true).is_err(),
+            select_at(root.path(), "broken", true).is_err(),
             "accepted {json}"
         );
-        assert_eq!(state.palette.name(), "jade");
+        assert_eq!(current_theme_name(), "jade");
         assert_eq!(
-            state.palette.color(SemanticColor::Accent),
+            palette().color(SemanticColor::Accent),
             Color::Rgb(151, 210, 184)
         );
     }
@@ -215,25 +215,25 @@ fn remembering_and_reloading_a_community_theme_only_touches_owned_root() {
         "linen",
         r#"{"schemaVersion":1,"name":"linen","extends":"paper"}"#,
     );
-    let file = remember_theme_at(root.path(), "linen", true).unwrap();
-    assert_eq!(file, root.path().join("tui-theme"));
-    let stored = std::fs::read_to_string(file).unwrap();
-    assert_eq!(
-        boot_at(root.path(), None, Some(&stored), true)
-            .palette
-            .name(),
-        "linen"
-    );
-    remember_theme_at(root.path(), "light", true).unwrap();
-    assert_eq!(
-        std::fs::read_to_string(root.path().join("tui-theme")).unwrap(),
-        "light"
-    );
-    assert!(remember_theme_at(root.path(), "../bad", true).is_err());
-    assert_eq!(
-        std::fs::read_to_string(root.path().join("tui-theme")).unwrap(),
-        "light"
-    );
+    use shared_ui_logic::prefs::{native::AppearanceStore, Edit};
+    let store = AppearanceStore::open(root.path().into());
+    for name in ["linen", "light"] {
+        let saved = store
+            .commit(Edit::TuiTheme {
+                value: name.to_string().try_into().unwrap(),
+            })
+            .unwrap();
+        assert_eq!(saved.tui.theme.as_str(), name);
+        let stored = store.snapshot(None).unwrap();
+        assert_eq!(stored.tui.theme, saved.tui.theme);
+        assert!(!root.path().join("tui-theme").exists());
+    }
+    assert!(store
+        .commit(Edit::TuiTheme {
+            value: "missing".to_string().try_into().unwrap()
+        })
+        .is_err());
+    assert_eq!(store.snapshot(None).unwrap().tui.theme.as_str(), "light");
 }
 
 #[test]

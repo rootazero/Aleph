@@ -563,70 +563,12 @@ pub(super) async fn execute_local_command(
             };
             state.add_system_message(notice.to_string());
         }
-        LocalCommand::Theme { name } => execute_theme(state, name.as_deref()),
+        LocalCommand::Appearance(action) => super::appearance::execute_parsed(state, action),
         LocalCommand::Browser { resource_id } => {
             execute_browser(state, client, &resource_id).await;
         }
     }
     None
-}
-
-/// Open the local picker and optionally apply a theme or reload it.
-fn execute_theme(state: &mut AppState, requested: Option<&str>) {
-    let (names, diagnostics) = crate::tui::theme::available_themes();
-    state.open_theme_picker(names, diagnostics);
-    match requested.map(str::trim) {
-        None | Some("list") => {}
-        Some("reload") => {
-            let name = crate::tui::theme::current_theme_name();
-            apply_theme_pick(state, &name, true);
-        }
-        Some(name) => apply_theme_pick(state, name, false),
-    }
-}
-
-/// Confirm synchronously because loading and persistence use local files.
-pub fn confirm_theme_pick(state: &mut AppState) {
-    let name = state
-        .theme_picker
-        .as_ref()
-        .and_then(|picker| picker.names.get(picker.selected))
-        .cloned();
-    if let Some(name) = name {
-        apply_theme_pick(state, &name, false);
-    }
-}
-
-fn apply_theme_pick(state: &mut AppState, name: &str, reload: bool) {
-    use crate::tui::theme::{current_theme_name, remember_theme, select_theme};
-    let feedback = match select_theme(name) {
-        Ok(()) => {
-            // Cached markdown styles must be rebuilt with the new palette.
-            state.invalidate_rendered_lines();
-            let current = current_theme_name();
-            if reload {
-                format!("Theme: {current} · reloaded")
-            } else {
-                match remember_theme(&current) {
-                    Ok(path) => format!("Theme: {current} · remembered in {}", path.display()),
-                    Err(error) => {
-                        format!("Theme: {current} for this run · could not remember it: {error}")
-                    }
-                }
-            }
-        }
-        Err(error) => format!(
-            "Could not load theme {name:?}: {error}. Theme remains {}.",
-            current_theme_name()
-        ),
-    };
-    if let Some(picker) = &mut state.theme_picker {
-        let current = current_theme_name();
-        if let Some(index) = picker.names.iter().position(|name| name == &current) {
-            picker.selected = index;
-        }
-        picker.feedback = Some(feedback);
-    }
 }
 
 #[cfg(test)]
@@ -638,7 +580,15 @@ mod local_theme_command_tests {
         let mut state = AppState::new("theme-local".into(), "model".into());
         state.current_run = Some("still-running".into());
         let before = state.messages.len();
-        execute_theme(&mut state, Some("list"));
+        let run = |state: &mut AppState, text: &str| {
+            let crate::tui::slash::ParsedInput::Local(LocalCommand::Appearance(action)) =
+                crate::tui::slash::parse_input(text)
+            else {
+                panic!("expected local appearance")
+            };
+            crate::tui::appearance::execute_parsed(state, action);
+        };
+        run(&mut state, "/theme list");
         assert_eq!(state.focus, app::Focus::ThemePicker);
         assert!(state
             .theme_picker
@@ -647,7 +597,7 @@ mod local_theme_command_tests {
             .names
             .iter()
             .any(|name| name == "amber"));
-        execute_theme(&mut state, Some("../invalid-theme"));
+        run(&mut state, "/theme ../invalid-theme");
         assert!(state
             .theme_picker
             .as_ref()
