@@ -2,6 +2,7 @@
 """Exercise supplied Gateway/NSH builds without touching an installed service."""
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -13,6 +14,44 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
+
+
+def desktop_network_listeners(pid):
+    """Count listening TCP sockets owned by the desktop Core at this instant."""
+    if sys.platform == 'win32':
+        script = ("$ErrorActionPreference='Stop'; "
+                  f"@(Get-NetTCPConnection -State Listen | Where-Object OwningProcess -eq {pid}).Count")
+        return int(subprocess.check_output(['powershell.exe', '-NoProfile', '-NonInteractive',
+                                            '-Command', script], text=True, timeout=20))
+    from standalone_desktop_ipc import tcp_listeners
+    return len(tcp_listeners(pid))
+
+
+@contextmanager
+def shell_policy_desktop(server, root, config, env):
+    from nsh_s2_shell.desktop_ipc import desktop_rpc
+    endpoint = rf'\\.\pipe\aleph-shell-{uuid.uuid4()}' if os.name == 'nt' else root / 'gw.sock'
+    argv = [str(server), '--config', str(config), '--bundled-content-only', '--desktop-ipc',
+            str(endpoint), '--desktop-ipc-only', '--desktop-shutdown-stdin', 'start']
+    with subprocess.Popen(argv, cwd=root, env=env, stdin=subprocess.PIPE,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as child:
+        try:
+            deadline = time.monotonic() + 75
+            while child.poll() is None and time.monotonic() < deadline:
+                if os.name == 'nt' or endpoint.exists():
+                    break
+                time.sleep(.05)
+            require(child.poll() is None, 'desktop_startup_failed')
+            with desktop_rpc(endpoint, name='shell-policy-qa') as call:
+                yield call, child
+            child.stdin.write(b'\n')
+            child.stdin.flush()
+            require(child.wait(timeout=15) == 0, 'desktop_shutdown_failed')
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=10)
 
 
 def sha256(path):
@@ -242,6 +281,9 @@ enabled = false
             require(reply['status'] == 'healthy' and reply['timestamp'], 'invalid health response')
             print('PASS built NSH host received real Gateway health via private UDS', flush=True)
             require(child.poll() is None, 'status must not stop the Gateway')
+            if ipc_only:
+                require(desktop_network_listeners(child.pid) == 0, 'desktop Core unexpectedly listening on TCP')
+                require(child.poll() is None, 'desktop Core exited during listener inspection')
             if rdp_session is not None:
                 rdp_panel(host, root, env, endpoint, log, rdp_session)
             child.send_signal(signal.SIGTERM)

@@ -7,8 +7,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import shell_interaction as probe
 
 from shell_interaction import (
     BaselineModel, MeasurementError, ToolReceipt, Workload, distribution, measure_job, write_evidence,
@@ -82,7 +85,28 @@ class ShellMeasurementTests(unittest.TestCase):
             job.send(ToolReceipt(read_output("cursor-last", self.workload.second, status="done"), 41_000_000, 46_000_000))
         self.assertEqual(done.exception.value, {
             "launch_ack_ms": 3.0, "first_output_ms": 16.0, "incremental_read_ms": 5.0, "first_read_attempts": 2,
+            "completion_ms": 28.0,
         })
+
+    def test_cancellation_requires_confirmed_cleanup_of_the_same_job(self):
+        for final in ({"process_id": 7, "status": "stopping"}, {"process_id": 8, "status": "killed"},
+                      {"process_id": 7, "status": "killed"}):
+            job = measure_job(Workload("cancel", "qa-cancel", "posix"))
+            next(job)
+            def receipt(status, sent=0, received=1):
+                return ToolReceipt(tool_output(json.dumps(status)), sent, received)
+            job.send(receipt({"process_id": 7, "status": "starting"}))
+            kill, _ = job.send(ToolReceipt(read_output("ready", self.workload.first), 2, 3))
+            self.assertEqual(kill, {"process_id": 7, "process_action": "kill"})
+            wait, _ = job.send(receipt({"process_id": 7, "status": "stopping"}, 4, 5))
+            self.assertEqual(wait["process_action"], "wait")
+            if final == {"process_id": 7, "status": "killed"}:
+                with self.assertRaises(StopIteration) as done:
+                    job.send(receipt(final, 6, 8_000_004))
+                self.assertEqual(done.exception.value, {"cancel_to_cleanup_ms": 8.0})
+            else:
+                with self.assertRaisesRegex(MeasurementError, "cleanup"):
+                    job.send(receipt(final))
 
     def test_private_output_stays_pending_until_terminal_read(self):
         workload = Workload("short", "qa-private", "posix", whole_output=True)
@@ -155,6 +179,115 @@ class ShellMeasurementTests(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text()), {"status": "complete"})
 
 
+class ShellPolicyEvidenceTests(unittest.TestCase):
+    def test_shell_policy_evidence(self):
+        result = {"warmups": 5, "count": 30, "order": [], "measure_input": False,
+                  "base": {"samples": []}, "candidate": {"samples": []}}
+        for side, work in probe.paired_order(30, 5):
+            result["order"].append([side, work.token])
+            result[side]["samples"].append({"trial": work.token, "workload": work.name,
+                "warmup": len(result[side]["samples"]) < 5 * len(probe.LOADS),
+                **dict.fromkeys(probe.metrics_for(work.name), 2 if side == "base" else 1)})
+        result["pairs"] = probe.matched_pairs(result)
+        self.assertEqual(result["warmups"], 5)
+        for name in probe.LOADS:
+            for side in ("base", "candidate"):
+                samples = [s for s in result[side]["samples"] if s["workload"] == name and not s["warmup"]]
+                self.assertGreaterEqual(len(samples), 30)
+        self.assertEqual(result["pairs"]["short"]["completion_ms"]["p95_base_over_candidate"], 2)
+        self.assertIsNone(result["pairs"]["git_input"])
+        result["pairs"]["git_input"] = {"speedup": 100}
+        with self.assertRaisesRegex(MeasurementError, "unsupported|mismatch"):
+            probe.matched_pairs(result)
+        del result["pairs"]
+        result["candidate"]["samples"].pop()
+        with self.assertRaisesRegex(MeasurementError, "incomplete_pair"):
+            probe.matched_pairs(result)
+
+    def test_fixed_git_pairs_exclude_unmeasured_workloads_and_validate_trials(self):
+        async def reply(_):
+            return 1_000_000
+        evidence = {"warmups": 5, "count": 30, "order": [], "measure_input": True,
+                    "base": {"samples": []}, "candidate": {"samples": []}}
+        asyncio.run(probe.measure_inputs({"base": reply, "candidate": reply}, 30, 5, evidence))
+        pairs = probe.matched_pairs(evidence)
+        self.assertEqual(pairs["git_input"]["input_ms"]["p50_base_over_candidate"], 1)
+        self.assertIsNone(pairs["cancel"])
+        self.assertIsNone(pairs["interactive_terminal"])
+        smoke = {"warmups": 0, "count": 1, "order": [], "measure_input": True,
+                 "base": {"samples": []}, "candidate": {"samples": []}}
+        asyncio.run(probe.measure_inputs({"base": reply, "candidate": reply}, 1, 0, smoke))
+        self.assertIsNone(probe.matched_pairs(smoke))
+        smoke["pairs"] = pairs
+        with self.assertRaisesRegex(MeasurementError, "unsupported_sample_count"):
+            probe.matched_pairs(smoke)
+        evidence["base"]["samples"][11]["object_type"] = "wrong"
+        with self.assertRaisesRegex(MeasurementError, "incomplete_pair_sample"):
+            probe.matched_pairs(evidence)
+
+    def test_shell_policy_config_preserves_the_other_layers(self):
+        import tomllib
+        from nsh_panel_gateway import shell_policy_config
+        with tempfile.TemporaryDirectory() as tmp:
+            config, _ = probe.configure(Path(tmp), 43123, 43124)
+            for deny in ("global", "agent", "desktop_ipc", "gateway_panel"):
+                data = tomllib.loads(config.read_text(encoding="utf-8") + shell_policy_config(deny))
+                policies = data["policies"]
+                layers = {"global": policies["tool_permissions"],
+                          "agent": data["agents"]["list"][0]["tool_permissions"], **policies["panel_ingress"]}
+                self.assertEqual({name for name, rule in layers.items() if rule["overrides"]["bash"] == "deny"}, {deny})
+
+    def test_installation_checks_each_manifest_and_records_failed_attempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for side in ("base", "candidate"):
+                server = root / side / "aleph-server"
+                directory = server.parent / "aleph-providers/sandbox/bundled"
+                directory.mkdir(parents=True)
+                server.write_bytes(b"server")
+                (directory.parent / "default-revision").write_text("bundled")
+                provider = directory / "aleph-sandbox-provider"
+                provider.write_bytes(side.encode())
+                (directory / "manifest.json").write_text(json.dumps({"sha256": probe.sha256(provider)}))
+                build = probe.build_evidence(server)
+                self.assertEqual(build["provider_sha256"], probe.sha256(provider))
+            provider.write_bytes(b"changed")
+            with self.assertRaisesRegex(MeasurementError, "provider_mismatch"):
+                probe.build_evidence(server)
+            args = probe.argparse.Namespace(base=server, candidate=server, out=root / "failed", count=30,
+                                            warmups=5, streaming=False, measure_input=False)
+            self.assertEqual(probe.compare(args), 1)
+            receipt = json.loads((args.out / "compare.json").read_text())
+            self.assertEqual(receipt["failure_count"], 1)
+            self.assertEqual(receipt["failure"], "provider_mismatch")
+            self.assertNotIn("pairs", receipt)
+
+    def test_dual_transport_requires_observed_counts_and_both_origins(self):
+        from nsh_panel_gateway import check_shell_policy
+        rows = [{"origin": origin, "tier": tier, "denied_by": denied_by,
+                 "prompts": int(tier == "ask" and not denied_by),
+                 "effects": int(not denied_by and tier in ("auto", "full"))}
+                for origin in ("desktop_ipc", "gateway_panel")
+                for denied_by in (None, "global", "agent", "ingress")
+                for tier in (("plan", "ask", "auto", "full") if not denied_by else ("full",))]
+        result = check_shell_policy(rows, [0, 0])
+        self.assertEqual(result["desktop_network_listeners"], 0)
+        self.assertEqual(result["denied_effects"], 0)
+        self.assertEqual(result["prompts"], 2)
+        for samples, listeners in ((rows, []), (rows, [0, 1]), (rows[1:], [0]),
+                (rows[:-1] + [rows[-1] | {"effects": 1}], [0]),
+                (rows[:-1] + [rows[-1] | {"prompts": 1}], [0])):
+            with self.assertRaises(RuntimeError):
+                check_shell_policy(samples, listeners)
+
+    def test_listener_count_uses_the_owned_child(self):
+        from nsh_desktop_ipc_smoke import desktop_network_listeners
+        with patch("nsh_desktop_ipc_smoke.subprocess.check_output", return_value="2\n") as query:
+            with patch("nsh_desktop_ipc_smoke.sys.platform", "win32"):
+                self.assertEqual(desktop_network_listeners(1234), 2)
+            self.assertIn("1234", query.call_args.args[0][-1])
+
+
 def tool_arguments(frames):
     events = [json.loads(line[6:]) for line in frames.decode().splitlines() if line.startswith("data: ")]
     tool = next(event["content_block"]["id"] for event in events if event["type"] == "content_block_start")
@@ -214,6 +347,52 @@ class ModelFixtureTests(unittest.IsolatedAsyncioTestCase):
                     if process.returncode is None:
                         process.kill()
                         await process.wait()
+
+    async def test_policy_turn_counts_a_declined_prompt_and_independent_effects(self):
+        from gateway_shell_interaction import GitDialogueModel
+        from nsh_panel_gateway import shell_policy_turn
+        model = GitDialogueModel()
+        decisions = []
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            async def call(method, params):
+                if method == "chat.send":
+                    self.assertEqual(params["channel"], "gui:chat")
+                    model.sent = True
+                    if params["exec_tier"] == "auto":
+                        (root / model.arguments["cmd"].split()[-1]).write_text("observed\n")
+                        model.future.set_result({"content": json.dumps(tool_output())})
+                    return {"session_key": "session", "run_id": "run"}
+                if method == "exec.approvals.pending":
+                    return {"pending": [] if model.future.done() else [
+                        {"record": {"session_key": "session", "id": "approval"}}]}
+                if method == "exec.approval.resolve":
+                    decisions.append(params)
+                    model.future.set_result({"is_error": True, "content": "denied"})
+                    return {"ok": True}
+                self.assertEqual(method, "chat.history")
+                return {"active_run": False, "messages": [{"role": "assistant", "run_id": "run"}]}
+
+            ask = await shell_policy_turn(call, model, root, "desktop_ipc", "ask", None)
+            auto = await shell_policy_turn(call, model, root, "gateway_panel", "auto", None)
+            self.assertEqual(decisions, [{"id": "approval", "decision": "deny"}])
+            self.assertEqual((ask["effects"], ask["prompts"], auto["effects"], auto["prompts"]), (0, 1, 1, 0))
+
+    async def test_shortcut_attempt_rejects_an_unrelated_execution_error(self):
+        from gateway_shell_interaction import GitDialogueModel
+        from nsh_panel_gateway import shell_policy_turn
+        model = GitDialogueModel()
+        async def call(method, params):
+            if method == "chat.send":
+                self.assertTrue(params["message"].startswith("/bash --cmd "))
+                model.sent = True
+                model.future.set_result({"is_error": True, "content": "provider failed to start"})
+                return {"session_key": "session", "run_id": "run"}
+            if method == "exec.approvals.pending":
+                return {"pending": []}
+            return {"active_run": False, "messages": [{"role": "assistant", "run_id": "run"}]}
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(RuntimeError, "missing_refusal"):
+            await shell_policy_turn(call, model, Path(tmp), "gateway_panel", "full", "ingress")
 
     async def test_deferred_read_reuses_cursor_but_issues_fresh_tool_id(self):
         model = BaselineModel()
