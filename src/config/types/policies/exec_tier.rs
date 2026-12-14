@@ -205,6 +205,79 @@ const HUMAN_CONTACT_TOOLS: &[&str] = &["ask_user"];
 /// constant exists to prevent.
 pub(crate) const PLAN_REACHABLE_TOOLS: &[&str] = &["scratchpad", "subagent"];
 
+/// The consequence of one validated Shell request. Protected adapters resolve
+/// state-dependent effects (notably the first EOF) while holding the job guard.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ShellEffect {
+    Launch,
+    InteractiveLaunch,
+    Observe,
+    Write,
+    FirstEof,
+    Interrupt,
+    Cancel,
+    Native,
+}
+
+impl ShellEffect {
+    pub(crate) fn classify(name: &str, input: &Value) -> Option<Self> {
+        let language = || input.get("language").and_then(Value::as_str);
+        match name {
+            "bash" if input.get("cmd").is_some() || input.get("command").is_some() => {
+                Some(Self::Launch)
+            }
+            "bash" => Some(match input.get("process_action").and_then(Value::as_str) {
+                Some("list" | "read" | "poll" | "wait") => Self::Observe,
+                Some("kill") => Self::Cancel,
+                Some("interrupt") => Self::Interrupt,
+                Some("close_stdin") => Self::FirstEof,
+                Some("write_stdin") => Self::Write,
+                _ => Self::Launch,
+            }),
+            "terminal_capability" => Some(match input.get("operation").and_then(Value::as_str) {
+                Some("history" | "list") => Self::Observe,
+                Some("input") => Self::Write,
+                Some("spawn") => Self::InteractiveLaunch,
+                Some("close") => Self::Cancel,
+                _ => Self::Launch,
+            }),
+            "code_exec" if language() == Some("shell") => Some(Self::Launch),
+            "automation"
+                if matches!(
+                    input.get("action").and_then(Value::as_str),
+                    Some("run_script" | "run_background")
+                ) && language().is_some_and(|value| {
+                    ["shell", "bash", "powershell"]
+                        .iter()
+                        .any(|s| value.eq_ignore_ascii_case(s))
+                }) =>
+            {
+                Some(Self::Launch)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn requires_once(self, tier: ExecTier) -> bool {
+        match self {
+            Self::Observe => false,
+            Self::Write | Self::FirstEof | Self::Native => true,
+            Self::InteractiveLaunch => matches!(tier, ExecTier::Ask | ExecTier::Auto),
+            Self::Launch | Self::Interrupt | Self::Cancel => tier == ExecTier::Ask,
+        }
+    }
+
+    pub(crate) fn apply(self, tier: ExecTier, policy: PermissionAction) -> PermissionAction {
+        if policy == PermissionAction::Deny || (tier == ExecTier::Plan && self != Self::Observe) {
+            PermissionAction::Deny
+        } else if self.requires_once(tier) {
+            PermissionAction::Ask
+        } else {
+            policy
+        }
+    }
+}
+
 /// Execution permission tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -588,7 +661,7 @@ pub(crate) enum PermissionSource<'p> {
 ///
 /// It fires only where `rule_for` itself answered `Deny`, never on a composed
 /// `Deny`. So `default = "deny"` still loses to an explicit `allow` (rung 1),
-/// `Ask` / `Auto` / `Full` are byte-identical to before it existed, and the
+/// Ask still requires one-use consent for Bash effects. The
 /// `Plan` carve-outs (`HUMAN_CONTACT_TOOLS`, [`PLAN_REACHABLE_TOOLS`], and
 /// every idempotent tool) answer `None` and fall straight through to rung 1 —
 /// an explicit `deny` on `read_file` still denies while planning.
@@ -627,6 +700,15 @@ pub(crate) fn permission_decision<'p>(
         };
     }
     if let Some(explicit) = permissions.and_then(|p| p.explain(facts.name)) {
+        if facts.name == "bash"
+            && tier == Some(ExecTier::Ask)
+            && explicit.action == PermissionAction::Allow
+        {
+            return PermissionDecision {
+                action: PermissionAction::Ask,
+                source: PermissionSource::TierTightening,
+            };
+        }
         return PermissionDecision {
             action: explicit.action,
             source: PermissionSource::Explicit(explicit),
@@ -1425,29 +1507,91 @@ mod tests {
             .asks_for_arguments("loop_graph", &json!({"action": "node", "id": "root:aleph"})));
     }
 
-    /// The documented precedence end-to-end THROUGH the merge every turn runs:
-    /// an operator's explicit `allow` — even one equal to the default — beats
-    /// the tier after `ToolPermissionsConfig::merge`. The former merge
-    /// "compression" dropped such entries, so the Ask tier re-gated tools the
-    /// operator had deliberately named.
     #[test]
-    fn explicit_allow_survives_merge_and_beats_the_tier() {
+    fn shell_policy_approval_counts() {
+        use ShellEffect::*;
+        let effects = [InteractiveLaunch, Write, Write, Observe, FirstEof, Observe];
+        let counts = |tier| effects.map(|effect| u8::from(effect.requires_once(tier)));
+        assert_eq!(counts(ExecTier::Ask), [1, 1, 1, 0, 1, 0]);
+        assert_eq!(counts(ExecTier::Auto), counts(ExecTier::Ask));
+        assert_eq!(counts(ExecTier::Full), [0, 1, 1, 0, 1, 0]);
+        assert_eq!(
+            [Launch, Interrupt, Cancel, Observe].map(|e| e.requires_once(ExecTier::Ask)),
+            [true, true, true, false]
+        );
+        for name in ["wait", "poll", "list", "read"] {
+            assert_eq!(
+                ShellEffect::classify("bash", &json!({"process_action":name})),
+                Some(Observe)
+            );
+        }
+        assert_eq!(
+            ShellEffect::classify(
+                "automation",
+                &json!({"action":"run_script", "language":"PowerShell"})
+            ),
+            Some(Launch)
+        );
+        assert_eq!(
+            ShellEffect::classify("code_exec", &json!({"language":"python"})),
+            None
+        );
+        assert_eq!(
+            ShellEffect::classify("bash", &json!({"process_action":"wait", "cmd":"ignored"})),
+            Some(Launch)
+        );
+    }
+
+    #[test]
+    fn shell_policy_denial_before_prompt() {
+        use ShellEffect::*;
+        for effect in [
+            Launch,
+            InteractiveLaunch,
+            Write,
+            FirstEof,
+            Interrupt,
+            Cancel,
+            Native,
+        ] {
+            assert_eq!(
+                effect.apply(ExecTier::Plan, PermissionAction::Allow),
+                PermissionAction::Deny
+            );
+            for tier in [ExecTier::Ask, ExecTier::Auto, ExecTier::Full] {
+                assert_eq!(
+                    effect.apply(tier, PermissionAction::Deny),
+                    PermissionAction::Deny
+                );
+            }
+        }
+        assert_eq!(
+            Observe.apply(ExecTier::Plan, PermissionAction::Allow),
+            PermissionAction::Allow
+        );
+        assert_eq!(
+            Launch.apply(ExecTier::Ask, PermissionAction::Allow),
+            PermissionAction::Ask
+        );
+    }
+
+    #[test]
+    fn shell_policy_ask_overrides_bash_allow_only() {
         let global = ToolPermissionsConfig {
             default: PermissionAction::Allow,
-            overrides: [("bash".to_string(), PermissionAction::Allow)]
+            overrides: ["bash", "file_write"]
+                .map(|name| (name.to_owned(), PermissionAction::Allow))
                 .into_iter()
                 .collect(),
         };
         let merged = ToolPermissionsConfig::merge(&global, &ToolPermissionsConfig::default());
         assert_eq!(
             effective_permission(Some(&merged), Some(ExecTier::Ask), builtin("bash")),
-            PermissionAction::Allow,
-            "the operator named `bash` — the tier has nothing to say"
+            PermissionAction::Ask
         );
-        // An unnamed mutating tool is still tightened by the tier.
         assert_eq!(
             effective_permission(Some(&merged), Some(ExecTier::Ask), builtin("file_write")),
-            PermissionAction::Ask
+            PermissionAction::Allow
         );
     }
 

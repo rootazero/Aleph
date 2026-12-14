@@ -1388,10 +1388,16 @@ impl ScopedToolService {
         ledger: Option<&super::ledger::LedgerIntent>,
         rule: GateRule<'_>,
     ) -> Result<(), ToolError> {
+        use crate::config::types::policies::exec_tier::ShellEffect;
         let read_only = matches!(rule, GateRule::PlanMode | GateRule::SideQuestion)
             && self.denied_only_by_plan_for_descriptor(name, descriptor)
-            && self.dispatch_concurrency_claim(name, input, captured, descriptor)
-                == crate::tools::concurrency::ConcurrencyClaim::Shared;
+            && match ShellEffect::classify(name, input) {
+                Some(effect) => effect == ShellEffect::Observe,
+                None => {
+                    self.dispatch_concurrency_claim(name, input, captured, descriptor)
+                        == crate::tools::concurrency::ConcurrencyClaim::Shared
+                }
+            };
         if read_only {
             return Ok(());
         }
@@ -2515,6 +2521,13 @@ impl ScopedToolService {
         input: &Value,
     ) -> Result<(), ConfirmDenial> {
         let name = action.tool_name.as_str();
+        let once = self.shell_requires_once(name, input);
+        let restricted = once.then(|| {
+            action
+                .clone()
+                .offering(crate::exec::allowed_decisions::once_only())
+        });
+        let action = restricted.as_ref().unwrap_or(action);
 
         // One key for both stores: the grant and the refusal must name the same
         // thing, or an approve-session cannot suppress a re-prompt it should,
@@ -2612,8 +2625,11 @@ impl ScopedToolService {
         let honors_persistent = action
             .allowed_decisions
             .contains(&crate::exec::socket::ApprovalDecisionType::AllowAlways);
-        if let Some(scope) =
-            grants::global().granted_within(mem_key.as_deref(), &fingerprint, honors_persistent)
+        if let Some(scope) = (!once)
+            .then(|| {
+                grants::global().granted_within(mem_key.as_deref(), &fingerprint, honors_persistent)
+            })
+            .flatten()
         {
             tracing::debug!(
                 tool = %name,
@@ -2731,7 +2747,11 @@ impl ScopedToolService {
         } else {
             ApprovalOutcome::Unavailable.into()
         };
-        let outcome = response.outcome;
+        let outcome = if once && response.outcome.grant_scope().is_some() {
+            ApprovalOutcome::Unavailable
+        } else {
+            response.outcome
+        };
         let waited_ms = u64::try_from(asked_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         if !outcome.is_approved() {
             // One derivation of "what kind of refusal was that", shared with the
