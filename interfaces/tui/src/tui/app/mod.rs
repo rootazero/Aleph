@@ -535,6 +535,9 @@ pub enum ProviderPick {
 /// Local theme choices and feedback kept outside the transcript.
 #[derive(Debug, Clone)]
 pub struct ThemePickerState {
+    pub step: shared_ui_logic::prefs::Browse,
+    pub input: String,
+    pub details: String,
     pub names: Vec<String>,
     pub selected: usize,
     pub diagnostics: Vec<String>,
@@ -1017,6 +1020,7 @@ pub struct AppState {
     /// Provider/model picker overlay (`/providers`), populated from
     /// `providers.catalog`.
     pub provider_picker: Option<ProviderPickerState>,
+    pub(crate) appearance: super::appearance::AppearanceState,
     pub theme_picker: Option<ThemePickerState>,
     /// Pending tool-approval overlay (Ask exec tier), if one is being shown.
     /// Surfaced by the `exec.approvals.pending` poll, resolved via
@@ -1135,6 +1139,7 @@ impl AppState {
             palette: None,
             session_picker: None,
             provider_picker: None,
+            appearance: Default::default(),
             theme_picker: None,
             approval: None,
             btw: BtwOverlay::default(),
@@ -1855,6 +1860,9 @@ impl AppState {
         let current = crate::tui::theme::current_theme_name();
         let selected = names.iter().position(|name| name == &current).unwrap_or(0);
         self.theme_picker = Some(ThemePickerState {
+            step: shared_ui_logic::prefs::Browse::Palette(shared_ui_logic::prefs::Surface::Tui),
+            input: String::new(),
+            details: String::new(),
             names,
             selected,
             diagnostics,

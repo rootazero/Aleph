@@ -29,6 +29,14 @@ pub(super) struct ConsoleFont {
     owned: Option<Font>,
 }
 
+impl std::fmt::Debug for ConsoleFont {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConsoleFont")
+            .field("owned", &self.owned)
+            .finish_non_exhaustive()
+    }
+}
+
 #[cfg(any(windows, test))]
 fn direct_console(tty: bool, visible: bool, class: &str) -> bool {
     tty && visible && class == "ConsoleWindowClass"

@@ -102,7 +102,8 @@ def run(args, log):
             windows = 2 if peer else 1
             wait_for(lambda: log['methods'].count('events.subscribe') == windows or tui.poll() is not None)
             assert tui.poll() is None, tui.returncode
-            time.sleep(1)
+            wait_for(lambda: kernel.GetNumberOfConsoleInputEvents(stdin, ct.byref(wt.DWORD())))
+            time.sleep(2)
             enter(f'/config font tui size {size}')
             if args.mode == 'baseline':
                 time.sleep(1)
@@ -116,14 +117,14 @@ def run(args, log):
             if path.exists():
                 log['saved'] = json.loads(path.read_text(encoding='utf-8'))
             if args.mode == 'verify':
-                enter('/config font tui reset')
+                enter('\x1b/config font tui reset')
                 wait_for(lambda: font() == before)
                 log['reset'] = font()
                 peer.write(f'/config font tui size {size}\r')
                 wait_for(lambda: font()['height'] == size)
-                peer.write('/quit\r')
+                peer.write('\x04')
                 wait_for(lambda: not peer.isalive())
-            enter('/quit')
+            enter('\x1b/quit' if peer else '/quit')
             assert tui.wait(timeout=10) == 0
             log['exit'] = font()
             assert log['exit'] == before

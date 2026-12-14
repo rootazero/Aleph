@@ -124,13 +124,8 @@ pub enum LocalCommand {
     /// Show the measured layout of the last prompt this session sent
     /// (`context.breakdown`, reconciled against the live gauge).
     Context,
-    /// Switch the colour preset. `None` prints the current one plus the
-    /// choices — the `/tools` convention, and the reason an unknown name is
-    /// carried through as `Some` rather than silently becoming the default:
-    /// the handler has to be able to say "there is no theme called that".
-    Theme {
-        name: Option<String>,
-    },
+    /// Invalid requests also stay local.
+    Appearance(Result<shared_ui_logic::prefs::ConfigAction, shared_ui_logic::prefs::ConfigError>),
     /// Open a Gateway-published browser resource in the viewer.
     ///
     /// `resource_id` is the exact (parser-trimmed, otherwise untouched) id the
@@ -289,6 +284,10 @@ const LOCAL_COMMAND_CATALOG: &[(&str, &str)] = &[
         "Inspect tool output (/tool-output <tool_call_id>)",
     ),
     (
+        "/config",
+        "Local appearance: font <desktop|tui> family|size|reset · theme <desktop|tui>",
+    ),
+    (
         "/theme",
         "Themes: amber|tide|jade|iris|paper; list, reload, or a community name",
     ),
@@ -326,6 +325,21 @@ pub fn parse_input(input: &str) -> ParsedInput {
     let trimmed = input.trim();
     if !trimmed.starts_with('/') {
         return ParsedInput::NotSlashCommand;
+    }
+
+    use shared_ui_logic::prefs::{parse_config, Surface};
+    if let Some(mut action) = parse_config(input, Surface::Tui) {
+        // The legacy shortcut also accepted uppercase preset names.
+        if action.is_err() {
+            if let Some((word, name)) = trimmed.split_once(char::is_whitespace) {
+                if word.eq_ignore_ascii_case("/theme")
+                    && super::theme::Preset::parse(name).is_some()
+                {
+                    action = parse_config(&trimmed.to_ascii_lowercase(), Surface::Tui).unwrap();
+                }
+            }
+        }
+        return ParsedInput::Local(LocalCommand::Appearance(action));
     }
 
     // Split into command and argument parts
@@ -407,9 +421,6 @@ pub fn parse_input(input: &str) -> ParsedInput {
         // No `/compact` collision: that word is already an alias of
         // `/compress` above, and this one only reports.
         "/context" => ParsedInput::Local(LocalCommand::Context),
-        "/theme" => ParsedInput::Local(LocalCommand::Theme {
-            name: (!args.is_empty()).then(|| args.to_lowercase()),
-        }),
         // The id is carried verbatim (the parser already trimmed the line): it is
         // an opaque handle the Gateway published, so no case-folding or other
         // normalisation - the handler does an exact catalog lookup. A blank arg

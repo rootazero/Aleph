@@ -132,13 +132,20 @@ pub fn render(frame: &mut Frame, state: &mut AppState, textarea: &TextArea) {
 
     // Hint line: which keys mean what, right now. The two conditions are the
     // ones `keys::handle_global_key` branches on, in its order.
-    render_hint_line(
-        frame,
-        hint_area,
-        state.current_run.is_some(),
-        textarea.lines().iter().any(|l| !l.is_empty()),
-        state.interaction.hidden_count() > 0,
-    );
+    if let Some(message) = &state.appearance.notice {
+        frame.render_widget(
+            ratatui::widgets::Paragraph::new(message.as_str()),
+            hint_area,
+        );
+    } else {
+        render_hint_line(
+            frame,
+            hint_area,
+            state.current_run.is_some(),
+            textarea.lines().iter().any(|l| !l.is_empty()),
+            state.interaction.hidden_count() > 0,
+        );
+    }
 
     // Status bar
     let status = StatusBar {
