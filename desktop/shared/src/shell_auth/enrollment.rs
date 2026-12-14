@@ -8,7 +8,7 @@ mod wire;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 pub use wire::{
     serve_local_enrollment, EnrollmentChannel, EnrollmentEndpoint, EnrollmentOffer, HostEnrollment,
-    HostEnrollmentOffer, MAX_CREDENTIAL,
+    HostEnrollmentMenu, HostEnrollmentOffer, MAX_CREDENTIAL,
 };
 
 /// The private exchange is unavailable on platforms without an accepted transport adapter.

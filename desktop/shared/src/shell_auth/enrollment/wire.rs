@@ -23,7 +23,8 @@ const MAX_JSON: usize = 8192;
 pub const MAX_CREDENTIAL: usize = 256;
 const COMMITTED: u8 = 1;
 const DEVICE_ADMITTED: u8 = 2;
-const WIRE_VERSION: u8 = 3;
+const WIRE_VERSION: u8 = 4;
+const LOCAL_READY: [u8; 2] = [WIRE_VERSION, 3];
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -32,6 +33,8 @@ pub struct EnrollmentOffer {
     connection: String,
     generation: NonZeroU64,
     intent: NativeEnrollmentIntent,
+    #[serde(default)]
+    alternatives: Vec<NativeEnrollmentIntent>,
 }
 
 impl EnrollmentOffer {
@@ -45,7 +48,35 @@ impl EnrollmentOffer {
             connection: peer.connection().to_owned(),
             generation,
             intent,
+            alternatives: Vec::new(),
         }
+    }
+
+    pub fn with_choices(
+        mut self,
+        alternatives: Vec<NativeEnrollmentIntent>,
+    ) -> Result<Self, IdentityError> {
+        self.alternatives = alternatives;
+        self.validate()?;
+        Ok(self)
+    }
+
+    fn choices(&self) -> impl Iterator<Item = &NativeEnrollmentIntent> {
+        std::iter::once(&self.intent).chain(&self.alternatives)
+    }
+
+    fn validate(&self) -> Result<(), IdentityError> {
+        if self.version != WIRE_VERSION
+            || self.alternatives.len() >= 64
+            || self.choices().enumerate().any(|(i, intent)| {
+                !intent.is_valid()
+                    || intent.operator() != self.intent.operator()
+                    || self.choices().take(i).any(|prior| prior == intent)
+            })
+        {
+            return Err(IdentityError::InvalidProof);
+        }
+        Ok(())
     }
 }
 
@@ -122,6 +153,23 @@ impl EnrollmentChannel {
     /// Retire the connection if an owning operation stops waiting for the exchange.
     pub fn cancel_on_drop(&self) -> tokio_util::sync::DropGuard {
         self.wire.retired.clone().drop_guard()
+    }
+
+    pub fn signal_local_ready(&self, retired: &impl Fn() -> bool) -> Result<(), IdentityError> {
+        self.peer.revalidate()?;
+        self.wire.send(&LOCAL_READY, retired)
+    }
+
+    pub fn receive_selection(
+        &self,
+        offer: &EnrollmentOffer,
+        retired: &impl Fn() -> bool,
+    ) -> Result<NativeEnrollmentIntent, IdentityError> {
+        self.peer.revalidate()?;
+        if offer.connection != self.peer.connection() {
+            return Err(IdentityError::InvalidProof);
+        }
+        self.wire.receive_selection(offer, retired)
     }
 
     pub fn send_offer(
@@ -275,10 +323,37 @@ impl HostEnrollment {
         offer.complete(credential)
     }
 
+    pub fn wait_for_local_menu(self) -> Result<Self, IdentityError> {
+        let mut ready = [0; 2];
+        if self.0.wire.receive(&mut ready, &|| false)? != ready.len() || ready != LOCAL_READY {
+            return Err(IdentityError::InvalidProof);
+        }
+        self.0.peer.revalidate()?;
+        Ok(self)
+    }
+
+    pub fn local_menu(self, credential: &str) -> Result<HostEnrollmentMenu, IdentityError> {
+        if !(1..=MAX_CREDENTIAL).contains(&credential.len()) {
+            return Err(IdentityError::InvalidProof);
+        }
+        self.0.peer.revalidate()?;
+        self.0.wire.send(credential.as_bytes(), &|| false)?;
+        let offer = self.0.wire.receive_offer(self.0.peer.connection())?;
+        self.0.peer.revalidate()?;
+        Ok(HostEnrollmentMenu { host: self, offer })
+    }
+
+    pub fn lifetime(&self) -> (CancellationToken, Instant) {
+        (self.0.wire.retired.clone(), self.0.wire.deadline)
+    }
+
     pub fn prepare(self) -> Result<HostEnrollmentOffer, IdentityError> {
         self.0.peer.revalidate()?;
         let offer = self.0.wire.receive_offer(self.0.peer.connection())?;
         self.0.peer.revalidate()?;
+        if !offer.alternatives.is_empty() {
+            return Err(IdentityError::InvalidProof);
+        }
         Ok(HostEnrollmentOffer {
             host: self,
             generation: offer.generation,
@@ -302,6 +377,15 @@ impl HostEnrollment {
         channel.wire.send_json(&intent, &current)?;
         channel.peer.revalidate()?;
         channel.wire.send(credential.as_bytes(), &current)?;
+        Self::sign_admitted(channel, generation, intent)
+    }
+
+    fn sign_admitted(
+        channel: EnrollmentChannel,
+        generation: NonZeroU64,
+        intent: NativeEnrollmentIntent,
+    ) -> Result<NonZeroU64, IdentityError> {
+        let current = || false;
         let key = channel.wire.open_admitted_key(intent.operation, |create| {
             channel.peer.installation_key(create)
         })?;
@@ -316,6 +400,38 @@ impl HostEnrollment {
         channel.wire.send(&proof.signature, &current)?;
 
         channel.wire.receipt(challenge.operation)
+    }
+}
+
+pub struct HostEnrollmentMenu {
+    host: HostEnrollment,
+    offer: EnrollmentOffer,
+}
+
+impl HostEnrollmentMenu {
+    pub fn choices(&self) -> impl Iterator<Item = &NativeEnrollmentIntent> {
+        self.offer.choices()
+    }
+    pub fn generation(&self) -> NonZeroU64 {
+        self.offer.generation
+    }
+    pub fn account(&self) -> &str {
+        self.host.account()
+    }
+    pub fn archive_fingerprint(&self) -> [u8; 32] {
+        self.host.0.peer.archive_fingerprint()
+    }
+    pub fn lifetime(&self) -> (CancellationToken, Instant) {
+        self.host.lifetime()
+    }
+    pub fn select(self, intent: NativeEnrollmentIntent) -> Result<NonZeroU64, IdentityError> {
+        if !self.offer.choices().any(|choice| choice == &intent) {
+            return Err(IdentityError::InvalidProof);
+        }
+        let channel = self.host.0;
+        channel.peer.revalidate()?;
+        channel.wire.send_json(&intent, &|| false)?;
+        HostEnrollment::sign_admitted(channel, self.offer.generation, intent)
     }
 }
 
@@ -394,13 +510,24 @@ impl Wire {
 
     fn receive_offer(&self, connection: &str) -> Result<EnrollmentOffer, IdentityError> {
         let offer: EnrollmentOffer = self.receive_json(&|| false)?;
-        if offer.version != WIRE_VERSION
-            || offer.connection != connection
-            || !offer.intent.is_valid()
-        {
+        offer.validate()?;
+        if offer.connection != connection {
             return Err(IdentityError::InvalidProof);
         }
         Ok(offer)
+    }
+
+    fn receive_selection(
+        &self,
+        offer: &EnrollmentOffer,
+        retired: &impl Fn() -> bool,
+    ) -> Result<NativeEnrollmentIntent, IdentityError> {
+        offer.validate()?;
+        let intent: NativeEnrollmentIntent = self.receive_json(retired)?;
+        if !offer.choices().any(|choice| choice == &intent) {
+            return Err(IdentityError::InvalidProof);
+        }
+        Ok(intent)
     }
 
     fn open_admitted_key<T>(
@@ -628,6 +755,36 @@ mod tests {
     }
 
     #[test]
+    fn enrollment_choices_accept_distinct_scopes_on_the_original_link() {
+        let (wire, mut core) = pair(Instant::now() + Duration::from_secs(1));
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "connection": "link-1", "generation": 4, "version": WIRE_VERSION,
+            "intent": enrollment_intent("alice"), "alternatives": [enrollment_intent("bob")],
+        }))
+        .unwrap();
+        core.write_all(&(bytes.len() as u16).to_be_bytes()).unwrap();
+        core.write_all(&bytes).unwrap();
+        assert!(wire.receive_offer("link-1").is_ok());
+    }
+
+    #[test]
+    fn enrollment_choices_reject_ambiguous_local_selection() {
+        let (wire, mut core) = pair(Instant::now() + Duration::from_secs(1));
+        let intent = enrollment_intent("bob");
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "connection": "link-1", "generation": 4, "version": WIRE_VERSION,
+            "intent": intent, "alternatives": [intent],
+        }))
+        .unwrap();
+        core.write_all(&(bytes.len() as u16).to_be_bytes()).unwrap();
+        core.write_all(&bytes).unwrap();
+        assert!(matches!(
+            wire.receive_offer("link-1"),
+            Err(IdentityError::InvalidProof)
+        ));
+    }
+
+    #[test]
     fn enrollment_wire_uses_the_scope_and_generation_from_the_matching_core_offer() {
         let (wire, mut core) = pair(Instant::now() + Duration::from_secs(1));
         let intent = enrollment_intent("requester");
@@ -636,6 +793,7 @@ mod tests {
             connection: "link-1".into(),
             generation: NonZeroU64::new(4).unwrap(),
             intent: intent.clone(),
+            alternatives: Vec::new(),
         };
         let encoded = serde_json::to_vec(&offer).unwrap();
         core.write_all(&(encoded.len() as u16).to_be_bytes())
