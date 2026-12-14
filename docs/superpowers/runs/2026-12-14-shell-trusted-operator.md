@@ -208,3 +208,106 @@ Debian 已停用两份 8 GiB 临时交换文件。清理前发现两个仍以本
 `4692b13b65` 让独立进程驱动在排队期间保留受限来源。旧驱动在撤权后仍写出 Send，测试子进程收到的第一帧应为编号 1 的 Shutdown。修复后，零提交的取消不占用编号。已提交的帧保留其应答，部分写入中断会结束连接，结果未知，不重放。 / The old driver wrote Send after revocation. The test child expected Shutdown as its first request with ID 1. The updated driver carries authority through the queue. Skipped writes consume no ID. A submitted request owns its reply. Interrupted partial writes retire the stream without replay.
 
 独立复审确认 Tokio 1.53.3 的 Windows 管道可能先接受字节再由后台写入。容量为一的阻塞管道与缓冲写入器在修复前报 `flush finished before pipe drained`。修复 `9e02577345` 后刷新也受撤权与取消约束。macOS 和 Debian 各通过 5 个隔离测试。隔离测试编译实际队列和子进程驱动，安装查找以不可调用的占位函数代替。Windows 实际写入和第三方 HTTP 提交未验证，已交给后台的字节无法承诺撤回。 / Review identified asynchronous Windows pipe submission in Tokio 1.53.3. A buffered writer with a blocked one-byte sink reproduced premature success. Flush now remains guarded. Each Unix host passed five isolated cases using the real queue and child driver, with unreachable installation lookup stubs. Windows writes and external HTTP commits remain unverified. Already submitted bytes may still arrive.
+
+### 12 月 15 日补验 / December 15 verification
+
+| 运行 / Run | 实测 / Observed |
+|---|---|
+| Debian 13 · `4692b13b65` | Core 22,159/0/46，425.30 s，原 69 项通过。Shell 与通道 1,393/0/4，逐名 38/0/0，配对 jq 1/0/0，1.16 s。三种 umask 各 2/0/0。 / All 69 Linux regressions passed. Targeted Shell and channel tests, 38 named gates, paired jq and two ownership cases per umask passed. |
+| macOS · `80bf8aa2a6` | Core 22,119/1/45，865.25 s。原回归检查拒收这份失败日志。 / The regression checker correctly rejected this failing suite. |
+| Windows-test · 00:54 CST | 固定 SSH 别名 30 秒超时，无法检查磁盘或取得 RDP 会话。 / The pinned SSH call timed out after 30 seconds before disk inspection or RDP discovery. |
+
+`10186152b0` 新增两个 Unix 子进程用例。子进程确认已读取请求以后取消，迟到应答仍归原帧，下一帧得到自己的应答。写入受阻时撤权，首帧结果未知，队列中的下一帧断连，驱动回收子进程。macOS 隔离套件 7 项通过，分别移除这两处保护的变异均失败。独立复审覆盖 `9e02577345..93423556a9`，未发现阻塞项。实际 Windows 管道与第三方 HTTP 提交仍未验。
+
+The two Unix tests in `10186152b0` synchronize with the child. After cancellation a late receipt stays with the submitted frame. Revocation during blocked submission makes delivery uncertain, disconnects the next queued request and reaps the child. All seven isolated macOS cases passed. Each of two mutations failed its corresponding test. Independent review of `9e02577345..93423556a9` found no blocker. Windows pipes and external HTTP commitment remain unverified.
+
+macOS 失败用例将 HTTP 404 误报为限流。包装错误的随机标识 `84f282935c429cfb` 中有 `429`，旧分类器只排除了相邻数字。固定该样本后，Slot API 库复现为 287/1/0。复用已有单词边界检查后，macOS、Debian 均为 288/0/0。标准 `HTTP 404` 仍可识别，`HTTP404` 和 `status_404` 不再触发独立状态码判定。仓内未发现依赖这两种连写形式的生产者。
+
+The macOS failure classified HTTP 404 as a rate limit because the random error wrapper ID contained 429 between letters. The fixed sample reproduced the failure in the Slot API suite (287/1/0). Reusing the word boundary check restored 288/0/0 on both systems. Standard HTTP 404 still matches. Joined strings such as `HTTP404` and `status_404` no longer count as standalone codes. No in-tree producer was found for those formats.
+
+### Debian · `3861a76d0e`
+
+源码提交、归档 SHA-256 及两个子模块的展开内容一致。名单最初放在测试目录上层，脚本在运行用例前退出。校验 SHA-256 后补齐路径，沿用该次 32 分 18 秒构建产生的二进制。原生网络命名空间仅隔离网络，保留 zou 的实际 UID。 / The commit, SHA-256 checks and expanded submodule contents matched. The first script stopped before running the suite because it looked for the checked list one directory too deep. After checking its digest and correcting the path, the same 32m18s build ran in a network namespace with the original UID.
+
+- Core 22,161/0/46，420.44 s。Linux 原 69 项全部通过。Shell 和通道 1,395/0/4，包含 2 项 `shell_effect` 和 3 项 `shell_policy`。配对 jq 1/0/0，1.08 s。 / All 69 original Linux regressions passed, as did the two effect and three policy cases. Paired jq passed in 1.08 s.
+- 回放 Core 40、Slot 1、Client 1、Desktop 15、Provider 与 IPC 7、打包 NSH 17。前三者分别使用本次 Core 与 Slot、前述 Linux 客户端日志，后三组使用 `553ca6708c`。81 个名称全部匹配，162 个删除或忽略的负对照均被拒绝。 / Local replay used this Core and Slot build, the earlier Linux client and the three desktop/provider logs at `553ca6708c`. All 81 names passed and all 162 removal or ignore mutations were rejected. No hosted run.
+- 校验回收的运行记录后停用两份临时交换文件，等待两个 sleep 退出。核对目录、挂载和进程后仅清理本轮部署与五个短路径。复查交换为零，可用磁盘 149 GiB。 / After verifying collected logs, both swaps were deactivated. Two sleeps exited before process and mount checks and removal of the staging tree and five short paths. No active swap remained and 149 GiB was available.
+
+### macOS · `93423556a9`
+
+本轮 Core 的 22,169 项中，22,124 项通过，45 项忽略，0 失败，耗时 983.94 秒。原 70 项以及上次失败的 `repeating_a_genuine_failure_still_counts_as_that_failure` 通过。Shell 和通道筛选 1,382/0/3。后续 `3861a76d0e` 只改 CI 与日志回放。 / Of 22,169 Core tests, 22,124 passed, 45 were ignored and none failed in 983.94 seconds. All 70 original regressions passed, as did the previously failing refusal case. The Shell and channel filter passed 1,382 with three ignored. The next commit changed only CI and replay.
+
+Windows-test 于 12 月 15 日 01:48 CST 再次报告 SSH 255 连接重置。没有 RDP、构建或 Git 终态证据。Debian 的 XRDP 和 polkit 服务在运行，两个已存在的 zou 用户会话均为 sshd tty，未发现 TPM 设备或 Aleph 系统服务。 / Windows-test returned SSH 255, connection reset, at 01:48 CST on December 15. No RDP, build or Git terminal evidence was obtained. Debian had active XRDP and polkit services but both pre-existing user sessions were SSH terminals. No TPM device or Aleph system service was observed.
+
+### 清单复验成本 / Manifest verification cost
+
+[复跑脚本 / Replay](2026-12-14-shell-trusted-operator/cache_pairs.py) 接收旧、新 Core libtest 文件及输出路径。以下是 32 个合成包，预热 5 对、交替 30 对的毫秒值，按最近秩取 p50 / p95。两侧均为测试构建，期间另一工作树在编译。 / Pass the two Core libtest binaries and output path. These are nearest-rank p50 / p95 milliseconds for 32 synthetic packages, five warm-up pairs and 30 alternating pairs. Both binaries used the test profile. Another worktree was compiling.
+
+| 路径 / Probe | `0484e0eb26` | `93423556a9` |
+|---|---:|---:|
+| 冷读 / Cold | 11.331 / 22.906 | 12.658 / 23.372 |
+| 命中缓存 / Warm | 2.063 / 2.905 | 3.033 / 7.311 |
+| 修改一份 Skill 后重读单个包 / Single package after editing a skill | 0.357 / 0.623 | 0.400 / 0.841 |
+
+热读 30 对的每次元数据查询均为 424 次。新实现每次还对 68 份内容复验，旧版本只检查元数据。两个版本均未重新解析清单。本次观测到热读回退。保留内容复验，防止等长替换命中旧缓存。 / Both versions recorded 424 metadata observations per warm run. Each new run also verified 68 contents, while the earlier build used metadata alone. Neither reparsed manifests on a warm hit. Warm timings regressed. Content checks remain necessary to reject same-length replacements.
+
+### 最终 release 对照 / Final release comparison
+
+同一台 Apple Silicon Mac、相同的 release 配置、Sandbox Provider 与工作负载。每组交替 5 对预热、30 对计入结果。13 项均收齐，没有丢弃失败的测量对。按最近秩列出 p50 / p95，单位毫秒。同期有另一工作树编译，单次冷启动及尾部数值仅代表本次运行。 / Same Apple Silicon Mac, release profile, Sandbox Provider and workload. Each mode alternated five warm-up and 30 measured pairs. All 13 metrics were complete with no failed pair discarded. Nearest-rank p50 / p95 in milliseconds. Another worktree was building, so single starts and tails represent this run only.
+
+| 指标 / Metric | `9fdc9c0fec` | `3861a76d0e` |
+|---|---:|---:|
+| `whole/short/launch_ack_ms` | 24.817 / 53.591 | 24.071 / 36.360 |
+| `whole/short/first_output_ms` | 163.362 / 244.924 | 161.417 / 218.207 |
+| `whole/short/incremental_read_ms` | 11.782 / 39.808 | 11.591 / 20.703 |
+| `whole/staged/launch_ack_ms` | 25.562 / 55.807 | 26.239 / 40.520 |
+| `whole/staged/first_output_ms` | 172.209 / 253.506 | 175.436 / 227.285 |
+| `whole/staged/incremental_read_ms` | 13.023 / 30.788 | 12.600 / 23.947 |
+| `streaming/short/launch_ack_ms` | 26.308 / 46.736 | 26.392 / 47.248 |
+| `streaming/short/first_output_ms` | 88.227 / 122.171 | 86.142 / 125.370 |
+| `streaming/short/incremental_read_ms` | 14.691 / 22.573 | 14.820 / 30.268 |
+| `streaming/staged/launch_ack_ms` | 25.197 / 60.565 | 26.597 / 39.042 |
+| `streaming/staged/first_output_ms` | 83.968 / 141.989 | 85.929 / 113.205 |
+| `streaming/staged/incremental_read_ms` | 13.627 / 23.940 | 12.303 / 22.625 |
+| `input/git/input_ms` | 26.431 / 74.124 | 25.093 / 93.159 |
+
+整段与流式 Gateway 的单次冷就绪分别为 1313.081 → 1216.174 ms、238.516 → 274.646 ms。整段、流式和输入三组的配对命令峰值常驻内存分别为 142426112、119128064、135200768 字节，不能拆分为各侧进程占用。Git 输入 p95 和短命令流式增量读取 p95 上升。没有百倍加速证据。 / Single cold readiness for whole and streaming went from 1313.081 to 1216.174 ms and 238.516 to 274.646 ms. Peak RSS for each paired command was 142426112, 119128064 and 135200768 bytes respectively, not a per-side attribution. Git input and short streaming incremental read p95 increased. No 100× speedup was established.
+
+[测量 / Runner](2026-12-14-shell-trusted-operator/release_pairs.sh) · [校验 / Validator](2026-12-14-shell-trusted-operator/release_summary.py) · [样本与构建摘要 / Samples and build hashes](2026-12-14-shell-trusted-operator/release-timings.json)
+
+```bash
+set -eu
+run=docs/superpowers/runs/2026-12-14-shell-trusted-operator
+bash "$run/release_pairs.sh" "$BASE_SERVER" "$SERVER" "$PROVIDER" "$NEW_OUT"
+python3 -B "$run/release_summary.py" --capture-root "$NEW_OUT" --out "$NEW_OUT/timings.json"
+python3 -B "$run/release_summary.py" --check-report "$run.md"
+bash docs/superpowers/runs/2026-12-14-shell-authority-live/macos_optional.sh "$CORE_TEST" "$SERVER" "$PROVIDER" "$FEISHU_PROVIDER"
+```
+
+使用本轮新编译的 release Gateway、两个 release Provider 和对应 Core 测试文件，三个全新临时目录均为 11/0/0，覆盖六项飞书、四项 Sandbox 和一项 Seatbelt。未放宽五秒控制时限。这不能消除早期开发构建首次预检失败的事实，也不构成正式签署安装证据。 / Three fresh staging directories using the new release server and providers and the corresponding Core test binary each passed 11/0/0, including six Feishu, four Sandbox and one Seatbelt case. The five-second deadline stayed in place. Earlier development first-launch failures remain on record. Release profile does not establish a signed installation.
+
+### 复核与代码量 / Review and size
+
+独立复审检视了 `9fdc9c0fec..3861a76d0e` 的授权条件与门禁，校验 Debian 22 份日志摘要并复跑 81 个名称、162 个负对照。未发现新增阻塞项。复审结束时本节 release 运行及服务端二进制测试尚未完成。 / Independent review checked activation and CI across the range, verified 22 Debian log hashes and replayed 81 names and 162 controls without finding a new blocker. This release comparison and the binary tests finished outside that review window.
+
+按前述分类脚本统计同一区间，生产代码 +2,131 / −633，净增 1,498，测试 +1,693 / −39。移除早期握手流程、IRC 全局回执表与重复的数字边界扫描，共用队列提交与词边界实现。没有达到代码减半。 / The same classifier recorded +2,131 / −633 production lines (net +1,498) and +1,693 / −39 tests. The older handshake, global IRC receipt table and duplicate digit-boundary scan were removed. Queue submission and word boundaries reuse shared implementations. Code size did not halve.
+
+### 服务端与最终门禁 / Server and final gates
+
+`21002489cb` 仅修改测试和 CI 回放。macOS 服务端二进制先列出 166 项、忽略 0 项。两个私有登记重开测试通过，扩到全部 166 项后出现 164/2/0。基线与当前调用一致，两个旧源码断言分别漏掉语音来源，或仍认为诊断开关在末尾。按实际签名检查完整来源顺序及第七个诊断参数后，两个定向用例和全部 166 项均通过，全量 22.63 秒。隔离运行同一对断言时，把语音来源替换为 None 触发一个失败，把诊断开关写死为 false 触发两个失败，未改动样本均通过。
+
+Only tests and CI replay changed in `21002489cb`. Both private reopen cases passed on macOS. Expanding to the 166 listed server tests exposed two stale assertions (164/2/0). The baseline and current call both pass voice and the diagnostics decision in position seven. Checking the full source order and the diagnostics argument fixed both cases. All 166 passed in 22.63 s with none ignored. Removing voice from an isolated source copy failed one assertion. Hardcoding diagnostics to false failed both. Both passed on the unchanged copy.
+
+将四个服务端名称加入前述六组日志后，共 85 个名称通过，删除和忽略的 170 个负对照全部被拒绝。回放只验证本地日志和工作流的校验逻辑。 / Adding four server names to the previous six logs produced 85 positive matches and 170 rejected mutations. This exercises local logs and workflow checks, without running hosted CI.
+
+本轮 release 服务端与开发版 NSH 通过私有 Unix 套接字烟测。双方文件摘要和子进程身份匹配，收到健康应答，关闭后拒绝重连。03:52 CST 再次检查，macOS 安装副本为 ad hoc，发布证据缺失，提示 0 次。Windows-test 再次返回 SSH 255 连接重置。 / The release server and development NSH passed the private Unix socket smoke test, including peer digests and IDs, a health response and refusal after shutdown. At 03:52 CST the installed macOS copy was still ad hoc with no publication evidence and zero prompts. Windows-test again reset the pinned SSH connection with exit 255.
+
+终审确认启动测试和 85 个名称的结果。复核发现初稿制表时误把预热样本排入分位数。本表已由同一校验脚本从实测的 30 对样本直接生成。旧表触发校验错误，新表逐行匹配归档及原始记录。 / Final review confirmed the startup tests and the 85 named results. The draft table incorrectly ranked warm-up observations. The validator now renders the table directly from the 30 measured pairs. The old table failed the check. The corrected rows match the archive and raw runs.
+
+已将表格校验加入 `repo-contracts.yml`。逐行删除或改变内容的 26 个负对照全部被拒绝。重放该工作流全部本地命令通过，未触发托管 CI。 / The repository contracts workflow now checks the table. All 26 deletion and edit mutations were rejected. Local replay passed every command in that workflow. Hosted CI was not triggered.
+
+### Clippy 同机对照 / Matched lint check
+
+在基线 `9fdc9c0fec` 与任务树分别运行默认配置的 `cargo clippy --locked -p aleph-nsh-shell --all-targets -- -D warnings`，两者都在 `shared/protocol/src/loop_wakeups.rs:174` 报 `large_enum_variant`。加 `--no-deps` 后，对比去除编译失败汇总的错误标题，基线 23 条、当前 20 条，当前标题均在基线中出现。默认测试构建中未使用的 Panel 和本地重启代码仍会阻断严格检查。候选本包默认库与二进制、打包配置全目标均通过。未降低 CI 要求。
+
+The same strict default all-target check on baseline and candidate stopped at the same protocol enum. With dependencies excluded, the logs contained 23 and 20 diagnostic headings respectively, excluding compilation summaries. Every remaining heading also appeared in the baseline log. Unused panel and local restart code in the default test configuration still blocks strict linting. Package-only default library and binaries and all packaged targets passed. CI requirements remain unchanged.
