@@ -1531,7 +1531,8 @@ impl Orchestrator {
                     ),
                 ),
             );
-            let harness_run = crate::tools::directory_transition::scope(directory_turn, harness_run);
+            let harness_run =
+                crate::tools::directory_transition::scope(directory_turn, harness_run);
             let outcome = std::panic::AssertUnwindSafe(crate::skill::provider::with_prepared_turn(
                 skill_turn,
                 harness_run,
