@@ -3462,7 +3462,7 @@ async fn the_turn_start_hooks_are_told_the_turns_permission_mode() {
             None,
             CancellationToken::new(),
             Some(manager),
-            Some(Arc::new(executor)),
+            &mut super::PhaseHooks::fixture(Some(Arc::new(executor))),
             "turn-start-permission-mode".to_string(),
             Default::default(),
             None,
