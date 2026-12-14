@@ -18,8 +18,8 @@ Linux NSH 0.8.0 开发宿主在隔离的 Wayland 会话中渲染两版 Panel。�
 
 | 窗口 / Window | 左栏 / Sidebar | 入口 / Action | 主区差异像素，中 / 英 / Changed main-area pixels, zh / en | 基线重复，中 / 英 / Baseline repeat, zh / en |
 | --- | --- | --- | --- | --- |
-| 1024 × 768 | 230 px | 更新 / Update | 129 / 260 | 344 / 166 |
-| 520 × 660 | 64 px | 更新 / ↑ (`Update`) | 303 / 320 | 344 / 361 |
+| 1024 × 768 | 230 px | 更新 / Update | 226 / 282 | 344 / 166 |
+| 520 × 660 | 64 px | 更新 / ↑ (`Update`) | 165 / 359 | 344 / 361 |
 
 两组都从宽屏直接缩窄，截图前未打开确认框。逐像素比较左栏右侧的 RGB 值，所有差异都在[语音动画](../../../interfaces/panel/modules/chat/VoiceOrb.tsx)的同一块 22 × 22 区域内。主区其余像素没有变化。 / Both captures resized directly before opening the dialog. Every RGB difference to the right of the sidebar fell within the same 22 × 22 animated voice control in the baseline repeat and the candidate comparison. All other pixels there matched.
 
@@ -36,34 +36,46 @@ Linux NSH 0.8.0 开发宿主在隔离的 Wayland 会话中渲染两版 Panel。�
 
 ## 响应与代码量 / Timing and code size
 
-对比 `73d303f437` 与 `5fa002e8ab`。每格是五次运行各自中位数的中位数，括号为五个值的范围，单位为毫秒。首组通过 `taskset -c 4-7` 限定 CPU，复测采用系统默认调度。机器同时有其他构建与测试。 / Each cell reports the median and range of five run medians in milliseconds. The first batch used CPUs 4–7. The repeat used default scheduling. Builds and tests shared the machine.
+对比 `73d303f437` 与 `586f5784c7`。每格是五次运行各自中位数的中位数，括号为五个值的范围，单位为毫秒。首组通过 `taskset -c 4-7` 限定 CPU，复测采用系统默认调度。机器同时有其他构建与测试。 / Each cell reports the median and range of five run medians in milliseconds. The first batch used CPUs 4–7. The repeat used default scheduling. Builds and tests shared the machine.
 
 | 操作 / Interaction | 首组基线 / First baseline | 首组新版 / First candidate | 复测基线 / Repeat baseline | 复测新版 / Repeat candidate |
 | --- | --- | --- | --- | --- |
-| 无更新时收放侧栏 / Toggle while idle | 3.77 (2.71–5.27) | 5.75 (3.55–7.24) | 4.28 (3.48–5.87) | 3.75 (2.94–6.33) |
-| 发出候选事件后收放 / Toggle after offer | 4.08 (3.35–5.18) | 4.19 (2.69–5.90) | 4.07 (3.58–5.18) | 4.06 (2.52–5.61) |
-| 打开确认框 / Open dialog | — | 1.42 (1.07–1.60) | — | 2.99 (1.64–3.75) |
+| 无更新时收放侧栏 / Toggle while idle | 4.50 (2.58–6.28) | 5.91 (3.60–7.20) | 3.56 (2.32–4.75) | 3.89 (2.26–4.18) |
+| 发出候选事件后收放 / Toggle after offer | 3.72 (2.62–4.03) | 3.85 (3.30–5.81) | 2.63 (2.36–3.28) | 3.59 (3.03–4.82) |
+| 打开确认框 / Open dialog | — | 1.59 (1.33–2.20) | — | 1.53 (1.06–2.68) |
 
-共测量 400 次收放和 50 次打开。两组空闲计时变化方向相反，无法证明稳定提速或达到 100 倍。主内容区始终为 `(230,6) 788×756`。英文按钮在 `(8,667) 62×28`，下边距会话计数 15 px。每个新版 Panel 启动读取一次本机状态，基线零次。空闲 250 ms 以及反复收放期间两版均无额外读取。所有取消操作发起零次安装。 / Across 400 measured toggles and 50 dialog openings, idle timings moved in opposite directions. No consistent or 100× speedup was demonstrated. The main pane stayed at the same coordinates and size. The English control cleared the session count by 15 px. Each new Panel read native status once at startup. Neither version made additional reads during idle or toggles. Cancelling never requested installation.
+前两组共测量 400 次收放和 50 次打开，20 次运行中失败 0 次。新版收到候选后，10 对收放用时中有 9 对更长，未达到 100 倍提速。主内容区始终为 `(230,6) 788×756`。英文按钮在 `(8,667) 62×28`，下边距会话计数 15 px。每个新版 Panel 启动读取一次本机状态，基线零次。空闲 250 ms 以及反复收放期间两版均无额外读取。所有取消操作发起零次安装。 / All 20 runs in the first two batches passed, covering 400 measured toggles and 50 dialog openings. After an offer the candidate took longer in nine of ten pairs. The 100× speedup target was missed. The main pane stayed at the same coordinates and size. The English control cleared the session count by 15 px. Each new Panel read native status once at startup. Neither version made additional reads during idle or toggles. Cancelling never requested installation.
 
-同范围生产文件按物理行数统计，含空行、注释、权限清单和新文件，排除专用测试文件、Rust 末尾测试模块和测试专用 RPC 辅助函数。宿主 2,973 → 3,234，Panel 1,761 → 1,868，合计 4,734 → 5,102（+7.77%），未减半。`lines.json` 给出逐文件计数。 / Matching production files grew by 368 lines including new files, comments, blank lines and permissions, excluding dedicated tests, trailing Rust test modules and the test-only RPC helper. The half-size target was missed.
+再固定 CPU 4–7 交替运行 20 对，同时执行 Panel 套件。40 次运行全部通过，增加 800 次收放、100 次打开。无更新时两版中位数为 4.18 和 3.95 ms。收到候选后为 3.80 和 4.37 ms，20 对中新版有 11 对较慢。逐对计算新版减基线再取中位数，空闲为 −0.32 ms，收到候选后为 +0.27 ms（范围 −2.57 到 +4.44 ms）。打开确认框中位数为 1.64 ms。所有 60 次运行的尺寸和读取次数符合上文记录。
+
+A further 20 pairs on CPUs 4–7 ran alongside the Panel suite. All 40 runs passed, adding 800 toggles and 100 openings. Baseline and candidate medians were 4.18 and 3.95 ms while idle, 3.80 and 4.37 ms after an offer. The candidate was slower after an offer in 11 of 20 pairs. Median within-pair differences were −0.32 ms idle and +0.27 ms after an offer (range −2.57 to +4.44 ms). Opening took 1.64 ms at the median. All 60 runs agreed on geometry and read counts.
+
+同范围生产文件按物理行数统计，含空行、注释、权限清单和新文件，排除专用测试文件、Rust 末尾测试模块和测试专用 RPC 辅助函数。宿主 2,973 → 3,234，Panel 2,522 → 2,678，合计 5,495 → 5,912（+7.59%），未减半。`lines.json` 给出逐文件计数。 / Matching production files grew by 417 lines including new files, comments, blank lines and permissions, excluding dedicated tests, trailing Rust test modules and the test-only RPC helper. The half-size target was missed.
 
 Linux `rustc -Zprint-type-sizes` 诊断对照初版 `9d453a3b56` 和最终版，`State` 528 → 40 字节，`Offers` 536 → 48 字节。安装任务和状态机共享 `Arc<Available>`。这里只统计内联布局，堆上包内容和进程内存另计。 / In the initial and final implementations, the installer and state machine moved from package copies to a shared immutable package. Compiler-reported inline sizes exclude heap storage and process memory.
 
 ## 连接与安装边界 / Connections and installation boundaries
 
-`qa/auto_mode_dual.py` 在变更前后各运行一次。两次均从网络关闭的 Desktop IPC 启动，在同一 Core 开启 `gateway:network` 并配对 WebSocket Panel，路由重叠 3 对，执行重叠 4 对。关闭网络后 WebSocket 收到 1001，IPC 继续完成对话和历史读取。使用本机现有 `aleph-server` 26.9.1，SHA-256 为 `5b57aa6b2db859524eba883066b40a1a0135a3d7330a706e15a882e10fe92cc3`，构建提交未知。 / Both transport runs started on Desktop IPC with networking off. The same Core then served a paired WebSocket Panel with three overlapping routing pairs and four overlapping execution pairs. Disabling networking closed the socket with code 1001. IPC completed a subsequent turn and history read. The existing server binary above has no verified build revision.
+`qa/auto_mode_dual.py` 在变更前运行一次、变更后运行两次。三次均从网络关闭的 Desktop IPC 启动，在同一 Core 开启 `gateway:network` 并配对 WebSocket Panel，路由重叠 3 对，执行重叠 4 对。关闭网络后 WebSocket 收到 1001，IPC 继续完成对话和历史读取。使用本机现有 `aleph-server` 26.9.1，SHA-256 为 `5b57aa6b2db859524eba883066b40a1a0135a3d7330a706e15a882e10fe92cc3`，构建提交未知。 / All three transport runs started on Desktop IPC with networking off. The same Core then served a paired WebSocket Panel with three overlapping routing pairs and four overlapping execution pairs. Disabling networking closed the socket with code 1001. IPC completed a subsequent turn and history read. The existing server binary above has no verified build revision.
 
 双通道实验只验证连接。原生桥测试通过真实 NSH 引擎连接模拟的窗口接收端，覆盖本机和远程目标。Panel 交互使用模拟安装，Web 宿主拒绝两个安装相关方法。没有安装、替换或重启用户应用。未在 macOS、Windows 实机运行，未运行托管 CI。 / The transport experiment checks connectivity. Bridge tests use the NSH engine with a simulated window receiver for both Local and Remote targets. Panel tests simulate installation. The Web host rejects both desktop update methods. No live package swap, restart, macOS or Windows run, or hosted CI was performed.
+
+## 安装失败与草稿 / Interrupted edits
+
+本机换包可能在停止自管 Core 之后失败。断线会卸载设置页，仅模拟安装失败事件无法复现这次丢失。[回归用例](../../../interfaces/panel/App.test.tsx)在修复前复现了先断线和先失败两种顺序，14 项中 2 项失败。补测重试以及候选撤回和替换时，各自再现了 2 项失败。最终更新用例 16/16、Embedding 用例 15/15，两组有重叠。 / A swap can fail after stopping the owned Core. The settings page unmounts on disconnect. A failure event alone missed this. Both event orders failed before the fix, followed by two failures each in the retry and changed-offer runs. The final 16 update tests and 15 Embedding tests passed. The sets overlap.
+
+[Shell](../../../interfaces/panel/shell/Shell.tsx) 仅在内存里保留此次更新打断的编辑。同一端点、同一用户重开 [Embedding](../../../interfaces/panel/shell/GatewayEmbeddingProviders.tsx) 时，将改过的非密钥字段合入最新配置。未保存的 API 密钥必须重新输入。切换端点或用户、主动丢弃以及已删除的服务商均不恢复。未提供跨进程重启的草稿存储。 / Reopening Embedding for the same endpoint and subject merges changed fields into fresh data. The in-memory draft excludes the API key. A different target, explicit discard, provider deletion or process restart prevents recovery.
 
 ## 回归验证 / Regression results
 
 | 范围 / Scope | 实测 / Observed |
 | --- | --- |
-| Panel | `nsh build`、`nsh check` 成功，完整测试 `-j3` 737/737，含 8 项更新交互。 / Build and check passed. All 737 tests passed including eight update scenarios. |
+| Panel | `nsh build`、`nsh check` 成功，完整测试 `-j3` 745/745，零跳过，含 16 项更新交互。 / Build and check passed. All 745 tests passed with zero skips, including 16 update scenarios. |
 | Web 与桥接 / Web and bridge | `web/host.test.mjs` 55/55，`panel_bridge.test.mjs` 17/17。生成的 `capabilities.json` 包含两个本机方法。 / Both native methods were in the built manifest. |
-| 宿主 / Hosts | `tsx-panel` 120/120。默认双包测试 133 通过、2 忽略。发布清单选择 2/2。不同构建之间有重复测试。 / The default two-package suite passed 133 with two ignored. Both release manifest checks passed. Feature suites overlap. |
+| 宿主 / Hosts | `tsx-panel` 120/120。默认双包测试 133 通过、2 忽略。两项忽略测试在专用环境中各自通过。发布清单选择 2/2。不同构建之间有重复测试。 / The default two-package suite passed 133. Both ignored tests passed separately with dedicated fixtures. Release manifest checks passed 2/2. Feature suites overlap. |
 | 状态回归 / Offer regressions | 加入撤回、同版本换包测试先得到 14 通过、3 失败，修复后 17/17。 / The withdrawal and same-version replacement cases reproduced three failures alongside 14 passes. All 17 passed after the fix. |
+
+使用上述服务端在临时目录中验证了两个宿主共享同一个 IPC 子进程。另一项测试验证宿主接入已就绪的本机 Gateway 时不会另启进程。首次使用独立 Web 环境，TLS 监听无法响应测试的明文 HTTP 探测。改用 Desktop IPC 启用本机网络，`/health` 和 `/ready` 均返回 200，后者带有 `x-aleph-panel-shell: nsh-v1`，接入测试通过。 / Two hosts shared a single IPC child in an isolated profile. The separate admission test expects local HTTP and failed against the TLS Web fixture. Enabling networking through Desktop IPC returned 200 on both endpoints and the expected shell header on `/ready`. The host admitted the running Gateway without launching a replacement.
 
 基线 Panel 首轮 727/729，Runtimes 迟到回复与 Voice 禁用用例超时，原样单跑和新版全量均通过。宿主开发过程中一次语音取消用例超时，最终默认库首次运行另有一次 `voice_tests.rs:350` 清理超时。后者原样单跑通过，连续两轮默认库均 113/113。未更改语音代码或超时，间歇原因未定位。 / Both baseline Panel timeouts passed in isolation and in the final suite. A voice cancellation timeout during development and a separate cleanup timeout in the first final default library run did not recur on reruns. The cleanup test passed in isolation and both default library repeats passed all 113 tests. The intermittent cause remains unresolved.
 
@@ -85,6 +97,7 @@ node --test interfaces/panel/web/host.test.mjs
 python3 -m unittest scripts.tests.test_nsh_package.ReleaseManifestSelection
 taskset -c 4-7 python3 qa/nsh_s2_shell/sidebar_update.py .superpowers/sidebar-update/pairs
 python3 qa/nsh_s2_shell/sidebar_update.py .superpowers/sidebar-update/repeat
+taskset -c 4-7 python3 qa/nsh_s2_shell/sidebar_update.py .superpowers/sidebar-update/extra --pairs 20
 python3 qa/nsh_s2_shell/update_burst.py
 uvx --from 'websockets>=15' python qa/auto_mode_dual.py "$SERVER" .superpowers/sidebar-update/dual
 ```
