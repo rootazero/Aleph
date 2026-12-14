@@ -958,11 +958,16 @@ pub(crate) fn pending_for_caller(session_key: &str) -> Vec<PendingRun> {
 fn queued_directory(
     workspace: &crate::session::events::WorkspaceEvidence,
 ) -> Option<aleph_protocol::SessionDirectory> {
+    use crate::session::events::WorkspaceEvidence::{SessionDefault, SessionDirectory as Selected};
     use aleph_protocol::{DirectoryState, SessionDirectory};
-    let binding = workspace.directory_binding()?;
-    let cwd = workspace.verified_path().ok()?.map(str::to_owned);
+    let (revision, path) = match workspace {
+        Selected { revision, cwd, .. } => (*revision, Some(cwd.as_str())),
+        SessionDefault { revision, path } => (*revision, path.as_deref()),
+        _ => return None,
+    };
+    let cwd = path.map(|p| crate::utils::paths::display_string(std::path::Path::new(p)));
     Some(SessionDirectory {
-        revision: binding.revision,
+        revision,
         state: if cwd.is_some() {
             DirectoryState::Selected
         } else {
