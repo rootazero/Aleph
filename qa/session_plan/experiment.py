@@ -4,6 +4,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import ctypes
+import hashlib
 from itertools import product
 from statistics import median
 import json
@@ -13,7 +14,8 @@ import sys
 import time
 
 from paired import SIDES, calibrate, estimate, grid, quantile, schedule_groups, validate
-from provenance import digest, verify_build, verify_processes
+from paired import validate_batches
+from provenance import digest, driver_hashes, live_executable, verify_build, verify_processes
 from run import gateway, sample_input, snapshots, write_samples
 from terminal_latency import interaction, screen_input
 
@@ -124,6 +126,34 @@ def sample(root, fixture, manifest, trial, folder, pool):
                                  workload=manifest['workload'], recovery=manifest['recovery'], offset=trial)
 
 
+def audit_launches(folder, manifest, rows):
+    validate(rows, manifest)
+    pids = {}
+    for group in range(4):
+        log = json.loads((folder / f'launch-{group}.json').read_text())
+        if log['order'] != list(SIDES if group < 2 else SIDES[::-1]):
+            raise ValueError('Wrong launch order')
+        verify_processes(list(log['pids'].values()))
+        for side in SIDES:
+            path = folder / f'{group}-{side}'
+            pid = int((path / 'pid').read_text())
+            if log['pids'][side] != pid:
+                raise ValueError('Launch PID mismatch')
+            pids[group, side] = pid
+            validate_warmup(json.loads((path / 'warmup.json').read_text()), manifest)
+    for row in rows:
+        expected = row['pair'] % 5 * manifest['trials'] + row['trial']
+        if row['pid'] != pids[row['group'], row['side']] or row['process_trial'] != expected:
+            raise ValueError('Trial does not match launch record')
+
+
+def checked_sample(rows, index):
+    for row in rows:
+        if row['trial'] != index:
+            raise ValueError(f"Expected trial {index}, got {row['trial']}")
+        yield row
+
+
 def batch(roots, out, manifest):
     out.mkdir()
     save(out / 'manifest.json', manifest)
@@ -141,14 +171,15 @@ def batch(roots, out, manifest):
                     fixtures[side] = stack.enter_context(gateway(roots[side] / 'target/release/aleph-server', folder, measure_peak=True))
                     pids[side] = int((folder / 'pid').read_text())
                 verify_processes(list(pids.values()))
-                save(out / f'launch-{group}.json', dict(order=list(fixtures), pids=pids,
+                binaries = {s: live_executable(pids[s], roots[s] / 'target/release/aleph-server')
+                            for s in SIDES}
+                save(out / f'launch-{group}.json', dict(order=list(fixtures), pids=pids, binaries=binaries,
                                                        load=os.getloadavg(), at=time.time()))
                 for side, fixture in fixtures.items():
                     folder = out / f'{group}-{side}'
                     warm = list(sample(roots[side], fixture, manifest, -1, folder, pool))
                     save(folder / 'warmup.json', warm)
-                    if [r['phase'] for r in warm] != manifest['phases'] or any(r['error'] for r in warm):
-                        raise ValueError(f'Warmup failed in {folder}')
+                    validate_warmup(warm, manifest)
                     histories[side].extend(warm)
                 for offset in range(5):
                     pair = group * 5 + offset
@@ -159,9 +190,11 @@ def batch(roots, out, manifest):
                         start = usage(pid)
                         for trial in range(manifest['trials']):
                             index = offset * manifest['trials'] + trial
-                            for row in sample(roots[side], fixtures[side], manifest, index, folder, pool):
+                            stream_rows = sample(roots[side], fixtures[side], manifest, index, folder, pool)
+                            for row in checked_sample(stream_rows, index):
                                 row.update(batch=manifest['batch'], group=group, pair=pair, side=side,
-                                           pid=pid, launch=next(iter(fixtures)), first=order[0], trial=trial)
+                                           pid=pid, launch=next(iter(fixtures)), first=order[0],
+                                           process_trial=index, trial=trial)
                                 print(json.dumps(row), file=stream, flush=True)
                                 rows.append(row)
                                 histories[side].append(row)
@@ -171,6 +204,8 @@ def batch(roots, out, manifest):
                         resources[pair, side] = cost
                         print(json.dumps(dict(pair=pair, side=side, pid=pid, cost=cost,
                                               load=os.getloadavg(), at=time.time())), file=costs, flush=True)
+                for side in SIDES:
+                    live_executable(pids[side], Path(binaries[side]))
                 if manifest['phases'] == RPC:
                     for history in histories.values():
                         check_turns(history, manifest['recovery'])
@@ -179,7 +214,11 @@ def batch(roots, out, manifest):
                 if any(peak['pid'] != pids[side] or peak['peak_rss_bytes'] <= 0 for side, peak in peaks.items()):
                     raise ValueError('Invalid group RSS')
                 peak_pairs.append({s: value['peak_rss_bytes'] for s, value in peaks.items()})
-    validate(rows, manifest)
+    with (out / 'observations.jsonl').open() as stream:
+        recorded = [json.loads(line) for line in stream]
+    if recorded != rows:
+        raise ValueError('Observation log differs from captured samples')
+    audit_launches(out, manifest, recorded)
     summary = stats(rows, resources)
     if peak_pairs:
         summary['metrics']['peak_rss_bytes'] = peak_estimate(peak_pairs)
@@ -197,6 +236,40 @@ def scenarios():
             yield case, 'first', 'legacy', 2
     for case in ('6', '1000'):
         yield case, 'terminal', 'ui', 1
+
+
+def expected_cells(full: bool, scenario: str | None) -> list[dict]:
+    cells = []
+    for case, workload, recovery, trials in scenarios():
+        if scenario and scenario != '-'.join((case, workload, recovery)):
+            continue
+        ui = workload == 'terminal'
+        cells.append(dict(case=case, workload=workload, recovery=recovery,
+                          trials=30 if full else trials, phases=PTY if ui else RPC,
+                          digest=screen_input(int(case))[-1] if ui else sample_input(case, workload)[-1]))
+    if not cells:
+        raise ValueError('Empty experiment selection')
+    return cells
+
+
+def schedule_intent(cell):
+    pairs = [dict(pair=i, group=g, launch=launch, first=first)
+             for i, (g, launch, first) in enumerate(schedule_groups())]
+    rows = list(grid({'batch': 0, **cell}))
+    encoded = json.dumps(rows, indent=2, allow_nan=False).encode()
+    return dict(pairs=pairs, observations=len(rows), warmup_trial=-1,
+                warmup_observations=4 * len(SIDES) * len(cell['phases']),
+                grid_sha256=hashlib.sha256(encoded).hexdigest())
+
+
+def validate_warmup(rows, manifest):
+    if [r['phase'] for r in rows] != manifest['phases']:
+        raise ValueError('Missing or reordered warmup')
+    for row in rows:
+        if (row['error'] is not None or row['trial'] != -1
+                or not 0 < row['elapsed_ns'] < float('inf')
+                or any(row[k] != manifest[k] for k in ('digest', 'case', 'workload', 'recovery'))):
+            raise ValueError('Invalid warmup')
 
 
 def distinct(left, right, base, candidate):
@@ -271,30 +344,27 @@ def main():
         if builds['base'][key] != builds['candidate'][key]:
             raise ValueError(f'Different build settings: {key}')
     qa = Path(__file__).resolve().parents[1]
-    files = ['session_plan/' + name + '.py' for name in
-             ('experiment', 'measure', 'paired', 'provenance', 'run', 'terminal_latency', 'views')]
-    files.extend(['gateway_network_access.py', 'ipc_profile.py', 'standalone_desktop_ipc.py',
-                  'nsh_s2_shell/run.py', 'nsh_s2_shell/desktop_ipc.py', 'nsh_s3_chat/fixture_provider.py',
-                  'channels/webhook_provider_lifecycle.py'])
-    scripts = {path: digest(qa / path) for path in files}
+    entries = [Path(__file__).resolve(), qa / 'session_plan/panel.cjs']
+    scripts = driver_hashes(qa, entries)
     args.out.mkdir(parents=True)
     save(args.out / 'builds.json', builds)
     failed, indicative, regressions = [], [], []
     primary_pass = False
-    save(args.out / 'intent.json', vars(args) | {k: str(v) for k, v in vars(args).items() if isinstance(v, Path)})
-    for case, workload, recovery, trials in scenarios():
-        name = '-'.join((case, workload, recovery))
-        if args.scenario and name != args.scenario:
-            continue
-        if args.full_guards:
-            trials = 30
-        if trials < 30:
+    cells = expected_cells(args.full_guards, args.scenario)
+    batches = range(1 if args.mode == 'smoke' else 2)
+    if args.mode == 'smoke':
+        for cell in cells:
+            cell['trials'] = 1
+    expected = [dict(cell, batch=n) for cell in cells for n in batches]
+    completed = []
+    args_record = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}
+    schedules = [schedule_intent(item) for item in expected]
+    save(args.out / 'intent.json', dict(args_record, scripts=scripts, expected=expected, schedules=schedules))
+    for cell_index, cell in enumerate(cells):
+        name = '-'.join(cell[k] for k in ('case', 'workload', 'recovery'))
+        if cell['trials'] < 30:
             indicative.append(name)
-        ui = workload == 'terminal'
-        identity = dict(case=case, workload=workload, recovery=recovery, trials=trials,
-                        phases=PTY if ui else RPC, scripts=scripts, base=builds['base'],
-                        digest=screen_input(int(case))[-1] if ui
-                        else sample_input(case, workload)[-1])
+        identity = dict(cell, scripts=scripts, base=builds['base'])
         if args.mode == 'candidate':
             if not args.control:
                 parser.error('candidate requires --control')
@@ -302,16 +372,18 @@ def main():
         folder = args.out / name
         folder.mkdir()
         metrics = []
-        for n in range(1 if args.mode == 'smoke' else 2):
+        for n in batches:
             manifest = dict(identity, batch=n, mode=args.mode, builds=builds)
-            if args.mode == 'smoke':
-                manifest['trials'] = 1
             result = attempt(roots, folder / str(n), manifest)
             if any(verify_build(roots[s]) != builds[s] for s in SIDES):
                 raise ValueError('Build changed during run')
             if result is None:
                 failed.append([name, n])
             else:
+                if digest(folder / str(n) / 'grid.json') != schedules[cell_index * len(batches) + n]['grid_sha256']:
+                    raise ValueError('Grid changed since preregistration')
+                recorded = json.loads((folder / str(n) / 'manifest.json').read_text())
+                completed.append({k: recorded[k] for k in (*cell, 'batch')})
                 metrics.append(result)
         if len(metrics) != 2:
             continue
@@ -324,6 +396,10 @@ def main():
                 primary_pass = verdict(decision, args.primary)
             if name not in indicative:
                 regressions.extend([name, key] for key, item in decision.items() if item['regression'])
+    if not failed:
+        validate_batches(expected, completed)
+    if scripts != driver_hashes(qa, entries):
+        raise ValueError('Measurement driver changed during experiment')
     qualified = primary_pass and not (args.scenario or indicative or regressions or failed)
     save(args.out / 'result.json', dict(primary=args.primary, primary_pass=primary_pass,
          indicative=indicative, failed=failed, regressions=regressions, qualified_timing=qualified))

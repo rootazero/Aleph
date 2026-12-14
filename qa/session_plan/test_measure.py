@@ -10,6 +10,118 @@ HERE = Path(__file__).resolve().parent
 
 
 class PairedMeasurements(unittest.TestCase):
+    def test_symmetric_missing_group(self):
+        import paired
+        self.assertTrue(hasattr(paired, 'validate_batches'))
+        expected = [dict(batch=b, group=g) for b in range(2) for g in range(4)]
+        paired.validate_batches(expected, expected.copy())
+        for bad in ([x for x in expected if x['group'] != 2], expected[:4],
+                    expected[::-1], expected + expected[-1:], []):
+            with self.assertRaises(ValueError):
+                paired.validate_batches(expected, bad)
+        with self.assertRaises(ValueError):
+            paired.validate_batches([], [])
+
+    def test_warmup_session_must_not_reappear(self):
+        from experiment import check_turns
+        history = [dict(session='warm', run_id=str(i), tool_id=str(i), spill=True,
+                        stamp=dict(instance_id='a'), wire_bytes=1, history_calls=n)
+                   for i in (-1, 0) for n in (0, 1)]
+        with self.assertRaisesRegex(ValueError, 'reused'):
+            check_turns(history, 'first_read')
+
+    def test_warmup_contract(self):
+        import experiment
+        self.assertTrue(hasattr(experiment, 'expected_cells'))
+        cells = experiment.expected_cells(True, None)
+        self.assertGreater(len(cells), 10)
+        self.assertTrue(all(c['trials'] == 30 for c in cells))
+        c, = experiment.expected_cells(True, '1000-first-first_read')
+        valid = [dict(c, phase=p, error=None, elapsed_ns=1, trial=-1) for p in c['phases']]
+        experiment.validate_warmup(valid, c)
+        for key, wrong in [('digest', 'tampered'), ('trial', 0), ('elapsed_ns', 0),
+                           ('error', 'timeout'), ('case', '4')]:
+            with self.assertRaises(ValueError):
+                experiment.validate_warmup([dict(valid[0], **{key: wrong}), *valid[1:]], c)
+        with self.assertRaises(ValueError):
+            experiment.validate_warmup([], c)
+
+    def test_predeclare_all_launches(self):
+        import experiment as ex
+        self.assertTrue(hasattr(ex, 'schedule_intent'))
+        cell, = ex.expected_cells(True, '1000-first-first_read')
+        intent = ex.schedule_intent(cell)
+        self.assertEqual((intent['observations'], intent['warmup_observations']), (2400, 16))
+        self.assertEqual(len(intent['pairs']), 20)
+        self.assertEqual([p['launch'] for p in intent['pairs']], ['base'] * 10 + ['candidate'] * 10)
+        self.assertEqual(intent['pairs'][5]['first'], 'candidate')
+        self.assertNotEqual(intent['grid_sha256'], ex.schedule_intent(dict(cell, trials=29))['grid_sha256'])
+
+    def test_process_grid_on_disk(self):
+        import experiment as ex
+        self.assertTrue(hasattr(ex, 'audit_launches'))
+        with tempfile.TemporaryDirectory() as root:
+            out = Path(root)
+            for batch in (0, 1):
+                manifest = dict(ex.expected_cells(True, '1000-first-legacy')[0], batch=batch)
+                folder = out / str(batch)
+                folder.mkdir()
+                launches = []
+                for group in range(4):
+                    pids = dict(base=1 + 2 * group, candidate=2 + 2 * group)
+                    launch = dict(order=list(ex.SIDES[::1 if group < 2 else -1]), pids=pids)
+                    launches.append(launch)
+                    ex.save(folder / f'launch-{group}.json', launch)
+                    for side, pid in pids.items():
+                        d = folder / f'{group}-{side}'
+                        d.mkdir()
+                        (d / 'pid').write_text(str(pid))
+                        ex.save(d / 'warmup.json', [dict(manifest, phase=p, elapsed_ns=2,
+                                error=None, trial=-1) for p in manifest['phases']])
+                rows = [dict(r, elapsed_ns=1, error=None,
+                             process_trial=r['pair'] % 5 * 30 + r['trial'],
+                             pid=launches[r['group']]['pids'][r['side']]) for r in ex.grid(manifest)]
+                ex.audit_launches(folder, manifest, rows)
+                for bad in ([r for r in rows if r['group'] != 2], rows + rows[-1:],
+                            [dict(rows[0], pid=2)] + rows[1:], [dict(rows[0], process_trial=-1)] + rows[1:]):
+                    with self.assertRaises(ValueError):
+                        ex.audit_launches(folder, manifest, bad)
+                launches[0]['order'].reverse()
+                (folder / 'launch-0.json').write_text(json.dumps(launches[0]))
+                with self.assertRaises(ValueError):
+                    ex.audit_launches(folder, manifest, rows)
+
+    def test_driver_hashes_transitive_dependencies(self):
+        import provenance
+        self.assertTrue(hasattr(provenance, 'driver_hashes'))
+        with tempfile.TemporaryDirectory() as root:
+            qa = Path(root)
+            entry = qa / 'entry.py'
+            entry.write_text('from helper import f')
+            (qa / 'helper.py').write_text('import nested')
+            nested = qa / 'nested.py'
+            nested.write_text('v = 1')
+            before = provenance.driver_hashes(qa, [entry])
+            self.assertEqual(set(before), {'entry.py', 'helper.py', 'nested.py'})
+            nested.write_text('v = 2')
+            self.assertNotEqual(before, provenance.driver_hashes(qa, [entry]))
+
+    def test_reject_overwritten_trial_index(self):
+        import experiment
+        self.assertTrue(hasattr(experiment, 'checked_sample'))
+        rows = [dict(phase='write_receipt', trial=12, error=None)]
+        self.assertEqual(list(experiment.checked_sample(iter(rows), 12)), rows)
+        with self.assertRaisesRegex(ValueError, 'trial'):
+            list(experiment.checked_sample(iter(rows), 13))
+
+    def test_live_executable_identity(self):
+        import provenance
+        self.assertTrue(hasattr(provenance, 'live_executable'))
+        exe = Path(sys.executable).resolve()
+        self.assertEqual(provenance.live_executable(os.getpid(), exe), str(exe))
+        with self.assertRaises(ValueError):
+            provenance.live_executable(os.getpid(), HERE / 'run.py')
+
     def test_stale_row_is_not_visible(self):
         from terminal_latency import visible
         for text in ('◐ #2 New', '◐ #3 Old', '✓ #3 New', '◐ #3 New1'):

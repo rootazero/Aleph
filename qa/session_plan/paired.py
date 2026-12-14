@@ -25,6 +25,11 @@ def grid(manifest):
                                side=side, trial=trial, phase=phase)
 
 
+def validate_batches(expected: list[dict], actual: list[dict]) -> None:
+    if not expected or expected != actual:
+        raise ValueError('Missing, extra or reordered experiment batches')
+
+
 def validate(rows, manifest):
     for i, (expected, observed) in enumerate(zip_longest(grid(manifest), rows)):
         if expected is None or observed is None or any(observed.get(k) != v for k, v in expected.items()):

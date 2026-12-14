@@ -1,4 +1,5 @@
 """Bind measured executables to the successful locked build that produced them."""
+import ast
 import hashlib
 import json
 import os
@@ -17,6 +18,32 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def driver_hashes(qa: Path, entries: list[Path]) -> dict[str, str]:
+    """Include lazy local imports even if this host skips a platform branch."""
+    pending, hashes = set(entries), {}
+    while pending:
+        path = pending.pop()
+        key = str(path.relative_to(qa))
+        if key in hashes:
+            continue
+        hashes[key] = digest(path)
+        if path.suffix != '.py':
+            continue
+        for node in ast.walk(ast.parse(path.read_bytes())):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                names = [node.module]
+            elif isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            else:
+                continue
+            for name in names:
+                for root in (path.parent, qa):
+                    module = root / (name.replace('.', '/') + '.py')
+                    if module.is_file():
+                        pending.add(module)
+    return dict(sorted(hashes.items()))
+
+
 def verify_artifacts(folder, hashes):
     for name, expected in hashes.items():
         if digest(folder / name) != expected:
@@ -26,6 +53,25 @@ def verify_artifacts(folder, hashes):
 def verify_processes(pids):
     if len(pids) != 2 or pids[0] == pids[1] or min(pids) <= 0:
         raise ValueError('Expected two distinct process IDs')
+
+
+def live_executable(pid: int, expected: Path) -> str:
+    if pid <= 0:
+        raise ValueError('Invalid process ID')
+    if sys.platform == 'darwin':
+        import ctypes
+        buffer = ctypes.create_string_buffer(4096)
+        lib = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
+        if lib.proc_pidpath(pid, buffer, len(buffer)) <= 0:
+            raise ValueError(f'Cannot identify process {pid}')
+        path = Path(os.fsdecode(buffer.value))
+    elif sys.platform.startswith('linux'):
+        path = Path(f'/proc/{pid}/exe')
+    else:
+        raise ValueError('Live executable identity unavailable on this platform')
+    if not path.samefile(expected):
+        raise ValueError(f'Unexpected executable for {pid}')
+    return str(path.resolve(strict=True))
 
 
 def source(root):
