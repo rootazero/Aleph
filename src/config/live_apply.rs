@@ -932,6 +932,30 @@ mod tests {
                     continue;
                 }
 
+                // Search saves under the credential guard and publishes only after
+                // it returns a successful write. Check both edges of that path.
+                if *section == "search"
+                    && path == &handlers.join("search_config/test.rs")
+                    && body.starts_with("\nfn save_verification(")
+                {
+                    let call = src
+                        .find("save_verification(&mut cfg,")
+                        .expect("verification write");
+                    let caller = enclosing_body(&src, call);
+                    let module = strip_comment_lines(&production_prefix(
+                        &std::fs::read_to_string(handlers.join("search_config/mod.rs"))
+                            .expect("Search handlers"),
+                    ));
+                    let publish = module.find("fn publish_search(").expect("Search publisher");
+                    let receipt = caller.split_whitespace().collect::<String>();
+                    if receipt.contains("Ok(Some(Ok(true)))=>{super::publish_search(&cfg);")
+                        && enclosing_body(&module, publish)
+                            .contains(r#"apply_live_sections_without_terminal(cfg, &["search"])"#)
+                    {
+                        continue;
+                    }
+                }
+
                 // Exemption: `behavior` has no handle to poke — its arm in
                 // this file is the literal `true`, because every reader
                 // re-reads `output_mode` from the shared `Config`. Derived from
