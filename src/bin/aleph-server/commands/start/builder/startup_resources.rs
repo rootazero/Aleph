@@ -31,6 +31,9 @@ pub(in crate::commands::start) struct StartupResources {
     policy: Option<Arc<alephcore::capability::policy::PolicyEngine>>,
     events: Option<Arc<alephcore::capability::events::InMemoryEventStream>>,
     bridge: Option<alephcore::gateway::capability_events::CapabilityEventBridge>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(in crate::commands::start) shell_registration:
+        Option<super::super::shell_enrollment::Registration>,
     computer_use:
         Option<Arc<alephcore::gateway::desktop_capability::provider::ComputerUseProvider>>,
     terminal_source: Option<Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>>,
@@ -74,6 +77,8 @@ impl StartupResources {
             policy: None,
             events: None,
             bridge: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            shell_registration: None,
             computer_use: None,
             terminal_source: None,
             browser_provider: None,
@@ -302,6 +307,7 @@ impl StartupResources {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let enrollment = super::super::shell_enrollment::EnrollmentLaunch::start(
             args.desktop_enrollment.as_deref(),
+            self.shell_registration.take(),
         );
         let request = Arc::new(ShutdownRequest::new(
             shutdown,

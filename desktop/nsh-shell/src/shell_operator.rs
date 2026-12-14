@@ -2,7 +2,7 @@
 
 use aleph_desktop::shell_auth::enrollment::{
     BindingAction, EnrollmentEndpoint, EnrollmentPurpose, HostEnrollment, HostEnrollmentOffer,
-    NativeEnrollmentIntent, MAX_CREDENTIAL,
+    HostSession, NativeEnrollmentIntent, MAX_CREDENTIAL,
 };
 use aleph_desktop::shell_auth::identity::{IdentityError, VerifiedRelease};
 use nsh_core::element::desktop::MenuItem;
@@ -27,12 +27,76 @@ pub struct PrivateEnrollmentLink {
     pub device_credential: Zeroizing<String>,
 }
 
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    feature = "tsx-panel",
+    feature = "embedded-core"
+))]
+pub(crate) mod bundled {
+    use super::*;
+    use std::sync::OnceLock;
+    use tokio::sync::oneshot;
+
+    type CredentialReader =
+        fn(&NativeEnrollmentIntent, &str) -> Result<Zeroizing<String>, IdentityError>;
+    struct Launcher {
+        read: CredentialReader,
+        sender: Mutex<Option<oneshot::Sender<NativeEnrollmentSelection>>>,
+        receiver: Mutex<Option<oneshot::Receiver<NativeEnrollmentSelection>>>,
+    }
+    static LAUNCH: OnceLock<Launcher> = OnceLock::new();
+
+    impl PrivateEnrollmentLink {
+        /// Install the native storage reader before mounting the signed bundled app.
+        /// No device credential or scope is accepted from the Panel or command line.
+        pub fn preset_bundled_reader(read: CredentialReader) -> Result<(), IdentityError> {
+            let (sender, receiver) = oneshot::channel();
+            LAUNCH
+                .set(Launcher {
+                    read,
+                    sender: Mutex::new(Some(sender)),
+                    receiver: Mutex::new(Some(receiver)),
+                })
+                .map_err(|_| IdentityError::Retired)
+        }
+    }
+
+    pub(crate) fn receiver() -> Option<oneshot::Receiver<NativeEnrollmentSelection>> {
+        LAUNCH.get()?.receiver.lock().ok()?.take()
+    }
+
+    pub(crate) fn publish(host: HostEnrollment) -> Result<(), IdentityError> {
+        let launch = LAUNCH.get().ok_or(IdentityError::KeyUnavailable)?;
+        let sender = launch
+            .sender
+            .lock()
+            .map_err(|_| IdentityError::Retired)?
+            .take()
+            .ok_or(IdentityError::Retired)?;
+        if sender.is_closed() || crate::launch::current().qa.is_some() {
+            return Err(IdentityError::Retired);
+        }
+        let offer = host.prepare()?;
+        let credential = (launch.read)(offer.intent(), offer.account())?;
+        sender
+            .send(NativeEnrollmentSelection::from_offer(offer, credential)?)
+            .map_err(|_| IdentityError::Retired)
+    }
+}
+
 /// An authenticated local offer with a single native menu selection. There is
 /// no serialized representation or Panel handler for this value.
 #[derive(Clone)]
 pub struct NativeEnrollmentSelection {
     review: Review,
     permit: Arc<Mutex<Option<Permit>>>,
+    session: Arc<Mutex<Option<HostSession>>>,
+}
+
+impl PartialEq for NativeEnrollmentSelection {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.permit, &other.permit)
+    }
 }
 
 impl NativeEnrollmentSelection {
@@ -79,13 +143,20 @@ impl NativeEnrollmentSelection {
             hex::encode(offer.archive_fingerprint()),
             offer.generation(),
         );
+        let session = Arc::new(Mutex::new(None));
+        let retained = Arc::clone(&session);
         let selection = Self {
             review,
+            session,
             permit: Arc::new(Mutex::new(Some(Permit {
                 retired: retired.clone(),
                 retire_on_drop,
                 expires,
-                execute: Box::new(move || offer.complete(&device_credential)),
+                execute: Box::new(move || {
+                    let (generation, channel) = offer.complete_and_retain(&device_credential)?;
+                    *retained.lock().map_err(|_| IdentityError::Retired)? = Some(channel);
+                    Ok(generation)
+                }),
             }))),
         };
         Ok(selection)
@@ -149,19 +220,26 @@ impl NativeEnrollmentSelection {
         };
         let pending = Arc::clone(&self.permit);
         let on_cleanup = retired.clone();
-        let clear = move || {
+        let session = self.session.clone();
+        let on_close = pending.clone();
+        cleanup(move || {
             on_cleanup.cancel();
-            if let Ok(mut pending) = pending.lock() {
+            if let Ok(mut pending) = on_close.lock() {
                 pending.take();
             }
-        };
-        cleanup(clear.clone());
+            if let Ok(mut session) = session.lock() {
+                session.take();
+            }
+        });
         spawn(async move {
             tokio::select! {
                 _ = retired.cancelled() => {}
                 _ = tokio::time::sleep_until(expires.into()) => {}
             }
-            clear();
+            // The deadline bounds the challenge, not a completed operator session.
+            if let Ok(mut pending) = pending.lock() {
+                pending.take();
+            }
             refresh();
         });
     }
@@ -199,9 +277,9 @@ impl Permit {
             execute,
             ..
         } = self;
-        let result = execute();
-        drop(retire_on_drop);
-        result
+        let generation = execute()?;
+        retire_on_drop.disarm();
+        Ok(generation)
     }
 }
 

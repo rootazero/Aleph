@@ -1,7 +1,16 @@
 //! Native enrollment transport owned by one bundled Core launch.
 
 use aleph_desktop::shell_auth::enrollment::{EnrollmentChannel, ENROLLMENT_TIMEOUT};
+use aleph_desktop::shell_auth::enrollment::{LocalShellHost, RestrictedShellCatalog};
+use alephcore::gateway::security::SecurityStore;
 use std::path::Path;
+use std::sync::Arc;
+
+pub(super) struct Registration {
+    pub host: Arc<LocalShellHost>,
+    pub store: Arc<SecurityStore>,
+    pub catalog: Option<Arc<dyn RestrictedShellCatalog>>,
+}
 use std::time::Instant;
 use tokio::net::UnixStream;
 use tokio::task::JoinHandle;
@@ -13,7 +22,10 @@ pub(super) struct EnrollmentLaunch {
 }
 
 impl EnrollmentLaunch {
-    pub(super) fn start(endpoint: Option<&Path>) -> Option<Self> {
+    pub(super) fn start(
+        endpoint: Option<&Path>,
+        registration: Option<Registration>,
+    ) -> Option<Self> {
         let endpoint = endpoint?.to_owned();
         if !endpoint.is_absolute() {
             return None;
@@ -34,11 +46,32 @@ impl EnrollmentLaunch {
             let Ok(stream) = stream.into_std() else {
                 return;
             };
-            let _ = tokio::task::spawn_blocking(move || {
-                // Only a Core-authorized scope can start a registration.
-                let _ = EnrollmentChannel::open_launched_core(stream, retired, deadline);
+            let Ok(Ok(channel)) = tokio::task::spawn_blocking(move || {
+                EnrollmentChannel::open_launched_core(stream, retired, deadline)
             })
-            .await;
+            .await
+            else {
+                tracing::warn!("Shell consent unavailable: private launch identity unverified");
+                return;
+            };
+            let Some(Registration {
+                host,
+                store,
+                catalog: Some(catalog),
+            }) = registration
+            else {
+                tracing::warn!(
+                    "Shell consent unavailable: no trusted operator scope and native catalog"
+                );
+                return;
+            };
+            if let Err(error) = alephcore::gateway::desktop_capability::admit_local_enrollment(
+                store, channel, host, catalog,
+            )
+            .await
+            {
+                tracing::warn!(%error, "Shell consent unavailable: local enrollment ended");
+            }
         });
         Some(Self { lifetime, task })
     }

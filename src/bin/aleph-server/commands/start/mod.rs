@@ -206,14 +206,38 @@ impl<'a> StartedGateway<'a> {
 
 /// Start the gateway server
 pub async fn start_server(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
+    start_server_with_shell_catalog(
+        args,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        None,
+    )
+    .await
+}
+
+/// Private process entry for a trusted deployment with an authorized native catalog.
+pub async fn start_server_with_shell_catalog(
+    args: &Args,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] private_catalog: Option<
+        Arc<dyn aleph_desktop::shell_auth::enrollment::RestrictedShellCatalog>,
+    >,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut startup_resources = builder::StartupResources::new();
-    let result = start_server_body(args, &mut startup_resources).await;
+    let result = start_server_body(
+        args,
+        &mut startup_resources,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        private_catalog,
+    )
+    .await;
     startup_resources.finish(result).await
 }
 
 async fn start_server_body(
     args: &Args,
     startup_resources: &mut builder::StartupResources,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] private_catalog: Option<
+        Arc<dyn aleph_desktop::shell_auth::enrollment::RestrictedShellCatalog>,
+    >,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use alephcore::gateway::server::GatewayConfig as ServerConfig;
 
@@ -1565,12 +1589,27 @@ async fn start_server_body(
         server.set_canvas_store(canvas_store.clone());
     }
 
-    let computer_use_provider = Arc::new(
-        alephcore::gateway::desktop_capability::provider::ComputerUseProvider::bundled(
-            std::env::current_exe()?,
-            (&app_config.read().await.policies.computer_use).into(),
-        ),
-    );
+    use alephcore::gateway::desktop_capability::provider::ComputerUseProvider;
+    let server_path = std::env::current_exe()?;
+    let intent = (&app_config.read().await.policies.computer_use).into();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let computer_use_provider = if args.desktop_enrollment.is_some()
+        && auth_bundle.security_store_fallback.is_none()
+        && private_catalog.is_some()
+    {
+        let host = Arc::new(aleph_desktop::shell_auth::enrollment::LocalShellHost::default());
+        startup_resources.shell_registration = Some(shell_enrollment::Registration {
+            host: host.clone(),
+            store: auth_bundle.security_store.clone(),
+            catalog: private_catalog,
+        });
+        ComputerUseProvider::bundled_with_shell_auth(server_path, intent, host)
+    } else {
+        ComputerUseProvider::bundled(server_path, intent)
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let computer_use_provider = ComputerUseProvider::bundled(server_path, intent);
+    let computer_use_provider = Arc::new(computer_use_provider);
     alephcore::install_computer_use_provider(computer_use_provider.clone());
     startup_resources.install_computer_use(computer_use_provider.clone());
     projection_host

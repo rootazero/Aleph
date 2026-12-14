@@ -56,8 +56,12 @@ impl EnrollmentLaunch {
                     return;
                 };
                 drop((listener, directory));
-                // Only a separately authorized Core offer can reach the menu.
-                let _ = HostEnrollment::open_launched(stream, release, child, retired, deadline);
+                let result =
+                    HostEnrollment::open_launched(stream, release, child, retired, deadline)
+                        .and_then(crate::shell_operator::bundled::publish);
+                if let Err(reason) = result {
+                    eprintln!("Shell consent unavailable: private enrollment {reason:?}");
+                }
             })
             .ok()?;
         Some(lifetime)

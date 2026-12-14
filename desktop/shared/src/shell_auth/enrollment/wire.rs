@@ -287,12 +287,12 @@ impl HostEnrollment {
     }
 
     fn complete_offer(
-        self,
+        &self,
         generation: NonZeroU64,
         intent: NativeEnrollmentIntent,
         credential: &str,
     ) -> Result<NonZeroU64, IdentityError> {
-        let channel = self.0;
+        let channel = &self.0;
         channel.wire.check(&|| false)?;
         channel.peer.revalidate()?;
         if !intent.is_valid() || !(1..=MAX_CREDENTIAL).contains(&credential.len()) {
@@ -348,9 +348,30 @@ impl HostEnrollmentOffer {
     }
 
     pub fn complete(self, credential: &str) -> Result<NonZeroU64, IdentityError> {
-        self.host
-            .complete_offer(self.generation, self.intent, credential)
+        self.complete_and_retain(credential)
+            .map(|(generation, _)| generation)
     }
+
+    /// Keep the original authenticated endpoint alive for the bound host. The
+    /// returned lease has no API for repeating a challenge or reading a credential.
+    pub fn complete_and_retain(
+        self,
+        credential: &str,
+    ) -> Result<(NonZeroU64, HostSession), IdentityError> {
+        let generation = self
+            .host
+            .complete_offer(self.generation, self.intent, credential)?;
+        Ok((
+            generation,
+            HostSession {
+                _channel: self.host,
+            },
+        ))
+    }
+}
+
+pub struct HostSession {
+    _channel: HostEnrollment,
 }
 
 struct Wire {

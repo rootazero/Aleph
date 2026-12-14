@@ -317,7 +317,23 @@ fn window_content(
                 .menu(commands.tray(shell_authority)),
         );
     };
-    if selections.is_empty() {
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        feature = "tsx-panel",
+        feature = "embedded-core"
+    ))]
+    let incoming = (desktop_ipc && launch.qa.is_none() && selections.is_empty())
+        .then(crate::shell_operator::bundled::receiver)
+        .flatten();
+    #[cfg(not(all(
+        any(target_os = "linux", target_os = "macos"),
+        feature = "tsx-panel",
+        feature = "embedded-core"
+    )))]
+    let incoming: Option<
+        tokio::sync::oneshot::Receiver<crate::shell_operator::NativeEnrollmentSelection>,
+    > = None;
+    if selections.is_empty() && incoming.is_none() {
         install_menus(None);
     } else {
         let revision = signal(0_u64);
@@ -326,12 +342,22 @@ fn window_content(
                 revision.try_set(value.wrapping_add(1));
             }
         };
-        for selection in &selections {
-            selection.watch(refresh);
+        let selections = signal(selections);
+        if let Some(incoming) = incoming {
+            spawn(async move {
+                if let Ok(selection) = incoming.await {
+                    selections.try_set(vec![selection]);
+                }
+            });
         }
         nsh_core::element::effect(move || {
+            for selection in selections.get() {
+                selection.watch(refresh);
+            }
+        });
+        nsh_core::element::effect(move || {
             revision.get();
-            install_menus(crate::shell_operator::menu(&selections, refresh));
+            install_menus(crate::shell_operator::menu(&selections.get(), refresh));
         });
     }
     #[cfg(all(target_os = "macos", feature = "embedded-core"))]

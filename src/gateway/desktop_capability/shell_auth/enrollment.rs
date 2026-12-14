@@ -1,6 +1,7 @@
 //! Core-side admission for local operator enrollment.
 
 use crate::capability::computer_use::ComputerUseCall;
+#[cfg(test)]
 use crate::gateway::desktop_capability::provider::ComputerUseProvider;
 use crate::gateway::security::store::{Binding, EnrollmentDevice};
 use crate::gateway::security::{
@@ -28,13 +29,14 @@ use tokio_util::sync::CancellationToken;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod wire;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-pub(crate) use wire::admit_local_enrollment;
+pub use wire::admit_local_enrollment;
 
 struct EnrollmentGeneration {
     call: ComputerUseCall,
     retired: CancellationToken,
 }
 
+#[cfg(test)]
 impl EnrollmentGeneration {
     fn acquire(provider: &Arc<ComputerUseProvider>) -> Result<Self, BindingError> {
         let call = provider.try_acquire_ready().ok_or(BindingError::Stale)?;
@@ -617,6 +619,8 @@ mod tests {
             .enroll_operator(verify(BindingAction::Enroll))
             .unwrap();
         assert_ne!(next.generation, grant.generation);
+        assert_eq!(store.check_shell_binding(&grant), Err(BindingError::Stale));
+        assert!(store.check_shell_binding(&next).is_ok());
         assert!(matches!(issue(revoke), Err(BindingError::Stale)));
         assert_eq!(store.manage_operator(outstanding), Err(BindingError::Stale));
         assert_eq!(store.manage_operator(verify(inspect)).unwrap(), next);
@@ -657,6 +661,40 @@ mod tests {
             store.enroll_operator(delayed),
             Err(BindingError::Stale)
         ));
+    }
+
+    #[test]
+    fn shell_policy_host_retirement_rejects_remote_replay_and_expiry() {
+        use crate::gateway::security::store::UserRole;
+        let store = SecurityStore::in_memory().unwrap();
+        store
+            .create_user("alice", "Alice", UserRole::Admin)
+            .unwrap();
+        store.create_user("bob", "Bob", UserRole::Member).unwrap();
+        let now = Instant::now();
+        let rejected = |pending: PendingEnrollment, proof: HostProof, at| {
+            usize::from(
+                pending
+                    .consume(proof, at)
+                    .and_then(|v| store.enroll_operator(v))
+                    .is_ok(),
+            )
+        };
+        let (mut remote, proof) = fixture_for(&store, now);
+        remote.challenge.connection = "panel-connection".into();
+        let remote_enrollments = rejected(remote, proof, now);
+        assert_eq!(remote_enrollments, 0);
+        let (stale, proof) = fixture_for(&store, now);
+        let (other, _) = fixture_for(&store, now);
+        let replay = HostProof {
+            signature: proof.signature.clone(),
+        };
+        let (late, late_proof) = fixture_for(&store, now);
+        stale.peer.link.retired.cancel();
+        let released = rejected(stale, proof, now)
+            + rejected(other, replay, now)
+            + rejected(late, late_proof, now + ENROLLMENT_TIMEOUT);
+        assert_eq!(released, 0);
     }
 
     #[test]
