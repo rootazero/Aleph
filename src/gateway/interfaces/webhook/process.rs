@@ -421,6 +421,111 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shell_queue_webhook_consumes_late_reply_after_cancellation() {
+        exercise_child(false).await;
+    }
+
+    #[tokio::test]
+    async fn shell_queue_webhook_retires_blocked_pipe_before_next_frame() {
+        exercise_child(true).await;
+    }
+
+    async fn exercise_child(blocked: bool) {
+        use std::os::fd::OwnedFd;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut signal, peer) = tokio::net::UnixStream::pair().unwrap();
+        let peer = peer.into_std().unwrap();
+        peer.set_nonblocking(false).unwrap();
+        // A private socket on fd 2 synchronizes with the child without sleeps.
+        let child = Command::new("python3")
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                r#"import json, os, struct, sys
+stream = sys.stdin.buffer
+def receive():
+    size, = struct.unpack('>I', stream.read(4))
+    if sys.argv[1] == 'blocked':
+        os.write(2, b'B')
+        os.read(2, 1)
+        sys.exit(1)
+    return json.loads(stream.read(size))
+def respond(frame, reply):
+    frame.pop('request')
+    data = json.dumps(dict(frame, reply=reply)).encode()
+    sys.stdout.buffer.write(struct.pack('>I', len(data)) + data)
+    sys.stdout.buffer.flush()
+first = receive()
+assert first['request_id'] == 1 and first['request']['kind'] == 'send'
+os.write(2, b'S')
+assert os.read(2, 1) == b'R'
+respond(first, {'kind':'error', 'failure':{'kind':'definitely_not_sent'}, 'message':'first'})
+second = receive()
+assert second['request_id'] == 2 and second['request']['kind'] == 'shutdown'
+respond(second, {'kind':'stopped'})"#,
+                if blocked { "blocked" } else { "late" },
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::from(OwnedFd::from(peer)))
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let source = Arc::new(Source(AtomicBool::new(true)));
+        let (requests, incoming) = mpsc::channel(2);
+        let (exited, state) = watch::channel(false);
+        let enqueue = |body, delivery| {
+            let (response, reply) = oneshot::channel();
+            requests
+                .try_send(Request {
+                    body,
+                    delivery,
+                    response,
+                    deadline: Instant::now() + DELIVERY_TIMEOUT,
+                })
+                .unwrap();
+            reply
+        };
+        let text = if blocked {
+            "x".repeat(2 * 1024 * 1024)
+        } else {
+            "probe".into()
+        };
+        let first = enqueue(
+            WebhookRequest::Send {
+                message: Box::new(OutboundMessage::text("room", text)),
+            },
+            Some(LiveDelivery::new(source.clone())),
+        );
+        let next = enqueue(WebhookRequest::Shutdown, None);
+        let worker = tokio::spawn(drive(child, 1, incoming, exited, CancellationToken::new()));
+        let marker = timeout(CONTROL_TIMEOUT, signal.read_u8())
+            .await
+            .unwrap()
+            .unwrap();
+        if blocked {
+            assert_eq!(marker, b'B');
+            source.0.store(false, Ordering::SeqCst);
+            assert!(matches!(
+                timeout(CONTROL_TIMEOUT, first).await.unwrap().unwrap(),
+                Err(ChannelError::DeliveryIndeterminate)
+            ));
+            assert!(matches!(
+                next.await.unwrap(),
+                Err(ChannelError::NotConnected(_))
+            ));
+        } else {
+            assert_eq!(marker, b'S');
+            drop(first);
+            signal.write_all(b"R").await.unwrap();
+            assert!(matches!(next.await.unwrap(), Ok(WebhookReply::Stopped)));
+        }
+        worker.await.unwrap().unwrap();
+        assert!(*state.borrow());
+    }
+
+    #[tokio::test]
     async fn shell_queue_revocation_skips_webhook_send_before_child_dispatch() {
         let source = Arc::new(Source(AtomicBool::new(true)));
         let delivery = LiveDelivery::new(source.clone());
