@@ -24,9 +24,13 @@ The provider starts cold. Set `[policies.computer_use] enabled = false` to retir
 
 ### Shell 本机授权 / Native Shell authorization
 
-`ShellAuthCapability` 由可信桌面宿主提供。Core 对照请求人的已配对身份、目标机器、操作员登录会话和当前代次。只有发起请求的账户能在 Panel 查看状态、重试查找桌面或取消。重试不会批准操作。授权期间暂停同一路径的桌面采集和输入。默认打包的 Provider 未注册此执行器，普通桌面权限无法启用安装、密钥解锁或浏览器授权。
+`ShellAuthCapability` 由可信桌面宿主提供。Core 对照请求人的已验证入口身份、目标机器、操作员登录会话和当前代次。只有发起请求的账户能在 Panel 查看状态、重试查找桌面或取消。重试不会批准操作。授权期间暂停同一路径的桌面采集和输入。默认打包的 Provider 未注册此执行器，普通桌面权限无法启用安装、密钥解锁或浏览器授权。
 
-Core checks the paired requester, target machine, live operator session and provider generation. The requester can see status, retry desktop discovery or cancel. Consent remains with the local operator. The handoff holds exclusive access against ordinary Computer Use operations. The bundled provider has no registered consent executor. Desktop access alone cannot enable installation, key unlock or browser login. See [Shell policy](SECURITY.md#exec-tier-plan--ask--auto--full).
+Core checks the verified requester, target machine, live operator session and provider generation. The requester can see status, retry desktop discovery or cancel. Consent remains with the local operator. The handoff holds exclusive access against ordinary Computer Use operations. The bundled provider has no registered consent executor. Desktop access alone cannot enable installation, key unlock or browser login. See [Shell policy](SECURITY.md#exec-tier-plan--ask--auto--full).
+
+桌面 IPC 和配对 Web 各有[入口策略](SECURITY.md#exec-tier-plan--ask--auto--full)。两者都不能替代系统同意。只有 `bash` 定义列出明确目标时，才能原样发送 `install`、`unlock` 或 `github_login` 的 `native_action` 对象。禁止附带命令、输入或凭据。只认 `verified` 为完成。`needs_operator` 要求恢复可信桌面连接，`outcome_unknown` 要求独立核验，禁止自动重放。
+
+Desktop IPC and paired Web have separate [ingress policies](SECURITY.md#exec-tier-plan--ask--auto--full). Both require local OS consent for native actions. Use only an exact `native_action` object advertised by `bash` for `install`, `unlock` or `github_login`. Omit commands, input and credentials. Only `verified` confirms completion. For `needs_operator`, reconnect the trusted desktop. For `outcome_unknown`, verify independently and never replay automatically. [动作与回执 / Actions and receipts](../../src/gateway/execution_engine/shell_native.rs)
 
 [登记校验](SECURITY.md#exec-tier-plan--ask--auto--full)需要可信的发行归档、系统核验的运行进程、受保护的安装密钥及当前交互账户。桌面 IPC 配对和临时签名都不足以建立本机操作员身份。`python3 qa/sandbox/native_identity.py /Applications/Aleph.app` 只检查本地签名，不启动应用。它能排除无效安装，无法单独确认资格。
 
@@ -34,11 +38,15 @@ The desktop must establish release provenance, running process identity, protect
 
 #### 本机登记协议 / Private enrollment protocol
 
-私有启动器需向双方提供同一条专用连接、每次新生成的 Core 随机数、已验证的发行归档和撤销信号。macOS 和 Linux 使用 Unix 套接字，Windows 使用本机命名管道。Core 与宿主各自核验内核对端、进程、安装和活动桌面。协议第 2 版先核对设备凭据与活跃管理员，再访问系统密钥。只有登记可以创建密钥。查询和撤销使用原密钥，撤销还要提供非零绑定代次。60 秒内必须完成签名和数据库提交。丢失提交回执时先查询状态，禁止自动重放。
+私有启动器需向双方提供同一条专用连接、每次新生成的 Core 随机数、已验证的发行归档和撤销信号。macOS 和 Linux 使用 Unix 套接字，Windows 使用本机命名管道。Core 与宿主各自核验内核对端、进程、安装和活动桌面。协议第 3 版把登记意图绑定到连接和代次，先核对设备凭据与活跃管理员，再访问系统密钥。只有登记可以创建密钥。查询和撤销使用原密钥，撤销还要提供非零绑定代次。60 秒内必须完成签名和数据库提交。丢失提交回执时先查询状态，禁止自动重放。
 
-The private launcher must supply a dedicated connection, fresh Core nonce, verified release and retirement signal to both peers. Use a Unix socket on macOS and Linux or a local named pipe on Windows. Both peers verify the running processes, installation and interactive desktop. Version 2 checks the device credential and active administrator before key access. Only enrollment can create a key. Inspection and revocation use the existing key. Revocation also requires the exact nonzero binding generation. The signature and commit must complete within 60 seconds. Inspect the binding after a lost receipt and never replay the action automatically.
+The private launcher must supply a dedicated connection, fresh Core nonce, verified release and retirement signal to both peers. Use a Unix socket on macOS and Linux or a local named pipe on Windows. Both peers verify the running processes, installation and interactive desktop. Version 3 binds the enrollment intent to the connection and generation, then checks the device credential and active administrator before key access. Only enrollment can create a key. Inspection and revocation use the existing key. Revocation also requires the exact nonzero binding generation. The signature and commit must complete within 60 seconds. Inspect the binding after a lost receipt and never replay the action automatically.
 
-NSH 通过 `app_with_private_enrollment` 展示已认证的本机菜单项，点击时沿用核验过的连接和原截止时间。macOS 和 Linux 宿主仅在启动自有桌面 Core 子进程时尝试私有握手。当前尚未接通 Core 选定的登记范围和本机设备凭据，握手结束后释放连接，菜单保持隐藏。Linux 还需要可信系统服务，Windows 的登记管道尚待原生联调。本机登记不经过普通 RPC、Panel 或浏览器。 / NSH can present authenticated actions through `app_with_private_enrollment`. Selection keeps the original verified link and deadline. On macOS and Linux the launcher attempts a private handshake only for its own Desktop Core child. The Core-selected enrollment scope and native device credential are not wired yet. The connection closes after the handshake and the menu stays hidden. Linux still needs a trusted broker. The Windows enrollment pipe awaits native integration testing. Ordinary RPC, Panel and browser sessions do not carry this private exchange. [验证记录 / Evidence](../superpowers/runs/2026-12-14-shell-authority-live.md)
+macOS 和 Linux 上，NSH 为自己启动的桌面 Core 建立私有连接。[Core 启动入口](../../src/bin/aleph-server/commands/start/mod.rs)只有在提供登记端点、使用正常安全库且注入受限原生目录时才注册本机授权宿主。桌面还需提供设备凭据读取器。默认 `start_server` 没有传入目录，Windows 启动路径也未注册该宿主。仅提供平台服务选择代码不能证明本机授权可用。
+
+On macOS and Linux, NSH attempts a private connection to its own Desktop Core child. [Core startup](../../src/bin/aleph-server/commands/start/mod.rs) registers the local consent host only with an enrollment endpoint, a working security store and an injected restricted native catalog. The desktop also needs a device credential reader. Default `start_server` supplies no catalog. Windows startup does not register this host. Platform service selection alone cannot establish availability.
+
+登记走[私有协议](../../desktop/shared/src/shell_auth/enrollment/wire.rs)，普通 RPC、Panel 与浏览器均不能代办。 / Enrollment uses the [private protocol](../../desktop/shared/src/shell_auth/enrollment/wire.rs) independently of ordinary RPC, Panel and browser sessions. [早期验证 / Earlier evidence](../superpowers/runs/2026-12-14-shell-authority-live.md)
 
 ### Process topology
 
