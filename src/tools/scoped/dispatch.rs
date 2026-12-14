@@ -887,15 +887,14 @@ impl ScopedToolService {
         value: T,
     ) -> Result<T, ToolError> {
         match (ingress, panel) {
-            (Some(source), None) => source.admit(|| value),
+            (Some(source), None) => source.admit(|| value).ok_or("channel"),
             (None, Some(source)) => source.admit(|| value),
-            (None, None) => Some(value),
-            (Some(_), Some(_)) => None,
+            (None, None) => Ok(value),
+            (Some(_), Some(_)) => Err("ambiguous origin"),
         }
-        .ok_or_else(|| ToolError::PermissionDenied {
+        .map_err(|stage| ToolError::PermissionDenied {
             name: "bash".into(),
-            reason: "Shell authority is unavailable or changed. Do not replay a submitted command."
-                .into(),
+            reason: format!("Shell authority is unavailable or changed ({stage}). Do not replay a submitted command."),
         })
     }
 
