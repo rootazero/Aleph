@@ -1,3 +1,5 @@
+use super::publication::Publication;
+use super::{ChannelPublishError, ChannelRevision};
 use super::{ChannelRegistration, ChannelRegistrationEntry, ChannelRegistry};
 use crate::capability::provider::ProviderState;
 use crate::capability::provider_registry::OwnedResourceExpiry;
@@ -107,20 +109,49 @@ struct ChannelDeclaration {
 #[derive(Default)]
 pub(super) struct ChannelInstanceDeclarations {
     rows: HashMap<ChannelId, ChannelDeclaration>,
-    generation: u64,
+    pub(super) publication: Publication,
 }
 
 impl ChannelInstanceDeclarations {
     fn update(&mut self, config: &Config) -> bool {
-        let old_len = self.rows.len();
-        self.rows.retain(|id, declaration| {
-            let retained = config.channels.contains_key(id.as_str());
-            if !retained {
-                declaration.expiry.expire();
-            }
-            retained
-        });
-        let mut changed = self.rows.len() != old_len;
+        let retained = |id: &ChannelId, row: &ChannelDeclaration| {
+            let id = id.as_str();
+            config.channels.get(id).is_some_and(|config| {
+                row.platform
+                    == ChannelInstancePlatform::from_type(ChannelInstanceConfig::declared_type(
+                        id, config,
+                    ))
+                    && row.disabled == ChannelInstanceConfig::is_explicitly_disabled(config)
+            })
+        };
+        let retains_all = self.rows.iter().all(|(id, row)| retained(id, row));
+        if retains_all && self.rows.len() == config.channels.len() {
+            self.publication.capture_write();
+            return false;
+        }
+        let generation = if retains_all {
+            self.publication.advance_unreserved()
+        } else {
+            self.publication.withdraw()
+        };
+        if !retains_all {
+            self.rows.retain(|id, row| {
+                // On exhaustion only revoke persisted removals or changes. Otherwise
+                // the installation loop below handles any changed declarations.
+                let keep = if generation.is_none() {
+                    retained(id, row)
+                } else {
+                    config.channels.contains_key(id.as_str())
+                };
+                if !keep {
+                    row.expiry.expire();
+                }
+                keep
+            });
+        }
+        let Some(generation) = generation else {
+            return false;
+        };
         for (id, config) in &config.channels {
             let id = ChannelId::new(id);
             let platform = ChannelInstancePlatform::from_type(
@@ -129,12 +160,10 @@ impl ChannelInstanceDeclarations {
             let disabled = ChannelInstanceConfig::is_explicitly_disabled(config);
             if let Some(existing) = self.rows.get_mut(&id) {
                 if existing.platform == platform {
-                    changed |= existing.disabled != disabled;
                     existing.disabled = disabled;
                     continue;
                 }
             }
-            let generation = self.next_generation();
             let previous = self.rows.insert(
                 id,
                 ChannelDeclaration {
@@ -147,17 +176,8 @@ impl ChannelInstanceDeclarations {
             if let Some(previous) = previous {
                 previous.expiry.expire();
             }
-            changed = true;
         }
-        changed
-    }
-
-    fn next_generation(&mut self) -> u64 {
-        self.generation = self
-            .generation
-            .checked_add(1)
-            .expect("Channel declaration generation exhausted");
-        self.generation
+        true
     }
 }
 
@@ -184,35 +204,41 @@ impl ChannelRegistry {
             self.notify_channel_instances();
         }
     }
+}
 
-    /// Publish under the source map write guard and expire the identity being superseded.
+impl ChannelInstanceDeclarations {
+    /// The caller holds both the source map and the checked installation guard.
     pub(super) fn publish_channel_instance(
-        &self,
+        &mut self,
         channels: &mut HashMap<ChannelId, Arc<ChannelRegistrationEntry>>,
         id: &ChannelId,
         entry: Arc<ChannelRegistrationEntry>,
-    ) {
+    ) -> Result<(), super::binding::ChannelBindingError> {
+        self.publication
+            .advance()
+            .map_err(|_| super::binding::ChannelBindingError::PublicationExhausted)?;
         let previous = channels.insert(id.clone(), entry);
         if let Some(previous) = previous {
             previous.instance_runtime.expiry.expire();
         }
-        let declarations = self.channel_instance_declarations.lock().unwrap();
-        if let Some(declaration) = declarations.rows.get(id) {
+        if let Some(declaration) = self.rows.get(id) {
             declaration.expiry.expire();
         }
+        Ok(())
     }
+}
 
+impl ChannelRegistry {
     pub(super) fn notify_channel_instance_unregistered(
         &self,
         id: &ChannelId,
         entry: &ChannelRegistrationEntry,
     ) {
-        entry.instance_runtime.expiry.expire();
         let mut declarations = self.channel_instance_declarations.lock().unwrap();
+        entry.instance_runtime.expiry.expire();
+        let generation = declarations.publication.withdraw();
         // The remaining declaration must not reuse its identity from before publication.
-        if declarations.rows.contains_key(id) {
-            let generation = declarations.next_generation();
-            let declaration = declarations.rows.get_mut(id).unwrap();
+        if let (Some(generation), Some(declaration)) = (generation, declarations.rows.get_mut(id)) {
             declaration.generation = generation;
             declaration.expiry = OwnedResourceExpiry::default();
         }
@@ -222,26 +248,39 @@ impl ChannelRegistry {
 
     /// Capture membership and declaration identity together under the source map guard.
     /// Connection state is sampled from the captured entries after releasing it.
+    #[cfg(test)]
     pub(crate) async fn channel_instance_snapshot(&self) -> Vec<ChannelInstanceSnapshot> {
+        self.refresh_instance_declarations().await;
+        self.instance_batch().await.1
+    }
+
+    pub(crate) async fn refresh_instance_declarations(&self) {
         if let Some((config, _, _)) = &self.feishu_source {
             let config = config.read().await;
             self.record_channel_instance_declarations(&config);
         }
+    }
+
+    pub(crate) async fn instance_batch(
+        &self,
+    ) -> (
+        Result<Option<ChannelRevision>, ChannelPublishError>,
+        Vec<ChannelInstanceSnapshot>,
+    ) {
         // Legacy starts can read Config with an adapter write guard held, while
         // list holds the source map read guard and waits for that same adapter.
-        let (entries, mut declarations) = {
+        let (target, entries, mut declarations) = {
             let channels = self.channels.read().await;
-            let declarations = self
-                .channel_instance_declarations
-                .lock()
-                .unwrap()
-                .rows
-                .clone();
+            let declarations = self.channel_instance_declarations.lock().unwrap();
             let entries = channels
                 .iter()
                 .map(|(id, entry)| (id.clone(), entry.clone()))
                 .collect::<Vec<_>>();
-            (entries, declarations)
+            (
+                declarations.publication.target(),
+                entries,
+                declarations.rows.clone(),
+            )
         };
 
         let mut rows = Vec::with_capacity(entries.len() + declarations.len());
@@ -282,7 +321,7 @@ impl ChannelRegistry {
                 }),
         );
         rows.sort_unstable_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
-        rows
+        (target, rows)
     }
 }
 

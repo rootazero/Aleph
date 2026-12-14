@@ -66,6 +66,16 @@ pub(crate) struct OwnedDelta<'a> {
     pub(crate) installing: Vec<OwnedResource>,
 }
 
+impl<'a> OwnedDelta<'a> {
+    pub(crate) fn withdraw(retiring: &'a [RegistrationToken]) -> Self {
+        Self {
+            retained: &[],
+            retiring,
+            installing: Vec::new(),
+        }
+    }
+}
+
 pub(crate) struct OwnedResource {
     pub(super) registration: ProviderRegistration,
     pub(crate) contract: ResourceContract,

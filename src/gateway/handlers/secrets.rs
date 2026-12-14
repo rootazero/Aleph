@@ -148,7 +148,7 @@ pub(crate) async fn reconcile_secret(
         saved.reconcile(vault, key).await?;
     }
     if let Some(registry) = crate::gateway::event_emitter::origin_fanout::channel_registry() {
-        registry.refresh_feishu_after_secret_change(key).await;
+        registry.refresh_feishu_after_secret_change(key).await?;
     }
     Ok(())
 }

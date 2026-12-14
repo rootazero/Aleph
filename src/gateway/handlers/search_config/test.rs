@@ -21,7 +21,7 @@
 //! explains a refusal. What is left that is genuinely this file's own is the
 //! probe (a one-result live search) and the `verified` bookkeeping.
 
-use super::dto::{resolve_api_key, same_connection};
+use super::dto::{resolve_api_key, same_connection, vault_key};
 use crate::config::types::SearchBackendConfig;
 use crate::config::Config;
 use crate::gateway::handlers::{
@@ -112,17 +112,42 @@ pub(super) async fn test_connection(
         Ok(p) => p,
         Err(e) => return e,
     };
-    let (saved, timeout_seconds, allow_private_network) = {
-        let cfg = config.read().await;
+    let read_error = || {
+        JsonRpcResponse::error(
+            request.id.clone(),
+            INTERNAL_ERROR,
+            "Failed to read search API key",
+        )
+    };
+    let key = vault_key(&params.name);
+    let (saved, timeout_seconds, allow_private_network, witness) = {
+        let mut cfg = config.write().await;
+        let mut saved = cfg
+            .search
+            .as_ref()
+            .and_then(|s| s.backends.get(&params.name))
+            .cloned();
+        let mut witness = None;
+        if let Some(row) = &mut saved {
+            let Ok((value, credential)) = vault.secret_snapshot(&key) else {
+                return read_error();
+            };
+            if let Some(value) = value {
+                row.api_key = Some(value.expose().to_owned());
+            }
+            if params.mode != ConnectionTestMode::Draft {
+                let identity = cfg
+                    .search_probe_witnesses
+                    .entry(params.name.clone())
+                    .or_default();
+                witness = Some((identity.clone(), credential));
+            }
+        }
         let timeout = cfg
             .search
             .as_ref()
             .map_or(10, |search| search.timeout_seconds);
-        (
-            saved_backend(&cfg, &params.name, &vault),
-            timeout,
-            cfg.ssrf.allow_private_network,
-        )
+        (saved, timeout, cfg.ssrf.allow_private_network, witness)
     };
     if params.mode == ConnectionTestMode::Saved
         && (saved.is_none()
@@ -174,57 +199,71 @@ pub(super) async fn test_connection(
         }
     }
 
-    if result.success
-        && params.mode != ConnectionTestMode::Draft
-        && saved
-            .as_ref()
-            .is_some_and(|row| same_connection(row, &backend))
-    {
+    if let Some((identity, credential)) = witness.filter(|_| {
+        result.success
+            && saved
+                .as_ref()
+                .is_some_and(|row| same_connection(row, &backend))
+    }) {
         let mut cfg = config.write().await;
-        let still_current = cfg.ssrf.allow_private_network == allow_private_network
+        if cfg
+            .search_probe_witnesses
+            .get(&params.name)
+            .is_some_and(|current| Arc::ptr_eq(&identity, current))
+            && cfg.ssrf.allow_private_network == allow_private_network
             && cfg
                 .search
                 .as_ref()
                 .is_some_and(|search| search.timeout_seconds == timeout_seconds)
-            && saved_backend(&cfg, &params.name, &vault)
-                .is_some_and(|row| same_connection(&row, &backend));
-        if still_current {
-            let row = cfg
-                .search
-                .as_mut()
-                .and_then(|search| search.backends.get_mut(&params.name))
-                .expect("current backend");
-            if !row.verified {
-                row.verified = true;
-                if let Err(error) = cfg.save_incremental(&["search"]) {
-                    cfg.search
-                        .as_mut()
-                        .and_then(|search| search.backends.get_mut(&params.name))
-                        .expect("current backend")
-                        .verified = false;
+        {
+            let receipt = vault.with_current_secret(&key, &credential, |value| {
+                let current = cfg
+                    .search
+                    .as_ref()
+                    .and_then(|search| search.backends.get(&params.name));
+                let Some(mut current) = current.cloned() else {
+                    return Ok(false);
+                };
+                if let Some(value) = value {
+                    current.api_key = Some(value.expose().to_owned());
+                }
+                result.verified = same_connection(&current, &backend);
+                if !result.verified || current.verified {
+                    return Ok(false);
+                }
+                save_verification(&mut cfg, &params.name).map(|()| true)
+            });
+            match receipt {
+                Err(_) => return read_error(),
+                Ok(Some(Err(error))) => {
                     return JsonRpcResponse::error(
                         request.id,
                         INTERNAL_ERROR,
                         format!("Failed to save Search verification: {error}"),
-                    );
+                    )
                 }
-                crate::config::live_apply::apply_live_sections(&cfg, &["search"], None, None).await;
+                Ok(Some(Ok(true))) => {
+                    super::publish_search(&cfg);
+                }
+                _ => {}
             }
-            result.verified = true;
         }
     }
 
     JsonRpcResponse::success(request.id, serde_json::json!(result))
 }
 
-fn saved_backend(
-    cfg: &Config,
-    name: &str,
-    vault: &SharedTokenManager,
-) -> Option<SearchBackendConfig> {
-    let mut row = cfg.search.as_ref()?.backends.get(name)?.clone();
-    row.api_key = resolve_api_key(name, vault).or(row.api_key);
-    Some(row)
+fn save_verification(cfg: &mut Config, name: &str) -> crate::error::Result<()> {
+    let mark = |cfg: &mut Config, verified| {
+        cfg.search
+            .as_mut()
+            .and_then(|search| search.backends.get_mut(name))
+            .expect("current backend")
+            .verified = verified;
+    };
+    mark(cfg, true);
+    cfg.save_incremental(&["search"])
+        .inspect_err(|_| mark(cfg, false))
 }
 
 /// Build the backend through the factory and ask it one real question.

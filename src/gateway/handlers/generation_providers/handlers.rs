@@ -681,13 +681,24 @@ mod probe_verification_tests {
             .endpoint_lease("target", "openai", None, Some("saved-key"))
             .unwrap();
         old.admit().unwrap();
-        let response = handle_delete(
-            request("delete", json!({"name":"target"})),
-            config.clone(),
-            Arc::new(GatewayEventBus::new()),
-            writer.clone(),
-        )
-        .await;
+        let delete = || {
+            handle_delete(
+                request("delete", json!({"name":"target"})),
+                config.clone(),
+                Arc::new(GatewayEventBus::new()),
+                writer.clone(),
+            )
+        };
+        let saved = std::fs::read(&path).unwrap();
+        std::fs::write(&path, "[invalid").unwrap();
+        let error = delete().await.error.unwrap();
+        assert_eq!(error.code, INTERNAL_ERROR);
+        assert!(error.message.contains("Failed to save config"));
+        assert!(provider_exists(&config.read().await.generation, "target"));
+        assert!(resolve_api_key("target", &writer.vault).is_some());
+        old.admit().unwrap();
+        std::fs::write(&path, saved).unwrap();
+        let response = delete().await;
         assert!(response.error.is_none(), "{:?}", response.error);
         assert!(old.admit().is_err());
         assert!(registry.read().unwrap().get("target").is_none());
