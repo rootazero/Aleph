@@ -34,6 +34,7 @@ pub struct NativeEnrollmentSelection {
     intent: NativeEnrollmentIntent,
     permit: Arc<Mutex<Option<Permit>>>,
     retired: CancellationToken,
+    view_closed: CancellationToken,
 }
 
 impl NativeEnrollmentSelection {
@@ -75,6 +76,7 @@ impl NativeEnrollmentSelection {
         menu: aleph_desktop::shell_auth::enrollment::HostEnrollmentMenu,
     ) -> Vec<Self> {
         let (retired, expires) = menu.lifetime();
+        let view_closed = CancellationToken::new();
         let intents: Vec<_> = menu.choices().cloned().collect();
         let account = menu.account().to_owned();
         let archive = hex::encode(menu.archive_fingerprint());
@@ -91,6 +93,7 @@ impl NativeEnrollmentSelection {
                 review: Review::new(&intent, account.clone(), archive.clone(), generation),
                 intent,
                 permit: permit.clone(),
+                view_closed: view_closed.clone(),
                 retired: retired.clone(),
             })
             .collect()
@@ -100,6 +103,10 @@ impl NativeEnrollmentSelection {
         let permit = self.permit.lock().ok()?.take().filter(Permit::is_current)?;
         let intent = self.intent.clone();
         Some(move || permit.run(intent))
+    }
+
+    fn can_report(&self) -> bool {
+        !self.view_closed.is_cancelled()
     }
 
     fn item(&self, refresh: impl Fn() + Clone + 'static) -> Option<MenuItem> {
@@ -119,10 +126,15 @@ impl NativeEnrollmentSelection {
                 return;
             };
             refresh();
+            let selection = selection.clone();
             let action = selection.review.action;
             let result = blocking(permit);
             spawn(async move {
-                let message = match result.await {
+                let outcome = result.await;
+                if !selection.can_report() {
+                    return;
+                }
+                let message = match outcome {
                     Ok(Ok(generation)) => match action {
                         BindingAction::Enroll => {
                             format!("Enrolled binding generation {generation}.")
@@ -147,6 +159,11 @@ impl NativeEnrollmentSelection {
     }
 
     pub(crate) fn retire(&self) {
+        self.view_closed.cancel();
+        self.cancel_offer();
+    }
+
+    fn cancel_offer(&self) {
         self.retired.cancel();
         if let Ok(mut pending) = self.permit.lock() {
             pending.take();
@@ -162,14 +179,14 @@ impl NativeEnrollmentSelection {
             return;
         };
         let selection = self.clone();
-        let clear = move || selection.retire();
-        cleanup(clear.clone());
+        let view = selection.clone();
+        cleanup(move || view.retire());
         spawn(async move {
             tokio::select! {
                 _ = retired.cancelled() => {}
                 _ = tokio::time::sleep_until(expires.into()) => {}
             }
-            clear();
+            selection.cancel_offer();
             refresh();
         });
     }

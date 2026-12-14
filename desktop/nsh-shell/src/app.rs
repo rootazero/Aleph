@@ -361,7 +361,9 @@ fn window_content(
             if let Some(first) = group.first() {
                 first.watch(refresh);
             }
-            *incoming.borrow_mut() = group;
+            for old in incoming.replace(group) {
+                old.retire();
+            }
             refresh();
         }
     });

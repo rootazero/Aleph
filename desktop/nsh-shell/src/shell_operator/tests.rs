@@ -25,6 +25,7 @@ fn fixture(
             NonZeroU64::new(14).unwrap(),
         ),
         intent,
+        view_closed: CancellationToken::new(),
         retired: retired.clone(),
         permit: Arc::new(Mutex::new(Some(Permit {
             retired: retired.clone(),
@@ -132,4 +133,20 @@ fn shell_authority_menu_hides_retired_and_expired_offers_and_blocks_stale_clicks
     assert!(cancel.is_cancelled());
     assert_eq!(permit(), Err(IdentityError::Retired));
     assert_eq!(calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn shell_authority_only_reports_to_the_original_local_view() {
+    let (selected, retired, _) = fixture(
+        BindingAction::Inspect,
+        EnrollmentPurpose::Install,
+        Instant::now() + Duration::from_secs(60),
+    );
+    let callback = selected.clone();
+    assert!(selected.take().unwrap()().is_ok());
+    assert!(retired.is_cancelled());
+    selected.cancel_offer();
+    assert!(callback.can_report());
+    selected.retire();
+    assert!(!callback.can_report());
 }
