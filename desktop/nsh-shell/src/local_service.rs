@@ -197,7 +197,10 @@ impl LocalService {
         owner.cancel();
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(all(
+        any(test, feature = "tsx-panel"),
+        any(target_os = "linux", target_os = "macos")
+    ))]
     pub(crate) fn owns_child(&self) -> bool {
         self.check_child(false)
     }

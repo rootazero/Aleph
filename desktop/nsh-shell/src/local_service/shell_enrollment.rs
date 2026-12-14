@@ -92,17 +92,24 @@ impl EnrollmentLaunch {
         if attempt.is_cancelled() || Instant::now() >= deadline {
             return Err(IdentityError::Retired);
         }
-        let credential = aleph_client::DeviceCredentialStore::for_gateway(&settings.gateway)
-            .and_then(|store| store.load_for_connect())
-            .map_err(|_| IdentityError::AccountUnverified)?
-            .ok_or(IdentityError::AccountUnverified)?;
-        let token = zeroize::Zeroizing::new(credential.device_token);
-        if attempt.is_cancelled() || Instant::now() >= deadline {
-            return Err(IdentityError::Retired);
-        }
-        let offer = host.local_menu(&token)?;
-        drop(token);
-        let mut group = NativeEnrollmentSelection::from_menu(offer);
+        let load_menu = || {
+            let credential = aleph_client::DeviceCredentialStore::for_gateway(&settings.gateway)
+                .and_then(|store| store.load_for_connect())
+                .map_err(|_| IdentityError::AccountUnverified)?
+                .ok_or(IdentityError::AccountUnverified)?;
+            let token = zeroize::Zeroizing::new(credential.device_token);
+            if attempt.is_cancelled() || Instant::now() >= deadline {
+                return Err(IdentityError::Retired);
+            }
+            let offer = host.local_menu(&token)?;
+            drop(token);
+            Ok(NativeEnrollmentSelection::from_menu(offer))
+        };
+        let mut group = if reopen.is_none() {
+            NativeEnrollmentSelection::after_ready(load_menu())?
+        } else {
+            load_menu()?
+        };
         let first = group.first_mut().ok_or(IdentityError::InvalidProof)?;
         first.allow_reopen(owner.clone(), move |attempt| {
             self.clone().exchange(

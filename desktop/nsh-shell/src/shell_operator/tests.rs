@@ -18,13 +18,15 @@ fn fixture(
     let calls = Arc::new(AtomicUsize::new(0));
     let execute = Arc::clone(&calls);
     let selection = NativeEnrollmentSelection {
-        review: Review::new(
-            &intent,
-            "account-93".into(),
-            "verified-archive".into(),
-            NonZeroU64::new(14).unwrap(),
-        ),
-        intent,
+        choice: Some((
+            Review::new(
+                &intent,
+                "account-93".into(),
+                "verified-archive".into(),
+                NonZeroU64::new(14).unwrap(),
+            ),
+            intent,
+        )),
         view_closed: CancellationToken::new(),
         reopen: None,
         retired: retired.clone(),
@@ -327,4 +329,26 @@ fn returning_local_keeps_only_the_right_to_request_a_fresh_exchange() {
     assert!(returned.can_reopen());
     owner.cancel();
     assert!(returned.take_reopen().is_none());
+}
+
+#[test]
+fn protected_store_recovery_requires_a_new_explicit_exchange() {
+    let mut group = NativeEnrollmentSelection::after_ready(Err(IdentityError::AccountUnverified))
+        .expect("only a new request should remain");
+    let owner = CancellationToken::new();
+    let (fresh, _, calls) = fixture(
+        BindingAction::Inspect,
+        EnrollmentPurpose::Install,
+        Instant::now() + Duration::from_secs(60),
+    );
+    let retry = &mut group[0];
+    retry.allow_reopen(owner.clone(), move |_| Ok(vec![fresh.clone()]));
+    assert!(retry.take(true).is_none());
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    let new = retry.take_reopen().unwrap()().unwrap();
+    new[0].take(true).unwrap()().unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    owner.cancel();
+    assert!(retry.take_reopen().is_none());
+    assert!(NativeEnrollmentSelection::after_ready(Err(IdentityError::InvalidProof)).is_err());
 }

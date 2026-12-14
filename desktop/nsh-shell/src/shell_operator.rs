@@ -30,8 +30,7 @@ pub struct PrivateEnrollmentLink {
 /// no serialized representation or Panel handler for this value.
 #[derive(Clone)]
 pub struct NativeEnrollmentSelection {
-    review: Review,
-    intent: NativeEnrollmentIntent,
+    choice: Option<(Review, NativeEnrollmentIntent)>,
     permit: Arc<Mutex<Option<Permit>>>,
     retired: CancellationToken,
     view_closed: CancellationToken,
@@ -67,7 +66,7 @@ impl NativeEnrollmentSelection {
             link.expires,
         )?;
         let selection = Self::from_authenticated(host, link.device_credential)?;
-        if selection.intent != intent {
+        if selection.choice.as_ref().map(|(_, scope)| scope) != Some(&intent) {
             return Err(IdentityError::InvalidProof);
         }
         Ok(selection)
@@ -105,8 +104,10 @@ impl NativeEnrollmentSelection {
         intents
             .into_iter()
             .map(|intent| Self {
-                review: Review::new(&intent, account.clone(), archive.clone(), generation),
-                intent,
+                choice: Some((
+                    Review::new(&intent, account.clone(), archive.clone(), generation),
+                    intent,
+                )),
                 permit: permit.clone(),
                 view_closed: view_closed.clone(),
                 reopen: None,
@@ -123,8 +124,30 @@ impl NativeEnrollmentSelection {
             return None;
         }
         let permit = self.permit.lock().ok()?.take().filter(Permit::is_current)?;
-        let intent = self.intent.clone();
+        let intent = self.choice.as_ref()?.1.clone();
         Some(move || permit.run(intent))
+    }
+
+    #[cfg(any(
+        test,
+        all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos"))
+    ))]
+    pub(crate) fn after_ready(
+        menu: Result<Vec<Self>, IdentityError>,
+    ) -> Result<Vec<Self>, IdentityError> {
+        if !matches!(menu, Err(IdentityError::AccountUnverified)) {
+            return menu;
+        }
+        // A verified launcher can request a new exchange, never act on a missing credential.
+        let retired = CancellationToken::new();
+        retired.cancel();
+        Ok(vec![Self {
+            choice: None,
+            permit: Arc::new(Mutex::new(None)),
+            retired,
+            view_closed: CancellationToken::new(),
+            reopen: None,
+        }])
     }
 
     #[cfg(any(
@@ -224,14 +247,15 @@ impl NativeEnrollmentSelection {
             return None;
         }
         let selection = self.clone();
-        Some(self.review.item(move || {
+        let (review, _) = self.choice.as_ref()?;
+        let action = review.action;
+        Some(review.item(move || {
             let Some(permit) = selection.take(visible()) else {
                 refresh();
                 return;
             };
             refresh();
             let selection = selection.clone();
-            let action = selection.review.action;
             let visible = visible.clone();
             in_window(window, move || {
                 let result = blocking(permit);
