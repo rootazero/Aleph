@@ -40,6 +40,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
+mod appearance;
 pub(crate) mod artifact_save;
 mod layout_storage;
 mod remote;
@@ -288,6 +289,7 @@ impl Handle {
             autostart: crate::autostart::Reader::new(None),
             autostart_call: Mutex::new(None),
         });
+        appearance::bind(&shared)?;
         artifact_save::bind(&shared);
         for &name in FUNCTIONS {
             let handler = Arc::downgrade(&shared);
@@ -434,6 +436,7 @@ impl Handle {
             }
             self.shared.publish_visibility(visible);
             if visible {
+                let _ = self.shared.host.send(appearance::CHANGED, Value::Null);
                 None
             } else {
                 link.capture
@@ -509,6 +512,8 @@ impl Drop for Handle {
             }
         }
         for name in FUNCTIONS.iter().copied().chain([
+            appearance::READ,
+            appearance::EDIT,
             AUTOSTART_STATUS,
             AUTOSTART_SET,
             "aleph.localRestartStatus",

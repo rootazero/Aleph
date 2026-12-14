@@ -43,6 +43,7 @@ function standIn() {
   let sendUnknown = false;
   const commands = new Map<string, CommandSpec>();
   const shell: ShellAccess = {
+    handleAppearanceCommand: async () => false,
     rpc: createPanelRpc((topic, envelope) => {
       calls.push({ topic, envelope });
       const { method, voice_binding } = envelope;
@@ -673,4 +674,17 @@ test("a host rejection while Shell still sees the old socket never retries or gr
   expect(fake.calls).toEqual([
     { topic: "aleph.rpc", envelope: { method: "chat.send", params: { message: "voice", run_only: true }, voice_binding: BINDING } },
   ]);
+});
+
+test("appearance commands stay local and stale callbacks cannot clear new drafts", async () => {
+  const { shell, calls } = standIn();
+  let saved: (() => void) | undefined;
+  shell.handleAppearanceCommand = async (text, complete) => { saved = complete; return text === "/theme"; };
+  const sdk = createSdk("aleph:chat", shell.generation(), shell);
+  let cleared = false;
+  expect(await sdk.handleAppearanceCommand("/theme", () => { cleared = true; })).toBe(true);
+  sdk.dispose();
+  saved?.();
+  expect(cleared).toBe(false);
+  expect(calls).toEqual([]);
 });
