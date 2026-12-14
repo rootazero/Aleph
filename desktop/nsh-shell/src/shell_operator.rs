@@ -39,10 +39,14 @@ pub struct NativeEnrollmentSelection {
 }
 
 type Exchange = Box<dyn FnOnce() -> Result<Vec<NativeEnrollmentSelection>, IdentityError> + Send>;
+type OpenMenu = Box<
+    dyn FnOnce(CancellationToken) -> Result<Vec<NativeEnrollmentSelection>, IdentityError> + Send,
+>;
 
 struct Reopen {
     owner: CancellationToken,
-    exchange: Mutex<Option<Exchange>>,
+    exchange: Mutex<Option<OpenMenu>>,
+    attempt: Mutex<Option<CancellationToken>>,
 }
 
 impl NativeEnrollmentSelection {
@@ -117,12 +121,26 @@ impl NativeEnrollmentSelection {
     pub(crate) fn allow_reopen(
         &mut self,
         owner: CancellationToken,
-        exchange: impl FnOnce() -> Result<Vec<Self>, IdentityError> + Send + 'static,
+        exchange: impl FnOnce(CancellationToken) -> Result<Vec<Self>, IdentityError> + Send + 'static,
     ) {
         self.reopen = Some(Arc::new(Reopen {
+            attempt: Mutex::new(None),
             owner,
             exchange: Mutex::new(Some(Box::new(exchange))),
         }));
+    }
+
+    pub(crate) fn park(&self) -> Option<Self> {
+        let slot = self.reopen.as_ref()?;
+        let open = slot.exchange.lock().ok()?.take()?;
+        self.retire();
+        if slot.owner.is_cancelled() {
+            return None;
+        }
+        let mut parked = self.clone();
+        parked.view_closed = CancellationToken::new();
+        parked.allow_reopen(slot.owner.clone(), open);
+        Some(parked)
     }
 
     fn can_reopen(&self) -> bool {
@@ -141,11 +159,18 @@ impl NativeEnrollmentSelection {
         let exchange = slot.exchange.lock().ok()?.take()?;
         let owner = slot.owner.clone();
         let closed = self.view_closed.clone();
+        let attempt = owner.child_token();
+        *slot.attempt.lock().ok()? = Some(attempt.clone());
+        let slot = slot.clone();
         Some(Box::new(move || {
             if owner.is_cancelled() || closed.is_cancelled() {
                 return Err(IdentityError::Retired);
             }
-            let fresh = exchange()?;
+            let fresh = exchange(attempt)?;
+            slot.attempt
+                .lock()
+                .map_err(|_| IdentityError::Retired)?
+                .take();
             if owner.is_cancelled() || closed.is_cancelled() {
                 return Err(IdentityError::Retired);
             }
@@ -217,6 +242,11 @@ impl NativeEnrollmentSelection {
     pub(crate) fn retire(&self) {
         self.view_closed.cancel();
         if let Some(slot) = &self.reopen {
+            if let Ok(mut attempt) = slot.attempt.lock() {
+                if let Some(stop) = attempt.take() {
+                    stop.cancel();
+                }
+            }
             if let Ok(mut pending) = slot.exchange.lock() {
                 pending.take();
             }
