@@ -244,8 +244,11 @@ fn window_content(
         });
     }
     let authority_window = window.clone();
+    let offers = Rc::new(RefCell::new(selections));
+    let closing = offers.clone();
     let hide_window = window.clone();
     let hide = move || {
+        crate::shell_operator::active_menu(&mut closing.borrow_mut(), false, false);
         #[cfg(feature = "tsx-panel")]
         crate::panel_surface::set_voice_visible(false);
         hide_window.hide();
@@ -342,10 +345,9 @@ fn window_content(
             revision.try_set(value.wrapping_add(1));
         }
     };
-    for selection in &selections {
+    for selection in offers.borrow().iter() {
         selection.watch(refresh);
     }
-    let offers = Rc::new(RefCell::new(selections));
     let current = offers.clone();
     nsh_core::prelude::cleanup(move || {
         for old in current.take() {
@@ -396,13 +398,8 @@ fn window_content(
                     target: ConnectionTarget::Local
                 }
         );
-        if !local {
-            let mut group = offers.borrow_mut();
-            let parked = group.first().and_then(|first| first.park());
-            for old in group.drain(..) {
-                old.retire();
-            }
-            group.extend(parked);
+        let visible = authority_window.state().is_some_and(|state| state.visible);
+        if !crate::shell_operator::active_menu(&mut offers.borrow_mut(), local, visible) {
             install_menus(None);
             return;
         }

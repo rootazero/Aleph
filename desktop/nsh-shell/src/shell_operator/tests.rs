@@ -280,6 +280,24 @@ fn shell_result_lives_through_menu_refresh_and_ends_with_the_window() {
 }
 
 #[test]
+fn hiding_then_showing_the_window_rejects_the_previous_exchange() {
+    let (mut old, ended, _) = fixture(
+        BindingAction::Inspect,
+        EnrollmentPurpose::Install,
+        Instant::now(),
+    );
+    ended.cancel();
+    old.allow_reopen(CancellationToken::new(), |_| panic!("stale callback"));
+    let mut group = vec![old.clone()];
+    let queued = old.take_reopen().unwrap();
+    assert!(!active_menu(&mut group, true, false));
+    assert!(active_menu(&mut group, true, true));
+    assert!(!old.can_report(true));
+    assert!(matches!(queued(), Err(IdentityError::Retired)));
+    assert!(group[0].can_reopen());
+}
+
+#[test]
 fn leaving_during_reopen_cancels_before_loading_the_local_credential() {
     let (mut old, ended, _) = fixture(
         BindingAction::Inspect,

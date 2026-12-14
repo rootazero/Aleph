@@ -149,10 +149,12 @@ impl NativeEnrollmentSelection {
     pub(crate) fn after_ready(
         menu: Result<Vec<Self>, IdentityError>,
     ) -> Result<Vec<Self>, IdentityError> {
-        if !matches!(menu, Err(IdentityError::AccountUnverified)) {
+        if !matches!(
+            menu,
+            Err(IdentityError::AccountUnverified | IdentityError::EndpointUnverified)
+        ) {
             return menu;
         }
-        // A verified launcher can request a new exchange, never act on a missing credential.
         let retired = CancellationToken::new();
         retired.cancel();
         Ok(vec![Self {
@@ -352,6 +354,22 @@ impl NativeEnrollmentSelection {
             refresh();
         });
     }
+}
+
+pub(crate) fn active_menu(
+    group: &mut Vec<NativeEnrollmentSelection>,
+    local: bool,
+    visible: bool,
+) -> bool {
+    if local && visible {
+        return true;
+    }
+    let parked = group.first().and_then(|first| first.park());
+    for old in group.drain(..) {
+        old.retire();
+    }
+    group.extend(parked);
+    false
 }
 
 pub(crate) fn menu(
