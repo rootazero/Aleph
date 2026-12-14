@@ -28,8 +28,8 @@ class MeasurementTests(unittest.TestCase):
                         raise KeyboardInterrupt
                     receipt['samples']['start_ms'] = 200 if binary.name == 'test_measure.py' else 2
 
-                with patch('sys.argv', argv), patch('measure.size', return_value={}), \
-                        patch('dual.run', run), contextlib.redirect_stdout(io.StringIO()):
+                with (patch('sys.argv', argv), patch('measure.size', return_value={}),
+                      patch('dual.run', run), contextlib.redirect_stdout(io.StringIO())):
                     if completed < target:
                         with self.assertRaises(KeyboardInterrupt):
                             measure.main()
@@ -41,16 +41,27 @@ class MeasurementTests(unittest.TestCase):
                 self.assertEqual(metric['speedup'], 100 if completed == target else None)
                 self.assertIs(metric['reached_100x'], True if completed == target else None)
                 self.assertEqual(report['target_pairs'], target)
+                self.assertEqual(report['completed_pairs'], completed)
                 self.assertIs(report['complete'], completed == target)
 
     def test_fewer_than_five_pairs_cannot_claim_speedup(self):
         runs = {'base': [{'samples': {'start_ms': 200}, 'errors': []}] * 4,
                 'candidate': [{'samples': {'start_ms': 2}, 'errors': []}] * 4}
         self.assertIsNone(measure.compare(runs)['start_ms']['speedup'])
+        self.assertIsNone(measure.compare(runs, 4)['start_ms']['speedup'])
+
+    def test_cli_rejects_short_runs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            argv = ['measure.py', '--base', __file__, '--candidate', __file__, '--pairs', '4', '--out', folder]
+            with patch('sys.argv', argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as err:
+                measure.main()
+            self.assertEqual(err.exception.code, 2)
+            self.assertFalse((Path(folder) / 'summary.json').exists())
 
     def test_missing_or_failed_samples_do_not_count_as_speedups(self):
         runs = {'base': [{'samples': {'start_ms': 200}, 'errors': []} for _ in range(5)],
                 'candidate': [{'samples': {'start_ms': 2, 'switch_ms': 1}, 'errors': []} for _ in range(5)]}
+        runs['base'][0]['unsupported'] = ['sessions.directory']
         report = measure.compare(runs)
         self.assertIsNone(report['switch_ms']['speedup'])
         self.assertEqual(report['start_ms']['speedup'], 100)
