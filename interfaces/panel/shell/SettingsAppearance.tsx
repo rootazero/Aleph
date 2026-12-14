@@ -71,10 +71,14 @@ export function SettingsAppearance(props: {
     const value = appearance()[axis];
     return typeof value === "string" ? value : "custom";
   };
+  let lastFamily: string | undefined;
+  let lastSize: string | undefined;
   effect(() => {
-    family.set(appearance().fontFamily ?? "");
+    const current = appearance().fontFamily ?? "";
     const value = scale();
-    size.set(typeof value === "string" ? "" : String(value.custom));
+    const pixels = typeof value === "string" ? "" : String(value.custom);
+    if (lastFamily !== current) family.set(lastFamily = current);
+    if (lastSize !== pixels) size.set(lastSize = pixels);
   });
   return (
     <View class={gap()}>
@@ -218,10 +222,11 @@ export function AppearancePicker(props: {
     const a = props.prefs().appearance;
     const system = t("System", "系统");
     if (!target()) return platform.os === "web" ? t("This browser · Desktop only", "本浏览器 · 仅桌面") : t("Local preferences", "本机偏好");
-    if (desktop()) return `Desktop · ${step() === "palette" ? `${a.scheme} · ${a.light} / ${a.dark}`
-      : `${a.fontFamily ?? system} · ${(props.prefs().fontFactor ?? 1) * 100}% · 8–48 px (16 = 100%)`}`;
+    const source = platform.os === "web" ? t("This browser", "此浏览器") : t("Local preferences", "本机偏好");
+    if (desktop()) return `Desktop · ${source} · ${step() === "palette" ? `${a.scheme} · ${a.light} / ${a.dark}`
+      : `${a.fontFamily ? a.fontFamily + t(" (unverified)", "（未验证）") : system} · ${(props.prefs().fontFactor ?? 1) * 100}% · 8–48 px (16 = 100%)`}`;
     const tui = props.tui();
-    return `TUI · ${step() === "palette" ? tui?.theme : `${tui?.family ?? system} · ${tui?.size ?? system} · 8–48 px`} · ${t("Check terminal for results", "实际效果请查看终端")}`;
+    return `TUI · ${source} · ${step() === "palette" ? tui?.theme : `${tui?.family ?? system} · ${tui?.size ?? system} · 8–48 px`} · ${t("Check terminal for results", "实际效果请查看终端")}`;
   };
   effect(() => {
     input.set("");
