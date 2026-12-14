@@ -19,7 +19,8 @@ type Directory = {
   cwd?: string;
 };
 type Reply = Directory & { error?: string; suggestions?: string[]; confirmation?: string };
-type Action = { action: "inspect" | "reset" } | { action: "switch"; path: string }
+export type DirectoryChoice = { action: "reset" } | { action: "switch" | "check_create"; path: string };
+type Action = DirectoryChoice | { action: "inspect" }
   | { action: "create"; path: string; confirmation: string };
 type Correction = { message: string; suggestions?: string[]; target?: string; confirmation?: string; command?: string };
 
@@ -39,7 +40,9 @@ const errors: Record<string, [string, string]> = {
 export function createSessionDirectory(sdk: PanelSdk, session: () => string | null, draft: Signal<string>, chinese: () => boolean) {
   const snapshot = signal<Directory | null>(null);
   const correction = signal<Correction | null>(null);
-  const busy = signal(false);
+  const pendingRead = signal<number | null>(null);
+  const changing = signal(false);
+  const busy = computed(() => pendingRead() !== null || changing());
   const key = computed(session);
   let generation = 0;
   let minimumRevision = 0;
@@ -51,11 +54,12 @@ export function createSessionDirectory(sdk: PanelSdk, session: () => string | nu
     if (!session_key || !sdk.active() || (!background && busy())) return;
     const epoch = generation;
     const read = action.action === "inspect" ? ++lastRead : null;
-    const current = () => sdk.active() && epoch === generation && session_key === key();
-    if (!background) {
-      busy.set(true);
-      correction.set(null);
-    }
+    const current = () => sdk.active() && epoch === generation && session_key === key() &&
+      (read === null || read === pendingRead());
+    if (read === null) changing.set(true);
+    else pendingRead.set(read);
+    if (background) snapshot.set(null);
+    else correction.set(null);
     try {
       const revision = read === null ? snapshot()?.revision : undefined;
       if (read === null && (revision === undefined || revision < minimumRevision)) {
@@ -66,11 +70,11 @@ export function createSessionDirectory(sdk: PanelSdk, session: () => string | nu
       const reply = await sdk.invoke("sessions.directory", {
         session_key, ...action, ...(read === null ? { expected_revision: revision } : {}),
       }) as Reply;
-      if (!current() || (read !== null && read !== lastRead)) return;
+      if (!current()) return;
       if (!Number.isSafeInteger(reply?.revision) || !["default", "selected", "restricted", "unavailable"].includes(reply.state)) throw new Error();
       if (reply.revision < minimumRevision) return;
       minimumRevision = reply.revision;
-      if (read === null) ++lastRead;
+      if (read === null) pendingRead.set(null);
       snapshot.set({ revision: reply.revision, state: reply.state, cwd: reply.state === "restricted" ? undefined : reply.cwd });
       if (reply.state === "restricted") {
         correction.set(null);
@@ -82,11 +86,13 @@ export function createSessionDirectory(sdk: PanelSdk, session: () => string | nu
           target: "path" in action ? action.path : undefined, confirmation: reply.confirmation, command });
       } else if (command && draft() === command) draft.set("");
     } catch (error) {
-      if (!current() || (read !== null && read !== lastRead)) return;
-      if (background) snapshot.set(null);
+      if (!current()) return;
       correction.set({ message: error instanceof RpcError ? error.message : failed() });
     } finally {
-      if (current() && !background) busy.set(false);
+      if (current()) {
+        if (read === null) changing.set(false);
+        else pendingRead.set(null);
+      }
     }
   }
 
@@ -96,7 +102,8 @@ export function createSessionDirectory(sdk: PanelSdk, session: () => string | nu
     minimumRevision = 0;
     snapshot.set(null);
     correction.set(null);
-    busy.set(false);
+    pendingRead.set(null);
+    changing.set(false);
     if (active) void request({ action: "inspect" }, undefined, true);
   });
   cleanup(sdk.on("sessions.directory.changed", ({ data }) => {
