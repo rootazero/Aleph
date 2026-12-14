@@ -150,6 +150,20 @@ Only native Debian 13 was used, with an unprivileged test process and a loopback
 
 最终把隔离的 HOME 也放在短路径后，Debian 全量 **22150 / 2 / 46**，418.70 秒。只剩表中两个有失败的用例。Linux 映射的原回归 69 项各有一次通过记录。全量仍有失败，`check_core_regressions.py` 正确拒绝该日志。 / With a short isolated HOME, Debian finished at **22150 / 2 / 46** in 418.70 seconds. Only the two cases with failures in the table remained. The 69 mapped Linux regressions each had one passing record. The full-library gate correctly rejected the failed run.
 
+### Debian 文件内容回归复验 / Debian file content regression follow-up
+
+在 Debian 13.8 x86_64 的私有 tmpfs 目录中，用 Rust 1.99.1 离线编译最小测试夹具。夹具直接编译清单输入观察、缓存和 SSH 配置模块，并用最小适配器驱动清单缓存。所有配置和清单均为合成文件。传输前后核对归档和各文件的 SHA-256。 / A minimal Rust 1.99.1 harness ran offline in a private tmpfs directory on Debian 13.8 x86_64. It compiled the manifest observation, cache and SSH configuration modules directly and drove the cache with a minimal adapter. All manifests and configurations were synthetic. SHA-256 checks covered the transferred archives and their files.
+
+| 用例 / Case | `32662dc064ea` 通过 / Passed | 修复后通过 / Passed after fix |
+|---|---:|---:|
+| `an_in_place_rewrite_with_a_restored_mtime_invalidates_the_entry` | 0/20 | 20/20 |
+| `replacement_and_in_place_modification_invalidate_pinned_files` | 0/20 | 20/20 |
+| 清单和 SSH 的两项新增元数据碰撞测试 / Two new manifest and SSH metadata-collision tests | 各 0/1 · 0/1 each | 各 20/20 · 20/20 each |
+
+清单输入同时核对路径元数据和实际读取字节的 SHA-256。SSH 解析使用在固定的描述符上读取的字节快照，并在返回前复核同一描述符的字节及路径绑定。修复后夹具共通过 16 项。完整 Core、实际清单适配器和其他平台未在此复验。 / Manifest observations verify path metadata and the SHA-256 of bytes actually read. SSH resolution parses a snapshot read from a pinned descriptor and rechecks that descriptor's bytes and path binding before returning. All 16 harness tests passed. The full Core suite, production manifest adapters and other platforms were outside this replay.
+
+- 归档 SHA-256 / Archive SHA-256: 原版 / baseline `00dbeae868ed29e8177cad64ad2f80bd051c3c3d7eaf8a6004258c443bed1f7e`，修复 / fixed `bd877afc13d4ec796606881aea0c5356b4c895d5bd1cb5e95a4c2647d1753fe9`，基线负对照 / baseline with new tests `3ec0d6472e4b73d1606dbe9913a9e6e115df801166ebffd075ba8988b5aa1645`。
+
 ## 变更定位 / Change index
 
 | 范围 / Scope | 可复查提交 / Selected commits |
