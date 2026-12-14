@@ -31,6 +31,17 @@ def read_output(cursor, stdout="", *, status="running", lost=None, withheld=None
 
 
 class ShellMeasurementTests(unittest.TestCase):
+    def test_fixture_preserves_measurement_failure_and_reports_cleanup(self):
+        with patch.object(tempfile, 'TemporaryDirectory') as factory:
+            factory.return_value.cleanup.side_effect = PermissionError('busy')
+            with self.assertRaisesRegex(MeasurementError, 'first_read_tool') as caught:
+                with probe.fixture_directory(prefix='test-'):
+                    raise MeasurementError('first_read_tool')
+            self.assertIn('PermissionError', caught.exception.__notes__[0])
+            with self.assertRaises(PermissionError):
+                with probe.fixture_directory(prefix='test-'):
+                    pass
+
     def setUp(self):
         self.workload = Workload("staged", "qa-unit", "posix")
 

@@ -2,7 +2,7 @@
 
 import argparse
 import asyncio
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass
 import json
 import math
@@ -392,13 +392,31 @@ async def measure_inputs(gateways, count, warmups, evidence):
         item['input_ms'] = distribution([s['input_ms'] for s in item['samples'] if not s['warmup']])
 
 
+@contextmanager
+def fixture_directory(*, prefix):
+    """Keep the first measurement error when a Windows child still holds the cwd."""
+    directory = tempfile.TemporaryDirectory(prefix=prefix)
+    try:
+        yield directory.name
+    except BaseException as failure:
+        try:
+            directory.cleanup()
+        except OSError as cleanup:
+            note = f"Fixture cleanup also failed ({type(cleanup).__name__})"
+            failure.add_note(note)
+            print(note, file=sys.stderr)
+        raise
+    else:
+        directory.cleanup()
+
+
 async def capture_pair(args, evidence):
     async with AsyncExitStack() as stack:
         gateways = {}
         for side in ("base", "candidate"):
             server = getattr(args, side).resolve(strict=True)
             item = evidence[side] = {"samples": [], **build_evidence(server)}
-            root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=f"aleph-shell-{side}-"))).resolve()
+            root = Path(stack.enter_context(fixture_directory(prefix=f"aleph-shell-{side}-"))).resolve()
             if getattr(args, 'measure_input', False):
                 from gateway_shell_interaction import input_gateway
                 item.update(gateway_peak_rss_bytes=None, memory_error="input_gateway_pid_unavailable")
@@ -549,7 +567,7 @@ def baseline(args):
                              "sandbox_manifest_sha256": build["provider_manifest_sha256"],
                              "runner_sha256": sha256(Path(__file__))}
         phase = "gateway_run"
-        with tempfile.TemporaryDirectory(prefix="aleph-shell-baseline-") as directory:
+        with fixture_directory(prefix="aleph-shell-baseline-") as directory:
             asyncio.run(capture(server, Path(directory).resolve(), workloads, args.warmups, evidence))
         evidence["status"] = "complete"
     except MeasurementError as error:
@@ -576,7 +594,7 @@ async def capture_policy(server, evidence, *, gateway_only=False):
         async with AsyncExitStack() as stack:
             clients = {}
             for origin in (('gateway_panel',) if gateway_only else SHELL_ORIGINS):
-                root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="shell-policy-"))).resolve()
+                root = Path(stack.enter_context(fixture_directory(prefix="shell-policy-"))).resolve()
                 model = GitDialogueModel()
                 fixture = await stack.enter_async_context(await asyncio.start_server(model.handle, HOST, 0))
                 port = socket_port()
@@ -660,7 +678,7 @@ def gateway(args):
         if args.measure_input:
             evidence["measure_input"] = True
             evidence["invocation"].append("--measure-input")
-        with tempfile.TemporaryDirectory(prefix="aleph-shell-gateway-") as directory:
+        with fixture_directory(prefix="aleph-shell-gateway-") as directory:
             asyncio.run(capture_gateway(server, Path(directory).resolve(), evidence))
         evidence["status"] = "complete"
     except GatewayProbeError as error:
