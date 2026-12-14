@@ -237,6 +237,10 @@ Core 安全库（版本 22）按安装公钥指纹、请求人和用途登记操
 
 The Core store (schema 22) binds an installation key, requester and purpose to one operator. Enrollment and explicit revocation require an active Core administrator. Only the original operator can revoke a binding. Login also fixes the account and scopes. Enrollment, inspection and revocation use distinct signed actions. Revocation also identifies the exact binding generation. A challenge expires at 60 seconds. Revocation or a role or status change invalidates outstanding proofs. Core revalidates the operator and binding under live permissions before prompting, releasing authorization or publishing a result. Request cancellation propagates to local consent. An unverifiable outcome after release requires an independent check before any retry. The bundled host has no enrollment entry point. See [desktop authorization](DESKTOP_BRIDGE.md#shell-本机授权--native-shell-authorization).
 
+本机菜单沿用握手截止时间。Core 在展示前保存账户修订值，提交时复验。锁定、撤权或关机后，旧菜单不能重新授权。宿主必须持有原生界面隔离，直至系统确认界面关闭。缺少持有方时禁止访问设备密钥。
+
+The private menu keeps the handshake deadline. Core snapshots the account revision before display and checks it again at commit. Lock, retirement or shutdown must invalidate pending choices. A platform owner must retain isolation until the OS confirms dismissal. Without that owner, device key access is denied.
+
 **Location**: `src/config/types/policies/exec_tier.rs` (rules + the single
 precedence composition point), `src/tools/scoped/` (enforcement),
 `src/gateway/execution_engine/turn_permissions.rs` (per-turn resolution).

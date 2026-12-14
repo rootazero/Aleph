@@ -1,5 +1,7 @@
 # Controlled Shell and native authorization Implementation Plan
 
+2026-12-14 · [本机接线验证 / Local wiring verification](../runs/2026-12-14-shell-trusted-operator.md) · Unix 自有启动现复用受保护配对凭据和 Core 的显式选项。待完成同一运行期重新打开、正式平台隔离与系统执行器。三平台九格保持隐藏。 / Owned Unix launches now reuse protected pairing and explicit Core choices. Reopening, platform isolation and production executors remain outstanding. All nine combinations stay hidden.
+
 2026-12-14 · [续办验证 / Follow-up verification](../runs/2026-12-14-shell-authority-followup.md) · T3 已接通 Unix 进程创建确认、审批通知和回复写入复验。Windows 拒绝需要创建确认的作业。外部服务提交未验。T6–T8 仍缺正式宿主签发和系统执行。 / T3 now checks Unix process creation, approval notices and response writes. Windows refuses jobs requiring launch confirmation. Remote service commits remain unverified. T6–T8 still need production issuance and system execution.
 
 2026-12-14 · [首轮记录 / Initial run](../runs/2026-12-14-shell-authority-live.md) · T3 已加入逐帧复验、通道回执、会话变更和受保护的 Unix 提交。T6–T8 具备交接、安装和密钥读回契约，仍缺签署助手和生产执行。T9 仅有分项验收。 / T3 covers per-frame checks, channel receipts, session changes and guarded Unix submission. T6–T8 include handoff, installation and key readback contracts. Signed helpers and production execution remain open. T9 has partial evidence.
