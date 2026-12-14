@@ -124,21 +124,42 @@ fn malformed_fields_are_isolated_and_extensions_survive() {
 }
 
 #[test]
+fn lock_failure_preserves_existing_preferences() {
+    let home = tempfile::tempdir().unwrap();
+    let store = AppearanceStore::open(home.path().into());
+    store.commit(edit("/theme jade")).unwrap();
+    let path = home.path().join("appearance-v1.json");
+    let original = fs::read(&path).unwrap();
+    let lock = home.path().join("appearance-v1.lock");
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    assert!(store.commit(edit("/theme tide")).is_err());
+    assert_eq!(fs::read(&path).unwrap(), original);
+}
+
+#[test]
 fn watch_survives_atomic_replace() {
     let home = tempfile::tempdir().unwrap();
     let store = AppearanceStore::open(home.path().into());
     let (tx, rx) = mpsc::channel();
+    let reader = AppearanceStore::open(home.path().into());
     let _watch = store
         .watch(move || {
-            let _ = tx.send(());
+            if let Ok(snapshot) = reader.snapshot(None) {
+                let _ = tx.send(snapshot.revision);
+            }
         })
         .unwrap();
     for size in [17, 18] {
-        while rx.try_recv().is_ok() {}
-        store
+        let saved = store
             .commit(edit(&format!("/config font tui size {size}")))
             .unwrap();
-        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while rx
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            .unwrap()
+            < saved.revision
+        {}
         assert_eq!(store.snapshot(None).unwrap().tui.size.unwrap().get(), size);
     }
 }
