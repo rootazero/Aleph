@@ -825,20 +825,24 @@ impl HarnessRunner for AgentHarnessRunner {
             Err(FlowError::Cancelled) => crate::session::events::RunOutcome::Cancelled,
             Err(_) => crate::session::events::RunOutcome::Errored,
         };
-        if let Err(e) = self
-            .session_service
-            .emit_event(
-                &session_id,
-                SessionEvent::RunFinished {
-                    // rust-doctor-disable-next-line excessive-clone
-                    run_id: run_marker_id.clone(),
-                    outcome: run_outcome,
-                    at: crate::session::events::now_ms(),
-                },
-            )
-            .await
-        {
-            tracing::warn!(error = %e, "failed to emit RunFinished marker");
+        // A directory transition keeps the same user request open. The next
+        // phase records its own workspace before dispatching any more tools.
+        if run_result.is_err() || !crate::tools::directory_transition::ready() {
+            if let Err(e) = self
+                .session_service
+                .emit_event(
+                    &session_id,
+                    SessionEvent::RunFinished {
+                        // rust-doctor-disable-next-line excessive-clone
+                        run_id: run_marker_id.clone(),
+                        outcome: run_outcome,
+                        at: crate::session::events::now_ms(),
+                    },
+                )
+                .await
+            {
+                tracing::warn!(error = %e, "failed to emit RunFinished marker");
+            }
         }
 
         // Step 7: read final AssistantMessage text + count assistant turns.
