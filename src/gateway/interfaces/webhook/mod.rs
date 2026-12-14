@@ -39,7 +39,7 @@ pub mod config;
 #[cfg(test)]
 #[path = "../../../../crates/aleph-webhook-provider/src/message_ops.rs"]
 mod message_ops;
-#[cfg(not(test))]
+#[cfg(any(not(test), unix))]
 mod process;
 
 pub use config::WebhookChannelConfig;

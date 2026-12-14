@@ -8,28 +8,11 @@ pub(crate) async fn write_command(
     (command, mut ack): WriteCommand,
     writer: &mut (impl tokio::io::AsyncWrite + Unpin),
 ) -> std::io::Result<()> {
-    use tokio::io::AsyncWriteExt;
-    let mut submitted = false;
-    let progress = &mut submitted;
-    let result = match command
-        .run(&mut ack, |line| async move {
-            let bytes = line.as_bytes();
-            let first = writer.write(bytes).await?;
-            *progress = first != 0;
-            if first == 0 && !bytes.is_empty() {
-                return Err(std::io::ErrorKind::WriteZero.into());
-            }
-            writer.write_all(&bytes[first..]).await
-        })
-        .await
-    {
-        Outcome::Skipped => return Ok(()),
-        Outcome::Interrupted if !submitted => return Ok(()),
-        Outcome::Interrupted => Err(std::io::Error::other(
-            "interrupted write, delivery uncertain",
-        )),
-        Outcome::Finished(result) => result,
-    };
+    let result =
+        match write_frame(command.delivery, &mut ack, command.text.as_bytes(), writer).await {
+            Ok(false) => return Ok(()),
+            result => result.map(|_| ()),
+        };
     let _ = ack.send(
         result
             .as_ref()
@@ -37,6 +20,35 @@ pub(crate) async fn write_command(
             .map_err(|e| format!("write failed, delivery uncertain: {e}")),
     );
     result
+}
+
+/// False means no bytes were accepted and the next frame may reuse this stream.
+pub(crate) async fn write_frame<A>(
+    delivery: Option<LiveDelivery>,
+    ack: &mut oneshot::Sender<A>,
+    bytes: &[u8],
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+) -> std::io::Result<bool> {
+    use tokio::io::AsyncWriteExt;
+    let mut submitted = false;
+    let progress = &mut submitted;
+    match run_guarded(delivery, ack, || async move {
+        let first = writer.write(bytes).await?;
+        *progress = first != 0;
+        if first == 0 && !bytes.is_empty() {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        writer.write_all(&bytes[first..]).await
+    })
+    .await
+    {
+        Outcome::Skipped => Ok(false),
+        Outcome::Interrupted if !submitted => Ok(false),
+        Outcome::Interrupted => Err(std::io::Error::other(
+            "interrupted write, delivery uncertain",
+        )),
+        Outcome::Finished(result) => result.map(|_| true),
+    }
 }
 
 pub struct QueuedWrite {
@@ -67,30 +79,38 @@ impl QueuedWrite {
         ack: &mut oneshot::Sender<A>,
         write: impl FnOnce(String) -> F,
     ) -> Outcome<F::Output> {
-        let Some(delivery) = self.delivery else {
-            return Outcome::Finished(write(self.text).await);
-        };
-        let mut started = false;
-        let result = {
-            let mut pending = std::pin::pin!(delivery.run(async {
-                started = true;
-                write(self.text).await
-            }));
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = ack.closed() => break None,
-                    result = &mut pending => break result,
-                    // Role and policy changes need not wake a full socket.
-                    _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {}
-                }
+        run_guarded(self.delivery, ack, || write(self.text)).await
+    }
+}
+
+async fn run_guarded<A, F: Future>(
+    delivery: Option<LiveDelivery>,
+    ack: &mut oneshot::Sender<A>,
+    write: impl FnOnce() -> F,
+) -> Outcome<F::Output> {
+    let Some(delivery) = delivery else {
+        return Outcome::Finished(write().await);
+    };
+    let mut started = false;
+    let result = {
+        let mut pending = std::pin::pin!(delivery.run(async {
+            started = true;
+            write().await
+        }));
+        loop {
+            tokio::select! {
+                biased;
+                _ = ack.closed() => break None,
+                result = &mut pending => break result,
+                // Role and policy changes need not wake a full socket.
+                _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {}
             }
-        };
-        match result {
-            Some(value) => Outcome::Finished(value),
-            None if started => Outcome::Interrupted,
-            None => Outcome::Skipped,
         }
+    };
+    match result {
+        Some(value) => Outcome::Finished(value),
+        None if started => Outcome::Interrupted,
+        None => Outcome::Skipped,
     }
 }
 
@@ -157,6 +177,35 @@ mod tests {
             reply.await.unwrap().unwrap();
             assert_eq!(peer.read_u8().await.unwrap(), b'b');
         }
+    }
+
+    #[tokio::test]
+    async fn shell_queue_skips_cancelled_binary_frames_without_losing_the_next_reply() {
+        use tokio::io::AsyncReadExt;
+        let source = Arc::new(Source(AtomicBool::new(true)));
+        let delivery = LiveDelivery::new(source.clone());
+        let (mut writer, mut peer) = tokio::io::duplex(64);
+        for cancel in [true, false] {
+            let queued = delivery.run(async { current_delivery() }).await.unwrap();
+            let (mut ack, reply) = oneshot::channel::<()>();
+            if cancel {
+                drop(reply);
+            } else {
+                source.0.store(false, SeqCst);
+            }
+            assert!(!write_frame(queued, &mut ack, &[0, 1, 0xff], &mut writer)
+                .await
+                .unwrap());
+        }
+        let (mut ack, reply) = oneshot::channel::<()>();
+        drop(reply);
+        assert!(write_frame(None, &mut ack, &[0, 1, 0xfe], &mut writer)
+            .await
+            .unwrap());
+        drop(writer);
+        let mut bytes = Vec::new();
+        peer.read_to_end(&mut bytes).await.unwrap();
+        assert_eq!(bytes, [0, 1, 0xfe]);
     }
 
     #[tokio::test]
