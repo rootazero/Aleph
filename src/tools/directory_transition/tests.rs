@@ -59,7 +59,7 @@ async fn directory_transition_is_bound_to_user_session_call_path_and_written_res
     let seen = commits.clone();
     let turn = DirectoryTurn::new(
         "session".into(),
-        "switch to /B then write".into(),
+        "switch to `/B` then write".into(),
         move |path| async move {
             assert_eq!(path, "/B");
             seen.fetch_add(1, Ordering::SeqCst);
@@ -145,12 +145,17 @@ async fn directory_transition_denial_cancellation_conflict_and_budget_never_resu
 
 #[test]
 fn directory_transition_only_whole_absolute_paths_count_as_user_evidence() {
-    assert!(explicit_path("switch to /B then write", "/B"));
+    assert!(explicit_path("switch to `/B` then write", "/B"));
+    assert!(explicit_path(
+        "switch to /tmp/Project Alpha",
+        "/tmp/Project Alpha"
+    ));
     assert!(explicit_path(
         "切换到 ‘/tmp/新 项目’，再继续",
         "/tmp/新 项目"
     ));
     for (input, path) in [
+        ("switch to /tmp/Project Alpha", "/tmp/Project"),
         ("/B/private", "/B"),
         ("/A/B", "/B"),
         ("/B-more", "/B"),
