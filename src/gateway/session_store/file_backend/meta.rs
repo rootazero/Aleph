@@ -53,7 +53,22 @@ use crate::gateway::session_store::error::SessionStoreError;
 use crate::gateway::session_store::types::SessionMetadata;
 use crate::sync_primitives::KeyedAsyncLocks;
 
-pub(super) type SessionSlot = Option<Arc<serde_json::Value>>;
+#[derive(Debug)]
+pub(super) struct SessionAuthority {
+    facts: serde_json::Value,
+    current: tokio::sync::RwLock<bool>,
+}
+
+pub(super) type SessionSlot = Option<Arc<SessionAuthority>>;
+
+// Transcript writes share the metadata mutex. Only an authority change needs
+// to wait for a synchronous Panel submission, before starting the rename.
+async fn retire(slot: &mut SessionSlot) {
+    if let Some(authority) = slot.as_ref() {
+        *authority.current.write().await = false;
+    }
+    *slot = None;
+}
 type Permit = tokio::sync::OwnedMutexGuard<SessionSlot>;
 
 /// Pin the same slot used by metadata writers. A later restoration of equal
@@ -61,14 +76,17 @@ type Permit = tokio::sync::OwnedMutexGuard<SessionSlot>;
 #[doc(hidden)]
 pub struct ChannelShellSession {
     slot: Arc<tokio::sync::Mutex<SessionSlot>>,
-    original: Arc<serde_json::Value>,
+    original: Arc<SessionAuthority>,
     owner: Option<String>,
     scope: Option<String>,
 }
 
 impl ChannelShellSession {
     pub(crate) fn try_pin_for_panel(&self, user: &str) -> Option<impl Sized + '_> {
-        let session = self.try_pin()?;
+        let session = self.original.current.try_read().ok()?;
+        if !*session {
+            return None;
+        }
         let membership = match self.scope.as_deref().and_then(crate::scope::ScopeId::parse) {
             Some(crate::scope::ScopeId::Project(id)) => {
                 Some(crate::projects::roster::try_pin_member(&id, user)?)
@@ -145,8 +163,15 @@ impl MetaLocks {
             return None;
         }
         let facts = shell_scope(&meta)?;
-        if permit.as_deref() != Some(&facts) {
-            *permit = Some(Arc::new(facts));
+        if permit
+            .as_ref()
+            .is_none_or(|original| original.facts != facts)
+        {
+            retire(&mut permit).await;
+            *permit = Some(Arc::new(SessionAuthority {
+                facts,
+                current: tokio::sync::RwLock::new(true),
+            }));
         }
         let original = permit.as_ref()?.clone();
         let session = ChannelShellSession {
@@ -161,7 +186,7 @@ impl MetaLocks {
     /// Invalidate even if the removal future is cancelled during a filesystem operation.
     pub(super) async fn acquire_for_removal(&self, key: &str) -> Permit {
         let mut permit = self.slot(key).lock_owned().await;
-        *permit = None;
+        retire(&mut permit).await;
         permit
     }
 
@@ -358,11 +383,11 @@ async fn write(
     // The blocking rename may complete after its caller is cancelled. Retire
     // the old observation first. Never restore it on an ambiguous write.
     if let Some(original) = permit.as_ref().as_deref() {
-        if shell_scope(meta).as_ref() != Some(original) {
+        if shell_scope(meta).as_ref() != Some(&original.facts) {
             let exclusive = Arc::get_mut(permit).ok_or_else(|| {
                 SessionStoreError::DatabaseError("previous metadata write still running".into())
             })?;
-            **exclusive = None;
+            retire(exclusive).await;
         }
     }
     crate::utils::atomic_write::atomic_write_bytes_with_rename_guard(
@@ -440,6 +465,46 @@ mod tests {
         drop(guard);
 
         assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn shell_policy_panel_session_survives_transcript_writes_but_not_revocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("metadata.json");
+        let locks = MetaLocks::new();
+        let mut original = meta_with_title("one");
+        original.owner_user_id = Some("u-owner".into());
+        original.scope_id = Some("personal:u-owner".into());
+        let key = &original.key;
+        let mut initial = locks.lock(key, path.clone()).await.unwrap();
+        initial.insert(original.clone());
+        initial.commit().await.unwrap();
+        let (_, live) = locks.channel_session(key, path.clone()).await.unwrap();
+        assert!(live.try_pin_for_panel("u-other").is_none());
+        assert!(live.try_pin_for_panel("u-owner").is_some());
+        let mut writer = locks.lock(key, path.clone()).await.unwrap();
+        writer.existing_mut().unwrap().message_count += 1;
+        assert!(live.try_pin_for_panel("u-owner").is_some());
+        writer.write_back().await.unwrap();
+        writer.existing_mut().unwrap().owner_user_id = Some("u-other".into());
+        let submission = live.try_pin_for_panel("u-owner").unwrap();
+        {
+            let mut commit = std::pin::pin!(writer.write_back());
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(15), &mut commit)
+                    .await
+                    .is_err()
+            );
+            drop(submission);
+            commit.await.unwrap();
+        }
+        assert!(live.try_pin_for_panel("u-owner").is_none());
+        writer.insert(original.clone());
+        writer.commit().await.unwrap();
+        assert!(live.try_pin_for_panel("u-owner").is_none());
+        let (_, next) = locks.channel_session(key, path).await.unwrap();
+        drop(locks.acquire_for_removal(key).await);
+        assert!(next.try_pin_for_panel("u-owner").is_none());
     }
 
     #[tokio::test]
