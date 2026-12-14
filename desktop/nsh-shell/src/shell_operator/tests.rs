@@ -351,4 +351,11 @@ fn protected_store_recovery_requires_a_new_explicit_exchange() {
     owner.cancel();
     assert!(retry.take_reopen().is_none());
     assert!(NativeEnrollmentSelection::after_ready(Err(IdentityError::InvalidProof)).is_err());
+    assert!(NativeEnrollmentSelection::after_ready(Err(IdentityError::Retired)).is_err());
+    let unlock = NativeEnrollmentSelection::check_unlock;
+    assert_eq!(unlock(false, Instant::now()), Err(IdentityError::Retired));
+    let expired =
+        NativeEnrollmentSelection::after_ready(unlock(true, Instant::now()).map(|_| vec![]))
+            .expect("a late unlock permits only a new exchange");
+    assert!(expired[0].take(true).is_none());
 }

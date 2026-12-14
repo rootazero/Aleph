@@ -132,6 +132,20 @@ impl NativeEnrollmentSelection {
         test,
         all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos"))
     ))]
+    pub(crate) fn check_unlock(active: bool, deadline: Instant) -> Result<(), IdentityError> {
+        if !active {
+            return Err(IdentityError::Retired);
+        }
+        if Instant::now() >= deadline {
+            return Err(IdentityError::AccountUnverified);
+        }
+        Ok(())
+    }
+
+    #[cfg(any(
+        test,
+        all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos"))
+    ))]
     pub(crate) fn after_ready(
         menu: Result<Vec<Self>, IdentityError>,
     ) -> Result<Vec<Self>, IdentityError> {
