@@ -105,11 +105,15 @@ impl NativeEnrollmentSelection {
         Some(move || permit.run(intent))
     }
 
-    fn can_report(&self) -> bool {
-        !self.view_closed.is_cancelled()
+    fn can_report(&self, visible: bool) -> bool {
+        visible && !self.view_closed.is_cancelled()
     }
 
-    fn item(&self, refresh: impl Fn() + Clone + 'static) -> Option<MenuItem> {
+    fn item(
+        &self,
+        refresh: impl Fn() + Clone + 'static,
+        visible: impl Fn() -> bool + Clone + 'static,
+    ) -> Option<MenuItem> {
         if !self
             .permit
             .lock()
@@ -128,10 +132,11 @@ impl NativeEnrollmentSelection {
             refresh();
             let selection = selection.clone();
             let action = selection.review.action;
+            let visible = visible.clone();
             let result = blocking(permit);
             spawn(async move {
                 let outcome = result.await;
-                if !selection.can_report() {
+                if !selection.can_report(visible()) {
                     return;
                 }
                 let message = match outcome {
@@ -195,10 +200,11 @@ impl NativeEnrollmentSelection {
 pub(crate) fn menu(
     selections: &[NativeEnrollmentSelection],
     refresh: impl Fn() + Clone + 'static,
+    visible: impl Fn() -> bool + Clone + 'static,
 ) -> Option<MenuItem> {
     let items: Vec<_> = selections
         .iter()
-        .filter_map(|selection| selection.item(refresh.clone()))
+        .filter_map(|selection| selection.item(refresh.clone(), visible.clone()))
         .collect();
     (!items.is_empty()).then(|| MenuItem::submenu("Shell Authority", items))
 }
