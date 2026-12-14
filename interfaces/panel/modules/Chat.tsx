@@ -308,7 +308,8 @@ export function Chat(props: {
     return scope && scope.key === sessionKey() ? scope.id : null;
   };
   const projectConversation = () => roomProjectId() !== null || activeProjectId() !== null;
-  const clarification = useClarification(sdk, sessionKey);
+  const appearanceReceipt = signal<string | null>(null);
+  const clarification = useClarification(sdk, sessionKey, props.chinese, result => appearanceReceipt.set(result));
   model.reset(sessionKey() ?? "");
   const keys = signal<string[]>([]);
   const visibleKeys = signal<string[]>([]);
@@ -1336,7 +1337,7 @@ export function Chat(props: {
   const canForceInsert = () => canQueue() && (hasFollowUpDraft() || queuedFollowUps().some((entry) => entry.owned));
 
   let draftRevision = 0;
-  effect(() => { draft(); ++draftRevision; });
+  effect(() => { draft(); sessionKey(); ++draftRevision; appearanceReceipt.set(null); });
   let recoveryDraftRevision = 0;
   effect(() => { draft(); attachments.files(); team(); ++recoveryDraftRevision; });
   const canRecoverDraft = () => historyReady() && !waitingForAdmission() && !team() && !composing &&
@@ -1681,7 +1682,8 @@ export function Chat(props: {
       const revision = draftRevision;
       const result = await appearance;
       if (sdk.active() && epoch === conversationEpoch && revision === draftRevision) {
-        batch(() => { draft.set(""); notice.set(result); });
+        draft.set("");
+        appearanceReceipt.set(result);
       }
       return;
     }
@@ -1751,6 +1753,7 @@ export function Chat(props: {
 
   const desktop = () => props.desktop !== undefined && horizontalSizeClass() !== "compact";
   const wideComposer = () => horizontalSizeClass() !== "compact" && (props.desktop !== undefined || platform.os === "web");
+  const enlargedCompact = () => !wideComposer() && props.fontFactor() > 1;
   const showCommands = () => desktop() && !fullscreen() && !sending()
     && draft().trimStart().startsWith("/") && !isAppearanceCommand(draft()) && draft() !== dismissedCommandDraft();
   const chinese = props.chinese;
@@ -2012,8 +2015,8 @@ export function Chat(props: {
       <WorkbenchIcon name="forceInsert" color="foreground" />
     </PanelAction>
   </If>;
-  const sendButton = () => <If when={activeRun()} else={
-    <If when={!hasQueuedWork()}>
+  const sendButton = () => <If when={activeRun() && !localCommand()} else={
+    <If when={localCommand() || !hasQueuedWork()}>
       <PanelAction tone="primary" icon={desktop()} class={desktop() ? "rounded-full" : "px-4"}
         disabled={!localCommand() && (!canSubmit() || (!draft().trim() && !attachments.files().some((file) => "capture" in file)))}
         onPress={() => void send()}
@@ -2342,6 +2345,7 @@ export function Chat(props: {
         <If when={limited()}><PanelStatus message="Some earlier tool details are unavailable." /></If>
         <If when={haltLabel()}>{(label) => <PanelStatus message={"Run ended: " + label()} />}</If>
         <If when={notice()}>{(text) => <PanelStatus error message={text()} />}</If>
+        <If when={appearanceReceipt()}>{(text) => <PanelStatus message={text()} />}</If>
         <If when={fullscreen() ? null : turnRoute()}>{(route) =>
           <PanelStatus message={modeRouteLabel(route(), !!activeRun(), chinese())} />
         }</If>
@@ -2434,9 +2438,9 @@ export function Chat(props: {
         </If>
         {/* Keep the composer mounted across card and compact layouts so focus and composition survive resizing. */}
         <View class={fullscreen() ? "hidden" : wideComposer()
-          ? `${panelCard()} gap-1.5 px-3 py-2` : "flex-row items-end gap-2"}>
-          <If when={!wideComposer()}>{companion}</If>
-          <If when={!wideComposer()}>{attach}</If>
+          ? `${panelCard()} gap-1.5 px-3 py-2` : enlargedCompact() ? "gap-1" : "flex-row items-end gap-2"}>
+          <If when={!wideComposer() && !enlargedCompact()}>{companion}</If>
+          <If when={!wideComposer() && !enlargedCompact()}>{attach}</If>
           <If when={showCommands()}>
             <ChatCommands sdk={sdk} draft={draft} load={commands}
               chinese={chinese} modeIds={() => modeCatalog()?.ids ?? []}
@@ -2471,9 +2475,10 @@ export function Chat(props: {
             accessibilityLabel={chinese() ? "消息" : "Message"}
             autoFocus
             appearance={wideComposer() ? "plain" : undefined}
-            class={wideComposer() ? "min-h-9 px-1 py-1.5" : "flex-1"}
+            class={wideComposer() ? "min-h-9 px-1 py-1.5" : enlargedCompact() ? "min-h-10" : "flex-1"}
           />
-          <If when={wideComposer()} else={<View class="flex-row items-center gap-1">
+          <If when={wideComposer()} else={<View class="flex-row flex-wrap items-center gap-1">
+            <If when={enlargedCompact()}>{companion}{attach}</If>
             {conversationActions()}
             {submitFollowUp()}
             {voice()}

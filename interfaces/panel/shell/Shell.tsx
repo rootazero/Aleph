@@ -2,7 +2,7 @@
 // module or Settings on the right), connection, the capability snapshot, the
 // user's layout and personal preferences. Layout, projection and preference
 // rules live in the Rust `aleph/panel` module.
-import { batch, cleanup, colorScheme, computed, effect, horizontalSizeClass, host, lifecycle, locale, platform, signal, Storage, Text, View, type JSX, type Signal, type ViewRef } from "nsh";
+import { batch, cleanup, colorScheme, computed, effect, fontScale, horizontalSizeClass, host, lifecycle, locale, platform, signal, Storage, Text, View, type JSX, type Signal, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
@@ -1159,7 +1159,7 @@ export function Shell() {
                           appearance={() => prefs()?.appearance} diffViewMode={() => prefs()?.diffViewMode ?? "auto"}
                           workspaceWidth={() => prefs()?.workspaceWidth ?? null} changeWorkspaceWidth={changeWorkspaceWidth}
                           typingSpeed={typingSpeed} registerFilterFocus={moduleFilter}
-                          fontFactor={() => prefs()?.fontFactor ?? 1} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
+                          fontFactor={() => prefs()?.fontFactor ?? fontScale()} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
                           navigateAgent={platform.os === "web" && host.available() ? navigateWeb : undefined}
                           desktopChat={NATIVE_DESKTOP ? desktopChatControls : undefined}
                           chatAvailable={() => {

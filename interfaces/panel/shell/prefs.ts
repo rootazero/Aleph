@@ -109,12 +109,15 @@ export const DENSITY_CLASSES: Record<Density, { row: string; gap: string }> = {
   spacious: { row: "px-3 py-2", gap: "gap-2" },
 };
 
-/** The stored preferences text, or `null` when there is none or it cannot be read. */
-export async function loadStored(): Promise<string | null> {
+/** Absence is safe to migrate. A failed read must not seed defaults. */
+export async function loadStored(): Promise<string | null | undefined> {
   try {
     const stored = await Storage.getItem(PREFS_KEY);
     if (stored != null || platform.os !== "web" || !host.available()) return stored ?? null;
-    const legacy = await host.call("aleph.legacyBrowserPrefs", null);
+    const legacy = await host.call("aleph.legacyBrowserPrefs", null).catch(error => {
+      if (String(error).includes('handles no "aleph.legacyBrowserPrefs"')) return null;
+      throw error;
+    });
     if (!legacy || typeof legacy !== "object" || !Object.values(legacy).some((value) => typeof value === "string")) {
       return null;
     }
@@ -125,7 +128,7 @@ export async function loadStored(): Promise<string | null> {
     await persistPrefs(imported);
     return imported;
   } catch {
-    return null;
+    return undefined;
   }
 }
 
@@ -160,7 +163,8 @@ export type FontResult = {
 
 /** A host reply describes rendering, independently of whether the edit was saved. */
 export async function applyPrefs(prefs: Prefs): Promise<FontResult> {
-  const { fontFamily: family, fontSize: points } = prefs.appearance;
+  const family = prefs.appearance.fontFamily;
+  const points = prefs.appearance.fontSize;
   // Native hosts check the face before applying a token override. On the web
   // the theme itself supplies the face to NSH's text measurement engine.
   if (family && platform.os !== "web") {
@@ -175,7 +179,10 @@ export async function applyPrefs(prefs: Prefs): Promise<FontResult> {
   try {
     const factor = prefs.fontFactor;
     const request = { factor, family: family ?? null, points: points ?? null };
-    const result = await host.call("aleph.fontScale", request) as FontResult | null;
+    const result = await host.call("aleph.fontScale", request).catch(error => {
+      if (!family && !points && String(error).includes("font scale must be a number")) return null;
+      throw error;
+    }) as FontResult | null;
     if (result && typeof result.size === "string") return result;
     if (family || points) return unsupported;
     // Hosts supporting only the original numeric scale protocol.

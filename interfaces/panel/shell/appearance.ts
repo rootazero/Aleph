@@ -40,6 +40,7 @@ export function appearanceController(native: boolean, current: () => Prefs | nul
   let saved = true;
   let nativeStore = false;
   let nativeError = "";
+  let preserveLegacy = false;
   let pending: Promise<unknown> = Promise.resolve();
   cleanup(() => { disposed = true; });
 
@@ -52,6 +53,7 @@ export function appearanceController(native: boolean, current: () => Prefs | nul
     if (result.factor !== next.fontFactor) show({ ...next, fontFactor: result.factor });
   }
   function save(stored: string) {
+    if (preserveLegacy) return Promise.resolve(false);
     return persistPrefs(nativeStore ? localPrefs(stored) : stored).then(ok => {
       if (!disposed) { saved = ok; failed(!ok); }
       return ok;
@@ -84,10 +86,18 @@ export function appearanceController(native: boolean, current: () => Prefs | nul
   }
   const ready = loadStored().then(async stored => {
     if (disposed) return;
-    const loaded = readPrefs(stored);
+    const loaded = readPrefs(stored ?? null);
+    preserveLegacy = stored === undefined || loaded.repair === "unknown_version";
+    if (preserveLegacy) {
+      saved = false;
+      failed(true);
+      report(t("Could not read preferences. Restore them and reopen the Panel.", "无法读取偏好，请恢复数据后重新打开面板。"));
+    }
     if (native && host.available()) {
       try {
-        const snapshot = await call({ op: "import", appearance: loaded.appearance });
+        if (loaded.repair === "corrupt") preserveLegacy = true;
+        const snapshot = await call(preserveLegacy ? { op: "read", target: "desktop" }
+          : { op: "import", appearance: loaded.appearance });
         if (disposed) return;
         nativeStore = true;
         await accept(snapshot, loaded);
@@ -99,9 +109,12 @@ export function appearanceController(native: boolean, current: () => Prefs | nul
         nativeError = String(e);
         // Old and test hosts may lack the new handler. A real storage error
         // keeps the original data for recovery, and is visible to the user.
-        if (!/unknown|unhandled|no handler|not registered|not implemented|not found/i.test(nativeError)) {
+        if (!nativeError.includes('handles no "aleph.appearance"')) {
           failed(true); report(nativeError);
-        } else nativeError = "";
+        } else {
+          nativeError = "";
+          if (loaded.repair === "corrupt") preserveLegacy = false;
+        }
       }
     }
     await present(loaded);
