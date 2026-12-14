@@ -16,13 +16,13 @@ impl EnrollmentLaunch {
     pub(super) fn start(
         endpoint: Option<&Path>,
         authorization: alephcore::gateway::security::GatewayAuthorization,
+        retired: CancellationToken,
     ) -> Option<Self> {
         let endpoint = endpoint?.to_owned();
         if !endpoint.is_absolute() {
             return None;
         }
         let deadline = Instant::now() + ENROLLMENT_TIMEOUT;
-        let retired = CancellationToken::new();
         let lifetime = retired.clone().drop_guard();
         let task = tokio::spawn(async move {
             let stream = tokio::select! {
