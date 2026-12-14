@@ -177,7 +177,12 @@ impl LocalService {
         any(target_os = "linux", target_os = "macos")
     ))]
     pub(crate) async fn watch_launch(&self, owner: tokio_util::sync::CancellationToken) {
-        while self.owns_child() {
+        while self
+            .running
+            .0
+            .try_lock()
+            .map_or(true, |starting| *starting || self.owns_child())
+        {
             tokio::select! {
                 _ = owner.cancelled() => return,
                 _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
@@ -400,6 +405,26 @@ mod tests {
             .await
             .expect("dead child left an idle menu");
         assert!(owner.is_cancelled());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_pending_readiness_check_does_not_retire_the_live_launch() {
+        let (service, finish, _) = gated(Ok(true));
+        let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let owned = ready.clone();
+        let service = service.with_ownership(move || owned.load(Ordering::Acquire));
+        service.start();
+        let owner = tokio_util::sync::CancellationToken::new();
+        let observation = service.watch_launch(owner.clone());
+        tokio::pin!(observation);
+        let during = tokio::time::timeout(Duration::from_millis(30), &mut observation).await;
+        ready.store(true, Ordering::Release);
+        finish.send(()).unwrap();
+        assert_eq!(settled(&service), ServerPhase::Ready);
+        assert!(during.is_err() && !owner.is_cancelled());
+        owner.cancel();
+        observation.await;
     }
 
     #[test]

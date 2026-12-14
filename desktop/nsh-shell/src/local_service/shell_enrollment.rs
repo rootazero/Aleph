@@ -54,7 +54,7 @@ impl EnrollmentLaunch {
         std::thread::Builder::new()
             .name("aleph-shell-enrollment".into())
             .spawn(move || {
-                if let Ok(group) = self.exchange(child, retired, deadline, None) {
+                if let Ok(group) = Arc::new(self).exchange(child, retired, deadline, None) {
                     let _ = menu.try_send(group);
                 }
             })
@@ -63,7 +63,7 @@ impl EnrollmentLaunch {
     }
 
     fn exchange(
-        self,
+        self: Arc<Self>,
         child: u32,
         owner: CancellationToken,
         deadline: Instant,
@@ -105,9 +105,9 @@ impl EnrollmentLaunch {
         let mut group = NativeEnrollmentSelection::from_menu(offer);
         let first = group.first_mut().ok_or(IdentityError::InvalidProof)?;
         first.allow_reopen(owner.clone(), move |attempt| {
-            self.exchange(
+            self.clone().exchange(
                 child,
-                owner,
+                owner.clone(),
                 Instant::now() + ENROLLMENT_TIMEOUT,
                 Some(attempt),
             )
