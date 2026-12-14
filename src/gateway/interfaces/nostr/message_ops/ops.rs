@@ -105,6 +105,8 @@ impl NostrMessageOps {
         let initial_backoff = Duration::from_secs(1);
         let max_backoff = Duration::from_secs(60);
         let mut backoff = initial_backoff;
+        // Only the unsubmitted queue head survives a relay reconnect.
+        let mut held = None;
 
         let sub_id = format!("aleph-{}", own_pubkey.get(..8).unwrap_or(&own_pubkey));
 
@@ -163,7 +165,6 @@ impl NostrMessageOps {
 
             // Dropping a connection fails all of its unconfirmed attempts.
             let mut pending: PendingWaiters = std::collections::HashMap::new();
-            let mut held = None;
             let mut expiry_tick = tokio::time::interval(Duration::from_secs(1));
 
             // Inner message loop
@@ -346,17 +347,17 @@ impl NostrMessageOps {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::event::global_bus::{DeliveryGuard, LiveDelivery};
+    use crate::gateway::interfaces::queued_write::QueuedWrite;
+    struct Allowed;
+    impl DeliveryGuard for Allowed {
+        fn submit(&self, write: Box<dyn FnOnce() + '_>) {
+            write()
+        }
+    }
 
     #[tokio::test]
     async fn shell_queue_keeps_a_relay_ack_live_before_a_guarded_frame() {
-        use crate::event::global_bus::{DeliveryGuard, LiveDelivery};
-        use crate::gateway::interfaces::queued_write::QueuedWrite;
-        struct Allowed;
-        impl DeliveryGuard for Allowed {
-            fn submit(&self, write: Box<dyn FnOnce() + '_>) {
-                write()
-            }
-        }
         let (tx, mut rx) = tokio::sync::mpsc::channel(2);
         let mut held = None;
         for cancel in [true, false] {
@@ -404,6 +405,88 @@ mod tests {
                 "ordinary"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn shell_queue_reconnect_keeps_only_the_unsubmitted_relay_head() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio::sync::{mpsc, oneshot, watch};
+        use tokio_tungstenite::tungstenite::Message;
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let config = super::super::super::config::NostrConfig {
+                relays: vec![format!("ws://{}", listener.local_addr().unwrap())],
+                ..Default::default()
+            };
+            let (tx, rx) = mpsc::channel(1);
+            let (stop, stopped) = watch::channel(false);
+            let task = tokio::spawn(NostrMessageOps::run_relay_loop(
+                config,
+                "test".into(),
+                ChannelId::new("nostr"),
+                tokio::sync::broadcast::channel(1).0.into(),
+                rx,
+                stopped,
+            ));
+            let connect = || async {
+                let mut ws = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
+                    .await
+                    .unwrap();
+                assert!(ws
+                    .next()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .to_text()
+                    .unwrap()
+                    .contains("REQ"));
+                ws
+            };
+            let mut first = connect().await;
+            let (result, submitted) = oneshot::channel();
+            tx.send(PublishCommand {
+                event_id: "A".into(),
+                raw: QueuedWrite::new("A".into()),
+                result,
+            })
+            .await
+            .unwrap();
+            assert_eq!(first.next().await.unwrap().unwrap().to_text().unwrap(), "A");
+            let (result, mut waiting) = oneshot::channel();
+            let raw = LiveDelivery::new(std::sync::Arc::new(Allowed))
+                .run(async { QueuedWrite::new("B".into()) })
+                .await
+                .unwrap();
+            tx.send(PublishCommand {
+                event_id: "B".into(),
+                raw,
+                result,
+            })
+            .await
+            .unwrap();
+            // A free slot proves the relay took B out of the capacity-one queue.
+            drop(tx.reserve().await.unwrap());
+            first.close(None).await.unwrap();
+            assert!(submitted.await.unwrap().is_err());
+            let mut second = connect().await;
+            assert!(matches!(
+                waiting.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ));
+            assert_eq!(
+                second.next().await.unwrap().unwrap().to_text().unwrap(),
+                "B"
+            );
+            second
+                .send(Message::Text(r#"["OK","B",true,""]"#.into()))
+                .await
+                .unwrap();
+            waiting.await.unwrap().unwrap();
+            stop.send(true).unwrap();
+            task.await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 
     /// A dropped relay connection must fail the pending publish attempts
