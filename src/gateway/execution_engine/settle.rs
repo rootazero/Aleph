@@ -185,7 +185,11 @@ mod tests {
         let settled = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 let row = store.get_metadata(&key).await.unwrap().unwrap();
-                if row.topic.is_some() {
+                if row
+                    .identity_meta
+                    .as_ref()
+                    .is_some_and(|meta| meta.custom.contains_key("topic"))
+                {
                     break row;
                 }
                 tokio::task::yield_now().await;
