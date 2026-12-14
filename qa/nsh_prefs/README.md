@@ -1,5 +1,9 @@
 # Two-column shell and preferences receipt / 两栏外壳与个人偏好回执
 
+在 Windows 上用 `console_font.py` 验证控制台字体回读与恢复，再运行 `appearance.py --mode verify` 并提供 `--tui` 和 `--host-outcomes`。它并行检查原生 Remote 和 Gateway Web，分别用 `baseline` 与 `bench` 模式串行采样。每次指定新的输出目录。详见[独立外观实测](../../docs/superpowers/runs/2026-12-14-independent-appearance.md)。
+
+On Windows, use `console_font.py` for console readback and restoration, then run `appearance.py --mode verify` with `--tui` and `--host-outcomes` for simultaneous native Remote and Gateway Web checks. Use `baseline` and `bench` for serial measurements with a fresh output directory per run. See the [independent appearance replay](../../docs/superpowers/runs/2026-12-14-independent-appearance.md).
+
 Run `settings_routes.py --models --samples 10` with packaged Web assets and the macOS NSH shell to measure route opens and persisted saves. The Providers workload edits the base URL in both revisions. Use `--model-effects` for model provider mutations and `--effects` for the full Web replay, including policy and role checks. / 使用打包 Web 产物和 macOS NSH Shell 运行 `settings_routes.py --models --samples 10`，测量设置页打开与持久化保存。前后两版均编辑 Providers 的 Base URL。使用 `--model-effects` 回放模型提供商写入，使用 `--effects` 回放完整 Web 流程，包括策略和角色检查。 [Providers 验收 / Providers verification](../../docs/superpowers/runs/2026-12-07-nsh-settings-provider-verification.md)
 
 For the four restored Settings pages, run `windows-settings.py` against Windows Remote or the packaged Chrome Panel. The runbook includes paired navigation samples, feature checks, and commands. / 四个恢复后的设置页用 `windows-settings.py` 在 Windows Remote 或打包 Chrome Panel 复测。验收记录包含成对导航样本、功能检查和命令。[运行记录 / Runbook](../../docs/superpowers/runs/2026-12-05-nsh-panel-settings-restoration-verification.md)

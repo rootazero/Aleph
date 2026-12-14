@@ -8,15 +8,21 @@ Amber (琥珀) is the default. Tide (潮汐), Jade (竹影), Iris (鸢尾) and P
 - `/theme jade`: select and remember the choice through the same local picker. / 通过同一本地选择器选择并记忆主题。
 - `/theme reload`: validate and reload the current file after editing. On failure, the active palette remains in use and the error stays in the picker. / 编辑后校验并重载当前文件；失败时保留现有配色，错误仅显示在选择器中。
 
-Startup precedence is `ALEPH_TUI_THEME`, then `<ALEPH_HOME>/tui-theme`, then `amber`. If a candidate is invalid, startup reports it in the transcript and tries the next candidate. A failed preference write does not undo a successful switch; the notice explains that the change applies to this invocation. / 启动顺序为环境变量、偏好文件、琥珀；无效候选会在正文提示并尝试下一项。保存失败不撤销已完成的切换，提示会说明仅本次生效。
+启动时依次尝试 `ALEPH_TUI_THEME`、`<ALEPH_HOME>/appearance-v1.json` 的 `tui.theme` 和 `amber`。首次缺少该字段时从旧 `tui-theme` 文件导入。手动选择立即生效，保存失败时提示仅本次生效。环境变量只决定启动优先级。 / Startup tries `ALEPH_TUI_THEME`, then `tui.theme` in `<ALEPH_HOME>/appearance-v1.json`, then `amber`. A missing field is imported from the legacy `tui-theme` file when available. Manual selection takes effect immediately. A failed write leaves the change in this session. The environment override applies at startup.
 
 Legacy names `dark`, `light`, and `terminal` remain accepted. `dark` maps to Amber and `light` to Paper; `terminal` leaves colors to the terminal. / 保留旧名称兼容：深色映射琥珀、浅色映射素笺，terminal 交由终端配色。
 
 ## Interface boundary / 界面边界
 
-`/theme` belongs to the interface where it is entered, not the Gateway command catalog. TUI uses the five palettes and JSON files described here; Panel (wide and phone layouts) uses its existing System / Light / Dark modes and browser-local preference. Selecting a theme in one interface does not change another interface. Pending questions, queued messages and force-insert actions must not turn an appearance command into a conversation message, answer or run cancellation. / `/theme` 归输入它的界面所有，不属于 Gateway 命令目录。TUI 使用本文的五套配色与 JSON 文件；Panel 的宽屏和手机布局使用已有的跟随系统 / 浅色 / 深色模式及浏览器本地偏好。一个界面选主题不会修改另一个界面。待回答问题、排队消息和强制插入操作均不得把外观命令变成对话消息、问题答案或运行取消。
+`/theme` 作用于当前界面。TUI 支持内置和社区主题，Panel 支持 `system`、`light`、`dark`。用 `/config theme tui jade` 或 `/config theme desktop dark` 指定目标，`/config theme tui reset` 恢复琥珀。`/theme reset` 在 TUI 中仍可选择名为 `reset` 的社区主题。 / `/theme` targets the current interface. TUI supports bundled and community palettes. Panel offers `system`, `light` and `dark`. Use `/config theme tui jade` or `/config theme desktop dark` to specify a target. `/config theme tui reset` restores amber. In TUI, `/theme reset` still selects a community palette named `reset`.
 
-NSH Panel 原生与 Web 通过客户端自己的偏好载入系统、浅色或深色主题及字体缩放。终端配色来自 `/theme`，字体由终端宿主控制。两端复用 [SemanticColor](../../shared/ui_logic/src/transcript/theme_tokens.rs) 的差异与活动角色，增删与状态也有符号或文字提示。 / Native and Web NSH Panel load appearance and font scale through their client preferences. The TUI uses `/theme` and the terminal controls the font. Both surfaces share semantic transcript colors, with marks or text for change types and statuses.
+### 字体与宿主 / Fonts and terminal hosts
+
+只通过 `/config` 设置 TUI 字体。`/config font tui family "Cascadia Mono"` 指定字族，`/config font tui size 22` 请求 22 像素字格高度（整数 8–48）。`family system` 或 `size system` 单独清除对应设置，`/config font tui reset` 恢复两项。`fond` 是 `font` 的兼容拼写。 / TUI typography is configured through `/config` only. The examples request a family and a 22 px cell height (integer range 8–48). `family system` or `size system` clears one override. `/config font tui reset` clears both. `fond` is accepted as an alias for `font`.
+
+默认沿用终端字体。Windows 独立经典控制台会回读实际字体，重置或正常退出时恢复仍由 Aleph 控制的改动。Windows Terminal、ConPTY 等由宿主管理，需在终端配置中设置。保存成功只表示本机记录了偏好，每个窗口单独报告应用结果。 / The terminal supplies the defaults. A standalone classic Windows console reads back the actual font and restores changes it still owns on reset or normal exit. In Windows Terminal, ConPTY and other host-controlled sessions, use the terminal profile. Each window reports its own result after a preference is saved.
+
+原生 Panel 和 TUI 共享同一 `ALEPH_HOME` 下的两个独立目标。Web 仅修改当前浏览器来源的 Desktop 外观。两端复用 [SemanticColor](../../shared/ui_logic/src/transcript/theme_tokens.rs) 的差异与活动角色。 / Native Panel and TUI share separate target preferences under one `ALEPH_HOME`. Web edits only Desktop appearance for the current browser origin. Both interfaces share semantic colors for diffs and activity.
 
 ## Install a community theme / 安装社区主题
 
