@@ -1343,7 +1343,7 @@ mod tests {
             assert!(results.try_recv().is_err());
             let installing = json!({"state":"installing","revision":2,"version":"26.9.2"});
             request.apply(|revision| {
-                assert_eq!(offers.begin_install(revision), Some(package));
+                assert_eq!(offers.begin_install(revision).as_deref(), Some(&package));
                 Some(offers.status())
             });
             assert_eq!(result(), installing);

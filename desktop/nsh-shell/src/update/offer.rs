@@ -1,16 +1,17 @@
 use nsh_updater::Available;
+use std::sync::Arc;
 use uuid::Uuid;
 
 #[derive(Default)]
 enum State {
     #[default]
     Idle,
-    Available(Available, String),
+    Available(Arc<Available>, String),
     Installing {
-        package: Available,
-        latest: Option<Available>,
+        package: Arc<Available>,
+        latest: Option<Arc<Available>>,
     },
-    Failed(Available, String),
+    Failed(Arc<Available>, String),
 }
 
 struct Check {
@@ -64,14 +65,16 @@ impl Offers {
         let check = self.check.take()?;
         if let State::Installing { latest, .. } = &mut self.state {
             if let Ok(offer) = result {
-                *latest = offer;
+                if offer.as_ref() != latest.as_deref() {
+                    *latest = offer.map(Arc::new);
+                }
             }
             return None;
         }
         match result {
             Ok(Some(package)) => {
                 if let State::Available(current, id) | State::Failed(current, id) = &self.state {
-                    if *current == package {
+                    if current.as_ref() == &package {
                         return check.asked.then(|| Notice::Offer {
                             id: id.clone(),
                             version: package.version,
@@ -80,7 +83,7 @@ impl Offers {
                 }
                 let id = Uuid::new_v4().to_string();
                 let version = package.version.clone();
-                self.transition(State::Available(package, id.clone()));
+                self.transition(State::Available(Arc::new(package), id.clone()));
                 Some(Notice::Offer { id, version })
             }
             Ok(None) => {
@@ -100,19 +103,19 @@ impl Offers {
         }
     }
 
-    pub(crate) fn begin_install(&mut self, revision: u32) -> Option<Available> {
+    pub(crate) fn begin_install(&mut self, revision: u32) -> Option<Arc<Available>> {
         if revision != self.revision {
             return None;
         }
         let (State::Available(package, _) | State::Failed(package, _)) = &self.state else {
             return None;
         };
-        let package = package.clone();
+        let install = Arc::clone(package);
         self.transition(State::Installing {
-            package: package.clone(),
-            latest: Some(package.clone()),
+            package: Arc::clone(package),
+            latest: Some(Arc::clone(package)),
         });
-        Some(package)
+        Some(install)
     }
 
     pub(crate) fn failed(&mut self) {
@@ -165,7 +168,10 @@ mod tests {
         assert_eq!(current_revision, 2);
         assert_eq!(offers.notification_revision(&old), None);
         assert!(offers.begin_install(old_revision).is_none());
-        assert_eq!(offers.begin_install(current_revision), Some(package("b")));
+        assert_eq!(
+            offers.begin_install(current_revision).as_deref(),
+            Some(&package("b"))
+        );
         assert!(offers.begin_install(current_revision).is_none());
         assert_eq!(
             offers.status(),
@@ -200,7 +206,10 @@ mod tests {
         let mut offers = Offers::default();
         let (revision, id) = offer(&mut offers, "a");
         assert!(offers.begin_check(false));
-        assert_eq!(offers.begin_install(revision), Some(package("a")));
+        assert_eq!(
+            offers.begin_install(revision).as_deref(),
+            Some(&package("a"))
+        );
         if fail_first {
             offers.failed();
             offers.checked(Ok(result));
@@ -237,7 +246,10 @@ mod tests {
             let mut offers = check_during_install(Some(package("b")), fail_first);
             assert_eq!(offers.status()["state"], "available");
             assert!(offers.begin_install(revision - 1).is_none());
-            assert_eq!(offers.begin_install(revision), Some(package("b")));
+            assert_eq!(
+                offers.begin_install(revision).as_deref(),
+                Some(&package("b"))
+            );
         }
     }
 
@@ -246,7 +258,7 @@ mod tests {
         for fail_first in [false, true] {
             let mut offers = check_during_install(Some(package("a")), fail_first);
             assert_eq!(offers.status()["state"], "failed");
-            assert_eq!(offers.begin_install(3), Some(package("a")));
+            assert_eq!(offers.begin_install(3).as_deref(), Some(&package("a")));
         }
     }
 
@@ -264,6 +276,6 @@ mod tests {
             json!({"state":"failed","revision":3,"version":"26.9.2"})
         );
         assert!(offers.begin_install(revision).is_none());
-        assert_eq!(offers.begin_install(3), Some(package("a")));
+        assert_eq!(offers.begin_install(3).as_deref(), Some(&package("a")));
     }
 }
