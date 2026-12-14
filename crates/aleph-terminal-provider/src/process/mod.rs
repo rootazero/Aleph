@@ -215,6 +215,11 @@ impl Launch {
 
 #[cfg(windows)]
 fn resolve_program(program: &Path, cwd: &Path, path: Option<&OsString>) -> Option<PathBuf> {
+    if program.as_os_str().eq_ignore_ascii_case("pwsh")
+        || program.as_os_str().eq_ignore_ascii_case("pwsh.exe")
+    {
+        return shell_on_path(path, "pwsh.exe");
+    }
     find_program(program, cwd, path, |path| {
         if path.is_file() {
             return Some(path);
@@ -296,6 +301,20 @@ fn account_shell() -> Option<OsString> {
 }
 
 #[cfg(windows)]
+fn shell_on_path(path: Option<&OsString>, filename: &str) -> Option<PathBuf> {
+    path.into_iter()
+        .flat_map(std::env::split_paths)
+        .map(|dir| dir.join(filename))
+        .find(|path| {
+            path.is_absolute()
+                && !path
+                    .components()
+                    .any(|component| component.as_os_str().eq_ignore_ascii_case("WindowsApps"))
+                && path.is_file()
+        })
+}
+
+#[cfg(windows)]
 fn default_shell(env: &BTreeMap<OsString, OsString>) -> (PathBuf, String, Vec<OsString>) {
     let path = env.get(OsStr::new("PATH"));
     let root = env
@@ -316,18 +335,8 @@ fn default_shell(env: &BTreeMap<OsString, OsString>) -> (PathBuf, String, Vec<Os
         ),
     ];
     for (label, filename, fallback) in candidates {
-        let installed = path
-            .into_iter()
-            .flat_map(std::env::split_paths)
-            .map(|dir| dir.join(filename))
-            .find(|path| {
-                path.is_absolute()
-                    && path.is_file()
-                    && !path
-                        .components()
-                        .any(|component| component.as_os_str().eq_ignore_ascii_case("WindowsApps"))
-            })
-            .or_else(|| fallback.is_file().then_some(fallback));
+        let installed = shell_on_path(path, filename)
+            .or_else(|| (fallback.is_absolute() && fallback.is_file()).then_some(fallback));
         if let Some(program) = installed {
             return (program, label.into(), vec!["-NoLogo".into()]);
         }
@@ -338,4 +347,71 @@ fn default_shell(env: &BTreeMap<OsString, OsString>) -> (PathBuf, String, Vec<Os
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| root.join(r"System32\cmd.exe"));
     (cmd, "cmd".into(), Vec::new())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    fn terminal() -> TerminalSpawn {
+        TerminalSpawn {
+            session_id: "shell-resolution".into(),
+            params: Default::default(),
+            scrollback_lines: 50,
+        }
+    }
+
+    #[test]
+    fn shell_policy_windows_resolution() {
+        let launch = Launch::new(&terminal()).unwrap();
+        assert_eq!(launch.label, "pwsh");
+        let output = std::process::Command::new(launch.program)
+            .args(launch.args)
+            .args(["-NoProfile", "-Command", "$PSVersionTable.PSVersion.Major"])
+            .output()
+            .unwrap();
+        let major: u32 = String::from_utf8(output.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(major, 7);
+    }
+
+    #[test]
+    fn shell_policy_windows_missing_explicit_pwsh() {
+        let root = tempfile::tempdir().unwrap();
+        let alias = root.path().join("WindowsApps");
+        std::fs::create_dir(&alias).unwrap();
+        std::fs::write(alias.join("pwsh.exe"), []).unwrap();
+        std::fs::write(root.path().join("powershell.exe"), []).unwrap();
+        let path = std::env::join_paths([alias.as_path(), root.path()]).unwrap();
+        let mut env = BTreeMap::from([
+            ("PATH".into(), path.clone()),
+            ("ProgramFiles".into(), root.path().into()),
+            ("SystemRoot".into(), root.path().into()),
+        ]);
+        assert_eq!(default_shell(&env).1, "powershell");
+        let mut explicit = terminal();
+        explicit.params.command = Some("pwsh".into());
+        explicit
+            .params
+            .env
+            .insert("PATH".into(), path.to_string_lossy().into_owned());
+        assert!(matches!(Launch::new(&explicit), Err(e) if e.kind() == io::ErrorKind::NotFound));
+        env.remove(OsStr::new("PATH"));
+        assert_eq!(default_shell(&env).1, "cmd");
+        let installed = root.path().join(r"PowerShell\7\pwsh.exe");
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        std::fs::write(&installed, []).unwrap();
+        assert_eq!(default_shell(&env).0, installed);
+        let portable = root.path().join("pwsh.exe");
+        std::fs::write(&portable, []).unwrap();
+        env.insert("PATH".into(), path.clone());
+        assert_eq!(default_shell(&env).0, portable);
+        assert_eq!(
+            resolve_program(Path::new("PWSH.EXE"), root.path(), Some(&path)),
+            Some(portable)
+        );
+    }
 }
