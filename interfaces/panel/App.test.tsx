@@ -14374,6 +14374,61 @@ test("execution tier selector and command read back session updates and reconnec
   expect(rpcCalls(app, "chat.send")).toBe(0);
 });
 
+test("appearance_config imports once, sends only the edited field and observes the other window", async () => {
+  let version = 1;
+  let points = 17;
+  let imports = 0;
+  const edits: unknown[] = [];
+  const { handlers } = chatGateway();
+  const host = {
+    ...handlers,
+    "aleph.fontScale": (request: { points: number }) => ({ factor: request.points / 15, family: "inherited", size: "applied" }),
+    "aleph.appearance": (request: { op: string; target?: string; edit?: unknown }) => {
+      if (request.op === "import") imports++;
+      if (request.op === "edit") edits.push(request);
+      const tui = request.target === "tui";
+      return { target: tui ? "tui" : "desktop", revision: version, canEditTui: true, watching: true,
+        appearance: tui ? null : { scheme: "dark", fontSize: points }, theme: tui ? "jade" : null };
+    },
+  };
+  const app = await openChat(host);
+  const font = () => app.host.calls().filter(c => c.name === "aleph.fontScale").at(-1)?.data;
+  expect(font()).toMatchObject({ points: 17, factor: null });
+  await app.type("label:Message", "/config theme tui jade");
+  await app.submit("label:Message");
+  await app.waitUntil(() => edits.length > 0);
+  expect(edits[0]).toMatchObject({ op: "edit", target: "tui", edit: { kind: "tuiTheme", value: "jade" } });
+  points = 21;
+  version++;
+  await app.host.send("aleph.appearance.changed", { target: "desktop" });
+  await app.waitUntil(() => (font() as { points?: number })?.points === 21);
+  expect(imports).toBe(1);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("appearance_config keeps a usable compact input with enlarged text", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat({ ...handlers, ...{ "aleph.fontScale": () => ({ factor: 1.5, family: "inherited", size: "applied" }) } },
+    { platform: "web" });
+  await app.setViewport(360, 850);
+  await app.waitFor("label:Message");
+  expect(app.layout("label:Message")!.width).toBeGreaterThan(160);
+});
+
+test("appearance_config keeps Web edits local and never dispatches TUI operations", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers, { platform: "web" });
+  await app.type("label:Message", "/config fond panel size 19");
+  await app.submit("label:Message");
+  await app.waitUntil(() => app.value("label:Message") === "");
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.fontSize).toBe(19);
+  await app.type("label:Message", "/config theme tui jade");
+  await app.submit("label:Message");
+  await app.waitUntil(() => app.value("label:Message") === "");
+  expect(app.host.calls().some(c => c.name === "aleph.appearance")).toBe(false);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
 test("appearance_config forwards raw queries and local errors only for complete single-line commands", async () => {
   const calls: string[] = [];
   const sdk = { runAppearanceCommand: async (input: string) => {
@@ -14404,6 +14459,34 @@ test("appearance_config queries stay out of team messages", async () => {
   await app.submit("label:Message team");
   await app.waitUntil(() => app.value("label:Message team") === "");
   expect(rpcCalls(app, "teams.chat.send")).toBe(0);
+});
+
+test("appearance_config handles direct questionnaire text without staging it as an answer", async () => {
+  const { handlers } = chatGateway({
+    "clarification.pending": () => ({ pending: [pendingQuestionnaire()] }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Select deployment?");
+  await app.press("label:Beta");
+  await app.press("Continue");
+  await app.waitFor("Type the reply");
+  await app.press("Enter your own answer");
+  await app.type("label:Your answer", "/config theme desktop dark");
+  await app.press("Continue");
+  await app.waitUntil(() => app.value("label:Your answer") === "");
+  expect(app.shows("Type the reply")).toBe(true);
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.scheme).toBe("dark");
+  expect(questionnaireWrites(app)).toEqual([]);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("appearance_config preserves an unreadable native record instead of falling back to legacy writes", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat({ ...handlers, ...{ "aleph.appearance": () => { throw new Error("unknown field future"); } } });
+  await app.type("label:Message", "/config theme desktop dark");
+  await app.submit("label:Message");
+  await app.waitUntil(() => app.value("label:Message") === "");
+  expect((await app.storage())[PREFS_KEY]).toBe(undefined);
 });
 
 test("appearance_config query keeps the pending questionnaire open and its answer intact", async () => {
