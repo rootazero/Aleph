@@ -473,6 +473,49 @@ pub(super) fn run_workspace(request: &RunRequest, agent: &AgentInstance) -> std:
         .to_path_buf()
 }
 
+/// Publish one checked workspace to shell, file tools, memory and child runs.
+/// A nested run also shadows the parent's task-locals when it has no project.
+pub(super) async fn with_workspace_context<F: std::future::Future>(
+    request: &RunRequest,
+    workspace: std::path::PathBuf,
+    directory: Option<crate::projects::DirectoryBinding>,
+    future: F,
+) -> F::Output {
+    use crate::sandbox::context::{with_exec_workspace_binding, ExecWorkspace};
+    use crate::tools::fs_scope::{with_fs_scope, FsScope};
+    let exec = request
+        .workspace_override
+        .clone()
+        .unwrap_or(ExecWorkspace::Directory(workspace));
+    // Rebase only from the trusted checkout handle, never from metadata.
+    let files = match &exec {
+        ExecWorkspace::OwnedWorktree(handle) => {
+            let root = handle.path();
+            let source = handle.repo_root();
+            FsScope::worktree(
+                root.canonicalize().unwrap_or_else(|_| root.to_path_buf()),
+                source
+                    .canonicalize()
+                    .unwrap_or_else(|_| source.to_path_buf()),
+            )
+        }
+        ExecWorkspace::Directory(root) | ExecWorkspace::UnverifiedDirectory(root) => {
+            FsScope::for_run(
+                root,
+                directory
+                    .as_ref()
+                    .is_some_and(|binding| binding.selection.is_some()),
+            )
+        }
+    };
+    crate::projects::with_directory_binding(
+        request.workspace_path().map(std::path::Path::to_path_buf),
+        directory,
+        with_exec_workspace_binding(Some(exec), with_fs_scope(Some(files), future)),
+    )
+    .await
+}
+
 /// §5.4: what a pre-seed hook stop leaves on the log — a **closed** run with
 /// a receipt, so a reload shows "this turn was stopped by a hook" and the
 /// reducer reads `Clean` rather than `Unanswered` (which would retrigger a
@@ -740,46 +783,6 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             }
         }
 
-        // Publish the project root as a task-local for the duration of the
-        // think→act loop so child runs spawned mid-loop (session.send, team
-        // dispatcher worker tasks, etc.) inherit the project context.
-        // `None` is also published explicitly so a nested run cannot leak
-        // an outer scope's project into a non-project agent.
-        //
-        // Alongside it, publish the per-run `FsScope` carrying this run's
-        // selected directory or legacy artifact dir. File tools prefer the
-        // task-local over the shared `ToolContextHandle`, so a concurrent run
-        // rewriting the handle mid-run no longer redirects THIS run's
-        // relative-path writes into the other run's workspace. The same
-        // derivation as `run_agent_loop_inner`'s `effective_workspace`
-        // ([`run_workspace`]); validation of the override stays in the inner
-        // fn — a vanished dir still fails the run there.
-        let scope_workspace = run_workspace(request, &agent);
-        let exec_workspace = request.workspace_override.clone().unwrap_or_else(|| {
-            crate::sandbox::context::ExecWorkspace::Directory(scope_workspace.clone())
-        });
-        // The trusted binding also owns file-tool rebasing. Diagnostic
-        // metadata must not be able to select an alternate repository root.
-        let fs_scope = match &exec_workspace {
-            crate::sandbox::context::ExecWorkspace::OwnedWorktree(handle) => {
-                let root = handle.path();
-                let source = handle.repo_root();
-                let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-                let source = source
-                    .canonicalize()
-                    .unwrap_or_else(|_| source.to_path_buf());
-                crate::tools::fs_scope::FsScope::worktree(root, source)
-            }
-            crate::sandbox::context::ExecWorkspace::Directory(_)
-            | crate::sandbox::context::ExecWorkspace::UnverifiedDirectory(_) => {
-                crate::tools::fs_scope::FsScope::for_run(
-                    &scope_workspace,
-                    directory
-                        .as_ref()
-                        .is_some_and(|binding| binding.selection.is_some()),
-                )
-            }
-        };
         // Publish the active agent id as a task-local for the whole run so
         // agent-scoped tools (skill_list / skill_read) can resolve this agent's
         // `~/.aleph/agents/<id>/skills` directory. Mirrors the project-root
@@ -803,57 +806,44 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         let skill_session = request.session_key.clone();
         let result = crate::agents::with_agent_id(
             Some(agent.id().to_string()),
-            crate::projects::with_directory_binding(
-                request.workspace_path().map(std::path::Path::to_path_buf),
+            with_workspace_context(
+                request,
+                run_workspace(request, &agent),
                 directory,
-                // The exec-side twin of `fs_scope`, published from the SAME
-                // `override > agent workspace` value so the two layers cannot
-                // drift on "where does this run work". This is the ONLY channel
-                // by which the sandbox learns the authorised root: routing it
-                // through the tool's `working_dir` argument (as the tool
-                // adapters used to) launders a gateway-owned path through a
-                // model-writable field, and the jail — which exists to judge
-                // model-supplied paths — then refused it.
-                crate::sandbox::context::with_exec_workspace_binding(
-                    Some(exec_workspace),
-                    crate::tools::fs_scope::with_fs_scope(
-                        Some(fs_scope),
-                        // P1 data isolation: publish this run's owner/scope
-                        // attribution as a task-local, sibling of `originator`
-                        // below — both are derived from `request.metadata` and
-                        // must be re-seeded at every spawn boundary that carries
-                        // this request's metadata forward (see
-                        // `scope::with_scope`'s doc and `carry_policy_metadata`).
-                        Box::pin(with_request_scope(
-                            request,
-                            Box::pin(crate::tools::turn_context::with_originator(
-                                originator,
-                                crate::gateway::media::with_pending_media(
-                                    Some(delivery_media),
-                                    crate::skill::provider::with_turn(
-                                        &skill_session,
-                                        unattended,
-                                        &request.metadata,
-                                        Box::pin(self.run_agent_loop_inner(
-                                            run_id,
-                                            request,
-                                            agent.clone(),
-                                            emitter,
-                                            deadline,
-                                            trace_task_id,
-                                            cancel_token,
-                                            extension_manager,
-                                            &mut hooks,
-                                            hook_session_id.clone(),
-                                            output,
-                                            chat_cancellation,
-                                        )),
-                                    ),
-                                ),
-                            )),
-                        )),
-                    ),
-                ),
+                // P1 data isolation: publish this run's owner/scope
+                // attribution as a task-local, sibling of `originator`
+                // below — both are derived from `request.metadata` and
+                // must be re-seeded at every spawn boundary that carries
+                // this request's metadata forward (see
+                // `scope::with_scope`'s doc and `carry_policy_metadata`).
+                Box::pin(with_request_scope(
+                    request,
+                    Box::pin(crate::tools::turn_context::with_originator(
+                        originator,
+                        crate::gateway::media::with_pending_media(
+                            Some(delivery_media),
+                            crate::skill::provider::with_turn(
+                                &skill_session,
+                                unattended,
+                                &request.metadata,
+                                Box::pin(self.run_agent_loop_inner(
+                                    run_id,
+                                    request,
+                                    agent.clone(),
+                                    emitter,
+                                    deadline,
+                                    trace_task_id,
+                                    cancel_token,
+                                    extension_manager,
+                                    &mut hooks,
+                                    hook_session_id.clone(),
+                                    output,
+                                    chat_cancellation,
+                                )),
+                            ),
+                        ),
+                    )),
+                )),
             ),
         )
         .await;
