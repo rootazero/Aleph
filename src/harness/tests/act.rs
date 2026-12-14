@@ -530,6 +530,157 @@ fn capturing_deps(
 }
 
 #[tokio::test]
+async fn directory_transition_runs_only_a_reissued_write_in_the_new_root() {
+    use crate::tools::directory_transition::{self, DirectoryTurn};
+    struct DirectoryTools;
+    #[async_trait]
+    impl ToolService for DirectoryTools {
+        async fn execute(
+            &self,
+            name: &str,
+            input: serde_json::Value,
+        ) -> Result<ToolOutput, ToolError> {
+            match name {
+                "project_manage" => {
+                    let id = crate::approval::current_call_identity().unwrap();
+                    directory_transition::switch(
+                        &sample_session_id().to_key_string(),
+                        &id,
+                        input["path"].as_str().unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                }
+                "write" => {
+                    use std::io::Write;
+                    let root = crate::projects::current_project_root().unwrap();
+                    let mut file = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(root.join("written"))
+                        .unwrap();
+                    file.write_all(b"1").unwrap();
+                }
+                _ => panic!("unexpected tool"),
+            }
+            Ok(ok_output(serde_json::json!({"ok":true})))
+        }
+        async fn list(&self) -> Vec<ToolDefinition> {
+            Vec::new()
+        }
+        async fn describe(&self, _: &str) -> Option<ToolDefinition> {
+            None
+        }
+        fn metadata_schema(&self) -> Arc<[crate::tool_metadata::ToolDefinition]> {
+            Arc::from([])
+        }
+    }
+    let old = tempfile::tempdir().unwrap();
+    let new = tempfile::tempdir().unwrap();
+    let input = format!("switch to `{}` and write", new.path().display());
+    let session = MockSession::new(vec![turn_started_event(), user_message_event(&input)]);
+    let old_file = old.path().join("written");
+    let turn = DirectoryTurn::new(
+        sample_session_id().to_key_string(),
+        input,
+        move |path| async move {
+            assert!(!old_file.exists());
+            Ok(crate::projects::RunDirectory {
+                revision: 2,
+                selection: crate::projects::SelectedDirectory {
+                    cwd: path.clone().into(),
+                    project_root: path.into(),
+                },
+            })
+        },
+    );
+    let call = |id: &str, name: &str| NativeToolCall {
+        thought_signature: None,
+        id: id.into(),
+        name: name.into(),
+        arguments: serde_json::json!({"action":"switch_directory", "path":new.path()}),
+    };
+    let harness = |calls| {
+        let mut deps = capturing_deps(session.clone(), ScriptedTools::new(vec![]), calls);
+        deps.tools = Arc::new(DirectoryTools);
+        AgentHarness::new(deps)
+    };
+    let a = harness(vec![
+        call("1", "write"),
+        call("2", "project_manage"),
+        call("3", "write"),
+    ]);
+    let id = sample_session_id();
+    let first = crate::projects::with_project_root(
+        Some(old.path().into()),
+        directory_transition::scope(
+            Some(turn.clone()),
+            a.run_turn(&id, &mut NoopHarnessCallback),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(first, TurnState::Done);
+    assert!(!old.path().join("written").exists());
+    assert!(!new.path().join("written").exists());
+    let selected = turn.take().unwrap().directory;
+    let b = harness(vec![call("4", "write")]);
+    let second = crate::projects::with_run_directory(
+        Some(selected.selection.cwd.clone()),
+        Some(selected),
+        b.run_turn(&id, &mut NoopHarnessCallback),
+    )
+    .await
+    .unwrap();
+    assert_eq!(second, TurnState::Continue);
+    assert!(!old.path().join("written").exists());
+    assert_eq!(std::fs::read(new.path().join("written")).unwrap(), b"1");
+    assert_eq!(
+        session
+            .snapshot()
+            .await
+            .iter()
+            .filter(|event| matches!(event.event, SessionEvent::UserMessage { .. }))
+            .count(),
+        1
+    );
+    assert!(turn.take().is_none());
+}
+
+#[tokio::test]
+async fn directory_transition_unconfirmed_switch_closes_siblings_without_dispatch() {
+    let calls = ["write", "project_manage", "write"]
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| NativeToolCall {
+            thought_signature: None,
+            id: format!("call-{index}"),
+            name: name.into(),
+            arguments: serde_json::json!({"action":"switch_directory", "path":"/B"}),
+        })
+        .collect();
+    let session = MockSession::new(vec![turn_started_event(), user_message_event("write")]);
+    // A tool response claiming success is not evidence of a directory commit.
+    let tools = ScriptedTools::new_concurrent(
+        vec![Ok(ok_output(serde_json::json!({"switched":true})))],
+        std::time::Duration::ZERO,
+    );
+    let mut deps = capturing_deps(session.clone(), tools.clone(), calls);
+    deps.parallel_tool_concurrency = Some(3);
+    let result = AgentHarness::new(deps)
+        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
+        .await;
+    assert!(result.is_err());
+    let log = tools.calls().await;
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].0, "project_manage");
+    let events = session.snapshot().await;
+    for expected in ["call-0", "call-2"] {
+        assert!(events.iter().any(|record| matches!(&record.event, SessionEvent::ToolError {call_id, error, ..} if call_id == expected && error.contains("not executed"))));
+    }
+}
+
+#[tokio::test]
 async fn fixed_jsonl_calls_project_before_trace_and_replay() {
     use serde_json::json;
 
