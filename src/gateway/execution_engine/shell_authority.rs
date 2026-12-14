@@ -5,7 +5,10 @@ use super::{
     RESUME_TIER_CEILING_KEY,
 };
 use crate::config::types::policies::exec_tier::ShellEffect;
-use crate::config::types::{agents_def::agent_admits_user, policies::EXEC_TIER_SESSION_KEY};
+use crate::config::types::{
+    agents_def::agent_admits_user,
+    policies::{PanelIngress, ToolPermissionsConfig, EXEC_TIER_SESSION_KEY},
+};
 use crate::extension::PermissionAction;
 use crate::gateway::agent_instance::{AgentInstance, AgentRegistry};
 use crate::gateway::busy_queue::paired_shell_owners_for_run;
@@ -27,7 +30,8 @@ pub(super) struct ChannelShellSnapshot {
 pub(super) struct ChannelShellPolicy {
     config: Arc<RwLock<crate::Config>>,
     tier: crate::config::types::policies::ExecTier,
-    permissions: crate::config::types::policies::ToolPermissionsConfig,
+    permissions: ToolPermissionsConfig,
+    panel: Option<(PanelIngress, Option<ToolPermissionsConfig>)>,
 }
 
 impl ChannelShellPolicy {
@@ -40,17 +44,84 @@ impl ChannelShellPolicy {
             config: config.clone(),
             tier,
             permissions,
+            panel: None,
         }
+    }
+
+    pub(super) fn for_panel(
+        mut self,
+        key: PanelIngress,
+        policy: Option<ToolPermissionsConfig>,
+    ) -> Self {
+        self.panel = Some((key, policy));
+        self
     }
 
     fn with_current<T>(&self, apply: impl FnOnce() -> Option<T>) -> Option<T> {
         let config = self.config.try_read().ok()?;
         if config.policies.exec_tier != self.tier
             || config.policies.tool_permissions != self.permissions
+            || self.panel.as_ref().is_some_and(|(key, expected)| {
+                config.policies.panel_ingress.get(*key) != expected.as_ref()
+            })
         {
             return None;
         }
         apply()
+    }
+}
+
+/// Recheck ordinary Panel calls without manufacturing a messaging receipt.
+pub(crate) struct PanelShellSubmission {
+    origin: PanelShellOrigin,
+    agents: Arc<AgentRegistry>,
+    agent: Arc<AgentInstance>,
+    snapshot: Option<Arc<ChannelShellSnapshot>>,
+}
+
+impl PanelShellSubmission {
+    pub(super) fn capture(
+        request: &RunRequest,
+        agent: &Arc<AgentInstance>,
+        snapshot: Option<Arc<ChannelShellSnapshot>>,
+    ) -> Option<Arc<Self>> {
+        let (origin, owners) = paired_shell_owners_for_run(request)?;
+        let snapshot = snapshot.filter(|snapshot| {
+            snapshot
+                .policy
+                .panel
+                .as_ref()
+                .is_some_and(|(key, _)| *key == origin.ingress())
+                && Arc::ptr_eq(&snapshot.policy.config, &owners.config)
+                && Arc::ptr_eq(&owners.sessions, &agent.session_store())
+        });
+        Some(Arc::new(Self {
+            origin,
+            agents: owners.agents,
+            agent: agent.clone(),
+            snapshot,
+        }))
+    }
+
+    pub(crate) fn admit<T>(&self, apply: impl FnOnce() -> T) -> Option<T> {
+        let snapshot = self.snapshot.as_ref()?;
+        let _session = snapshot.session.try_pin()?;
+        snapshot.policy.with_current(|| {
+            let _agent = self.agents.try_shell_agent_guard(&self.agent).ok()?;
+            let account = self.origin.try_effect_guard().ok()?;
+            account.role_at_effect()?;
+            Some(apply())
+        })
+    }
+}
+
+impl crate::sandbox::context::ShellSubmission for PanelShellSubmission {
+    fn is_panel_submission(&self) -> bool {
+        true
+    }
+
+    fn submit(&self, send: Box<dyn FnOnce() + '_>) {
+        let _ = self.admit(send);
     }
 }
 
@@ -624,6 +695,7 @@ impl<'a> Attempt<'a> {
             cancellation,
             deadline,
             current,
+            effect,
             approved,
             ..
         } = self;
@@ -648,6 +720,7 @@ impl<'a> Attempt<'a> {
                 cancellation,
                 deadline,
                 current,
+                effect,
                 approved,
             })
         };
@@ -851,6 +924,34 @@ mod tests {
                 .insert("bash".into(), PermissionAction::Deny);
         }
         assert!(expected.with_current::<()>(|| panic!()).is_none());
+    }
+
+    #[test]
+    fn shell_policy_pending_approval_rechecks_only_its_ingress() {
+        use crate::config::types::policies::{ExecTier, PanelIngress, ToolPermissionsConfig};
+        let config = Arc::new(RwLock::new(crate::Config::default()));
+        config.try_write().unwrap().policies.exec_tier = ExecTier::Ask;
+        let expected =
+            ChannelShellPolicy::new(&config, ExecTier::Ask, ToolPermissionsConfig::default())
+                .for_panel(PanelIngress::DesktopIpc, None);
+        let mut denied = ToolPermissionsConfig::default();
+        denied
+            .overrides
+            .insert("bash".into(), PermissionAction::Deny);
+        config
+            .try_write()
+            .unwrap()
+            .policies
+            .panel_ingress
+            .gateway_panel = Some(denied.clone());
+        assert_eq!(expected.with_current(|| Some(true)), Some(true));
+        config
+            .try_write()
+            .unwrap()
+            .policies
+            .panel_ingress
+            .desktop_ipc = Some(denied);
+        assert_eq!(expected.with_current(|| Some(true)), None);
     }
 
     #[tokio::test]

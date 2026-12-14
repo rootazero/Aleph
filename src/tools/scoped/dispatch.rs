@@ -868,21 +868,30 @@ impl ScopedToolService {
     /// Every gate, then the call — the body [`Self::execute_inner`] wraps.
     fn check_shell_ingress(&self, name: &str) -> Result<(), ToolError> {
         if name == "bash" {
-            Self::admit_channel_shell(self.shell_ingress.as_deref(), ())?;
+            Self::admit_shell(
+                self.shell_ingress.as_deref(),
+                self.panel_submission.as_deref(),
+                (),
+            )?;
         }
         Ok(())
     }
 
-    fn admit_channel_shell<T>(
+    fn admit_shell<T>(
         ingress: Option<&crate::gateway::execution_engine::shell_authority::ShellIngress>,
+        panel: Option<&crate::gateway::execution_engine::shell_authority::PanelShellSubmission>,
         value: T,
     ) -> Result<T, ToolError> {
-        let Some(ingress) = ingress else {
-            return Ok(value);
-        };
-        ingress.admit(|| value).ok_or_else(|| ToolError::PermissionDenied {
+        match (ingress, panel) {
+            (Some(source), None) => source.admit(|| value),
+            (None, Some(source)) => source.admit(|| value),
+            (None, None) => Some(value),
+            (Some(_), Some(_)) => None,
+        }
+        .ok_or_else(|| ToolError::PermissionDenied {
             name: "bash".into(),
-            reason: "Channel authority is unavailable or changed. Do not replay a submitted command.".into(),
+            reason: "Shell authority is unavailable or changed. Do not replay a submitted command."
+                .into(),
         })
     }
 
@@ -2092,6 +2101,10 @@ impl ScopedToolService {
                     cancel: settlement_cancel.clone(),
                     deadline,
                 });
+            let panel_submission = self
+                .panel_submission
+                .clone()
+                .filter(|_| entry.descriptor.name == "bash");
             let shell_ingress = self
                 .shell_ingress
                 .clone()
@@ -2164,7 +2177,8 @@ impl ScopedToolService {
                         };
                         let invocation: futures::future::BoxFuture<'_, _> = Box::pin(
                             crate::sandbox::context::SHELL_SUBMISSION.scope(
-                                shell_ingress.clone().map(|source| source as Arc<dyn crate::sandbox::context::ShellSubmission>),
+                                shell_ingress.clone().map(|source| source as Arc<dyn crate::sandbox::context::ShellSubmission>)
+                                    .or_else(|| panel_submission.clone().map(|source| source as Arc<dyn crate::sandbox::context::ShellSubmission>)),
                                 invocation,
                             ),
                         );
@@ -2208,7 +2222,7 @@ impl ScopedToolService {
                                 Self::validate_entry_after_journal(
                                     registry.as_deref(), &lease, &facade, &backend_lease, &entry_cancel,
                                 )?;
-                                Self::admit_channel_shell(shell_ingress.as_deref(), ())?;
+                                Self::admit_shell(shell_ingress.as_deref(), panel_submission.as_deref(), ())?;
                                 if let Some(source) = shell_ingress.as_ref() {
                                     source.bind_replies().ok_or_else(|| ToolError::PermissionDenied {
                                         name: "bash".into(),
@@ -2223,7 +2237,7 @@ impl ScopedToolService {
                             registry.as_deref(), &lease, &facade, &backend_lease, false,
                         );
                         let output = Self::release_tool_output(result, release, &entry.descriptor.name, journaled)?;
-                        Self::admit_channel_shell(shell_ingress.as_deref(), output).map_err(|e| {
+                        Self::admit_shell(shell_ingress.as_deref(), panel_submission.as_deref(), output).map_err(|e| {
                             if journaled {
                                 ToolError::OutputWithheld { name: entry.descriptor.name.clone() }
                             } else {
@@ -2768,6 +2782,16 @@ impl ScopedToolService {
                 Some(ingress) => {
                     crate::sandbox::context::SHELL_SUBMISSION
                         .scope(Some(ingress.clone()), request)
+                        .await
+                }
+                None if name == "bash" && self.panel_submission.is_some() => {
+                    crate::sandbox::context::SHELL_SUBMISSION
+                        .scope(
+                            self.panel_submission.clone().map(|source| {
+                                source as Arc<dyn crate::sandbox::context::ShellSubmission>
+                            }),
+                            request,
+                        )
                         .await
                 }
                 None => request.await,

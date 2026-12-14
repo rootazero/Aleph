@@ -357,7 +357,11 @@ impl Connection {
                 .map_err(execution_error)?,
         };
         let source = crate::sandbox::context::shell_submission();
-        let guarded = source.is_some();
+        // Windows Panel commands commit at queue admission under the live guard.
+        // Messaging channels additionally require a native spawn acknowledgement.
+        let guarded = source
+            .as_ref()
+            .is_some_and(|guard| !cfg!(windows) || !guard.is_panel_submission());
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let launch = source
             .map(spawn::Rendezvous::open)
@@ -1600,6 +1604,46 @@ mod tests {
                 send();
             }
         }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn shell_policy_windows_panel_commits_only_with_current_authority() {
+        struct Panel(Source);
+        impl ShellSubmission for Panel {
+            fn is_panel_submission(&self) -> bool {
+                true
+            }
+            fn submit(&self, send: Box<dyn FnOnce() + '_>) {
+                self.0.submit(send);
+            }
+        }
+        let (connection, frames) = test_connection(20);
+        let (writer, mut peer) = tokio::io::duplex(4096);
+        tokio::spawn(frames.write_to(writer));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        for source in [
+            Arc::new(Panel(Source(AtomicBool::new(false)))) as Arc<dyn ShellSubmission>,
+            Arc::new(Source(AtomicBool::new(true))),
+        ] {
+            assert!(matches!(
+                SHELL_SUBMISSION
+                    .scope(Some(source), submit(&connection, deadline, || Ok(())))
+                    .await,
+                Err(SandboxError::CapabilityDenied { .. })
+            ));
+        }
+        let source = Arc::new(Panel(Source(AtomicBool::new(true))));
+        let job = SHELL_SUBMISSION
+            .scope(Some(source), submit(&connection, deadline, || Ok(())))
+            .await
+            .unwrap();
+        assert_eq!(job.id.sequence, 1);
+        let frame = time::timeout_at(deadline, read_frame(&mut peer))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(frame, Some(SandboxRequest::Execute { id, .. }) if id == job.id));
     }
 
     #[tokio::test]

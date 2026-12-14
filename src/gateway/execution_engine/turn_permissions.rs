@@ -450,8 +450,8 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         request: &RunRequest,
         agent: &AgentInstance,
     ) -> TurnPermissions {
-        let ingress = crate::gateway::busy_queue::paired_shell_owners_for_run(request)
-            .map(|(origin, _)| origin.ingress());
+        let panel = crate::gateway::busy_queue::paired_shell_owners_for_run(request);
+        let ingress = panel.as_ref().map(|(origin, _)| origin.ingress());
         let (global_tier, explicit, ingress_policy) = match self.app_config.as_ref() {
             Some(cfg) => {
                 let guard = cfg.read().await;
@@ -474,14 +474,14 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             crate::gateway::inbound_router::current_ingress_receipt(),
             &self.session_manager,
         ) {
-            (Some(_), Some(store)) => {
+            (receipt, Some(store)) if receipt.is_some() || panel.is_some() => {
                 store
                     .capture_channel_shell_session(&request.session_key)
                     .await
             }
             _ => None,
         };
-        let (stored, channel_session) = match captured {
+        let (stored, mut channel_session) = match captured {
             Some((meta, session)) if meta.agent_id == agent.id() => match stored_exec_tier(&meta) {
                 Ok(tier) => (tier, Some(session)),
                 Err(_) => (None, None),
@@ -491,6 +491,22 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         if let Some(t) = super::knob_to_stamp(requested, stored, request.is_resume()) {
             self.persist_session_exec_tier(&request.session_key, t)
                 .await;
+            // A tier write retires the old pin. Accept only the value Core just committed.
+            if let Some((origin, owners)) = panel.as_ref() {
+                channel_session = owners
+                    .sessions
+                    .capture_channel_shell_session(&request.session_key)
+                    .await
+                    .filter(|(meta, _)| {
+                        meta.agent_id == agent.id()
+                            && stored_exec_tier(meta).ok() == Some(Some(t))
+                            && crate::gateway::visibility::session_visible_to(
+                                meta,
+                                origin.user_id(),
+                            )
+                    })
+                    .map(|(_, session)| session);
+            }
         }
         let resume_ceiling = request
             .metadata
@@ -507,8 +523,8 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
 
         let mut merged =
             ToolPermissionsConfig::merge(&explicit, &agent.config().tool_permissions());
-        if let Some(policy) = ingress_policy {
-            merged = ToolPermissionsConfig::merge(&merged, &policy);
+        if let Some(policy) = &ingress_policy {
+            merged = ToolPermissionsConfig::merge(&merged, policy);
         }
         if let Some(raw) = request.metadata.get(super::CHANNEL_TOOL_PERMISSIONS_KEY) {
             match serde_json::from_str::<ToolPermissionsConfig>(raw) {
@@ -622,10 +638,12 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 .zip(self.app_config.as_ref())
                 .map(|(session, config)| {
                     use super::shell_authority::{ChannelShellPolicy, ChannelShellSnapshot};
-                    std::sync::Arc::new(ChannelShellSnapshot {
-                        session,
-                        policy: ChannelShellPolicy::new(config, global_tier, explicit),
-                    })
+                    let policy = ChannelShellPolicy::new(config, global_tier, explicit);
+                    let policy = match ingress {
+                        Some(key) => policy.for_panel(key, ingress_policy),
+                        None => policy,
+                    };
+                    std::sync::Arc::new(ChannelShellSnapshot { session, policy })
                 });
         TurnPermissions {
             shell_policy,
