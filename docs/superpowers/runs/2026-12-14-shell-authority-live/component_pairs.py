@@ -80,7 +80,7 @@ def run(args, result, tmp):
         root = getattr(args, side).resolve()
         rev = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True, cwd=root).strip()
         result[side] = {'commit': rev, 'samples': []}
-        build(root, tmp / side, args.target.resolve())
+        build(root, tmp / side, args.target.resolve() / side)
     for i in range(args.count + 5):
         for side in pair_sides(i, 5):
             result['order'].append([i, side])
