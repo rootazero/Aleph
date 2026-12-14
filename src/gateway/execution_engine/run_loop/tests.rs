@@ -1979,6 +1979,7 @@ async fn the_two_room_claim_twins_agree_on_which_project_governs() {
             voice_input: false,
             // No `project_id` — the whole question is what the KEY says.
             project_id: None,
+            initial_directory: None,
         };
         let built = CALLER_USER
             .scope(

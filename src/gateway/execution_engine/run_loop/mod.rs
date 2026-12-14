@@ -805,10 +805,27 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         let delivery_media = request.pending_media.clone();
         let unattended = super::is_unattended(&request.metadata);
         let skill_session = request.session_key.clone();
+        let directory = request
+            .metadata
+            .get(crate::projects::DIRECTORY_KEY)
+            .map(|raw| serde_json::from_str::<crate::projects::DirectoryBinding>(raw))
+            .transpose()
+            .map_err(|_| ExecutionError::Failed("invalid session directory".into()))?
+            .and_then(crate::projects::DirectoryBinding::into_run);
+        if let Some(active) = &directory {
+            if request.workspace_path() != Some(active.selection.cwd.as_path())
+                || !active.selection.available()
+            {
+                return Err(ExecutionError::Failed(
+                    "project directory unavailable, select it again".into(),
+                ));
+            }
+        }
         let result = crate::agents::with_agent_id(
             Some(agent.id().to_string()),
-            crate::projects::with_project_root(
+            crate::projects::with_run_directory(
                 request.workspace_path().map(std::path::Path::to_path_buf),
+                directory,
                 // The exec-side twin of `fs_scope`, published from the SAME
                 // `override > agent workspace` value so the two layers cannot
                 // drift on "where does this run work". This is the ONLY channel

@@ -793,6 +793,7 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     "stream.session_updated",
     "stream.running_set_changed",
     "stream.session_receipt_changed",
+    "sessions.directory.changed",
     "stream.run_complete",
     "stream.run_error",
     // The only frame a send's id ever gets when the message was folded into

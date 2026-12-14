@@ -22,12 +22,19 @@
 pub mod attribution_backfill;
 pub mod authz;
 pub mod binding;
+mod directory;
 pub mod events;
 pub mod roster;
+pub use directory::{
+    resolve_directory, DirectoryBinding, DirectoryError, RunDirectory, SelectedDirectory,
+    DIRECTORY_KEY,
+};
 mod run_context;
 mod store;
 
 pub use attribution_backfill::{backfill_legacy_room_attribution, BackfillReport};
 pub use binding::ChannelBinding;
-pub use run_context::{current as current_project_root, with_project_root};
+pub use run_context::{
+    current as current_project_root, current_directory, with_project_root, with_run_directory,
+};
 pub use store::{Project, ProjectError, ProjectStatus, ProjectStore};

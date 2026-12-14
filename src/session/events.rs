@@ -361,6 +361,9 @@ pub struct RunEnvelopeSnapshot {
     /// The exact seed from human ingress. Missing on background and legacy runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub human_turn_id: Option<TurnId>,
+    /// Private memory destination captured before any later directory switch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_partition: Option<String>,
     /// `ThinkLevel::id()`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub think_level: Option<String>,
@@ -436,6 +439,7 @@ impl RunEnvelopeSnapshot {
             && self.session_mode.is_none()
             && self.mode_route_reason.is_none()
             && self.human_turn_id.is_none()
+            && self.memory_partition.is_none()
             && self.think_level.is_none()
             && self.memory_mode.is_none()
             && self.model.is_none()
@@ -1797,6 +1801,7 @@ mod tests {
                 session_mode: Some("code".into()),
                 mode_route_reason: Some("model".into()),
                 human_turn_id: Some(TurnId::nil()),
+                memory_partition: None,
                 think_level: Some("high".into()),
                 memory_mode: Some("off".into()),
                 model: Some("m-old".into()),
@@ -1907,6 +1912,7 @@ mod tests {
             session_mode: Some("b".into()),
             mode_route_reason: Some("model".into()),
             human_turn_id: Some(TurnId::nil()),
+            memory_partition: None,
             think_level: Some("c".into()),
             memory_mode: Some("d".into()),
             model: Some("e".into()),

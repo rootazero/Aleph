@@ -32,10 +32,7 @@ use crate::session::reduction::{
 };
 use crate::session::store::UndecodableRecord;
 
-/// `identity_meta.custom` key holding a session's user-chosen working
-/// directory. Written by `sessions.set_project_root` and by
-/// `resume_coordinator`; both spell it as a literal, so this constant is the
-/// name the *readers* agree on.
+/// Legacy display hint. Only a versioned binding can select a personal workspace.
 pub const PROJECT_ROOT_SESSION_KEY: &str = "project_root";
 
 /// The knob vocabulary a `RunStarted` envelope freezes, in the envelope's own
@@ -93,6 +90,14 @@ pub fn custom_str(meta: &SessionMetadata, key: &str) -> Option<String> {
 /// still looking authoritative.
 #[must_use]
 pub fn snapshot_from_metadata(meta: &SessionMetadata) -> SessionSnapshot {
+    SessionSnapshot {
+        directory: crate::gateway::handlers::session::project_directory(meta),
+        ..list_snapshot(meta)
+    }
+}
+
+/// A list row needs only stored fields. Never walk project directories for a page of rows.
+pub(crate) fn list_snapshot(meta: &SessionMetadata) -> SessionSnapshot {
     use crate::agents::thinking::THINK_LEVEL_SESSION_KEY;
     use crate::config::types::policies::{
         ModeChoice, SessionMode, EXEC_TIER_SESSION_KEY, MODE_SESSION_KEY,
@@ -135,7 +140,10 @@ pub fn snapshot_from_metadata(meta: &SessionMetadata) -> SessionSnapshot {
         estimated_cost_usd: meta.estimated_cost_usd,
         message_count: meta.message_count,
         compaction_count: meta.compaction_count,
-        project_root: custom_str(meta, PROJECT_ROOT_SESSION_KEY),
+        project_root: crate::gateway::caller_identity::caller_may_choose_directory()
+            .then(|| custom_str(meta, PROJECT_ROOT_SESSION_KEY))
+            .flatten(),
+        directory: None,
         label: meta.label.clone(),
         // Filled by the caller that has the log in hand — see
         // [`last_run_from_events`]. `None` here is "nobody asked", which is
@@ -843,7 +851,7 @@ mod tests {
         meta.scope_id = Some(crate::scope::ScopeId::Project("p-room".into()).render());
         let snapshot = snapshot_from_metadata(&meta);
         assert_eq!(snapshot.project_id.as_deref(), Some("p-room"));
-        assert_eq!(snapshot.project_root.as_deref(), Some("/tmp/turn"));
+        assert_eq!(snapshot.project_root, None);
         meta.scope_id = None;
         assert_eq!(snapshot_from_metadata(&meta).project_id, None);
     }
@@ -873,7 +881,7 @@ mod tests {
         assert_eq!(snap.memory_mode.as_deref(), Some("off"));
         assert_eq!(snap.model_pin.as_deref(), Some("claude-opus-5"));
         assert_eq!(snap.model_pin_provider.as_deref(), Some("anthropic"));
-        assert_eq!(snap.project_root.as_deref(), Some("/tmp/proj"));
+        assert_eq!(snap.project_root, None);
         assert_eq!(snap.session_key, "agent:main:main");
         assert_eq!(snap.agent_id, "main");
     }

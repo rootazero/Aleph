@@ -3,6 +3,7 @@ use tracing::{debug, info};
 
 use super::{SessionIdentityMeta, SessionManager, SessionManagerError, SessionPatch, SessionState};
 use crate::gateway::router::SessionKey;
+use crate::gateway::session_store::error::SessionStoreError;
 
 /// The session-row half of billing a run: add its tokens and cost, and pin
 /// the model it ran on when it names one. Returns the rows changed — 0 means
@@ -351,61 +352,79 @@ impl SessionManager {
         Ok(())
     }
 
-    /// Persist (or clear) the user-chosen project working directory for a
-    /// session onto its identity metadata (`custom["project_root"]`). Mirrors
-    /// [`Self::set_topic`]'s metadata-merge pattern so no schema column is added.
-    ///
-    /// `Some(path)` stores the absolute project folder; `None` removes the key
-    /// (revert to the default `~/.aleph/workspaces/{agent_id}` workspace). The
-    /// value is surfaced through `sessions.list` (`SessionListRow.project_root`) so
-    /// the Panel can restore the active project after a reload.
+    /// Keep the read and write in a single transaction for both versioned
+    /// changes and legacy hints. Returning `None` leaves the row untouched.
+    pub(crate) async fn update_directory_metadata<T: Send + 'static>(
+        &self,
+        key: &SessionKey,
+        change: impl FnOnce(&mut SessionIdentityMeta) -> Result<Option<T>, SessionStoreError>
+            + Send
+            + 'static,
+    ) -> Result<Option<T>, SessionStoreError> {
+        let key = key.to_key_string();
+        let conn = self.conn.clone();
+        tokio::task::spawn_blocking(move || {
+            let db_error = |e: rusqlite::Error| SessionStoreError::DatabaseError(e.to_string());
+            let mut conn = conn
+                .lock()
+                .map_err(|e| SessionStoreError::DatabaseError(e.to_string()))?;
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(db_error)?;
+            let json: Option<String> = tx
+                .query_row(
+                    "SELECT metadata FROM sessions WHERE key = ?",
+                    [&key],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(db_error)?
+                .ok_or_else(|| SessionStoreError::NotFound(key.clone()))?;
+            // Never turn a malformed identity into an owner or resurrect revision zero.
+            let mut identity = json
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(|e| SessionStoreError::DatabaseError(e.to_string()))?
+                .unwrap_or_default();
+            let Some(result) = change(&mut identity)? else {
+                return Ok(None);
+            };
+            let encoded = identity
+                .to_json_string()
+                .map_err(|e| SessionStoreError::DatabaseError(e.to_string()))?;
+            tx.execute(
+                "UPDATE sessions SET metadata = ? WHERE key = ?",
+                params![encoded, key],
+            )
+            .map_err(db_error)?;
+            tx.commit().map_err(db_error)?;
+            Ok(Some(result))
+        })
+        .await
+        .map_err(|e| SessionStoreError::DatabaseError(format!("SQLite task failed: {e}")))?
+    }
+
+    /// Legacy display hint. Versioned selections and resets always take precedence.
     pub async fn set_project_root(
         &self,
         key: &SessionKey,
         project_root: Option<&str>,
     ) -> Result<(), SessionManagerError> {
-        let key_str = key.to_key_string();
-        let project_root = project_root
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .map(str::to_string);
-
-        self.query_blocking(move |conn| {
-            let existing_json: Option<String> = conn
-                .query_row(
-                    "SELECT metadata FROM sessions WHERE key = ?",
-                    params![&key_str],
-                    |row| row.get(0),
+        let project_root = project_root.map(str::to_owned);
+        match self
+            .update_directory_metadata(key, move |identity| {
+                Ok(crate::gateway::session_store::directory::set_legacy_hint(
+                    identity,
+                    project_root.as_deref(),
                 )
-                .optional()
-                .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?
-                .flatten();
-
-            let mut identity_meta = SessionIdentityMeta::from_json_str(existing_json.as_deref());
-            match project_root {
-                Some(ref path) => {
-                    identity_meta
-                        .custom
-                        .insert("project_root".to_string(), serde_json::json!(path));
-                }
-                None => {
-                    identity_meta.custom.remove("project_root");
-                }
-            }
-
-            let meta_json = identity_meta
-                .to_json_string()
-                .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?;
-
-            conn.execute(
-                "UPDATE sessions SET metadata = ? WHERE key = ?",
-                params![&meta_json, &key_str],
-            )
-            .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?;
-
-            Ok(())
-        })
-        .await
+                .then_some(()))
+            })
+            .await
+        {
+            Ok(_) | Err(SessionStoreError::NotFound(_)) => Ok(()),
+            Err(error) => Err(SessionManagerError::DatabaseError(error.to_string())),
+        }
     }
 
     /// Record the originating channel of a session onto its identity metadata.
@@ -522,21 +541,7 @@ impl SessionManager {
         key: &SessionKey,
         patch: &SessionPatch,
     ) -> Result<bool, SessionManagerError> {
-        let reserved_model_pin_keys = [
-            crate::providers::session_model_handle::MODEL_PIN_SESSION_KEY,
-            crate::providers::session_model_handle::MODEL_PIN_PROVIDER_SESSION_KEY,
-            crate::providers::session_model_handle::MODEL_PIN_GENERATION_SESSION_KEY,
-        ];
-        if patch
-            .metadata
-            .as_ref()
-            .and_then(serde_json::Value::as_object)
-            .is_some_and(|metadata| {
-                metadata
-                    .keys()
-                    .any(|key| reserved_model_pin_keys.contains(&key.as_str()))
-            })
-        {
+        if patch.touches_identity_or_directory() || patch.touches_model_pin() {
             return Ok(false);
         }
 
@@ -617,6 +622,9 @@ impl SessionManager {
         patch: &SessionPatch,
         generation: u64,
     ) -> Result<bool, SessionManagerError> {
+        if patch.touches_identity_or_directory() {
+            return Ok(false);
+        }
         let key_str = key.to_key_string();
         let db_key = key_str.clone();
         let patch = patch.clone();

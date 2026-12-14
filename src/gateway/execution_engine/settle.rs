@@ -51,31 +51,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         if !is_first_message {
             return;
         }
-        self.stamp_project_root(request);
         self.spawn_auto_topic(request);
-    }
-
-    /// Persist the user-chosen project folder onto the session so the Panel can
-    /// restore it after a reload (project workspaces G3).
-    ///
-    /// Stamped on the first message, mirroring source-channel/topic stamping;
-    /// the project↔session binding is fixed at session creation, so a later
-    /// switch starts a fresh session and re-stamps.
-    fn stamp_project_root(&self, request: &RunRequest) {
-        let (Some(sm), Some(root)) = (
-            self.session_manager.clone(),
-            request
-                .durable_workspace_path()
-                .map(|p| p.display().to_string()),
-        ) else {
-            return;
-        };
-        let key = request.session_key.clone();
-        tokio::spawn(async move {
-            if let Err(e) = sm.set_project_root(&key, Some(&root)).await {
-                warn!(error = %e, "failed to persist session project_root");
-            }
-        });
     }
 
     /// Auto-generate the conversation topic from the first real message.

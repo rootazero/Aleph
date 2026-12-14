@@ -203,6 +203,15 @@ async fn admit_with_presentation(
             }
         };
 
+        if topic == "sessions.directory.changed"
+            && (ctx.session_store.is_none()
+                || !crate::gateway::caller_identity::caller_may_choose_directory_as(
+                    Some(&event_caller_role),
+                    desktop_ipc || ctx.client_is_local,
+                ))
+        {
+            return EventVerdict::Skip;
+        }
         let visibility_payload = visibility_payload(event_obj, event_data);
 
         // `note_frame` runs unconditionally, before the filter —

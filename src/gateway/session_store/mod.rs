@@ -17,9 +17,13 @@ use crate::gateway::session_store::types::{
     ScrollbackRead, SearchHit, SessionFilter, SessionMetadata, SessionPatch, SessionPreview,
     TruncateResult,
 };
+use crate::projects::{DirectoryBinding, SelectedDirectory};
 use async_trait::async_trait;
 
 mod child;
+pub(crate) mod directory;
+#[cfg(test)]
+mod directory_cas;
 
 /// What [`SessionStore::stamp_and_bill_in_range`] did.
 ///
@@ -360,12 +364,19 @@ pub trait SessionStore: Send + Sync {
         Ok(())
     }
 
-    /// Persist (or clear) the user-chosen project working directory for a
-    /// session onto its identity metadata (`custom["project_root"]`).
-    /// `Some(path)` stores it; `None` reverts to the default agent workspace.
-    /// Surfaced through `sessions.list` (`SessionListRow.project_root`). Default is
-    /// a no-op so backends that do not persist identity metadata (file backend,
-    /// test stubs) compile unchanged.
+    /// Advance a validated selection (or reset) only at the expected revision.
+    /// Conflicts never return paths. The caller must reauthorize before rereading.
+    async fn compare_directory(
+        &self,
+        key: &SessionKey,
+        expected: u64,
+        selection: Option<SelectedDirectory>,
+    ) -> Result<DirectoryBinding, SessionStoreError> {
+        let _ = (key, expected, selection);
+        Err(SessionStoreError::Unsupported)
+    }
+
+    /// Legacy hint only. A versioned selection or reset supersedes this writer.
     async fn set_project_root(
         &self,
         key: &SessionKey,
