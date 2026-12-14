@@ -6631,6 +6631,69 @@ mod a3 {
     }
 
     #[tokio::test]
+    async fn mcp_projection_requires_compatible_input_before_first_capture() {
+        let registry = StdArc::new(ToolHandlerRegistry::new());
+        let invoked = StdArc::new(StdMutex::new(Vec::new()));
+        let handler = |tag, schema| {
+            let mut def = definition("server__write", false);
+            def.source = ToolSource::Mcp {
+                server_id: "server".into(),
+            };
+            def.input_schema = schema;
+            RecordingHandler {
+                definition: def,
+                ..RecordingHandler::new(tag, &invoked)
+            }
+        };
+        let schema = json!({"type":"object"});
+        register(&registry, handler("old", schema.clone()));
+        let scoped = || {
+            service(&registry).with_confirmation(StdArc::new(SequenceRequester::new([
+                ApprovalOutcome::Approved,
+                ApprovalOutcome::Approved,
+            ])))
+        };
+        let original = scoped();
+        let replace = |next: RecordingHandler| {
+            registry
+                .replace(
+                    ToolCapabilityDescriptor::from_definition(&next.definition(), 0),
+                    StdArc::new(next),
+                )
+                .unwrap();
+        };
+        replace(handler("compatible", schema));
+        with_call_identity(
+            Some(identity("compatible")),
+            original.execute("server__write", json!({})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(invoked.lock().unwrap().len(), 1);
+        replace(handler(
+            "changed",
+            json!({"type":"object", "properties":{"path":{"type":"string"}}}),
+        ));
+        let result = with_call_identity(
+            Some(identity("incompatible")),
+            original.execute("server__write", json!({})),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(ToolError::PermissionDenied { .. })),
+            "{result:?}"
+        );
+        assert_eq!(invoked.lock().unwrap().len(), 1);
+        with_call_identity(
+            Some(identity("fresh")),
+            scoped().execute("server__write", json!({})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(invoked.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
     async fn production_projection_link_rechecks_mcp_visibility_at_capture() {
         let registry = StdArc::new(ToolHandlerRegistry::new());
         let invoked = StdArc::new(StdMutex::new(Vec::new()));

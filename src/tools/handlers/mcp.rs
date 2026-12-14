@@ -5,13 +5,13 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::extension::plugin_target::PluginAccess;
-use crate::mcp::manager::McpBinding;
+use crate::mcp::manager::McpToolCatalog;
 use crate::session::events::{ToolOutput, ToolOutputMetadata};
 use crate::tools::handlers::ToolHandler;
 use crate::tools::service::{ToolDefinition, ToolDefinitionMetadata, ToolError, ToolSource};
 
 pub struct McpHandler {
-    binding: McpBinding,
+    catalog: McpToolCatalog,
     server_id: String,
     tool_name: String,
     description: String,
@@ -30,14 +30,14 @@ pub struct McpHandler {
 
 impl McpHandler {
     pub(crate) fn from_binding(
-        binding: McpBinding,
+        binding: impl Into<McpToolCatalog>,
         server_id: String,
         tool_name: String,
         description: String,
         input_schema: Value,
     ) -> Self {
         Self {
-            binding,
+            catalog: binding.into(),
             server_id,
             tool_name,
             description,
@@ -196,14 +196,14 @@ fn sanitize_tool_name(raw: &str) -> String {
 #[async_trait]
 impl ToolHandler for McpHandler {
     async fn invoke(&self, input: Value) -> Result<ToolOutput, ToolError> {
-        if self.binding.is_retired() {
+        if self.catalog.binding.is_retired() {
             return Err(ToolError::NotFound {
                 name: self.qualified_name(),
             });
         }
         let access = PluginAccess::for_run();
         let result = self
-            .binding
+            .catalog
             .call_tool(&access, &self.tool_name, input)
             .await
             .map_err(|error| map_provider_error(self.qualified_name(), error))?;
@@ -470,16 +470,34 @@ mod tests {
             read_only: false,
             idempotent: false,
         };
-        snapshot.tools.push(tool);
+        snapshot.tools.push(tool.clone());
         let key = snapshot.key.clone();
         fixture.commit(snapshot);
-        let handler = McpHandler::from_binding(
-            fixture.binding.clone(),
-            "fixture".into(),
-            "inspect".into(),
-            String::new(),
-            json!({}),
+        let handler_for = |binding| {
+            McpHandler::from_binding(
+                binding,
+                "fixture".into(),
+                "fixture:inspect".into(),
+                String::new(),
+                json!({}),
+            )
+        };
+        let old = handler_for(fixture.binding.clone());
+        fixture.commit(fixture.empty_snapshot(2));
+        let mut replacement = fixture.empty_snapshot(3);
+        replacement.tools.push(crate::mcp::McpTool {
+            name: "fixture:fixture:inspect".into(),
+            ..tool.clone()
+        });
+        replacement.tools.push(tool);
+        fixture.commit(replacement);
+        let stale = old.invoke(json!({})).await;
+        assert!(
+            fixture.outgoing.try_recv().is_err(),
+            "stale call reached the provider"
         );
+        assert!(stale.is_err());
+        let handler = handler_for(fixture.binding.clone());
         let arguments = json!({"path": "document"});
         let content = json!([{"type": "text", "text": "typed result"}]);
         let response = async {
