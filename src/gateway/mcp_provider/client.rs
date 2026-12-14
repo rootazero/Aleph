@@ -193,20 +193,29 @@ impl ProviderSession {
     }
 
     pub async fn request(&self, request: Request, deadline: Instant) -> Reply {
+        self.enqueue(request, deadline)?.await
+    }
+
+    /// Order a request on the pipe without holding its admission lock through remote I/O.
+    pub(crate) fn enqueue(
+        &self,
+        request: Request,
+        deadline: Instant,
+    ) -> Result<impl Future<Output = Reply> + '_, WireFailure> {
         if matches!(
             request,
             Request::Hello { .. } | Request::Shutdown | Request::Cancel { .. }
         ) {
             return Err(rejected(Diagnosis::InvalidRequest));
         }
-        self.dispatch(request, deadline, false).await
+        self.dispatch(request, deadline, false)
     }
 
     pub(super) async fn graceful_stop(&self, deadline: Instant) -> bool {
-        matches!(
-            self.dispatch(Request::Shutdown, deadline, true).await,
-            Ok(Response::Shutdown)
-        )
+        let Ok(reply) = self.dispatch(Request::Shutdown, deadline, true) else {
+            return false;
+        };
+        matches!(reply.await, Ok(Response::Shutdown))
     }
 
     #[cfg(any(target_os = "macos", test))]
@@ -214,7 +223,12 @@ impl ProviderSession {
         self.0.lock().admitted_stdio
     }
 
-    async fn dispatch(&self, request: Request, deadline: Instant, internal: bool) -> Reply {
+    fn dispatch(
+        &self,
+        request: Request,
+        deadline: Instant,
+        internal: bool,
+    ) -> Result<impl Future<Output = Reply> + '_, WireFailure> {
         #[cfg(any(target_os = "macos", test))]
         let admits_stdio = matches!(
             &request,
@@ -262,13 +276,14 @@ impl ProviderSession {
             state.pending.insert(id, Pending { expected, reply });
             (RequestGuard { session: self, id }, response)
         };
-        let result = match timeout_at(deadline, response).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(unknown(Diagnosis::TransportLost)),
-            Err(_) => Err(unknown(Diagnosis::TimedOut)),
-        };
-        drop(guard);
-        result
+        Ok(async move {
+            let _guard = guard;
+            match timeout_at(deadline, response).await {
+                Ok(Ok(result)) => result,
+                Ok(Err(_)) => Err(unknown(Diagnosis::TransportLost)),
+                Err(_) => Err(unknown(Diagnosis::TimedOut)),
+            }
+        })
     }
 
     pub(super) fn publish_ready(&self, commit: impl FnOnce()) -> bool {
