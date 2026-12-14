@@ -32,6 +32,10 @@ def gates():
         for name in output['desktop-shell.log']:
             if not any(pattern in name for pattern in filters):
                 raise ValueError(f'Desktop CI filters exclude {name}')
+    output['bins.log'] = [
+        'commands::start::shell_enrollment::tests::only_a_new_explicit_request_wakes_a_live_launch',
+        'commands::start::shell_enrollment::tests::interrupted_reopen_waits_for_another_explicit_request',
+    ]
     output['nsh.log'] = [
         'local_service::tests::a_failed_probe_disables_restart_but_does_not_retire_the_same_live_child',
         'local_service::tests::a_pending_readiness_check_does_not_retire_the_live_launch',
@@ -82,10 +86,12 @@ if __name__ == '__main__':
     parser.add_argument('--desktop', type=Path)
     parser.add_argument('--ipc', type=Path)
     parser.add_argument('--nsh', type=Path)
+    parser.add_argument('--bins', type=Path)
     options = parser.parse_args()
     if not any(vars(options).values()):
         parser.error('supply at least one log')
     function, groups = gates()
-    for filename, path in [('core.log', options.core), ('desktop-shell.log', options.desktop), ('shell-ipc.log', options.ipc), ('nsh.log', options.nsh)]:
-        if path:
+    for group, filename in [('core', 'core.log'), ('desktop', 'desktop-shell.log'),
+                            ('ipc', 'shell-ipc.log'), ('nsh', 'nsh.log'), ('bins', 'bins.log')]:
+        if path := getattr(options, group):
             replay(function, groups[filename], path)
