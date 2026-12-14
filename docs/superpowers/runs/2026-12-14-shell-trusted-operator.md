@@ -14,9 +14,11 @@
 
 Every cell lacks independent proof of signed installation, real system consent, allow, deny, cancel, revoke, timeout, disconnect, recovery, duplicate submission, changed state, redaction and independent results. Verify the release chain, live Core, host and helper, unique unlocked session and protected machine key first. Follow the [plan](../plans/2026-12-12-shell-native-auth.md) for each cell. Use only trusted system UI for real consent. Read back inventory, purpose-bound key use or GitHub server and protected storage state including account, scopes and earliest expiry. Never retry an uncertain effect automatically.
 
+本页记录同一基线的多轮运行。后续修复与复测见[续验](#followup)。较早的失败保留作复现依据。 / See the [follow-up](#followup) for fixes and retests. Earlier failures remain for reproducibility.
+
 ## 接线与限制 / Wiring and limits
 
-- **#41A / #39** 自有 Unix 启动保留私有连接。协议第 5 版在 Core 就绪后读取受保护的本机配对凭据，Core 校验管理身份、唯一会话，按当前用户和具体用途生成选择。账户重建或代次失效会拒绝旧选择。查看和按代次撤销来自本人存量绑定，不依赖目录继续发布目标。仅登记可创建密钥。整个选择集共用一次许可和原 60 秒期限。当前最多列出 32 个现有绑定，超出 64 个选项或用途歧义时不提供新增项。用完后或接管既有 Core 时仍缺显式重开。 / Owned Unix launches retain the private link. Protocol v5 waits for Core readiness before loading protected local pairing. Core checks the administrator and unique session, then issues explicit requester and purpose choices. Account recreation and retirement invalidate old choices. Owned bindings remain inspectable and revocable by generation after catalog removal. Only enrollment may create keys. One permit and the original 60 seconds cover the menu. Up to 32 existing bindings are shown. Overflow or ambiguity suppresses new choices. Explicit reopening after use or server adoption remains open.
+- **#41A / #39** 自有 Unix 启动保留私有连接。协议第 5 版在 Core 就绪后读取受保护的本机配对凭据，Core 校验管理身份、唯一会话，按当前用户和具体用途生成选择。账户重建或代次失效会拒绝旧选择。查看和按代次撤销来自本人存量绑定，不依赖目录继续发布目标。仅登记可创建密钥。整个选择集共用一次许可和原 60 秒期限。当前最多列出 32 个现有绑定，超出 64 个选项或用途歧义时不提供新增项。同一自有进程可显式重开，接管既有 Core 时没有此入口。 / Owned Unix launches retain the private link. Protocol v5 waits for Core readiness before loading protected local pairing. Core checks the administrator and unique session, then issues explicit requester and purpose choices. Account recreation and retirement invalidate old choices. Owned bindings remain inspectable and revocable by generation after catalog removal. Only enrollment may create keys. One permit and the original 60 seconds cover the menu. Up to 32 existing bindings are shown. Overflow or ambiguity suppresses new choices. Explicit reopening requires the same owned launch. An adopted server has no such entry.
 - **#29 / #41B** Core 需要平台签发者持有本机认证隔离直至系统界面关闭。持有者、实时管理守卫、可信三方与正式用途未齐时拒绝。菜单接线无法单独完成授权。 / Core requires the native issuer to retain isolation until the OS closes its surface. Missing platform owners, management guards, verified peers or approved purposes prevent authorization.
 - **#30 / #31** 安装等待、放行、结算及库存探测共享更短的截止时间。GitHub 读回不能延长原授权。签署安装助手、真实密钥消费者与网页登录执行器仍缺。 / Installation propagates the shorter release deadline through settlement and inventory. GitHub readback cannot extend a grant. Signed installers, real key consumers and web login executors remain unavailable.
 - **#26** 审批取消先注销对应代次再关闭本地镜像。飞书 IPC 取消唤醒写入器。IRC、XMPP、Nostr 在出队后逐次复验来源。受限写入阻塞时每 250 ms 唤醒复验，不延长授权。零提交取消保留连接。TCP 已接收字节或 WebSocket 已接受消息后，中断会关闭该连接，第三方结果未知。普通写入不加定时器。未做外部发送，未证明全部适配器的远端提交。 / Cancellation unregisters the exact approval before mirror expiry. Feishu wakes parked writes. IRC, XMPP and Nostr recheck after dequeue and every 250 ms while blocked. This does not renew authority. Cancellation preserves untouched sockets. Interrupting a submitted TCP or WebSocket write closes that connection with an uncertain external outcome. Ordinary writes have no recheck timer. No external sends or complete remote commit verification.
@@ -121,7 +123,7 @@ python3 -B qa/sandbox/shell_interaction.py baseline --binary "$SERVER" --streami
 python3 -B docs/superpowers/runs/2026-12-14-shell-trusted-operator/gateway_timings.py
 ```
 
-## 未通过的检查 / Checks that did not pass
+## 首轮未通过的检查 / Initial failures
 
 ### macOS 飞书首次启动 / First Feishu launch
 
@@ -174,3 +176,20 @@ Only native Debian 13 was used, with an unprivileged test process and a loopback
 | CI、测量和回放 / CI, measurements and replay | `0b62bf2f37` · `cdd6f98478` · `9c07944ca0` · `93cc24c716` · `68661d48d5` |
 
 Debian 已停用两份 8 GiB 临时交换文件。清理前发现两个仍以本任务源码为工作目录的 `sleep 60` 进程。等待其自行退出，再核对进程、挂载点与交换清单后删除本任务源码、构建产物、临时工具及短路径目录。复查两处目录不存在，活动交换为空，磁盘可用 75 GiB。Windows 本次未创建计划任务。 / Both 8 GiB swap files were deactivated. Two remaining one-minute sleep processes exited before cleanup. After checking processes, mounts and swap, the Debian staging tree and short temporary directory were removed. Both were absent on verification, no swap was active and 75 GiB was available. No Windows tasks were created.
+
+<a id="followup"></a>
+
+## 续验 / Follow-up
+
+### 登记与执行 / Enrollment and execution
+
+- **#41A #39** 自有 Unix 启动在首次握手后可再次收到本机明确请求。每轮重建私有连接、随机数与 60 秒有效期。首次就绪后凭据读取失败、解锁迟到或对端先关闭时，只留下手动重开入口。离开 Local、隐藏窗口和子进程退出都会使旧选择失效。接管既有 Core、QA、远端和缺少正式签发者的启动均没有授权入口。 / On an owned Unix launch, each explicit request after the initial handshake uses a fresh connection, nonce and 60-second window. A failed protected lookup, delayed unlock or early EOF after readiness can retain only manual reopening. Leaving Local, hiding the window or losing the child invalidates the old selection. Adopted servers, QA, remote targets and launches without an approved issuer cannot grant authority.
+- **#29 #30 #31** `703121cc54` 在消费时复验安装身份，`ec269ec043` 将不可公开的读回证明保留到发布复验。Linux 在新请求中重连 Secret Service。离线测试用独立总线验证两次连接，父进程校验防止环境变量误跳过。把预期次数改为三次，旧版错误通过，新版实测为二并失败。恢复断言后 Linux 客户端 80/0/0。未读取实际用户凭据。 / `703121cc54` checks installation identity at consumption. `ec269ec043` retains private readback proof through publication. Linux reconnects to Secret Service on a new request. An isolated bus test binds its child to the spawning test. Changing two expected connections to three used to pass silently. The revised test failed with two observed connections and passed after restoration. Linux client 80/0/0. No real credentials used.
+- **#26** 飞书交付文件名之前完成临时图片写入。Telegram 受限回复的续段或附件失败后不继续发后续段。两者均未向外部账号发送消息。 / Feishu flushes staged images before passing a path. Restricted Telegram delivery stops after a failed continuation or attachment. Neither test sent to an external account.
+- **#43** 2026-12-14 23:52 CST 固定别名再次等待 30 秒超时，未创建交互任务。 / The pinned SSH alias timed out again after 30 seconds at 23:52 CST. No interactive task was created.
+
+### 复审修复 / Review fixes
+
+初次复审后又检查了就绪探测与重启竞争、取消后重开、受保护存储失败、解锁跨过期限、视图切换与旧结果。窗口隐藏后立即重新显示，以及 Core 在 NSH 截止前先关流，两项定向测试修复前均失败。修复 `a6131d55ef` 后打包 NSH 132/0/0，默认宿主与 NSH 共 146/0/4。打包配置的 16 个逐名门禁全部通过，删除或忽略的 32 个负对照全部被拒绝。默认库和二进制以及打包配置的所有目标分别通过本包 Clippy。包含依赖的检查仍在未修改的 `shared/protocol/src/loop_wakeups.rs:174` 报 `large_enum_variant`，未放宽检查。 / Follow-up reviews covered restart races, cancellation, protected storage failure, delayed unlock and stale view results. Hiding and immediately showing the window and Core closing before the host deadline both failed before `a6131d55ef`. Packaged NSH passed 132/0/0, default host and NSH 146/0/4. All 16 named checks passed and all 32 removal or ignore controls failed as required. Package-only Clippy passed for default library and binaries and all packaged targets. Dependency-inclusive Clippy still reports `large_enum_variant` at unchanged `shared/protocol/src/loop_wakeups.rs:174`. The check remains enabled.
+
+独立复核又指出 NSH 首次报告前的空状态与移动窗口造成的重复更新。新增用例在旧分支以 `first report not received yet` 失败。`553ca6708c` 只订阅可见性变化。首次报告前保留但不发布选择，移动窗口不会重装菜单。NSH 响应式运行时测试通过，打包库 133/0/0，默认宿主与 NSH 147/0/4，门禁 17 项、负对照 34 项。未用真实正式签署窗口验证。 / Independent review identified the unreported initial window state and redundant notifications during motion. The new case failed with `first report not received yet`. In `553ca6708c` only changed visibility updates the menu. Until the first report, offers remain private and unpublished. The NSH reactive runtime passed, packaged library 133/0/0, default host and NSH 147/0/4. All 17 named gates and 34 negative controls behaved as expected. No signed window was exercised.

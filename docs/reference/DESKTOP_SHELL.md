@@ -27,7 +27,7 @@ Settings → Browser 在原生 Local 的 Desktop IPC 与同源 Gateway Web v1 �
 | 功能 / Feature | 入口与行为 / Entry point and behavior |
 | --- | --- |
 | 窗口、托盘、菜单 / Window, tray, menus | `app.rs` 注册热键，默认 `mod+shift+a`，环境变量 `ALEPH_SHELL_HOTKEY=disabled` 可关闭。`menu.rs` 提供显示、连接、刷新与退出动作。 / Tray and application commands share the same handlers. |
-| 本机操作员 / Local operator | 自有 Unix 子进程通过[专用登记连接](DESKTOP_BRIDGE.md)请求一次菜单。正式签发者缺失时隐藏，远端、QA 与复用进程无入口。 / An owned Unix child can request one private menu. It stays hidden without a production issuer and is unavailable for remote, QA and adopted servers. |
+| 本机操作员 / Local operator | 自有 Unix 子进程通过[专用登记连接](DESKTOP_BRIDGE.md)请求单次菜单，消费或中断后可显式申请新菜单。正式签发者缺失时隐藏，远端、QA 与复用进程无入口。 / An owned Unix child can request a fresh single-use private menu after consumption or interruption. It stays hidden without a production issuer and is unavailable for remote, QA and adopted servers. |
 | 深链接与外链 / Links | `aleph://open` 唤起窗口。外链由宿主按当前连接重新校验后交给系统；产物链接在浏览器打开。 / The host handles deep links and validates external navigation. |
 | 通知与登录启动 / Notifications and login launch | Panel 经类型化桥请求通知及登录启动，NSH 调用平台接口。原生 TSX Panel 把 Remote token 保存在 Panel Storage。 / The Panel sends typed requests and NSH calls the native notification and login-launch APIs. The native TSX Panel stores Remote tokens in Panel Storage. |
 | macOS 隐私授权 / macOS privacy grants | `perm_monitor.rs` 观察屏幕录制和输入监控授权，新授权时仅重启当前宿主为 Local 启动的随包子进程。 / The monitor watches for newly granted screen and input permissions and restarts the owned Local child. |
