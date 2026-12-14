@@ -8,7 +8,7 @@ mod wire;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 pub use wire::{
     serve_local_enrollment, EnrollmentChannel, EnrollmentEndpoint, EnrollmentOffer, HostEnrollment,
-    HostEnrollmentOffer, MAX_CREDENTIAL,
+    HostEnrollmentOffer, HostSession, MAX_CREDENTIAL,
 };
 
 /// The private exchange is unavailable on platforms without an accepted transport adapter.
@@ -312,3 +312,8 @@ mod tests {
         assert!(invalid.signing_bytes().is_none());
     }
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+mod host;
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+pub use host::{LocalShellHost, RestrictedShellCatalog};

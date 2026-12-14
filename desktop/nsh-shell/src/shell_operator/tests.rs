@@ -18,6 +18,7 @@ fn fixture(
     let calls = Arc::new(AtomicUsize::new(0));
     let execute = Arc::clone(&calls);
     let selection = NativeEnrollmentSelection {
+        session: Arc::new(Mutex::new(None)),
         review: Review::new(
             &intent,
             "account-93".into(),
