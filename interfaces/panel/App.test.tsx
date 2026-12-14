@@ -14399,6 +14399,16 @@ test("execution tier commands stay local while a turn and its follow-up are queu
   expect(rpcCalls(app, "chat.send")).toBe(0);
 });
 
+test("desktop composer requests project commands for the attached session", async () => {
+  const { handlers } = chatGateway({
+    "commands.list": () => ({ commands: [{ name: "notes", hint: "Project notes" }] }),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "/no");
+  await app.waitFor("label:/notes");
+  expect(rpcParams(app, "commands.list").at(-1)).toEqual({ interface: "panel", session_key: "s-1" });
+});
+
 test("desktop Chat switches the mode with the /mode command without starting a turn", async () => {
   let mode: string | null = "work";
   const { handlers } = chatGateway({

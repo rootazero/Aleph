@@ -74,6 +74,13 @@ impl Directory {
         self.confirmation = None;
     }
 
+    pub fn catalog_revision(&self) -> Option<u64> {
+        match self.view {
+            View::Ready(_) => self.revision,
+            _ => None,
+        }
+    }
+
     pub fn refresh(&self) -> Option<String> {
         matches!(self.view, View::Pending).then(|| self.generation.to_string())
     }
@@ -138,6 +145,29 @@ impl Directory {
         }
         message
     }
+}
+
+#[test]
+fn directory_catalog_drops_old_project_commands_while_refreshing() {
+    let mut dir = Directory::default();
+    let read = dir.refresh().unwrap();
+    dir.finish_refresh(
+        &read,
+        Some(json!({"state":"selected","revision":1,"cwd":"/one"})),
+    );
+    assert_eq!(dir.catalog_revision(), Some(1));
+    dir.invalidate(Some(2));
+    assert_eq!(dir.catalog_revision(), None);
+    dir.finish_refresh(
+        &read,
+        Some(json!({"state":"selected","revision":1,"cwd":"/one"})),
+    );
+    assert_eq!(dir.catalog_revision(), None);
+    dir.finish_refresh(
+        &dir.refresh().unwrap(),
+        Some(json!({"state":"default","revision":2})),
+    );
+    assert_eq!(dir.catalog_revision(), Some(2));
 }
 
 fn safe(text: &str) -> bool {
