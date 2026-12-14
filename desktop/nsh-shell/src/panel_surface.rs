@@ -292,6 +292,12 @@ pub(crate) fn render(gateway: Option<String>) -> AnyElement {
         .into_element()
 }
 
+pub(crate) fn refresh_appearance() {
+    if let Some(host) = SURFACE_HOST.with_borrow(Weak::upgrade) {
+        host.refresh_appearance();
+    }
+}
+
 pub(crate) fn set_voice_visible(visible: bool) {
     if registered() {
         SURFACE_VISIBLE.set(visible);

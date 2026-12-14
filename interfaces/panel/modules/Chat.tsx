@@ -1544,7 +1544,7 @@ export function Chat(props: {
       const epoch = conversationEpoch;
       const revision = draftRevision;
       const current = () => sdk.active() && epoch === conversationEpoch && revision === draftRevision;
-      if (await sdk.handleAppearanceCommand(raw, () => { if (current()) draft.set(""); })) {
+      if (await sdk.handleAppearanceCommand(raw.trimStart(), () => { if (current()) draft.set(""); })) {
         if (sdk.active() && epoch === conversationEpoch) focusComposer();
         return;
       }
