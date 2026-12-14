@@ -41,6 +41,34 @@ def anchor(source, old, new):
     return source.replace(old, new)
 
 
+def diagnostic(handler):
+    patch = (HERE / "diagnostic.patch").read_text()
+    if "description_row(" not in handler:
+        return patch.encode()
+    row = "description_row(descriptor, (*row.contract.schema).clone())"
+    anchor(handler, row, "")
+    patch = anchor(
+        patch,
+        "             });\n         }\n     }\n-    let Ok(resources)",
+        "             ));\n         }\n     }\n-    let Ok(resources)",
+    )
+    start = patch.index("@@ -110,10 +110,10 @@ async fn describe_mounted(")
+    end = patch.index("     }));", start)
+    block = patch[start:end]
+    timing = block.split("+            schema: ", 1)[1].split("},\n", 1)[0] + "}"
+    return anchor(
+        patch,
+        block,
+        (
+            "@@ -110,8 +110,8 @@ async fn describe_mounted(\n"
+            "             });\n"
+            "         }\n"
+            f"-        {row}\n"
+            f"+        description_row(descriptor, {timing})\n"
+        ),
+    ).encode()
+
+
 def apply(root, patch, reverse=False):
     if patch:
         subprocess.run(
@@ -73,7 +101,7 @@ def prepare(source, diff, out, level):
         raise ValueError("empty change")
     overlays = [(HERE / "plain.patch").read_bytes()]
     if level == "diagnostic":
-        overlays.append((HERE / "diagnostic.patch").read_bytes())
+        overlays.append(diagnostic((out / HANDLER).read_text()))
     for patch in overlays:
         apply(out, patch)
     prepared = inventory(out)
