@@ -20,6 +20,7 @@ import traceback
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 BASE = '73d303f437'
+MIN_PAIRS = 5
 
 
 def summary(samples: list[float]) -> dict:
@@ -31,17 +32,22 @@ def summary(samples: list[float]) -> dict:
             'p95': values[math.ceil(.95 * len(values)) - 1]}
 
 
-def compare(runs):
+def is_complete(runs, target_pairs):
+    return (target_pairs >= MIN_PAIRS and len(runs['base']) == len(runs['candidate']) == target_pairs
+            and not any(row['errors'] for rows in runs.values() for row in rows)
+            and not any(row.get('unsupported') for row in runs['candidate']))
+
+
+def compare(runs, target_pairs=MIN_PAIRS):
+    complete = is_complete(runs, target_pairs)
     metrics = sorted({k for rows in runs.values() for row in rows for k in row['samples']})
     result = {}
     for key in metrics:
         sides = {side: summary([r['samples'][key] for r in rows if key in r['samples']])
                  for side, rows in runs.items()}
-        complete = (key.endswith('_ms') and len(runs['base']) == len(runs['candidate']) and
-                    not any(r.get('unsupported') for r in runs['candidate']) and
-                    all(not r['errors'] and key in r['samples'] for rows in runs.values() for r in rows))
         base, candidate = sides['base'], sides['candidate']
-        speedup = base['p50'] / candidate['p50'] if complete and candidate['p50'] else None
+        comparable = complete and key.endswith('_ms') and base['count'] == candidate['count'] == target_pairs
+        speedup = base['p50'] / candidate['p50'] if comparable and candidate['p50'] else None
         result[key] = {**sides, 'speedup': speedup,
                        'reached_100x': speedup >= 100 if speedup is not None else None}
     return result
@@ -110,7 +116,9 @@ def size(base, candidate):
 
 
 def save(path, report):
-    path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    pending = path.with_suffix('.json.tmp')
+    pending.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    pending.replace(path)
 
 
 def trial(binary, out, run):
@@ -132,21 +140,25 @@ def main():
     parser.add_argument('--base-rev', default=BASE)
     parser.add_argument('--candidate-rev', default='HEAD')
     parser.add_argument('--out', type=Path, required=True)
-    parser.add_argument('--pairs', type=int, default=5)
+    parser.add_argument('--pairs', type=int, default=MIN_PAIRS)
     args = parser.parse_args()
-    if args.pairs < 1:
-        parser.error('--pairs must be positive')
+    if args.pairs < MIN_PAIRS:
+        parser.error(f'--pairs must be at least {MIN_PAIRS}')
     from dual import run
 
     args.out.mkdir(parents=True, exist_ok=True)
     binaries = {'base': args.base.resolve(), 'candidate': args.candidate.resolve()}
     runs = {side: [] for side in binaries}
-    report = {'host': platform.platform(), 'cpus': os.cpu_count(), 'load': os.getloadavg(),
-              'source': size(args.base_rev, args.candidate_rev), 'runs': runs,
-              'build': {'expected': 'cargo build --release --bin aleph-server',
-                        'verified': False, 'environment': {k: v for k, v in os.environ.items()
-                                                         if k.startswith('CARGO_PROFILE_RELEASE_')}},
-              'sha256': {}}
+    summary_path = args.out / 'summary.json'
+    report = {'target_pairs': args.pairs, 'completed_pairs': 0, 'complete': False, 'runs': runs, 'metrics': {}}
+    save(summary_path, report)
+    report.update({
+        'host': platform.platform(), 'cpus': os.cpu_count(), 'load': os.getloadavg(),
+        'source': size(args.base_rev, args.candidate_rev),
+        'build': {'expected': 'cargo build --release --bin aleph-server', 'verified': False,
+                  'environment': {k: v for k, v in os.environ.items() if k.startswith('CARGO_PROFILE_RELEASE_')}},
+        'sha256': {},
+    })
     for side, binary in binaries.items():
         with binary.open('rb') as stream:
             report['sha256'][side] = hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -156,10 +168,12 @@ def main():
             row = trial(binary, folder, run)
             runs[side].append(row)
             print(folder, row['errors'] or row['unsupported'] or 'ok', flush=True)
-            report['metrics'] = compare(runs)
+            report['completed_pairs'] = min(map(len, runs.values()))
+            report['complete'] = is_complete(runs, args.pairs)
+            report['metrics'] = compare(runs, args.pairs)
             report['errors'] = {key: sum(len(r['errors']) for r in rows) for key, rows in runs.items()}
-            save(args.out / 'summary.json', report)
-    return int(any(report['errors'].values()) or any(r['unsupported'] for r in runs['candidate']))
+            save(summary_path, report)
+    return int(not report['complete'])
 
 
 if __name__ == '__main__':

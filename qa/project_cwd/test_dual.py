@@ -35,8 +35,7 @@ class DualTests(unittest.TestCase):
         b = ('QA-LAYER-B',)
         for label, expected, stale in [('ipc', a, b), ('web', b, a), ('restored', b, b + a)]:
             with self.subTest(label=label):
-                turn = dual.Turn(label, write=True)
-                turn.expected_layers = expected
+                turn = dual.Turn(label, write=True, expected_layers=expected)
                 with self.assertRaises(AssertionError):
                     turn.reply(prompt(turn.marker, system=' '.join(stale)))
                 self.assertEqual(turn.sent, [])
@@ -50,9 +49,9 @@ class DualTests(unittest.TestCase):
         resumed, = steps(turn.reply(prompt(turn.marker, switch['id'], sibling['id'], system='QA-LAYER-B')))
         self.assertEqual(resumed['name'], 'file_write')
         self.assertNotEqual(resumed['id'], sibling['id'])
-        turn.check_prompt(['QA-LAYER-B'], ['QA-LAYER-A'])
+        turn.check_prompt(('QA-LAYER-B',))
         with self.assertRaises(AssertionError):
-            turn.check_prompt(['QA-LAYER-A'], [])
+            turn.check_prompt(('QA-LAYER-A',))
 
     def test_continuation_rejects_a_stale_prompt_before_requesting_a_write(self):
         turn = dual.Turn('stale', write=True, target=Path('/tmp/b'))
