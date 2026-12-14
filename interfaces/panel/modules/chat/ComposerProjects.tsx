@@ -1,7 +1,7 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
 import { ComposerDirectoryBrowser } from "./ComposerDirectoryBrowser";
-import type { createSessionDirectory } from "./directory";
+import type { createSessionDirectory, DirectoryChoice } from "./directory";
 import { PanelAction, PanelStatus } from "../../ui";
 import { ComposerChoice, ComposerPopover } from "./ComposerPopover";
 
@@ -16,6 +16,9 @@ export function DirectoryStatus(props: {
   const current = () => props.state.snapshot();
   const label = (zh: string, en: string) => props.chinese ? zh : en;
   return <>
+    <If when={props.state.busy() && !current()}>
+      <PanelStatus message={label("正在刷新工作目录…", "Refreshing working directory…")} />
+    </If>
     <If when={props.draftPath ?? current()?.cwd}>{(path) => <View class="flex-row items-center gap-2">
       <Text class="text-xs text-muted-foreground">{props.draftPath ? label("Core 主机 · 首发时验证", "Core host · checked on send") : label("Core 主机", "Core host")}</Text>
       <Text class="flex-1 truncate text-xs text-foreground" accessibilityLabel={path()}>{path()}</Text>
@@ -47,7 +50,7 @@ export function ComposerProjects(props: {
   workingDirectory: {
     selected: string | null | undefined;
     draft: boolean;
-    select: (directory: string | null) => void;
+    select: (choice: DirectoryChoice) => void;
     disabled: boolean;
   };
 }) {
@@ -96,9 +99,9 @@ export function ComposerProjects(props: {
     }
   }
 
-  function selectDirectory(directoryChoice: string | null) {
+  function selectDirectory(choice: DirectoryChoice) {
     if (directory().disabled) return;
-    directory().select(directoryChoice);
+    directory().select(choice);
     change(false);
   }
 
@@ -114,7 +117,7 @@ export function ComposerProjects(props: {
         <View class="gap-1">
           <If when={projectMode()} else={
             <ComposerChoice title={label("智能体默认目录", "Agent default directory")}
-              selected={directory().selected === null} disabled={directory().disabled} onPress={() => selectDirectory(null)} />
+              selected={directory().selected === null} disabled={directory().disabled} onPress={() => selectDirectory({ action: "reset" })} />
           }>
             <ComposerChoice title={label("返回工作目录选项", "Back to working directory choices")} onPress={() => menu.set("folders")} />
             <ComposerChoice title={label("所有项目", "All projects")} onPress={() => navigate()} />
@@ -126,7 +129,11 @@ export function ComposerProjects(props: {
                 title={project().name} description={projectMode() ? undefined : project().workspace_path ?? undefined}
                 selected={!projectMode() && directory().selected === project().workspace_path}
                 disabled={!projectMode() && directory().disabled}
-                onPress={() => projectMode() ? navigate(project()) : selectDirectory(project().workspace_path ?? null)} />}
+                onPress={() => {
+                  const choice = project();
+                  if (projectMode()) navigate(choice);
+                  else if (choice.workspace_path) selectDirectory({ action: "switch", path: choice.workspace_path });
+                }} />}
             </Each>
           </Scroll>
           <If when={failed()}>

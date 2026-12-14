@@ -40,7 +40,7 @@ import { modeLabel, modeRouteLabel, readModeCatalog } from "./chat/modeCommands"
 import { modeRouteForTurn, parseModeCommand, resolveModeValue, type ModeCatalog, type ModeCommand, type ModeRoute } from "./chat/sessionModes";
 import { ComposerChoice, ComposerPopover } from "./chat/ComposerPopover";
 import { ComposerProjects, DirectoryStatus } from "./chat/ComposerProjects";
-import { createSessionDirectory, directoryPath, parseDirectoryCommand } from "./chat/directory";
+import { createSessionDirectory, type DirectoryChoice, directoryPath, parseDirectoryCommand } from "./chat/directory";
 import { Voice, type ComposerVoiceHold } from "./Voice";
 import { createExecutionApprovals, ExecutionApprovalList } from "./chat/ExecutionApprovals";
 import { ATTACHMENT_LIMIT_ERROR, attachmentsWithinLimit, encodedAttachmentsWithinLimit, createDraftAttachments, type DraftFile, draftAttachmentImage, draftAttachmentName, draftAttachmentPayload, withDesignFeedback } from "./chat/draftAttachments";
@@ -1671,13 +1671,11 @@ export function Chat(props: {
       draft.set("");
     }
   };
-  const chooseDirectory = (path: string | null, command?: string) => {
+  const chooseDirectory = (choice: DirectoryChoice, command?: string) => {
     if (!sdk.active() || workingDirectoryDisabled() || projectConversation()) return;
     notice.set(null);
-    if (sessionKey() !== null) {
-      return directory.request(path === null ? { action: "reset" } : { action: "switch", path }, command);
-    }
-    initialDirectory.set(path);
+    if (sessionKey() !== null) return directory.request(choice, command);
+    initialDirectory.set(choice.action === "reset" ? null : choice.path);
     if (command) draft.set("");
   };
   const send = async (insert?: "force_insert") => {
@@ -1695,9 +1693,9 @@ export function Chat(props: {
         draft.set("");
         return;
       }
-      if (cwdArgument === "--reset") return chooseDirectory(null, draft());
+      if (cwdArgument === "--reset") return chooseDirectory({ action: "reset" }, draft());
       const path = directoryPath(cwdArgument);
-      if (path) return chooseDirectory(path, draft());
+      if (path) return chooseDirectory({ action: "switch", path }, draft());
       notice.set(chinese() ? "请输入 Core 主机上的绝对路径，或使用 /cwd --reset。" : "Enter an absolute path on the Core host or use /cwd --reset.");
       return;
     }
@@ -1835,8 +1833,8 @@ export function Chat(props: {
       {(key) => <ComposerProjects sdk={sdk} chinese={chinese()} workingDirectory={{
         selected: selectedDirectory(),
         draft: sessionKey() === null, disabled: workingDirectoryDisabled(),
-        select: (path) => {
-          if ((sessionKey() ?? "") === key()) void chooseDirectory(path);
+        select: (choice) => {
+          if ((sessionKey() ?? "") === key()) void chooseDirectory(choice);
         },
       }} />}
     </Each>
