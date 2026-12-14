@@ -2232,7 +2232,7 @@ export function Chat(props: {
                 </If>
               </View>
               <If when={touchLayout()}>
-                <WorkspaceToggle open={visibleWorkspace() !== null} chinese={chinese()}
+                <WorkspaceToggle open={visibleWorkspace() !== null} chinese={chinese()} icon={enlargedCompact()}
                   buttonRef={workspaceButtonRef} onPress={toggleWorkspace} unread={unreadFiles()} />
               </If>
             </View>

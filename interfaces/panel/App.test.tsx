@@ -70,6 +70,7 @@ async function openModuleTab(app: Awaited<ReturnType<typeof openPanel>>, tab: st
     await app.press(row);
   } else {
     await app.press(app.shows(switcher) ? switcher : more);
+    await app.waitFor(`label:More: ${tab}`);
     await app.press(`label:More: ${tab}`);
   }
 }
@@ -14413,6 +14414,10 @@ test("appearance_config keeps a usable compact input with enlarged text", async 
   await app.setViewport(360, 850);
   await app.waitFor("label:Message");
   expect(app.layout("label:Message")!.width).toBeGreaterThan(160);
+  const toggle = app.layout("id:panel-workspace-toggle")!;
+  expect(toggle.width).toBeLessThanOrEqual(64);
+  expect(toggle.x + toggle.width).toBeLessThanOrEqual(360);
+  expect(app.layout("id:chat-conversation-title")!.width).toBeGreaterThan(60);
 });
 
 test("appearance_config keeps Web edits local and never dispatches TUI operations", async () => {
