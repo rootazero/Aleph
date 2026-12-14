@@ -28,6 +28,60 @@ class PairedMeasurements(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_restore(None, '1', 'i', dict(plan_stamp=h['plan_stamp']), 0, 0)
 
+    def test_probe_rejects_missing_or_reordered_sessions(self):
+        from diagnose import schedule, validate_transactions
+        rows = [dict(r, run=str(i), session=str((r['trial'], r['case'])), tool=f'qa{i}')
+                for i, r in enumerate(schedule(2))]
+        validate_transactions(rows, 2)
+        for bad in (rows[:-1], rows[1:] + rows[:1], [*rows[:-1], rows[0]],
+                    [*rows[:-1], dict(rows[-1], run='0')]):
+            with self.assertRaises(ValueError):
+                validate_transactions(bad, 2)
+
+    def test_probe_binds_observations_to_declared_grid(self):
+        from diagnose import diagnostic_grid, validate_intent, ORDER
+        intent = dict(order=list(ORDER), count=2, schedule=diagnostic_grid(2))
+        validate_intent(intent)
+        for wrong in (dict(order=list(reversed(ORDER[:2]))), dict(count=4),
+                      dict(schedule=intent['schedule'][1:])):
+            with self.assertRaises(ValueError):
+                validate_intent({**intent, **wrong})
+        intent['schedule'][2]['input_sha256'] = 'other'
+        with self.assertRaises(ValueError):
+            validate_intent(intent)
+
+    def test_probe_rejects_input_drift_and_incomplete_index(self):
+        from diagnose import validate_stages, diagnostic_input
+        _, _, digest = diagnostic_input('1000', 'first')
+        _, _, changed = diagnostic_input('1000', 'changed')
+        self.assertNotEqual(digest, changed)
+        with self.assertRaisesRegex(ValueError, 'input'):
+            validate_stages(dict(case='1000', workload='first', input_sha256=changed), [])
+        rows = [dict(stage=s) for s in ['porter', 'trigram', 'chunk_title'] * 201]
+        with self.assertRaisesRegex(ValueError, 'SQL'):
+            validate_stages(dict(case='1000', workload='first', input_sha256=digest), rows[:-1])
+
+    def test_missing_stage_or_unlinked_commit_fails_diagnostic(self):
+        from diagnose import diagnostic_input, validate_stages
+        tx = dict(case='4', workload='identical', input_sha256=diagnostic_input('4', 'identical')[2])
+        rows = [dict(stage=s) for s in ('commit write_hold history activity read_committed to_value '
+                                        'history_json envelope_value history_wire clean budget').split()]
+        with self.assertRaises(ValueError):
+            validate_stages(tx, rows)
+        rows[0]['unlinked'] = 'ambiguous'
+        with self.assertRaisesRegex(ValueError, 'commit'):
+            validate_stages(tx, rows)
+
+    def test_span_overlap_and_ambiguous_request(self):
+        from stages import exclusive_ns, link_spans
+        self.assertEqual(exclusive_ns((0, 20), [(2, 9), (5, 12)]), 10)
+        spans = [dict(start=3, end=7), dict(start=12, end=14), dict(start=9, end=11)]
+        requests = [dict(request=k, start=0, end=e) for k, e in [('a', 10), ('b', 11)]]
+        ambiguous, outside, linked = link_spans(spans, requests)
+        self.assertEqual(ambiguous['unlinked'], 'ambiguous')
+        self.assertEqual(outside['unlinked'], 'outside')
+        self.assertEqual(linked['request'], 'b')
+
     def test_prefix_and_disk_controls(self):
         from payload import check_prefix, expected_spill, markdown_body
         from run import snapshots
@@ -238,6 +292,17 @@ class PairedMeasurements(unittest.TestCase):
         self.assertEqual(after['items'][2]['status'], 'in_progress')
         self.assertNotEqual(digest, screen_input(1000)[2])
 
+    def test_history_control_rejects_paging_or_changed_content(self):
+        from history_control import verify_messages, run_id
+        rows = [dict(role='user', content='message-1'),
+                dict(role='assistant', content='answer-1', run_id=run_id(1))]
+        history = dict(messages=rows, count=2, total=2, plan=None, active_run=None)
+        verify_messages(history, 2)
+        for bad in [dict(history, count=1), dict(history, total=3), dict(history, plan={}),
+                    dict(history, messages=rows[::-1]), dict(history, messages=rows[:1])]:
+            with self.assertRaises(ValueError):
+                verify_messages(bad, 2)
+
     def test_empty_history_probe(self):
         from contextlib import nullcontext
         from unittest.mock import patch
@@ -255,6 +320,16 @@ class PairedMeasurements(unittest.TestCase):
                 patch('diagnose.turn', send):
             empty, = exercise(('url', None, []), 2, '0')
         self.assertEqual((empty['case'], empty['workload']), ('0', 'first'))
+
+    def test_generic_bus_spans_without_record_are_not_plan_costs(self):
+        from stages import decode_spans
+        rows = decode_spans(['preview 1 2 1 10 0', 'publish 0 3 2 20 0',
+                             'preview 6 7 1 10 0', 'publish 5 8 1 20 0',
+                             'record 4 9 2 40 0', 'write_hold 3 10 2 40 0',
+                             'commit 2 11 2 40 0'], {})
+        self.assertEqual(rows[0]['unlinked'], 'outside')
+        self.assertNotIn('unlinked', rows[2])
+        self.assertEqual(rows[2]['parent_index'], 3)
 
     def test_stage_overlap(self):
         from stages import exclusive_ns
