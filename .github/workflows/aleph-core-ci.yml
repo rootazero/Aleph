@@ -346,6 +346,7 @@ jobs:
             shell_auth::enrollment::wire::tests::enrollment_launch_rejects_an_unexpected_kernel_peer_before_sending_nonce \
             shell_auth::enrollment::wire::tests::enrollment_launch_sends_no_nonce_to_a_live_unverified_child \
             shell_auth::identity::release::tests::shell_auth_installed_release_refuses_the_uninstalled_test_process \
+            shell_auth::install::tests::retired_install_never_accepts_a_core_release \
             shell_auth::install::tests::installation_preserves_the_earlier_core_release_deadline \
             shell_auth::install::tests::install_rejects_drift_before_consent_or_after_release \
             shell_auth::github::tests::github_readback_cannot_extend_the_saved_grant \

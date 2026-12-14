@@ -2,7 +2,7 @@
 
 use super::identity::{LocalEndpoint, PeerRole, VerifiedLocalPeer, VerifiedRelease};
 use super::{
-    native_rendezvous, InstallPlan, InstallPrivileges, InstalledInventory, NativeRelease,
+    protected_use::Protection, InstallPlan, InstallPrivileges, InstalledInventory, NativeRelease,
     NativeStatus, Observation, OperatorSession, TargetLabel, WaitingNativeExecutor,
 };
 use std::ops::ControlFlow::{self, Break, Continue};
@@ -171,7 +171,12 @@ impl<'a> Execution<'a> {
             Ok(staged) => staged,
             Err(status) => return Break(status),
         };
-        let (release, waiter) = native_rendezvous();
+        let (release, waiter) = Protection {
+            deadline: self.attempt.deadline,
+            cancelled: self.attempt.cancelled.clone(),
+            retired: self.attempt.generation_retired.clone(),
+        }
+        .rendezvous();
         Continue((
             release,
             WaitingInstall {
