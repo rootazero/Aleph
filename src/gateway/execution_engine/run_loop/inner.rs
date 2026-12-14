@@ -662,23 +662,14 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                         if cancel.is_cancelled() {
                             return Err("cancelled".into());
                         }
-                        let directory = crate::gateway::handlers::session::switch_model_directory(
+                        crate::gateway::handlers::session::switch_model_directory(
                             store.as_ref(),
                             &key,
                             &path,
                             binding.revision,
+                            events.as_deref(),
                         )
-                        .await?;
-                        if let Some(bus) = events {
-                            let data = serde_json::json!({
-                                "session_key": key.to_key_string(), "revision": directory.revision,
-                            });
-                            let _ = bus.publish_json(&crate::gateway::event_bus::TopicEvent::new(
-                                "sessions.directory.changed",
-                                data,
-                            ));
-                        }
-                        Ok(directory)
+                        .await
                     },
                 ))
             }

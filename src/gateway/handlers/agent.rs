@@ -544,13 +544,15 @@ impl AgentRunManager {
 
         // Build errors are surfaced as strings on this path; the real-engine
         // handlers keep the typed variants.
-        let request = build_run_request(
+        let request = build_run_request_with_services(
             run_id.clone(),
             &session_key,
             params,
             self.app_config.as_ref(),
             self.sessions.as_ref(),
             agent.config(),
+            None,
+            Some(&self.event_bus),
         )
         .await
         .map_err(|e| StartRunError::Refused(e.to_string()))?;
@@ -1149,11 +1151,9 @@ fn bound_workspace_of(
 /// Single source of truth for the whole gateway→engine hand-off: run metadata
 /// (surface / authorization / conversation routing), the `project_root` gate,
 /// base64 attachment decoding, the model override semantics and the voice model
-/// pin. Both the real-`ExecutionEngine` handlers in `aleph-server`'s
-/// `server_init` and the Simulated-fallback [`AgentRunManager::start_run`] call
-/// it, so a field can never again be honored on one path and silently dropped
-/// on the other (which is exactly how Panel attachments and the model picker
-/// were lost on every real deployment).
+/// pin. The server and fallback run manager call [`build_run_request_with_services`]
+/// directly to publish directory changes. This entry point supports hosts
+/// without a gateway event bus or telecom service.
 ///
 /// `app_config` is `None` for test / host-only constructions: the locale and
 /// the `[voice]` model pin are then skipped rather than guessed.
@@ -1175,6 +1175,33 @@ pub async fn build_run_request(
     sessions: Option<&Arc<dyn crate::gateway::session_store::SessionStore>>,
     agent: &crate::gateway::agent_instance::AgentInstanceConfig,
 ) -> Result<RunRequest, BuildRunError> {
+    build_run_request_with_services(
+        run_id,
+        session_key,
+        params,
+        app_config,
+        sessions,
+        agent,
+        None,
+        None,
+    )
+    .await
+}
+
+/// Capture the transport identity before the first await. Only the injected
+/// server services may issue telecom authority and publish directory changes.
+#[allow(clippy::too_many_arguments)]
+pub async fn build_run_request_with_services(
+    run_id: String,
+    session_key: &SessionKey,
+    params: AgentRunParams,
+    app_config: Option<&Arc<RwLock<crate::Config>>>,
+    sessions: Option<&Arc<dyn crate::gateway::session_store::SessionStore>>,
+    agent: &crate::gateway::agent_instance::AgentInstanceConfig,
+    service: Option<&Arc<crate::gateway::telecom::lifecycle_tools::TelecomLifecycleService>>,
+    bus: Option<&GatewayEventBus>,
+) -> Result<RunRequest, BuildRunError> {
+    let authenticated_user = crate::gateway::caller_identity::current_caller_user();
     // A human is here. This builder is the one funnel behind every Panel /
     // TUI / CLI run entrance, which makes it one of the DreamDaemon idle
     // sensor's two producers (the other is the channel inbound router) —
@@ -1399,10 +1426,15 @@ pub async fn build_run_request(
                     {
                         return Err("directory conflict".to_owned().into());
                     }
-                    binding = store
-                        .compare_directory(session_key, 0, Some(selected))
-                        .await
-                        .map_err(|_| "directory conflict".to_owned())?;
+                    binding = super::session::commit_directory(
+                        store.as_ref(),
+                        session_key,
+                        0,
+                        Some(selected),
+                        bus,
+                    )
+                    .await
+                    .map_err(|_| "directory conflict".to_owned())?;
                 }
             }
             if crate::gateway::caller_identity::caller_may_choose_directory() {
@@ -1559,6 +1591,9 @@ pub async fn build_run_request(
     };
 
     crate::gateway::execution_engine::mark_user_turn(&mut metadata);
+    let telecom_authority = service
+        .zip(authenticated_user.as_deref())
+        .and_then(|(service, user)| service.issue_for_authenticated_user(user, &run_id));
     Ok(RunRequest {
         run_id,
         input: params.input,
@@ -1571,7 +1606,7 @@ pub async fn build_run_request(
         max_iterations_override: None,
         model_override,
         telecom_public: None,
-        telecom_authority: None,
+        telecom_authority,
     })
 }
 
@@ -1587,9 +1622,7 @@ fn validate_explicit_model(
         .map_err(BuildRunError::InvalidModel)
 }
 
-/// Authenticated server-only run path. Capture the transport identity here,
-/// before awaits/spawn, and issue only from the explicitly injected context
-/// service. This input is never part of AgentRunParams or metadata.
+/// Compatibility entry point for hosts without an event bus.
 pub async fn build_run_request_with_telecom(
     run_id: String,
     session_key: &SessionKey,
@@ -1599,13 +1632,17 @@ pub async fn build_run_request_with_telecom(
     agent: &crate::gateway::agent_instance::AgentInstanceConfig,
     service: Option<&Arc<crate::gateway::telecom::lifecycle_tools::TelecomLifecycleService>>,
 ) -> Result<RunRequest, BuildRunError> {
-    let authenticated_user = crate::gateway::caller_identity::current_caller_user();
-    let mut request =
-        build_run_request(run_id, session_key, params, app_config, sessions, agent).await?;
-    request.telecom_authority = service
-        .zip(authenticated_user.as_deref())
-        .and_then(|(service, user)| service.issue_for_authenticated_user(user, &request.run_id));
-    Ok(request)
+    build_run_request_with_services(
+        run_id,
+        session_key,
+        params,
+        app_config,
+        sessions,
+        agent,
+        service,
+        None,
+    )
+    .await
 }
 
 /// Handle agent.run RPC request
@@ -2535,8 +2572,20 @@ mod tests {
         );
         let key = SessionKey::main("main");
         let agent = crate::gateway::agent_instance::AgentInstanceConfig::default();
-        let run =
-            |params| build_run_request("run".into(), &key, params, None, Some(&store), &agent);
+        let bus = GatewayEventBus::new();
+        let mut events = bus.subscribe();
+        let run = |params| {
+            build_run_request_with_services(
+                "run".into(),
+                &key,
+                params,
+                None,
+                Some(&store),
+                &agent,
+                None,
+                Some(&bus),
+            )
+        };
         let draft = AgentRunParams {
             initial_directory: Some(path.display().to_string()),
             ..base_params()
@@ -2548,6 +2597,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(second.workspace_path(), first.workspace_path());
+        let event: serde_json::Value = serde_json::from_str(&events.try_recv().unwrap()).unwrap();
+        assert_eq!(event["topic"], "sessions.directory.changed");
+        assert_eq!(
+            event["data"],
+            json!({"session_key":key.to_key_string(), "revision":1})
+        );
+        assert!(events.try_recv().is_err());
         let meta = store.get_metadata(&key).await.unwrap().unwrap();
         let remote = crate::gateway::session_snapshot::snapshot_from_metadata(&meta);
         assert!(remote.project_root.is_none());

@@ -1,13 +1,16 @@
 //! Personal directory selection. The stored hint is never used for admission.
 mod creation;
 
+#[cfg(test)]
+mod tests;
+
 use crate::gateway::{
     caller_identity as caller,
     event_bus::{GatewayEventBus, TopicEvent},
     handlers::{agent::AgentRunManager, fs},
-    protocol::{JsonRpcRequest, JsonRpcResponse, INVALID_PARAMS},
+    protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS},
     router::SessionKey,
-    session_store::{types::SessionMetadata, SessionStore},
+    session_store::{error::SessionStoreError, types::SessionMetadata, SessionStore},
     visibility,
 };
 use crate::projects::{
@@ -216,7 +219,7 @@ pub async fn handle_directory(
             }
             return JsonRpcResponse::success(
                 request.id.clone(),
-                json!({"session_key":meta.key,"project_root":current.selection.as_ref().map(|d| &d.cwd)}),
+                json!({"session_key":meta.key,"project_root":current.selection.as_ref().map(|d| &d.cwd),"updated":true}),
             );
         }
         let mut value = json!(display(current, default.as_deref(), allowed));
@@ -295,39 +298,26 @@ pub async fn handle_directory(
             }
         }
     };
-    match store
-        .compare_directory(&key, binding.revision, selection)
-        .await
+    match commit_directory(
+        store.as_ref(),
+        &key,
+        binding.revision,
+        selection,
+        Some(&bus),
+    )
+    .await
     {
-        Ok(next) => {
-            let _ = bus.publish_json(&TopicEvent::new(
-                "sessions.directory.changed",
-                json!({"session_key":meta.key,"revision":next.revision}),
-            ));
-            if let Some(selected) = &next.selection {
-                let path = selected.cwd.clone();
-                let owner = crate::scope::ambient_owner();
-                tokio::task::spawn_blocking(move || {
-                    // add_for also touches an existing entry without renaming it.
-                    if let Err(error) = crate::projects::ProjectStore::shared().add_for(
-                        &path,
-                        None,
-                        owner.as_deref(),
-                    ) {
-                        tracing::debug!(%error, "project recents update failed");
-                    }
-                });
-            }
-            response(&next, None, None)
-        }
+        Ok(next) => response(&next, None, None),
         Err(_) => {
             let Ok(Some(latest)) = store.get_metadata(&key).await else {
-                return visibility::not_found_response(request.id);
+                return unreadable_after_commit(request.id, created);
             };
-            if !visibility::session_visible(&latest) {
+            if !visibility::session_visible(&latest) || is_room(&latest) {
                 return visibility::not_found_response(request.id);
             }
-            let current = read_directory(&latest).unwrap_or(binding);
+            let Ok(current) = read_directory(&latest) else {
+                return unreadable_after_commit(request.id, created);
+            };
             response(
                 &current,
                 Some(if created {
@@ -343,12 +333,49 @@ pub async fn handle_directory(
     }
 }
 
+fn unreadable_after_commit(id: Option<Value>, created: bool) -> JsonRpcResponse {
+    if created {
+        JsonRpcResponse::error(id, INTERNAL_ERROR, "created_but_binding_unknown")
+    } else {
+        visibility::not_found_response(id)
+    }
+}
+
+pub(crate) async fn commit_directory(
+    store: &dyn SessionStore,
+    key: &SessionKey,
+    expected: u64,
+    selection: Option<SelectedDirectory>,
+    bus: Option<&GatewayEventBus>,
+) -> Result<DirectoryBinding, SessionStoreError> {
+    let next = store.compare_directory(key, expected, selection).await?;
+    if let Some(bus) = bus {
+        let _ = bus.publish_json(&TopicEvent::new(
+            "sessions.directory.changed",
+            json!({"session_key":key.to_key_string(),"revision":next.revision}),
+        ));
+    }
+    if let Some(selected) = &next.selection {
+        let path = selected.cwd.clone();
+        let owner = crate::scope::ambient_owner();
+        tokio::task::spawn_blocking(move || {
+            if let Err(error) =
+                crate::projects::ProjectStore::shared().add_for(&path, None, owner.as_deref())
+            {
+                tracing::debug!(%error, "project recents update failed");
+            }
+        });
+    }
+    Ok(next)
+}
+
 /// Only the trusted continuation boundary calls this after validating user intent.
 pub(crate) async fn switch_model_directory(
     store: &dyn SessionStore,
     key: &SessionKey,
     path: &str,
     expected: u64,
+    bus: Option<&GatewayEventBus>,
 ) -> Result<RunDirectory, String> {
     let meta = store
         .get_metadata(key)
@@ -360,8 +387,7 @@ pub(crate) async fn switch_model_directory(
         return Err("session unavailable".into());
     }
     let selection = checked_selection(path)?;
-    store
-        .compare_directory(key, expected, Some(selection))
+    commit_directory(store, key, expected, Some(selection), bus)
         .await
         .map_err(|_| "directory conflict")?
         .into_run()
