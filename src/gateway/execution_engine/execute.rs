@@ -2339,6 +2339,25 @@ mod carry_policy_metadata_tests {
         assert!(!carried.contains_key("conversation_id"));
     }
 
+    #[test]
+    fn directory_admission_goal_retains_selection_and_reset_across_retries() {
+        for selection in [
+            serde_json::json!({"cwd":"/repo/src", "project_root":"/repo"}),
+            serde_json::Value::Null,
+        ] {
+            let binding = serde_json::json!({"revision": 8, "selection": selection}).to_string();
+            let mut carried = meta(&[
+                (crate::projects::DIRECTORY_KEY, &binding),
+                ("channel_id", "chat"),
+            ]);
+            for _ in 0..2 {
+                carried = carry_policy_metadata(&carried);
+                assert_eq!(carried.get(crate::projects::DIRECTORY_KEY), Some(&binding));
+                assert!(!carried.contains_key("channel_id"));
+            }
+        }
+    }
+
     /// Panel / CLI turns carry no role and no channel layer — nothing to inherit.
     #[test]
     fn a_panel_turn_carries_nothing() {
