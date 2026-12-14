@@ -724,10 +724,17 @@ impl HarnessRunner for AgentHarnessRunner {
         let owned_checkout = bound_workspace
             .as_ref()
             .is_some_and(crate::sandbox::context::ExecWorkspace::is_owned_worktree);
-        let workspace_evidence = bound_workspace.as_ref().map_or_else(
-            || crate::session::events::WorkspaceEvidence::capture(workspace_override.as_deref()),
-            crate::sandbox::context::ExecWorkspace::workspace_evidence,
-        );
+        let workspace_evidence = bound_workspace
+            .as_ref()
+            .map_or_else(
+                || {
+                    crate::session::events::WorkspaceEvidence::capture(
+                        workspace_override.as_deref(),
+                    )
+                },
+                crate::sandbox::context::ExecWorkspace::workspace_evidence,
+            )
+            .with_session_directory(crate::projects::current_binding().as_ref());
         let project_root_str = workspace_override
             .as_ref()
             .filter(|_| !owned_checkout)

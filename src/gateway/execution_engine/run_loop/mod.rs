@@ -526,10 +526,7 @@ pub(super) fn hook_stop_receipt(
         ));
     }
     events.push(SessionEvent::RunStarted {
-        workspace_evidence: Some(request.workspace_override.as_ref().map_or(
-            crate::session::events::WorkspaceEvidence::NoWorkspace,
-            crate::sandbox::context::ExecWorkspace::workspace_evidence,
-        )),
+        workspace_evidence: Some(crate::gateway::busy_queue::workspace_evidence(request)),
         run_id: run_id.clone(),
         at,
         project_root: request
@@ -810,12 +807,12 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             .get(crate::projects::DIRECTORY_KEY)
             .map(|raw| serde_json::from_str::<crate::projects::DirectoryBinding>(raw))
             .transpose()
-            .map_err(|_| ExecutionError::Failed("invalid session directory".into()))?
-            .and_then(crate::projects::DirectoryBinding::into_run);
-        if let Some(active) = &directory {
-            if request.workspace_path() != Some(active.selection.cwd.as_path())
-                || !active.selection.available()
-            {
+            .map_err(|_| ExecutionError::Failed("invalid session directory".into()))?;
+        if let Some(active) = directory
+            .as_ref()
+            .and_then(|binding| binding.selection.as_ref())
+        {
+            if request.workspace_path() != Some(active.cwd.as_path()) || !active.available() {
                 return Err(ExecutionError::Failed(
                     "project directory unavailable, select it again".into(),
                 ));
@@ -823,7 +820,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         }
         let result = crate::agents::with_agent_id(
             Some(agent.id().to_string()),
-            crate::projects::with_run_directory(
+            crate::projects::with_directory_binding(
                 request.workspace_path().map(std::path::Path::to_path_buf),
                 directory,
                 // The exec-side twin of `fs_scope`, published from the SAME

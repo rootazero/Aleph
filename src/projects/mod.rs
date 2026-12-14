@@ -37,4 +37,5 @@ pub use binding::ChannelBinding;
 pub use run_context::{
     current as current_project_root, current_directory, with_project_root, with_run_directory,
 };
+pub(crate) use run_context::{current_binding, with_directory_binding};
 pub use store::{Project, ProjectError, ProjectStatus, ProjectStore};

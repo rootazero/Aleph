@@ -330,6 +330,13 @@ impl BusyInputMode {
         incoming: &HashMap<String, String>,
         running: &HashMap<String, String>,
     ) -> Self {
+        // A running turn cannot accept input submitted under a different directory revision.
+        if incoming.get(crate::projects::DIRECTORY_KEY)
+            != running.get(crate::projects::DIRECTORY_KEY)
+            || incoming.get("project_root") != running.get("project_root")
+        {
+            return Self::Queue;
+        }
         if !in_a_room {
             return self;
         }
@@ -834,6 +841,27 @@ mod shared_room_lane_tests {
     }
 
     /// The rule itself: another member's run is not yours to steer or kill.
+    #[test]
+    fn directory_admission_never_steers_or_interrupts_a_different_revision() {
+        let mut first = std::collections::HashMap::new();
+        first.insert(
+            crate::projects::DIRECTORY_KEY.to_string(),
+            "revision-one".to_string(),
+        );
+        let mut next = first.clone();
+        next.insert(
+            crate::projects::DIRECTORY_KEY.to_string(),
+            "revision-two".to_string(),
+        );
+        for mode in [BusyInputMode::Steer, BusyInputMode::Interrupt] {
+            assert_eq!(
+                mode.for_shared_room(false, &next, &first),
+                BusyInputMode::Queue
+            );
+            assert_eq!(mode.for_shared_room(false, &first, &first), mode);
+        }
+    }
+
     #[test]
     fn a_room_mates_run_forces_queue_whatever_the_knob_says() {
         let incoming = turn(Some("project:p-1"), Some("u-bob"));

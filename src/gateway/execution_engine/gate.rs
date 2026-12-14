@@ -119,6 +119,11 @@ fn exact_force_target<'a>(
                 && target.cancel_tx.is_some()
         })
         .ok_or(changed)?;
+    if crate::gateway::busy_queue::workspace_evidence(&target.request)
+        != crate::gateway::busy_queue::workspace_evidence(request)
+    {
+        return Err("Directory changed. Your drafts were kept.");
+    }
     let incoming_mode = super::BusyInputMode::Interrupt.for_shared_room(
         super::run_loop::request_is_in_a_room(request),
         &request.metadata,
