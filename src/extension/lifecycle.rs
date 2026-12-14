@@ -1198,7 +1198,11 @@ impl ExtensionManager {
         adapters: &AdapterRegistry,
         found: &super::DiscoveredExtensionDir,
     ) -> Option<Identified> {
-        match adapters.parse_declarations(&found.path) {
+        let result = match &found.scope_key {
+            ScopeKey::Project(_) => adapters.parse_project_declarations(&found.path),
+            ScopeKey::Global => adapters.parse_declarations(&found.path),
+        };
+        match result {
             Ok(output) => Some(Identified::Parsed(output)),
             Err(e)
                 if e.is::<super::manifest::adapter::NoManifestAdapter>()
