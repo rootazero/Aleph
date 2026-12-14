@@ -1,4 +1,4 @@
-import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
 import { PanelAction, PanelFloat, PanelStatus } from "../../ui";
 import { modeLabel } from "./modeCommands";
@@ -14,6 +14,12 @@ export async function loadChatCommands(sdk: PanelSdk, agent: string | null): Pro
   }) as { commands?: CommandGroup[] } | null;
   if (!Array.isArray(result?.commands)) throw new Error("Missing command catalog");
   return result.commands;
+}
+
+const appearanceCommands = ["/config", "/theme"];
+export function isAppearanceCompletion(text: string) {
+  const query = text.trimStart().toLowerCase();
+  return query.length > 1 && appearanceCommands.some(word => word.startsWith(query) || query.startsWith(`${word} `));
 }
 
 export function ChatCommands(props: {
@@ -58,8 +64,14 @@ export function ChatCommands(props: {
       if (mounted && props.sdk.active()) error.set((failure as Error).message);
     }
   }
-  void load();
-  props.ensureCatalog?.();
+  const local = () => isAppearanceCompletion(props.draft());
+  let requested = false;
+  effect(() => {
+    if (local() || requested) return;
+    requested = true;
+    void load();
+    props.ensureCatalog?.();
+  });
 
   // The local `/mode` command sits next to Core's commands, never in place
   // of them: Core's own entry wins the same syntax.
@@ -80,7 +92,11 @@ export function ChatCommands(props: {
     };
     const merged: Choice[] = [];
     const seen = new Set<string>();
-    for (const choice of [...(choices() ?? []), ...modeChoices()]) {
+    const appearance = [
+      { syntax: "/config", hint: copy("设置字体和主题", "Configure font or theme") },
+      { syntax: "/theme", hint: copy("选择桌面主题", "Choose a Desktop theme") },
+    ];
+    for (const choice of [...appearance, ...(choices() ?? []), ...modeChoices()]) {
       if (!keep(choice) || seen.has(choice.syntax)) continue;
       seen.add(choice.syntax);
       merged.push(choice);
@@ -88,10 +104,10 @@ export function ChatCommands(props: {
     return merged.slice(0, 12);
   };
   return (
-    <If when={!choices() || matches().length > 0}>
+    <If when={(!local() && !choices()) || matches().length > 0}>
       <PanelFloat inset class="max-h-40 gap-1 p-1">
-        <If when={error()} else={
-          <If when={choices()} else={<PanelStatus message={copy("正在加载命令…", "Loading commands…")} />}>
+        <If when={!local() && error()} else={
+          <If when={local() || choices()} else={<PanelStatus message={copy("正在加载命令…", "Loading commands…")} />}>
             <Scroll>
               <Each of={matches()} key={(choice) => choice.syntax}>{(choice) => (
                 <PanelAction tone="quiet" accessibilityLabel={choice().syntax} onPress={() => {

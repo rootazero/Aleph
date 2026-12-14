@@ -106,6 +106,7 @@ export type CommandSpec = {
 
 /** What the shell lends a module's SDK; read at call time, never cached. */
 export type ShellAccess = {
+  handleAppearanceCommand(text: string, saved?: () => void): Promise<boolean>;
   rpc(method: string, params: Record<string, unknown>, voiceBinding?: string): Promise<unknown>;
   generation(): number;
   connection(): ConnectionState;
@@ -205,6 +206,7 @@ type VoiceRpcParams = {
 };
 
 export type PanelSdk = {
+  handleAppearanceCommand(text: string, saved?: () => void): Promise<boolean>;
   readonly key: string;
   readonly generation: number;
   active(): boolean;
@@ -292,6 +294,9 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     key,
     generation,
     active: current,
+    handleAppearanceCommand: (text, saved) => current()
+      ? shell.handleAppearanceCommand(text, () => { if (current()) saved?.(); })
+      : Promise.resolve(false),
     connectionScope: () => scopeForConnection(shell, generation),
     async invoke(method, params = {}) {
       if (!current()) throw new Error("disposed");
