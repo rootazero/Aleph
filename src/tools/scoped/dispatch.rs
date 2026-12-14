@@ -917,8 +917,9 @@ impl ScopedToolService {
                 if resolved.is_some_and(|tool| !tool.admits_canonical_entry(&entry)) {
                     return Err(ToolError::PermissionDenied {
                         name: name.into(),
-                        reason: "plugin Tool generation changed; rebuild the request projection"
-                            .into(),
+                        reason:
+                            "tool contract or generation changed; rebuild the request projection"
+                                .into(),
                     });
                 }
                 if let Some(visible) = &self.visible_mcp_servers {
