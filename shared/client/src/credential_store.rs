@@ -91,6 +91,9 @@ struct OsKeyring;
 mod os {
     use super::{BackendError, OsKeyring, SecretBackend};
 
+    #[cfg(target_os = "linux")]
+    use keyring_core as keyring;
+
     pub(super) fn map_error(err: &keyring::Error) -> BackendError {
         match err {
             keyring::Error::NoEntry => BackendError::NoEntry,
@@ -101,8 +104,63 @@ mod os {
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
     fn entry(service: &str, account: &str) -> Result<keyring::Entry, BackendError> {
         keyring::Entry::new(service, account).map_err(|e| map_error(&e))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn entry(service: &str, account: &str) -> Result<keyring::Entry, BackendError> {
+        use keyring_core::api::CredentialStoreApi;
+        zbus_secret_service_keyring_store::Store::new()
+            .and_then(|store| store.build(service, account, None))
+            .map_err(|e| map_error(&e))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn explicit_retry_reconnects_after_secret_service_startup_failure() {
+        use std::{os::unix::net::UnixListener, process::Command};
+        const CHILD: &str = "ALEPH_TEST_OFFLINE_BUS";
+        if std::env::var_os(CHILD).is_some() {
+            for _ in 0..2 {
+                assert!(entry("aleph.reconnect.test", "offline").is_err());
+            }
+            return;
+        }
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let path = dir.path().join("bus");
+        let listener = UnixListener::bind(&path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .stdout(std::process::Stdio::null())
+            .env(CHILD, "1")
+            .env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                format!("unix:path={}", path.display()),
+            )
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut connections = 0;
+        loop {
+            if let Ok((stream, _)) = listener.accept() {
+                drop(stream);
+                connections += 1;
+            }
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("isolated bus test stalled");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(connections, 2);
     }
 
     impl SecretBackend for OsKeyring {
@@ -417,6 +475,8 @@ fn account_for_gateway(url: &str) -> CliResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    use keyring_core as keyring;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
