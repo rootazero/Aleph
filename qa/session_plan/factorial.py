@@ -1,6 +1,7 @@
 """Paired replay of a captured receipt. Never feeds a modified payload to a service."""
 import argparse
 from collections import Counter
+from contextlib import closing
 import copy
 import hashlib
 import json
@@ -193,12 +194,11 @@ def inspect_seed(path, req):
         for k in range(0, len(columns), 2):
             expected.append((columns[k], columns[k+1], 'scratchpad:'+suffix, k//2, req['session']))
     require(path.is_file() and not list(path.parent.glob('index.db-*')), 'Missing or open seed')
-    with sqlite3.connect(path.as_uri()+'?immutable=1', uri=True) as db:
+    with closing(sqlite3.connect(path.as_uri()+'?immutable=1', uri=True)) as db:
         require(db.execute('pragma integrity_check').fetchall() == [('ok',)], 'Invalid seed')
         for table in ('chunks', 'chunks_tri'):
             rows = db.execute(f'select c0,c1,c2,c3,c4 from {table}_content order by rowid')
             require(rows.fetchall() == expected, f'Wrong {table} seed contents or scope')
-    db.close()
     return digest(path.read_bytes())
 
 

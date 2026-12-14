@@ -55,9 +55,14 @@ class FactorialTests(unittest.TestCase):
             db.close()
             good = dict(session='s', call='abcdefgh', seed=1, text='a', replace=False)
             self.assertEqual(f.inspect_seed(path, good), f.digest(path.read_bytes()))
+            from unittest.mock import patch
+            import contextlib
             for change in [dict(replace=True), dict(session='else'), dict(text='b'), dict(seed=0)]:
-                with self.assertRaises(ValueError):
-                    f.inspect_seed(path, good | change)
+                with contextlib.closing(f.sqlite3.connect(path)) as opened:
+                    with patch.object(f.sqlite3, 'connect', return_value=opened), self.assertRaises(ValueError):
+                        f.inspect_seed(path, good | change)
+                    with self.assertRaises(f.sqlite3.ProgrammingError):
+                        opened.execute('select 1')
 
     def test_evidence_survives_store_cleanup(self):
         import tempfile
