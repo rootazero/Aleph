@@ -62,7 +62,12 @@ class ShellMeasurementTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             _, env = configure(Path(root), 45321, 45322)
             self.assertEqual(env.get("RUSTUP_AUTO_INSTALL"), "0")
-            if os.name != "nt":
+            if os.name == "nt":
+                for name in ("APPDATA", "LOCALAPPDATA"):
+                    directory = Path(env[name])
+                    self.assertTrue(directory.is_dir() and directory.is_relative_to(env["USERPROFILE"]))
+                self.assertNotEqual(env["APPDATA"], env["LOCALAPPDATA"])
+            else:
                 self.assertEqual(env["PATH"].split(os.pathsep), ["/bin", "/usr/bin", "/usr/sbin", "/sbin"])
 
     def test_times_launch_first_output_and_nonempty_continuation(self):
@@ -360,7 +365,15 @@ class ModelFixtureTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(params["channel"], "gui:chat")
                     model.sent = True
                     if params["exec_tier"] == "auto":
-                        (root / model.arguments["cmd"].split()[-1]).write_text("observed\n")
+                        command = model.arguments["cmd"]
+                        if os.name == "nt":
+                            self.assertIn("Add-Content -Value observed -LiteralPath", command)
+                            marker = Path(command.split("'", 2)[1])
+                            self.assertEqual(marker.parent, root / "home/.aleph/workspaces/main")
+                            marker.parent.mkdir(parents=True, exist_ok=True)
+                        else:
+                            marker = root / command.split()[-1]
+                        marker.write_text("observed\n")
                         model.future.set_result({"content": json.dumps(tool_output())})
                     return {"session_key": "session", "run_id": "run"}
                 if method == "exec.approvals.pending":

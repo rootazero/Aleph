@@ -54,11 +54,17 @@ def check_shell_policy(rows, listeners):
 async def shell_policy_turn(call, model, root, origin, tier, denied_by):
     """Only decline observed approvals. Count effects independently of tool receipts."""
     marker = f'shell-qa-{uuid.uuid4().hex}.txt'
-    cmd = f'echo observed >> {marker}'
+    if os.name == 'nt':
+        # AppContainer can expose a different PowerShell drive from the process cwd.
+        location = str(root / 'home/.aleph/workspaces/main' / marker).replace("'", "''")
+        cmd = f"Add-Content -Value observed -LiteralPath '{location}'"
+    else:
+        cmd = f'echo observed >> {marker}'
     message, future = model.arm({'cmd': cmd})
     if denied_by == 'ingress':
         # A slash request can fall through to the guarded model turn.
-        model.message = message = f"/bash --cmd '{cmd}'"
+        import shlex
+        model.message = message = f"/bash --cmd {shlex.quote(cmd)}"
     prompts = 0
     async with asyncio.timeout(40):
         sent = await call('chat.send', {'message': message, 'channel': 'gui:chat',
