@@ -104,7 +104,9 @@ impl NostrChannel {
             write_tx
                 .send(message_ops::PublishCommand {
                     event_id: event.id.clone(),
-                    raw: message_ops::build_event_message(event),
+                    raw: super::queued_write::QueuedWrite::new(message_ops::build_event_message(
+                        event,
+                    )),
                     result,
                 })
                 .await

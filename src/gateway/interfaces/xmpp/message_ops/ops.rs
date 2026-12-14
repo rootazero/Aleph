@@ -24,7 +24,8 @@ const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 const MAX_STANZA_SIZE: usize = 1_048_576;
 
-pub type WriteCommand = (String, tokio::sync::oneshot::Sender<Result<(), String>>);
+pub use crate::gateway::interfaces::queued_write::WriteCommand;
+use crate::gateway::interfaces::queued_write::{write_command, QueuedWrite};
 
 /// XMPP message operations helper.
 ///
@@ -171,7 +172,7 @@ impl XmppMessageOps {
 
             let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
             write_tx
-                .send((stanza, ack_tx))
+                .send((QueuedWrite::new(stanza), ack_tx))
                 .await
                 .map_err(|e| ChannelError::SendFailed(format!("XMPP write channel closed: {e}")))?;
             ack_rx
@@ -417,13 +418,9 @@ impl XmppMessageOps {
                     }
 
                     // Outbound message requests from send()
-                    Some((raw_stanza, ack)) = write_cmd_rx.recv(), if authenticated && bound => {
-                        match writer.write_all(raw_stanza.as_bytes()).await {
-                            Ok(()) => { let _ = ack.send(Ok(())); }
-                            Err(e) => {
-                                let _ = ack.send(Err(format!("XMPP write failed; delivery uncertain: {e}")));
-                                break 'inner true;
-                            }
+                    Some(command) = write_cmd_rx.recv(), if authenticated && bound => {
+                        if write_command(command, &mut writer).await.is_err() {
+                            break 'inner true;
                         }
                     }
 
@@ -462,8 +459,13 @@ mod regression_tests {
     async fn send_reports_writer_failure() {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<WriteCommand>(1);
         let writer = tokio::spawn(async move {
-            let (stanza, ack) = rx.recv().await.unwrap();
-            assert!(stanza.contains(" id='"));
+            let (stanza, mut ack) = rx.recv().await.unwrap();
+            assert!(matches!(
+                stanza
+                    .run(&mut ack, |line| async move { line.contains(" id='") })
+                    .await,
+                crate::gateway::interfaces::queued_write::Outcome::Finished(true)
+            ));
             ack.send(Err("partial write; delivery uncertain".into()))
                 .unwrap();
         });

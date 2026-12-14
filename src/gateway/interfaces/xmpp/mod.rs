@@ -266,7 +266,9 @@ impl Channel for XmppChannel {
                  </message>"
             );
             let (ack, _result) = tokio::sync::oneshot::channel();
-            let _ = write_tx.send((stanza, ack)).await;
+            let _ = write_tx
+                .send((super::queued_write::QueuedWrite::new(stanza), ack))
+                .await;
         }
         Ok(())
     }

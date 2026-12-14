@@ -1,0 +1,168 @@
+use crate::event::global_bus::{current_delivery, LiveDelivery};
+use std::future::Future;
+use tokio::sync::oneshot;
+
+pub type WriteCommand = (QueuedWrite, oneshot::Sender<Result<(), String>>);
+
+pub(crate) async fn write_command(
+    (command, mut ack): WriteCommand,
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let result = match command
+        .run(&mut ack, |line| async move {
+            writer.write_all(line.as_bytes()).await
+        })
+        .await
+    {
+        Outcome::Skipped => return Ok(()),
+        Outcome::Interrupted => Err(std::io::Error::other(
+            "interrupted write, delivery uncertain",
+        )),
+        Outcome::Finished(result) => result,
+    };
+    let _ = ack.send(
+        result
+            .as_ref()
+            .map(|_| ())
+            .map_err(|e| format!("write failed, delivery uncertain: {e}")),
+    );
+    result
+}
+
+pub struct QueuedWrite {
+    text: String,
+    delivery: Option<LiveDelivery>,
+}
+
+pub(crate) enum Outcome<T> {
+    Skipped,
+    Interrupted,
+    Finished(T),
+}
+
+impl QueuedWrite {
+    pub(crate) fn new(text: String) -> Self {
+        Self {
+            text,
+            delivery: current_delivery(),
+        }
+    }
+
+    pub(crate) async fn run<A, F: Future>(
+        self,
+        ack: &mut oneshot::Sender<A>,
+        write: impl FnOnce(String) -> F,
+    ) -> Outcome<F::Output> {
+        let Some(delivery) = self.delivery else {
+            return Outcome::Finished(write(self.text).await);
+        };
+        let mut started = false;
+        let result = tokio::select! {
+            biased;
+            _ = ack.closed() => None,
+            result = delivery.run(async {
+                started = true;
+                write(self.text).await
+            }) => result,
+        };
+        match result {
+            Some(value) => Outcome::Finished(value),
+            None if started => Outcome::Interrupted,
+            None => Outcome::Skipped,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::global_bus::DeliveryGuard;
+    use std::sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
+        Arc,
+    };
+
+    struct Source(AtomicBool);
+    impl DeliveryGuard for Source {
+        fn submit(&self, write: Box<dyn FnOnce() + '_>) {
+            if self.0.load(SeqCst) {
+                write()
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn shell_queue_keeps_revoked_bytes_out_of_the_socket() {
+        use tokio::io::AsyncReadExt;
+        let source = Arc::new(Source(AtomicBool::new(true)));
+        let delivery = LiveDelivery::new(source.clone());
+        let (mut writer, mut peer) = tokio::io::duplex(1);
+        let (ack, reply) = oneshot::channel();
+        let frame = delivery
+            .run(async { QueuedWrite::new("abcd".into()) })
+            .await
+            .unwrap();
+        let mut bytes = vec![0];
+        {
+            let mut socket = std::pin::pin!(write_command((frame, ack), &mut writer));
+            std::future::poll_fn(|cx| {
+                assert!(socket.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            source.0.store(false, SeqCst);
+            peer.read_exact(&mut bytes).await.unwrap();
+            assert!(matches!(
+                std::future::poll_fn(|cx| std::task::Poll::Ready(socket.as_mut().poll(cx))).await,
+                std::task::Poll::Ready(Err(_))
+            ));
+        }
+        drop(writer);
+        assert!(reply.await.unwrap().is_err());
+        peer.read_to_end(&mut bytes).await.unwrap();
+        assert_eq!(bytes, b"a");
+    }
+
+    #[tokio::test]
+    async fn shell_queue_fences_cancelled_stale_and_partial_writes() {
+        let source = Arc::new(Source(AtomicBool::new(true)));
+        let delivery = LiveDelivery::new(source.clone());
+        let writes = AtomicUsize::new(0);
+        let write = |_| async {
+            writes.fetch_add(1, SeqCst);
+        };
+        let capture = || delivery.run(async { QueuedWrite::new("message".into()) });
+        let cancelled = capture().await.unwrap();
+        let stale = capture().await.unwrap();
+        let partial = capture().await.unwrap();
+        let (mut ack, rx) = oneshot::channel::<()>();
+        drop(rx);
+        assert!(matches!(
+            cancelled.run(&mut ack, write).await,
+            Outcome::Skipped
+        ));
+        let (mut ack, _rx) = oneshot::channel::<()>();
+        source.0.store(false, SeqCst);
+        assert!(matches!(stale.run(&mut ack, write).await, Outcome::Skipped));
+        assert_eq!(writes.load(SeqCst), 0);
+        source.0.store(true, SeqCst);
+        let result = partial
+            .run(&mut ack, |_| async {
+                writes.fetch_add(1, SeqCst);
+                source.0.store(false, SeqCst);
+                tokio::task::yield_now().await;
+                writes.fetch_add(1, SeqCst);
+            })
+            .await;
+        assert!(matches!(result, Outcome::Interrupted));
+        assert_eq!(writes.load(SeqCst), 1);
+        assert!(matches!(
+            QueuedWrite::new("ordinary".into())
+                .run(&mut ack, write)
+                .await,
+            Outcome::Finished(())
+        ));
+        assert_eq!(writes.load(SeqCst), 2);
+    }
+}

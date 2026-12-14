@@ -5,7 +5,7 @@ use crate::gateway::channel::{ChannelError, ChannelId, ChannelResult, InboundMes
 /// One publish attempt; completion means the relay accepted the event.
 pub struct PublishCommand {
     pub(crate) event_id: String,
-    pub(crate) raw: String,
+    pub(crate) raw: crate::gateway::interfaces::queued_write::QueuedWrite,
     pub(crate) result: tokio::sync::oneshot::Sender<ChannelResult<()>>,
 }
 
@@ -149,14 +149,20 @@ impl NostrMessageOps {
             let should_reconnect = 'inner: loop {
                 let msg = tokio::select! {
                     msg = ws_rx.next() => msg,
-                    Some(cmd) = write_cmd_rx.recv() => {
+                    Some(mut cmd) = write_cmd_rx.recv() => {
                         if cmd.result.is_closed() {
                             continue;
                         }
-                        if let Err(e) = ws_tx
-                            .send(tokio_tungstenite::tungstenite::Message::Text(cmd.raw.into()))
-                            .await
-                        {
+                        use crate::gateway::interfaces::queued_write::Outcome;
+                        let write = cmd.raw.run(&mut cmd.result, |raw| {
+                            ws_tx.send(tokio_tungstenite::tungstenite::Message::Text(raw.into()))
+                        }).await;
+                        let error = match write {
+                            Outcome::Skipped => continue,
+                            Outcome::Interrupted => Some("interrupted".to_owned()),
+                            Outcome::Finished(result) => result.err().map(|e| e.to_string()),
+                        };
+                        if let Some(e) = error {
                             let _ = cmd.result.send(Err(ChannelError::SendFailed(format!(
                                 "Nostr write failed; delivery unknown: {e}"
                             ))));
