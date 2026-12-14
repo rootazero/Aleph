@@ -1,45 +1,11 @@
-//! Act phase — tool-call execution with caching, guardrails, and an
-//! opencode-parity parallel fast path.
+//! Act executes resource-disjoint groups in order. Within a parallel group,
+//! admission runs in input order, execution uses `buffer_unordered`, and live
+//! callbacks follow committed completions. Only the failure memo replays in
+//! input order. Sanitized arguments invalidate the original resource claims
+//! and force serial execution. Private inputs and duplicates also run serially.
 //!
-//! [`AgentHarness::act`] **partitions** the batch into contiguous,
-//! order-preserving groups that are each internally resource-disjoint (see
-//! [`crate::tools::concurrency::partition_parallel_groups`]) and runs the groups
-//! one after another, so three reads followed by one `bash` parallelize the
-//! reads and serialize only across the conflict boundary. A single call,
-//! disabled parallelism, a within-batch duplicate, private input, or a batch
-//! with no group of two runs as one serial group.
-//!
-//! The serial loop runs in input order. A group of two or more calls goes to
-//! [`AgentHarness::act_parallel`], which executes them concurrently via
-//! `buffer_unordered`. Live "done" callbacks fire in COMPLETION order (a fast
-//! read is not head-of-line blocked behind a slow sibling, and its duration is
-//! its real wall clock), each after its result is committed. Only the failure
-//! memo is updated in input order.
-//!
-//! Both paths take each call through the same three steps: `admit_call`
-//! (request, guardrail, cross-batch refusal, within-batch memo),
-//! `execute_call` (the future, timed from its first poll) and `commit_call`
-//! (budget, stored result, live callback). Only the scheduling differs:
-//! `act_parallel` admits every call in input order first — the prep/execute
-//! split Pi uses — and then executes the admitted ones concurrently. A
-//! guardrail Block settles the call during admission; a Sanitize rewrite
-//! serializes the group, because the claims came from the original args.
-//!
-//! A batch that aborts still answers every call it holds; see `act`.
-//!
-//! ## Cooperative steer checkpoint
-//!
-//! Before dispatching each group, Act re-checks `AgentHarness::has_unanswered_user_message`. If a
-//! non-synthetic user message arrived after this turn's prompt boundary
-//! (the `last_prompt_seq` watermark) — the user changed their mind
-//! mid-batch — the remaining not-yet-started tools are skipped, each gets a
-//! synthetic "deferred" `ToolResult` (so the `tool_use`↔`tool_result`
-//! pairing the provider requires stays intact), and Act returns. The next
-//! Think surfaces the new message + deferred results; the model decides to
-//! pivot or re-issue (R7). In-flight tools are never killed (use `/stop` /
-//! `Interrupt` mode for that). When gateway-side `mid_turn_steering` is off
-//! no message is injected mid-turn, so the predicate never fires and
-//! behaviour is unchanged.
+//! Directory switches run alone. An interrupted batch still closes every
+//! tool use, including deferred calls after mid-turn steering.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -109,6 +75,7 @@ use crate::session::tool_execution::{call_key, ToolExecutionKey};
 use crate::sync_primitives::{Arc, AtomicBool, Ordering};
 use crate::thinker::nudges::{CROSS_BATCH_REFUSED_CAUSE, DEFERRED_TOOL_RESULT_REASON};
 use crate::tools::concurrency::with_scheduled_claim;
+use crate::tools::directory_transition;
 use crate::tools::execution_journal::ExecutionJournal;
 use tokio_util::sync::CancellationToken;
 
@@ -116,13 +83,9 @@ impl AgentHarness {
     /// Act phase: run every `tool_call`, emitting a `ToolCallRequested` event
     /// before it and either a `ToolResult` or `ToolError` event after.
     ///
-    /// Tool failures are persisted as `SessionEvent::ToolError` and do NOT
-    /// abort the batch — all tool calls in the batch are attempted. The next
-    /// Think turn will see failures via `tool_result.is_error=true` (produced
-    /// by the prompt assembler) and can decide whether to retry or give up.
-    ///
-    /// A storage failure does abort the batch. Every call still gets an answer:
-    /// a requested call from its execution record, the rest as not executed.
+    /// Normal tool failures are recorded for the next Think. A directory
+    /// switch ends this phase even on failure. Storage failures abort the
+    /// batch and trigger repair from the execution log.
     ///
     /// Returns the number of tool calls that succeeded (not errored).
     pub(crate) async fn act(
@@ -217,21 +180,13 @@ impl AgentHarness {
         budget_turn_id: &crate::tools::turn_budget::TurnId,
         run_cancel: &CancellationToken,
     ) -> Result<usize, HarnessError> {
-        // G3 (opencode-inspired): mechanical tool-name auto-repair via the
-        // unified resolver (`tools::name_repair`), once per batch and before
-        // grouping. Models emit names that miss the offered set by case
-        // (`Read`→`read`), separator (`web.search`↔`web_search`), or a
-        // single-edit typo (`web_serch`→`web_search`); an unknown name gets the
-        // conservative `Global` claim, so only a repaired call can join a
-        // parallel group. The resolver is conservative — exact match is a
-        // no-op, and every loose tier abstains on ambiguity. Private input
-        // keeps its exact name and never reaches the repairer. R10-safe:
-        // mechanical identifier repair against a fixed offered set; guardrails
-        // and approval still gate the resolved call. Listing tools may wait on
-        // health probes, so it comes before the first steer check.
+        // Repair identifiers against the offered set before isolation and
+        // grouping. The resolver abstains on ambiguity. Unknown calls retain
+        // global claims, private inputs bypass repair and policy still gates
+        // the resolved call. Health probes precede the first steer check.
         let offered_defs = self.deps.tools.dispatchable_list().await;
         let offered_names: Vec<&str> = offered_defs.iter().map(|d| d.name.as_str()).collect();
-        let calls: Vec<(NativeToolCall, Option<serde_json::Value>)> = tool_calls
+        let mut calls: Vec<_> = tool_calls
             .into_iter()
             .map(|mut call| {
                 let private_input =
@@ -260,6 +215,33 @@ impl AgentHarness {
             })
             .collect();
 
+        // Classify the entire repaired batch before even the first admission.
+        // A write before the switch in model order is as unsafe as one after
+        // it. Persist all sibling answers before granting the isolated call
+        // its single use, so storage failure cannot leave a switched session
+        // with unmatched sibling tool uses. The normal guardrail and execution
+        // journal still apply to the isolated call below.
+        let withheld = directory_transition::isolate(&mut calls);
+        if let Some(siblings) = &withheld {
+            for (call, _) in siblings {
+                let event = super::think::unexecuted_tool_error(
+                    turn_id,
+                    &call.id,
+                    "directory switch must run alone",
+                );
+                self.deps.session.emit_event(session_id, event).await?;
+            }
+            let call = &calls[0].0;
+            directory_transition::arm(
+                &session_id.to_key_string(),
+                crate::approval::CallIdentity {
+                    turn_id,
+                    call_id: call.id.clone(),
+                },
+                &call.arguments,
+                run_cancel,
+            );
+        }
         let parallel_enabled = matches!(self.deps.parallel_tool_concurrency, Some(n) if n >= 2);
         let has_private_input = calls
             .iter()
@@ -348,6 +330,19 @@ impl AgentHarness {
                 )
                 .await?
             };
+        }
+        // A tool may report success without changing the directory, or commit
+        // the change and fail while storing its result. Only both pieces of
+        // evidence together let the next phase consume this transition.
+        if withheld.is_some() {
+            if run_cancel.is_cancelled() {
+                return Err(HarnessError::Cancelled);
+            }
+            directory_transition::finish(executed_count, iteration, self.deps.max_iterations)
+                .map_err(|cause| crate::tools::service::ToolError::Execution {
+                    name: "project_manage".into(),
+                    cause: cause.into(),
+                })?;
         }
         Ok(executed_count)
     }
