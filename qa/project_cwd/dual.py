@@ -383,6 +383,8 @@ async def exercise_room(web, provider, root, report):
 
 async def corrections(web, provider, key, root, report):
     before = await directory(web.result, key)
+    existing = await directory(web.result, key, 'check_create', path=str(root), expected_revision=before['revision'])
+    assert existing.get('error') == 'already_exists' and await directory(web.result, key) == before, existing
     missing = root / 'project C'
     attempt = await directory(web.result, key, 'switch', path=str(missing), expected_revision=before['revision'])
     assert attempt['error'] and attempt['revision'] == before['revision'] and not missing.exists(), attempt

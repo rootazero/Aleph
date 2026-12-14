@@ -373,6 +373,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "config.get_tool_permissions",
     "config.update_tool_permissions",
     "sessions.patch",
+    "sessions.directory",
     "chat.send",
     "chat.abort",
     "clarification.pending",
@@ -499,6 +500,16 @@ fn activity_stats_is_a_v1_operator_query() {
         crate::gateway::lane::Lane::for_method("activity.stats"),
         crate::gateway::lane::Lane::Query
     );
+}
+
+#[cfg(test)]
+#[test]
+fn v1_mounts_session_directory_controls() {
+    use crate::gateway::protocol::JsonRpcRequest;
+    assert!(v1_request_mounted(&JsonRpcRequest::notification(
+        "sessions.directory",
+        None
+    )));
 }
 
 #[cfg(test)]
