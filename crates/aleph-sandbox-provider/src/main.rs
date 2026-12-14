@@ -18,6 +18,22 @@ fn main() -> std::process::ExitCode {
 }
 
 fn serve(args: Vec<String>) -> std::io::Result<()> {
+    let trace_started = (cfg!(windows)
+        && std::env::var_os("ALEPH_SANDBOX_PROVIDER_STARTUP_TRACE").as_deref()
+            == Some(std::ffi::OsStr::new("1")))
+    .then(std::time::Instant::now);
+    let startup = |phase: &str| {
+        if let Some(started) = trace_started {
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "provider IPC startup pid={} elapsed={:?} {phase}",
+                std::process::id(),
+                started.elapsed()
+            );
+        }
+    };
+    startup("entered serve");
     let invalid = || std::io::Error::other("invalid sandbox provider arguments");
     let generation = args
         .first()
@@ -43,20 +59,27 @@ fn serve(args: Vec<String>) -> std::io::Result<()> {
     if args.len() != 1 {
         return Err(invalid());
     }
+    startup("arguments validated");
     #[cfg(windows)]
-    seal_protocol_handles()?;
+    {
+        seal_protocol_handles()?;
+        startup("protocol handles sealed");
+    }
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(false)
         .with_max_level(tracing::Level::INFO)
         .init();
+    startup("tracing initialized");
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
+    startup("runtime initialized");
     let result = runtime.block_on(session::serve(
         generation,
         tokio::io::stdin(),
         tokio::io::stdout(),
+        startup,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         descriptors,
     ));
