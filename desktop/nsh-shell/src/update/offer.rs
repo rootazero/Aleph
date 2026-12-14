@@ -6,12 +6,14 @@ enum State {
     #[default]
     Idle,
     Available(Available, String),
-    Installing(Available),
+    Installing {
+        package: Available,
+        latest: Option<Available>,
+    },
     Failed(Available, String),
 }
 
 struct Check {
-    revision: u32,
     asked: bool,
 }
 
@@ -35,7 +37,7 @@ impl Offers {
         let (state, package) = match &self.state {
             State::Idle => return json!({"state":"idle", "revision":self.revision}),
             State::Available(package, _) => ("available", package),
-            State::Installing(package) => ("installing", package),
+            State::Installing { package, .. } => ("installing", package),
             State::Failed(package, _) => ("failed", package),
         };
         json!({"state":state, "revision":self.revision, "version":package.version})
@@ -47,23 +49,23 @@ impl Offers {
     }
 
     pub(crate) fn begin_check(&mut self, asked: bool) -> bool {
-        if matches!(self.state, State::Installing(_)) {
+        if matches!(self.state, State::Installing { .. }) {
             return false;
         }
         if let Some(check) = &mut self.check {
             check.asked |= asked;
             return false;
         }
-        self.check = Some(Check {
-            revision: self.revision,
-            asked,
-        });
+        self.check = Some(Check { asked });
         true
     }
 
     pub(crate) fn checked(&mut self, result: Result<Option<Available>, String>) -> Option<Notice> {
         let check = self.check.take()?;
-        if check.revision != self.revision {
+        if let State::Installing { latest, .. } = &mut self.state {
+            if let Ok(offer) = result {
+                *latest = offer;
+            }
             return None;
         }
         match result {
@@ -106,14 +108,23 @@ impl Offers {
             return None;
         };
         let package = package.clone();
-        self.transition(State::Installing(package.clone()));
+        self.transition(State::Installing {
+            package: package.clone(),
+            latest: Some(package.clone()),
+        });
         Some(package)
     }
 
     pub(crate) fn failed(&mut self) {
-        if let State::Installing(package) = &self.state {
-            self.transition(State::Failed(package.clone(), Uuid::new_v4().to_string()));
-        }
+        let State::Installing { package, latest } = &mut self.state else {
+            return;
+        };
+        let state = match latest.take() {
+            None => State::Idle,
+            Some(offer) if offer == *package => State::Failed(offer, Uuid::new_v4().to_string()),
+            Some(offer) => State::Available(offer, Uuid::new_v4().to_string()),
+        };
+        self.transition(state);
     }
 }
 
