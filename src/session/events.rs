@@ -1867,7 +1867,7 @@ mod tests {
                 session_mode: Some("code".into()),
                 mode_route_reason: Some("model".into()),
                 human_turn_id: Some(TurnId::nil()),
-                memory_partition: None,
+                memory_partition: Some("agent::u-owner".into()),
                 think_level: Some("high".into()),
                 memory_mode: Some("off".into()),
                 model: Some("m-old".into()),
@@ -1887,6 +1887,7 @@ mod tests {
                 assert_eq!(env.session_mode.as_deref(), Some("code"));
                 assert_eq!(env.mode_route_reason.as_deref(), Some("model"));
                 assert_eq!(env.human_turn_id, Some(TurnId::nil()));
+                assert_eq!(env.memory_partition.as_deref(), Some("agent::u-owner"));
                 assert_eq!(env.think_level.as_deref(), Some("high"));
                 assert_eq!(env.memory_mode.as_deref(), Some("off"));
                 assert_eq!(env.model.as_deref(), Some("m-old"));
@@ -1978,7 +1979,7 @@ mod tests {
             session_mode: Some("b".into()),
             mode_route_reason: Some("model".into()),
             human_turn_id: Some(TurnId::nil()),
-            memory_partition: None,
+            memory_partition: Some("agent::u-owner".into()),
             think_level: Some("c".into()),
             memory_mode: Some("d".into()),
             model: Some("e".into()),

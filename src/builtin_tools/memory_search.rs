@@ -414,13 +414,11 @@ impl MemorySearchTool {
         // The partitions an un-argumented search reads: the session's own
         // scope composed onto the base persona, unioned with the org tier.
         // See the `else` branch below for why the bare persona was wrong.
-        let default_read_ids = || {
-            crate::memory::project_scope::session_read_ids(
-                &default_ws,
-                self.project_scoped,
-                crate::projects::current_project_root().as_deref(),
-            )
-        };
+        let default_read_ids = crate::memory::project_scope::session_read_ids(
+            &default_ws,
+            self.project_scoped,
+            crate::projects::current_project_root().as_deref(),
+        );
         // All three workspace arguments are MODEL-supplied and name a memory
         // partition directly, which is the same caller-supplied id the gateway
         // gates at ~20 sites with `visibility::partition_visible`. The tool
@@ -448,8 +446,10 @@ impl MemorySearchTool {
         // `Project(_)`). `None` (cron / A2A / tests) stays unrestricted,
         // matching every sibling predicate.
         let actor = crate::gateway::visibility::ambient_actor();
-        let admits =
-            |id: &str| crate::gateway::visibility::partition_visible_to(id, actor.as_deref());
+        let admits = |id: &str| {
+            crate::memory::project_scope::search_matches_directory(id, &default_read_ids)
+                && crate::gateway::visibility::partition_visible_to(id, actor.as_deref())
+        };
 
         let mut filtered_out = 0usize;
         let workspace_filter = if args.cross_workspace.unwrap_or(false) {
@@ -480,7 +480,7 @@ impl MemorySearchTool {
                 filtered_out = 1;
                 // Fall back to the caller's OWN default rather than erroring:
                 // a refusal that names the partition confirms it exists.
-                AgentEnvFilter::Multiple(default_read_ids())
+                AgentEnvFilter::Multiple(default_read_ids.clone())
             }
         } else {
             // No `workspace` argument — the call the model actually makes, and
@@ -502,7 +502,7 @@ impl MemorySearchTool {
             // partition]`, which is what keeps shared org notes reachable from
             // inside a personal or room scope. Outside any scope it is exactly
             // `[base]` — byte-identical to what this branch did before.
-            AgentEnvFilter::Multiple(default_read_ids())
+            AgentEnvFilter::Multiple(default_read_ids.clone())
         };
 
         // For logging and path lookups, extract a primary workspace name
@@ -681,8 +681,7 @@ impl MemorySearchTool {
                     // it with the SAME `admits` closure keeps that true rather
                     // than adding the second copy.
                     //
-                    // `None` actor (cron / A2A / tests) admits everything, so
-                    // this is byte-identical to `retrieve_all_agents` there.
+                    // Directory narrowing applies to smart recall as well.
                     let visible: Vec<String> =
                         crate::memory::project_scope::list_note_corpora(memory_dir)
                             .into_iter()

@@ -267,12 +267,17 @@ async fn handle_delete_db_inner(
                         // the same composed id the curated-envelope reader
                         // resolves, and the ambient scope task-local is not
                         // reliably live on this delete-RPC path.
-                        let (owner_user_id, scope_id) = manager
+                        let (owner_user_id, scope_id, switched) = manager
                             .get_metadata(&session_key)
                             .await
                             .ok()
                             .flatten()
-                            .map_or((None, None), |m| (m.owner_user_id, m.scope_id));
+                            .map_or((None, None, true), |m| {
+                                let switched = crate::memory::project_scope::history::switched(
+                                    m.identity_meta.as_ref(),
+                                );
+                                (m.owner_user_id, m.scope_id, switched)
+                            });
                         // Canonical spelling, not the caller's `key_str` — same
                         // rule as the two siblings in this function: the
                         // downstream snapshot store encodes the key straight
@@ -297,6 +302,7 @@ async fn handle_delete_db_inner(
                                 scope_id.as_deref(),
                             ),
                             false,
+                            switched,
                         )
                         .await;
                     }

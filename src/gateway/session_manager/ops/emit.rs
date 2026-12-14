@@ -43,6 +43,7 @@ impl SessionManager {
         raw: RawMemory,
         scope: Option<ScopeAttribution>,
         resume_snapshot: bool,
+        switched: bool,
     ) {
         capture_session_end(
             self.memory_runtime
@@ -52,12 +53,59 @@ impl SessionManager {
             raw,
             scope,
             resume_snapshot,
+            switched,
         )
         .await;
     }
 }
 
 pub(crate) async fn capture_session_end(
+    runtime: Option<Arc<crate::memory::runtime::MemoryRuntime>>,
+    writer: Arc<dyn RawMemoryStore>,
+    raw: RawMemory,
+    scope: Option<ScopeAttribution>,
+    resume_snapshot: bool,
+    switched: bool,
+) {
+    if switched {
+        let Some(key) = raw
+            .session_id
+            .as_deref()
+            .and_then(crate::routing::session_key::SessionKey::parse)
+        else {
+            return;
+        };
+        let owner = scope.as_ref().map(|s| s.owner_user_id.as_str());
+        let mut segments = crate::memory::project_scope::history::recorded(&key, owner)
+            .await
+            .into_iter()
+            .peekable();
+        while let Some(segment) = segments.next() {
+            let tail = segment.tail(64);
+            let part = RawMemory::new(tail, raw.source.clone())
+                .with_agent(segment.partition)
+                .with_session(key.to_key_string());
+            if segments.peek().is_some() {
+                // Only the last segment owns the session's single resume slot.
+                // Preserve previous tails separately for background extraction.
+                emit_raw(writer.clone(), part).await;
+            } else {
+                capture_partition(
+                    runtime.clone(),
+                    writer.clone(),
+                    part,
+                    scope.clone(),
+                    resume_snapshot,
+                )
+                .await;
+            }
+        }
+        return;
+    }
+    capture_partition(runtime, writer, raw, scope, resume_snapshot).await;
+}
+
+async fn capture_partition(
     runtime: Option<Arc<crate::memory::runtime::MemoryRuntime>>,
     writer: Arc<dyn RawMemoryStore>,
     raw: RawMemory,

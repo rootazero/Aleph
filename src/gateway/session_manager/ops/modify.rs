@@ -283,11 +283,12 @@ impl SessionManager {
                 // ever pruned it: a binding left by an epoch that has since been
                 // superseded can never be addressed again, yet is rewritten forever.
                 // Closing epoch N is the moment epochs < N are known to be dead.
-                Ok(Some(capture))
+                let switched = crate::memory::project_scope::history::switched(Some(&identity_meta));
+                Ok(Some((capture, switched)))
             })
             .await?;
 
-        let Some(capture) = capture else {
+        let Some((capture, switched)) = capture else {
             return Ok(());
         };
         crate::builtin_tools::scratchpad_registry::clear_superseded_epochs(
@@ -296,7 +297,8 @@ impl SessionManager {
         )
         .await;
         if let Some((writer, raw, scope)) = capture {
-            self.capture_session_end(writer, raw, scope, true).await;
+            self.capture_session_end(writer, raw, scope, true, switched)
+                .await;
         }
         Ok(())
     }

@@ -6,7 +6,6 @@ use crate::memory::extensions::insert_helper::insert_with_runtime_capture_filter
 use crate::memory::extensions::types::CaptureCtx;
 use crate::memory::store::raw_memory::{RawMemory, RawMemorySource, RawMemoryStore};
 use crate::sync_primitives::Arc;
-use std::path::Path;
 use tokio::task::JoinSet;
 use tracing::{info, warn};
 
@@ -50,22 +49,29 @@ async fn write_precompress_raw(
 }
 
 impl SessionCompactor {
-    /// Run compression after an agent loop turn completes.
-    ///
-    /// `project_root` is this turn's project root, captured by the caller
-    /// while still synchronous in the run-loop task — this method runs inside
-    /// a `tokio::spawn` fired after the run-loop's `projects::run_context`
-    /// scope has closed, and task-locals never cross a spawn boundary, so
-    /// reading `current_project_root()` here would always observe `None` and
-    /// silently write under the base agent id while the in-turn readers
-    /// (`prepare_history`, `memory_search`, `recall_context`) resolve the
-    /// project-scoped id.
-    // rust-doctor-disable-next-line high-cyclomatic-complexity
+    /// Compress synchronously scoped calls and callers using the legacy root.
     pub async fn post_turn_compress(
         &self,
         agent: &AgentInstance,
         session_key: &SessionKey,
-        project_root: Option<&Path>,
+        project_root: Option<&std::path::Path>,
+    ) -> Result<CompressResult, AlephError> {
+        let partition = crate::memory::project_scope::session_write_id(
+            agent.id(),
+            self.project_scoped,
+            project_root,
+        );
+        self.post_turn_compress_partition(agent, session_key, partition)
+            .await
+    }
+
+    /// `agent_id` is the run's resolved partition captured before spawning.
+    // rust-doctor-disable-next-line high-cyclomatic-complexity
+    pub(crate) async fn post_turn_compress_partition(
+        &self,
+        agent: &AgentInstance,
+        session_key: &SessionKey,
+        agent_id: String,
     ) -> Result<CompressResult, AlephError> {
         if !self.config.enabled {
             return Ok(CompressResult::default());
@@ -73,17 +79,6 @@ impl SessionCompactor {
 
         let session_id = session_key.to_key_string();
         tracing::info!(target: "session_compactor", session = %session_id, "compress_start");
-        // Single chokepoint: resolve the (optionally project-scoped) storage
-        // agent id once, from the project root the caller captured before the
-        // spawn. Every downstream session write (pre-compress, d0/d1/d2
-        // summaries, transcript index) — including the spawned pre-compress
-        // task — inherits this resolved id, so no task-local is ever read
-        // across a `tokio::spawn` boundary.
-        let agent_id = crate::memory::project_scope::session_write_id(
-            agent.id(),
-            self.project_scoped,
-            project_root,
-        );
 
         // Acquire per-(session_id, agent_id) lock for the whole function body.
         // Two concurrent sessions that share an agent_id would otherwise derive
@@ -100,23 +95,14 @@ impl SessionCompactor {
         let _per_key_guard = per_key_lock.lock().await;
         let ratio = self.config.token_estimate_ratio;
 
-        let raw_messages = agent.get_history(session_key, None).await;
-        if raw_messages.len() <= self.config.fresh_tail_count {
+        let pairs = crate::memory::project_scope::history::pairs(
+            agent.session_store().as_ref(), session_key, &agent_id, None,
+        )
+        .await
+        .map_err(|error| AlephError::other(format!("compaction history: {error}")))?;
+        if pairs.len() <= self.config.fresh_tail_count {
             return Ok(CompressResult::default());
         }
-
-        let pairs: Vec<(String, String)> = raw_messages
-            .iter()
-            .map(|m| {
-                let role = match m.role {
-                    crate::gateway::agent_instance::MessageRole::User => "user",
-                    crate::gateway::agent_instance::MessageRole::Assistant => "assistant",
-                    crate::gateway::agent_instance::MessageRole::System => "system",
-                    crate::gateway::agent_instance::MessageRole::Tool => "tool",
-                };
-                (role.to_string(), m.content.clone())
-            })
-            .collect();
 
         let split =
             super::context_window::partition_fresh_tail_pairs(&pairs, self.config.fresh_tail_count);
