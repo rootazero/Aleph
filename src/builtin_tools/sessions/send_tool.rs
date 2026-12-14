@@ -473,7 +473,7 @@ impl SessionsSendTool {
         // would park on the 120 s approval timeout per gated tool instead of
         // failing closed instantly. Fire-and-forget stays stamped regardless.
         let parent_unattended = turn.as_ref().is_some_and(|t| t.unattended);
-        let sub_metadata = build_sub_metadata(
+        let mut sub_metadata = build_sub_metadata(
             inherited_workspace.as_ref().map(ExecWorkspace::root),
             turn.as_ref().and_then(|t| t.caller_role.clone()),
             turn.as_ref()
@@ -482,6 +482,9 @@ impl SessionsSendTool {
             inherited_scope.as_ref(),
             inherited_room_author,
         );
+        if let Err(reason) = inherit_directory(&mut sub_metadata) {
+            return SessionsSendOutput::error(run_id, reason.into());
+        }
 
         // Tree budget (goal × session_send): when the CALLING session carries an
         // active budgeted goal, refuse a NEW delegation once the shared budget
@@ -792,6 +795,20 @@ fn session_key_to_gateway(key: &crate::routing::session_key::SessionKey) -> Sess
     }
 }
 
+/// Capture the parent's checked selection before spawning. The child gets
+/// the same revision and project root, without the human-turn switch grant.
+fn inherit_directory(
+    metadata: &mut HashMap<String, String>,
+) -> std::result::Result<(), &'static str> {
+    if let Some(binding) = crate::projects::current_binding() {
+        metadata.insert(
+            crate::projects::DIRECTORY_KEY.into(),
+            serde_json::to_string(&binding).map_err(|_| "invalid session directory")?,
+        );
+    }
+    Ok(())
+}
+
 /// Build the delegated run's metadata. Extracted as a pure function so the two
 /// security invariants are unit-testable without a full execution harness:
 ///
@@ -1042,15 +1059,10 @@ mod tests {
     // Telecom provenance (Task 4): a delegated child of a public telecom run
     // ============================================================================
 
-    /// Records `(run_id, request.telecom_public)` for every `execute`, as the
-    /// typed field — NOT the task-local — and answers the first (non-`-continue`)
-    /// run with a truncated assistant reply so wait mode auto-continues.
+    /// Record the actual child requests and return a truncated first reply so
+    /// wait mode exercises its automatic continuation as well.
     struct ProvenanceAdapter {
-        seen: tokio::sync::mpsc::UnboundedSender<(
-            String,
-            Option<crate::gateway::telecom::TelecomPublicContext>,
-            Option<crate::sandbox::context::ExecWorkspace>,
-        )>,
+        seen: tokio::sync::mpsc::UnboundedSender<RunRequest>,
     }
 
     #[async_trait::async_trait]
@@ -1085,11 +1097,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            let _ = self.seen.send((
-                request.run_id.clone(),
-                request.telecom_public.clone(),
-                request.workspace_override.clone(),
-            ));
+            let _ = self.seen.send(request);
             Ok(())
         }
         async fn cancel(
@@ -1109,11 +1117,7 @@ mod tests {
         }
     }
 
-    type Seen = tokio::sync::mpsc::UnboundedReceiver<(
-        String,
-        Option<crate::gateway::telecom::TelecomPublicContext>,
-        Option<crate::sandbox::context::ExecWorkspace>,
-    )>;
+    type Seen = tokio::sync::mpsc::UnboundedReceiver<RunRequest>;
 
     async fn provenance_tool() -> (SessionsSendTool, Seen, tempfile::TempDir) {
         use crate::gateway::agent_instance::{AgentInstance, AgentInstanceConfig, AgentRegistry};
@@ -1164,14 +1168,7 @@ mod tests {
         (SessionsSendTool::with_context(context, "main"), rx, tmp)
     }
 
-    async fn drain(
-        rx: &mut Seen,
-        n: usize,
-    ) -> Vec<(
-        String,
-        Option<crate::gateway::telecom::TelecomPublicContext>,
-        Option<crate::sandbox::context::ExecWorkspace>,
-    )> {
+    async fn drain(rx: &mut Seen, n: usize) -> Vec<RunRequest> {
         let mut out = Vec::new();
         for _ in 0..n {
             out.push(
@@ -1205,10 +1202,18 @@ mod tests {
         assert_eq!(out.status, SessionsSendStatus::Ok, "{:?}", out.error);
         assert_eq!(out.reply.as_deref(), Some("head [output truncatedtail"));
         let seen = drain(&mut rx, 2).await;
-        assert!(!seen[0].0.ends_with("-continue"));
-        assert!(seen[1].0.ends_with("-continue"), "{seen:?}");
-        assert_eq!(seen[0].1, Some(ctx.clone()), "initial child request");
-        assert_eq!(seen[1].1, Some(ctx), "automatic continuation request");
+        assert!(!seen[0].run_id.ends_with("-continue"));
+        assert!(seen[1].run_id.ends_with("-continue"), "{seen:?}");
+        assert_eq!(
+            seen[0].telecom_public,
+            Some(ctx.clone()),
+            "initial child request"
+        );
+        assert_eq!(
+            seen[1].telecom_public,
+            Some(ctx),
+            "automatic continuation request"
+        );
     }
 
     #[tokio::test]
@@ -1223,7 +1228,11 @@ mod tests {
         .unwrap();
         assert_eq!(out.status, SessionsSendStatus::Accepted);
         let seen = drain(&mut rx, 1).await;
-        assert_eq!(seen[0].1, Some(ctx), "bare-spawned child request");
+        assert_eq!(
+            seen[0].telecom_public,
+            Some(ctx),
+            "bare-spawned child request"
+        );
     }
 
     #[tokio::test]
@@ -1241,14 +1250,22 @@ mod tests {
                 SessionsSendStatus::Ok | SessionsSendStatus::Accepted
             ));
             let want = if timeout == 30 { 2 } else { 1 };
-            for (id, origin, _) in drain(&mut rx, want).await {
-                assert_eq!(origin, None, "ordinary parent, run {id}");
+            for child in drain(&mut rx, want).await {
+                assert_eq!(
+                    child.telecom_public, None,
+                    "ordinary parent, run {}",
+                    child.run_id
+                );
             }
             // Unseeded (no run scope at all) is also ordinary.
             let (tool, mut rx, _tmp) = provenance_tool().await;
             AlephTool::call(&tool, send_args(timeout)).await.unwrap();
-            for (id, origin, _) in drain(&mut rx, want).await {
-                assert_eq!(origin, None, "unseeded parent, run {id}");
+            for child in drain(&mut rx, want).await {
+                assert_eq!(
+                    child.telecom_public, None,
+                    "unseeded parent, run {}",
+                    child.run_id
+                );
             }
         }
     }
@@ -1277,8 +1294,73 @@ mod tests {
                 "{:?}",
                 out.error
             );
-            for (_, _, workspace) in drain(&mut rx, if timeout == 0 { 1 } else { 2 }).await {
-                assert_eq!(workspace, Some(binding.clone()));
+            for child in drain(&mut rx, if timeout == 0 { 1 } else { 2 }).await {
+                assert_eq!(child.workspace_override, Some(binding.clone()));
+                assert!(!child.metadata.contains_key(crate::projects::DIRECTORY_KEY));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn directory_sessions_send_keeps_the_project_across_spawn_and_continuation() {
+        use crate::gateway::execution_engine::{
+            helpers::assert_selected_run, CHANNEL_TOOL_PERMISSIONS_KEY, UNATTENDED_KEY,
+        };
+        use crate::projects::{resolve_directory, with_directory_binding, DirectoryBinding};
+        use crate::sandbox::context::with_exec_workspace;
+        use crate::tools::turn_context::{TurnContext, TURN_CONTEXT};
+
+        for timeout in [0, 30] {
+            let (tool, mut rx, tmp) = provenance_tool().await;
+            let root = tmp.path().canonicalize().unwrap();
+            let cwd = root.join("subdir");
+            std::fs::create_dir(&cwd).unwrap();
+            std::fs::create_dir(root.join(".git")).unwrap();
+            std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+            let binding = DirectoryBinding {
+                revision: 7,
+                selection: Some(resolve_directory(&cwd).unwrap()),
+            };
+            let denied = r#"{"web_fetch":"deny"}"#;
+            let turn = TurnContext {
+                session_key: SessionKey::peer("main", "cwd-delegation-parent"),
+                run_id: "parent".into(),
+                channel_id: "chat".into(),
+                conversation_id: "original".into(),
+                caller_role: Some("guest".into()),
+                channel_tool_permissions: Some(denied.into()),
+                unattended: false,
+                plan_gate: None,
+                side_question: false,
+                telecom_authority: None,
+            };
+            let result = with_directory_binding(
+                Some(cwd.clone()),
+                Some(binding.clone()),
+                with_exec_workspace(
+                    Some(cwd),
+                    TURN_CONTEXT.scope(turn, AlephTool::call(&tool, send_args(timeout))),
+                ),
+            )
+            .await
+            .unwrap();
+            assert!(
+                matches!(
+                    result.status,
+                    SessionsSendStatus::Ok | SessionsSendStatus::Accepted
+                ),
+                "{:?}",
+                result.error
+            );
+            for child in drain(&mut rx, if timeout == 0 { 1 } else { 2 }).await {
+                assert_selected_run(&child, &binding).await;
+                assert_eq!(child.metadata["caller_role"], "guest");
+                assert_eq!(child.metadata[CHANNEL_TOOL_PERMISSIONS_KEY], denied);
+                assert_eq!(child.metadata.contains_key(UNATTENDED_KEY), timeout == 0);
+                assert!(!child.metadata.contains_key("mode_user_turn"));
+                assert!(!child.metadata.contains_key("channel_id"));
+                assert!(!child.metadata.contains_key("conversation_id"));
+                assert!(child.telecom_authority.is_none());
             }
         }
     }
@@ -1391,8 +1473,8 @@ mod tests {
                 .await
                 .expect("dispatch ok");
             handle.completion.await.unwrap().expect("harness ok");
-            for (id, origin, _) in drain(&mut rx, 2).await {
-                assert_eq!(origin, parent, "child run {id}");
+            for child in drain(&mut rx, 2).await {
+                assert_eq!(child.telecom_public, parent, "child run {}", child.run_id);
             }
         }
     }
