@@ -1,7 +1,7 @@
 //! Personal directory selection. The stored hint is never used for admission.
-mod creation;
 #[cfg(test)]
 mod consent_tests;
+mod creation;
 
 #[cfg(test)]
 mod tests;
@@ -382,17 +382,86 @@ pub(crate) async fn switch_model_directory(
     path: &str,
     expected: u64,
     bus: Option<&GatewayEventBus>,
+    cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<RunDirectory, String> {
-    let meta = store
-        .get_metadata(key)
-        .await
-        .ok()
-        .flatten()
-        .ok_or("session unavailable")?;
-    if !personal_key(key) || is_room(&meta) || !visibility::session_visible(&meta) {
-        return Err("session unavailable".into());
+    switch_with_approval(
+        store,
+        key,
+        path,
+        expected,
+        bus,
+        cancel,
+        crate::gateway::execution_engine::tool_service_builder::operator_approval_requester(),
+    )
+    .await
+}
+
+async fn switch_with_approval(
+    store: &dyn SessionStore,
+    key: &SessionKey,
+    path: &str,
+    expected: u64,
+    bus: Option<&GatewayEventBus>,
+    cancel: &tokio_util::sync::CancellationToken,
+    requester: Option<&crate::approval::OperatorApprovalRequester>,
+) -> Result<RunDirectory, String> {
+    use crate::sandbox::exec_approval::{gate::ApprovalOutcome, ApprovalAction};
+    const REFUSED: &str = "Directory switch was not approved. Use /cwd to select the directory.";
+
+    let requester = requester.ok_or(REFUSED)?;
+    if !personal_key(key)
+        || crate::approval::current_call_identity().is_none()
+        || !crate::tools::turn_context::current_turn_context()
+            .is_some_and(|turn| turn.session_key == *key && !turn.unattended && !turn.side_question)
+    {
+        return Err(REFUSED.into());
     }
-    let selection = checked_selection(path)?;
+    let actor = crate::scope::ambient_owner();
+    let validate = || async {
+        let meta = store
+            .get_metadata(key)
+            .await
+            .ok()
+            .flatten()
+            .ok_or("session unavailable")?;
+        if is_room(&meta)
+            || actor
+                .as_deref()
+                .is_some_and(|user| !visibility::session_visible_to(&meta, user))
+        {
+            return Err("session unavailable".to_owned());
+        }
+        if read_directory(&meta)?.revision != expected {
+            return Err("directory conflict".to_owned());
+        }
+        checked_selection(path)
+    };
+    let selection = validate().await?;
+    let target = selection.cwd.to_str().ok_or("invalid_path")?;
+    if target.chars().any(char::is_control) {
+        return Err("invalid_path".into());
+    }
+    let mut action = ApprovalAction::bare(
+        "project_manage",
+        "Continue this request in the selected directory.",
+    );
+    action.summary =
+        format!("Switch this session's working directory to {target} (revision {expected})");
+    action.cwd = Some(target.to_owned());
+    let deadline =
+        tokio::time::Instant::now() + crate::approval::OperatorApprovalRequester::ONCE_WINDOW;
+    let decision = requester
+        .request_operator_once(&action, cancel, deadline)
+        .await;
+    if decision.outcome != ApprovalOutcome::Approved {
+        return Err(REFUSED.into());
+    }
+    if validate().await? != selection
+        || cancel.is_cancelled()
+        || tokio::time::Instant::now() >= deadline
+    {
+        return Err("Directory switch cancelled, expired or changed".into());
+    }
     commit_directory(store, key, expected, Some(selection), bus)
         .await
         .map_err(|_| "directory conflict")?
