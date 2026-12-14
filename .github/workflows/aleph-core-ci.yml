@@ -306,6 +306,8 @@ jobs:
           }
           require_shell_tests "$RUNNER_TEMP/core.log" \
             builtin_tools::bash_interaction::tests::git_prompt_binds_the_question_and_the_object_format \
+            exec::approval::channel_bridge::tests::native_channel_approval_rechecks_revocation_after_transport_wait \
+            exec::approval::channel_bridge::tests::retired_shell_approval_cannot_resolve_a_fresh_identical_card \
             gateway::channel_registry::binding::ingress::tests::shell_channel_rechecks_source_while_ordinary_replies_keep_lineage \
             gateway::desktop_capability::shell_auth::enrollment::tests::local_enrollment_drains_automation_and_cancels_before_key_access \
             gateway::desktop_capability::shell_auth::tests::native_handoff_cannot_publish_when_requester_recheck_fails \
@@ -318,10 +320,15 @@ jobs:
             sandbox::exec_approval::gate::tests::shell_channel_approval_rechecks_the_source_before_and_after_the_wait \
             sandbox::workspace::tests::shell_channel_retired_while_waiting_to_cache_elevation_leaves_no_grant \
             sandbox::provider::transport::tests::shell_channel_retired_while_waiting_for_writer_never_queues_an_execute \
+            tools::scoped::dispatch::tests::shell_channel_approval_never_fans_out_to_global_observers \
             sandbox::shell_policy::tests::shell_policy_approval_binds_one_frame_and_never_discloses_it
           cargo test --locked -p aleph-desktop --lib shell_auth | tee "$RUNNER_TEMP/desktop-shell.log"
           require_shell_tests "$RUNNER_TEMP/desktop-shell.log" \
             shell_auth::enrollment::wire::tests::enrollment_wire_requires_device_admission_before_key_access \
+            shell_auth::enrollment::wire::tests::enrollment_launch_rejects_an_expired_link_before_reading_the_nonce \
+            shell_auth::enrollment::wire::tests::enrollment_launch_rejects_an_unexpected_kernel_peer_before_sending_nonce \
+            shell_auth::enrollment::wire::tests::enrollment_launch_sends_no_nonce_to_a_live_unverified_child \
+            shell_auth::identity::release::tests::shell_auth_installed_release_refuses_the_uninstalled_test_process \
             shell_auth::install::tests::install_rejects_drift_before_consent_or_after_release \
             shell_auth::proof_tests::github_login_opens_only_the_official_url_and_requires_guarded_storage_and_fresh_readback \
             shell_auth::proof_tests::unlock_requires_current_session_and_fresh_protected_key_use
