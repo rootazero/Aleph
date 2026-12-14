@@ -8,6 +8,7 @@ use std::pin::Pin;
 use crate::approval::CallIdentity;
 use crate::projects::RunDirectory;
 use crate::providers::adapter::NativeToolCall;
+use crate::session::events::RunOutcome;
 use crate::sync_primitives::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
@@ -37,9 +38,19 @@ enum Stage {
     Closed,
 }
 
+type Closer = Box<dyn FnOnce(RunOutcome) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
+
+enum Journal {
+    Initial,
+    Pending(Closer),
+    Closing,
+    Transferred,
+}
+
 pub(crate) struct DirectoryTurn {
     session: String,
     stage: Mutex<Stage>,
+    journal: Mutex<Journal>,
 }
 
 impl DirectoryTurn {
@@ -52,7 +63,42 @@ impl DirectoryTurn {
         Arc::new(Self {
             session,
             stage: Mutex::new(Stage::Fresh { input, commit }),
+            journal: Mutex::new(Journal::Initial),
         })
+    }
+
+    pub(crate) fn defer_close<F, Fut>(&self, close: F)
+    where
+        F: FnOnce(RunOutcome) -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        *self.journal.lock().unwrap() =
+            Journal::Pending(Box::new(move |outcome| Box::pin(close(outcome))));
+    }
+
+    pub(crate) fn take_closer(&self) -> Option<Closer> {
+        let mut journal = self.journal.lock().unwrap();
+        if !matches!(*journal, Journal::Pending(_)) {
+            return None;
+        }
+        match std::mem::replace(&mut *journal, Journal::Closing) {
+            Journal::Pending(close) => Some(close),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn switching(&self) -> bool {
+        self.ready()
+            || matches!(
+                *self.journal.lock().unwrap(),
+                Journal::Pending(_) | Journal::Closing
+            )
+    }
+
+    fn ready(&self) -> bool {
+        self.stage
+            .lock()
+            .is_ok_and(|stage| matches!(*stage, Stage::Ready(_)))
     }
 
     pub(crate) fn take(&self) -> Option<DirectoryTransition> {
@@ -75,6 +121,17 @@ pub(crate) fn current() -> Option<Arc<DirectoryTurn>> {
     TURN.try_with(Clone::clone).ok().flatten()
 }
 
+pub(crate) fn record_start<T, E>(result: Result<T, E>) -> Result<(), E> {
+    if let Some(turn) = current() {
+        let mut journal = turn.journal.lock().unwrap();
+        if !matches!(*journal, Journal::Initial) {
+            result?;
+            *journal = Journal::Transferred;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn for_call(id: &CallIdentity) -> Option<Arc<DirectoryTurn>> {
     current().filter(|turn| {
         turn.stage.lock().is_ok_and(|stage| {
@@ -88,12 +145,12 @@ pub(crate) async fn scope<F: Future>(turn: Option<Arc<DirectoryTurn>>, future: F
     TURN.scope(turn, future).await
 }
 
+pub(crate) fn ready_turn() -> Option<Arc<DirectoryTurn>> {
+    current().filter(|turn| turn.ready())
+}
+
 pub(crate) fn ready() -> bool {
-    current().is_some_and(|turn| {
-        turn.stage
-            .lock()
-            .is_ok_and(|stage| matches!(*stage, Stage::Ready(_)))
-    })
+    ready_turn().is_some()
 }
 
 pub(crate) fn is_switch(name: &str, args: &serde_json::Value) -> bool {

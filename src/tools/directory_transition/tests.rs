@@ -33,31 +33,51 @@ fn success(revision: u64) -> RunDirectory {
     }
 }
 
+async fn ready_handoff() -> Arc<DirectoryTurn> {
+    let turn = DirectoryTurn::new("session".into(), "/B".into(), |_| async { Ok(success(1)) });
+    scope(Some(turn), async {
+        let id = identity();
+        arm(
+            "session",
+            id.clone(),
+            &json!({"path":"/B"}),
+            &CancellationToken::new(),
+        );
+        switch("session", &id, "/B").await.unwrap();
+        finish(1, 0, None).unwrap();
+        ready_turn().unwrap()
+    })
+    .await
+}
+
 #[tokio::test]
 async fn failed_directory_opener_keeps_one_closer_for_the_original_run() {
-    let turn = DirectoryTurn::new("session".into(), "/B".into(), |_| async { Ok(success(1)) });
+    let turn = ready_handoff().await;
     let (tx, rx) = tokio::sync::oneshot::channel();
     turn.defer_close(move |outcome| async move { tx.send(outcome).unwrap() });
+    turn.take().unwrap();
+    assert!(turn.switching());
     scope(Some(turn.clone()), async {
         assert!(record_start(Err::<(), _>("write failed")).is_err());
     })
     .await;
     let close = turn.take_closer().unwrap();
-    close(crate::session::events::RunOutcome::Cancelled).await;
-    assert_eq!(
-        rx.await.unwrap(),
-        crate::session::events::RunOutcome::Cancelled
-    );
+    assert!(turn.switching());
+    close(RunOutcome::Cancelled).await;
+    assert_eq!(rx.await.unwrap(), RunOutcome::Cancelled);
     assert!(turn.take_closer().is_none());
 }
 
 #[tokio::test]
 async fn new_directory_owns_its_closer_and_requires_a_marker_on_retry() {
-    let turn = DirectoryTurn::new("session".into(), "/B".into(), |_| async { Ok(success(1)) });
+    assert!(record_start(Err::<(), _>("ordinary start")).is_ok());
+    let turn = ready_handoff().await;
+    turn.defer_close(|_| async { panic!("duplicate closer") });
+    turn.take().unwrap();
     scope(Some(turn.clone()), async {
-        assert!(record_start(Err::<(), _>("ordinary start")).is_ok());
-        turn.defer_close(|_| async { panic!("duplicate closer") });
+        assert!(!ready());
         assert!(record_start(Ok::<_, ()>(1)).is_ok());
+        assert!(!turn.switching());
         assert!(turn.take_closer().is_none());
         assert!(record_start(Err::<(), _>("retry write failed")).is_err());
         assert!(turn.take_closer().is_none());

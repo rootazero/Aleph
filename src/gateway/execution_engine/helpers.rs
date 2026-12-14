@@ -96,6 +96,8 @@ pub(crate) struct RunOutput {
     pub occupancy: std::sync::Mutex<Option<RunContextOccupancy>>,
     pub(super) mode: std::sync::OnceLock<super::turn_mode::ResolvedMode>,
     pub(super) compaction: std::sync::OnceLock<CompactionTarget>,
+    pub(super) directory_turn:
+        std::sync::OnceLock<Arc<crate::tools::directory_transition::DirectoryTurn>>,
 }
 
 #[derive(Clone)]
