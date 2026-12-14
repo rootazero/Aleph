@@ -375,3 +375,29 @@ An independent diagnostic copy added numbered map attempts and presence of the s
 服务进程 36822 的 70 次操作含 10 次预热，期间 82 次提交。正式 30 次新增中 20 次只见一次提交，10 次先出现实例再见一次仍存在的提交。30 次删除中 28 次只有一次提交，2 次先保持存在再消失。每次操作恰有一次存在性切换。其他提交的来源未知。变更期间 Channel 与全量各 60 读，分别 13、14 次二次确认。全量请求 300133 两次映射版本为 88、90，实例由无到有，返回后者。其余二次确认都只映射一次。写后两组各 60 次均只确认一次。Search 共 120 次均一次映射、无确认。补测只解释机制，不并入主测。
 
 PID 36822 recorded 82 commits across 70 operations including ten warmups. In measured windows 10 of 30 creations and two of 30 deletions had an additional commit with the instance present on both sides. Every operation changed presence once. The extra commits cannot be assigned to a writer. During changes 13 of 60 Channel and 14 of 60 full reads confirmed twice. Only full request 300133 mapped twice, at revisions 88 and 90. It returned the latter with the instance present. All 120 post-write Channel and full reads confirmed once. Each of 120 Search reads mapped once without confirmation. This supplement contributes no primary timing samples.
+
+### 独立终审与修正 / Independent final review and fixes
+
+终审 `c7cd4a54` 覆盖原版至 `d472371d31` 的六个提交。未发现会推翻保留 A 的问题。以下问题均先用变异复现，再修正。审阅者未重跑构建、计时或评价 E 的收益。修正后由主会话运行全部回放与反例，无第二轮独立审阅。
+
+The reviewer examined the six commits through d472371d31 without rebuilding, timing or estimating E. No finding changed the retention decision. The author reproduced and corrected the following issues, then reran the suites and replays. There was no second independent review.
+
+- 交换五对默认 B 的资源日志，旧版校验通过。历史 78 个进程的资源日志没有独立 PID。`retrospective.py` 补作事后散列关联，无法排除封存前错配。历史 RSS 仅作描述，不能用于正式保留判定。新采集用 `series-next.py`、`launch.sh` 和 `streams.bind`，执行目标程序前单独记录 PID，每次退出立即绑定三种输出。两个真实子进程验证通过，交换反例被拒。使用全新采集目录，原始 `series.py` 留作历史记录。
+- The old replay accepted swapped resource logs. The 78 historical jobs have retrospective hashes only. Pre-seal misassociation cannot be ruled out. Their RSS is descriptive and cannot qualify an arm. Fresh collection records the exec PID separately and binds the three streams on exit. Two real launches passed. The swap now fails. Use fresh output paths.
+- 重复 `mapped` 键、将请求 300133 首次确认序号改成 0、把返回长度改为 1 均曾被接受。现拒绝重复键，`cycle3.py` 强制需要确认的映射序号从正数开始。逐读比对同批长度，并在整个进程内扣除版本十进制位数后核对一致性。完整信封只对八份确定性夹具逐字节比对，历史逐读日志没有完整信封摘要。直接运行 `verify.sh` 使用新版回放。
+- Duplicate mapped keys, zero initial confirmation on request 300133 and a one-byte response now fail. The replay compares per-batch lengths and checks the revision-normalized length within the process. Only the eight fixed fixtures have full envelope byte comparisons. No historical per-read envelope digest exists. The verifier uses cycle3.
+- 另发现普通构建曾接受提前发起的写者和负 CPU 时间。归档含预热共 7,350 轮、7,140 次写入，无此异常。`red-review-mutants.log`、`green-mutants.log`、`red-writer-review.log`、`audit-spans.log` 和 `after-review.log` 记录反例、实际范围与回放。仓内本轮 32 项、实验目录基线 31 项、逐次确认 3 项通过，候选 16 行报告数据和两个取舍均匹配。
+- Plain runs now reject early writers and negative CPU time. No such records occurred across 7,350 rounds including warmup and 7,140 writes. All 32 branch tests, 31 lab baseline tests and three retry checks passed. Sixteen candidate rows and both decisions matched.
+
+## 交付规模 / Delivered scope
+
+以起点到交付提交的 `git diff --no-renames --numstat` 为准。`candidates/counts.py` 按文件分类，两个探针补丁和 `test_gate.py` 计入测量工具。仅统计分支，不计实验室副本、被否决的生产差异与原始数据。`candidates/evidence/delivery.log` 保存逐文件复算。新增和净增相同。
+
+The counts cover the branch diff from the frozen start. Instrumentation includes both overlays and the executable evidence gate. Local exports, rejected diffs and raw captures are outside the branch. The delivery log lists the files. Additions equal net growth.
+
+| 类别 / Category | 文件 / Files | 新增 / Added | 删除 / Removed | 净增 / Net |
+|---|---:|---:|---:|---:|
+| 生产 / Production | 0 | 0 | 0 | 0 |
+| 测试 / Tests | 8 | 591 | 0 | 591 |
+| 测量 / Measurement | 9 | 2544 | 0 | 2544 |
+| 文档 / Documents | 5 | 563 | 0 | 563 |
