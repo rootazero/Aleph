@@ -743,9 +743,7 @@ impl ExtensionManager {
         self.discover_selected(mode, None, None).await
     }
 
-    /// Add only new packages from an admitted directory. The shared registry
-    /// retains other sessions' instances. An untrusted checkout cannot activate
-    /// contributions, migrate markers, or override a previously mounted owner.
+    /// Reconcile the admitted layers while retaining other sessions' instances.
     pub async fn ensure_directory_plugins(
         &self,
         directory: &crate::projects::RunDirectory,
@@ -754,13 +752,16 @@ impl ExtensionManager {
         let discovery = Arc::clone(&self.discovery);
         let adapters = Arc::clone(&self.adapter_registry);
         let _guard = self.load_guard.lock().await;
-        let mut plan =
+        let (layers, mut plan) =
             crate::skill::run_blocking_fs("ExtensionManager::directory_plugins", move || {
+                let layers =
+                    crate::utils::paths::project_layers(&selection.project_root, &selection.cwd);
                 let found = discovery.directory_plugins(&selection.project_root, &selection.cwd);
-                Self::identify_candidates(
+                let plan = Self::identify_candidates(
                     &adapters,
                     Self::collect_plugin_candidates(found, |_| true),
-                )
+                );
+                (layers, plan)
             })
             .await
             .ok_or_else(|| {
@@ -771,6 +772,11 @@ impl ExtensionManager {
         if !plan.unreadable.is_empty() {
             tracing::warn!(sources = ?plan.unreadable, "Incomplete directory plugin discovery");
         }
+        let mut missing: HashSet<_> = self.directory_instances.read()
+            .unwrap_or_else(|e| e.into_inner()).iter()
+            .filter(|instance| matches!(&instance.scope, ScopeKey::Project(root)
+                if layers.contains(root) && !plan.unreadable.iter().any(|path| path.starts_with(root))))
+            .cloned().collect();
         let mut selected = Vec::new();
         {
             let config = self.plugins_config.read().await;
@@ -780,6 +786,9 @@ impl ExtensionManager {
                     dir.found.scope_key.clone(),
                     dir.identified.id().to_owned(),
                 );
+                if matches!(&dir.identified, Identified::Parsed(_)) {
+                    missing.remove(&instance);
+                }
                 if let Some(row) = registry.get_plugin_instance(&instance) {
                     if !matches!(row.status, PluginStatus::Blocked(_))
                         || !self.is_directory_instance(&instance)
@@ -792,13 +801,36 @@ impl ExtensionManager {
                 true
             });
         }
-        if selected.is_empty() {
+        if missing.is_empty() && selected.is_empty() {
             return Ok(());
         }
-        self.discover_selected(DiscoveryMode::Activation, Some(&selected), Some(plan))
-            .await?;
+        for instance in missing {
+            let stopped = self.retire_native_locked(&instance).await;
+            let unmounted = self.withdraw_directory_plugin_locked(&instance).await;
+            if let Err(error) = stopped {
+                tracing::warn!(selector = %instance.selector(), %error, "Directory plugin stop incomplete");
+                continue;
+            }
+            if unmounted {
+                self.plugin_registry
+                    .write()
+                    .await
+                    .unregister_plugin_instance(&instance);
+                self.directory_instances
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&instance);
+            }
+        }
+        let result = if selected.is_empty() {
+            Ok(())
+        } else {
+            self.discover_selected(DiscoveryMode::Activation, Some(&selected), Some(plan))
+                .await
+                .map(|_| ())
+        };
         self.publish_runtime_transition_views().await;
-        Ok(())
+        result
     }
 
     pub(super) fn is_directory_instance(&self, instance: &PluginInstanceKey) -> bool {
@@ -815,30 +847,36 @@ impl ExtensionManager {
             return;
         }
         for instance in withdrawn {
-            match self.unmount_inner(&instance).await {
-                Ok(report) if !report.all_ok() => {
-                    tracing::warn!(selector = %instance.selector(), "Directory plugin cleanup incomplete");
-                }
-                Err(
-                    error @ (UnmountError::RuntimeOwnerResidual(_)
-                    | UnmountError::NativeStop { .. }),
-                ) => {
-                    tracing::warn!(selector = %instance.selector(), %error, "Directory plugin revocation incomplete");
-                }
-                _ => {}
-            }
-            if let Some(row) = self
-                .plugin_registry
-                .write()
-                .await
-                .get_plugin_instance_mut(&instance)
-            {
-                if !matches!(row.status, PluginStatus::Error(_)) {
-                    row.status = PluginStatus::Blocked("Workspace".into());
-                }
-            }
+            self.withdraw_directory_plugin_locked(&instance).await;
         }
         self.publish_runtime_transition_views().await;
+    }
+
+    async fn withdraw_directory_plugin_locked(&self, instance: &PluginInstanceKey) -> bool {
+        let stopped = match self.unmount_inner(instance).await {
+            Ok(report) if !report.all_ok() => {
+                tracing::warn!(selector = %instance.selector(), "Directory plugin cleanup incomplete");
+                false
+            }
+            Err(
+                error @ (UnmountError::RuntimeOwnerResidual(_) | UnmountError::NativeStop { .. }),
+            ) => {
+                tracing::warn!(selector = %instance.selector(), %error, "Directory plugin revocation incomplete");
+                false
+            }
+            _ => true,
+        };
+        if let Some(row) = self
+            .plugin_registry
+            .write()
+            .await
+            .get_plugin_instance_mut(instance)
+        {
+            if !matches!(row.status, PluginStatus::Error(_)) {
+                row.status = PluginStatus::Blocked("Workspace".into());
+            }
+        }
+        stopped
     }
 
     async fn scan_plugin_sources(
