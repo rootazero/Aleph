@@ -1985,9 +1985,29 @@ mod tests {
         .unwrap();
     }
 
+    async fn fire_directory_hooks(
+        executor: &HookExecutor,
+        run: &crate::projects::RunDirectory,
+    ) -> usize {
+        crate::projects::with_run_directory(
+            Some(run.selection.cwd.clone()),
+            Some(run.clone()),
+            async {
+                executor
+                    .execute_interceptors(HookEvent::BeforeToolCall, hooks::HookContext::new("s"))
+                    .await
+                    .unwrap()
+                    .1
+                    .hooks_executed
+            },
+        )
+        .await
+    }
+
     #[tokio::test]
     async fn directory_layers_discovery_does_not_mount_untrusted_hooks() {
         use crate::extension::visibility::{PluginInstanceKey, ScopeKey};
+        let _home = crate::utils::paths::IsolatedDiscoveryHome::new();
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let (manager, _) = isolated_manager(&root).await;
@@ -1995,9 +2015,11 @@ mod tests {
         std::fs::create_dir(&child).unwrap();
         write_project_plugin(&root.join(".Claude"), "unapproved");
         let plugin = root.join(".Claude/plugins/unapproved");
+        let fired = plugin.join("fired.txt");
+        std::fs::create_dir(plugin.join("hooks")).unwrap();
         std::fs::write(
-            plugin.join("hooks.json"),
-            r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"exit 1"}]}]}}"#,
+            plugin.join("hooks/hooks.json"),
+            r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"echo fired >> fired.txt"}]}]}}"#,
         )
         .unwrap();
         write_project_plugin(&root.join("sibling/.agent"), "sibling");
@@ -2021,13 +2043,100 @@ mod tests {
             .iter()
             .any(|row| row.id == "sibling"));
         drop(registry);
+        let consent = Arc::new(ShellHookConsent::with_path(root.join("consent.json")));
+        let before = manager
+            .hook_executor_snapshot()
+            .await
+            .with_consent(consent.clone());
+        assert_eq!(fire_directory_hooks(&before, &run).await, 0);
+        assert!(!fired.exists());
         assert!(manager.set_plugin_trusted("unapproved", true).await);
         manager.ensure_directory_plugins(&run).await.unwrap();
-        let visibility = crate::extension::visibility::VisibilityCtx::from_project_root(Some(root));
+        let visibility =
+            crate::extension::visibility::VisibilityCtx::from_project_root(Some(root.clone()));
         assert!(manager.plugin_visible(&instance.runtime_key(), &visibility));
+        let executor = manager
+            .hook_executor_snapshot()
+            .await
+            .with_consent(consent.clone());
+        let hook = executor
+            .hook_configs_for_test()
+            .iter()
+            .find(|h| h.plugin_root == plugin)
+            .unwrap();
+        consent.record_pending(
+            &hook.plugin_name,
+            &hook.scope_key,
+            "echo fired >> fired.txt",
+            "PreToolUse",
+            &plugin,
+        );
+        consent
+            .approve(&consent.entries()[0].fingerprint, Some(&plugin))
+            .unwrap()
+            .unwrap();
+        let sibling = root.join("sibling");
+        let other = crate::projects::RunDirectory {
+            revision: 2,
+            selection: crate::projects::SelectedDirectory {
+                project_root: sibling.clone(),
+                cwd: sibling,
+            },
+        };
+        assert_eq!(fire_directory_hooks(&executor, &other).await, 0);
+        assert_eq!(fire_directory_hooks(&executor, &run).await, 1);
+        assert_eq!(std::fs::read_to_string(&fired).unwrap().trim(), "fired");
         assert!(manager.set_plugin_trusted("unapproved", false).await);
         assert!(!manager.plugin_visible(&instance.runtime_key(), &visibility));
         assert!(manager.plugin_registry.read().await.list_hooks().is_empty());
+        assert_eq!(fire_directory_hooks(&executor, &run).await, 0);
+        assert_eq!(std::fs::read_to_string(&fired).unwrap().trim(), "fired");
+    }
+
+    #[tokio::test]
+    async fn directory_layers_rescan_withdraws_deleted_packages_only_in_scanned_layers() {
+        use crate::extension::visibility::{PluginInstanceKey, ScopeKey, VisibilityCtx};
+        let _home = crate::utils::paths::IsolatedDiscoveryHome::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let (manager, _) = isolated_manager(&home).await;
+        let run = |name: &str| {
+            let root = home.join(name);
+            write_project_plugin(&root.join(".agent"), name);
+            crate::projects::RunDirectory {
+                revision: 1,
+                selection: crate::projects::SelectedDirectory {
+                    project_root: root.clone(),
+                    cwd: root,
+                },
+            }
+        };
+        let (a, b) = (run("first"), run("second"));
+        for (name, run) in [("first", &a), ("second", &b)] {
+            manager.ensure_directory_plugins(run).await.unwrap();
+            assert!(manager.set_plugin_trusted(name, true).await);
+            manager.ensure_directory_plugins(run).await.unwrap();
+        }
+        let instance = |run: &crate::projects::RunDirectory, name: &str| {
+            PluginInstanceKey::new(ScopeKey::project(&run.selection.cwd), name.into())
+        };
+        let visible = |run: &crate::projects::RunDirectory, name: &str| {
+            manager.plugin_visible(
+                &instance(run, name).runtime_key(),
+                &VisibilityCtx::from_project_root(Some(run.selection.cwd.clone())),
+            )
+        };
+        assert!(visible(&a, "first") && visible(&b, "second"));
+        std::fs::rename(home.join("first/.agent/plugins"), home.join("removed")).unwrap();
+        manager.ensure_directory_plugins(&a).await.unwrap();
+        assert!(!visible(&a, "first"));
+        assert!(manager
+            .plugin_registry
+            .read()
+            .await
+            .get_plugin_instance(&instance(&a, "first"))
+            .is_none());
+        assert!(visible(&b, "second"));
     }
 
     /// D-2: a component found by the skill / agent / command scanners is not a
