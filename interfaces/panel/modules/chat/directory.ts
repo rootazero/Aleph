@@ -22,7 +22,7 @@ type Reply = Directory & { error?: string; suggestions?: string[]; confirmation?
 export type DirectoryChoice = { action: "reset" } | { action: "switch" | "check_create"; path: string };
 type Action = DirectoryChoice | { action: "inspect" }
   | { action: "create"; path: string; confirmation: string };
-type Correction = { message: string; suggestions?: string[]; target?: string; confirmation?: string; command?: string };
+type Correction = { message: string; creating?: boolean; suggestions?: string[]; target?: string; confirmation?: string; command?: string };
 
 const errors: Record<string, [string, string]> = {
   invalid_path: ["Enter an absolute path on the Core host.", "请输入 Core 主机上的绝对路径。"],
@@ -87,8 +87,10 @@ export function createSessionDirectory(sdk: PanelSdk, session: () => string | nu
         return;
       }
       if (reply.error || reply.confirmation) {
-        const message = reply.error ? errors[reply.error]?.[chinese() ? 1 : 0] ?? reply.error : failed();
-        correction.set({ message, suggestions: reply.suggestions?.slice(0, 5),
+        const creating = action.action === "check_create" && !!reply.confirmation && reply.error === "not_found";
+        const message = creating ? (chinese() ? "在 Core 主机上新建此目录？" : "Create this folder on the Core host?")
+          : reply.error ? errors[reply.error]?.[chinese() ? 1 : 0] ?? reply.error : failed();
+        correction.set({ message, creating, suggestions: creating ? [] : reply.suggestions?.slice(0, 5),
           target: "path" in action ? action.path : undefined, confirmation: reply.confirmation, command });
       } else if (command && draft() === command) draft.set("");
     } catch (error) {

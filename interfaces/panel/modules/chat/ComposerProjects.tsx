@@ -30,7 +30,7 @@ export function DirectoryStatus(props: {
       <PanelStatus error message={label("目录不可用，请重新选择或重置。", "Directory unavailable. Choose another folder or reset.")} />
     </If>
     <If when={props.state.correction()}>{(issue) => <View class="gap-1">
-      <PanelStatus error message={issue().message} />
+      <PanelStatus error={!issue().creating} message={issue().message} />
       <If when={issue().confirmation && issue().target}>{(path) => <View class="gap-1">
         <Text class="text-xs text-foreground">{path()}</Text>
         <PanelAction class="self-start" disabled={props.disabled} label={label("确认新建目录", "Confirm create folder")}
