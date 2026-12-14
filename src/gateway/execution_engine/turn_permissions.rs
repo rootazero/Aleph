@@ -452,13 +452,14 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
     ) -> TurnPermissions {
         let panel = crate::gateway::busy_queue::paired_shell_owners_for_run(request);
         let ingress = panel.as_ref().map(|(origin, _)| origin.ingress());
-        let (global_tier, explicit, ingress_policy) = match self.app_config.as_ref() {
+        let (global_tier, explicit, ingress_policy, epoch) = match self.app_config.as_ref() {
             Some(cfg) => {
                 let guard = cfg.read().await;
                 (
                     guard.policies.exec_tier,
                     guard.policies.tool_permissions.clone(),
                     ingress.and_then(|key| guard.policies.panel_ingress.get(key).cloned()),
+                    ingress.map(|key| guard.policies.shell_epoch(key)),
                 )
             }
             None => Default::default(),
@@ -639,8 +640,8 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 .map(|(session, config)| {
                     use super::shell_authority::{ChannelShellPolicy, ChannelShellSnapshot};
                     let policy = ChannelShellPolicy::new(config, global_tier, explicit);
-                    let policy = match ingress {
-                        Some(key) => policy.for_panel(key, ingress_policy),
+                    let policy = match ingress.zip(epoch) {
+                        Some((key, epoch)) => policy.for_panel(key, ingress_policy, epoch),
                         None => policy,
                     };
                     std::sync::Arc::new(ChannelShellSnapshot { session, policy })

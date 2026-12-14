@@ -281,6 +281,9 @@ async fn reload_with_sources_inner(
                         failed.push(("providers".into(), error.to_string()));
                     }
                 }
+                new_app_config
+                    .policies
+                    .inherit_shell_epochs(&config_guard.policies);
                 discovery_authority::replace_config(&mut config_guard, new_app_config);
                 // All sources must see committed revocations before readers or
                 // the RPC response can observe this configuration. Try every
@@ -1483,6 +1486,7 @@ pub async fn handle_update_tool_permissions(
         }
 
         // On disk and live now agree.
+        candidate.policies.inherit_shell_epochs(&cfg.policies);
         *cfg = candidate;
 
         info!(

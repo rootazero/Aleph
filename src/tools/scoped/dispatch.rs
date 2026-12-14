@@ -326,14 +326,18 @@ impl GateAdmissionToken {
     }
 }
 
+fn is_shell_invocation(name: &str, input: &Value) -> bool {
+    crate::config::types::policies::exec_tier::ShellEffect::classify(name, input).is_some()
+}
+
 // A global observer can enqueue emails without retaining the live source.
 // Return the source instead so the requester uses guarded delivery exclusively.
 async fn route_approval_notices<'a, T>(
-    name: &str,
+    shell: bool,
     ingress: Option<&'a T>,
     global: impl std::future::Future<Output = ()>,
 ) -> Option<&'a T> {
-    let channel = ingress.filter(|_| name == "bash");
+    let channel = ingress.filter(|_| shell);
     if channel.is_none() {
         global.await;
     }
@@ -866,8 +870,8 @@ impl ScopedToolService {
     }
 
     /// Every gate, then the call — the body [`Self::execute_inner`] wraps.
-    fn check_shell_ingress(&self, name: &str) -> Result<(), ToolError> {
-        if name == "bash" {
+    fn check_shell_ingress(&self, shell: bool) -> Result<(), ToolError> {
+        if shell {
             Self::admit_shell(
                 self.shell_ingress.as_deref(),
                 self.panel_submission.as_deref(),
@@ -1078,7 +1082,7 @@ impl ScopedToolService {
             .await?;
         }
 
-        self.check_shell_ingress(name)?;
+        self.check_shell_ingress(is_shell_invocation(name, &input))?;
         // Config-tier authorization gate — suspended for live operator approval.
         let mut approved_by_operator_gate = self.check_operator_gate(name, &input).await?;
 
@@ -1598,7 +1602,7 @@ impl ScopedToolService {
         approved_by_operator_gate: bool,
         descriptor: Option<&ToolCapabilityDescriptor>,
     ) -> Result<bool, ToolError> {
-        self.check_shell_ingress(name)?;
+        self.check_shell_ingress(is_shell_invocation(name, input))?;
         if approved_by_operator_gate {
             return Ok(true);
         }
@@ -2101,14 +2105,9 @@ impl ScopedToolService {
                     cancel: settlement_cancel.clone(),
                     deadline,
                 });
-            let panel_submission = self
-                .panel_submission
-                .clone()
-                .filter(|_| entry.descriptor.name == "bash");
-            let shell_ingress = self
-                .shell_ingress
-                .clone()
-                .filter(|_| entry.descriptor.name == "bash");
+            let shell = is_shell_invocation(&entry.descriptor.name, &input);
+            let panel_submission = self.panel_submission.as_ref().filter(|_| shell).cloned();
+            let shell_ingress = self.shell_ingress.as_ref().filter(|_| shell).cloned();
             let search_call = (entry.descriptor.name == crate::builtin_tools::SearchTool::NAME)
                 .then(|| {
                     (
@@ -2725,7 +2724,8 @@ impl ScopedToolService {
             }
         }
 
-        let channel_approval = route_approval_notices(name, self.shell_ingress.as_ref(), async {
+        let shell = is_shell_invocation(name, input);
+        let channel_approval = route_approval_notices(shell, self.shell_ingress.as_ref(), async {
             crate::extension::hooks::fire_global_observer(
                 crate::extension::HookEvent::PermissionRequest,
                 &self.hook_session_id,
@@ -2776,7 +2776,7 @@ impl ScopedToolService {
         // dispatch (see above) — no per-call wrapper needed here. The response
         // carries the outcome plus the human's optional free-text deny reason.
         // The park write and the approval wait both yield to authority changes.
-        let response = if self.check_shell_ingress(name).is_ok() {
+        let response = if self.check_shell_ingress(shell).is_ok() {
             let request = requester.request_approval(action);
             let response = match channel_approval {
                 Some(ingress) => {
@@ -2784,7 +2784,7 @@ impl ScopedToolService {
                         .scope(Some(ingress.clone()), request)
                         .await
                 }
-                None if name == "bash" && self.panel_submission.is_some() => {
+                None if shell && self.panel_submission.is_some() => {
                     crate::sandbox::context::SHELL_SUBMISSION
                         .scope(
                             self.panel_submission.clone().map(|source| {
@@ -2796,7 +2796,7 @@ impl ScopedToolService {
                 }
                 None => request.await,
             };
-            if self.check_shell_ingress(name).is_ok() {
+            if self.check_shell_ingress(shell).is_ok() {
                 response
             } else {
                 ApprovalOutcome::Unavailable.into()
@@ -3806,6 +3806,29 @@ pub(crate) mod ephemeral;
 mod tests {
     use super::*;
 
+    #[test]
+    fn shell_policy_guard_follows_validated_shell_languages() {
+        use serde_json::json;
+        for (tool, args, guarded) in [
+            ("bash", json!({"process_action":"wait"}), true),
+            ("code_exec", json!({"language":"shell"}), true),
+            ("code_exec", json!({"language":"python"}), false),
+            (
+                "automation",
+                json!({"action":"run_script","language":"powershell"}),
+                true,
+            ),
+            (
+                "automation",
+                json!({"action":"run_background","language":"bash"}),
+                true,
+            ),
+            ("automation", json!({"action":"list"}), false),
+        ] {
+            assert_eq!(is_shell_invocation(tool, &args), guarded);
+        }
+    }
+
     #[tokio::test]
     async fn shell_channel_approval_never_fans_out_to_global_observers() {
         for (name, ingress, expected) in [
@@ -3814,7 +3837,11 @@ mod tests {
             ("read_file", Some(&42), None),
         ] {
             let mut notified = false;
-            let source = route_approval_notices(name, ingress, async { notified = true }).await;
+            let source =
+                route_approval_notices(is_shell_invocation(name, &Value::Null), ingress, async {
+                    notified = true
+                })
+                .await;
             assert_eq!(source, expected);
             assert_eq!(notified, expected.is_none());
         }

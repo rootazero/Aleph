@@ -64,9 +64,17 @@ pub fn publish(snapshot: RosterSnapshot) {
     *guard = snapshot;
 }
 
-/// Whether `user_id` is on `project_id`'s roster. `false` for an unknown
-/// project and for a never-published projection (tests, CLI) — fail closed.
-/// Every caller checks the unrestricted-caller arm BEFORE reaching this.
+/// Hold the current roster only through synchronous submission.
+pub(crate) fn try_pin_member(project_id: &str, user_id: &str) -> Option<impl Sized + 'static> {
+    let guard = cell().try_read().ok()?;
+    guard
+        .members
+        .get(project_id)?
+        .contains(user_id)
+        .then_some(guard)
+}
+
+/// Unknown projects and unpublished projections have no members.
 #[must_use]
 pub fn is_member(project_id: &str, user_id: &str) -> bool {
     let guard = cell().read().unwrap_or_else(|e| e.into_inner());
@@ -89,3 +97,19 @@ pub fn is_member(project_id: &str, user_id: &str) -> bool {
 /// gateway's visibility tests need the same guard.
 #[cfg(test)]
 pub static TEST_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn shell_policy_project_membership_is_pinned_only_during_submission() {
+    let _serial = TEST_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    let before = cell().read().unwrap().clone();
+    publish(RosterSnapshot::from_pairs([(
+        "project".into(),
+        "actor".into(),
+    )]));
+    let pin = try_pin_member("project", "actor").unwrap();
+    assert!(cell().try_write().is_err());
+    drop(pin);
+    publish(RosterSnapshot::default());
+    assert!(try_pin_member("project", "actor").is_none());
+    publish(before);
+}

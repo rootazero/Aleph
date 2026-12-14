@@ -427,6 +427,7 @@ impl Config {
 
     // Call after persistence, with the live configuration write guard held.
     pub(crate) fn inherit_runtime_intents(&mut self, previous: &Self) {
+        self.policies.inherit_shell_epochs(&previous.policies);
         // Deserialization drops in-flight probes. Only the same live backend
         // and policy can retain a witness across a patch or rollback.
         self.search_probe_witnesses.clear();

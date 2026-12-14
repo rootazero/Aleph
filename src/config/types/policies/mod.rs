@@ -133,6 +133,11 @@ pub struct PoliciesConfig {
     #[serde(default, skip_serializing_if = "PanelIngressPolicies::is_empty")]
     pub panel_ingress: PanelIngressPolicies,
 
+    /// Process-local revisions, advanced under the same write lock as the policy.
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub shell_epochs: [u64; 2],
+
     /// Source-owned capability restrictions; applied at startup, not hot-reloaded.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub capability_constraints: capability_constraints::CapabilityConstraintsConfig,
@@ -176,8 +181,57 @@ pub struct PoliciesConfig {
     pub btw_fork_turns: Option<usize>,
 }
 
+impl PoliciesConfig {
+    pub(crate) fn shell_epoch(&self, ingress: PanelIngress) -> u64 {
+        self.shell_epochs[ingress as usize]
+    }
+
+    pub(crate) fn inherit_shell_epochs(&mut self, previous: &Self) {
+        let global_changed = self.exec_tier != previous.exec_tier
+            || self.tool_permissions != previous.tool_permissions;
+        for key in [PanelIngress::DesktopIpc, PanelIngress::GatewayPanel] {
+            let changed =
+                global_changed || self.panel_ingress.get(key) != previous.panel_ingress.get(key);
+            self.shell_epochs[key as usize] = previous
+                .shell_epoch(key)
+                .checked_add(u64::from(changed))
+                .expect("Shell policy revision exhausted");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shell_policy_generation_tracks_replacement_and_restoration() {
+        use super::{
+            PanelIngress::{DesktopIpc, GatewayPanel},
+            PoliciesConfig,
+        };
+        let initial = PoliciesConfig::default();
+        let mut next = initial.clone();
+        next.panel_ingress.desktop_ipc = Some(Default::default());
+        next.inherit_shell_epochs(&initial);
+        let mut restored = initial.clone();
+        restored.inherit_shell_epochs(&next);
+        assert!(restored.shell_epoch(DesktopIpc) > next.shell_epoch(DesktopIpc));
+        assert!(next.shell_epoch(DesktopIpc) > initial.shell_epoch(DesktopIpc));
+        assert_eq!(
+            restored.shell_epoch(GatewayPanel),
+            initial.shell_epoch(GatewayPanel)
+        );
+        let mut changed = initial.clone();
+        changed.tool_permissions.default = crate::extension::PermissionAction::Deny;
+        changed.inherit_shell_epochs(&restored);
+        for origin in [DesktopIpc, GatewayPanel] {
+            assert!(changed.shell_epoch(origin) > restored.shell_epoch(origin));
+        }
+        assert!(serde_json::to_value(&changed)
+            .unwrap()
+            .get("shell_epochs")
+            .is_none());
+    }
+
     #[test]
     fn shell_policy_same_label_different_origin() {
         use super::{PanelIngress, PoliciesConfig};

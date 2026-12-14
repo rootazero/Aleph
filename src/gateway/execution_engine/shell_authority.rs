@@ -31,7 +31,7 @@ pub(super) struct ChannelShellPolicy {
     config: Arc<RwLock<crate::Config>>,
     tier: crate::config::types::policies::ExecTier,
     permissions: ToolPermissionsConfig,
-    panel: Option<(PanelIngress, Option<ToolPermissionsConfig>)>,
+    panel: Option<(PanelIngress, Option<ToolPermissionsConfig>, u64)>,
 }
 
 impl ChannelShellPolicy {
@@ -52,8 +52,9 @@ impl ChannelShellPolicy {
         mut self,
         key: PanelIngress,
         policy: Option<ToolPermissionsConfig>,
+        epoch: u64,
     ) -> Self {
-        self.panel = Some((key, policy));
+        self.panel = Some((key, policy, epoch));
         self
     }
 
@@ -61,8 +62,9 @@ impl ChannelShellPolicy {
         let config = self.config.try_read().ok()?;
         if config.policies.exec_tier != self.tier
             || config.policies.tool_permissions != self.permissions
-            || self.panel.as_ref().is_some_and(|(key, expected)| {
-                config.policies.panel_ingress.get(*key) != expected.as_ref()
+            || self.panel.as_ref().is_some_and(|(key, expected, epoch)| {
+                config.policies.shell_epoch(*key) != *epoch
+                    || config.policies.panel_ingress.get(*key) != expected.as_ref()
             })
         {
             return None;
@@ -91,7 +93,7 @@ impl PanelShellSubmission {
                 .policy
                 .panel
                 .as_ref()
-                .is_some_and(|(key, _)| *key == origin.ingress())
+                .is_some_and(|(key, ..)| *key == origin.ingress())
                 && Arc::ptr_eq(&snapshot.policy.config, &owners.config)
                 && Arc::ptr_eq(&owners.sessions, &agent.session_store())
         });
@@ -105,7 +107,7 @@ impl PanelShellSubmission {
 
     pub(crate) fn admit<T>(&self, apply: impl FnOnce() -> T) -> Option<T> {
         let snapshot = self.snapshot.as_ref()?;
-        let _session = snapshot.session.try_pin()?;
+        let _session = snapshot.session.try_pin_for_panel(self.origin.user_id())?;
         snapshot.policy.with_current(|| {
             let _agent = self.agents.try_shell_agent_guard(&self.agent).ok()?;
             let account = self.origin.try_effect_guard().ok()?;
@@ -366,6 +368,7 @@ pub(crate) struct ShellAuthority {
     facade: Arc<crate::capability::zahir_facade::ZahirFacade>,
     lease: crate::capability::facade::BackendLease,
     original: PermissionAction,
+    policy_epoch: u64,
     deadline: std::time::Instant,
 }
 
@@ -411,6 +414,12 @@ impl ShellAuthority {
         let route = service.shell_route()?.clone();
         let (facade, lease) = service.capture_paired_shell()?;
         let original = service.original_shell_permission();
+        let policy_epoch = route
+            .config
+            .read()
+            .await
+            .policies
+            .shell_epoch(route.origin.ingress());
         let path = route.agent.workspace().to_owned();
         let workspace =
             tokio::task::spawn_blocking(move || crate::sandbox::ShellWorkspace::pin(&path))
@@ -428,6 +437,7 @@ impl ShellAuthority {
             facade,
             lease,
             original,
+            policy_epoch,
             deadline,
         })
     }
@@ -824,6 +834,9 @@ impl<'a> Attempt<'a> {
             .config
             .try_read()
             .map_err(|_| ShellEffectDenied::Busy)?;
+        if config.policies.shell_epoch(route.origin.ingress()) != auth.policy_epoch {
+            return Err(ShellEffectDenied::Stale);
+        }
         let _agent = route.agents.try_shell_agent_guard(&route.agent)?;
         if !route.agent.is_tool_allowed("bash")
             || !auth
@@ -933,7 +946,7 @@ mod tests {
         config.try_write().unwrap().policies.exec_tier = ExecTier::Ask;
         let expected =
             ChannelShellPolicy::new(&config, ExecTier::Ask, ToolPermissionsConfig::default())
-                .for_panel(PanelIngress::DesktopIpc, None);
+                .for_panel(PanelIngress::DesktopIpc, None, 0);
         let mut denied = ToolPermissionsConfig::default();
         denied
             .overrides
@@ -951,6 +964,11 @@ mod tests {
             .policies
             .panel_ingress
             .desktop_ipc = Some(denied);
+        assert_eq!(expected.with_current(|| Some(true)), None);
+        let mut restored = config.try_read().unwrap().policies.clone();
+        restored.panel_ingress.desktop_ipc = None;
+        restored.inherit_shell_epochs(&config.try_read().unwrap().policies);
+        config.try_write().unwrap().policies = restored;
         assert_eq!(expected.with_current(|| Some(true)), None);
     }
 
