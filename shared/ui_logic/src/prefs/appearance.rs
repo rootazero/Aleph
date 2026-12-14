@@ -74,6 +74,8 @@ pub enum Backdrop {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AltitudeColors {
     pub name: &'static str,
+    /// First legible ground opacity plus rounding margin, checked against the palette.
+    pub veil: u8,
     pub height: &'static str,
     pub stops: [&'static str; 4],
     pub pane: &'static str,
@@ -97,6 +99,7 @@ impl LightAltitude {
         match self {
             Self::Sunrise => &AltitudeColors {
                 name: "Sunrise",
+                veil: 163,
                 height: "0 m",
                 stops: ["#FEE2CE", "#FDD2C7", "#FCA3A4", "#E78DA5"],
                 pane: LIGHT_PANE,
@@ -107,6 +110,7 @@ impl LightAltitude {
             },
             Self::CloudLine => &AltitudeColors {
                 name: "Cloud Line",
+                veil: 159,
                 height: "2 km",
                 stops: ["#B7E3FB", "#ABE0FD", "#B7CAFA", "#E4C3EA"],
                 pane: LIGHT_PANE,
@@ -117,6 +121,7 @@ impl LightAltitude {
             },
             Self::Cruising => &AltitudeColors {
                 name: "Cruising",
+                veil: 165,
                 height: "11 km",
                 stops: ["#64C5FC", "#59BEFD", "#4B9EF4", "#3A86EB"],
                 pane: LIGHT_PANE,
@@ -145,6 +150,7 @@ impl DarkAltitude {
         match self {
             Self::Stratosphere => &AltitudeColors {
                 name: "Stratosphere",
+                veil: 168,
                 height: "50 km",
                 stops: ["#6F96F0", "#628DEC", "#626ACE", "#4854B7"],
                 pane: "#1E244F",
@@ -155,6 +161,7 @@ impl DarkAltitude {
             },
             Self::KarmanLine => &AltitudeColors {
                 name: "Kármán Line",
+                veil: 144,
                 height: "100 km",
                 stops: ["#21569E", "#174A8D", "#123E82", "#0D306F"],
                 pane: "#081733",
@@ -165,6 +172,7 @@ impl DarkAltitude {
             },
             Self::LowOrbit => &AltitudeColors {
                 name: "Low Orbit",
+                veil: 140,
                 height: "400 km",
                 stops: ["#1C458E", "#113B7D", "#102C6A", "#0E235E"],
                 pane: "#08122D",
@@ -175,6 +183,7 @@ impl DarkAltitude {
             },
             Self::Pleiades => &AltitudeColors {
                 name: "Pleiades",
+                veil: 133,
                 height: "444 ly",
                 stops: ["#443784", "#322B71", "#252266", "#1C1B5A"],
                 pane: "#0E0F2C",
@@ -185,6 +194,7 @@ impl DarkAltitude {
             },
             Self::OrionNebula => &AltitudeColors {
                 name: "Orion Nebula",
+                veil: 137,
                 height: "1,344 ly",
                 stops: ["#5C3976", "#4E2F6A", "#2A1E56", "#1D164D"],
                 pane: "#0E0D27",
@@ -195,6 +205,7 @@ impl DarkAltitude {
             },
             Self::Andromeda => &AltitudeColors {
                 name: "Andromeda",
+                veil: 117,
                 height: "2.5 Mly",
                 stops: ["#283167", "#19234F", "#0A1845", "#061242"],
                 pane: "#050B22",
@@ -205,6 +216,7 @@ impl DarkAltitude {
             },
             Self::EdgeOfLight => &AltitudeColors {
                 name: "Edge of Light",
+                veil: 44,
                 height: "13.8 Bly",
                 stops: ["#0D1D46", "#051333", "#02102F", "#000B29"],
                 pane: "#030919",
@@ -559,6 +571,7 @@ impl Rgb {
         self.mix(top, f32::from(alpha) / 255.0)
     }
 
+    #[cfg(test)]
     fn channels(self) -> [f64; 3] {
         self.0.map(f64::from)
     }
@@ -573,55 +586,8 @@ impl Rgb {
     }
 }
 
-/// WCAG relative luminance of sRGB channels 0..=255.
-fn luminance(channels: [f64; 3]) -> f64 {
-    let linear = |value: f64| {
-        let value = value / 255.0;
-        if value <= 0.040_45 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * linear(channels[0]) + 0.7152 * linear(channels[1]) + 0.0722 * linear(channels[2])
-}
-
-/// WCAG contrast ratio between two opaque colours.
-fn contrast(first: [f64; 3], second: [f64; 3]) -> f64 {
-    let (first, second) = (luminance(first), luminance(second));
-    (first.max(second) + 0.05) / (first.min(second) + 0.05)
-}
-
-/// Text needs 4.5 : 1, secondary text too: captions are 11 px, not large
-/// text. The accent marks controls and icons, which need 3 : 1.
-const TEXT_CONTRAST: f64 = 4.5;
-const ACCENT_CONTRAST: f64 = 3.0;
-/// Headroom above the lowest legible veil, for rounding in the renderer.
-const VEIL_MARGIN: u8 = 0x0C;
-
-/// The alpha of the veil over the ground: the lightest wash of the pane colour
-/// that keeps every text role legible over every altitude stop, so vivid
-/// altitudes get more veil and deep ones show their gradient nearly bare.
-/// Never more opaque than the pane, so the floating main pane stays in front.
 fn veil_alpha(colors: &AltitudeColors, pane_alpha: u8) -> u8 {
-    let pane = Rgb::parse(colors.pane);
-    let roles = [
-        (Rgb::parse(colors.foreground), TEXT_CONTRAST),
-        (Rgb::parse(colors.muted_foreground), TEXT_CONTRAST),
-        (Rgb::parse(colors.primary), ACCENT_CONTRAST),
-    ];
-    let legible = |alpha: u8| {
-        colors.stops.iter().all(|stop| {
-            let shown = Rgb::parse(stop).under(pane, alpha).channels();
-            roles
-                .iter()
-                .all(|(text, minimum)| contrast(text.channels(), shown) >= *minimum)
-        })
-    };
-    let lowest = (0..=pane_alpha)
-        .find(|&alpha| legible(alpha))
-        .unwrap_or(pane_alpha);
-    lowest.saturating_add(VEIL_MARGIN).min(pane_alpha)
+    colors.veil.min(pane_alpha)
 }
 
 /// NSH default corner radius, in rem. Roundness multiplies it.
@@ -765,6 +731,57 @@ fn scheme_tokens(
 mod tests {
     use super::*;
 
+    /// WCAG relative luminance of sRGB channels 0..=255.
+    fn luminance(channels: [f64; 3]) -> f64 {
+        let linear = |value: f64| {
+            let value = value / 255.0;
+            if value <= 0.040_45 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(channels[0]) + 0.7152 * linear(channels[1]) + 0.0722 * linear(channels[2])
+    }
+
+    /// WCAG contrast ratio between two opaque colours.
+    fn contrast(first: [f64; 3], second: [f64; 3]) -> f64 {
+        let (first, second) = (luminance(first), luminance(second));
+        (first.max(second) + 0.05) / (first.min(second) + 0.05)
+    }
+
+    /// Text needs 4.5 : 1, secondary text too: captions are 11 px, not large
+    /// text. The accent marks controls and icons, which need 3 : 1.
+    const TEXT_CONTRAST: f64 = 4.5;
+    const ACCENT_CONTRAST: f64 = 3.0;
+    /// Headroom above the lowest legible veil, for rounding in the renderer.
+    const VEIL_MARGIN: u8 = 0x0C;
+
+    /// The alpha of the veil over the ground: the lightest wash of the pane colour
+    /// that keeps every text role legible over every altitude stop, so vivid
+    /// altitudes get more veil and deep ones show their gradient nearly bare.
+    /// Never more opaque than the pane, so the floating main pane stays in front.
+    fn reference_veil_alpha(colors: &AltitudeColors, pane_alpha: u8) -> u8 {
+        let pane = Rgb::parse(colors.pane);
+        let roles = [
+            (Rgb::parse(colors.foreground), TEXT_CONTRAST),
+            (Rgb::parse(colors.muted_foreground), TEXT_CONTRAST),
+            (Rgb::parse(colors.primary), ACCENT_CONTRAST),
+        ];
+        let legible = |alpha: u8| {
+            colors.stops.iter().all(|stop| {
+                let shown = Rgb::parse(stop).under(pane, alpha).channels();
+                roles
+                    .iter()
+                    .all(|(text, minimum)| contrast(text.channels(), shown) >= *minimum)
+            })
+        };
+        let lowest = (0..=pane_alpha)
+            .find(|&alpha| legible(alpha))
+            .unwrap_or(pane_alpha);
+        lowest.saturating_add(VEIL_MARGIN).min(pane_alpha)
+    }
+
     const TRANSLUCENCIES: [Translucency; 3] = [
         Translucency::Solid,
         Translucency::Frosted,
@@ -880,6 +897,22 @@ mod tests {
     }
 
     #[test]
+    fn palette_veils_match_the_contrast_search() {
+        let mut failures = Vec::new();
+        for colors in LightAltitude::ALL
+            .map(LightAltitude::colors)
+            .into_iter()
+            .chain(DarkAltitude::ALL.map(DarkAltitude::colors))
+        {
+            let required = reference_veil_alpha(colors, u8::MAX);
+            if colors.veil != required {
+                failures.push((colors.name, required));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
     fn the_veil_stays_under_the_pane_and_thins_on_deep_altitudes() {
         let altitudes = LightAltitude::ALL
             .iter()
@@ -889,6 +922,12 @@ mod tests {
             for translucency in TRANSLUCENCIES {
                 for backdrop in BACKDROPS {
                     let pane = translucency.pane_alpha(backdrop);
+                    assert_eq!(
+                        veil_alpha(colors, pane),
+                        reference_veil_alpha(colors, pane),
+                        "{}",
+                        colors.name
+                    );
                     assert!(veil_alpha(colors, pane) <= pane, "{}", colors.name);
                 }
             }
