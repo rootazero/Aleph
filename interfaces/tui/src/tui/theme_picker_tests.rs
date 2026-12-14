@@ -335,6 +335,54 @@ fn theme_reload_preserves_last_valid_palette() {
 }
 
 #[test]
+fn appearance_retries_saved_theme_after_startup_fallback() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("tui-theme"), "linen").unwrap();
+    let mut state = isolated(root.path(), None);
+    assert_eq!(current_theme_name(), "amber");
+    let themes = root.path().join("themes");
+    std::fs::create_dir(&themes).unwrap();
+    std::fs::write(
+        themes.join("linen.json"),
+        r#"{"schemaVersion":1,"name":"linen","extends":"paper"}"#,
+    )
+    .unwrap();
+    reconcile(&mut state);
+    assert_eq!(current_theme_name(), "linen");
+}
+
+#[test]
+fn appearance_retries_external_theme_after_file_repair() {
+    let root = tempfile::tempdir().unwrap();
+    let themes = root.path().join("themes");
+    std::fs::create_dir(&themes).unwrap();
+    let file = themes.join("linen.json");
+    let valid = r#"{"schemaVersion":1,"name":"linen","extends":"paper"}"#;
+    std::fs::write(&file, valid).unwrap();
+    let mut state = isolated(root.path(), Some("tide"));
+    let store = AppearanceStore::open(root.path().into());
+    let ConfigAction::Edit(edit) = parse_config("/theme linen", Surface::Tui).unwrap().unwrap()
+    else {
+        unreachable!()
+    };
+    store.commit(edit.clone()).unwrap();
+    // The file can change between Desktop validation and TUI notification.
+    std::fs::write(&file, "broken").unwrap();
+    reconcile(&mut state);
+    assert_eq!(current_theme_name(), "tide");
+    assert!(state
+        .appearance
+        .notice
+        .as_deref()
+        .unwrap()
+        .contains("Could not load theme"));
+    std::fs::write(file, valid).unwrap();
+    store.commit(edit).unwrap();
+    reconcile(&mut state);
+    assert_eq!(current_theme_name(), "linen");
+}
+
+#[test]
 fn startup_override_reset_and_external_changes_are_independent() {
     let root = tempfile::tempdir().unwrap();
     let legacy = root.path().join("tui-theme");

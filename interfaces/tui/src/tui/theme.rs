@@ -324,6 +324,7 @@ pub(super) struct BootState {
     pub palette: Palette,
     pub warnings: Vec<String>,
     pub from_env: bool,
+    pub retry_stored: bool,
 }
 
 pub(super) fn boot_at(
@@ -343,6 +344,7 @@ pub(super) fn boot_at(
                     palette,
                     warnings,
                     from_env: source == "ALEPH_TUI_THEME",
+                    retry_stored: false,
                 }
             }
             Err(error) => warnings.push(format!("{source} {candidate:?} ignored: {error}")),
@@ -354,6 +356,7 @@ pub(super) fn boot_at(
         palette,
         warnings,
         from_env: false,
+        retry_stored: stored.is_some(),
     }
 }
 
