@@ -1,5 +1,7 @@
 //! Personal directory selection. The stored hint is never used for admission.
 mod creation;
+#[cfg(test)]
+mod consent_tests;
 
 #[cfg(test)]
 mod tests;
