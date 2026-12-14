@@ -50,6 +50,10 @@ def check_replay(saved, restored, chat_send_delta, windows=None):
         assert len({row['outcome'] for row in windows}) >= 2
 
 
+def check_cross_surface(record):
+    assert record['tui_saw_theme'] == 'jade' and record['desktop_saw_size'] == 19, record
+    assert 'events.subscribe' in record['methods'] and 'chat.send' not in record['methods'], record
+
 def summary(records):
     samples = [row for row in records if not row['warmup']]
     values = sorted(row['milliseconds'] for row in samples if 'error' not in row)
@@ -154,7 +158,10 @@ def main(argv=None):
     parser.add_argument('--panel-web-dir', type=Path, default=ROOT / 'target/nsh-web-panel')
     parser.add_argument('--build-profile', default='debug')
     parser.add_argument('--host-outcomes', type=Path)
+    parser.add_argument('--tui', type=Path, help='verify live native Panel ↔ TUI changes')
     args = parser.parse_args(argv)
+    if args.tui and args.mode != 'verify':
+        parser.error('--tui requires verify mode')
     if args.samples < 1 or (args.host_outcomes and args.mode != 'verify'):
         parser.error('positive --samples required, --host-outcomes only applies to verify')
     if not __debug__:
@@ -172,6 +179,11 @@ def main(argv=None):
     dest = args.out / 'snapshot'
     inputs = [path.resolve(strict=True) for path in (args.server, args.shell, args.panel_web_dir)]
     hashes = snapshot(ROOT, dest, *inputs)
+    if args.tui:
+        inputs.append(args.tui.resolve(strict=True))
+        args.tui = dest / 'aleph-tui.exe'
+        shutil.copyfile(inputs[-1], args.tui)
+        hashes[args.tui.name] = sha256(args.tui)
     args.server, args.shell, args.panel_web_dir = (dest / name for name in (
         'aleph-server.exe', 'aleph-nsh-shell.exe', 'nsh-web-panel'))
     report = dict(mode=args.mode, revision=revision, build_profile=args.build_profile,
@@ -190,6 +202,8 @@ def main(argv=None):
                     report[name] = job.result()
                     data = report[name]
                     check_replay(data['saved'], data['restored'], data['chat_send_delta'])
+            if args.tui:
+                check_cross_surface(report['desktop']['cross_surface'])
             if args.host_outcomes:
                 hosts = json.loads(args.host_outcomes.read_text(encoding='utf-8-sig'))
                 check_replay(data['saved'], data['restored'], data['chat_send_delta'], hosts)

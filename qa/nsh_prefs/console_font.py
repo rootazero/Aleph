@@ -1,6 +1,7 @@
 """Drive a real Aleph TUI in an isolated Windows console (websockets and pywinpty)."""
 import argparse
 import ctypes as ct
+from contextlib import contextmanager
 import hashlib
 from ctypes import wintypes as wt
 import json
@@ -32,8 +33,73 @@ def wait_for(condition, timeout=15):
     raise AssertionError(f'timeout at {condition.__code__.co_firstlineno}')
 
 
-def run(args, log):
+@contextmanager
+def local_rpc(log):
     from websockets.sync.server import serve
+    from websockets.exceptions import ConnectionClosedError, ConnectionClosedOK
+
+    def rpc(ws):
+        while True:
+            try:
+                message = ws.recv()
+            except ConnectionClosedError as error:
+                # A TUI process may exit without a WebSocket closing handshake.
+                if error.rcvd is not None:
+                    raise
+                log['transport_eof'] = log.get('transport_eof', 0) + 1
+                return
+            except ConnectionClosedOK:
+                return
+            req = json.loads(message)
+            method = req.get('method')
+            log['methods'].append(method)
+            if 'id' in req:
+                result = {'role': 'operator'} if method == 'connect' else {}
+                ws.send(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': result}))
+
+    log['methods'] = []
+    with serve(rpc, '127.0.0.1', 0) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        yield f'ws://127.0.0.1:{server.socket.getsockname()[1]}'
+
+def spawn_peer(command, env):
+    import winpty
+    peer = winpty.PtyProcess.spawn(command, env=env, backend=winpty.Backend.ConPTY,
+                                  dimensions=(40, 140))
+    output = []
+
+    def drain():
+        try:
+            while True:
+                chunk = peer.read(16384)
+                if not chunk:
+                    break
+                output.append(chunk)
+        except (EOFError, ConnectionAbortedError, ConnectionResetError):
+            pass
+
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
+    return peer, output, reader
+
+@contextmanager
+def panel_peer(tui, env, out, log):
+    env = env.copy()
+    env.pop('ALEPH_TUI_THEME', None)
+    with local_rpc(log) as url:
+        peer, output, reader = spawn_peer([str(tui), '--server', url], env)
+        try:
+            wait_for(lambda: 'events.subscribe' in log['methods'])
+            yield peer, output
+        finally:
+            if peer.isalive():
+                peer.write('\x04')
+                wait_for(lambda: not peer.isalive())
+            peer.close()
+            reader.join(timeout=2)
+            (out / 'tui.txt').write_text(''.join(output), encoding='utf-8')
+
+def run(args, log):
     kernel = ct.WinDLL('kernel32', use_last_error=True)
     kernel.GetStdHandle.restype = wt.HANDLE
     stdout = wt.HANDLE(kernel.GetStdHandle(-11))
@@ -55,14 +121,7 @@ def run(args, log):
             raise ct.WinError(ct.get_last_error())
         assert written.value == len(events)
 
-    def rpc(ws):
-        for message in ws:
-            req = json.loads(message)
-            method = req.get('method')
-            log['methods'].append(method)
-            if 'id' in req:
-                result = {'role': 'operator'} if method == 'connect' else {}
-                ws.send(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': result}))
+
 
     env = os.environ.copy()
     home = args.out / 'home'
@@ -74,32 +133,13 @@ def run(args, log):
     log['before'] = before = font()
     size = 22 if before['height'] != 22 else 20
     path = home / 'appearance-v1.json'
-    log['methods'] = []
-    with serve(rpc, '127.0.0.1', 0) as server:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        port = server.socket.getsockname()[1]
-        command = [str(args.tui.resolve()), '--server', f'ws://127.0.0.1:{port}']
+    with local_rpc(log) as url:
+        command = [str(args.tui.resolve()), '--server', url]
         tui = subprocess.Popen(command, env=env)
         peer = None
         try:
             if args.mode == 'verify':
-                import winpty
-                peer = winpty.PtyProcess.spawn(command, env=env, backend=winpty.Backend.ConPTY,
-                                              dimensions=(40, 140))
-                output = []
-
-                def drain():
-                    try:
-                        while True:
-                            chunk = peer.read(16384)
-                            if not chunk:
-                                break
-                            output.append(chunk)
-                    except EOFError:
-                        pass
-
-                reader = threading.Thread(target=drain, daemon=True)
-                reader.start()
+                peer, output, reader = spawn_peer(command, env)
             windows = 2 if peer else 1
             wait_for(lambda: log['methods'].count('events.subscribe') == windows or tui.poll() is not None)
             assert tui.poll() is None, tui.returncode

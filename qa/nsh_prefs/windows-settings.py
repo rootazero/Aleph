@@ -67,6 +67,19 @@ def port_is_open(port):
         return False
 
 
+def settings_scroll(window):
+    from pywinauto.uia_defines import NoPatternInterfaceError
+    panes = []
+    for node in window.descendants(control_type='Pane'):
+        try:
+            scroll = node.iface_scroll
+        except NoPatternInterfaceError:
+            continue
+        if scroll.CurrentVerticallyScrollable:
+            panes.append((node.rectangle().width(), scroll))
+    return max(panes, key=lambda pane: pane[0])[1] if panes else None
+
+
 def uia_descendants(window, control_type=None):
     try:
         return window.descendants(control_type=control_type) if control_type else window.descendants()
@@ -252,15 +265,7 @@ def desktop_replay(child, out, baseline, ticket, restart, mcp_settings=False, po
                                 'actions': 1, 'observed_replacements': int(config.stat().st_ino != before)})
         (out / 'desktop-timings.json').write_text(json.dumps(samples, indent=2), encoding='utf-8')
         def detail_scroll():
-            panes = []
-            for node in window.descendants(control_type='Pane'):
-                try:
-                    scroll = node.iface_scroll
-                except NoPatternInterfaceError:
-                    continue
-                if scroll.CurrentVerticallyScrollable:
-                    panes.append((node.rectangle().width(), scroll))
-            return max(panes, key=lambda pane: pane[0])[1] if panes else None
+            return settings_scroll(window)
 
         def set_detail_scroll(position, *, required=True):
             def scroll_at_position():
@@ -584,7 +589,7 @@ def appearance_replay(args, out, env, benchmark, port):
     def luminance():
         return ImageStat.Stat(window.capture_as_image().convert('L')).mean[0]
 
-    def run_verify():
+    def run_verify(peer=None):
         home = Path(env['ALEPH_HOME'])
         family = 'Missing 字体 QA'
 
@@ -613,20 +618,37 @@ def appearance_replay(args, out, env, benchmark, port):
             keyboard.send_keys('{ENTER}', vk_packet=False)
             wait(lambda: not field.iface_value.CurrentValue, 'local command accepted')
 
+        def scroll_to(percent, name):
+            # The native accessibility tree only materializes visible settings.
+            def reveal():
+                pane = settings_scroll(window)
+                if pane and abs(pane.CurrentVerticalScrollPercent - percent) > 1:
+                    pane.SetScrollPercent(-1, percent)
+                return find(name)
+            wait(reveal, name)
+
         def check_restored():
+            scroll_to(0, 'Scheme dark')
             wait(lambda: (item := find('Scheme dark', True)) and selected(item), 'dark scheme')
+            scroll_to(65, 'Font size')
             for label, expected in [('Font family', family), ('Font size', '23')]:
                 wait(lambda: (field := find(label)) and field.iface_value.CurrentValue == expected, label)
+            scroll_to(0, 'Sample card')
             wait(lambda: preview_height() == report['custom_height'], 'restored preview height')
 
         open_appearance()
         report['default_height'] = wait(preview_height, 'preview text bounds')
+        scroll_to(100, 'Corners round')
         choose('Corners round')
+        scroll_to(40, 'Translucency solid')
         choose('Translucency solid')
+        scroll_to(0, 'Light theme sunrise')
         choose('Light theme sunrise')
         choose('Dark theme orionNebula')
         choose('Scheme light')
+        scroll_to(50, 'Text size large')
         choose('Text size large')
+        scroll_to(0, 'Sample card')
         axes = dict(light='sunrise', dark='orionNebula', roundness='round', translucency='solid')
         preferences(**axes, scheme='light', size='large')
         wait(lambda: (preview_height() or 0) > report['default_height'], 'larger preview')
@@ -634,12 +656,12 @@ def appearance_replay(args, out, env, benchmark, port):
         wait(lambda: find('Sample input'), 'preview').iface_value.SetValue('Appearance 样例')
         press('Sample primary action')
         wait(lambda: find('Sample saved'), 'preview action')
+        press('Back to Settings')
+        wait(lambda: find('Search settings'), 'Settings list')
         keyboard.send_keys('^k', vk_packet=False)
         wait(lambda: (field := find('Search settings')) and field.has_keyboard_focus(), 'Settings filter focus')
         keyboard.send_keys('{ESC}', vk_packet=False)
-        press('Settings')
-        if not find('Message'):
-            navigate('Open Chat')
+        navigate('Open Chat')
         wait(lambda: remote_methods(home), 'Gateway Remote RPC dispatch trace')
         command('/config font desktop size 23')
         command(f'/config font desktop family "{family}"')
@@ -647,6 +669,19 @@ def appearance_replay(args, out, env, benchmark, port):
         command('/config theme tui jade')
         assert json.loads(native.read_text(encoding='utf-8'))['tui']['theme'] == 'jade'
         open_appearance()
+        if peer:
+            terminal, output = peer
+            evidence = report['cross_surface']
+            wait(lambda: 'Theme: jade · applied' in ''.join(output), 'TUI theme notice')
+            evidence['tui_saw_theme'] = 'jade'
+            terminal.write('\x1b[200~/config font desktop size 19\x1b[201~\r')
+            scroll_to(65, 'Font size')
+            field = wait(lambda: (item := find('Font size')) and item.iface_value.CurrentValue == '19'
+                         and item, 'Panel receives TUI edit')
+            evidence['desktop_saw_size'] = int(field.iface_value.CurrentValue)
+            field.iface_value.SetValue('23')
+            press('Set size')
+        scroll_to(0, 'Sample card')
         report['saved'] = preferences(**axes, scheme='dark', family=family, size={'custom': 23})
         wait(lambda: (preview_height() or 0) > report['preset_height'], 'custom preview')
         report['custom_height'] = preview_height()
@@ -659,8 +694,10 @@ def appearance_replay(args, out, env, benchmark, port):
         wait(lambda: len(remote_methods(home)) > before_restart, 'Remote RPC dispatch after restart')
         report['restored'] = desktop_preferences(legacy, native)
         assert report['restored'] == report['saved']
+        press('Back to Settings')
         press('Settings page: General')
         press('Chinese')
+        press('返回设置')
         press('设置页：外观')
         wait(lambda: find('实时预览'), 'Chinese preview')
         HwndWrapper(window.handle).move_window(x=10, y=10, width=460, height=800, repaint=True)
@@ -669,10 +706,15 @@ def appearance_replay(args, out, env, benchmark, port):
         preferences(**axes, scheme='light')
         window.capture_as_image().save(out / 'desktop-zh-narrow.png')
         HwndWrapper(window.handle).move_window(x=10, y=10, width=1180, height=800, repaint=True)
+        press('返回设置')
         press('设置页：常规')
         press('英语')
-        open_appearance()
+        press('Back to Settings')
+        press('Settings page: Appearance')
+        wait(lambda: find('Scheme dark', True), 'Appearance after language change')
+        scroll_to(65, 'Reset font')
         press('Reset font')
+        scroll_to(0, 'Sample card')
         preferences(**axes, scheme='light', family=None, size=None)
         assert json.loads(native.read_text(encoding='utf-8'))['tui']['theme'] == 'jade'
         wait(lambda: preview_height() == report['default_height'], 'reset preview height')
@@ -727,11 +769,18 @@ def appearance_replay(args, out, env, benchmark, port):
         try:
             launch()
             if args.mode == 'verify':
+                if args.tui:
+                    from console_font import panel_peer
+                    report['cross_surface'] = {}
+                    with panel_peer(args.tui, env, out, report['cross_surface']) as peer:
+                        return run_verify(peer)
                 return run_verify()
             open_appearance()
             return run_bench()
         except Exception as error:
             report['error'] = str(error)
+            if window and args.mode == 'verify' and report.get('default_height'):
+                window.capture_as_image().save(out / 'desktop-failure.png')
             raise
         finally:
             if child is not None:
