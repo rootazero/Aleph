@@ -24,9 +24,8 @@
 //! [`Arc<LiveTail>`](crate::sandbox::live_tail::LiveTail) attached by
 //! [`attach_live`](ProcessRegistry::attach_live), which the platform drivers'
 //! drain loops feed as the child writes. `poll` / `wait` hand a snapshot of it
-//! back so a 20-minute build is observable mid-run. The handle is released the
-//! instant the entry leaves `Running` — those raw rings must not sit next to an
-//! already-truncated `CodeExecOutput` for the rest of the entry's retention.
+//! back so a 20-minute build is observable mid-run. Shell rows retain the
+//! bounded tail for cursor reads after settlement. Other owners release it.
 //! **The snapshot bytes are PRE-scrub**; rendering one without re-running the
 //! finished path's secret gate would make "poll a running job" a way to read
 //! what the completed path refuses. The one gate all of them share lives in
@@ -108,9 +107,8 @@ struct ProcEntry {
     #[cfg(target_os = "linux")]
     input_authority:
         Option<Arc<crate::gateway::execution_engine::shell_effect::ShellInputAuthority>>,
-    /// Rolling tail of the child's output while it runs. `None` before
-    /// [`ProcessRegistry::attach_live`] runs, and dropped again the moment the
-    /// entry leaves `Running` (see the module docs).
+    terminal: Option<TerminalPhase>,
+    /// Shell jobs retain the same bounded byte coordinates after settlement.
     live: Option<Arc<LiveTail>>,
     /// Whether the model has already collected this job's terminal result
     /// through a `poll` / `wait`.
@@ -125,6 +123,66 @@ struct ProcEntry {
     reported: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TerminalPhase {
+    Streaming,
+    Draining,
+    Drained,
+    Incomplete,
+}
+
+/// The provider reader owns the sole writer from subscription through EOF.
+/// Dropping it before confirmed EOF seals the open frame as incomplete.
+pub(crate) struct TerminalOutput<'a> {
+    registry: &'a ProcessRegistry,
+    id: u64,
+    control: Arc<ShellLifecycle>,
+    tail: Arc<LiveTail>,
+}
+
+impl TerminalOutput<'_> {
+    pub(crate) fn push(&mut self, bytes: &[u8]) {
+        self.tail
+            .push(crate::sandbox::live_tail::LiveStream::Stdout, bytes);
+    }
+
+    fn phase(&self, phase: TerminalPhase) {
+        if let Some(entry) = self.registry.lock().get_mut(&self.id) {
+            if matches!(
+                entry.terminal,
+                Some(TerminalPhase::Streaming | TerminalPhase::Draining)
+            ) {
+                entry.terminal = Some(phase);
+            }
+        }
+    }
+
+    /// Call on exit with the already subscribed reader. Only validated EOF and
+    /// an intact terminal receipt may return true. Reaping remains independent.
+    pub(crate) async fn drain(mut self, finish: impl AsyncFnOnce(&mut Self) -> bool) -> bool {
+        self.phase(TerminalPhase::Draining);
+        let control = self.control.clone();
+        let drained = tokio::select! {
+            biased;
+            _ = control.cancelled() => false,
+            _ = tokio::time::sleep(Duration::from_secs(2)) => false,
+            complete = finish(&mut self) => complete,
+        };
+        self.phase(if drained {
+            TerminalPhase::Drained
+        } else {
+            TerminalPhase::Incomplete
+        });
+        drained
+    }
+}
+
+impl Drop for TerminalOutput<'_> {
+    fn drop(&mut self) {
+        self.phase(TerminalPhase::Incomplete);
+    }
+}
+
 enum ProcessOwner {
     Legacy(AbortHandle),
     Managed(ManagedLink),
@@ -135,6 +193,7 @@ enum ProcessOwner {
 pub enum LiveProcessState {
     Starting,
     Running,
+    Draining,
     Stopping,
     CleanupUnconfirmed,
 }
@@ -144,6 +203,7 @@ impl LiveProcessState {
         match self {
             Self::Starting => "starting",
             Self::Running => "running",
+            Self::Draining => "draining",
             Self::Stopping => "stopping",
             Self::CleanupUnconfirmed => "cleanup_unconfirmed",
         }
@@ -229,6 +289,9 @@ impl ProcEntry {
             }
             ProcessOwner::Shell(control) if control.cancellation_requested() => {
                 LiveProcessState::Stopping
+            }
+            ProcessOwner::Shell(_) if self.terminal == Some(TerminalPhase::Draining) => {
+                LiveProcessState::Draining
             }
             ProcessOwner::Shell(control) if !control.started() => LiveProcessState::Starting,
             _ => LiveProcessState::Running,
@@ -324,6 +387,7 @@ pub(crate) enum ReadOutcome {
     View {
         status: &'static str,
         next_cursor: String,
+        merged_pty: bool,
         stdout: partial_output::CursorStream,
         stderr: partial_output::CursorStream,
     },
@@ -445,6 +509,36 @@ impl ProcessRegistry {
         control: Arc<ShellLifecycle>,
     ) -> RegisterOutcome {
         self.register_inner(command.into(), session_label, ProcessOwner::Shell(control))
+    }
+
+    pub(crate) fn attach_terminal(
+        &self,
+        id: u64,
+        control: &Arc<ShellLifecycle>,
+    ) -> Option<TerminalOutput<'_>> {
+        let tail = Arc::new(LiveTail::for_shell());
+        let mut entries = self.lock();
+        let entry = entries.get_mut(&id)?;
+        if !matches!(&entry.owner, ProcessOwner::Shell(owner) if Arc::ptr_eq(owner, control))
+            || !matches!(entry.state, ProcState::Running)
+            || entry.live.is_some()
+        {
+            return None;
+        }
+        entry.live = Some(tail.clone());
+        entry.terminal = Some(TerminalPhase::Streaming);
+        Some(TerminalOutput {
+            registry: self,
+            id,
+            control: control.clone(),
+            tail,
+        })
+    }
+
+    pub(crate) fn merged_pty(&self, id: u64) -> bool {
+        self.lock()
+            .get(&id)
+            .is_some_and(|entry| entry.terminal.is_some())
     }
 
     pub(crate) fn attach_dialogue(
@@ -637,6 +731,7 @@ impl ProcessRegistry {
                 id,
                 ProcEntry {
                     dialogue: None,
+                    terminal: None,
                     command: preview.clone(),
                     session_label: session_label.clone(),
                     started: Instant::now(),
@@ -690,7 +785,9 @@ impl ProcessRegistry {
         let attached = {
             let mut procs = self.lock();
             match procs.get_mut(&id) {
-                Some(entry) if matches!(entry.state, ProcState::Running) => {
+                Some(entry)
+                    if matches!(entry.state, ProcState::Running) && entry.terminal.is_none() =>
+                {
                     entry.live = Some(live.clone());
                     true
                 }
@@ -715,9 +812,31 @@ impl ProcessRegistry {
     /// session key (its owner label is a serialized `SessionId`, not an
     /// announce-addressable one) — so it reports the transition and lets the
     /// spawner, which holds both, decide.
-    pub fn complete(&self, id: u64, output: CodeExecOutput) -> bool {
+    pub fn complete(&self, id: u64, mut output: CodeExecOutput) -> bool {
         let journaled = {
             let mut procs = self.lock();
+            if let Some(entry) = procs.get_mut(&id) {
+                if let Some(phase) = entry.terminal {
+                    if matches!(phase, TerminalPhase::Streaming | TerminalPhase::Draining)
+                        || !matches!(entry.state, ProcState::Running)
+                    {
+                        return false;
+                    }
+                    // Receipt truncation supersedes EOF. A missing suffix may
+                    // complete a secret in the final unterminated frame.
+                    let drained = phase == TerminalPhase::Drained
+                        && output.truncated != Some(true)
+                        && output.stdout_truncated_bytes == 0
+                        && output.stderr_truncated_bytes == 0;
+                    if !drained {
+                        entry.terminal = Some(TerminalPhase::Incomplete);
+                    }
+                    let tail = entry.live.clone().expect("terminal has an attached tail");
+                    drop(procs);
+                    partial_output::settle_pty(&mut output, &tail.source_snapshot(), drained);
+                    procs = self.lock();
+                }
+            }
             let Some(entry) = procs
                 .get_mut(&id)
                 .filter(|entry| matches!(entry.state, ProcState::Running))
@@ -744,23 +863,19 @@ impl ProcessRegistry {
             // The terminal verdict and the snapshot for the journal are
             // selected in the same transition, before notifying any waiter.
             let copy = (self.journaled && process_journal::is_enabled()).then(|| {
-                (
-                    output.exit_code,
-                    output.stdout.clone(),
-                    output.stderr.clone(),
-                )
+                let stdout = match (&entry.terminal, &output.advisory) {
+                    (Some(_), Some(label)) => format!("{label}\n{}", output.stdout),
+                    _ => output.stdout.clone(),
+                };
+                let code =
+                    (entry.terminal != Some(TerminalPhase::Incomplete)).then_some(output.exit_code);
+                (code, stdout, output.stderr.clone())
             });
             entry.retire(ProcState::Done(Box::new(output)));
             copy
         };
         if let Some((exit_code, stdout, stderr)) = journaled {
-            process_journal::record_settled(
-                id,
-                Verdict::Completed,
-                Some(exit_code),
-                &stdout,
-                &stderr,
-            );
+            process_journal::record_settled(id, Verdict::Completed, exit_code, &stdout, &stderr);
         }
         self.completion.notify_waiters();
         true
@@ -770,7 +885,7 @@ impl ProcessRegistry {
     /// journal rows have no live cursor or reconstructible source coordinates.
     pub(crate) fn read(&self, id: u64, caller: &SessionId, cursor: Option<&str>) -> ReadOutcome {
         let caller = encode_session_label(caller);
-        let (status, terminal, tail) = {
+        let (status, terminal, phase, tail) = {
             let procs = self.lock();
             let Some(entry) = procs.get(&id).filter(|entry| {
                 owns(entry, Some(&caller)) && matches!(entry.owner, ProcessOwner::Shell(_))
@@ -779,10 +894,13 @@ impl ProcessRegistry {
             };
             let (status, terminal) = match entry.state {
                 ProcState::Running => (entry.live_state().label(), false),
+                ProcState::Done(_) if entry.terminal == Some(TerminalPhase::Incomplete) => {
+                    ("unknown", true)
+                }
                 ProcState::Done(_) => ("done", true),
                 ProcState::Killed => ("killed", true),
             };
-            (status, terminal, entry.live.clone())
+            (status, terminal, entry.terminal, entry.live.clone())
         };
         let Some([out_offset, err_offset]) =
             cursor.map_or(Some([0, 0]), |cursor| self.decode_cursor(id, cursor))
@@ -793,13 +911,22 @@ impl ProcessRegistry {
         if out_offset > snapshot.stdout_total || err_offset > snapshot.stderr_total {
             return ReadOutcome::InvalidCursor;
         }
-        let stdout = partial_output::project_cursor_stream(
-            &snapshot.stdout,
-            snapshot.stdout_total,
-            out_offset,
-            terminal,
-            snapshot.withhold,
-        );
+        let stdout = if let Some(phase) = phase {
+            partial_output::project_pty(
+                &snapshot,
+                out_offset,
+                terminal,
+                phase == TerminalPhase::Drained,
+            )
+        } else {
+            partial_output::project_cursor_stream(
+                &snapshot.stdout,
+                snapshot.stdout_total,
+                out_offset,
+                terminal,
+                snapshot.withhold,
+            )
+        };
         let stderr = partial_output::project_cursor_stream(
             &snapshot.stderr,
             snapshot.stderr_total,
@@ -809,6 +936,7 @@ impl ProcessRegistry {
         );
         ReadOutcome::View {
             status,
+            merged_pty: phase.is_some(),
             next_cursor: format!(
                 "1:{}:{id:016x}:{:016x}:{:016x}",
                 self.incarnation.simple(),
@@ -865,6 +993,9 @@ impl ProcessRegistry {
                         last_output_or_start: last_output.unwrap_or(entry.started),
                     }
                 }
+                ProcState::Done(_) if entry.terminal == Some(TerminalPhase::Incomplete) => {
+                    Interrupted
+                }
                 ProcState::Done(output) if output.success => Succeeded,
                 ProcState::Done(_) => Failed,
                 ProcState::Killed => Cancelled,
@@ -890,7 +1021,7 @@ impl ProcessRegistry {
             ProcState::Running => PollOutcome::Running {
                 state: entry.live_state(),
                 elapsed_ms: elapsed_ms(entry.started),
-                partial: entry.live.as_ref().map(|t| t.snapshot()),
+                partial: entry.live.as_ref().map(|t| t.source_snapshot()),
             },
             ProcState::Done(out) => {
                 let out = out.clone();
@@ -1130,6 +1261,9 @@ impl ProcessRegistry {
             .map(|(id, e)| {
                 let (status, exit_code) = match &e.state {
                     ProcState::Running => (e.live_state().label(), None),
+                    ProcState::Done(_) if e.terminal == Some(TerminalPhase::Incomplete) => {
+                        ("unknown", None)
+                    }
                     ProcState::Done(out) => ("done", Some(out.exit_code)),
                     ProcState::Killed => ("killed", None),
                 };
@@ -1177,7 +1311,7 @@ fn owns(entry: &ProcEntry, caller: Option<&str>) -> bool {
 /// whole tail and the write touches the disk.
 fn journal_live_tail(id: u64, live: Option<&LiveTail>) {
     let Some(live) = live else { return };
-    let snapshot = live.snapshot();
+    let snapshot = live.source_snapshot();
     if let Some(text) = partial_output::durable_text(&snapshot) {
         process_journal::record_partial(id, &text);
     }
@@ -1271,6 +1405,239 @@ mod tests {
             }
             RegisterOutcome::AdmissionClosed => panic!("unexpected admission closure"),
         }
+    }
+
+    fn terminal_job(
+        registry: &ProcessRegistry,
+    ) -> (u64, SessionId, Arc<ShellLifecycle>, TerminalOutput<'_>) {
+        let owner = crate::routing::session_key::SessionKey::ephemeral("shell-pty");
+        let control = Arc::new(ShellLifecycle::default());
+        let id = unwrap_id(registry.reserve_shell(
+            "job",
+            Some(encode_session_label(&owner)),
+            control.clone(),
+        ));
+        let output = registry.attach_terminal(id, &control).unwrap();
+        assert!(registry.attach_terminal(id, &control).is_none());
+        control.dispatched_to_provider();
+        control.ready();
+        (id, owner, control, output)
+    }
+
+    #[tokio::test]
+    async fn shell_policy_split_tail() {
+        let registry = ProcessRegistry::new();
+        let (id, owner, control, mut output) = terminal_job(&registry);
+        let marker = "CANARY";
+        let token = format!("ghp_{}", marker.repeat(6));
+        let mut surfaces = String::new();
+        output.push(b"ready\n\x1b[3");
+        let ReadOutcome::View {
+            stdout,
+            next_cursor,
+            merged_pty,
+            ..
+        } = registry.read(id, &owner, None)
+        else {
+            panic!()
+        };
+        assert!(merged_pty && stdout.pending);
+        assert_eq!(stdout.text, "ready\n");
+        surfaces.push_str(&stdout.text);
+        output.push(format!("1m{}", &token[..16]).as_bytes());
+        assert!(
+            output
+                .drain(async |tail| {
+                    let ReadOutcome::View { status, stdout, .. } =
+                        registry.read(id, &owner, Some(&next_cursor))
+                    else {
+                        panic!()
+                    };
+                    assert_eq!(status, "draining");
+                    assert!(stdout.pending);
+                    surfaces.push_str(&stdout.text);
+                    let PollOutcome::Running {
+                        partial: Some(snapshot),
+                        ..
+                    } = registry.poll(id, Some(&encode_session_label(&owner)))
+                    else {
+                        panic!()
+                    };
+                    surfaces.push_str(&partial_output::durable_text(&snapshot).unwrap());
+                    tail.push(format!("{}\x1b[0m\n", &token[16..]).as_bytes());
+                    tail.push(&"界".as_bytes()[..1]);
+                    tail.push(&"界".as_bytes()[1..]);
+                    true
+                })
+                .await
+        );
+        control.reaped(false);
+        let mut raw = dummy_output(0, marker);
+        raw.stderr = marker.into();
+        raw.advisory = Some(marker.into());
+        assert!(registry.complete(id, raw));
+        let PollOutcome::Done(done) = registry.poll(id, Some(&encode_session_label(&owner))) else {
+            panic!()
+        };
+        assert!(done.stderr.is_empty());
+        surfaces.push_str(&serde_json::to_string(&done).unwrap());
+        for cursor in [None, Some(next_cursor.as_str())] {
+            let ReadOutcome::View {
+                status,
+                stdout,
+                next_cursor,
+                ..
+            } = registry.read(id, &owner, cursor)
+            else {
+                panic!()
+            };
+            assert_eq!(status, "done");
+            assert!(!stdout.pending);
+            let ReadOutcome::View { stdout: again, .. } =
+                registry.read(id, &owner, Some(&next_cursor))
+            else {
+                panic!()
+            };
+            let tail_count = stdout.text.matches('界').count() + again.text.matches('界').count();
+            assert_eq!(tail_count, 1);
+            surfaces.push_str(&stdout.text);
+        }
+        assert!(!surfaces.contains(marker));
+    }
+
+    #[tokio::test]
+    async fn shell_policy_lost_reader_seals_malformed_output() {
+        let registry = ProcessRegistry::new();
+        let (id, owner, control, mut output) = terminal_job(&registry);
+        output.push(b"CANARY\xff\n");
+        let PollOutcome::Running {
+            partial: Some(snapshot),
+            ..
+        } = registry.poll(id, Some(&encode_session_label(&owner)))
+        else {
+            panic!()
+        };
+        assert_eq!(
+            partial_output::durable_text(&snapshot).as_deref(),
+            Some(partial_output::WITHHELD_NOTE)
+        );
+        control.reaped(false);
+        assert!(!registry.complete(id, dummy_output(0, "ignored")));
+        drop(output);
+        assert!(registry.complete(id, dummy_output(0, "ignored")));
+        let ReadOutcome::View { status, stdout, .. } = registry.read(id, &owner, None) else {
+            panic!()
+        };
+        assert_eq!(status, "unknown");
+        assert_eq!(stdout.withheld, [[0, 8]]);
+        assert!(stdout.text.is_empty());
+    }
+
+    #[tokio::test]
+    async fn shell_policy_truncated_receipt_cannot_close_a_split_tail() {
+        let registry = ProcessRegistry::new();
+        let (id, owner, control, mut output) = terminal_job(&registry);
+        output.push(b"safe\nCANARY");
+        assert!(output.drain(async |_| true).await);
+        control.reaped(false);
+        let mut receipt = dummy_output(0, "ignored");
+        receipt.truncated = Some(true);
+        receipt.stdout_truncated_bytes = 3;
+        assert!(registry.complete(id, receipt));
+        let ReadOutcome::View { status, stdout, .. } = registry.read(id, &owner, None) else {
+            panic!()
+        };
+        assert_eq!(status, "unknown");
+        assert_eq!(stdout.text, "safe\n");
+        let PollOutcome::Done(done) = registry.poll(id, Some(&encode_session_label(&owner))) else {
+            panic!()
+        };
+        assert!(!done.success && !done.stdout.contains("CANARY"));
+        assert_eq!(done.stdout_truncated_bytes, 3);
+    }
+
+    #[tokio::test]
+    async fn shell_policy_slow_reader() {
+        use crate::sandbox::live_tail::LIVE_TAIL_BYTES;
+        let registry = ProcessRegistry::new();
+        let (id, owner, control, mut output) = terminal_job(&registry);
+        output.push(b"prefix\n");
+        let ReadOutcome::View { next_cursor, .. } = registry.read(id, &owner, None) else {
+            panic!()
+        };
+        output.push(&vec![b'x'; LIVE_TAIL_BYTES]);
+        assert!(
+            output
+                .drain(async |tail| {
+                    tail.push(b"CANARY");
+                    true
+                })
+                .await
+        );
+        control.reaped(false);
+        assert!(registry.complete(id, dummy_output(0, "")));
+        let ReadOutcome::View { stdout, .. } = registry.read(id, &owner, Some(&next_cursor)) else {
+            panic!()
+        };
+        assert_eq!(stdout.lost, Some([7, 13]));
+        assert_eq!(stdout.withheld, [[13, 13 + LIVE_TAIL_BYTES as u64]]);
+        assert!(stdout.text.is_empty());
+        let PollOutcome::Done(done) = registry.poll(id, Some(&encode_session_label(&owner))) else {
+            panic!()
+        };
+        assert_eq!(done.stdout_truncated_bytes, 13);
+        assert!(!done.stdout.contains("CANARY"));
+        let remaining_jobs = registry.shutdown_shells(Duration::ZERO).await;
+        assert_eq!(remaining_jobs, 0);
+    }
+
+    #[tokio::test]
+    async fn shell_policy_cancel_during_drain() {
+        let registry = ProcessRegistry::new();
+        let (id, owner, control, mut output) = terminal_job(&registry);
+        output.push(b"safe\nCANARY");
+        assert!(
+            !output
+                .drain(async |_| {
+                    assert!(matches!(
+                        registry.kill(id, Some(&encode_session_label(&owner))),
+                        KillOutcome::Stopping
+                    ));
+                    std::future::pending().await
+                })
+                .await
+        );
+        control.reaped(true);
+        assert!(!registry.complete(id, dummy_output(0, "ignored")));
+        let ReadOutcome::View { status, stdout, .. } = registry.read(id, &owner, None) else {
+            panic!()
+        };
+        assert_eq!(status, "killed");
+        assert_eq!(stdout.text, "safe\n");
+        assert_eq!(stdout.withheld, [[5, 11]]);
+        let remaining_jobs = registry.shutdown_shells(Duration::ZERO).await;
+        assert_eq!(remaining_jobs, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shell_policy_incomplete_drain_never_succeeds() {
+        let registry = ProcessRegistry::new();
+        let (id, owner, control, mut output) = terminal_job(&registry);
+        output.push(b"safe\nCANARY\xf0\x9f");
+        assert!(!output.drain(async |_| std::future::pending().await).await);
+        control.reaped(false);
+        assert!(registry.complete(id, dummy_output(0, "ignored")));
+        let ReadOutcome::View { status, stdout, .. } = registry.read(id, &owner, None) else {
+            panic!()
+        };
+        assert_eq!(status, "unknown");
+        assert_eq!(stdout.text, "safe\n");
+        assert!(!stdout.pending);
+        let PollOutcome::Done(done) = registry.poll(id, Some(&encode_session_label(&owner))) else {
+            panic!()
+        };
+        assert!(!done.success && done.exit_code != 0);
+        assert!(done.stdout.contains("safe") && !done.stdout.contains("CANARY"));
     }
 
     #[tokio::test]

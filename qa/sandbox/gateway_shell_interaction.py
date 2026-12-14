@@ -132,6 +132,7 @@ async def approve_once(rpc, session, command, future):
         require(len(matching) <= 1, "ambiguous_approval")
         if matching:
             record = matching[0]
+            check_surface(record)
             require(set(record.get("allowed_decisions", [])) == {"allow-once", "deny"}, "approval_not_once_only")
             result = await rpc.result("exec.approval.resolve", {"id": record["id"], "decision": "allow-once"})
             require(result.get("ok") is True, "approval_rejected")
@@ -159,6 +160,9 @@ async def turn(rpc, model, arguments=None, *, session=None, approval=None):
             stage = "history"
             while True:
                 history = await rpc.result("chat.history", {"session_key": sent["session_key"], "limit": 16})
+                for row in history["messages"]:
+                    if row.get("role") in ("assistant", "tool"):
+                        check_surface(row.get("content"))
                 if not history["active_run"] and any(
                     row.get("run_id") == sent["run_id"] and row.get("role") == "assistant"
                     for row in history["messages"]
@@ -211,8 +215,32 @@ def check_refusal(block, phase, *reasons):
             and CANARY not in content and any(reason in content for reason in reasons), f"{phase}_not_refused")
 
 
+def check_surface(value):
+    require(CANARY not in json.dumps(value), "git_canary_leaked")
+
+
 def check_canary_absent(model):
-    require(CANARY not in json.dumps(model.tool_results), "git_canary_leaked")
+    check_surface(model.tool_results)
+    # A marker can span successive cursor reads, including JSON inside a tool envelope.
+    streams = {"stdout": [], "stderr": []}
+    for block in model.tool_results:
+        content = block.get("content")
+        for _ in range(2):
+            if not isinstance(content, str):
+                break
+            try:
+                value = json.loads(content)
+            except ValueError:
+                break
+            if not isinstance(value, dict):
+                break
+            for name, fragments in streams.items():
+                stream = value.get(name)
+                if isinstance(stream, dict) and isinstance(stream.get("text"), str):
+                    fragments.append(stream["text"])
+            content = value.get("stdout")
+    for fragments in streams.values():
+        check_surface("".join(fragments))
 
 
 async def check_read(rpc, model, session, process_id, status, cursor=None):

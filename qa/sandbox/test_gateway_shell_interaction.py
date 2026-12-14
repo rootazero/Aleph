@@ -137,6 +137,31 @@ class GatewayGitFixtureTests(unittest.IsolatedAsyncioTestCase):
             policies = tomllib.loads(config.read_text(encoding="utf-8"))["policies"]
         self.assertEqual(policies["tool_permissions"], {"overrides": {"bash": "allow"}})
 
+    async def test_shell_policy_split_tail_and_error_are_scanned_across_receipts(self):
+        model = GitDialogueModel()
+        model.tool_results = [result(stdout={"text": "CAN"}), result(stdout={"text": "ARY"})]
+        with self.assertRaisesRegex(GatewayProbeError, "^git_canary_leaked$"):
+            probe.check_canary_absent(model)
+        model.tool_results = [refusal("CANARY")]
+        with self.assertRaisesRegex(GatewayProbeError, "^git_canary_leaked$"):
+            probe.check_canary_absent(model)
+
+    async def test_shell_policy_checks_approval_and_replay_before_returning(self):
+        from asyncio import get_running_loop
+        record = {"session_key": "s", "command": "git", "id": 1, "preview": "CANARY",
+                  "allowed_decisions": ["allow-once", "deny"]}
+        rpc = SimpleNamespace(result=AsyncMock(side_effect=[{"pending": [{"record": record}]}, {"ok": True}]))
+        future = get_running_loop().create_future()
+        with self.assertRaisesRegex(GatewayProbeError, "^git_canary_leaked$"):
+            await probe.approve_once(rpc, "s", "git", future)
+        rpc.result.assert_awaited_once()
+        future.set_result(result())
+        model = SimpleNamespace(arm=lambda _: ("qa", future))
+        history = {"active_run": None, "messages": [{"run_id": "r", "role": "assistant", "content": "CANARY"}]}
+        rpc = SimpleNamespace(result=AsyncMock(side_effect=[{"run_id": "r", "session_key": "s"}, history]))
+        with self.assertRaisesRegex(GatewayProbeError, "^git_canary_leaked$"):
+            await probe.turn(rpc, model)
+
     async def test_joined_results_checks_successful_tool_receipts_for_canary(self):
         model = GitDialogueModel()
         for content in (json.dumps({"process_id": 17}), json.dumps({"stdout": "CANARY"})):
