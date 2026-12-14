@@ -68,7 +68,7 @@ impl DshMount {
         let api_key = std::env::var_os(&model.api_key_env)
             .filter(|key| !key.is_empty())
             .context("Configured DSH model credential is unavailable")?;
-        let launch_dir = tempfile::Builder::new().prefix("aleph-dsh-").tempdir()?;
+        let launch_dir = super::process::private_launch_dir("aleph-dsh-")?;
         let state = launch_dir.path().canonicalize()?;
         let cwd = state
             .to_str()
