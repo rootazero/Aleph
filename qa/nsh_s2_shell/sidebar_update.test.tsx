@@ -73,12 +73,12 @@ test("sidebar update stays below content and confirms without side effects", asy
   expect(app.shows("label:Update")).toBe(false);
   await app.host.send("aleph.update.changed", offer);
   await app.waitFor("label:Update");
-  const action = app.layout("label:Update")!;
-  const sidebar = app.layout("id:desktop-chat-sidebar")!;
   await app.host.send("aleph.event", {
     topic: "stream.running_set_changed", data: { seq: 2, running: ["a", "b"] },
   });
   await app.waitFor("2 active sessions");
+  const action = app.layout("label:Update")!;
+  const sidebar = app.layout("id:desktop-chat-sidebar")!;
   const count = app.layout("id:sidebar-running-sessions")!;
   expect(action.y + action.height).toBeLessThanOrEqual(count.y);
   expect(count.clipped).toBe(false);
