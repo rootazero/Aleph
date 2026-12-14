@@ -30,6 +30,19 @@ class DualTests(unittest.TestCase):
         self.assertEqual(final['type'], 'text')
         self.assertTrue(turn.done)
 
+    def test_bad_initial_prompt_cannot_be_hidden_by_a_correct_followup(self):
+        a = ('QA-LAYER-ROOT', 'QA-LAYER-A')
+        b = ('QA-LAYER-B',)
+        for label, expected, stale in [('ipc', a, b), ('web', b, a), ('restored', b, b + a)]:
+            with self.subTest(label=label):
+                turn = dual.Turn(label, write=True)
+                turn.expected_layers = expected
+                with self.assertRaises(AssertionError):
+                    turn.reply(prompt(turn.marker, system=' '.join(stale)))
+                self.assertEqual(turn.sent, [])
+                first, = steps(turn.reply(prompt(turn.marker, system=' '.join(expected))))
+                self.assertEqual(first['name'], 'file_write')
+
     def test_switch_batch_withholds_work_until_a_fresh_prompt(self):
         turn = dual.Turn('continuation', write=True, target=Path('/tmp/b'))
         switch, sibling = steps(turn.reply(prompt(turn.marker, system='QA-LAYER-ROOT QA-LAYER-A')))
