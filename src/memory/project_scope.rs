@@ -319,6 +319,17 @@ pub fn session_write_id(base: &str, project_scoped: bool, project_root: Option<&
     )
 }
 
+/// Live transcript rows historically use the base agent and session key.
+/// Only an explicitly selected project moves those rows to a private partition.
+pub(crate) fn transcript_partition(base: &str) -> std::borrow::Cow<'_, str> {
+    let partition = session_write_id(base, false, None);
+    if directory_owner(&partition).is_some() {
+        std::borrow::Cow::Owned(partition)
+    } else {
+        std::borrow::Cow::Borrowed(base)
+    }
+}
+
 /// The set of partition keys to query when *reading* memory within the
 /// current session's scope (spec §5.2, §13). Mirrors [`session_write_id`]
 /// arm for arm: a scoped session unions `[org, its own partition]` —
@@ -636,10 +647,11 @@ mod tests {
             Some(cwd.clone()),
             Some(run),
             crate::scope::with_scope(Some(attribution), async {
-                (
-                    session_write_id("main", false, Some(&cwd)),
-                    session_read_ids("main", true, Some(&cwd)),
-                )
+                let partition = session_write_id("main", false, Some(&cwd));
+                if directory_owner(&partition).is_some() {
+                    assert_eq!(transcript_partition("main"), partition);
+                }
+                (partition, session_read_ids("main", true, Some(&cwd)))
             }),
         )
         .await

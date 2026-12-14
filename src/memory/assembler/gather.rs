@@ -271,11 +271,7 @@ impl Gatherer {
         let Some(sid) = session_id else {
             return Vec::new();
         };
-        let partition = crate::memory::project_scope::session_write_id(
-            agent_id,
-            self.project_scoped,
-            crate::projects::current_project_root().as_deref(),
-        );
+        let partition = crate::memory::project_scope::transcript_partition(agent_id);
         let prefix = format!("aleph://session/{sid}/raw/");
         match self
             .raw_store
