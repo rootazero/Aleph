@@ -59,6 +59,11 @@ impl ChannelShellPolicy {
     }
 
     fn with_current<T>(&self, apply: impl FnOnce() -> Option<T>) -> Option<T> {
+        let _policy = self.pin()?;
+        apply()
+    }
+
+    fn pin(&self) -> Option<tokio::sync::RwLockReadGuard<'_, crate::Config>> {
         let config = self.config.try_read().ok()?;
         if config.policies.exec_tier != self.tier
             || config.policies.tool_permissions != self.permissions
@@ -69,7 +74,7 @@ impl ChannelShellPolicy {
         {
             return None;
         }
-        apply()
+        Some(config)
     }
 }
 
@@ -78,7 +83,7 @@ pub(crate) struct PanelShellSubmission {
     origin: PanelShellOrigin,
     agents: Arc<AgentRegistry>,
     agent: Arc<AgentInstance>,
-    snapshot: Option<Arc<ChannelShellSnapshot>>,
+    snapshot: Result<Arc<ChannelShellSnapshot>, &'static str>,
 }
 
 impl PanelShellSubmission {
@@ -88,14 +93,22 @@ impl PanelShellSubmission {
         snapshot: Option<Arc<ChannelShellSnapshot>>,
     ) -> Option<Arc<Self>> {
         let (origin, owners) = paired_shell_owners_for_run(request)?;
-        let snapshot = snapshot.filter(|snapshot| {
-            snapshot
+        let snapshot = snapshot.ok_or("session snapshot").and_then(|snapshot| {
+            if !snapshot
                 .policy
                 .panel
                 .as_ref()
                 .is_some_and(|(key, ..)| *key == origin.ingress())
-                && Arc::ptr_eq(&snapshot.policy.config, &owners.config)
-                && Arc::ptr_eq(&owners.sessions, &agent.session_store())
+            {
+                return Err("origin");
+            }
+            if !Arc::ptr_eq(&snapshot.policy.config, &owners.config) {
+                return Err("policy owner");
+            }
+            if !Arc::ptr_eq(&owners.sessions, &agent.session_store()) {
+                return Err("session store");
+            }
+            Ok(snapshot)
         });
         Some(Arc::new(Self {
             origin,
@@ -105,15 +118,26 @@ impl PanelShellSubmission {
         }))
     }
 
-    pub(crate) fn admit<T>(&self, apply: impl FnOnce() -> T) -> Option<T> {
-        let snapshot = self.snapshot.as_ref()?;
-        let _session = snapshot.session.try_pin_for_panel(self.origin.user_id())?;
-        snapshot.policy.with_current(|| {
-            let _agent = self.agents.try_shell_agent_guard(&self.agent).ok()?;
-            let account = self.origin.try_effect_guard().ok()?;
-            account.role_at_effect()?;
-            Some(apply())
-        })
+    pub(crate) fn admit<T>(&self, apply: impl FnOnce() -> T) -> Result<T, &'static str> {
+        let snapshot = self.snapshot.as_ref().map_err(|stage| *stage)?;
+        let _session = snapshot
+            .session
+            .try_pin_for_panel(self.origin.user_id())
+            .ok_or("session or membership")?;
+        let _policy = snapshot.policy.pin().ok_or("policy")?;
+        let _agent = self
+            .agents
+            .try_shell_agent_guard(&self.agent)
+            .map_err(|_| "agent")?;
+        let account = self
+            .origin
+            .try_effect_guard()
+            .map_err(|error| match error {
+                ShellEffectDenied::Busy => "account busy",
+                _ => "connection or account",
+            })?;
+        account.role_at_effect().ok_or("account expiry")?;
+        Ok(apply())
     }
 }
 
