@@ -42,6 +42,7 @@ pub struct ReleasedGitHubLogin {
 pub struct PendingGitHubReadback {
     operation: ReleasedProtectedOperation,
     saved_at: Instant,
+    grant_expiry: Option<DateTime<Utc>>,
 }
 
 pub struct VerifiedAccount {
@@ -110,6 +111,7 @@ impl ReleasedGitHubLogin {
         Ok(PendingGitHubReadback {
             operation: self.operation,
             saved_at: Instant::now(),
+            grant_expiry: grant.expires_at,
         })
     }
 }
@@ -130,6 +132,10 @@ impl PendingGitHubReadback {
             self.operation
                 .target
                 .verify_github_readback(private_status, readback, true)?;
+        proof.expires_at = proof.expires_at.into_iter().chain(self.grant_expiry).min();
+        if proof.expires_at.is_some_and(|expiry| expiry <= Utc::now()) {
+            return None;
+        }
         proof.protection = Some(self.operation.protection);
         Some(NativeProof::Account(proof))
     }
@@ -241,8 +247,7 @@ mod tests {
     use crate::shell_auth::HostBinding;
     use serde_json::json;
 
-    #[test]
-    fn github_recovery_requires_consistent_status_and_service_scopes() {
+    fn fixture() -> (NativeTarget, OperatorSession) {
         let label = |value| TargetLabel::new(value).unwrap();
         let binding = HostBinding::new("host", "operator")
             .unwrap()
@@ -259,6 +264,52 @@ mod tests {
                 profile_digest: [3; 32],
             },
         };
+        (target, operator)
+    }
+
+    #[test]
+    fn github_readback_cannot_extend_the_saved_grant() {
+        let (target, operator) = fixture();
+        let current = |action: &mut dyn FnMut() -> bool| action();
+        let login = crate::shell_auth::proof_tests::released(&target, &operator)
+            .begin_github(DEVICE_URL, &[2; 32], &[3; 32], current, |_| true)
+            .unwrap();
+        let expires = Utc::now() + chrono::Duration::seconds(30);
+        let initial = GitHubGrantReadback {
+            host: "github.com",
+            login: "alice",
+            scopes: &["read:org"],
+            expires_at: Some(expires),
+            observed_at: Instant::now(),
+        };
+        let saved = login.save(&initial, current, |_| true).unwrap();
+        let status = json!({"hosts": {"github.com": [{
+            "state": "success", "active": true, "host": "github.com", "login": "alice",
+            "tokenSource": "keyring", "scopes": "read:org", "gitProtocol": "https"
+        }]}});
+        let readback = GitHubReadback {
+            operator: &operator,
+            store_observed_at: Instant::now(),
+            service: GitHubGrantReadback {
+                observed_at: Instant::now(),
+                expires_at: None,
+                ..initial
+            },
+            executable_digest: [2; 32],
+            protected_profile: Some([3; 32]),
+            plaintext_fallback: false,
+        };
+        let Some(NativeProof::Account(proof)) =
+            saved.verify(&serde_json::to_vec(&status).unwrap(), &readback)
+        else {
+            panic!("valid readback rejected")
+        };
+        assert_eq!(proof.expires_at, Some(expires));
+    }
+
+    #[test]
+    fn github_recovery_requires_consistent_status_and_service_scopes() {
+        let (target, operator) = fixture();
         let expires = Utc::now() + chrono::Duration::seconds(30);
         let accepts = |status_scopes, service_scopes| {
             let status = json!({"hosts": {"github.com": [{

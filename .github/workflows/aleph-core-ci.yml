@@ -336,6 +336,7 @@ jobs:
             shell_auth::enrollment::wire::tests::enrollment_launch_sends_no_nonce_to_a_live_unverified_child \
             shell_auth::identity::release::tests::shell_auth_installed_release_refuses_the_uninstalled_test_process \
             shell_auth::install::tests::install_rejects_drift_before_consent_or_after_release \
+            shell_auth::github::tests::github_readback_cannot_extend_the_saved_grant \
             shell_auth::proof_tests::github_login_opens_only_the_official_url_and_requires_guarded_storage_and_fresh_readback \
             shell_auth::proof_tests::unlock_requires_current_session_and_fresh_protected_key_use
           cargo test --locked -p aleph-sandbox-provider-ipc -p aleph-sandbox-provider -p aleph-feishu-provider-ipc | tee "$RUNNER_TEMP/shell-ipc.log"
