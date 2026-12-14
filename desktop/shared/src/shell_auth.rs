@@ -450,3 +450,6 @@ mod proof_tests;
 #[cfg(test)]
 #[path = "shell_auth/tests.rs"]
 mod tests;
+
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+pub mod native;
