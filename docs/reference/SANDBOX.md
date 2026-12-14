@@ -88,9 +88,9 @@ optional extension to the current protocol.
 启动器已分配至 Job Object，目标 token 档位仍未知。关闭准入会撤下快照，查询不会启动 provider。
 Core 要求协议 5，在准入前拒绝旧版 Provider。原生观测仍是当前协议的可选扩展。
 
-对于固定 Git 作业，Core 在审批前相对工作区目录打开 `.git` 并检查对象格式。Provider 复核仓库身份后把同一目录句柄交给隔离进程。Core 只有收到全零对象查询对应的 `missing` 才发布首个问题。收到有效终态或当前代次的清理确认后才能释放作业名额，意外断连本身无法证明已回收。
+对于固定 Git 作业，Core 在审批前相对工作区目录打开 `.git` 并检查对象格式。Provider 复核仓库身份后把同一目录句柄交给隔离进程。只有全零对象查询返回 `missing` 后才能发布首个问题。收到有效终态或当前代次的清理确认后才能释放作业名额，意外断连本身无法证明已回收。
 
-For a fixed Git job, Core opens the repository relative to the workspace before approval and checks the object format. The provider verifies the repository identity and passes that directory handle to the sandbox. Core waits for the null object probe to return `missing` before advertising input. Only a validated terminal event or a cleanup receipt for that generation releases the slot. An unexplained disconnect leaves it reserved.
+For a fixed Git job, Core opens the repository relative to the workspace before approval and checks the object format. The provider verifies the repository identity and passes that directory handle to the sandbox. The null object probe must return `missing` before input is advertised. Only a validated terminal event or a cleanup receipt for that generation releases the slot. An unexplained disconnect leaves it reserved.
 
 ## Shell safety / Shell 安全
 
@@ -128,6 +128,32 @@ PII policy needs the complete stream, live text can remain pending until exit.
 内创建新文件，拒绝链接和已有目标，在任务结束时写入过滤后的输出。其他平台的显式日志返回
 不支持错误。`bash read` 可扣留上下文尚不完整的内容。PII 策略需要完整输出流时，实时文本
 可能会等任务结束后再发布。
+
+**交互终端的可用条件 / Interactive terminal availability**
+
+[Provider 握手](../../crates/aleph-sandbox-provider/src/session.rs)只在 Linux 或 macOS 开启 `debug_assertions`、协商了观测扩展且能打开 PTY 时发布 `GitObjectType`。Core 只读取已准入的活跃连接。冷启动时查询工具定义不会启动 Provider。关闭沙箱、常规发行构建和 Windows 均不提供此终端。原有 `stdin_profile` 各自判断可用性。
+
+The [Provider handshake](../../crates/aleph-sandbox-provider/src/session.rs) offers `GitObjectType` only on Linux or macOS with debug assertions, negotiated observations and a successful PTY probe. Schema discovery consults an admitted live connection and never starts a cold Provider. A disabled sandbox, regular release builds and Windows omit this terminal. Existing `stdin_profile` modes have separate eligibility checks.
+
+[终端驱动](../../crates/aleph-sandbox-provider/src/session/terminal.rs)独占输入，按作业和当前状态校验每帧。Core 在提交和发布时复核权限，只把已解析的 Git 结果写入作业输出。退出和输出清理分开记录。取消或丢失读取端可能留下不完整输出。请分别核对作业状态和 `read` 返回的范围，不能从空输出推断成功。
+
+The [terminal driver](../../crates/aleph-sandbox-provider/src/session/terminal.rs) owns the writer and validates each frame against the job and current state. Core rechecks authority at submission and publication. Only parsed Git results enter job output. Process exit and output drainage are separate. Cancellation or reader loss can leave incomplete output. Check job status and `read` ranges separately. Empty output alone cannot establish success. See [the input contract](TOOL_SYSTEM.md#code-execution).
+
+**Windows 命令执行 / Windows command execution**
+
+默认 [Shell 解析器](../../src/utils/shell.rs)依次查找 PowerShell 7、Windows PowerShell 和 `cmd.exe`，检查 PATH 与标准安装路径，跳过 WindowsApps 别名。包装后超过 8 KiB 的 PowerShell 脚本按指定字节数读取 UTF-8 前缀，短读失败。该管道用于传递脚本，不提供交互终端。
+
+The default [Shell resolver](../../src/utils/shell.rs) checks PATH and standard install locations for PowerShell 7, Windows PowerShell and then `cmd.exe`, skipping WindowsApps aliases. For a wrapped PowerShell script over 8 KiB, the reader consumes an exact UTF-8 byte count and rejects a short read. This script transport provides no interactive terminal.
+
+**复现 / Reproduction**
+
+从仓库根目录运行。把 `BASE_SERVER` 和 `CANDIDATE_SERVER` 设为各自带配套 Sandbox Provider 的已安装服务端路径，`NEW_DIR` 设为新的输出目录。仅在两侧都支持 Git 输入的 Linux 或 macOS 环境追加 `--measure-input`。 / Set `BASE_SERVER` and `CANDIDATE_SERVER` to installed server paths with their matching Sandbox Providers. Set `NEW_DIR` to a fresh output directory and run from the repository root. Add `--measure-input` only on Linux or macOS when both installations support Git input.
+
+```sh
+python qa/sandbox/shell_interaction.py compare --base "$BASE_SERVER" --candidate "$CANDIDATE_SERVER" --out "$NEW_DIR" --warmups 5 --count 30
+```
+
+此命令比较 Gateway 工作负载。它不能证明桌面 IPC 可用、交互适配器已发布或系统授权已完成。 / This compares Gateway workloads. It provides no evidence of Desktop IPC availability, interactive adapter negotiation or completed OS consent.
 
 See [approved credential and SSH operations](SECURITY.md#shell-credential-and-ssh-access--shell-凭据与-ssh-访问).
 
@@ -203,7 +229,7 @@ Each `SessionWorkspace` carries:
 
 取消在启动前阻止 spawn。启动后，普通命令的原生驱动确认直接子进程退出。人工 PTY 和浏览器伴随进程各有独立的生命周期契约。
 
-受控 JSONL 只在符合条件的 Linux 配对 Gateway turn 中开放。WorkspaceSandbox 复用已挂载的 CommandPolicy 和 SecurityKernel，用固定启动文本加完整的已接受前缀和候选帧做等价检查；预算不足时拒绝。Bubblewrap 启动固定系统 jq，使用只读工作区、隔离网络、有上限的私有临时空间和启用 CPU、内存、PID 控制器的可委派 cgroup。首次 EOF 和每次写入均需单次操作员审批，提交时与实时撤权共同排序。 / The eligible Linux paired Gateway route runs the mounted text policies over the fixed launch and the full accepted prefix plus candidate frame. Bubblewrap runs the system jq using a read-only workspace, an isolated network, bounded private scratch and an actively verified delegated cgroup. Each write and the first EOF require one-time operator approval followed by reauthorization at delivery. See [the wire contract](TOOL_SYSTEM.md#code-execution).
+受控 JSONL 只在符合条件的 Linux Panel 会话中开放。WorkspaceSandbox 复用已挂载的 CommandPolicy 和 SecurityKernel，用固定启动文本加完整的已接受前缀和候选帧做等价检查；预算不足时拒绝。Bubblewrap 启动固定系统 jq，使用只读工作区、隔离网络、有上限的私有临时空间和启用 CPU、内存、PID 控制器的可委派 cgroup。首次 EOF 和每次写入均需单次操作员审批，提交时与实时撤权共同排序。 / The eligible Linux Panel route runs the mounted text policies over the fixed launch and the full accepted prefix plus candidate frame. Bubblewrap runs the system jq using a read-only workspace, an isolated network, bounded private scratch and an actively verified delegated cgroup. Each write and the first EOF require one-time operator approval followed by reauthorization at delivery. See [the wire contract](TOOL_SYSTEM.md#code-execution).
 
 **Worktree lifetime / 工作树寿命。** Team selects its source from the authorized
 project, not the daemon cwd. A project bound to a Git subdirectory must be

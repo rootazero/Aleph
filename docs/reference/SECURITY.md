@@ -221,9 +221,20 @@ output masking) is a separate subsystem — see **Exec Kernel** below.
 
 ## Exec Tier (Plan / Ask / Auto / Full)
 
-Shell 沿用全局、Agent、Channel 三层权限。受控输入另外检查原连接、账户、会话、工作区与能力代次。无法在提交时复核通道权限时，不发布该入口。系统同意不能覆盖 Core 的拒绝。
+**入口策略 / Ingress policy**
 
-Shell follows the Global, Agent and Channel policy merge. Controlled input also checks the original connection, account, session, workspace and capability generation. The route stays hidden when channel authority cannot be revalidated at commit. Native consent cannot override a Core denial.
+Core 从活跃连接核验桌面所有者或配对设备，先合并全局与 Agent 工具权限，再应用对应的可选入口策略。缺项继承前两层。消息通道仍使用自己的入站回执。回环地址、聊天标签和请求字段不能指定入口。Panel 的「桌面 IPC」和「已配对 Web」显示策略来源与已保存的合并值，实际执行还受当前会话档位和角色上限约束。
+
+Core verifies the desktop owner or paired device on the live connection. It merges Global and Agent tool permissions before applying the matching optional entry. An absent entry preserves that result. Message channels use their own ingress receipts. Loopback, chat labels and request fields cannot select a policy. The Desktop IPC and Paired Web views show the source and saved policy before session tier and role limits.
+
+以下配置仅在配对 Web 入口增加 Bash 拒绝规则。 / This example adds a Bash denial only on paired Web.
+
+```toml
+[policies.panel_ingress.gateway_panel.overrides]
+bash = "deny"
+```
+
+桌面入口使用 `policies.panel_ingress.desktop_ipc`。受控输入还需复核原连接、账户、会话、Agent 实例、工作区和 Provider 代次。切换入口或重连不能继承写入权。 / Desktop uses `policies.panel_ingress.desktop_ipc`. Controlled input revalidates the connection, account, session, Agent instance, workspace and Provider generation. Write authority cannot transfer across an ingress change or reconnect. See [连接来源 / Connection origin](../../src/gateway/server/connection/dispatch.rs) and [权限合并 / Policy merge](../../src/gateway/execution_engine/turn_permissions.rs).
 
 **账户与通道授权 / Account and channel authority**
 
@@ -241,23 +252,34 @@ The Core store (schema 22) binds an installation key, requester and purpose to o
 precedence composition point), `src/tools/scoped/` (enforcement),
 `src/gateway/execution_engine/turn_permissions.rs` (per-turn resolution).
 
-The exec tier is the user-facing control for execution approvals. Core merges
-the Global, Agent, and Channel tool-name policies. The typed
-`permission_decision` applies the Plan floor, an exact or glob entry, and
-finally the configured default tightened by the tier. `effective_permission`
-returns the action alone. Scoped enforcement uses the same result to explain
-an approval or denial. A configured default of Ask is reported as policy.
+**Bash 升级说明 / Bash migration**
 
-执行档位在 Global、Agent、Channel 已合并的工具名策略上生效。Core 先执行
-Plan 硬拒绝，再查显式条目，最后让档位收紧默认值。调用门禁和审批说明复用同一
-裁决。配置的默认 Ask 说明来自策略。
+旧版在 `Ask` 档下允许显式 `bash = "allow"` 跳过档位询问。现在精确名或 glob 命中的 Bash 允许都会被收紧为 `Ask`。Shell 启动所需的单次批准不能由斜杠预授权或会话记忆替代。拒绝优先。其他工具仍沿用精确名、glob 和默认值的合并规则，具体操作还会单独检查。
+
+Previously an explicit Bash allow could override `Ask`. Both exact and glob allows for `bash` now resolve to `Ask` in this tier. Slash pregrants and remembered grants cannot supply the one-use consent required to launch. A denial wins. Other tool names retain the existing exact, glob and default rules. Core also checks the requested effect.
+
+[斜杠快捷路径](../../src/gateway/execution_engine/slash_command.rs)不能自行发起审批。工具名裁决要求询问时，调用退回完整执行循环重新裁决。`tools.invoke` 默认拒绝 Bash 直调。 / The [slash shortcut](../../src/gateway/execution_engine/slash_command.rs) has no approval transport. A tool-name decision of `Ask` sends the call back to the full execution loop for evaluation. Direct Bash calls through `tools.invoke` are [denied by default](../../src/security/dangerous_tools.rs).
+
+下表列出其他策略允许时的 Shell 单次审批要求。命令硬拒绝、工具确认和本机系统授权独立生效。 / These are Shell approval requirements when other policy permits the operation. Command denials, tool confirmations and local OS consent remain independent.
+
+| 操作 / Effect | Plan | Ask | Auto | Full |
+|---|---|---|---|---|
+| 普通启动、模型请求中断或取消 / Ordinary launch, model interrupt or cancellation | 拒绝 / Deny | 逐次 / Once | 无额外询问 / No extra prompt | 无额外询问 / No extra prompt |
+| 交互终端启动 / Interactive terminal launch | 拒绝 / Deny | 逐次 / Once | 逐次 / Once | 无额外询问 / No extra prompt |
+| 每次非空写入、首次受支持的 EOF、本机动作 / Nonempty write, first supported EOF, native action | 拒绝 / Deny | 逐次 / Once | 逐次 / Once | 逐次 / Once |
+
+已授权的空输入观察不写入，也不触发写入审批。`Plan` 仍可在工具层直接拒绝 Bash，不保证能观察原作业。交互终端不支持半关闭，EOF 规则仅适用于支持关闭输入的通道。详见[参数约定](TOOL_SYSTEM.md#code-execution)。
+
+An authorized empty poll sends no bytes and needs no write approval. The `Plan` tool floor can deny Bash itself, so visibility of an existing job is conditional. Interactive terminals have no half-close. The EOF rule applies only to routes supporting an explicit input close. See [the effect rules](../../src/config/types/policies/exec_tier.rs).
+
+**通用档位 / General tiers**
 
 | Tier | What it asks about | Notes |
 |------|--------------------|-------|
 | `Plan` *(session only)* | nothing — it **refuses** | read-only planning. Every non-idempotent tool is denied outright, not carded: an approval per mutating call turns "hold everything until the plan is reviewed" into "review the plan one edit at a time". Three carve-outs, each circular without it: `ask_user`, `scratchpad` (the plan file **and** the handoff), `subagent` (a child runs on the parent's own gated service). See **Plan → build handoff** below |
-| `Ask` | every mutating / side-effecting tool | read-only tools stay allowed, so the model can still investigate |
-| `Auto` *(default)* | the irreversible tail only | `*_delete`, `vault_*`, `team_disband`, an MCP server's `destructiveHint`, and `file_ops` `delete` / `move` (argument-level) |
-| `Full` | No additional tier prompt | The command floor, tool confirmation and gate-changing `self_config` argument checks remain. Only an exact tool override can exempt the last check. |
+| `Ask` | 默认询问有副作用的工具 / Mutating tools by default | 只读工具仍受权限约束 / Read-only tools remain subject to policy |
+| `Auto` *(default)* | 破坏性操作和上表所列 Shell 操作 / Destructive actions and the Shell effects above | `*_delete`, `vault_*`, `team_disband`, an MCP server's `destructiveHint`, and `file_ops` `delete` / `move` (argument-level) |
+| `Full` | 启动不另问，保留逐次审批 / No extra launch prompt, one-use checks remain | The command floor, tool confirmation and gate-changing `self_config` argument checks remain. Only an exact tool override can exempt the last check. |
 
 `Plan` is strictest, so it composes through `most_restrictive` as the floor of
 the lattice: the channel clamp and the non-operator ceiling both leave it alone.
@@ -272,26 +294,26 @@ composer control and typing `/tier`. `/tier <id>` picks a value and
 carries the choice. Persisted conversations use `sessions.patch` and read back
 Core updates. TUI `/tier` uses the same stored key and refreshes it on session
 updates. A saved change takes effect when the next turn resolves permissions.
-An already running turn retains the tier it resolved at startup.
+An already running turn retains its initial tier. Controlled Shell operations also recheck live permissions before committing, so a stricter policy can still block a pending operation.
 
 Panel 选择器与 `/tier` 共用一份档位状态。裸 `/tier` 打开选择器，`/tier <id>`
 选择档位，`/tier default` 清除会话覆盖。已有会话从 Core 确认和读回，Panel
 草稿通过首条消息提交。TUI 使用同一存储字段，并在会话更新后读回。新档位从下一轮
-生效。 [会话档位验收 / Session tier verification](../superpowers/runs/2026-12-12-agent-execution-permissions.md)
+生效。进行中的轮次保留原档位，受控 Shell 操作提交前还会复核实时权限，收紧策略可阻止待提交的操作。 [会话档位验收 / Session tier verification](../superpowers/runs/2026-12-12-agent-execution-permissions.md)
 
 The tier's argument gate skips an operator-configured exact tool entry.
 Matching glob entries and skill pregrants retain that gate. Tool-declared
-confirmation and command restrictions have their own enforcement.
+confirmation, one-use Shell approval and command restrictions have their own enforcement.
 
 配置的精确工具名条目可以跳过档位参数闸。glob 命中和技能预授权仍保留该闸。
-工具声明的确认与命令限制分别执行。
+工具声明的确认、Shell 单次审批与命令限制分别执行。
 
 ### The lattice (who wins)
 
 ```
 a tier verdict of Deny — today `Plan`     (rung 0: a floor, nothing outranks it)
         ↓  (the tier said Ask, or had nothing to say)
-explicit [policies.tool_permissions] entry   (exact name > glob)
+explicit tool entry (exact name > glob, Bash allow under Ask becomes Ask)
         ↓  (nothing named this tool)
 configured `default`   TIGHTENED BY   the tier's verdict
         ↓  (restrictive_min — the tier can only raise, never widen)
@@ -302,27 +324,13 @@ tool-declared confirmation gate              (CONFIRMATION_REQUIRED_TOOLS + MCP 
 [sandbox.command_policy] hardline floor      (no tier can lower it — not even Full)
 ```
 
-⚠️ **Rung 0 exists because a floor an entry can outrank is a default.** `Ask` /
-`Auto` / `Full` only ever raise a tool to *ask*, so an operator who named the
-tool has answered the very question the tier was about to pose — for those three
-"more specific wins" is right, and they are byte-identical to before rung 0
-existed. `Plan` poses no question: its promise, restated to the model every turn,
-is that nothing runs. Under "more specific wins", one `"bash" = "allow"` written
-months earlier for an unrelated reason would retract that promise silently, and
-only on installs whose operator configured tool permissions at all — the ones
-with the most to lose. Rung 0 is keyed on the **verdict** (`rule_for` answering
-`Deny`), not on `ExecTier::Plan`: `rule_for`'s contract is that a tier yields at
-most `Ask`, so a future refusing tier inherits the floor without a name table.
-It fires only on the tier's *own* `Deny`, never on a composed one, so
-`default = "deny"` is still a baseline an explicit `allow` outranks, and the
-`Plan` carve-outs plus every idempotent tool fall straight through to rung 1 —
-an operator's explicit `deny` on `ctx_search` still denies while planning.
-This deliberately **inverts** the tier's shipped behaviour, whose test
-An earlier regression test asserted the opposite; the
-three replacement tests in `exec_tier.rs` pin the scope of the inversion.
+A tier denial always wins. Otherwise `permission_decision` checks explicit entries first, with the Bash exception under `Ask` described above. Only when no entry matches does it tighten the configured default. A configured default of `deny` can still admit a specific exception. The separate effect check can require one-use approval even when the tool-name decision allows the call.
 
-⚠️ **`Full` means "the tier gates nothing", not "nothing is gated."** The
-tool confirmation row is easy to miss because it is not part of
+档位拒绝优先。其余情况先查显式条目，Bash 在 `Ask` 档适用上方例外。没有匹配项时才用档位收紧默认值。默认拒绝仍可配置具体例外。工具名获准后，操作本身仍可能需要单次审批。
+
+**Full 下的独立检查 / Independent checks under Full**
+
+The tool confirmation row is easy to miss because it is not part of
 `effective_permission`'s lattice at all: `ScopedToolService::check_confirmation_gate`
 consults `requires_confirmation(name)` **independently of the tier and of any
 explicit `allow`**. So `vault_store` / `agent_delete` / `team_disband` /
@@ -872,7 +880,7 @@ told different stories about the same gate.
 | `tool_declared` | `LoopTool::requires_confirmation` (`CONFIRMATION_REQUIRED_TOOLS` / MCP `destructiveHint`) | **nothing** — this survives every tier, `full` included, and an explicit `allow` |
 | `destructive_arguments` | `ExecTier::asks_for_arguments` on *this call*'s args | name the tool exactly in `overrides` |
 | `policy_ask` | an explicit `[policies.tool_permissions]` entry, quoted verbatim (exact name or the glob that matched) | edit that entry |
-| `tier_raised` | nobody named the tool; the tier read its declared metadata | change the tier |
+| `tier_raised` | tier tightening or one-use Shell approval, including an explicit Bash allow under Ask | check the effect rules above before changing the tier |
 | `policy_deny` | the merged policy denies (refuses rather than asks); quotes the entry, or `default` | edit that entry |
 
 Order is chosen by one criterion: **a reason must never mislead the reader about
