@@ -115,7 +115,13 @@ impl NativeEnrollmentSelection {
             .collect()
     }
 
-    fn take(&self) -> Option<impl FnOnce() -> Result<NonZeroU64, IdentityError> + Send + 'static> {
+    fn take(
+        &self,
+        visible: bool,
+    ) -> Option<impl FnOnce() -> Result<NonZeroU64, IdentityError> + Send + 'static> {
+        if !self.can_report(visible) {
+            return None;
+        }
         let permit = self.permit.lock().ok()?.take().filter(Permit::is_current)?;
         let intent = self.intent.clone();
         Some(move || permit.run(intent))
@@ -219,7 +225,7 @@ impl NativeEnrollmentSelection {
         }
         let selection = self.clone();
         Some(self.review.item(move || {
-            let Some(permit) = selection.take() else {
+            let Some(permit) = selection.take(visible()) else {
                 refresh();
                 return;
             };
