@@ -82,6 +82,19 @@ class PairedMeasurements(unittest.TestCase):
         self.assertEqual(outside['unlinked'], 'outside')
         self.assertEqual(linked['request'], 'b')
 
+    def test_prefix_setup_avoids_whole_seconds_before_sending(self):
+        from run import wait_prefix_window
+        from unittest.mock import patch
+        for phase, expected in [(0, .05), (49, .001), (50, None), (799, None),
+                                (800, .25), (999, .051)]:
+            with self.subTest(phase=phase), patch('run.time.time_ns', return_value=(2000+phase)*10**6), \
+                    patch('run.time.sleep') as sleep:
+                wait_prefix_window()
+                if expected is None:
+                    sleep.assert_not_called()
+                else:
+                    sleep.assert_called_once_with(expected)
+
     def test_matched_prefix_checks_identity_and_bytes(self):
         from run import matched_prefix, sample_input
         key = 'agent:main:pre0000'
@@ -95,6 +108,10 @@ class PairedMeasurements(unittest.TestCase):
                     dict(role='tool', content=body, timestamp=stamp, tool_call=call),
                     dict(role='assistant', content=answer, timestamp=stamp, run_id=call['run_id'], source_seq=22)]
         self.assertEqual(matched_prefix(messages, key)['bytes'], 970)
+        # Chrono omits the fractional part for whole-second timestamps.
+        shortened = [m | dict(timestamp=stamp.replace('.024', '')) for m in messages[:2]] + messages[2:]
+        with self.assertRaisesRegex(ValueError, 'Prefix size drift: 962'):
+            matched_prefix(shortened, key)
         for bad in (messages[:3], messages[::-1], messages[:3]+[messages[3] | dict(source_seq=1)],
                     messages[:3]+[messages[3] | dict(run_id='slash-'+'c'*36)]):
             with self.assertRaises(ValueError):
