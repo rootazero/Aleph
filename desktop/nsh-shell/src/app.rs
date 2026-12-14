@@ -7,6 +7,7 @@ use crate::deep_link::{deep_link_action, DeepLink};
 #[cfg(feature = "embedded-core")]
 use crate::local_service::{LocalService, ServerPhase};
 use crate::shell_host::HostSettings;
+use crate::update::offer::{Notice, Offers};
 use crate::update::{self, InstallStep, Updater};
 use crate::{autostart, credentials, launch, menu, panel_bridge};
 use aleph_client::ConnectionTarget;
@@ -31,7 +32,9 @@ use nsh_core::prelude::{
 #[cfg(feature = "embedded-core")]
 use nsh_core::prelude::{when, Interactive};
 use nsh_updater::Available;
-use std::cell::{Cell, RefCell};
+#[cfg(feature = "tsx-panel")]
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::io::Write;
 use std::rc::Rc;
 use std::sync::Mutex;
@@ -364,9 +367,10 @@ fn listen_for_intents(show: impl Fn() + 'static, updates: Option<Updates>) {
                     if press == panel_bridge::CHAT_NOTIFICATION {
                         show();
                         panel_bridge::open_chat_in_current_panel();
-                    } else if press == update::NOTIFICATION {
-                        if let Some(updates) = &updates {
-                            updates.install();
+                    } else if let Some(updates) = &updates {
+                        let revision = updates.offers.borrow().notification_revision(&press);
+                        if let Some(revision) = revision {
+                            updates.install(revision);
                         }
                     }
                     next_press = next_notification_press();
@@ -383,18 +387,46 @@ fn listen_for_intents(show: impl Fn() + 'static, updates: Option<Updates>) {
 struct Updates {
     updater: Updater,
     switch: Switch,
-    /// The version the last notification offered.
-    offered: Rc<RefCell<Option<Available>>>,
-    installing: Rc<Cell<bool>>,
+    offers: Rc<RefCell<Offers>>,
+    #[cfg(feature = "tsx-panel")]
+    status: tokio::sync::watch::Sender<serde_json::Value>,
 }
 
 impl Updates {
     fn new(updater: Updater, switch: Switch) -> Self {
-        Self {
+        #[cfg(feature = "tsx-panel")]
+        let (bridge, status, mut requests) = crate::panel_host::UpdateBridge::channel();
+        let updates = Self {
             updater,
             switch,
-            offered: Rc::default(),
-            installing: Rc::default(),
+            offers: Rc::default(),
+            #[cfg(feature = "tsx-panel")]
+            status,
+        };
+        #[cfg(feature = "tsx-panel")]
+        {
+            crate::panel_surface::install_update_bridge(bridge);
+            let window = updates.clone();
+            spawn(async move {
+                while let Some(request) = requests.recv().await {
+                    request.apply(|revision| {
+                        window
+                            .install(revision)
+                            .then(|| window.status.borrow().clone())
+                    });
+                }
+            });
+        }
+        updates
+    }
+
+    fn publish(&self) {
+        #[cfg(feature = "tsx-panel")]
+        {
+            let status = self.offers.borrow().status();
+            if *self.status.borrow() != status {
+                self.status.send_replace(status);
+            }
         }
     }
 
@@ -420,61 +452,51 @@ impl Updates {
     }
 
     async fn run_check(&self, asked: bool) {
+        if !self.offers.borrow_mut().begin_check(asked) {
+            return;
+        }
         let updater = self.updater.clone();
         let result = background(async move { updater.check().await })
             .await
             .unwrap_or_else(|_| Err("the update check stopped".into()));
-        match result {
-            Ok(Some(available)) => {
-                let repeated = self
-                    .offered
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|offered| offered.version == available.version);
-                if asked || !repeated {
-                    notify(
-                        update::NOTIFICATION,
-                        format!("Aleph {} 可以更新", available.version),
-                        "点按此通知以安装并重新启动 Aleph。".into(),
-                    );
-                }
-                *self.offered.borrow_mut() = Some(available);
+        if let Err(error) = &result {
+            eprintln!("update check failed: {error}");
+        }
+        let notice = self.offers.borrow_mut().checked(result);
+        self.publish();
+        match notice {
+            Some(Notice::Offer { id, version }) => notify(
+                &id,
+                format!("Aleph {version} 可以更新"),
+                "点按此通知以安装并重新启动 Aleph。".into(),
+            ),
+            Some(Notice::Current) => notify(
+                update::NOTIFICATION,
+                "Aleph 已是最新版本".into(),
+                format!("当前版本 {}。", self.updater.version()),
+            ),
+            Some(Notice::Error(error)) => {
+                notify(update::NOTIFICATION, "检查更新失败".into(), error)
             }
-            Ok(None) => {
-                if asked {
-                    notify(
-                        update::NOTIFICATION,
-                        "Aleph 已是最新版本".into(),
-                        format!("当前版本 {}。", self.updater.version()),
-                    );
-                }
-            }
-            Err(error) => {
-                eprintln!("update check failed: {error}");
-                if asked {
-                    notify(update::NOTIFICATION, "检查更新失败".into(), error);
-                }
-            }
+            None => {}
         }
     }
 
-    /// Installs the version offered last, then restarts. Pressing the
-    /// notification again while it runs does nothing.
-    fn install(&self) {
-        let Some(available) = self.offered.borrow().clone() else {
-            return;
+    fn install(&self, revision: u32) -> bool {
+        let Some(available) = self.offers.borrow_mut().begin_install(revision) else {
+            return false;
         };
-        if self.installing.replace(true) {
-            return;
-        }
+        self.publish();
         let updates = self.clone();
         spawn(async move {
             if let Err(error) = updates.run_install(available).await {
+                updates.offers.borrow_mut().failed();
+                updates.publish();
                 eprintln!("update failed: {error}");
                 notify(update::NOTIFICATION, "更新失败".into(), error);
             }
-            updates.installing.set(false);
         });
+        true
     }
 
     /// Downloads and verifies while the app and its server keep running;
