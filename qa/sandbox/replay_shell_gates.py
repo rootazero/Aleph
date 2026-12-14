@@ -19,7 +19,7 @@ def gates():
     commands = re.findall(r'^\s*require_shell_tests "\$RUNNER_TEMP/([\w.-]+)" (.*)$',
                           calls.replace('\\\n', ' '), re.MULTILINE)
     output = {name: args.split() for name, args in commands}
-    if list(output) != ['core.log', 'desktop-shell.log', 'shell-ipc.log']:
+    if list(output) != ['core.log', 'client.log', 'desktop-shell.log', 'shell-ipc.log']:
         raise ValueError('unexpected Shell gate layout')
     for names in output.values():
         if not names or len(names) != len(set(names)) or not all(re.fullmatch(r'[a-z0-9_:]+', n) for n in names):
@@ -85,6 +85,7 @@ def replay(function, names, log):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--core', type=Path)
+    parser.add_argument('--client', type=Path)
     parser.add_argument('--desktop', type=Path)
     parser.add_argument('--ipc', type=Path)
     parser.add_argument('--nsh', type=Path)
@@ -93,7 +94,8 @@ if __name__ == '__main__':
     if not any(vars(options).values()):
         parser.error('supply at least one log')
     function, groups = gates()
-    for group, filename in [('core', 'core.log'), ('desktop', 'desktop-shell.log'),
+    for group, filename in [('core', 'core.log'), ('client', 'client.log'),
+                            ('desktop', 'desktop-shell.log'),
                             ('ipc', 'shell-ipc.log'), ('nsh', 'nsh.log'), ('bins', 'bins.log')]:
         if path := getattr(options, group):
             replay(function, groups[filename], path)

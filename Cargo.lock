@@ -249,6 +249,7 @@ dependencies = [
  "dirs 7.0.0",
  "futures-util",
  "keyring",
+ "keyring-core",
  "libc",
  "native-tls",
  "serde",
@@ -261,6 +262,7 @@ dependencies = [
  "tracing",
  "url",
  "windows-sys 0.61.2",
+ "zbus-secret-service-keyring-store",
 ]
 
 [[package]]
