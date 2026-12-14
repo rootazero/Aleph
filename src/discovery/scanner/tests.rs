@@ -523,10 +523,6 @@ fn test_discover_plugins_with_extra_project_dirs() {
     assert_eq!(plugins2.len(), 2);
 }
 
-/// Project plugin parents are scanned with the root they were handed, and
-/// the root survives onto every discovered plugin — a plugin found under
-/// `<root>/.aleph/plugins.local/` reports `<root>`, not its own directory
-/// and not the parent's.
 #[test]
 fn directory_layers_scan_only_supported_manifests_without_user_or_sibling_roots() {
     let tmp = TempDir::new().unwrap();
@@ -550,11 +546,26 @@ fn directory_layers_scan_only_supported_manifests_without_user_or_sibling_roots(
     }
     std::fs::create_dir_all(child.join(".agents/plugins/unrelated")).unwrap();
     #[cfg(unix)]
-    std::os::unix::fs::symlink(
-        root.join("sibling/.agent/plugins/hidden"),
-        child.join(".agents/plugins/link"),
-    )
-    .unwrap();
+    {
+        use std::os::unix::fs::symlink;
+        let foreign = root.join("sibling/.agent/plugins/hidden");
+        let plugins = child.join(".agents/plugins");
+        symlink(&foreign, plugins.join("link")).unwrap();
+        let direct = plugins.join("direct/.claude-plugin");
+        std::fs::create_dir_all(&direct).unwrap();
+        symlink(
+            foreign.join(".claude-plugin/plugin.toml"),
+            direct.join("plugin.toml"),
+        )
+        .unwrap();
+        let nested = plugins.join("mono/nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        symlink(
+            foreign.join(".claude-plugin"),
+            nested.join(".claude-plugin"),
+        )
+        .unwrap();
+    }
     let scanner = DirectoryScanner {
         aleph_home: home.join(".aleph"),
         claude_home: None,
@@ -578,6 +589,10 @@ fn directory_layers_scan_only_supported_manifests_without_user_or_sibling_roots(
     }
 }
 
+/// Project plugin parents are scanned with the root they were handed, and
+/// the root survives onto every discovered plugin — a plugin found under
+/// `<root>/.aleph/plugins.local/` reports `<root>`, not its own directory
+/// and not the parent's.
 #[test]
 fn project_plugin_parents_carry_their_root_onto_discovered_plugins() {
     let home = TempDir::new().unwrap();
