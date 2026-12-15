@@ -403,6 +403,14 @@ fn migrate_scope(conn: &Connection) -> crate::error::Result<()> {
         )
         .map_err(db_err)?;
     }
+    // Local database operators can diagnose migration gaps without disclosing rows to sessions.
+    tx.execute_batch(
+        "CREATE VIEW IF NOT EXISTS coord_scope_diagnostics AS
+            SELECT (SELECT count(*) FROM coord_tasks WHERE team_id IS NULL AND scope_root IS NULL)
+                AS unattributed_tasks,
+                (SELECT count(*) FROM coord_quarantined_edges) AS quarantined_edges;",
+    )
+    .map_err(db_err)?;
     tx.commit().map_err(db_err)
 }
 
