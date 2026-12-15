@@ -61,6 +61,20 @@ fn egress_decisions_expire_on_edit_and_denials_are_not_requeued() {
     .unwrap();
     assert!(s.approved_queries().is_empty());
 }
+#[test]
+fn only_the_authorized_resume_claims_a_new_run_once() {
+    let mut s = study();
+    assert!(s.resume_into("new", "/tmp", "owner", "wrong").is_err());
+    s.owner = "owner".into();
+    s.pause(false);
+    s.control(Action::Resume).unwrap();
+    let token = s.resume_message();
+    assert!(s.resume_into("new", "/wrong", "owner", &token).is_err());
+    assert!(s.resume_into("new", "/tmp", "other", &token).is_err());
+    s.resume_into("new", "/tmp", "owner", &token).unwrap();
+    assert_eq!(s.run_id, "new");
+    assert!(s.resume_into("again", "/tmp", "owner", &token).is_err());
+}
 fn study() -> Study {
     Study::new("session", "run", "brief", "/tmp", false)
 }
