@@ -105,17 +105,17 @@ async def start_study(local, message, *, settled):
     sent = await local('chat.send', {'message': message, 'stream': True, 'mode': 'research'})
     session = {'session_key': sent['session_key']}
     async with asyncio.timeout(30):
+        # Wait once for completion. Polling both history and study lists at 20 Hz
+        # exhausts the ordinary RPC budget before a five-tool turn finishes.
+        delay = .1
         while True:
-            studies = (await local('research.list', session))['items']
-            for study in studies:
-                if study['run_id'] != sent['run_id']:
-                    continue
-                assert study['session_key'] == sent['session_key']
-                if not settled:
-                    return study
-                if not (await local('chat.history', session))['active_run']:
-                    return await local('research.get', target(study))
-            await asyncio.sleep(.05)
+            if not settled or not (await local('chat.history', session))['active_run']:
+                for study in (await local('research.list', session))['items']:
+                    if study['run_id'] == sent['run_id']:
+                        assert study['session_key'] == sent['session_key']
+                        return await local('research.get', target(study))
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 1)
 
 
 def target(study):
@@ -132,8 +132,8 @@ class Changes:
         self.observed = {}
 
     def observe(self, frame):
-        if frame.get('method') == 'research.changed':
-            params = frame['params']
+        if frame.get('method') == 'event' and frame['params'].get('topic') == 'research.changed':
+            params = frame['params']['data']
             assert set(params) == {'session_key', 'study_id', 'revision'}, params
             assert isinstance(params['revision'], str) and params['revision'].isdecimal()
             self.events.append(params)
@@ -194,7 +194,7 @@ async def race(local, web, study, channels, order, receipt):
             while next_change not in channel.events:
                 assert await call('research.get', params) == committed
                 if next_change not in channel.events:
-                    await asyncio.sleep(.03)
+                    await asyncio.sleep(.4)
         observed = channel.observed[(study['study_id'], next_change['revision'])]
         assert await call('research.get', params) == committed
         return (time.monotonic() - observed) * 1000
