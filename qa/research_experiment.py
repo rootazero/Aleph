@@ -28,26 +28,37 @@ class ExperimentModel(dual.ResearchModel):
             snapshot = self.inspect(messages, 0)
             self.cwd = snapshot['cwd']
             self.question_id = snapshot['questions'][0]['id']
+            # Only the fixture's private workspace may receive generated inputs.
+            assert Path(self.cwd).resolve().is_relative_to((self.home.parent / 'workspaces').resolve()), self.cwd
+            self.scores = Path(self.cwd) / 'fixture-scores.txt'
+            with self.scores.open('x') as stream:
+                stream.write('10\n8\n')
+            tool, action = 'file_read', dict(path=str(self.scores), offset=1, limit=1)
+        elif index == 2:
+            tool, action = 'file_read', dict(path=str(self.scores), offset=2, limit=1)
+        elif index == 3:
             action = {'kind': 'experiment', 'plan': dict(
-                baseline='printf 10', candidate='printf 8', metric='score', direction='lower',
-                cwd=self.cwd, inputs=[], repetitions=1)}
+                baseline='head -n 1 fixture-scores.txt', candidate='tail -n 1 fixture-scores.txt',
+                metric='score', direction='lower', cwd=self.cwd, inputs=[str(self.scores)], repetitions=1)}
         elif not self.approved:
             return 'Please review the plan.'
-        elif index in (2, 3):
+        elif index in (4, 5):
             tool = 'bash'
-            action = {'cmd': 'printf 10' if index == 2 else 'printf 8', 'working_dir': self.cwd}
-        elif index == 4:
+            action = {'cmd': self.steps[3]['plan']['baseline' if index == 4 else 'candidate'],
+                      'working_dir': self.cwd}
+        elif index == 6:
             action = {'kind': 'inspect'}
-        elif index == 5:
-            snapshot = self.inspect(messages, 4)
+        elif index == 7:
+            snapshot = self.inspect(messages, 6)
             samples = snapshot['experiment']['samples']
             assert [s['value'] for s in samples] == [10, 8], samples
             assert all(s['exit_code'] == 0 and not s['simulated'] for s in samples)
-            [source] = snapshot['sources']
+            assert samples[0]['inputs'] == samples[1]['inputs'] == [dual.sha256(self.scores)]
+            [source] = [s for s in snapshot['sources'] if s['locator'].startswith('experiment:///')]
             assert source['locator'].startswith('experiment:///') and source['private']
             action = dict(kind='finding', classification='direct', question_id=self.question_id,
                           dependencies=[source['id']], text='The output decreased from 10 to 8.')
-        elif index == 6:
+        elif index == 8:
             action = {'kind': 'report', 'title': 'Measured fixture'}
         else:
             return 'Measurement complete.'
@@ -75,13 +86,18 @@ def run(binary, output):
     model = ExperimentModel({})
     install = partial(dual.gateway.install, tool_turn=model.tool_turn)
     with patch.object(dual.gateway, 'install', install), dual.dual.desktop_core(
-            binary, output, model.reply) as (rpc, *_):
-        start = rpc('chat.send', dict(message='Run a local experiment comparing two printf scores.', stream=True))
+            binary, output, model.reply) as (rpc, home, *_):
+        model.home = home
+        start = rpc('chat.send', dict(message='Run a local experiment comparing first and last file scores.', stream=True))
         session = {'session_key': start['session_key']}
         before = wait(rpc, session)
         assert before['mode_route']['mode'] == 'research' and not before.get('mode'), before
         [study] = rpc('research.list', session)['items']
         assert study['state'] == 'awaiting_approval' and study['budget']['experiments'] == 0
+        [first, second] = study['sources']
+        assert not first['superseded'] and not second['superseded']
+        assert first['file_version'] == second['file_version'] == dual.sha256(model.scores)
+        assert first['digest'] != second['digest']
         model.approved = True
         study = rpc('research.update', dual.command(study, 'approve', kind='confirm_experiment',
                                                      id=study['decisions'][0]['id'], approve=True))

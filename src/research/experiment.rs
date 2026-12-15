@@ -53,9 +53,11 @@ impl ExperimentPlan {
         Ok(())
     }
 
-    pub fn detail(&self) -> String {
+    pub fn detail(&self, versions: &[String], environment: &str) -> String {
         serde_json::json!({
             "plan": self,
+            "input_sha256": versions,
+            "environment": environment,
             "order": ["baseline", "candidate"],
             "max_study_commands": 2 * MAX_PAIRS,
             "max_study_duration_ms": MAX_DURATION_MS,
@@ -208,6 +210,10 @@ pub struct Sample {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Receipt {
+    #[serde(default)]
+    pub versions: Vec<String>,
+    #[serde(default)]
+    pub environment: String,
     pub plan: ExperimentPlan,
     pub samples: Vec<Sample>,
 }
@@ -215,15 +221,90 @@ pub struct Receipt {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Comparison {
+    Unverified,
     Baseline,
     Candidate,
     Tie,
 }
 
+// Recheck only previously authorized regular workspace files. Limit work while
+// holding the study transaction, including files that grow after the stat.
+pub(super) fn input_versions(plan: &ExperimentPlan) -> Result<Vec<String>, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    const INVALID: &str = "experiment input unavailable or outside the workspace";
+    let root = Path::new(&plan.cwd).canonicalize().map_err(|_| INVALID)?;
+    if plan.inputs.len() > 32 {
+        return Err("too many experiment inputs".into());
+    }
+    let mut remaining = 8_u64 * 1024 * 1024;
+    plan.inputs
+        .iter()
+        .map(|name| {
+            let path = Path::new(name);
+            if !path.starts_with(&root)
+                || !path.is_file()
+                || path.canonicalize().map_err(|_| INVALID)? != path
+                || !crate::builtin_tools::FileReadTool::can_read_saved_text(path, "")
+            {
+                return Err(INVALID.into());
+            }
+            let mut hash = Sha256::new();
+            let file = std::fs::File::open(path).map_err(|_| INVALID)?;
+            let mut buffer = [0; 16384];
+            let mut reader = file.take(remaining + 1);
+            loop {
+                let size = reader.read(&mut buffer).map_err(|_| INVALID)?;
+                if size == 0 {
+                    break;
+                }
+                remaining = remaining
+                    .checked_sub(size as u64)
+                    .ok_or("experiment inputs exceed 8 MiB")?;
+                hash.update(&buffer[..size]);
+            }
+            Ok(hex::encode(hash.finalize()))
+        })
+        .collect()
+}
+
+pub(super) fn environment() -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for key in [
+        "PATH",
+        "SHELL",
+        "LANG",
+        "LC_ALL",
+        "TZ",
+        "RAYON_NUM_THREADS",
+        "OMP_NUM_THREADS",
+    ] {
+        let value = std::env::var_os(key).unwrap_or_default();
+        hash.update(value.as_encoded_bytes());
+        hash.update([0]);
+    }
+    format!(
+        "{}-{}-{}",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        hex::encode(hash.finalize())
+    )
+}
+
 impl Receipt {
+    pub fn detail(&self) -> String {
+        self.plan.detail(&self.versions, &self.environment)
+    }
+    pub fn matches_inputs(&self) -> bool {
+        environment() == self.environment
+            && input_versions(&self.plan).is_ok_and(|versions| versions == self.versions)
+    }
     pub fn new(plan: ExperimentPlan) -> Result<Self, String> {
         plan.validate()?;
         Ok(Self {
+            versions: vec![],
+            environment: environment(),
             plan,
             samples: Vec::new(),
         })
@@ -238,7 +319,9 @@ impl Receipt {
         for (i, (sample, command)) in self.samples.iter().zip(self.plan.commands()).enumerate() {
             if sample.command != command
                 || sample.cwd != self.plan.cwd
-                || sample.inputs != self.plan.inputs
+                || sample.inputs != self.versions
+                || self.plan.inputs.len() != self.versions.len()
+                || sample.environment != self.environment
                 || !present(&sample.environment)
                 || sample.environment != self.samples[0].environment
             {
@@ -260,6 +343,9 @@ impl Receipt {
         let [baseline, candidate] = totals.map(|sum| sum / f64::from(self.plan.repetitions));
         if !baseline.is_finite() || !candidate.is_finite() {
             return Err("experiment metric overflow".into());
+        }
+        if self.versions.is_empty() {
+            return Ok(Comparison::Unverified);
         }
         if baseline == candidate {
             Ok(Comparison::Tie)

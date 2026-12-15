@@ -3695,8 +3695,8 @@ mod tests {
     /// (`bash` +249, `session_decompress` +105, `artifact_publish` +76,
     /// `desktop` -18).
     // 2026-12-14: the runtime now registers project_manage (+768 measured bytes).
-    // Contribution's five tagged variants measured 1,625 bytes with schemars 1.2.3.
-    const REGISTRY_SCHEMA_CEILING_BYTES: usize = 106_578;
+    // Contribution's six tagged variants measured 1,832 bytes with schemars 1.2.3.
+    const REGISTRY_SCHEMA_CEILING_BYTES: usize = 106_785;
 
     /// That same measurement, decomposed per tool.
     ///
@@ -3771,7 +3771,7 @@ mod tests {
         ("read_config_guide", 854),
         ("recall_events", 553),
         ("remember", 1907),
-        ("research_contribute", 1625),
+        ("research_contribute", 1832),
         ("runtime_manage", 528),
         ("scratchpad", 4014),
         ("search", 2411),

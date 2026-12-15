@@ -130,7 +130,7 @@ impl WebFetchTool {
         // Notify tool start
         let private = crate::research::egress::is_restricted();
         if private {
-            crate::research::egress::authorize("web_fetch", &args.url)
+            crate::research::egress::authorize_fetch(&args.url)
                 .map_err(|message| ToolError::Execution(message.into()))?;
         }
         let url_display = crate::utils::text_format::truncate_text(

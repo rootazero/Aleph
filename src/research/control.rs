@@ -13,7 +13,7 @@ pub(super) fn notify(commit: &Commit<Study>) {
 }
 impl Study {
     pub(super) fn snapshot(&self) -> Value {
-        json!({"source_scope": self.source_scope,"session_key": self.session_key,"study_id":self.study_id,"run_id":self.run_id,"revision":self.revision,"state":self.state,"brief":self.brief,"questions":self.questions,"sources":self.sources,"findings":self.findings,"reports":self.reports,"decisions":self.decisions,"budget":self.budget,"reason":self.reason})
+        json!({"reference": self.reference,"source_scope": self.source_scope,"session_key": self.session_key,"study_id":self.study_id,"run_id":self.run_id,"revision":self.revision,"state":self.state,"brief":self.brief,"questions":self.questions,"sources":self.sources,"findings":self.findings,"reports":self.reports,"decisions":self.decisions,"budget":self.budget,"reason":self.reason})
     }
 }
 

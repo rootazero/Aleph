@@ -62,11 +62,57 @@ fn approved_plan_executes_once_in_order_with_observed_metrics() {
     assert_eq!(s.budget.in_flight, 0);
     assert!(s.sources.iter().any(|source| source.private
         && source.locator.starts_with("experiment:")
-        && source.excerpt.contains("Candidate")));
+        && source.excerpt.contains("Unverified")));
     assert_eq!(
-        s.receipt.unwrap().compare().unwrap(),
-        super::super::experiment::Comparison::Candidate
+        s.receipt.as_ref().unwrap().compare().unwrap(),
+        super::super::experiment::Comparison::Unverified
     );
+    s.control(Action::ExcludeSource {
+        id: s.sources[0].id.clone(),
+    })
+    .unwrap();
+    s.control(Action::Resume).unwrap();
+    s.contribute(Contribution::Finding {
+        question_id: s.questions[0].id.clone(),
+        text: "insufficient".into(),
+        dependencies: vec![],
+        counterevidence: vec![],
+        classification: crate::research::state::Kind::Insufficient,
+    })
+    .unwrap();
+    s.report("Revised".into()).unwrap();
+    assert!(!s.reports[0].content.contains("## Experiment"));
+}
+
+#[test]
+fn approved_inputs_must_still_match_the_observed_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("input");
+    std::fs::write(&path, "10").unwrap();
+    let mut s = Study::new("s", "r", "compare", dir.path().to_str().unwrap(), false);
+    let plan=serde_json::from_value(json!({"baseline":"cat input","candidate":"head input","cwd":dir.path(),"inputs":[path],"metric":"n","direction":"lower"})).unwrap();
+    use sha2::Digest;
+    s.observe("file_read","read",&json!({"success":true,"path":path,"content":"10","file_version":hex::encode(sha2::Sha256::digest(b"10"))}));
+    s.contribute(Contribution::Experiment { plan }).unwrap();
+    s.control(Action::ConfirmExperiment {
+        id: s.decisions[0].id.clone(),
+        approve: true,
+    })
+    .unwrap();
+    s.control(Action::Resume).unwrap();
+    s.reserve("one", "bash", &json!({"cmd":"cat input"}))
+        .unwrap();
+    s.finish_call(
+        s.generation,
+        "one",
+        "bash",
+        Some(&json!({"success":true,"exit_code":0,"stdout":"10","duration_ms":3})),
+    );
+    std::fs::write(&path, "11").unwrap();
+    assert!(s
+        .reserve("two", "bash", &json!({"cmd":"head input"}))
+        .is_err());
+    assert_eq!(s.budget.experiments, 1);
 }
 
 #[test]
@@ -111,6 +157,10 @@ fn publication_is_bound_to_one_exact_current_public_report() {
     study.reports[0].stale = true;
     assert!(study.reserve("x", "artifact_publish", &data).is_err());
     study.reports[0].stale = false;
+    study.reserve("first", "artifact_publish", &data).unwrap();
+    study.finish_call(study.generation, "first", "artifact_publish", None);
+    assert!(study.reserve("unknown", "artifact_publish", &data).is_err());
+    study.publication_rolled_back("first");
     study.reserve("x", "artifact_publish", &data).unwrap();
     assert_eq!(study.budget.in_flight, 1);
     study.finish_call(
@@ -121,6 +171,7 @@ fn publication_is_bound_to_one_exact_current_public_report() {
     );
     assert_eq!(study.budget.in_flight, 0);
     assert!(!study.private);
+    study.publication_rolled_back("first");
     assert!(study.reserve("y", "artifact_publish", &data).is_err());
 }
 
