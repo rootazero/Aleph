@@ -321,6 +321,26 @@ fn installed(plan: InstallPlan) -> NativeProof {
         .unwrap_or_else(|| panic!("incomplete installation"))
 }
 
+#[cfg(all(target_os = "linux", feature = "local-shell-auth"))]
+#[test]
+fn retired_development_inventory_is_no_longer_a_valid_receipt() {
+    let plan = plan();
+    let target = NativeTarget {
+        binding: plan.binding.clone(),
+        operation: NativeRequest::Install(Box::new(plan.clone())),
+    };
+    let mut proof = installed(plan);
+    let NativeProof::Installed(verified) = &mut proof else {
+        panic!()
+    };
+    let cancel = tokio_util::sync::CancellationToken::new();
+    verified.temporary = Some(cancel.clone());
+    assert!(target.verifies(&proof));
+    cancel.cancel();
+    assert!(!proof.is_current());
+    assert!(!target.verifies(&proof));
+}
+
 fn inventory() -> InstalledInventory {
     InstalledInventory {
         destination: label("system-volume"),

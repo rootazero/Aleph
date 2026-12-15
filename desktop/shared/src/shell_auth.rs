@@ -148,7 +148,7 @@ impl NativeProof {
     /// Recheck the lifetime of an already matched proof at receipt publication.
     pub fn is_current(&self) -> bool {
         match self {
-            Self::Installed(_) => true,
+            Self::Installed(installation) => installation.current(),
             Self::Account(account) => account.is_current(),
             Self::Unlocked(key) => key.is_current(),
         }
@@ -297,7 +297,7 @@ impl NativeTarget {
         self.valid()
             && match (&self.operation, proof) {
                 (NativeRequest::Install(approved), NativeProof::Installed(actual)) => {
-                    approved.permits(&actual.0)
+                    actual.current() && approved.permits(&actual.plan)
                 }
                 (NativeRequest::GitHubLogin { .. }, NativeProof::Account(account)) => {
                     account.matches(self, true)

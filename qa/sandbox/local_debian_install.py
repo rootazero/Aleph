@@ -6,7 +6,10 @@ import json
 import os
 from pathlib import Path
 import re
+import select
+import signal
 import stat
+import sys
 import subprocess
 import tarfile
 import tempfile
@@ -20,9 +23,37 @@ INDEX = Path('/var/lib/apt/lists')
 MIRROR = '_etc_apt_mirrors_debian.list_dists_trixie_'
 
 
+def check_parent():
+    # Embedded workers get a liveness pipe, never command or credential input.
+    if sys.argv[0] == '-c' and select.select([0], [], [], 0)[0]:
+        raise InterruptedError('owner retired')
+
+
 def run(*args):
-    return subprocess.run(args, check=True, stdout=subprocess.PIPE, timeout=30,
-                          env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'}).stdout
+    check_parent()
+    until = time.monotonic() + 30
+    with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          start_new_session=True,
+                          env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'}) as child:
+        try:
+            while True:
+                check_parent()
+                try:
+                    data, _ = child.communicate(timeout=0.05)
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= until:
+                        raise
+        finally:
+            if child.returncode is None:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                child.wait()
+        if child.returncode:
+            raise subprocess.CalledProcessError(child.returncode, args)
+        return data
 
 
 def require(ok, what):
@@ -121,6 +152,7 @@ def install(package, root):
 
 
 def transaction(action):
+    check_parent()
     require(os.getuid() == os.geteuid() != 0, 'requires an unprivileged user')
     os.umask(0o022)
     work = Path.cwd()
@@ -193,7 +225,6 @@ def main():
 
 
 if __name__ == '__main__':
-    import sys
     if len(sys.argv) == 1:
         main()
     elif sys.argv[0] == '-c' and len(sys.argv) == 2:
