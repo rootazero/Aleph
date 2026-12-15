@@ -749,7 +749,7 @@ def exercise_interruption(binary, output, model, evidence):
             evidence.case('interrupt_active_child', 'ipc') as row:
         with model.held_child(value, abandon=True), boot(
                 binary, home, output, 'interrupted', '--desktop-ipc-auto', '--desktop-local',
-                '--desktop-shutdown-stdin') as (process, _):
+                '--desktop-shutdown-stdin', isolate_helpers=True) as (process, _):
             endpoint = native_endpoint(binary, home, process)
             with desktop_rpc(endpoint, name='workflow-interrupt') as rpc:
                 wait_state(rpc, 'disabled')

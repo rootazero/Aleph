@@ -2,6 +2,8 @@
 import asyncio
 import io
 import json
+import os
+import time
 import sqlite3
 import tempfile
 import tomllib
@@ -123,6 +125,33 @@ class ScriptTest(unittest.TestCase):
 
 
 class LiveEvidenceTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'posix', 'process group cleanup requires POSIX')
+    def test_interrupted_core_releases_only_its_helper_group(self):
+        from gateway_network_access import boot
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            server = root / 'test-server'
+            ready, stopped = root / 'ready', root / 'stopped'
+            server.write_text(f'''#!/bin/sh
+(trap 'touch "{stopped}"; exit 0' TERM; touch "{ready}"; while :; do sleep 1; done) &
+wait
+''')
+            server.chmod(0o700)
+            with boot(server, root, root, 'interrupt', isolate_helpers=True) as (process, _):
+                self.assertEqual(os.getpgid(process.pid), process.pid)
+                for _ in range(100):
+                    if ready.exists():
+                        break
+                    time.sleep(0.02)
+                self.assertTrue(ready.exists())
+                process.kill()
+                process.wait(timeout=5)
+            for _ in range(100):
+                if stopped.exists():
+                    break
+                time.sleep(0.02)
+            self.assertTrue(stopped.exists())
+
     def setUp(self):
         from workflow_dual import Audit
         self.audit = Audit()
