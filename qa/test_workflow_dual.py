@@ -70,6 +70,12 @@ class ScriptTest(unittest.TestCase):
             {'type': 'tool_result', 'tool_use_id': 'foreign', 'content': text}]}]
         self.assertIsNone(Script().tool_turn(messages, {'workflow'}))
 
+    def test_classifier_denial_is_distinct_from_an_unrelated_error(self):
+        response = Script.reply({'system': 'Classify ONLY this current user message.'})
+        self.assertEqual(json.loads(response), {'decision': 'deny'})
+        self.assertEqual(check_denial({'is_error': True, 'content':
+                         'Current user did not request workflow execution.'}, baseline=False), 'denied')
+
     def test_missing_team_is_not_authorization(self):
         error = {'is_error': True, 'content': 'missing field `team_id`'}
         self.assertEqual(check_denial(error, baseline=True), 'missing_team')

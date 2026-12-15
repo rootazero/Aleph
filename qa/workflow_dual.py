@@ -54,6 +54,12 @@ class Script:
         self.results = {}
         self.lock = Lock()
 
+    @staticmethod
+    def reply(body):
+        if 'Classify ONLY this current user message.' in json.dumps(body.get('system', '')):
+            return json.dumps({'decision': 'deny'})
+        return 'QA workflow OK'
+
     def tool_turn(self, messages, tools):
         prompts = []
         with self.lock:
@@ -105,7 +111,7 @@ def core(binary, output, model):
         release = root / 'release'
         release.touch()
         provider = install(home, root / 'ready', release, release, output / 'provider.log',
-                           tool_turn=model.tool_turn, reply_for=lambda body: 'QA workflow OK')
+                           tool_turn=model.tool_turn, reply_for=model.reply)
         try:
             with start_desktop(binary, home, output) as (rpc, _):
                 yield home, port, rpc
@@ -143,7 +149,7 @@ def check_denial(result, *, baseline):
         return 'missing_team'
     assert 'team_id' not in text and any(word in text for word in (
         'unauthoriz', 'not authorized', 'denied', 'explicit user', 'user request', 'admission',
-        'authenticated turn', 'user turn', '授权')), result
+        'authenticated turn', 'user turn', 'did not request workflow execution', '授权')), result
     return 'denied'
 
 
@@ -237,13 +243,38 @@ async def exercise(home, port, rpc, model, evidence, baseline):
         assert ipc.result() != panel.result()
         if not baseline:
             with evidence.case('zero_team', 'web') as row:
-                row['session'] = await send_turn(web.result, COMMAND, mode='work', baseline=False)
+                receipts = []
+
+                async def record(call, method, params):
+                    if method == 'chat.send' and receipts:
+                        params = {**params, 'retry_message_id': receipts[0]}
+                    response = await call(method, params)
+                    if method == 'chat.send':
+                        assert response.get('message_id')
+                        receipts.append(response['message_id'])
+                    return response
+
+                row['session'] = await send_turn(lambda *args: record(web.result, *args), COMMAND,
+                                                 mode='work', baseline=False)
                 row['tool_result'] = model.results.get('zero_team')
                 state = await settled(home, row)
                 task, = state['tasks']
                 history = await web.result('chat.history', {'session_key': row['session']})
                 check_receipt(task, history['messages'], row['tool_result'])
                 check_launch(state, TEMPLATE, None, task['run_id'], [task['id']])
+                original, row_session = task, row['session']
+            with evidence.case('replay_same_message', 'ipc') as row:
+                row['session'] = await send_turn(lambda *args: record(local, *args), COMMAND,
+                                                 row_session,
+                                                 mode='work', baseline=False)
+                assert len(receipts) == 2 and receipts[0] == receipts[1]
+                state = row['state'] = snapshot(home)
+                check_launch(state, TEMPLATE, None, original['run_id'], [original['id']])
+                after = await local('chat.history', {'session_key': row_session})
+                latest = [msg for msg in after['messages'] if msg['role'] == 'assistant'][-1:]
+                check_receipt(original, latest, None)
+                foreign = await local('chat.history', {'session_key': ipc.result()})
+                assert original['run_id'] not in json.dumps(foreign['messages'])
         else:
             with evidence.case('legacy_template', 'ipc') as row:
                 team = rpc('teams.create', {'name': 'Workflow QA', 'leader_id': 'main'})['team_id']
