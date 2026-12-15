@@ -28,6 +28,7 @@ pub struct CompiledLaunch {
     scope: String,
     message_id: String,
     pub(crate) revision: String,
+    pub(crate) replay_only: bool,
     write_id: String,
     archive_enabled: bool,
     pub(crate) snapshot: Value,
@@ -81,6 +82,7 @@ impl CompiledLaunch {
             scope: scope.into(),
             message_id: message_id.into(),
             revision: revision.into(),
+            replay_only: false,
             write_id: archive.0.into(),
             archive_enabled: archive.1,
             snapshot,
@@ -152,7 +154,11 @@ pub(super) async fn commit(
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        let inserted=tx.execute("INSERT INTO coord_workflow_runs(run_id,request_digest,root,principal,scope,message_id,revision,snapshot,task_ids,awaiting_loop) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(run_id) DO NOTHING",params![g.run_id,digest.as_slice(),g.root,g.principal,g.scope,g.message_id,g.revision,g.snapshot.to_string(),json!(ids).to_string(),g.snapshot["ordered"] == true]).map_err(db_err)?;
+        let inserted = if g.replay_only {
+            0
+        } else {
+            tx.execute("INSERT INTO coord_workflow_runs(run_id,request_digest,root,principal,scope,message_id,revision,snapshot,task_ids,awaiting_loop) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(run_id) DO NOTHING",params![g.run_id,digest.as_slice(),g.root,g.principal,g.scope,g.message_id,g.revision,g.snapshot.to_string(),json!(ids).to_string(),g.snapshot["ordered"] == true]).map_err(db_err)?
+        };
         if inserted == 1 {
             super::archive::ArchiveTarget::admit(&tx, &g.run_id, &g.root, &g.write_id, g.archive_enabled)?;
             let now = now_epoch();
