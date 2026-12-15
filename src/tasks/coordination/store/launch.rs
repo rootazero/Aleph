@@ -188,19 +188,66 @@ pub(super) async fn commit(
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        let inserted = tx.execute("INSERT INTO coord_workflow_runs(run_id,request_digest,root,principal,scope,message_id,revision,snapshot,task_ids,awaiting_loop) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(run_id) DO NOTHING",params![g.run_id,digest.as_slice(),g.root,g.principal,g.scope,g.message_id,g.revision,g.snapshot.to_string(),json!(ids).to_string(),g.snapshot["ordered"] == true]).map_err(db_err)?;
+        let inserted = tx
+            .execute(
+                "INSERT INTO coord_workflow_runs(
+                run_id, request_digest, root, principal, scope, message_id,
+                revision, snapshot, task_ids, awaiting_loop
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(run_id) DO NOTHING",
+                params![
+                    g.run_id,
+                    digest.as_slice(),
+                    g.root,
+                    g.principal,
+                    g.scope,
+                    g.message_id,
+                    g.revision,
+                    g.snapshot.to_string(),
+                    json!(ids).to_string(),
+                    g.snapshot["ordered"] == true
+                ],
+            )
+            .map_err(db_err)?;
         if inserted == 1 {
-            super::archive::ArchiveTarget::admit(&tx, &g.run_id, &g.root, &g.write_id, g.archive_enabled)?;
+            super::archive::ArchiveTarget::admit(
+                &tx,
+                &g.run_id,
+                &g.root,
+                &g.write_id,
+                g.archive_enabled,
+            )?;
             let now = now_epoch();
-            for (id,task) in ids.iter().zip(&tasks) {
+            for (id, task) in ids.iter().zip(&tasks) {
                 let scope = crate::tasks::coordination::TaskScope::Workflow {
-                    root:g.root.clone(),run:g.run_id.clone(),
-                    step:task.metadata[WORKFLOW_STEP_KEY].as_str().expect("validated step id").to_owned(),
+                    root: g.root.clone(),
+                    run: g.run_id.clone(),
+                    step: task.metadata[WORKFLOW_STEP_KEY]
+                        .as_str()
+                        .expect("validated step id")
+                        .to_owned(),
                 };
-                crud::insert_task(&tx,id,&scope,task,now)?;
+                crud::insert_task(&tx, id, &scope, task, now)?;
             }
-        } else if !tx.query_row("SELECT EXISTS(SELECT 1 FROM coord_workflow_runs WHERE run_id=?1 AND request_digest=?2 AND root=?3 AND principal=?4 AND scope=?5 AND message_id=?6)",params![g.run_id,digest.as_slice(),g.root,g.principal,g.scope,g.message_id],|r|r.get::<_,bool>(0)).map_err(db_err)? {
-            return Err(AlephError::invalid_input("This message already admitted a different workflow"));
+        } else if !tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM coord_workflow_runs
+             WHERE run_id=?1 AND request_digest=?2 AND root=?3
+               AND principal=?4 AND scope=?5 AND message_id=?6)",
+                params![
+                    g.run_id,
+                    digest.as_slice(),
+                    g.root,
+                    g.principal,
+                    g.scope,
+                    g.message_id
+                ],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(db_err)?
+        {
+            return Err(AlephError::invalid_input(
+                "This message already admitted a different workflow",
+            ));
         }
         let rows = load_all(&tx, &ids)?;
         tx.commit().map_err(db_err)?;
@@ -225,11 +272,26 @@ pub(super) async fn rows(
 ) -> Result<Vec<CoordTask>> {
     let mut conn = store.conn.lock().await;
     let tx = conn.transaction().map_err(db_err)?;
-    let (sql, args): (&str,Vec<&str>)=match (actor,run) {
-        (Some((principal,scope)),Some(id))=>("SELECT task_ids FROM coord_workflow_runs WHERE root=? AND principal=? AND scope=? AND run_id=?",vec![root,principal,scope,id]),
-        (Some((principal,scope)),None)=>("SELECT task_ids FROM coord_workflow_runs WHERE root=? AND principal=? AND scope=? ORDER BY rowid",vec![root,principal,scope]),
-        (None,Some(id))=>("SELECT task_ids FROM coord_workflow_runs WHERE root=? AND run_id=?",vec![root,id]),
-        (None,None)=>return Err(AlephError::invalid_input("A workflow subscription must identify its run")),
+    let (sql, args): (&str, Vec<&str>) = match (actor, run) {
+        (Some((principal, scope)), Some(id)) => (
+            "SELECT task_ids FROM coord_workflow_runs
+             WHERE root=? AND principal=? AND scope=? AND run_id=?",
+            vec![root, principal, scope, id],
+        ),
+        (Some((principal, scope)), None) => (
+            "SELECT task_ids FROM coord_workflow_runs
+             WHERE root=? AND principal=? AND scope=? ORDER BY rowid",
+            vec![root, principal, scope],
+        ),
+        (None, Some(id)) => (
+            "SELECT task_ids FROM coord_workflow_runs WHERE root=? AND run_id=?",
+            vec![root, id],
+        ),
+        (None, None) => {
+            return Err(AlephError::invalid_input(
+                "A workflow subscription must identify its run",
+            ))
+        }
     };
     let mut stmt = tx.prepare_cached(sql).map_err(db_err)?;
     let mut tasks = Vec::new();
