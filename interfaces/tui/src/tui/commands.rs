@@ -5299,7 +5299,7 @@ mod last_run_face_tests {
     fn mode_catalog_accepts_future_ids_from_the_wire() {
         let catalog: super::ModeCatalog = serde_json::from_value(json!({
             "mode": "auto",
-            "modes": [{"id": "auto"}, {"id": "chat"}, {"id": "work"}, {"id": "code"}, {"id": "design"}]
+            "modes": [{"id": "auto"}, {"id": "chat"}, {"id": "work"}, {"id": "code"}, {"id": "design"}, {"id": "research"}]
         }))
         .expect("the member catalog shape decodes");
         assert_eq!(
@@ -5308,7 +5308,7 @@ mod last_run_face_tests {
                 .iter()
                 .map(|mode| mode.id.as_str())
                 .collect::<Vec<_>>(),
-            ["auto", "chat", "work", "code", "design"]
+            ["auto", "chat", "work", "code", "design", "research"]
         );
     }
 

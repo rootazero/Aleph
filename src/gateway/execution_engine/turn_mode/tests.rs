@@ -47,11 +47,13 @@ async fn required_profile_unavailable() {
     let model = Model("code", AtomicUsize::new(0));
     let mut request = human();
     request.input.clear();
-    for mode in [SessionMode::Code, SessionMode::Chat] {
+    let research = SessionMode::Research;
+    for mode in [SessionMode::Code, SessionMode::Chat, research] {
         assert!(host.remove_mode(mode).unwrap());
     }
     for choice in [
         Selection::User(ModeChoice::Fixed(SessionMode::Code)),
+        Selection::User(ModeChoice::Fixed(research)),
         Selection::Task(TaskMode {
             declared: Some(SessionMode::Code),
             inherited: None,
@@ -61,6 +63,7 @@ async fn required_profile_unavailable() {
             inherited: Some(SessionMode::Code),
         }),
         Selection::Resume(SessionMode::Code),
+        Selection::Resume(research),
         Selection::Task(TaskMode::default()),
         Selection::User(ModeChoice::Auto),
     ] {
@@ -137,11 +140,13 @@ async fn mode_route_only_for_new_human_turns() {
     ] {
         let mut team = human();
         team.session_key = SessionKey::task("main", task, "task-1");
-        team.metadata.insert(MODE_SESSION_KEY.into(), "work".into());
-        assert_eq!(
-            run(&team, &model, &cancel).await.unwrap().mode,
-            SessionMode::Chat
-        );
+        for choice in ["work", "research"] {
+            team.metadata.insert(MODE_SESSION_KEY.into(), choice.into());
+            assert_eq!(
+                run(&team, &model, &cancel).await.unwrap().mode,
+                SessionMode::Chat
+            );
+        }
     }
     background
         .metadata
@@ -162,10 +167,41 @@ async fn mode_route_only_for_new_human_turns() {
 }
 
 #[tokio::test]
+async fn research_task_preserves_grants_and_resumes_without_routing() {
+    let research = SessionMode::Research;
+    let model = Model("chat", AtomicUsize::new(0));
+    let cancel = CancellationToken::new();
+    for (declared, inherited, reason) in [
+        (Some(research), Some(SessionMode::Code), "declared"),
+        (None, Some(research), "inherited"),
+    ] {
+        let mut request = human();
+        TaskMode {
+            declared,
+            inherited,
+        }
+        .stamp(&mut request.metadata);
+        let task = run(&request, &model, &cancel).await.unwrap();
+        assert_eq!(task.mode, research);
+        assert_eq!(task.reason.as_deref(), Some(reason));
+        assert_eq!(task.presentation, ToolPresentation::PreserveConfigured);
+        task.resolved().stamp(&mut request.metadata);
+        request.metadata.insert("resume".into(), "true".into());
+        request.metadata.insert(DECLARED_MODE.into(), "work".into());
+        let resumed = run(&request, &model, &cancel).await.unwrap();
+        assert_eq!(resumed.mode, research);
+        assert_eq!(resumed.presentation, ToolPresentation::PreserveConfigured);
+    }
+    assert_eq!(model.1.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
 async fn steering_rescue_keeps_the_resolved_profile_without_reclassifying() {
     for (choice, selected, calls) in [
         (None, "code", 1),
         (Some("auto"), "design", 1),
+        (Some("auto"), "research", 1),
+        (Some("research"), "research", 0),
         (Some("work"), "work", 0),
     ] {
         let mut request = human();
