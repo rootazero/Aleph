@@ -65,7 +65,9 @@ fn handle(db: &mut Store, actor: &str, method: &str, params: Value) -> Result<Va
             .iter()
             .find(|r| r.id == id && !r.stale)
             .ok_or("report unavailable or superseded")?;
-        return Ok(json!({"filename":format!("research-{}.md",report.id),"content":report.content}));
+        return Ok(
+            json!({"filename":format!("research-{}.md",report.id),"content":report.content}),
+        );
     }
     let payload = params["action"].to_string();
     let commit = db.change::<Study>(
