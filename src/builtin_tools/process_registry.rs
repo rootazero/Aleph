@@ -527,6 +527,8 @@ impl ProcessRegistry {
         }
         entry.live = Some(tail.clone());
         entry.terminal = Some(TerminalPhase::Streaming);
+        drop(entries);
+        self.completion.notify_waiters();
         Some(TerminalOutput {
             registry: self,
             id,
@@ -796,6 +798,9 @@ impl ProcessRegistry {
         };
         // Outside the table lock: the hook fires at once when the driver got
         // there first, and `record_child` is a file write either way.
+        if attached {
+            self.completion.notify_waiters();
+        }
         if attached && self.journaled {
             live.on_child_pid(Box::new(move |pid| process_journal::record_child(id, pid)));
         }
@@ -883,6 +888,53 @@ impl ProcessRegistry {
 
     /// Take a bounded, non-consuming snapshot of an owned shell row. Durable
     /// journal rows have no live cursor or reconstructible source coordinates.
+    pub(crate) async fn read_for(
+        &self,
+        id: u64,
+        caller: &SessionId,
+        cursor: Option<&str>,
+        window: Duration,
+    ) -> ReadOutcome {
+        if window.is_zero() {
+            return self.read(id, caller, cursor);
+        }
+        let deadline = tokio::time::Instant::now() + window;
+        let label = encode_session_label(caller);
+        loop {
+            // Subscribe before inspecting state. Attachment and completion may
+            // race the first read, and a push must wake every independent cursor.
+            let changed = self.completion.notified();
+            let tail = self
+                .lock()
+                .get(&id)
+                .filter(|entry| owns(entry, Some(&label)))
+                .and_then(|entry| entry.live.clone());
+            let output = tail.as_ref().map(|tail| tail.output_ready.notified());
+            let view = self.read(id, caller, cursor);
+            let ReadOutcome::View {
+                status: "starting" | "running" | "draining",
+                ref stdout,
+                ref stderr,
+                ..
+            } = view
+            else {
+                return view;
+            };
+            if tokio::time::Instant::now() >= deadline
+                || [stdout, stderr].iter().any(|s| {
+                    !s.text.is_empty() || s.lost.is_some() || !s.withheld.is_empty() || s.pending
+                })
+            {
+                return view;
+            }
+            tokio::select! {
+                _ = changed => (),
+                _ = async { if let Some(output) = output { output.await } }, if tail.is_some() => (),
+                _ = tokio::time::sleep_until(deadline) => return self.read(id, caller, cursor),
+            }
+        }
+    }
+
     pub(crate) fn read(&self, id: u64, caller: &SessionId, cursor: Option<&str>) -> ReadOutcome {
         let caller = encode_session_label(caller);
         let (status, terminal, phase, tail) = {
@@ -1695,6 +1747,65 @@ mod tests {
             .spawn::<()>(|| panic!("cancelled spawn must not execute"))
             .is_err());
         assert!(control.stopped());
+    }
+
+    #[tokio::test]
+    async fn shell_policy_read_waits_for_output_or_exit_without_consuming_it() {
+        use crate::routing::session_key::SessionKey;
+        use crate::sandbox::live_tail::LiveStream;
+        let registry = ProcessRegistry::new();
+        let owner = SessionKey::ephemeral("shell-read-window");
+        let id = unwrap_id(registry.reserve_shell(
+            "job",
+            Some(encode_session_label(&owner)),
+            Arc::new(ShellLifecycle::default()),
+        ));
+        let window = Duration::from_secs(10);
+        let other = SessionKey::ephemeral("other-reader");
+        assert!(matches!(
+            futures::poll!(Box::pin(registry.read_for(id, &other, None, window))),
+            std::task::Poll::Ready(ReadOutcome::NotFound)
+        ));
+        assert!(matches!(
+            futures::poll!(Box::pin(registry.read_for(id, &owner, Some("bad"), window))),
+            std::task::Poll::Ready(ReadOutcome::InvalidCursor)
+        ));
+        let empty = registry
+            .read_for(id, &owner, None, Duration::from_millis(1))
+            .await;
+        assert!(
+            matches!(empty, ReadOutcome::View { stdout, stderr, .. } if stdout.text.is_empty() && stderr.text.is_empty())
+        );
+        let a = registry.read_for(id, &owner, None, window);
+        let b = registry.read_for(id, &owner, None, window);
+        tokio::pin!(a, b);
+        assert!(futures::poll!(&mut a).is_pending());
+        let tail = Arc::new(LiveTail::for_shell());
+        registry.attach_live(id, tail.clone());
+        assert!(futures::poll!(&mut a).is_pending());
+        assert!(futures::poll!(&mut b).is_pending());
+        tail.push(LiveStream::Stdout, b"first\n");
+        let (a, b) = tokio::time::timeout(Duration::from_secs(1), async { tokio::join!(a, b) })
+            .await
+            .unwrap();
+        let ReadOutcome::View {
+            next_cursor,
+            stdout,
+            ..
+        } = a
+        else {
+            panic!()
+        };
+        assert_eq!(stdout.text, "first\n");
+        assert!(matches!(b, ReadOutcome::View { stdout, .. } if stdout.text == "first\n"));
+        let next = registry.read_for(id, &owner, Some(&next_cursor), window);
+        tokio::pin!(next);
+        assert!(futures::poll!(&mut next).is_pending());
+        assert!(registry.complete(id, dummy_output(0, "first\n")));
+        assert!(
+            matches!(tokio::time::timeout(Duration::from_secs(1), next).await.unwrap(),
+            ReadOutcome::View { status: "done", stdout, .. } if stdout.text.is_empty())
+        );
     }
 
     #[test]

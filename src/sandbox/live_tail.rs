@@ -226,6 +226,7 @@ pub struct LiveTail {
     child: Mutex<ChildSlot>,
     activity: Mutex<(u64, Option<std::time::Instant>)>,
     child_ready: tokio::sync::Notify,
+    pub(crate) output_ready: tokio::sync::Notify,
     check_before_eviction: bool,
 }
 
@@ -254,6 +255,7 @@ impl LiveTail {
             check_before_eviction: false,
             activity: Mutex::new((0, None)),
             child_ready: tokio::sync::Notify::new(),
+            output_ready: tokio::sync::Notify::new(),
             child: Mutex::new(ChildSlot {
                 pid: None,
                 hook: None,
@@ -329,6 +331,9 @@ impl LiveTail {
                 .unwrap_or_else(|error| error.into_inner());
             activity.0 = activity.0.saturating_add(1);
             activity.1 = Some(std::time::Instant::now());
+            drop(activity);
+            drop(ring);
+            self.output_ready.notify_waiters();
         }
     }
 
