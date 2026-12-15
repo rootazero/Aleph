@@ -482,17 +482,19 @@ impl Wire {
             if self.receive(&mut frame, &|| false)? != frame.len() {
                 return Err(IdentityError::InvalidProof);
             }
-            verify()?;
             Ok(frame)
         };
         let ready = receive()?;
+        verify()?;
         #[cfg(target_os = "macos")]
         let ready = if ready == REOPEN_AVAILABLE {
             self.send(&REOPEN_AVAILABLE, &|| false)?;
-            match receive() {
+            let ready = match receive() {
                 Err(IdentityError::EndpointUnverified) => return Ok(None),
                 other => other?,
-            }
+            };
+            verify()?;
+            ready
         } else {
             ready
         };
@@ -921,6 +923,17 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn verified_reopen_survives_a_transition_during_the_ready_frame() {
         let frame = [0, 2, WIRE_VERSION, 4];
+        let (host, mut core) = pair(Instant::now() + Duration::from_secs(1));
+        core.write_all(&[0, 2, WIRE_VERSION, 5]).unwrap();
+        core.write_all(&frame).unwrap();
+        let first = std::cell::Cell::new(true);
+        let rejected = host.menu_mode(|| {
+            first
+                .replace(false)
+                .then_some(())
+                .ok_or(IdentityError::EndpointUnverified)
+        });
+        assert!(matches!(rejected, Err(IdentityError::EndpointUnverified)));
         for count in 0..=frame.len() {
             let (host, mut core) = pair(Instant::now() + Duration::from_secs(1));
             core.write_all(&[0, 2, WIRE_VERSION, 5]).unwrap();
