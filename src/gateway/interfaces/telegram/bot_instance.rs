@@ -85,6 +85,37 @@ fn matches_route(
     result.chat.id == chat && returned_topic.unwrap_or(1) == topic.unwrap_or(1) && result.id.0 > 0
 }
 
+fn media_receipt(value: serde_json::Value, expected: &str) -> Option<teloxide::types::Message> {
+    // The SDK's untagged enum accepts the first matching variant and drops conflicting fields.
+    const CONTENT: &[&str] = &[
+        "animation",
+        "audio",
+        "contact",
+        "document",
+        "paid_media",
+        "game",
+        "venue",
+        "location",
+        "photo",
+        "poll",
+        "checklist",
+        "sticker",
+        "story",
+        "text",
+        "video",
+        "video_note",
+        "voice",
+        "dice",
+    ];
+    if CONTENT
+        .iter()
+        .any(|&field| value.get(field).is_some() != (field == expected))
+    {
+        return None;
+    }
+    serde_json::from_value(value).ok()
+}
+
 pub(super) async fn guarded_media(
     bot: &Bot,
     (chat, topic): (teloxide::types::ChatId, Option<i32>),
@@ -92,7 +123,6 @@ pub(super) async fn guarded_media(
     files: &[&crate::gateway::channel::Attachment],
 ) -> Option<i64> {
     use reqwest::multipart::{Form, Part};
-    use teloxide::types::Message;
     let post = guarded_post(bot, method)?;
     let mut form = Form::new().text("chat_id", chat.0.to_string());
     if let Some(tid) = topic.filter(|id| *id != 1) {
@@ -132,7 +162,7 @@ pub(super) async fn guarded_media(
         }
     }
     if !album {
-        let result = receipt::<Message>(post.multipart(form)).await?;
+        let result = media_receipt(receipt(post.multipart(form)).await?, field)?;
         let matches_kind = match field {
             "photo" => result.photo().is_some_and(|sizes| !sizes.is_empty()),
             "sticker" => result.sticker().is_some(),
@@ -145,7 +175,11 @@ pub(super) async fn guarded_media(
         return (matches_kind && matches_route(&result, chat, topic)).then_some(result.id.0.into());
     }
     let form = form.text("media", serde_json::to_string(&media).ok()?);
-    let results = receipt::<Vec<Message>>(post.multipart(form)).await?;
+    let results = receipt::<Vec<serde_json::Value>>(post.multipart(form))
+        .await?
+        .into_iter()
+        .map(|value| media_receipt(value, "photo"))
+        .collect::<Option<Vec<_>>>()?;
     let group = results.first()?.media_group_id()?;
     if group.0.is_empty() {
         return None;

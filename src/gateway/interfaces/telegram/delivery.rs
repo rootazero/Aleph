@@ -1330,11 +1330,20 @@ mod tests {
         let mut mixed = album(&[42, 43]);
         mixed[1].as_object_mut().unwrap().remove("photo");
         mixed[1]["document"] = serde_json::json!({"file_id":"file", "file_unique_id":"xyz"});
+        let mut ambiguous = message(42, 32);
+        ambiguous["document"] = mixed[1]["document"].clone();
+        let mut caption_as_text = message(42, 32);
+        caption_as_text["text"] = "unexpected".into();
+        let mut ambiguous_album = album(&[42, 43]);
+        ambiguous_album[0] = caption_as_text.clone();
         let mut split = album(&[42, 43]);
         split[1]["media_group_id"] = "other".into();
         for (status, count, receipt, valid) in [
             (200, 1, text, false),
             (200, 2, mixed, false),
+            (200, 1, ambiguous, false),
+            (200, 1, caption_as_text, false),
+            (200, 2, ambiguous_album, false),
             (200, 2, split, false),
             (200, 1, message(42, 32), true),
             (200, 1, message(42, 33), false),
