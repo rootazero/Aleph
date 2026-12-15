@@ -169,17 +169,19 @@ fn run(
     if issuer.is_none() && !store.has_local_bindings(channel.peer().account(), None)? {
         return Err(BindingError::Unauthorized);
     }
+    #[cfg(target_os = "macos")]
+    {
+        if !provider.snapshot().intent.enabled {
+            return Err(BindingError::Stale);
+        }
+        channel
+            .signal_reopen_available(&|| lifetime.retired.is_cancelled())
+            .map_err(transport_error)?;
+    }
     let generation = EnrollmentGeneration::acquire(&provider);
     #[cfg(target_os = "macos")]
     let generation = generation.or_else(|error| {
-        let Some(lease) = provider.cold_management() else {
-            if issuer.is_none() && provider.snapshot().intent.enabled {
-                channel
-                    .defer_management(&|| lifetime.retired.is_cancelled())
-                    .map_err(transport_error)?;
-            }
-            return Err(error);
-        };
+        let lease = provider.cold_management().ok_or(error)?;
         Ok::<_, BindingError>(EnrollmentGeneration {
             retired: lease.retired.clone(),
             call: super::EnrollmentCall::Management(lease),

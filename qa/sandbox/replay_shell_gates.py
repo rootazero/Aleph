@@ -41,6 +41,7 @@ def gates():
         'shell_auth::identity::macos::keys::authentication::tests::macos_cancellation_invalidates_the_active_authentication_context',
         'shell_auth::identity::release::tests::shell_auth_macos_requires_a_fixed_root_and_exact_role_path',
         'shell_auth::enrollment::wire::tests::busy_management_retry_checks_peer_without_requesting_a_credential',
+        'shell_auth::enrollment::wire::tests::verified_reopen_survives_a_transition_during_the_ready_frame',
         'shell_auth::enrollment::wire::tests::macos_enrollment_keeps_isolation_after_core_cancels_until_host_returns',
         'shell_auth::enrollment::wire::tests::management_connection_rejects_enrollment_hidden_in_alternatives',
     ]
