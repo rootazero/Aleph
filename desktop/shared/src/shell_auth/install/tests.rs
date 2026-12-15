@@ -328,6 +328,7 @@ fn retired_install_never_accepts_a_core_release() {
             &fixture.cancelled
         };
         thread::scope(|scope| {
+            let (stopped, done) = std::sync::mpsc::channel();
             scope.spawn(move || {
                 let deadline = Instant::now() + Duration::from_secs(2);
                 while !release.is_waiting() && Instant::now() < deadline {
@@ -336,9 +337,12 @@ fn retired_install_never_accepts_a_core_release() {
                 assert!(Instant::now() < deadline);
                 cancel.cancel();
                 assert!(!release.is_waiting());
+                done.recv_timeout(Duration::from_secs(1))
+                    .expect("installer waited for sender drop after cancellation");
                 assert!(!release.try_release_before(deadline));
             });
             assert_eq!(waiting.run(), NativeStatus::Denied);
+            stopped.send(()).unwrap();
         });
         assert_eq!(fixture.count(Step::Start), 0);
     }
