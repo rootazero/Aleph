@@ -80,8 +80,7 @@ use crate::memory::session_compactor::extract_depth as extract_depth_from_path;
 mod tests {
     use super::*;
 
-    use crate::sync_primitives::Mutex as StdMutex;
-    use std::collections::HashMap;
+    use crate::gateway::session_manager::{SessionManager, SessionManagerConfig};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use async_trait::async_trait;
@@ -125,41 +124,30 @@ mod tests {
         }
     }
 
-    // -----------------------------------------------------------------------
-    // InMemorySessionStore — minimal stub; only load_window is meaningful
-    // -----------------------------------------------------------------------
-
-    struct InMemorySessionStore {
-        messages: StdMutex<HashMap<(String, String), Vec<(String, String)>>>,
+    // Exercise the production load_window, including a first switch at the read boundary.
+    struct SummarySessions {
+        store: SessionManager,
+        switch: crate::sync_primitives::Mutex<Option<crate::projects::SelectedDirectory>>,
+        root: tempfile::TempDir,
     }
 
-    impl InMemorySessionStore {
+    impl SummarySessions {
         fn new() -> Arc<Self> {
+            let root = tempfile::tempdir().unwrap();
             Arc::new(Self {
-                messages: StdMutex::new(HashMap::new()),
+                store: SessionManager::new(SessionManagerConfig {
+                    db_path: root.path().join("sessions.db"),
+                    ..Default::default()
+                })
+                .unwrap(),
+                switch: Default::default(),
+                root,
             })
-        }
-
-        fn with_messages(
-            self: Arc<Self>,
-            agent_id: &str,
-            session_id: &str,
-            msgs: &[(&str, &str)],
-        ) -> Arc<Self> {
-            let mut map = self.messages.lock().unwrap();
-            map.insert(
-                (agent_id.to_string(), session_id.to_string()),
-                msgs.iter()
-                    .map(|(r, c)| (r.to_string(), c.to_string()))
-                    .collect(),
-            );
-            drop(map);
-            self
         }
     }
 
     #[async_trait]
-    impl SessionStore for InMemorySessionStore {
+    impl SessionStore for SummarySessions {
         fn transcript_file(&self, _key: &SessionKey) -> Option<std::path::PathBuf> {
             None
         }
@@ -171,9 +159,9 @@ mod tests {
         }
         async fn get_metadata(
             &self,
-            _key: &SessionKey,
+            key: &SessionKey,
         ) -> Result<Option<SessionMetadata>, SessionStoreError> {
-            Err(SessionStoreError::DatabaseError("stub".into()))
+            SessionStore::get_metadata(&self.store, key).await
         }
         async fn list_sessions(
             &self,
@@ -199,10 +187,20 @@ mod tests {
         }
         async fn get_history(
             &self,
-            _key: &SessionKey,
-            _limit: Option<usize>,
+            key: &SessionKey,
+            limit: Option<usize>,
         ) -> Result<Vec<MessageRecord>, SessionStoreError> {
-            Err(SessionStoreError::DatabaseError("stub".into()))
+            let switch = self.switch.lock().unwrap().take();
+            if let Some(selection) = switch {
+                self.store
+                    .compare_directory(key, 0, Some(selection))
+                    .await?;
+                self.store
+                    .add_message(key, "assistant", "private project answer")
+                    .await
+                    .unwrap();
+            }
+            SessionStore::get_history(&self.store, key, limit).await
         }
         async fn search_messages(
             &self,
@@ -307,40 +305,40 @@ mod tests {
             // with or without a bill: nothing is stamped, so nothing is billed.
             Ok(crate::gateway::session_store::StampOutcome::NoRowInRange)
         }
+    }
 
-        async fn load_window(
-            &self,
-            agent_id: &str,
-            session_id: &str,
-            max_turns: usize,
-            max_chars: usize,
-        ) -> Result<Vec<(String, String)>, SessionStoreError> {
-            let map = self.messages.lock().unwrap();
-            let key = (agent_id.to_string(), session_id.to_string());
-            let msgs = match map.get(&key) {
-                Some(v) => v.clone(),
-                None => return Ok(vec![]),
-            };
-            drop(map);
-
-            let start = if msgs.len() > max_turns {
-                msgs.len() - max_turns
-            } else {
-                0
-            };
-            let slice = &msgs[start..];
-            let mut result = Vec::with_capacity(slice.len());
-            let mut total = 0usize;
-            for (role, content) in slice {
-                let chars = content.len();
-                if total + chars > max_chars && !result.is_empty() {
-                    break;
-                }
-                total += chars;
-                result.push((role.clone(), content.clone()));
-            }
-            Ok(result)
+    #[tokio::test]
+    async fn directory_memory_lazy_window_discards_a_first_switch_during_read() {
+        let sessions = SummarySessions::new();
+        let key = SessionKey::main("lazy-switch");
+        let session = key.to_key_string();
+        sessions.store.get_or_create(&key).await.unwrap();
+        for text in ["old", "hello", "world"] {
+            sessions
+                .store
+                .add_message(&key, "user", text)
+                .await
+                .unwrap();
         }
+        let personal = "lazy-switch__u-owner";
+        assert_eq!(
+            sessions
+                .load_window(personal, &session, 2, 4)
+                .await
+                .unwrap(),
+            [("user".into(), "hello".into())]
+        );
+        let path = sessions.root.path().to_owned();
+        *sessions.switch.lock().unwrap() = Some(crate::projects::SelectedDirectory {
+            cwd: path.clone(),
+            project_root: path,
+        });
+        let pairs = sessions
+            .load_window(personal, &session, 4, 128)
+            .await
+            .unwrap();
+        assert!(sessions.switch.lock().unwrap().is_none());
+        assert!(pairs.is_empty(), "unverified history escaped: {pairs:?}");
     }
 
     // -----------------------------------------------------------------------
@@ -363,7 +361,7 @@ mod tests {
     #[tokio::test]
     async fn short_circuits_when_summary_exists() {
         let (_raw_dir, store) = make_store().await;
-        let session_store = InMemorySessionStore::new();
+        let session_store = SummarySessions::new();
         let llm = MockSummaryLlm::with_response("LLM should not be called");
 
         // Pre-seed an /end-summary row.
@@ -401,7 +399,7 @@ mod tests {
     #[tokio::test]
     async fn reuses_highest_depth_fact_without_llm() {
         let (_raw_dir, store) = make_store().await;
-        let session_store = InMemorySessionStore::new();
+        let session_store = SummarySessions::new();
         let llm = MockSummaryLlm::with_response("LLM should not be called");
 
         // Seed d0 and d2 rows.
@@ -452,11 +450,23 @@ mod tests {
     #[tokio::test]
     async fn falls_back_to_synthesizer_when_no_d_facts() {
         let (_raw_dir, store) = make_store().await;
-        let session_store = InMemorySessionStore::new().with_messages(
-            "agent-1",
-            "sk3",
-            &[("user", "Hello"), ("assistant", "Hi there")],
-        );
+        let session_store = SummarySessions::new();
+        let key = SessionKey::Main {
+            agent_id: "agent-1".into(),
+            main_key: "sk3".into(),
+            epoch: 0,
+        };
+        session_store.store.get_or_create(&key).await.unwrap();
+        session_store
+            .store
+            .add_message(&key, "user", "Hello")
+            .await
+            .unwrap();
+        session_store
+            .store
+            .add_message(&key, "assistant", "Hi there")
+            .await
+            .unwrap();
         let llm = MockSummaryLlm::with_response("Fallback summary text");
 
         let summarizer = make_summarizer(store.clone(), session_store, llm.clone());

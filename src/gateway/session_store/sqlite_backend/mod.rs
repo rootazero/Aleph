@@ -495,6 +495,19 @@ impl SessionStore for SessionManager {
         self.set_topic(key, topic).await.map_err(map_err)
     }
 
+    async fn compare_directory(
+        &self,
+        key: &SessionKey,
+        expected: u64,
+        selection: Option<crate::projects::SelectedDirectory>,
+    ) -> Result<crate::projects::DirectoryBinding, SessionStoreError> {
+        self.update_directory_metadata(key, move |identity| {
+            super::directory::advance(identity, expected, selection).map(Some)
+        })
+        .await?
+        .ok_or(SessionStoreError::Unsupported)
+    }
+
     async fn set_project_root(
         &self,
         key: &SessionKey,

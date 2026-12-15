@@ -82,6 +82,9 @@ pub struct AgentRunParams {
     /// See `gateway/handlers/chat.rs` for the user-facing flow.
     #[serde(default)]
     pub project_root: Option<String>,
+    /// First-send selection from an unsent draft. Never a per-turn override.
+    #[serde(default)]
+    pub initial_directory: Option<String>,
     /// Per-turn model override forwarded from `chat.send`. Lights up the
     /// chat-window model picker — see
     /// [`crate::gateway::model_override::ModelOverride`].
@@ -401,6 +404,14 @@ impl AgentRunManager {
         self
     }
 
+    pub(super) async fn directory_default(&self, agent_id: &str) -> Option<std::path::PathBuf> {
+        let agent = self.agent_registry.get(agent_id).await?;
+        crate::gateway::caller_identity::caller_may_act_as_agent(
+            agent.config().allowed_users.as_deref(),
+        )
+        .then(|| agent.workspace().to_owned())
+    }
+
     pub(super) async fn default_session_mode(&self) -> Option<String> {
         let config = self.app_config.as_ref()?;
         Some(config.read().await.policies.mode.id().to_owned())
@@ -533,13 +544,15 @@ impl AgentRunManager {
 
         // Build errors are surfaced as strings on this path; the real-engine
         // handlers keep the typed variants.
-        let request = build_run_request(
+        let request = build_run_request_with_services(
             run_id.clone(),
             &session_key,
             params,
             self.app_config.as_ref(),
             self.sessions.as_ref(),
             agent.config(),
+            None,
+            Some(&self.event_bus),
         )
         .await
         .map_err(|e| StartRunError::Refused(e.to_string()))?;
@@ -931,12 +944,14 @@ async fn resolve_attribution(
     sessions: Option<&Arc<dyn crate::gateway::session_store::SessionStore>>,
     session_key: &SessionKey,
     project_id: Option<&str>,
+    existing: &mut Option<crate::gateway::session_store::types::SessionMetadata>,
 ) -> Result<Option<crate::scope::ScopeAttribution>, BuildRunError> {
     let user = crate::gateway::caller_identity::current_caller_user();
 
     if let Some(store) = sessions {
         match store.get_metadata(session_key).await {
             Ok(Some(meta)) => {
+                let meta = existing.insert(meta);
                 // Path 1: the row owns its scope.
                 return Ok(crate::scope::ScopeAttribution::from_persisted(
                     meta.owner_user_id.as_deref(),
@@ -1136,11 +1151,9 @@ fn bound_workspace_of(
 /// Single source of truth for the whole gateway→engine hand-off: run metadata
 /// (surface / authorization / conversation routing), the `project_root` gate,
 /// base64 attachment decoding, the model override semantics and the voice model
-/// pin. Both the real-`ExecutionEngine` handlers in `aleph-server`'s
-/// `server_init` and the Simulated-fallback [`AgentRunManager::start_run`] call
-/// it, so a field can never again be honored on one path and silently dropped
-/// on the other (which is exactly how Panel attachments and the model picker
-/// were lost on every real deployment).
+/// pin. The server and fallback run manager call [`build_run_request_with_services`]
+/// directly to publish directory changes. This entry point supports hosts
+/// without a gateway event bus or telecom service.
 ///
 /// `app_config` is `None` for test / host-only constructions: the locale and
 /// the `[voice]` model pin are then skipped rather than guessed.
@@ -1162,6 +1175,33 @@ pub async fn build_run_request(
     sessions: Option<&Arc<dyn crate::gateway::session_store::SessionStore>>,
     agent: &crate::gateway::agent_instance::AgentInstanceConfig,
 ) -> Result<RunRequest, BuildRunError> {
+    build_run_request_with_services(
+        run_id,
+        session_key,
+        params,
+        app_config,
+        sessions,
+        agent,
+        None,
+        None,
+    )
+    .await
+}
+
+/// Capture the transport identity before the first await. Only the injected
+/// server services may issue telecom authority and publish directory changes.
+#[allow(clippy::too_many_arguments)]
+pub async fn build_run_request_with_services(
+    run_id: String,
+    session_key: &SessionKey,
+    params: AgentRunParams,
+    app_config: Option<&Arc<RwLock<crate::Config>>>,
+    sessions: Option<&Arc<dyn crate::gateway::session_store::SessionStore>>,
+    agent: &crate::gateway::agent_instance::AgentInstanceConfig,
+    service: Option<&Arc<crate::gateway::telecom::lifecycle_tools::TelecomLifecycleService>>,
+    bus: Option<&GatewayEventBus>,
+) -> Result<RunRequest, BuildRunError> {
+    let authenticated_user = crate::gateway::caller_identity::current_caller_user();
     // A human is here. This builder is the one funnel behind every Panel /
     // TUI / CLI run entrance, which makes it one of the DreamDaemon idle
     // sensor's two producers (the other is the channel inbound router) —
@@ -1191,8 +1231,42 @@ pub async fn build_run_request(
         return Err(BuildRunError::AgentForbidden(agent.agent_id.clone()));
     }
 
-    let attribution =
-        resolve_attribution(sessions, session_key, params.project_id.as_deref()).await?;
+    let mut existing = None;
+    let attribution = resolve_attribution(
+        sessions,
+        session_key,
+        params.project_id.as_deref(),
+        &mut existing,
+    )
+    .await?;
+    let personal = super::session::personal_key(session_key)
+        && !matches!(
+            attribution.as_ref().map(|a| &a.scope),
+            Some(crate::scope::ScopeId::Project(_))
+        );
+    let initial = params.initial_directory.as_deref();
+    if initial.is_some() && (!personal || params.project_root.is_some()) {
+        return Err(
+            "initial_directory requires a personal session without an override"
+                .to_owned()
+                .into(),
+        );
+    }
+    let mut binding = existing
+        .as_ref()
+        .filter(|_| personal)
+        .map(super::session::read_directory)
+        .transpose()?
+        .unwrap_or_default();
+    if binding.selection.is_some() || initial.is_some() {
+        if !crate::gateway::caller_identity::caller_may_choose_directory()
+            || existing
+                .as_ref()
+                .is_some_and(|meta| !crate::gateway::visibility::session_visible(meta))
+        {
+            return Err("session directory is restricted".to_owned().into());
+        }
+    }
     if params.mode.is_some() && crate::teams::run_mode::is_team_session(session_key) {
         return Err(BuildRunError::Invalid(
             "Team session mode is controlled by the run and cannot be changed here.".into(),
@@ -1327,8 +1401,75 @@ pub async fn build_run_request(
             if !path.is_dir() {
                 return Err(format!("project_root is not a directory: {raw}").into());
             }
+            if personal {
+                // Pin the revision without inheriting or replacing the saved selection.
+                let turn = crate::projects::DirectoryBinding {
+                    revision: binding.revision,
+                    selection: None,
+                };
+                metadata.insert(
+                    crate::projects::DIRECTORY_KEY.into(),
+                    serde_json::to_string(&turn)
+                        .map_err(|_| "invalid session directory".to_owned())?,
+                );
+            }
             metadata.insert("project_root".to_string(), path.display().to_string());
             Some(crate::sandbox::context::ExecWorkspace::Directory(path))
+        }
+        None if personal => {
+            if let Some(raw) = initial {
+                let selected = super::session::checked_selection(raw)?;
+                if binding.selection.as_ref() != Some(&selected) {
+                    if binding.revision != 0
+                        || existing.as_ref().is_some_and(|m| m.message_count != 0)
+                    {
+                        return Err("directory conflict".to_owned().into());
+                    }
+                    let store = sessions.ok_or_else(|| "session store unavailable".to_string())?;
+                    let meta = crate::scope::with_scope(
+                        attribution.clone(),
+                        store.get_or_create(session_key),
+                    )
+                    .await
+                    .map_err(|_| "session unavailable".to_owned())?;
+                    if !crate::gateway::visibility::session_visible(&meta)
+                        || meta.message_count != 0
+                        || super::session::is_room(&meta)
+                    {
+                        return Err("directory conflict".to_owned().into());
+                    }
+                    binding = super::session::commit_directory(
+                        store.as_ref(),
+                        session_key,
+                        0,
+                        Some(selected),
+                        bus,
+                    )
+                    .await
+                    .map_err(|_| "directory conflict".to_owned())?;
+                }
+            }
+            if crate::gateway::caller_identity::caller_may_choose_directory() {
+                metadata.insert(
+                    crate::projects::DIRECTORY_KEY.into(),
+                    serde_json::to_string(&binding)
+                        .map_err(|_| "invalid session directory".to_owned())?,
+                );
+            }
+            binding
+                .selection
+                .map(|selection| {
+                    if super::session::checked_selection(selection.cwd.to_str().unwrap_or(""))?
+                        != selection
+                    {
+                        return Err("project identity changed, select it again".to_owned());
+                    }
+                    metadata.insert("project_root".into(), selection.cwd.display().to_string());
+                    Ok::<_, String>(crate::sandbox::context::ExecWorkspace::Directory(
+                        selection.cwd,
+                    ))
+                })
+                .transpose()?
         }
         None => bound_workspace_of(attribution.as_ref())
             .map(|binding| {
@@ -1462,6 +1603,9 @@ pub async fn build_run_request(
     };
 
     crate::gateway::execution_engine::mark_user_turn(&mut metadata);
+    let telecom_authority = service
+        .zip(authenticated_user.as_deref())
+        .and_then(|(service, user)| service.issue_for_authenticated_user(user, &run_id));
     Ok(RunRequest {
         run_id,
         input: params.input,
@@ -1474,7 +1618,7 @@ pub async fn build_run_request(
         max_iterations_override: None,
         model_override,
         telecom_public: None,
-        telecom_authority: None,
+        telecom_authority,
     })
 }
 
@@ -1490,9 +1634,7 @@ fn validate_explicit_model(
         .map_err(BuildRunError::InvalidModel)
 }
 
-/// Authenticated server-only run path. Capture the transport identity here,
-/// before awaits/spawn, and issue only from the explicitly injected context
-/// service. This input is never part of AgentRunParams or metadata.
+/// Compatibility entry point for hosts without an event bus.
 pub async fn build_run_request_with_telecom(
     run_id: String,
     session_key: &SessionKey,
@@ -1502,13 +1644,17 @@ pub async fn build_run_request_with_telecom(
     agent: &crate::gateway::agent_instance::AgentInstanceConfig,
     service: Option<&Arc<crate::gateway::telecom::lifecycle_tools::TelecomLifecycleService>>,
 ) -> Result<RunRequest, BuildRunError> {
-    let authenticated_user = crate::gateway::caller_identity::current_caller_user();
-    let mut request =
-        build_run_request(run_id, session_key, params, app_config, sessions, agent).await?;
-    request.telecom_authority = service
-        .zip(authenticated_user.as_deref())
-        .and_then(|(service, user)| service.issue_for_authenticated_user(user, &request.run_id));
-    Ok(request)
+    build_run_request_with_services(
+        run_id,
+        session_key,
+        params,
+        app_config,
+        sessions,
+        agent,
+        service,
+        None,
+    )
+    .await
 }
 
 /// Handle agent.run RPC request
@@ -1735,6 +1881,7 @@ mod tests {
     fn the_shared_run_request_deserializes_into_the_handler_params() {
         let shared = aleph_protocol::AgentRunRequest {
             input: "hello".into(),
+            initial_directory: Some("/work/new project".into()),
             session_key: Some("agent:main:main".into()),
             channel: Some("cli:term1".into()),
             agent_id: Some("main".into()),
@@ -1747,6 +1894,7 @@ mod tests {
             serde_json::from_value(wire.clone()).unwrap_or_else(|e| panic!("{e}: {wire}"));
 
         assert_eq!(parsed.input, shared.input);
+        assert_eq!(parsed.initial_directory, shared.initial_directory);
         assert_eq!(parsed.session_key, shared.session_key);
         assert_eq!(parsed.channel, shared.channel);
         assert_eq!(parsed.agent_id, shared.agent_id);
@@ -2036,6 +2184,7 @@ mod tests {
             memory: None,
             voice_input: false,
             project_id: None,
+            initial_directory: None,
         };
 
         let result = manager.start_run(params).await.unwrap();
@@ -2080,6 +2229,7 @@ mod tests {
             memory: None,
             voice_input: true,
             project_id: None,
+            initial_directory: None,
         };
         let result = manager.start_run(voice_params).await.unwrap();
         assert!(
@@ -2105,6 +2255,7 @@ mod tests {
             memory: None,
             voice_input: false,
             project_id: None,
+            initial_directory: None,
         };
         let result2 = manager.start_run(typed_params).await.unwrap();
         assert_eq!(result2.session_key, result.session_key);
@@ -2177,6 +2328,7 @@ mod tests {
             memory: None,
             voice_input: false,
             project_id: None,
+            initial_directory: None,
         };
         manager.start_run(params).await.expect("start_run");
 
@@ -2278,6 +2430,7 @@ mod tests {
             memory: None,
             voice_input: false,
             project_id: None,
+            initial_directory: None,
         };
 
         use crate::providers::session_model_handle::{
@@ -2413,6 +2566,75 @@ mod tests {
 
     /// A minimal Panel turn — the shape `chat.send` produces before any picker
     /// is touched.
+    #[tokio::test]
+    async fn directory_cas_draft_persists_and_restricts_the_next_ordinary_turn() {
+        use crate::gateway::caller_identity::CALLER_IS_LOOPBACK;
+        use crate::gateway::session_store::{
+            file_backend::{FileSessionStore, FileSessionStoreConfig},
+            SessionStore,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("项目 A");
+        std::fs::create_dir(&path).unwrap();
+        let path = path.canonicalize().unwrap();
+        let store: Arc<dyn SessionStore> = Arc::new(
+            FileSessionStore::new(FileSessionStoreConfig {
+                base_dir: temp.path().join("sessions"),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let key = SessionKey::main("main");
+        let agent = crate::gateway::agent_instance::AgentInstanceConfig::default();
+        let bus = GatewayEventBus::new();
+        let mut events = bus.subscribe();
+        let run = |params| {
+            build_run_request_with_services(
+                "run".into(),
+                &key,
+                params,
+                None,
+                Some(&store),
+                &agent,
+                None,
+                Some(&bus),
+            )
+        };
+        let draft = AgentRunParams {
+            initial_directory: Some(path.display().to_string()),
+            ..base_params()
+        };
+        let first = CALLER_IS_LOOPBACK.scope(true, run(draft)).await.unwrap();
+        assert_eq!(first.workspace_path(), Some(path.as_path()));
+        let second = CALLER_IS_LOOPBACK
+            .scope(true, run(base_params()))
+            .await
+            .unwrap();
+        assert_eq!(second.workspace_path(), first.workspace_path());
+        let event: serde_json::Value = serde_json::from_str(&events.try_recv().unwrap()).unwrap();
+        assert_eq!(event["topic"], "sessions.directory.changed");
+        assert_eq!(
+            event["data"],
+            json!({"session_key":key.to_key_string(), "revision":1})
+        );
+        assert!(events.try_recv().is_err());
+        let meta = store.get_metadata(&key).await.unwrap().unwrap();
+        let remote = crate::gateway::session_snapshot::snapshot_from_metadata(&meta);
+        assert!(remote.project_root.is_none());
+        assert_eq!(
+            remote.directory.unwrap().state,
+            aleph_protocol::DirectoryState::Restricted
+        );
+        assert!(run(base_params()).await.is_err());
+        std::fs::remove_dir(&path).unwrap();
+        assert!(CALLER_IS_LOOPBACK
+            .scope(true, run(base_params()))
+            .await
+            .is_err());
+        store.compare_directory(&key, 1, None).await.unwrap();
+        assert!(run(base_params()).await.unwrap().workspace_path().is_none());
+    }
+
     fn base_params() -> AgentRunParams {
         AgentRunParams {
             input: "hi".to_string(),
@@ -2430,6 +2652,7 @@ mod tests {
             memory: None,
             voice_input: false,
             project_id: None,
+            initial_directory: None,
         }
     }
 
@@ -2661,6 +2884,7 @@ mod tests {
             memory: None,
             voice_input: false,
             project_id: None,
+            initial_directory: None,
         };
 
         let result = manager.start_run(params).await.unwrap();
@@ -2784,6 +3008,7 @@ mod tests {
             memory: None,
             voice_input: false,
             project_id: None,
+            initial_directory: None,
         };
 
         let result = crate::gateway::caller_identity::CALLER_ROLE
@@ -2830,6 +3055,7 @@ mod tests {
             memory: None,
             voice_input: false,
             project_id: None,
+            initial_directory: None,
         };
 
         let result = crate::gateway::caller_identity::CALLER_ROLE
@@ -2872,6 +3098,7 @@ mod tests {
             memory: None,
             voice_input: false,
             project_id: None,
+            initial_directory: None,
         };
 
         // chat-tier role but loopback connection → allowed.
@@ -3251,21 +3478,10 @@ mod tests {
 
         fn params(project_id: Option<&str>) -> AgentRunParams {
             AgentRunParams {
-                input: "hi".into(),
-                session_key: None,
                 channel: None,
-                peer_id: None,
                 stream: false,
-                thinking: None,
-                attachments: vec![],
-                agent_id: None,
-                project_root: None,
-                model_override: None,
-                exec_tier: None,
-                mode: None,
-                memory: None,
-                voice_input: false,
                 project_id: project_id.map(str::to_string),
+                ..base_params()
             }
         }
 
@@ -3922,20 +4138,8 @@ mod tests {
         fn turn() -> AgentRunParams {
             AgentRunParams {
                 input: "do the thing".to_string(),
-                session_key: None,
                 channel: None,
-                peer_id: None,
-                stream: true,
-                thinking: None,
-                attachments: vec![],
-                agent_id: None,
-                project_root: None,
-                model_override: None,
-                exec_tier: None,
-                mode: None,
-                memory: None,
-                voice_input: false,
-                project_id: None,
+                ..base_params()
             }
         }
 

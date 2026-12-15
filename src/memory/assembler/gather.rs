@@ -271,10 +271,11 @@ impl Gatherer {
         let Some(sid) = session_id else {
             return Vec::new();
         };
+        let partition = crate::memory::project_scope::transcript_partition(agent_id);
         let prefix = format!("aleph://session/{sid}/raw/");
         match self
             .raw_store
-            .get_raw_by_path_prefix(&prefix, agent_id, 5)
+            .get_raw_by_path_prefix(&prefix, &partition, 5)
             .await
         {
             // Current-session raws are the live working set → `SessionRecent`

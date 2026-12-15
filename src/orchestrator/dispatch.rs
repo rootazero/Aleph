@@ -1432,6 +1432,8 @@ impl Orchestrator {
         let owns_checkout = exec_workspace
             .as_ref()
             .is_some_and(crate::sandbox::context::ExecWorkspace::is_owned_worktree);
+        let directory = crate::projects::current_binding();
+        let directory_turn = crate::tools::directory_transition::current();
         let task = tokio::spawn(async move {
             // Re-establish the project-root task-local inside the spawned
             // harness task. `tokio::spawn` does NOT inherit task-locals, so the
@@ -1477,9 +1479,10 @@ impl Orchestrator {
             // error below.
             let harness_run = crate::agents::with_agent_id(
                 Some(agent_id_for_scope),
-                crate::projects::with_project_root(
+                crate::projects::with_directory_binding(
                     // rust-doctor-disable-next-line excessive-clone
                     workspace_override.clone(),
+                    directory,
                     crate::sandbox::context::with_exec_workspace_binding(
                         exec_workspace,
                         crate::tools::fs_scope::with_fs_scope(
@@ -1528,6 +1531,8 @@ impl Orchestrator {
                     ),
                 ),
             );
+            let harness_run =
+                crate::tools::directory_transition::scope(directory_turn, harness_run);
             let outcome = std::panic::AssertUnwindSafe(crate::skill::provider::with_prepared_turn(
                 skill_turn,
                 harness_run,

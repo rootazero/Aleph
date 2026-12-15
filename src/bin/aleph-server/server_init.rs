@@ -214,20 +214,22 @@ where
     // engine path and the Simulated-fallback `AgentRunManager::start_run`
     // call — see `gateway::handlers::agent::build_run_request`.
     let slash_input = params.input.clone();
-    let mut run_request = match alephcore::gateway::handlers::agent::build_run_request_with_telecom(
-        run_id.clone(),
-        &session_key,
-        params,
-        Some(&app_config),
-        Some(&session_manager),
-        agent.config(),
-        telecom_lifecycle.as_ref(),
-    )
-    .await
-    {
-        Ok(r) => r,
-        Err(e) => return build_run_error_response(request.id, e),
-    };
+    let mut run_request =
+        match alephcore::gateway::handlers::agent::build_run_request_with_services(
+            run_id.clone(),
+            &session_key,
+            params,
+            Some(&app_config),
+            Some(&session_manager),
+            agent.config(),
+            telecom_lifecycle.as_ref(),
+            Some(&event_bus),
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => return build_run_error_response(request.id, e),
+        };
 
     // Publish the addressed session before acknowledging success. The request
     // scope is derived from the same metadata used by the queued engine, so
@@ -438,20 +440,22 @@ where
     };
     let stream = run_params.stream;
     let slash_input = run_params.input.clone();
-    let mut run_request = match alephcore::gateway::handlers::agent::build_run_request_with_telecom(
-        run_id.clone(),
-        &session_key,
-        run_params,
-        Some(&app_config),
-        Some(&session_manager),
-        agent.config(),
-        telecom_lifecycle.as_ref(),
-    )
-    .await
-    {
-        Ok(r) => r,
-        Err(e) => return build_run_error_response(request.id, e),
-    };
+    let mut run_request =
+        match alephcore::gateway::handlers::agent::build_run_request_with_services(
+            run_id.clone(),
+            &session_key,
+            run_params,
+            Some(&app_config),
+            Some(&session_manager),
+            agent.config(),
+            telecom_lifecycle.as_ref(),
+            Some(&event_bus),
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => return build_run_error_response(request.id, e),
+        };
 
     if queue_mode.is_some() && run_request.attachments.len() != attachment_count {
         return alephcore::gateway::JsonRpcResponse::error(

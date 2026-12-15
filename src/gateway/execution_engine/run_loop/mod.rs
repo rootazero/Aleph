@@ -473,6 +473,49 @@ pub(super) fn run_workspace(request: &RunRequest, agent: &AgentInstance) -> std:
         .to_path_buf()
 }
 
+/// Publish one checked workspace to shell, file tools, memory and child runs.
+/// A nested run also shadows the parent's task-locals when it has no project.
+pub(super) async fn with_workspace_context<F: std::future::Future>(
+    request: &RunRequest,
+    workspace: std::path::PathBuf,
+    directory: Option<crate::projects::DirectoryBinding>,
+    future: F,
+) -> F::Output {
+    use crate::sandbox::context::{with_exec_workspace_binding, ExecWorkspace};
+    use crate::tools::fs_scope::{with_fs_scope, FsScope};
+    let exec = request
+        .workspace_override
+        .clone()
+        .unwrap_or(ExecWorkspace::Directory(workspace));
+    // Rebase only from the trusted checkout handle, never from metadata.
+    let files = match &exec {
+        ExecWorkspace::OwnedWorktree(handle) => {
+            let root = handle.path();
+            let source = handle.repo_root();
+            FsScope::worktree(
+                root.canonicalize().unwrap_or_else(|_| root.to_path_buf()),
+                source
+                    .canonicalize()
+                    .unwrap_or_else(|_| source.to_path_buf()),
+            )
+        }
+        ExecWorkspace::Directory(root) | ExecWorkspace::UnverifiedDirectory(root) => {
+            FsScope::for_run(
+                root,
+                directory
+                    .as_ref()
+                    .is_some_and(|binding| binding.selection.is_some()),
+            )
+        }
+    };
+    crate::projects::with_directory_binding(
+        request.workspace_path().map(std::path::Path::to_path_buf),
+        directory,
+        with_exec_workspace_binding(Some(exec), with_fs_scope(Some(files), future)),
+    )
+    .await
+}
+
 /// §5.4: what a pre-seed hook stop leaves on the log — a **closed** run with
 /// a receipt, so a reload shows "this turn was stopped by a hook" and the
 /// reducer reads `Clean` rather than `Unanswered` (which would retrigger a
@@ -526,10 +569,7 @@ pub(super) fn hook_stop_receipt(
         ));
     }
     events.push(SessionEvent::RunStarted {
-        workspace_evidence: Some(request.workspace_override.as_ref().map_or(
-            crate::session::events::WorkspaceEvidence::NoWorkspace,
-            crate::sandbox::context::ExecWorkspace::workspace_evidence,
-        )),
+        workspace_evidence: Some(crate::gateway::busy_queue::workspace_evidence(request)),
         run_id: run_id.clone(),
         at,
         project_root: request
@@ -651,34 +691,29 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         output: Arc<super::helpers::RunOutput>,
         chat_cancellation: Option<&crate::gateway::execution_adapter::ChatRunCancellation>,
     ) -> Result<String, ExecutionError> {
-        // Resolve the extension manager + snapshot its HookExecutor once for
-        // the whole run. Both flow into `run_agent_loop_inner` so tool
-        // dispatch and history compaction can fire hooks without
-        // re-snapshotting per turn.
-        let extension_manager: Option<Arc<crate::extension::ExtensionManager>> =
-            crate::gateway::handlers::plugins::get_extension_manager()
-                .ok()
-                .map(Arc::clone);
-        if let Some(ext_manager) = extension_manager.as_ref() {
-            if let Err(e) = ext_manager.ensure_loaded().await {
-                warn!("Failed to ensure extension manager is loaded: {}", e);
-            }
-        }
-        let hook_executor = if let Some(ext_manager) = extension_manager.as_ref() {
-            let snapshot = ext_manager.hook_executor_snapshot().await;
-            (snapshot.hook_count() > 0).then(|| Arc::new(snapshot))
-        } else {
-            None
-        };
+        let directory = crate::gateway::busy_queue::validated_directory(request)?;
+        let extension_manager = crate::gateway::handlers::plugins::get_extension_manager()
+            .ok()
+            .map(Arc::clone);
+        let mut hooks = PhaseHooks::prepare(
+            extension_manager.as_deref(),
+            directory
+                .clone()
+                .and_then(crate::projects::DirectoryBinding::into_run),
+        )
+        .await?;
         let hook_session_id = request.session_key.to_key_string();
 
         // BeforeAgentStart — interceptor-kind hooks may abort the run before
         // any provider call; observer-kind hooks just witness the start.
-        if let Some(executor) = hook_executor.as_ref() {
+        if let Some(executor) = hooks.executor.as_ref() {
             let ctx = lifecycle_hook_context(&hook_session_id, run_id, &agent, None);
-            match executor
-                .execute_phase(HookEvent::BeforeAgentStart, ctx)
-                .await
+            match crate::projects::with_directory_binding(
+                request.workspace_path().map(std::path::Path::to_path_buf),
+                directory.clone(),
+                executor.execute_phase(HookEvent::BeforeAgentStart, ctx),
+            )
+            .await
             {
                 Ok((_ctx, hr)) if hr.denied || hr.blocked => {
                     let reason = hr
@@ -748,42 +783,6 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             }
         }
 
-        // Publish the project root as a task-local for the duration of the
-        // think→act loop so child runs spawned mid-loop (session.send, team
-        // dispatcher worker tasks, etc.) inherit the project context.
-        // `None` is also published explicitly so a nested run cannot leak
-        // an outer scope's project into a non-project agent.
-        //
-        // Alongside it, publish the per-run `FsScope` carrying this run's
-        // workspace artifact dir (`<workspace>/output/documents`, the same
-        // value `ToolContext::from_workspace` derives). File tools prefer the
-        // task-local over the shared `ToolContextHandle`, so a concurrent run
-        // rewriting the handle mid-run no longer redirects THIS run's
-        // relative-path writes into the other run's workspace. The same
-        // derivation as `run_agent_loop_inner`'s `effective_workspace`
-        // ([`run_workspace`]); validation of the override stays in the inner
-        // fn — a vanished dir still fails the run there.
-        let scope_workspace = run_workspace(request, &agent);
-        let exec_workspace = request.workspace_override.clone().unwrap_or_else(|| {
-            crate::sandbox::context::ExecWorkspace::Directory(scope_workspace.clone())
-        });
-        // The trusted binding also owns file-tool rebasing. Diagnostic
-        // metadata must not be able to select an alternate repository root.
-        let fs_scope = match &exec_workspace {
-            crate::sandbox::context::ExecWorkspace::OwnedWorktree(handle) => {
-                let root = handle.path();
-                let source = handle.repo_root();
-                let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-                let source = source
-                    .canonicalize()
-                    .unwrap_or_else(|_| source.to_path_buf());
-                crate::tools::fs_scope::FsScope::worktree(root, source)
-            }
-            crate::sandbox::context::ExecWorkspace::Directory(_)
-            | crate::sandbox::context::ExecWorkspace::UnverifiedDirectory(_) => {
-                crate::tools::fs_scope::FsScope::workspace(scope_workspace.join("output/documents"))
-            }
-        };
         // Publish the active agent id as a task-local for the whole run so
         // agent-scoped tools (skill_list / skill_read) can resolve this agent's
         // `~/.aleph/agents/<id>/skills` directory. Mirrors the project-root
@@ -807,56 +806,44 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         let skill_session = request.session_key.clone();
         let result = crate::agents::with_agent_id(
             Some(agent.id().to_string()),
-            crate::projects::with_project_root(
-                request.workspace_path().map(std::path::Path::to_path_buf),
-                // The exec-side twin of `fs_scope`, published from the SAME
-                // `override > agent workspace` value so the two layers cannot
-                // drift on "where does this run work". This is the ONLY channel
-                // by which the sandbox learns the authorised root: routing it
-                // through the tool's `working_dir` argument (as the tool
-                // adapters used to) launders a gateway-owned path through a
-                // model-writable field, and the jail — which exists to judge
-                // model-supplied paths — then refused it.
-                crate::sandbox::context::with_exec_workspace_binding(
-                    Some(exec_workspace),
-                    crate::tools::fs_scope::with_fs_scope(
-                        Some(fs_scope),
-                        // P1 data isolation: publish this run's owner/scope
-                        // attribution as a task-local, sibling of `originator`
-                        // below — both are derived from `request.metadata` and
-                        // must be re-seeded at every spawn boundary that carries
-                        // this request's metadata forward (see
-                        // `scope::with_scope`'s doc and `carry_policy_metadata`).
-                        Box::pin(with_request_scope(
-                            request,
-                            Box::pin(crate::tools::turn_context::with_originator(
-                                originator,
-                                crate::gateway::media::with_pending_media(
-                                    Some(delivery_media),
-                                    crate::skill::provider::with_turn(
-                                        &skill_session,
-                                        unattended,
-                                        &request.metadata,
-                                        Box::pin(self.run_agent_loop_inner(
-                                            run_id,
-                                            request,
-                                            agent.clone(),
-                                            emitter,
-                                            deadline,
-                                            trace_task_id,
-                                            cancel_token,
-                                            extension_manager,
-                                            hook_executor.clone(),
-                                            hook_session_id.clone(),
-                                            output,
-                                            chat_cancellation,
-                                        )),
-                                    ),
-                                ),
-                            )),
-                        )),
-                    ),
-                ),
+            with_workspace_context(
+                request,
+                run_workspace(request, &agent),
+                directory,
+                // P1 data isolation: publish this run's owner/scope
+                // attribution as a task-local, sibling of `originator`
+                // below — both are derived from `request.metadata` and
+                // must be re-seeded at every spawn boundary that carries
+                // this request's metadata forward (see
+                // `scope::with_scope`'s doc and `carry_policy_metadata`).
+                Box::pin(with_request_scope(
+                    request,
+                    Box::pin(crate::tools::turn_context::with_originator(
+                        originator,
+                        crate::gateway::media::with_pending_media(
+                            Some(delivery_media),
+                            crate::skill::provider::with_turn(
+                                &skill_session,
+                                unattended,
+                                &request.metadata,
+                                Box::pin(self.run_agent_loop_inner(
+                                    run_id,
+                                    request,
+                                    agent.clone(),
+                                    emitter,
+                                    deadline,
+                                    trace_task_id,
+                                    cancel_token,
+                                    extension_manager,
+                                    &mut hooks,
+                                    hook_session_id.clone(),
+                                    output,
+                                    chat_cancellation,
+                                )),
+                            ),
+                        ),
+                    )),
+                )),
             ),
         )
         .await;
@@ -870,31 +857,82 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // `update_output:` protocol belongs to the tool seams (AfterToolCall
         // applies it to the tool result, before the model sees it).
         // block / deny are meaningless post-hoc (the run is over) and ignored.
-        if let Some(executor) = hook_executor.as_ref() {
-            let mut ctx = lifecycle_hook_context(&hook_session_id, run_id, &agent, None);
-            ctx = ctx.with_env("AGENT_OUTCOME", if result.is_ok() { "ok" } else { "error" });
-            match &result {
-                Ok(text) => ctx = ctx.with_tool_output(text.clone()),
-                Err(e) => ctx = ctx.with_env("AGENT_ERROR", e.to_string()),
-            }
-            // Only the success path runs interceptors. The final output has
-            // already been delivered, so a post-run rewrite is ignored.
-            if result.is_ok() {
-                if let Ok((_ctx, hr)) = executor.execute_phase(HookEvent::AgentEnd, ctx).await {
-                    if hr.updated_output.is_some() {
-                        warn!(
-                            run_id = run_id,
-                            "AgentEnd hook returned `update_output:`; ignored — the run \
+        let end_root = hooks
+            .directory
+            .as_ref()
+            .map(|d| d.selection.cwd.clone())
+            .or_else(|| request.workspace_path().map(std::path::Path::to_path_buf));
+        crate::projects::with_run_directory(end_root, hooks.directory, async {
+            if let Some(executor) = hooks.executor.as_ref() {
+                let mut ctx = lifecycle_hook_context(&hook_session_id, run_id, &agent, None);
+                ctx = ctx.with_env("AGENT_OUTCOME", if result.is_ok() { "ok" } else { "error" });
+                match &result {
+                    Ok(text) => ctx = ctx.with_tool_output(text.clone()),
+                    Err(e) => ctx = ctx.with_env("AGENT_ERROR", e.to_string()),
+                }
+                // Only the success path runs interceptors. The final output has
+                // already been delivered, so a post-run rewrite is ignored.
+                if result.is_ok() {
+                    if let Ok((_ctx, hr)) = executor.execute_phase(HookEvent::AgentEnd, ctx).await {
+                        if hr.updated_output.is_some() {
+                            warn!(
+                                run_id = run_id,
+                                "AgentEnd hook returned `update_output:`; ignored — the run \
                              output was already delivered. Use a tool hook's \
                              `update_output:` to transform a tool result."
-                        );
+                            );
+                        }
                     }
+                } else {
+                    executor.execute_observers(HookEvent::AgentEnd, &ctx).await;
                 }
-            } else {
-                executor.execute_observers(HookEvent::AgentEnd, &ctx).await;
             }
-        }
+        })
+        .await;
         result
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct PhaseHooks {
+    directory: Option<crate::projects::RunDirectory>,
+    executor: Option<Arc<crate::extension::hooks::HookExecutor>>,
+}
+
+impl PhaseHooks {
+    async fn prepare(
+        manager: Option<&crate::extension::ExtensionManager>,
+        directory: Option<crate::projects::RunDirectory>,
+    ) -> Result<Self, ExecutionError> {
+        let Some(manager) = manager else {
+            return Ok(Self {
+                directory,
+                executor: None,
+            });
+        };
+        if let Err(e) = manager.ensure_loaded().await {
+            warn!("Failed to ensure extension manager is loaded: {}", e);
+        } else if let Some(active) = &directory {
+            manager
+                .ensure_directory_plugins(active)
+                .await
+                .map_err(|e| {
+                    ExecutionError::Failed(format!("Cannot prepare project plugins: {e}"))
+                })?;
+        }
+        let snapshot = manager.hook_executor_snapshot().await;
+        Ok(Self {
+            directory,
+            executor: (snapshot.hook_count() > 0).then(|| Arc::new(snapshot)),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(executor: Option<Arc<crate::extension::hooks::HookExecutor>>) -> Self {
+        Self {
+            executor,
+            ..Self::default()
+        }
     }
 }
 
