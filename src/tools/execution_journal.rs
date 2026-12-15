@@ -268,6 +268,17 @@ impl ExecutionJournal {
         .await
     }
 
+    pub(crate) async fn retain_original(&self, text: &str) -> Option<String> {
+        crate::workflow::archive::original::retain(
+            self.service.as_ref(),
+            &self.session,
+            self.key.turn_id,
+            &self.key.call_id,
+            text,
+        )
+        .await
+    }
+
     pub(crate) fn current() -> Option<Self> {
         let identity = crate::approval::current_call_identity()?;
         JOURNAL

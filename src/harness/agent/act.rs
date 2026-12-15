@@ -612,9 +612,8 @@ impl AgentHarness {
             );
             let mut output = cached.clone();
             output.metadata.latency_ms = 0;
-            // Live "done" event for the memo-hit (no re-execution but the
-            // model observed a result). Keeps the broadcast stream's
-            // ToolStart↔ToolEnd symmetry intact for deduplicated calls.
+            // Only the execution owns the receipt. Keep the memo hit's live completion.
+            output.metadata.workflow_result = None;
             self.deps
                 .session
                 .emit_event(
@@ -892,7 +891,8 @@ impl AgentHarness {
         match exec {
             Ok(mut output) => {
                 if !private {
-                    self.apply_turn_budget(budget_turn_id, call, &mut output);
+                    self.apply_turn_budget(session_id, budget_turn_id, call, &mut output)
+                        .await;
                 }
                 self.persist_tool_success(
                     session_id,
@@ -933,18 +933,11 @@ impl AgentHarness {
     }
 }
 
-// =============================================================================
-// Helpers both paths use: the turn budget, request and result persistence,
-// and the model-facing error text.
-// =============================================================================
-
 impl AgentHarness {
-    /// Apply Layer-3 turn budget: record this result and, when THIS call's
-    /// result is the one spilled, rewrite `output.value` to what
-    /// `result_processing::spill_replacement` leaves (so the LLM's next Think
-    /// sees that, not the full text). No-op when budget is unset.
-    fn apply_turn_budget(
+    /// Keep the model-facing result bounded before emitting its session event.
+    async fn apply_turn_budget(
         &self,
+        session_id: &SessionId,
         budget_turn_id: &crate::tools::turn_budget::TurnId,
         call: &NativeToolCall,
         output: &mut ToolOutput,
@@ -960,13 +953,20 @@ impl AgentHarness {
             tokens_in_context: tokens,
             in_context_text: text,
         };
-        // `record` only ever spills the result it was just handed, so the
-        // rewrite lands BEFORE the SessionEvent is emitted: the LLM sees the
-        // marker instead of the full text.
         let spills = budget.record(budget_turn_id, record);
         let Some(spill) = spills.into_iter().find(|s| s.call_id == call.id) else {
             return;
         };
+        if output.metadata.workflow_result.is_none() {
+            output.metadata.workflow_result = crate::workflow::archive::original::retain(
+                self.deps.session.as_ref(),
+                session_id,
+                budget_turn_id.0,
+                &spill.call_id,
+                &spill.original_text,
+            )
+            .await;
+        }
         output.value =
             serde_json::Value::String(crate::tools::result_processing::spill_replacement(
                 self.deps.result_store.as_deref(),

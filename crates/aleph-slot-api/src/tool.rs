@@ -425,6 +425,10 @@ pub struct ToolOutputMetadata {
     /// Exactly one home for the type in the entire crate graph.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<Presentation>,
+    /// Host-only digest of the redacted, child-scoped result before budgeting.
+    /// This is never a path and never part of the model's result text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_result: Option<String>,
 }
 
 /// One image produced by a tool call. Base64-encoded payload with a MIME

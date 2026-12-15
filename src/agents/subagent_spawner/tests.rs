@@ -908,6 +908,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn workflow_timeout_is_journaled_in_the_child_turn() {
+        use crate::session::events::ErrorKind;
+        use crate::tasks::coordination::store::archive as store;
+        use crate::workflow::archive::{bind_dispatch, ArchiveTarget, WorkflowArchive};
+
+        let mut base = make_base(Arc::new(SlowProvider {
+            delay: std::time::Duration::from_secs(3),
+        }));
+        let root = SessionId::ephemeral("owner");
+        base.parent_session_id = Some(root.to_key_string());
+        base.session.attach(root.clone()).await.unwrap();
+        let dispatch = uuid::Uuid::new_v4().to_string();
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        store::migrate(&db).unwrap();
+        ArchiveTarget::admit(&db, "run", &root.to_key_string(), "owner", true).unwrap();
+        bind_dispatch(&db, "run", "step", 1, &dispatch).unwrap();
+        WorkflowArchive::start(
+            &base.session,
+            Arc::new(tokio::sync::Mutex::new(db)),
+            Arc::new(|| Box::pin(async { true })),
+            Arc::new(crate::memory::extensions::MemoryExtensionRegistry::new()),
+            None,
+        )
+        .await
+        .unwrap();
+        let agent = agent_with_allowed("slow", vec!["*"]);
+        let child = ephemeral_for("slow", Some(&dispatch));
+        let req = SpawnRequest {
+            agent_def: &agent,
+            task: "token=PRIVATE",
+            context_summary: None,
+            model: None,
+            timeout_secs: 1,
+            cancel: CancellationToken::new(),
+            spawn_context: None,
+            fork_source: None,
+            isolation: None,
+            strategy: None,
+            session_mode: None,
+            request_id: Some(&dispatch),
+        };
+        let err = spawn(&base, req).await.expect_err("spawn should time out");
+        assert!(err.contains("timed out"));
+        let rows = base.session.get_events(&child, None, None).await.unwrap();
+        let turn = rows
+            .iter()
+            .find_map(|row| match &row.event {
+                SessionEvent::TurnStarted { turn_id, .. } => Some(*turn_id),
+                _ => None,
+            })
+            .unwrap();
+        assert!(rows.iter().any(|row| matches!(&row.event,
+            SessionEvent::Error { turn_id: Some(id), kind: ErrorKind::Subagent, message, recoverable: false, .. }
+                if *id == turn && message.contains("timed out") && !message.contains("PRIVATE")
+        )));
+    }
+
+    #[tokio::test]
     async fn spawn_timeout_returns_timed_out_error() {
         let provider: Arc<dyn AiProvider> = Arc::new(SlowProvider {
             delay: std::time::Duration::from_secs(3),
