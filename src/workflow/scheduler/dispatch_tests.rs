@@ -206,6 +206,29 @@ async fn fixture(dir: &std::path::Path) -> (WorkflowScheduler, DispatchGuard, Co
 }
 
 #[tokio::test]
+async fn child_completion_wakes_only_the_owning_scheduler_between_ticks() {
+    use futures::FutureExt;
+    USERS
+        .scope(users(), async {
+            let left = tempfile::tempdir().unwrap();
+            let right = tempfile::tempdir().unwrap();
+            let (scheduler, guard, _) = fixture(left.path()).await;
+            let (other, _, _) = fixture(right.path()).await;
+            for store in [&scheduler.store, &other.store] {
+                // Drain the coalesced insert/claim signal before completing a child.
+                assert!(store.workflow_changed().now_or_never().is_some());
+                assert!(store.workflow_changed().now_or_never().is_none());
+            }
+            let signal = guard.completion_signal();
+            drop(guard);
+            signal();
+            assert!(scheduler.store.workflow_changed().now_or_never().is_some());
+            assert!(other.store.workflow_changed().now_or_never().is_none());
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn unsent_attempts_leave_no_pending_archive_or_unknown_marker() {
     use crate::workflow::control::{apply_step, WorkflowAction, UNKNOWN};
     USERS

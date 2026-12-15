@@ -320,7 +320,7 @@ impl SubagentTool {
             Some((id, guard)) => (id.to_owned(), guard),
             None => (uuid::Uuid::new_v4().to_string(), None),
         };
-        let is_workflow = workflow.is_some();
+        let wake_workflow = workflow.as_ref().map(|guard| guard.completion_signal());
 
         // Phase 0/1 — capture tree identity before `child_chain` is moved into
         // `build_runtime`. `root_session` is the owning top-level session (the
@@ -440,8 +440,8 @@ impl SubagentTool {
             &agent_def.id,
             &request_id,
         );
-        let workflow_owned = crate::gateway::subagents::is_workflow_dispatch(&request_id)
-            || archive.as_ref().is_some_and(|a| a.caller().is_some());
+        let workflow_owned =
+            wake_workflow.is_some() || archive.as_ref().is_some_and(|a| a.caller().is_some());
         let deleg_registry = self
             .memory
             .capture_registry
@@ -535,7 +535,7 @@ impl SubagentTool {
             // receipt must distinguish it from a clean final answer, including
             // after the live tracker has been evicted.
             let workflow_receipt = match &result {
-                Ok(Ok(run)) if is_workflow => Some(run.workflow_receipt()),
+                Ok(Ok(run)) if wake_workflow.is_some() => Some(run.workflow_receipt()),
                 _ => None,
             };
             let mut outcome = match (result, workflow_receipt.as_deref()) {
@@ -712,6 +712,10 @@ impl SubagentTool {
                 }
             }
             tracker.mark_completed(&rid, outcome);
+            // Reconciliation must see the completed snapshot before the next tick.
+            if let Some(wake) = wake_workflow {
+                wake();
+            }
             // Emit the Settled tree event AFTER mark_completed so a panel
             // observing Settled can immediately query the tracker for the
             // result without racing ahead of the completed-map insert. R4
