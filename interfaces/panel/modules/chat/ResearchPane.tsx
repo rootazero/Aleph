@@ -1,9 +1,9 @@
-import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
+import { cleanup, effect, Scroll, signal, Text, View, type JSX } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
-import { PanelAction, panelCard, PanelEmpty, PanelInput, PanelStatus, PanelTabs } from "../../ui";
+import { PanelAction, panelCard, PanelCheck, PanelEmpty, PanelInput, PanelStatus, PanelTabs } from "../../ui";
 import { saveMemoryExport } from "../MemoryExport";
 import { newIdempotencyKey } from "../chatIdempotency";
-import { acceptResearchUpdate, listResearch, type ResearchAction, type ResearchIdentity, type ResearchSnapshot, type ResearchSummary } from "./research";
+import { acceptResearchUpdate, listResearch, revisionAtLeast, type ResearchAction, type ResearchIdentity, type ResearchSnapshot, type ResearchSummary } from "./research";
 
 type ResearchPaneProps = {
   sdk: PanelSdk;
@@ -38,6 +38,8 @@ export function ResearchPane(props: ResearchPaneProps) {
   let alive = true;
   let request = 0;
   let manual = false;
+  // Notifications carry a minimum revision, but no run identity.
+  let notified: string | null = null;
   let selected = props.selected?.generation === sdk.generation && props.selected.session_key === sessionKey ? props.selected : null;
   const current = () => alive && sdk.active() && props.sessionKey === sessionKey;
   const message = (cause: unknown) => cause instanceof Error ? cause.message : t("Research unavailable", "无法读取研究");
@@ -52,6 +54,9 @@ export function ResearchPane(props: ResearchPaneProps) {
     const { session_key, study_id, revision, run_id } = item;
     const identity = { generation: sdk.generation, session_key, study_id, revision, run_id };
     if (!selected || !acceptResearchUpdate(selected, identity)) return false;
+    if (!manual && props.run() && props.run() !== run_id) return false;
+    if (notified && !revisionAtLeast(revision, notified)) return false;
+    notified = null;
     select(identity);
     snapshot.set(item);
     return true;
@@ -85,6 +90,7 @@ export function ResearchPane(props: ResearchPaneProps) {
 
   function open(item: ResearchIdentity | null, explicit = true) {
     manual = explicit;
+    notified = null;
     status.set("");
     snapshot.set(null);
     history.set([]);
@@ -96,10 +102,8 @@ export function ResearchPane(props: ResearchPaneProps) {
     const change = data as Pick<ResearchIdentity, "session_key" | "study_id" | "revision"> | null;
     if (topic !== "research.changed" || change?.session_key !== sessionKey) return;
     if (selected) {
-      const expected = { ...selected, study_id: change.study_id, revision: change.revision };
-      if (!acceptResearchUpdate(selected, expected)) return;
-      // A delayed read must not restore approval controls for a superseded plan.
-      select(expected);
+      if (change.study_id !== selected.study_id || !revisionAtLeast(change.revision, notified ?? selected.revision)) return;
+      notified = change.revision;
     }
     void read();
   }));
@@ -116,7 +120,8 @@ export function ResearchPane(props: ResearchPaneProps) {
     if (!selected || !snapshot() || busy() || !current()) return false;
     const submitted = selected;
     const { study_id, revision } = submitted;
-    const sameStudy = () => current() && selected !== null && acceptResearchUpdate(submitted, selected);
+    const sameRun = () => current() && selected !== null && selected.run_id === submitted.run_id &&
+      acceptResearchUpdate(submitted, selected);
     updating.set(true);
     status.set("");
     error.set("");
@@ -124,13 +129,14 @@ export function ResearchPane(props: ResearchPaneProps) {
       const response = await sdk.invoke("research.update", {
         session_key: sessionKey, study_id, expected_revision: revision, command_id: newIdempotencyKey(), action,
       });
-      if (!sameStudy() || !snapshot()) return false;
+      if (!sameRun() || !snapshot()) return false;
       if (action.kind === "export_report") {
+        if (notified || selected?.revision !== revision) return false;
         const { content } = response as { content: string; filename: string };
         const result = await saveMemoryExport(content, "markdown").catch(() => {
           throw new Error(t("Could not save the research report.", "无法保存研究报告。"));
         });
-        if (sameStudy()) status.set(result === "canceled" ? t("Export canceled", "已取消导出") :
+        if (sameRun()) status.set(result === "canceled" ? t("Export canceled", "已取消导出") :
           result === "saved" ? t("Report saved", "报告已保存") : t("Download started", "已开始下载"));
       } else if (!apply(response as ResearchSnapshot)) {
         await read();
@@ -138,9 +144,9 @@ export function ResearchPane(props: ResearchPaneProps) {
       }
       return true;
     } catch (cause) {
-      if (sameStudy()) {
+      if (sameRun()) {
         await read();
-        if (sameStudy()) error.set(message(cause));
+        if (sameRun()) error.set(message(cause));
       }
       return false;
     } finally {
@@ -184,6 +190,7 @@ function ResearchField(props: StudyProps & {
   label: string;
   submit: string;
   action: (text: string) => ResearchAction;
+  children?: JSX.Element;
 }) {
   const key = JSON.stringify([props.study().study_id, props.field]);
   const draft = signal(props.drafts.get(key));
@@ -202,6 +209,28 @@ function ResearchField(props: StudyProps & {
       onChange={({ value }) => { draft.set(value); props.drafts.set(key, value); }}
       submitBehavior="submit" onSubmit={() => void save()} />
     <PanelAction disabled={disabled()} label={props.submit} onPress={() => void save()} />
+    <If when={value() === props.initial}>{props.children}</If>
+  </View>;
+}
+
+function SourceScope(props: StudyProps) {
+  const { study, t, busy, update } = props;
+  const local = signal<boolean | undefined>(undefined);
+  const domains = signal<string | undefined>(undefined);
+  const localOnly = () => local() ?? study().source_scope?.local_only ?? false;
+  const allowed = () => domains() ?? study().source_scope?.domains.join(", ") ?? "";
+  const save = async () => {
+    if (await update({ kind: "set_scope", local_only: localOnly(), domains: allowed().split(/[,，\s]+/).filter(Boolean) })) {
+      local.set(undefined);
+      domains.set(undefined);
+    }
+  };
+  return <View class={`${panelCard()} gap-2 p-3`}>
+    <Text class="text-sm font-semibold text-foreground">{t("Source scope", "来源范围")}</Text>
+    <PanelCheck label={t("Local only", "仅本地")} checked={localOnly()} disabled={busy()} change={next => { local.set(next); }} />
+    <PanelInput accessibilityLabel={t("Allowed domains", "允许的域名")} value={allowed()} disabled={busy()}
+      placeholder={t("Allowed domains, separated by commas", "允许的域名，用逗号分隔")} onChange={({ value }) => domains.set(value)} />
+    <PanelAction label={t("Save source scope", "保存来源范围")} disabled={busy() || (local() === undefined && domains() === undefined)} onPress={() => void save()} />
   </View>;
 }
 
@@ -211,26 +240,43 @@ function Study(props: StudyProps) {
   const filter = signal("");
   const source = signal<string | null>(null);
   const report = signal<string | null>(null);
-  const finished = () => ["complete", "partial", "stopped", "failed"].includes(study().state);
+  const focused = signal<string | null>(null);
+  const editable = () => study().state !== "stopped" && study().state !== "failed";
   const sources = () => study().sources.filter(item => source() ? source() === item.id :
     `${item.title} ${item.locator} ${item.excerpt}`.toLowerCase().includes(filter().trim().toLowerCase()));
-  const title = (id: string) => study().sources.find(item => item.id === id)?.title || id;
+  const citedFinding = (id: string) => study().findings.find(item => item.id === id);
+  const title = (id: string) => citedFinding(id)?.text || study().sources.find(item => item.id === id)?.title;
   const citations = (ids: () => string[], label: string) => <View class="flex-row flex-wrap gap-1">
     <Each of={ids()} key={id => id}>{id =>
-      <PanelAction tone="quiet" label={`${label} · ${title(id())}`} onPress={() => {
+      <PanelAction tone="quiet" disabled={!title(id())} label={`${label} · ${title(id()) || id()}`} onPress={() => {
+        if (citedFinding(id())) {
+          focused.set(id());
+          section.set("findings");
+          return;
+        }
         filter.set("");
         source.set(id());
         section.set("sources");
       }} />
     }</Each>
   </View>;
+  const decisionButtons = (decision: () => ResearchSnapshot["decisions"][number]) =>
+    <View class="flex-row flex-wrap gap-1">
+      <Each of={[true, false]} key={value => String(value)}>{approve =>
+        <PanelAction disabled={busy()} label={decision().kind === "query"
+          ? approve() ? t("Approve query", "允许外发") : t("Deny query", "拒绝外发")
+          : approve() ? t("Approve experiment", "确认实验") : t("Deny experiment", "拒绝实验")}
+          onPress={() => void update({ kind: decision().kind === "query" ? "decide_query" : "confirm_experiment",
+            id: decision().id, approve: approve() })} />
+      }</Each>
+    </View>;
   const card = () => `${panelCard()} gap-2 p-3`;
   return <View class="flex-1 min-h-0 gap-2">
     <View class="flex-row flex-wrap items-center gap-2">
       <PanelStatus message={progress(study().state, t)} />
       <PanelStatus message={`${t("Revision", "版本")} ${study().revision}`} />
-      <If when={!finished()}>
-        <If when={study().state === "paused"} else={
+      <If when={editable() && study().state !== "complete"}>
+        <If when={study().state === "paused" || study().state === "partial"} else={
           <PanelAction disabled={busy() || study().state === "pausing"} label={t("Pause research", "暂停研究")} onPress={() => void update({ kind: "pause" })} />
         }>
           <PanelAction disabled={busy()} label={t("Resume research", "继续研究")} onPress={() => void update({ kind: "resume" })} />
@@ -241,45 +287,50 @@ function Study(props: StudyProps) {
     <PanelTabs label={t("Research sections", "研究分区")} items={[
       { key: "questions", label: t("Questions", "问题") }, { key: "sources", label: t("Sources", "来源") },
       { key: "findings", label: t("Findings", "结论") },
-    ]} selected={section()} select={key => { source.set(null); section.set(key); }} />
+    ]} selected={section()} select={key => { source.set(null); focused.set(null); section.set(key); }} />
     <Scroll class="flex-1 min-h-0" scrollbar>
       <View class="gap-2">
         <Text class="text-base font-semibold text-foreground">{study().brief}</Text>
         <If when={study().reason}>{reason => <PanelStatus message={reason()} />}</If>
         <If when={section() === "questions"}>
           <PanelStatus message={`${t("Queries", "检索")} ${study().budget.queries} · ${t("Fetches", "读取")} ${study().budget.fetches} · ${t("Experiments", "实验")} ${study().budget.experiments}`} />
-          <Each of={study().decisions.filter(item => item.status === "pending")} key={item => item.id}>{decision =>
-            <View class={card()}>
-              <Text class="text-sm font-semibold text-foreground">{decision().kind === "query" ? t("External query", "外发检索词") : t("Experiment plan", "实验计划")}</Text>
-              <Text class="text-sm text-foreground">{decision().destination}</Text>
-              <Text class="text-sm text-foreground">{decision().detail}</Text>
-              <View class="flex-row flex-wrap gap-1">
-                <Each of={[true, false]} key={value => String(value)}>{approve =>
-                  <PanelAction disabled={busy()} label={decision().kind === "query"
-                    ? approve() ? t("Approve query", "允许外发") : t("Deny query", "拒绝外发")
-                    : approve() ? t("Approve experiment", "确认实验") : t("Deny experiment", "拒绝实验")}
-                    onPress={() => void update({ kind: decision().kind === "query" ? "decide_query" : "confirm_experiment",
-                      id: decision().id, approve: approve() })} />
-                }</Each>
+          <If when={editable()}>
+            <Each of={study().decisions.filter(item => item.status === "pending")} key={item => item.id}>{decision =>
+              <View class={card()}>
+                <Text class="text-sm font-semibold text-foreground">{decision().kind === "query" ? t("External query", "外发检索词") : t("Experiment plan", "实验计划")}</Text>
+                <Text class="text-sm text-foreground">{decision().destination}</Text>
+                <Text class="text-sm text-foreground">{decision().detail}</Text>
+                <If when={decision().kind === "query"} else={decisionButtons(decision)}>
+                  <ResearchField {...props} field={`query:${decision().id}`} initial={decision().detail}
+                    label={t("Edit query", "编辑检索词")} submit={t("Save query", "保存检索词")}
+                    action={terms => ({ kind: "edit_query", id: decision().id, terms })}>
+                    {decisionButtons(decision)}
+                  </ResearchField>
+                </If>
               </View>
-            </View>
-          }</Each>
-          <PanelStatus message={t("Changing questions or sources pauses research for review.", "修改问题或来源后，研究会暂停，待复核后继续。")}/>
+            }</Each>
+            <PanelStatus message={t("Changing questions or sources pauses research for review.", "修改问题或来源后，研究会暂停，待复核后继续。")}/>
+          </If>
           <Each of={study().questions} key={item => item.id}>{question =>
             <View class={card()}>
               <Text class="text-sm font-semibold text-foreground">{question().text}</Text>
               {citations(() => [...new Set(study().findings.filter(item => item.question_id === question().id).flatMap(item => item.dependencies))], t("Source", "出处"))}
-              <ResearchField {...props} field={`edit:${question().id}`} initial={question().text}
-                label={t("Edit question", "编辑问题")} submit={t("Save question", "保存问题")}
-                action={text => ({ kind: "edit_question", id: question().id, text })} />
-              <PanelAction tone="danger" disabled={busy()} label={t("Remove question", "移除问题")}
-                onPress={() => void update({ kind: "remove_question", id: question().id })} />
+              <If when={editable()}>
+                <ResearchField {...props} field={`edit:${question().id}`} initial={question().text}
+                  label={t("Edit question", "编辑问题")} submit={t("Save question", "保存问题")}
+                  action={text => ({ kind: "edit_question", id: question().id, text })} />
+                <PanelAction tone="danger" disabled={busy()} label={t("Remove question", "移除问题")}
+                  onPress={() => void update({ kind: "remove_question", id: question().id })} />
+              </If>
             </View>
           }</Each>
-          <ResearchField {...props} field="question" label={t("New question", "新问题")} submit={t("Add question", "添加问题")}
-            action={text => ({ kind: "add_question", text })} />
+          <If when={editable()}>
+            <ResearchField {...props} field="question" label={t("New question", "新问题")} submit={t("Add question", "添加问题")}
+              action={text => ({ kind: "add_question", text })} />
+          </If>
         </If>
         <If when={section() === "sources"}>
+          <If when={editable()}><SourceScope {...props} /></If>
           <PanelInput accessibilityLabel={t("Filter sources", "筛选来源")} placeholder={t("Filter sources", "筛选来源")} value={filter()}
             onChange={({ value }) => { source.set(null); filter.set(value); }} />
           <If when={source()}><PanelAction label={t("All sources", "所有来源")} onPress={() => source.set(null)} /></If>
@@ -297,16 +348,21 @@ function Study(props: StudyProps) {
               <Each of={study().findings.filter(f => f.dependencies.includes(item().id) || f.counterevidence.includes(item().id))} key={f => f.id}>
                 {finding => <PanelStatus message={`${t("Affects", "影响")} · ${finding().text}`} />}
               </Each>
-              <PanelAction disabled={busy()} label={item().excluded ? t("Restore source", "恢复来源") : t("Exclude source", "排除来源")}
-                onPress={() => void update({ kind: item().excluded ? "restore_source" : "exclude_source", id: item().id })} />
+              <If when={editable()}>
+                <PanelAction disabled={busy()} label={item().excluded ? t("Restore source", "恢复来源") : t("Exclude source", "排除来源")}
+                  onPress={() => void update({ kind: item().excluded ? "restore_source" : "exclude_source", id: item().id })} />
+              </If>
             </View>
           }</Each>
-          <ResearchField {...props} field="source" label={t("Source location", "来源地址")} submit={t("Add source", "添加来源")}
-            action={locator => ({ kind: "add_source", locator })} />
+          <If when={editable()}>
+            <ResearchField {...props} field="source" label={t("Source location", "来源地址")} submit={t("Add source", "添加来源")}
+              action={locator => ({ kind: "add_source", locator })} />
+          </If>
         </If>
         <If when={section() === "findings"}>
           <If when={!study().findings.length}><PanelEmpty text={t("No findings yet", "暂无结论")} /></If>
-          <Each of={study().findings} key={item => item.id}>{finding =>
+          <If when={focused()}><PanelAction label={t("All findings", "所有结论")} onPress={() => focused.set(null)} /></If>
+          <Each of={study().findings.filter(item => !focused() || item.id === focused())} key={item => item.id}>{finding =>
             <View class={card()}>
               <PanelStatus message={study().questions.find(item => item.id === finding().question_id)?.text ?? finding().question_id} />
               <PanelStatus message={{ direct: t("Direct evidence", "直接证据"), inference: t("Inference", "推断"),
@@ -330,7 +386,9 @@ function Study(props: StudyProps) {
               <If when={item().stale}><PanelStatus message={t("Needs review", "待复核")} /></If>
               <If when={report() === item().id}>
                 <Text class="text-sm text-foreground">{item().content}</Text>
-                <PanelAction disabled={busy()} label={t("Export report", "单独导出报告")} onPress={() => void update({ kind: "export_report", id: item().id })} />
+                <If when={!item().stale}>
+                  <PanelAction disabled={busy()} label={t("Export report", "单独导出报告")} onPress={() => void update({ kind: "export_report", id: item().id })} />
+                </If>
               </If>
             </View>
           }</Each>

@@ -24,3 +24,13 @@ test("research uses localized mode labels", () => {
   expect(modeLabel("research", true)).toBe("研究");
   expect(modeLabel("research", false)).toBe("Research");
 });
+
+test("research changes run only at a strictly higher revision of the same study", () => {
+  const resumed = { ...active, revision: "9007199254740994", run_id: "next" };
+  expect(acceptResearchUpdate(active, resumed)).toBe(true);
+  expect(acceptResearchUpdate(resumed, active)).toBe(false);
+  expect(acceptResearchUpdate(resumed, { ...active, revision: resumed.revision })).toBe(false);
+  expect(acceptResearchUpdate(active, { ...resumed, run_id: "" })).toBe(false);
+  expect(acceptResearchUpdate(active, { ...resumed, study_id: "other" })).toBe(false);
+  expect(acceptResearchUpdate(active, { ...resumed, generation: 4 })).toBe(false);
+});
