@@ -132,6 +132,7 @@ pub struct WakeupRuntime {
     tasks: Option<TaskEvents>,
     task_source_lease: Option<TaskSettlementLease>,
     subagents: Arc<crate::gateway::subagents::SubagentsCapability>,
+    workflows: Option<crate::workflow::scheduler::WorkflowScheduler>,
 }
 
 impl WakeupRuntime {
@@ -166,10 +167,44 @@ impl WakeupRuntime {
             tasks,
             task_source_lease,
             subagents,
+            workflows: None,
         }
     }
 
-    pub async fn run(self, shutdown: CancellationToken) {
+    /// Share the host's native execution dependencies, but keep the two clocks,
+    /// claim domains and restart scans independent.
+    pub fn with_workflow_store(
+        mut self,
+        store: Option<Arc<crate::tasks::coordination::store::SqliteCoordTaskStore>>,
+        channels: Arc<crate::gateway::channel_registry::ChannelRegistry>,
+        timeout: Option<u64>,
+        retries: Option<u32>,
+    ) -> Self {
+        self.workflows = store.map(|store| {
+            crate::workflow::scheduler::WorkflowScheduler::new(
+                store,
+                self.agents.clone(),
+                self.adapter.clone(),
+                self.sessions.clone(),
+                self.journal.clone(),
+                self.subagents.clone(),
+                channels,
+                timeout,
+                retries,
+            )
+        });
+        self
+    }
+
+    pub async fn run(mut self, shutdown: CancellationToken) {
+        if let Some(workflows) = self.workflows.take() {
+            tokio::join!(workflows.run(shutdown.clone()), self.run_wakeups(shutdown));
+        } else {
+            self.run_wakeups(shutdown).await;
+        }
+    }
+
+    async fn run_wakeups(self, shutdown: CancellationToken) {
         let runtime = Arc::new(self);
         if let Err(error) = runtime.recover().await {
             tracing::error!(%error, "Session wakeup recovery failed");

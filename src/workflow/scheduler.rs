@@ -1,0 +1,354 @@
+//! Supervised, session-owned workflow scheduling. The claim precedes the
+//! durable dispatch fence. Only an absent fence permits an automatic send.
+mod steps;
+
+use super::{def::WorkflowStepDef, WorkflowManifest};
+use crate::agents::{background_persistence::settled_label, background_tracker::CompletedOutcome};
+use crate::config::types::policies::SessionMode;
+use crate::error::{AlephError, Result};
+use crate::gateway::{
+    agent_instance::AgentRegistry, channel_registry::ChannelRegistry,
+    execution_adapter::ExecutionAdapter, session_store::SessionStore,
+    subagents::SubagentsCapability,
+};
+use crate::routing::session_key::SessionKey;
+use crate::scope::{
+    authority::{FireAuthority, FireSubject, Granted},
+    ScopeId,
+};
+use crate::session::service::SessionService;
+use crate::sync_primitives::Arc;
+pub use crate::tasks::coordination::store::dispatch::DispatchRef;
+use crate::tasks::coordination::{
+    store::{dispatch::WorkflowRun, SqliteCoordTaskStore},
+    CoordTask, CoordTaskStatus as Status, CoordTaskStore, CoordTaskUpdate, TaskScope,
+};
+use serde::Deserialize;
+use std::{collections::HashMap, path::PathBuf, time::Duration};
+use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
+
+#[derive(Deserialize)]
+struct Snapshot {
+    manifest: WorkflowManifest,
+    input: String,
+    #[serde(default)]
+    args: HashMap<String, String>,
+    ordered: bool,
+    caller_role: Option<String>,
+    channel_tool_permissions: Option<String>,
+    workspace: Option<PathBuf>,
+    inherited_mode: Option<SessionMode>,
+    session_created_at: Option<i64>,
+}
+
+#[derive(Clone)]
+struct Binding {
+    key: SessionKey,
+    principal: String,
+    scope: String,
+    role: Option<String>,
+    created_at: Option<i64>,
+}
+
+impl Binding {
+    async fn authorize(&self, sessions: &dyn SessionStore) -> Option<Granted> {
+        let session = sessions.get_metadata(&self.key).await.ok()??;
+        let scope = session
+            .scope_id
+            .clone()
+            .unwrap_or_else(|| ScopeId::Personal(self.principal.clone()).render());
+        if self.principal.is_empty()
+            || !self.key.is_interactive()
+            || session.parent_session_key.is_some()
+            || self.key.to_key_string() != session.key
+            || scope != self.scope
+            || self
+                .created_at
+                .is_some_and(|stamp| stamp != session.created_at)
+            || !crate::gateway::visibility::session_visible_to(&session, &self.principal)
+        {
+            return None;
+        }
+        match crate::scope::authority::resolve(&FireSubject {
+            owner: session.owner_user_id.as_deref(),
+            scope: Some(&scope),
+            author: Some(&self.principal),
+            carried_role: self.role.as_deref(),
+        }) {
+            FireAuthority::Granted(grant) => Some(grant),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct DispatchGuard {
+    pub(crate) dispatch: DispatchRef,
+    pub(crate) role: String,
+    store: Arc<SqliteCoordTaskStore>,
+    sessions: Arc<dyn SessionStore>,
+    binding: Binding,
+    grant: Granted,
+}
+
+impl DispatchGuard {
+    pub(crate) async fn check(&self) -> std::result::Result<(), String> {
+        if self
+            .binding
+            .authorize(self.sessions.as_ref())
+            .await
+            .as_ref()
+            != Some(&self.grant)
+            || !self
+                .store
+                .dispatch_current(&self.dispatch)
+                .await
+                .map_err(|e| e.to_string())?
+        {
+            return Err("Workflow permission or current attempt changed".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum DispatchState {
+    Unsent,
+    Active,
+    Settled(Outcome),
+    Unknown,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Success(String),
+    Failed(String),
+    TimedOut,
+    Cancelled,
+}
+
+struct Active {
+    dispatch: DispatchRef,
+    cancel: CancellationToken,
+}
+
+pub struct WorkflowScheduler {
+    store: Arc<SqliteCoordTaskStore>,
+    agents: Arc<AgentRegistry>,
+    adapter: Arc<dyn ExecutionAdapter>,
+    sessions: Arc<dyn SessionStore>,
+    journal: Arc<dyn SessionService>,
+    capability: Arc<SubagentsCapability>,
+    channels: Arc<ChannelRegistry>,
+    timeout: u64,
+    retries: u32,
+    active: Mutex<HashMap<String, Active>>,
+}
+
+impl WorkflowScheduler {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        store: Arc<SqliteCoordTaskStore>,
+        agents: Arc<AgentRegistry>,
+        adapter: Arc<dyn ExecutionAdapter>,
+        sessions: Arc<dyn SessionStore>,
+        journal: Arc<dyn SessionService>,
+        capability: Arc<SubagentsCapability>,
+        channels: Arc<ChannelRegistry>,
+        timeout: Option<u64>,
+        retries: Option<u32>,
+    ) -> Self {
+        let defaults = crate::teams::dispatcher::DispatcherConfig::default();
+        Self {
+            store,
+            agents,
+            adapter,
+            sessions,
+            journal,
+            capability,
+            channels,
+            timeout: timeout
+                .filter(|v| *v > 0)
+                .unwrap_or(defaults.task_timeout_secs),
+            retries: retries.unwrap_or(defaults.default_max_retries),
+            active: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub(crate) async fn run(self, shutdown: CancellationToken) {
+        let worker = async {
+            loop {
+                if let Err(error) = self.tick().await {
+                    tracing::warn!(%error, "Workflow scheduling failed");
+                }
+                tokio::select! {
+                    _ = self.store.workflow_changed() => {},
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {},
+                }
+            }
+        };
+        tokio::select! { _ = shutdown.cancelled() => {}, _ = worker => {} }
+        for (_, item) in self.active.lock().await.drain() {
+            item.cancel.cancel();
+        }
+    }
+
+    pub async fn tick(&self) -> Result<usize> {
+        let mut active = self.active.lock().await;
+        let mut stopped = Vec::new();
+        for (id, item) in active.iter() {
+            if !self.store.dispatch_current(&item.dispatch).await? {
+                item.cancel.cancel();
+                self.cancel(&item.dispatch);
+                self.store
+                    .dispatch_phase(&item.dispatch, "superseded")
+                    .await?;
+                stopped.push(id.clone());
+            }
+        }
+        for id in stopped {
+            active.remove(&id);
+        }
+        let mut sent = 0;
+        for run in self.store.workflow_runs_due().await? {
+            match self.advance(&run, &mut active).await {
+                Ok(n) => sent += n,
+                Err(error) => tracing::warn!(%error, run_id = %run.run, "Workflow tick skipped"),
+            }
+        }
+        Ok(sent)
+    }
+
+    fn cancel(&self, dispatch: &DispatchRef) {
+        self.capability
+            .tracker()
+            .cancel_in_scope(&dispatch.dispatch_id, Some(&dispatch.root));
+    }
+
+    pub async fn reconcile(&self, dispatch: &DispatchRef) -> Result<DispatchState> {
+        let id = &dispatch.dispatch_id;
+        let Some(saved) = self.store.workflow_dispatch(id).await? else {
+            return Ok(DispatchState::Unsent);
+        };
+        if saved != *dispatch || !self.capability.ensure_initialized().await {
+            return Ok(DispatchState::Unknown);
+        }
+        let scope = Some(dispatch.root.as_str());
+        let tracker = self.capability.tracker();
+        if tracker.running_meta(id, scope).is_some() {
+            return Ok(DispatchState::Active);
+        }
+        let Some(run) = tracker.store().lookup(id, scope) else {
+            return Ok(DispatchState::Unknown);
+        };
+        let outcome = match settled_label(&run.record) {
+            "completed" => {
+                let result = match tracker.result_snapshot(id, scope).map(|s| s.outcome) {
+                    Some(CompletedOutcome::Ok { final_text, .. }) => Some(final_text),
+                    _ => {
+                        crate::agents::subagent_tool::supervised_result(
+                            self.journal.as_ref(),
+                            &run.record.agent,
+                            id,
+                        )
+                        .await
+                    }
+                };
+                let Some(text) = result else {
+                    return Ok(DispatchState::Unknown);
+                };
+                Outcome::Success(text)
+            }
+            "failed" => Outcome::Failed(
+                match tracker.result_snapshot(id, scope).map(|s| s.outcome) {
+                    Some(CompletedOutcome::Err(reason)) => reason,
+                    _ => format!("Subagent dispatch {id} failed"),
+                },
+            ),
+            "timed_out" => Outcome::TimedOut,
+            "cancelled" => Outcome::Cancelled,
+            _ => return Ok(DispatchState::Unknown),
+        };
+        Ok(DispatchState::Settled(outcome))
+    }
+
+    async fn advance(
+        &self,
+        run: &WorkflowRun,
+        active: &mut HashMap<String, Active>,
+    ) -> Result<usize> {
+        let snapshot: Snapshot = serde_json::from_str(&run.snapshot)
+            .map_err(|e| AlephError::invalid_input(format!("Invalid workflow snapshot: {e}")))?;
+        let def = snapshot.manifest.to_def();
+        if snapshot.ordered {
+            def.validate_ordered()?
+        } else {
+            def.validate()?
+        }
+        let key = SessionKey::from_key_string(&run.root)
+            .ok_or_else(|| AlephError::invalid_input("Invalid workflow root"))?;
+        let binding = Binding {
+            key,
+            principal: run.principal.clone(),
+            scope: run.scope.clone(),
+            role: snapshot.caller_role.clone(),
+            created_at: snapshot.session_created_at,
+        };
+        let grant = binding.authorize(self.sessions.as_ref()).await;
+        let mut tasks = HashMap::new();
+        for task in &run.tasks {
+            if let TaskScope::Workflow {
+                root,
+                run: id,
+                step,
+            } = &task.scope
+            {
+                if root == &run.root && id == &run.run {
+                    tasks.insert(step.as_str(), task);
+                }
+            }
+        }
+        let mut sent = 0;
+        for step in &def.steps {
+            let Some(&task) = tasks.get(step.id.as_str()) else {
+                continue;
+            };
+            if !matches!(task.status, Status::Pending | Status::InProgress) {
+                continue;
+            }
+            let Some(grant) = &grant else {
+                if let Some(claim) = SqliteCoordTaskStore::workflow_claim(task.clone()) {
+                    let reference = self.store.dispatch_ref(&claim).await?;
+                    self.cancel(&reference);
+                    self.pause(
+                        &claim,
+                        &reference,
+                        "Workflow authority unavailable or withdrawn",
+                        self.store
+                            .workflow_dispatch(&reference.dispatch_id)
+                            .await?
+                            .is_some(),
+                    )
+                    .await?;
+                } else {
+                    self.store
+                        .update_task_if_current(
+                            task,
+                            CoordTaskUpdate {
+                                status: Some(Status::Paused),
+                                result: Some("Workflow authority unavailable or withdrawn".into()),
+                                ..Default::default()
+                            },
+                        )
+                        .await?;
+                }
+                continue;
+            };
+            sent += self
+                .step(task, step, &tasks, &snapshot, &binding, grant, active)
+                .await?;
+        }
+        Ok(sent)
+    }
+}

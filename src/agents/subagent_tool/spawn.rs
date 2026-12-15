@@ -185,6 +185,14 @@ impl SubagentTool {
                 }
             })?
             .ok_or_else(|| BeforeDispatch("native Subagents worker is unavailable".to_owned()))?;
+        crate::gateway::subagents::check_workflow_dispatch(
+            dispatch_id,
+            self.memory.parent_session_id.as_deref(),
+            &agent_def.id,
+            lease.generation(),
+        )
+        .await
+        .map_err(BeforeDispatch)?;
         self.spawn_background_with_dispatch(
             agent_def,
             args.task,

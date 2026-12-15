@@ -50,6 +50,26 @@ use crate::tools::runtime::ToolResult;
 #[allow(unused_imports)]
 use super::types::LIST_RESULT_PREVIEW_CHARS;
 
+/// Read the exact child transcript only after a durable, scoped terminal
+/// receipt proved success. A parent summary is neither proof nor the output.
+pub(crate) async fn supervised_result(
+    journal: &dyn crate::session::service::SessionService,
+    role: &str,
+    dispatch_id: &str,
+) -> Option<String> {
+    let child = background_child_session_key(role, dispatch_id);
+    let events = journal.get_events(&child, None, None).await.ok()?;
+    events
+        .into_iter()
+        .rev()
+        .find_map(|record| match record.event {
+            SessionEvent::AssistantMessage { content, .. } if !content.text.is_empty() => {
+                Some(content.text)
+            }
+            _ => None,
+        })
+}
+
 /// How much of one recovered transcript line the parent is shown.
 const CHILD_TAIL_CHARS: usize = 400;
 /// How many trailing assistant/tool lines of the child's log are carried.

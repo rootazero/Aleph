@@ -20,6 +20,7 @@
 mod comments;
 mod crud;
 mod deps;
+pub mod dispatch;
 mod helpers;
 mod journal;
 pub(super) mod launch;
@@ -55,6 +56,7 @@ use helpers::{now_epoch, summarize};
 // ---------------------------------------------------------------------------
 
 pub struct SqliteCoordTaskStore {
+    workflow_changed: tokio::sync::Notify,
     conn: Arc<Mutex<Connection>>,
     bus: Option<Arc<crate::gateway::event_bus::GatewayEventBus>>,
 }
@@ -64,6 +66,7 @@ impl SqliteCoordTaskStore {
     /// Call `migrate` before using the store.
     pub fn new(conn: Connection) -> Self {
         Self {
+            workflow_changed: tokio::sync::Notify::new(),
             conn: Arc::new(Mutex::new(conn)),
             bus: None,
         }
@@ -95,6 +98,9 @@ impl SqliteCoordTaskStore {
     ///
     /// No-op when the task has no `team_id` (`CoordTasks` can be orphan-scoped).
     async fn emit_task_topic(&self, task: &CoordTask, previous: Option<&CoordTask>, verb: &str) {
+        if matches!(&task.scope, super::TaskScope::Workflow { .. }) {
+            self.notify_workflows();
+        }
         if !matches!(&task.scope, TaskScope::Team { team } if Some(team) == task.team_id.as_ref()) {
             return;
         }
@@ -209,6 +215,7 @@ impl SqliteCoordTaskStore {
         let conn = self.conn.lock().await;
         schema::migrate(&conn)?;
         observation::migrate(&conn)?;
+        dispatch::migrate(&conn)?;
         settlement::migrate(&conn)
     }
 }
@@ -219,6 +226,22 @@ impl SqliteCoordTaskStore {
 
 #[async_trait]
 impl CoordTaskStore for SqliteCoordTaskStore {
+    async fn workflow_can_answer(
+        &self,
+        root: &str,
+        run: &str,
+        principal: &str,
+    ) -> crate::error::Result<bool> {
+        self.conn.lock().await.query_row("SELECT EXISTS (SELECT 1 FROM coord_workflow_runs WHERE root=?1 AND run_id=?2 AND principal=?3 AND scope IS NOT NULL AND message_id IS NOT NULL)", rusqlite::params![root,run,principal], |row| row.get(0)).map_err(helpers::db_err)
+    }
+
+    async fn workflow_dispatch(
+        &self,
+        id: &str,
+    ) -> crate::error::Result<Option<dispatch::DispatchRef>> {
+        SqliteCoordTaskStore::workflow_dispatch(self, id).await
+    }
+
     // --- Task CRUD ---
 
     async fn create_task(&self, input: NewCoordTask) -> crate::error::Result<CoordTask> {

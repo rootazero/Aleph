@@ -1699,7 +1699,12 @@ impl InboundMessageRouter {
         // completed with the answer, unblocking its dependents on the next tick.
         if let Some(ref store) = self.workflow_clarify_store {
             if self
-                .try_resolve_workflow_clarify(store.as_ref(), &session_key, &ctx.message.text)
+                .try_resolve_workflow_clarify(
+                    store.as_ref(),
+                    &session_key,
+                    &ctx.message.text,
+                    Some(ctx),
+                )
                 .await
             {
                 info!("[Router] Routed reply to workflow clarify step for {session_key}");
@@ -1778,8 +1783,11 @@ impl InboundMessageRouter {
         store: &dyn crate::tasks::coordination::CoordTaskStore,
         session_key: &str,
         reply: &str,
+        context: Option<&InboundContext>,
     ) -> bool {
-        use crate::tasks::coordination::{CoordTaskFilter, CoordTaskStatus, CoordTaskUpdate};
+        use crate::tasks::coordination::{
+            CoordTaskFilter, CoordTaskStatus, CoordTaskUpdate, TaskScope,
+        };
         use crate::workflow::clarify::ClarifyTaskMeta;
 
         if session_key.is_empty() {
@@ -1817,6 +1825,29 @@ impl InboundMessageRouter {
             };
             if meta.session_key != session_key {
                 continue;
+            }
+            match &task.scope {
+                TaskScope::Workflow { root, run, .. } => {
+                    let Some(ctx) = context.filter(|ctx| ctx.is_authorized) else {
+                        continue;
+                    };
+                    let Some(sender) = ctx.sender_user_id.as_deref() else {
+                        continue;
+                    };
+                    if root != session_key
+                        || !crate::workflow::clarify::clarify_delivered(&task.metadata)
+                        || meta.channel_id != ctx.reply_route.channel_id.as_str()
+                        || meta.conversation_id != ctx.reply_route.conversation_id.as_str()
+                        || !store
+                            .workflow_can_answer(root, run, sender)
+                            .await
+                            .unwrap_or(false)
+                    {
+                        continue;
+                    }
+                }
+                TaskScope::Session { .. } => continue,
+                _ => {}
             }
             // A question mid-delivery (or crash-stranded before delivery)
             // must not consume a reply: the dispatcher stamps
@@ -2689,7 +2720,7 @@ mod tests {
         );
         assert!(
             router
-                .try_resolve_workflow_clarify(&store, "sess-1", "backend only")
+                .try_resolve_workflow_clarify(&store, "sess-1", "backend only", None)
                 .await
         );
 

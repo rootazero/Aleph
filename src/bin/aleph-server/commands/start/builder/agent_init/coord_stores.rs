@@ -37,7 +37,7 @@ pub(super) async fn init_coord_and_snapshot(
     event_bus: Arc<alephcore::gateway::event_bus::GatewayEventBus>,
     daemon: bool,
 ) -> (
-    Option<Arc<dyn alephcore::tasks::coordination::CoordTaskStore>>,
+    Option<Arc<alephcore::tasks::coordination::store::SqliteCoordTaskStore>>,
     Option<Arc<alephcore::teams::SqliteSnapshotStore>>,
 ) {
     use alephcore::tasks::coordination::store::SqliteCoordTaskStore;
@@ -79,9 +79,7 @@ pub(super) async fn init_coord_and_snapshot(
             let snap = Arc::new(SqliteSnapshotStore::new_from_shared(
                 concrete.connection_handle(),
             ));
-            let trait_obj =
-                Arc::clone(&concrete) as Arc<dyn alephcore::tasks::coordination::CoordTaskStore>;
-            (Some(trait_obj), Some(snap))
+            (Some(concrete), Some(snap))
         }
         Err(e) => {
             if !daemon {
