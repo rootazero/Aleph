@@ -12,21 +12,14 @@
 //!
 //! | field | what it reaches |
 //! |---|---|
-//! | `model` | `RunRequest.model_override` (dispatcher, at launch) |
-//! | `effort` | the member run's `think_level` |
+//! | `model` | per-step model selection |
+//! | `effort` | per-step thinking level |
 //! | `phase` | grouped `workflow(action='status')` reporting |
-//! | `schema` | an `## Output Contract` section in the member's handoff — the model is **asked**, never validated |
+//! | `schema` | handoff instructions and result validation before settlement |
 //!
-//! `phase` and `schema` used to be inert: they round-tripped through
-//! `import`/`export` and had zero runtime consumers, so a phased `.workflow.js`
-//! imported its phase plan and then reported a flat step list, and a step's
-//! JSON Schema was carried the whole way to disk and told to nobody.
-//!
-//! Genuinely interchange-only: `label`, `agentType`, and `phase.model` — the
-//! Aleph executor resolves execution via the team member named in `agent`, and
-//! the run's model is decided per step, not per phase. `isolation` is a third
-//! kind: it is *validated* (see `ISOLATION_VOCABULARY`) but not applied,
-//! because every in-process agent member run is already worktree-isolated.
+//! `label`, `agentType` and `phase.model` are interchange metadata. `agent`
+//! selects a spawnable role for new runs or a member for legacy team runs.
+//! The runtime owns isolation policy.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -108,36 +101,18 @@ pub struct WorkflowManifestStep {
     /// does. Not a scheduling input — the DAG decides order (R10).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase: Option<String>,
-    /// Requested output contract, a JSON Schema, passed through verbatim.
-    ///
-    /// Carried into task metadata by
-    /// [`step_pins`](WorkflowManifest::step_pins) and rendered as an
-    /// `## Output Contract` section in the member's handoff, so the step's
-    /// agent is *told* what shape to return. Aleph does **not** validate the
-    /// reply against it — see `WORKFLOW_SCHEMA_KEY` for why enforcement is a
-    /// harness change rather than a wire. Say "requested", not "guaranteed".
+    /// JSON Schema passed to the step and checked before successful settlement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<Value>,
     /// `.workflow.js` `agent(..., { isolation })` hint (e.g. `"worktree"`).
-    ///
-    /// Validated against `ISOLATION_VOCABULARY` and preserved for faithful
-    /// export, but never *applied*: the dispatcher already gives every
-    /// in-process agent member run its own git worktree, so `"worktree"` is a
-    /// declaration that already holds. This field previously read
-    /// "never executed", which says the opposite of what happens.
+    /// Validated for interchange. Runtime policy governs the actual worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolation: Option<String>,
     /// `.workflow.js` `agent(..., { agentType })` — a custom subagent type.
-    /// Interchange-only; Aleph resolves execution via `agent` (the team member).
+    /// Interchange only. Execution resolves the role through `agent`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_type: Option<String>,
-    /// `.workflow.js` `agent(..., { effort })` — the subagent's reasoning-effort
-    /// tier (`low`/`medium`/`high`/`xhigh`/`max`). Like per-step
-    /// [`model`](Self::model) this is *also executable*: the `workflow` tool's
-    /// `run` threads it past `to_def` into the materialised task metadata
-    /// (`WORKFLOW_EFFORT_KEY`), where the dispatcher turns it into the member
-    /// run's `think_level`. Validated against the live think-level vocabulary
-    /// in [`validate`](WorkflowManifest::validate).
+    /// Per-step reasoning effort, forwarded through `WORKFLOW_EFFORT_KEY`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     /// Step kind — `agent` (default) or `clarify`. Part of the executable core,
@@ -218,16 +193,7 @@ pub struct WorkflowManifestStep {
 
 /// The `isolation` values a manifest step may declare.
 ///
-/// Aleph does not *apply* this hint — it does not need to: the dispatcher gives
-/// **every** in-process agent member run its own git worktree unconditionally
-/// (`schedule/mod.rs` sets `isolate = matches!(target, MemberDispatchTarget::Agent{..})`,
-/// and `runner.rs` takes a `WorktreeHandle` from it). So `isolation: "worktree"`
-/// is a declaration that already holds, and `"none"` is a declaration Aleph
-/// cannot honour for an agent step. The module used to describe this field as
-/// "never executed", which reads as *your isolation request is ignored* — the
-/// alarming direction, and false. What is worth doing here is refusing a value
-/// nobody can interpret, so a typo (`"worktee"`) fails at the boundary instead
-/// of riding through import → save → export as data that looks meaningful.
+/// Validate spelling at import. This hint cannot override runtime isolation.
 pub(crate) const ISOLATION_VOCABULARY: &[&str] = &["worktree", "none"];
 
 /// serde `skip_serializing_if` helper — a `false` flag is omitted from the wire,
