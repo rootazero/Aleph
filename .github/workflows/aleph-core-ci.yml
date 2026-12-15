@@ -374,7 +374,7 @@ jobs:
           python3 -IB qa/sandbox/test_local_debian_install.py
           require_shell_tests "$RUNNER_TEMP/desktop-shell.log" \
             shell_auth::identity::linux::development_desktop_requires_a_local_seat_or_the_test_host_xrdp_service \
-            shell_auth::install::local_debian::only_fresh_polkit_challenges_can_precede_or_follow_consent \
+            shell_auth::identity::linux::temporary::tests::only_fresh_polkit_challenges_can_precede_or_follow_consent \
             shell_auth::proof_tests::retired_development_inventory_is_no_longer_a_valid_receipt \
             shell_auth::enrollment::wire::tests::enrollment_wire_requires_device_admission_before_key_access \
             shell_auth::enrollment::wire::tests::macos_enrollment_keeps_isolation_after_core_cancels_until_host_returns \

@@ -10,6 +10,8 @@ use zbus::zvariant::OwnedObjectPath;
 use super::{fingerprint, unix, IdentityError, Observation, PeerRole, VerifiedRelease};
 
 mod broker;
+#[cfg(feature = "local-shell-auth")]
+pub(crate) mod temporary;
 pub(super) use broker::{Key, Scope};
 
 const SO_PEERPIDFD: i32 = 77;

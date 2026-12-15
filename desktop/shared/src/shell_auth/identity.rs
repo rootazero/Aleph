@@ -21,11 +21,11 @@ use macos as platform;
 #[cfg(target_os = "windows")]
 use windows as platform;
 
-pub use release::VerifiedRelease;
 #[cfg(all(target_os = "linux", feature = "local-shell-auth"))]
-pub(crate) use linux::local_operator;
+pub(crate) use linux::{local_operator, temporary};
 #[cfg(all(target_os = "macos", feature = "local-shell-auth"))]
 pub use macos::keys::local::LocalKeyConsent;
+pub use release::VerifiedRelease;
 
 use super::enrollment::{EnrollmentChallenge, HostProof};
 use std::path::PathBuf;
