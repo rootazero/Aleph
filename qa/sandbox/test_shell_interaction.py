@@ -92,6 +92,28 @@ class ShellMeasurementTests(unittest.TestCase):
                 job.send(ToolReceipt(read_output('b', work.second, status='done'), 8, 9))
             self.assertEqual(done.exception.value['drive_diagnostics'], ['read', 'release', 'wait'])
 
+    def test_first_read_retries_empty_fragments_and_checks_the_completed_line(self):
+        work = Workload('short', 'qa-unit', 'powershell')
+        for name in ('stdout', 'stderr'):
+            job = probe.measure_job(work, read_ms=3500)
+            next(job)
+            job.send(ToolReceipt(tool_output(json.dumps({'process_id': 7, 'status': 'starting'})), 0, 1))
+            row = json.loads(read_output('a')['stdout'])
+            row[name]['pending'] = True
+            retry, deferred = job.send(ToolReceipt(tool_output(json.dumps(row)), 2, 3))
+            self.assertTrue(deferred)
+            self.assertEqual(retry['cursor'], 'a')
+            if name == 'stdout':
+                release, _ = job.send(ToolReceipt(read_output('b', work.first), 4, 5))
+                self.assertIn('cmd', release)
+            else:
+                row[name].update(text='warning', pending=False)
+                with self.assertRaisesRegex(MeasurementError, 'first_read_stderr'):
+                    job.send(ToolReceipt(tool_output(json.dumps(row)), 4, 5))
+            with self.assertRaisesRegex(MeasurementError, 'incremental_read_stream'):
+                row[name].update(text='', pending=True)
+                probe.read_result(ToolReceipt(tool_output(json.dumps(row)), 6, 7), 'incremental_read', 7)
+
     def test_strict_bounded_read_rejects_startup_stderr(self):
         work = Workload('short', 'qa-unit', 'powershell')
         job = probe.measure_job(work, read_ms=3500)

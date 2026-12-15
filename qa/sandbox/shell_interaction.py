@@ -145,11 +145,16 @@ def read_result(receipt, stage, process_id, *, allow_pending=False):
         stream = result.get(name)
         if (not isinstance(stream, dict) or "lost" not in stream or stream["lost"] is not None
                 or stream.get("withheld") != [] or type(stream.get("pending")) is not bool
-                or (stream["pending"] and not (allow_pending and name == "stdout"))
+                or (stream["pending"] and (not allow_pending or stream.get("text") != ""))
                 or not isinstance(stream.get("text"), str)):
             raise MeasurementError(f"{stage}_stream")
     if result["stderr"]["text"]:
         raise MeasurementError(f"{stage}_stderr")
+    # An incomplete line is not a published byte. Wait for stderr before advancing the job.
+    if result["stderr"]["pending"]:
+        if result["stdout"]["text"]:
+            raise MeasurementError(f"{stage}_stream")
+        return result.get("status"), cursor, "", False
     return result.get("status"), cursor, result["stdout"]["text"].replace("\r\n", "\n"), result["stdout"]["pending"]
 
 
@@ -167,7 +172,7 @@ def measure_job(workload, *, read_ms=None):
         if read_ms is not None:
             request["yield_ms"] = read_ms
         first = yield request, attempt > 1
-        status, cursor, output, pending = read_result(first, "first_read", process_id, allow_pending=workload.whole_output)
+        status, cursor, output, pending = read_result(first, "first_read", process_id, allow_pending=True)
         if status not in ("starting", "running"):
             raise MeasurementError("first_output_missing")
         if workload.whole_output:
