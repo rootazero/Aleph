@@ -107,6 +107,136 @@ fn only_the_authorized_resume_claims_a_new_run_once() {
     assert_eq!(s.run_id, "new");
     assert!(s.resume_into("again", "/tmp", "owner", &token).is_err());
 }
+#[test]
+fn failed_launch_only_clears_the_matching_continuation() {
+    let mut s = study();
+    s.pause(false);
+    s.control(Action::Resume).unwrap();
+    let token = s.resume_message();
+    s.release_resume(&token).unwrap();
+    assert_eq!(s.state, State::Paused);
+    s.control(Action::Resume).unwrap();
+    assert!(s.release_resume(&token).is_err());
+    assert_eq!(s.state, State::Running);
+}
+#[test]
+fn restricted_search_drops_foreign_results_before_model_input() {
+    let mut s = study();
+    s.control(Action::SetScope {
+        local_only: false,
+        domains: vec!["docs.rs".into()],
+    })
+    .unwrap();
+    let mut value = json!({"results":[{"url":"https://docs.rs/a"},{"url":"https://evildocs.rs/a"}],"answer":"outside"});
+    s.filter_search(&mut value);
+    assert_eq!(value["results"].as_array().unwrap().len(), 1);
+    assert!(!value.to_string().contains("outside"));
+}
+#[test]
+fn restart_never_replays_unsettled_work() {
+    for dispatched in [false, true] {
+        let mut s = study();
+        if dispatched {
+            s.reserve("read", "file_read", &json!({"path":"notes"}))
+                .unwrap();
+        }
+        s.process = "old".into();
+        s.reconcile();
+        assert_eq!(s.budget.in_flight, 0);
+        assert!(!s.interrupted());
+        assert_eq!(s.control(Action::Resume).is_ok(), !dispatched);
+    }
+}
+#[test]
+fn source_fragment_does_not_bypass_exclusion() {
+    let mut s = study();
+    s.control(Action::AddSource {
+        locator: "https://example.org/page#intro".into(),
+    })
+    .unwrap();
+    s.control(Action::ExcludeSource {
+        id: s.sources[0].id.clone(),
+    })
+    .unwrap();
+    s.control(Action::Resume).unwrap();
+    assert!(s
+        .reserve(
+            "fetch",
+            "web_fetch",
+            &json!({"url":"https://example.org/page"})
+        )
+        .is_err());
+}
+#[test]
+fn local_only_and_domain_scope_survive_resume_and_expire_old_evidence() {
+    let mut s = study();
+    s.observe(
+        "web_fetch",
+        "c",
+        &json!({"url":"https://example.org/a", "content":"text"}),
+    );
+    s.control(Action::SetScope {
+        local_only: true,
+        domains: vec![],
+    })
+    .unwrap();
+    s.control(Action::Resume).unwrap();
+    assert!(s.reserve("a", "search", &json!({"query":"abc"})).is_err());
+    assert!(s
+        .reserve("b", "web_fetch", &json!({"url":"https://example.org/a"}))
+        .is_err());
+    assert!(s
+        .contribute(Contribution::Finding {
+            question_id: s.questions[0].id.clone(),
+            text: "claim".into(),
+            dependencies: vec![s.sources[0].id.clone()],
+            counterevidence: vec![],
+            classification: Kind::Direct
+        })
+        .is_err());
+    s.reserve("c", "file_read", &json!({"path":"notes"}))
+        .unwrap();
+    s.finish_call(s.generation, "c", "file_read", None);
+    assert!(s
+        .control(Action::SetScope {
+            local_only: false,
+            domains: vec!["example.org/other".into()]
+        })
+        .is_err());
+    s.control(Action::SetScope {
+        local_only: false,
+        domains: vec!["EXAMPLE.org".into()],
+    })
+    .unwrap();
+    s.control(Action::Resume).unwrap();
+    assert!(s
+        .reserve("d", "web_fetch", &json!({"url":"https://fakeexample.org/"}))
+        .is_err());
+    s.reserve(
+        "e",
+        "web_fetch",
+        &json!({"url":"https://docs.example.org/"}),
+    )
+    .unwrap();
+}
+#[test]
+fn edited_query_requires_new_confirmation_and_never_approves_original() {
+    let mut s = study();
+    s.request("query", "service", "secret");
+    let id = s.decisions[0].id.clone();
+    s.control(Action::EditQuery {
+        id: id.clone(),
+        terms: "public".into(),
+    })
+    .unwrap();
+    assert!(s.approved_queries().is_empty());
+    s.control(Action::DecideQuery { id, approve: true })
+        .unwrap();
+    assert_eq!(
+        s.approved_queries(),
+        vec![("service".into(), "public".into())]
+    );
+}
 fn study() -> Study {
     Study::new("session", "run", "brief", "/tmp", false)
 }

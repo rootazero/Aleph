@@ -18,7 +18,37 @@ fn approved_plan_executes_once_in_order_with_observed_metrics() {
     .unwrap();
     s.control(Action::Resume).unwrap();
     assert!(s.reserve("b", "bash", &b).is_err());
+    for field in [
+        "allow_network",
+        "background",
+        "process_action",
+        "extra_writable_paths",
+        "timeout",
+    ] {
+        let mut modified = a.clone();
+        modified[field] = json!(true);
+        assert!(s.reserve("a", "bash", &modified).is_err(), "{field}");
+    }
     for (id, args, output) in [("a", a, "10"), ("b", b, "8")] {
+        if id == "b" {
+            s.control(Action::AddQuestion {
+                text: "check again".into(),
+            })
+            .unwrap();
+            s.control(Action::Resume).unwrap();
+            assert!(s.reserve("unconfirmed", "bash", &args).is_err());
+            let plan = s.receipt.as_ref().unwrap().plan.clone();
+            s.contribute(Contribution::Experiment { plan }).unwrap();
+            s.control(Action::ConfirmExperiment {
+                id: s.decisions.last().unwrap().id.clone(),
+                approve: true,
+            })
+            .unwrap();
+            s.control(Action::Resume).unwrap();
+            assert!(s
+                .reserve("replay", "bash", &json!({"cmd":"printf 10"}))
+                .is_err());
+        }
         s.reserve(id, "bash", &args).unwrap();
         assert!(s.reserve(id, "bash", &args).is_err());
         s.finish_call(

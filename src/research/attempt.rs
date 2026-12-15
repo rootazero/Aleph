@@ -35,10 +35,15 @@ impl Study {
                 )?;
             }
             "search" => {
-                if ["domains", "exclude_domains"].iter().any(|k| {
-                    args.get(k)
-                        .is_some_and(|v| !v.as_array().is_some_and(Vec::is_empty))
-                }) {
+                if !self.source_scope.permits_search(args)
+                    || ["domains", "exclude_domains"].iter().any(|k| {
+                        if *k == "domains" && self.source_scope.restricted() {
+                            return false;
+                        }
+                        args.get(k)
+                            .is_some_and(|v| !v.as_array().is_some_and(Vec::is_empty))
+                    })
+                {
                     return Err("use approved query terms only".into());
                 }
             }
@@ -49,10 +54,7 @@ impl Study {
                 if !matches!(url.scheme(), "https" | "http")
                     || !url.username().is_empty()
                     || url.password().is_some()
-                    || self
-                        .sources
-                        .iter()
-                        .any(|s| s.excluded && s.locator == url.as_str())
+                    || !self.permits_locator(url.as_str())
                 {
                     return Err("invalid or excluded URL".into());
                 }

@@ -91,19 +91,19 @@ static ACTIVE: std::sync::LazyLock<std::sync::Mutex<Runs>> =
     std::sync::LazyLock::new(Default::default);
 pub(crate) struct Run(Arc<Binding>);
 
-pub(crate) fn resume_failed(snapshot: &Value) {
-    if let (Some(session), Some(id), Some(run)) = (
-        snapshot["session_key"].as_str(),
-        snapshot["study_id"].as_str(),
-        snapshot["run_id"].as_str(),
-    ) {
+pub(crate) const CONTINUATION: &str = "research.continuation";
+
+// Owned by admission, then by the spawned task until the engine claims the study.
+pub(crate) struct Continuation {
+    pub session: String,
+    pub study: String,
+    pub token: String,
+}
+impl Drop for Continuation {
+    fn drop(&mut self) {
         if let Ok(mut db) = super::path().and_then(|p| Store::open(&p)) {
-            if let Ok(commit) = db.change::<Study>(session, id, None, |s| {
-                if s.run_id != run || s.resume_nonce.is_none() {
-                    return Err("already claimed".into());
-                }
-                s.pause(false);
-                Ok(())
+            if let Ok(commit) = db.change::<Study>(&self.session, &self.study, None, |s| {
+                s.release_resume(&self.token)
             }) {
                 notify(&commit)
             }
@@ -141,18 +141,18 @@ impl Run {
                 *s = update.value;
             }
         }
-        let commit = if let Some(study) = previous
-            .iter()
-            .find(|s| s.resume_nonce.is_some() && s.resume_message() == request.input)
-        {
+        let commit = if let Some(token) = request.metadata.get(CONTINUATION) {
+            let study = previous
+                .iter()
+                .find(|s| s.resume_nonce.is_some() && s.resume_message() == *token)
+                .ok_or("continuation expired")?;
             db.change::<Study>(&session, &study.study_id, None, |s| {
-                s.resume_into(run, cwd, owner, &request.input)
+                s.resume_into(run, cwd, owner, token)
             })?
         } else {
-            if request.input.starts_with("Resume research study ")
-                || previous.iter().any(|s| {
-                    s.budget.in_flight > 0 || (s.state == State::Running && s.run_id != run)
-                })
+            if previous
+                .iter()
+                .any(|s| s.budget.in_flight > 0 || (s.state == State::Running && s.run_id != run))
             {
                 return Err("another study is active or the resume request expired".into());
             }
@@ -278,16 +278,29 @@ impl Attempt {
                 s.reserve(&id, &tool, &input)
             })
             .map_err(deny)?;
-        let result = if study.private {
+        let mut result = if study.private
+            || (tool == "web_fetch"
+                && (study.source_scope.restricted() || study.sources.iter().any(|s| s.excluded)))
+        {
+            let approved = if study.private {
+                study.approved_queries()
+            } else {
+                vec![(
+                    tool.clone(),
+                    input["url"].as_str().unwrap_or_default().into(),
+                )]
+            };
             CURRENT
-                .scope(
-                    key.clone(),
-                    super::egress::with_policy(study.approved_queries(), handler),
-                )
+                .scope(key.clone(), super::egress::with_policy(approved, handler))
                 .await
         } else {
             handler.await
         };
+        if tool == "search" {
+            if let Ok(output) = &mut result {
+                study.filter_search(&mut output.value);
+            }
+        }
         let valid = key.lease.validate().is_ok();
         let updated = key.change(|s| {
             s.finish_call(
