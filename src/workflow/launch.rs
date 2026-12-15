@@ -56,8 +56,46 @@ fn command_archive_uses_authenticated_scope_without_ambient_context() {
     assert!(archive_partition("agent", "invalid", false, None, None).is_none());
 }
 
+#[test]
+fn launch_rechecks_access_and_incarnation_after_model_decisions() {
+    let mut session = crate::gateway::session_store::types::SessionMetadata {
+        owner_user_id: Some("alice".into()),
+        created_at: 42,
+        ..Default::default()
+    };
+    let check = |s| verify_origin(s, "alice", "personal:alice", Some(42));
+    assert_eq!(check(&session).unwrap(), 42);
+    session.owner_user_id = Some("bob".into());
+    assert!(check(&session).is_err());
+    session.owner_user_id = Some("alice".into());
+    session.created_at += 1;
+    assert!(check(&session).is_err());
+    session.created_at = 42;
+    session.scope_id = Some("personal:bob".into());
+    assert!(check(&session).is_err());
+}
+
+fn verify_origin(
+    session: &crate::gateway::session_store::types::SessionMetadata,
+    principal: &str,
+    expected_scope: &str,
+    expected_created: Option<i64>,
+) -> Result<i64> {
+    let scope = session
+        .scope_id
+        .clone()
+        .unwrap_or_else(|| crate::scope::ScopeId::Personal(principal.to_owned()).render());
+    if scope != expected_scope
+        || expected_created.is_some_and(|created| created != session.created_at)
+        || !crate::gateway::visibility::session_visible_to(session, principal)
+    {
+        return Err(unavailable());
+    }
+    Ok(session.created_at)
+}
+
 impl LaunchContext {
-    async fn session_created_at(&self, turn: &UserTurn) -> Result<i64> {
+    async fn session_created_at(&self, turn: &UserTurn, expected: Option<i64>) -> Result<i64> {
         let key = crate::routing::session_key::SessionKey::from_key_string(turn.root())
             .ok_or_else(unavailable)?;
         let session = self
@@ -66,15 +104,7 @@ impl LaunchContext {
             .await
             .map_err(|_| unavailable())?
             .ok_or_else(unavailable)?;
-        let scope = session.scope_id.clone().unwrap_or_else(|| {
-            crate::scope::ScopeId::Personal(turn.principal().to_owned()).render()
-        });
-        if scope != turn.scope()
-            || !crate::gateway::visibility::session_visible_to(&session, turn.principal())
-        {
-            return Err(unavailable());
-        }
-        Ok(session.created_at)
+        verify_origin(&session, turn.principal(), turn.scope(), expected)
     }
 
     async fn preflight(
@@ -148,7 +178,13 @@ pub(crate) async fn replay_ordered(
 ) -> Result<Option<MaterializedWorkflow>> {
     let turn = current_user_turn().ok_or_else(unavailable)?;
     let ctx = turn.launch_context.get().ok_or_else(unavailable)?;
-    existing(store, plan, &turn, ctx.session_created_at(&turn).await?).await
+    existing(
+        store,
+        plan,
+        &turn,
+        ctx.session_created_at(&turn, None).await?,
+    )
+    .await
 }
 
 pub(crate) async fn owned_tasks(
@@ -180,7 +216,7 @@ where
 {
     let turn = current_user_turn().ok_or_else(unavailable)?;
     let ctx = turn.launch_context.get().ok_or_else(unavailable)?;
-    let session_created_at = ctx.session_created_at(&turn).await?;
+    let session_created_at = ctx.session_created_at(&turn, None).await?;
     if let Some(saved) = existing(store, &plan, &turn, session_created_at).await? {
         return Ok(saved);
     }
@@ -217,6 +253,8 @@ where
         clarification.as_ref(),
         strategy.as_ref(),
     )?;
+    ctx.session_created_at(&turn, Some(session_created_at))
+        .await?;
     if !current_user_turn().is_some_and(|live| Arc::ptr_eq(&live, &turn)) {
         return Err(unavailable());
     }
