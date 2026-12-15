@@ -258,7 +258,7 @@ impl SessionManager {
                     .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?
                     .flatten();
 
-                let mut identity_meta = SessionIdentityMeta::from_json_str(existing_json.as_deref());
+                let (mut identity_meta, hidden) = SessionIdentityMeta::for_update(existing_json.as_deref());
                 identity_meta
                     .custom
                     .insert("status".to_string(), serde_json::json!("closed"));
@@ -268,8 +268,9 @@ impl SessionManager {
                         .insert("topic".to_string(), serde_json::json!(t));
                 }
 
+                let switched = crate::memory::project_scope::history::switched(Some(&identity_meta));
                 let meta_json = identity_meta
-                    .to_json_string()
+                    .into_updated_json(hidden)
                     .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?;
 
                 conn.execute(
@@ -283,7 +284,6 @@ impl SessionManager {
                 // ever pruned it: a binding left by an epoch that has since been
                 // superseded can never be addressed again, yet is rewritten forever.
                 // Closing epoch N is the moment epochs < N are known to be dead.
-                let switched = crate::memory::project_scope::history::switched(Some(&identity_meta));
                 Ok(Some((capture, switched)))
             })
             .await?;
@@ -328,14 +328,14 @@ impl SessionManager {
                     .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?
                     .flatten();
 
-                let mut identity_meta =
-                    SessionIdentityMeta::from_json_str(existing_json.as_deref());
+                let (mut identity_meta, hidden) =
+                    SessionIdentityMeta::for_update(existing_json.as_deref());
                 identity_meta
                     .custom
                     .insert("topic".to_string(), serde_json::json!(topic));
 
                 let meta_json = identity_meta
-                    .to_json_string()
+                    .into_updated_json(hidden)
                     .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?;
 
                 conn.execute(
@@ -465,7 +465,8 @@ impl SessionManager {
                 .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?
                 .flatten();
 
-            let mut identity_meta = SessionIdentityMeta::from_json_str(existing_json.as_deref());
+            let (mut identity_meta, hidden) =
+                SessionIdentityMeta::for_update(existing_json.as_deref());
             let current = identity_meta.source_channel.trim();
             // Never clobber an already-recorded real origin.
             if !current.is_empty() && current != "unknown" {
@@ -483,7 +484,7 @@ impl SessionManager {
             }
 
             let meta_json = identity_meta
-                .to_json_string()
+                .into_updated_json(hidden)
                 .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?;
 
             conn.execute(
@@ -563,8 +564,8 @@ impl SessionManager {
                     .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?
                     .flatten();
 
-                let mut identity_meta =
-                    SessionIdentityMeta::from_json_str(existing_json.as_deref());
+                let (mut identity_meta, hidden) =
+                    SessionIdentityMeta::for_update(existing_json.as_deref());
 
                 if let Some(status) = &patch.status {
                     identity_meta
@@ -584,7 +585,7 @@ impl SessionManager {
                 }
 
                 let meta_json = identity_meta
-                    .to_json_string()
+                    .into_updated_json(hidden)
                     .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?;
 
                 let mut sql = String::from("UPDATE sessions SET metadata = ?");

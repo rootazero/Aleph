@@ -669,6 +669,148 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn thinking_sqlite_legacy_topic_preserves_hidden_fields() {
+        use crate::gateway::session_snapshot::snapshot_from_metadata;
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("sessions.db");
+        let key = SessionKey::main("legacy-topic");
+        let manager = || {
+            SessionManager::new(SessionManagerConfig {
+                db_path: path.clone(),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let store = manager();
+        store.get_or_create(&key).await.unwrap();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let mut raw = json!({"topic":"旧标题","status":"open","think_level":"max",
+            "extra":{"untouched":true},"model_pin":"m1","model_pin_provider":"hidden",
+            "model_pin_generation":"7","permissions":["admin"],"exec_tier":"full"});
+        conn.execute(
+            "UPDATE sessions SET metadata=? WHERE key=?",
+            rusqlite::params![raw.to_string(), key.to_key_string()],
+        )
+        .unwrap();
+        let read = || {
+            let json: String = conn
+                .query_row(
+                    "SELECT metadata FROM sessions WHERE key=?",
+                    [key.to_key_string()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            serde_json::from_str::<Value>(&json).unwrap()
+        };
+        let before = snapshot_from_metadata(&store.get_metadata(&key).await.unwrap().unwrap());
+        store.set_topic(&key, "新标题").await.unwrap();
+        raw["topic"] = json!("新标题");
+        assert_eq!(read(), raw);
+        drop(store);
+        let store = manager();
+        let meta = store.get_metadata(&key).await.unwrap().unwrap();
+        let after = snapshot_from_metadata(&meta);
+        assert_eq!(after.model, before.model);
+        assert_eq!(after.model_provider, before.model_provider);
+        assert_eq!(after.model_pin, None);
+        assert_eq!(after.model_pin_provider, None);
+        assert_eq!(after.think_level.as_deref(), Some("high"));
+        let custom = &meta.identity_meta.unwrap().custom;
+        assert_eq!(custom["topic"], "新标题");
+        assert_eq!(custom.len(), 3);
+        assert!(store
+            .patch_session(
+                &key,
+                &SessionPatch {
+                    status: Some("updated".into()),
+                    ..Default::default()
+                }
+            )
+            .await
+            .unwrap());
+        raw["status"] = json!("updated");
+        assert_eq!(read(), raw);
+        store.close_session(&key, None).await.unwrap();
+        raw["status"] = json!("closed");
+        assert_eq!(read(), raw);
+
+        // A legacy patch must invalidate a previous v2 marker, even on a flat row.
+        let snap = store
+            .thinking_snapshot("alice", &key, "model")
+            .await
+            .unwrap();
+        store
+            .save_thinking(change(&key, &snap, ThinkingAction::SetSession(Some(Max))))
+            .await
+            .unwrap();
+        assert!(store
+            .patch_session(
+                &key,
+                &SessionPatch {
+                    metadata: Some(json!({"think_level":"max"})),
+                    ..Default::default()
+                }
+            )
+            .await
+            .unwrap());
+        assert!(read().get(FORMAT).is_none());
+        let legacy = store
+            .thinking_snapshot("alice", &key, "model")
+            .await
+            .unwrap();
+        assert_eq!(legacy.session, Some(High));
+        let cleared = store
+            .save_thinking(change(&key, &legacy, ThinkingAction::SetSession(None)))
+            .await
+            .unwrap();
+        store.set_topic(&key, "已清除").await.unwrap();
+        let flat = read();
+        assert!(flat.get(LEVEL).is_none());
+        assert_eq!(flat["extra"], raw["extra"]);
+        assert_eq!(flat["model_pin"], raw["model_pin"]);
+
+        // Recording a real origin requires modern identity fields.
+        store
+            .set_source_channel(&key, "telegram", Some("chat-42"))
+            .await
+            .unwrap();
+        store.set_topic(&key, "现代标题").await.unwrap();
+        drop(store);
+        let store = manager();
+        let meta = store.get_metadata(&key).await.unwrap().unwrap();
+        assert_eq!(meta.origin_channel().as_deref(), Some("telegram"));
+        assert_eq!(meta.origin_conversation().as_deref(), Some("chat-42"));
+        let after = snapshot_from_metadata(&meta);
+        assert_eq!(after.think_level, None);
+        assert_eq!(after.model, before.model);
+        assert_eq!(after.model_provider, before.model_provider);
+        assert_eq!(after.model_pin, None);
+        assert_eq!(after.model_pin_provider, None);
+        assert_eq!(
+            store
+                .thinking_snapshot("alice", &key, "model")
+                .await
+                .unwrap(),
+            cleared
+        );
+        let modern = read();
+        assert_eq!(modern["topic"], "现代标题");
+        let custom = &meta.identity_meta.unwrap().custom;
+        for field in [
+            "extra",
+            "model_pin",
+            "model_pin_provider",
+            "model_pin_generation",
+            "permissions",
+            "exec_tier",
+        ] {
+            assert!(!custom.contains_key(field));
+            assert_eq!(modern["__aleph_legacy_metadata"][field], raw[field]);
+        }
+    }
+
+    #[tokio::test]
     async fn thinking_sqlite_raw_legacy_row_survives_restarts() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path();

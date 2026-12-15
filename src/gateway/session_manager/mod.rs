@@ -160,11 +160,19 @@ impl SessionIdentityMeta {
         }
     }
 
+    const LEGACY_KEYS: [&'static str; 5] = [
+        "topic",
+        "status",
+        crate::agents::thinking::THINK_LEVEL_SESSION_KEY,
+        crate::agents::thinking::THINK_LEVEL_VERSION_KEY,
+        super::session_store::thinking::REVISION,
+    ];
+
     /// Legacy metadata was a flat object without identity fields. Never
     /// reinterpret a damaged modern identity as an owner with custom fields.
     pub(crate) fn from_legacy_object(value: &serde_json::Value) -> Option<Self> {
         use super::session_store::thinking::REVISION;
-        use crate::agents::thinking::{THINK_LEVEL_SESSION_KEY, THINK_LEVEL_VERSION_KEY};
+        use crate::agents::thinking::THINK_LEVEL_SESSION_KEY;
 
         let object = value.as_object()?;
         if !object.contains_key(THINK_LEVEL_SESSION_KEY) && !object.contains_key(REVISION) {
@@ -178,16 +186,10 @@ impl SessionIdentityMeta {
         }
         // A first thinking write adds a revision. It must not turn unrelated
         // legacy fields into trusted model pins or other routing controls.
-        let custom = [
-            "topic",
-            "status",
-            THINK_LEVEL_SESSION_KEY,
-            THINK_LEVEL_VERSION_KEY,
-            REVISION,
-        ]
-        .into_iter()
-        .filter_map(|key| object.get(key).map(|value| (key.to_owned(), value.clone())))
-        .collect();
+        let custom = Self::LEGACY_KEYS
+            .into_iter()
+            .filter_map(|key| object.get(key).map(|value| (key.to_owned(), value.clone())))
+            .collect();
         Some(Self {
             custom,
             ..Default::default()
@@ -197,12 +199,50 @@ impl SessionIdentityMeta {
     /// Parse from JSON string (with fallback to default)
     #[must_use]
     pub fn from_json_str(json: Option<&str>) -> Self {
+        Self::for_update(json).0
+    }
+
+    /// Keep the unprojected flat fields separate throughout a read-modify-write.
+    fn for_update(json: Option<&str>) -> (Self, Option<serde_json::Value>) {
         json.and_then(|s| {
-            serde_json::from_str(s)
-                .ok()
-                .or_else(|| Self::from_legacy_object(&serde_json::from_str(s).ok()?))
+            if let Ok(identity) = serde_json::from_str(s) {
+                return Some((identity, None));
+            }
+            let raw = serde_json::from_str(s).ok()?;
+            Some((Self::from_legacy_object(&raw)?, Some(raw)))
         })
         .unwrap_or_default()
+    }
+
+    fn into_updated_json(
+        mut self,
+        legacy: Option<serde_json::Value>,
+    ) -> Result<String, serde_json::Error> {
+        if let Some(serde_json::Value::Object(mut hidden)) = legacy {
+            for key in Self::LEGACY_KEYS {
+                hidden.remove(key);
+            }
+            if self.source_channel == "unknown"
+                && self
+                    .custom
+                    .keys()
+                    .all(|k| Self::LEGACY_KEYS.contains(&k.as_str()))
+            {
+                // Rebuild only the projection, including any explicit removals.
+                hidden.extend(self.custom);
+                return serde_json::to_string(&hidden);
+            }
+            // A real origin or new custom controls require a modern identity.
+            // Archive the old fields together so none become live controls.
+            if !hidden.is_empty() {
+                let mut key = "__aleph_legacy_metadata".to_owned();
+                while self.custom.contains_key(&key) {
+                    key.push('_');
+                }
+                self.custom.insert(key, serde_json::Value::Object(hidden));
+            }
+        }
+        self.to_json_string()
     }
 
     /// Serialize to JSON string
