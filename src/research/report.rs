@@ -101,12 +101,14 @@ impl Study {
             }
         }
         if let Some(receipt) = self.receipt.as_ref().filter(|_| cited_experiment) {
-            let result = receipt.compare();
-            partial |=
-                result.is_err() || matches!(result, Ok(super::experiment::Comparison::Unverified));
+            partial = true;
+            let result = receipt
+                .compare()
+                .map(|observed| observed.to_string())
+                .unwrap_or_else(|reason| format!("Unverified: {reason}"));
             let _ = writeln!(
                 body,
-                "\n## Experiment\n{result:?}\n{}",
+                "\n## Experiment\n{result}\nNo winner established.\n\n```json\n{}\n```",
                 serde_json::to_string_pretty(receipt).map_err(|e| e.to_string())?
             );
         }

@@ -157,7 +157,7 @@ impl Study {
                 log_ref: id.into(),
             });
             if let Ok(result) = r.compare() {
-                let summary = format!("{result:?} · {}", serde_json::json!(&r));
+                let summary = format!("{result} · {}", serde_json::json!(&r));
                 self.observe(
                     "experiment",
                     id,

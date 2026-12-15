@@ -108,9 +108,11 @@ def run(binary, output):
                    'before': before.get('mode'), 'after': after.get('mode'), 'study': final}
         (output / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
         assert after.get('mode') == before.get('mode') and final['run_id'] != start['run_id'], after
-        assert final['budget']['experiments'] == 2 and final['state'] == 'complete', final
+        assert final['budget']['experiments'] == 2 and final['state'] == 'partial', final
         [report] = final['reports']
-        assert report['private'] and 'Candidate' in report['content']
+        assert report['private'] and 'Unverified' in report['content']
+        assert 'Baseline mean 10' in report['content'] and 'Candidate mean 8' in report['content']
+        assert 'No winner established' in report['content']
         export = rpc('research.update', dual.command(final, 'export', kind='export_report', id=report['id']))
         assert export['content'] == report['content'] and 'experiment:///' in export['content']
         print('Auto preserved, two real samples, private receipt cited and exported')

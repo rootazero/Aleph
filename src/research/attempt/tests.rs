@@ -65,7 +65,10 @@ fn approved_plan_executes_once_in_order_with_observed_metrics() {
         && source.excerpt.contains("Unverified")));
     assert_eq!(
         s.receipt.as_ref().unwrap().compare().unwrap(),
-        super::super::experiment::Comparison::Unverified
+        super::super::experiment::Comparison::Unverified {
+            baseline_mean: 10.,
+            candidate_mean: 8.
+        }
     );
     s.control(Action::ExcludeSource {
         id: s.sources[0].id.clone(),
