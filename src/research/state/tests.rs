@@ -283,6 +283,34 @@ fn edited_query_requires_new_confirmation_and_never_approves_original() {
     );
 }
 #[test]
+fn untyped_persisted_decisions_cannot_grant_or_suppress_typed_requests() {
+    let mut s = study();
+    let url = "https://example.org/";
+    for key in ["fetch:web_fetch", "search:alpha"] {
+        s.request("query", key, url);
+    }
+    let mut saved = serde_json::to_value(&s).unwrap();
+    for entry in saved["decisions"].as_array_mut().unwrap() {
+        entry.as_object_mut().unwrap().remove("typed_destination");
+        entry["status"] = "approved".into();
+    }
+    let mut prior: Study = serde_json::from_value(saved).unwrap();
+    assert!(prior.approved_queries().is_empty());
+    prior.request("query", &Destination::Fetch.key(), url);
+    assert_eq!(prior.decisions.last().unwrap().status, "pending");
+    prior
+        .control(Action::DecideQuery {
+            id: prior.decisions.last().unwrap().id.clone(),
+            approve: true,
+        })
+        .unwrap();
+    let reloaded: Study = serde_json::from_value(serde_json::to_value(&prior).unwrap()).unwrap();
+    assert_eq!(
+        reloaded.approved_queries(),
+        [(Destination::Fetch.key(), url.into())]
+    );
+}
+#[test]
 fn search_and_fetch_are_separate_even_when_their_names_match() {
     let mut s = study();
     let url = "https://example.org";

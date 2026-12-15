@@ -85,6 +85,9 @@ pub struct Decision {
     pub kind: String,
     pub detail: String,
     pub destination: String,
+    // Previously the bare search provider name could equal any encoded destination.
+    #[serde(default)]
+    typed_destination: bool,
     pub status: String,
     pub scope: u64,
 }
@@ -714,6 +717,11 @@ impl Study {
                             && d.status == "pending"
                     })
                     .ok_or("decision is not pending")?;
+                if approve && kind == "query" && !d.typed_destination {
+                    return Err(
+                        "deny the legacy query, then resume to review its destination".into(),
+                    );
+                }
                 d.status = if approve { "approved" } else { "denied" }.into();
                 if !self.decisions.iter().any(|d| d.status == "pending")
                     && self.state == State::AwaitingApproval
@@ -743,7 +751,12 @@ impl Study {
     pub fn approved_queries(&self) -> Vec<(String, String)> {
         self.decisions
             .iter()
-            .filter(|d| d.kind == "query" && d.scope == self.scope && d.status == "approved")
+            .filter(|d| {
+                d.kind == "query"
+                    && d.typed_destination
+                    && d.scope == self.scope
+                    && d.status == "approved"
+            })
             .map(|d| (d.destination.clone(), d.detail.clone()))
             .collect()
     }
@@ -751,6 +764,7 @@ impl Study {
         if self.decisions.iter().any(|d| {
             d.scope == self.scope
                 && d.kind == kind
+                && (kind != "query" || d.typed_destination)
                 && d.destination == destination
                 && d.detail == detail
         }) {
@@ -761,6 +775,7 @@ impl Study {
             kind: kind.into(),
             detail: detail.into(),
             destination: destination.into(),
+            typed_destination: true,
             scope: self.scope,
             status: "pending".into(),
         });

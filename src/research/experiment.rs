@@ -218,13 +218,24 @@ pub struct Receipt {
     pub samples: Vec<Sample>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Comparison {
-    Unverified,
-    Baseline,
-    Candidate,
-    Tie,
+    // Shell samples attest observations, not the complete set of inputs read.
+    Unverified {
+        baseline_mean: f64,
+        candidate_mean: f64,
+    },
+}
+
+impl std::fmt::Display for Comparison {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self::Unverified {
+            baseline_mean,
+            candidate_mean,
+        } = self;
+        write!(f, "Baseline mean {baseline_mean} · Candidate mean {candidate_mean} · Unverified input isolation")
+    }
 }
 
 // Recheck only previously authorized regular workspace files. Limit work while
@@ -344,16 +355,10 @@ impl Receipt {
         if !baseline.is_finite() || !candidate.is_finite() {
             return Err("experiment metric overflow".into());
         }
-        if self.versions.is_empty() {
-            return Ok(Comparison::Unverified);
-        }
-        if baseline == candidate {
-            Ok(Comparison::Tie)
-        } else if (candidate < baseline) == (self.plan.direction == "lower") {
-            Ok(Comparison::Candidate)
-        } else {
-            Ok(Comparison::Baseline)
-        }
+        Ok(Comparison::Unverified {
+            baseline_mean: baseline,
+            candidate_mean: candidate,
+        })
     }
 }
 

@@ -211,13 +211,43 @@ fn receipt() -> Receipt {
 }
 
 #[test]
-fn compare_uses_every_sample_and_can_report_regression_or_tie() {
+fn declared_files_do_not_attest_every_shell_input() {
     let mut r = receipt();
-    assert_eq!(r.compare().unwrap(), Comparison::Baseline);
+    r.plan.baseline = "cat undeclared.data".into();
+    r.plan.candidate = "head undeclared.data".into();
+    for (sample, command) in r.samples.iter_mut().zip(r.plan.commands()) {
+        sample.command = command.to_owned();
+    }
+    let result = serde_json::to_value(r.compare().unwrap()).unwrap();
+    assert!(result.get("unverified").is_some(), "{result}");
+}
+
+#[test]
+fn compare_uses_every_sample_without_assuming_input_isolation() {
+    let mut r = receipt();
+    assert_eq!(
+        r.compare().unwrap(),
+        Comparison::Unverified {
+            baseline_mean: 1.,
+            candidate_mean: 1.5
+        }
+    );
     r.plan.direction = "higher".into();
-    assert_eq!(r.compare().unwrap(), Comparison::Candidate);
+    assert_eq!(
+        r.compare().unwrap(),
+        Comparison::Unverified {
+            baseline_mean: 1.,
+            candidate_mean: 1.5
+        }
+    );
     r.samples[3].value = Some(2.);
-    assert_eq!(r.compare().unwrap(), Comparison::Tie);
+    assert_eq!(
+        r.compare().unwrap(),
+        Comparison::Unverified {
+            baseline_mean: 1.,
+            candidate_mean: 1.
+        }
+    );
 }
 
 #[test]
@@ -290,7 +320,13 @@ fn local_json_experiment_preserves_raw_output_and_exit_status() {
     let serialized = serde_json::to_string(&receipt).unwrap();
     println!("{serialized}");
     let recovered: Receipt = serde_json::from_str(&serialized).unwrap();
-    assert_eq!(recovered.compare().unwrap(), Comparison::Candidate);
+    assert_eq!(
+        recovered.compare().unwrap(),
+        Comparison::Unverified {
+            baseline_mean: 10.,
+            candidate_mean: 7.
+        }
+    );
     assert_eq!(
         recovered
             .samples
