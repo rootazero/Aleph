@@ -1,18 +1,31 @@
 """Tests for the workflow dual-transport evidence and scripted provider."""
-from contextlib import nullcontext
-from http.client import HTTPConnection
+import asyncio
 import io
 import json
-from pathlib import Path
 import sqlite3
 import tempfile
 import tomllib
 import unittest
+from contextlib import nullcontext
+from http.client import HTTPConnection
+from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
-from workflow_dual import (COMMAND, DENIALS, INPUT, TEMPLATE, Evidence, Script, check_denial,
-                           check_launch, check_no_team, check_receipt, core, snapshot)
+from workflow_dual import (
+    COMMAND,
+    DENIALS,
+    INPUT,
+    TEMPLATE,
+    Evidence,
+    Script,
+    check_denial,
+    check_launch,
+    check_no_team,
+    check_receipt,
+    core,
+    snapshot,
+)
 
 
 def message(text):
@@ -80,7 +93,7 @@ class ScriptTest(unittest.TestCase):
         from workflow_dual import REQUEST
         system = 'Classify ONLY this current user message.'
         answer = json.loads(Script.reply({'system': system, 'messages': [message(REQUEST)]}))
-        self.assertEqual(answer, dict(decision='launch', template=TEMPLATE, input=INPUT, args={}))
+        self.assertEqual(answer, {'decision': 'launch', 'template': TEMPLATE, 'input': INPUT, 'args': {}})
         other = Script.reply({'system': system, 'messages': [message('Do not ' + REQUEST)]})
         self.assertEqual(json.loads(other), {'decision': 'deny'})
         self.assertEqual(Script().tool_turn([message(REQUEST)], {'workflow'})[0], 'run_explicit')
@@ -107,6 +120,197 @@ class ScriptTest(unittest.TestCase):
                           {'is_error': True, 'content': 'tool not found'}):
             with self.subTest(result=unrelated), self.assertRaises(AssertionError):
                 check_denial(unrelated, baseline=True)
+
+
+class LiveEvidenceTest(unittest.TestCase):
+    def setUp(self):
+        from workflow_dual import Audit
+        self.audit = Audit()
+        self.task = {'id': 'task-check', 'step': 'check', 'owner': 'explore', 'status': 'completed',
+                         'run_id': 'workflow-123'}
+        self.dispatch = {'root': 'root-a', 'step': 'check', 'task_id': 'task-check', 'attempt': 1,
+                             'child': 'child-a', 'turn': 'child-turn', 'phase': 'settled', 'archive': 'saved'}
+        for side, key, run in [('ipc', 'root-a', 'turn-a'), ('web', 'root-b', 'turn-b'),
+                               ('other', 'private', 'turn-other')]:
+            self.audit.track(side, {'session_key': key, 'run_id': run})
+            self.audit.add(side, {'method': 'stream.run_accepted',
+                                  'params': {'session_key': key, 'run_id': run}})
+        self.audit.workflow(self.task, self.dispatch)
+
+    def test_same_account_can_observe_both_roots_and_global_notifications(self):
+        self.audit.add('web', {'method': 'stream.running_set_changed',
+                               'params': {'running': ['root-a', 'root-b']}})
+        self.audit.add('ipc', {'method': 'stream.session_receipt_changed',
+                               'params': {'session_key': 'root-b'}})
+        self.audit.add('web', {'method': 'stream.response_chunk',
+                               'params': {'run_id': 'turn-a', 'delta': 'created workflow-123'}})
+        row = {}
+        self.audit.report(row)
+        self.assertEqual(row['foreign_events'], [])
+        self.assertEqual(row['observed']['web']['stream.response_chunk'], 1)
+
+    def test_misdelivery_detected_without_history_or_arrival_order_assumptions(self):
+        for side, frame in [
+                ('web', {'method': 'stream.run_accepted',
+                         'params': {'session_key': 'root-b', 'run_id': 'turn-a'}}),
+                ('ipc', {'method': 'stream.response_chunk',
+                         'params': {'run_id': 'turn-b', 'delta': 'created workflow-123'}}),
+                ('web', {'method': 'event', 'params': {'topic': 'stream.tool_end', 'data': {
+                    'run_id': 'turn-b', 'result': {'task_id': 'task-check'}}}}),
+                ('web', {'method': 'stream.run_complete',
+                         'params': {'session_key': 'root-b', 'run_id': 'child-turn'}}),
+                ('other', {'method': 'stream.response_chunk', 'params': {'run_id': 'turn-a'}}),
+                ('other', {'method': 'stream.running_set_changed', 'params': {'running': ['root-a']}}),
+                ('ipc', {'method': 'stream.session_updated', 'params': {'session_key': 'private'}})]:
+            with self.subTest(frame=frame):
+                self.audit.add(side, frame)
+                row = {}
+                with self.assertRaises(AssertionError):
+                    self.audit.report(row)
+                self.assertEqual(len(row['foreign_events']), 1)
+                self.audit.frames.pop()
+
+    def test_silent_observer_does_not_pass(self):
+        self.audit.frames.pop()
+        with self.assertRaises(AssertionError):
+            self.audit.report({})
+
+    def test_missing_specific_acceptance_fails_even_with_other_live_traffic(self):
+        self.audit.track('web', {'run_id': 'turn-lost', 'session_key': 'root-a'})
+        with self.assertRaises(AssertionError):
+            self.audit.report({})
+
+    def test_distinct_launches_must_resolve_to_distinct_roots(self):
+        from workflow_dual import new_tasks
+        state = {'tasks': [self.task, dict(self.task, id='task-peer', run_id='workflow-456')]}
+        self.assertEqual(new_tasks(state, [], 2), state['tasks'])
+        for changed in ({'id': 'task-check'}, {'run_id': 'workflow-123'}):
+            with self.subTest(changed=changed), self.assertRaises(AssertionError):
+                new_tasks({'tasks': [self.task, dict(state['tasks'][1], **changed)]}, [], 2)
+        with self.assertRaises(AssertionError):
+            new_tasks(state, [dict(self.task, status='wrong')], 1)
+
+    def test_provider_holds_only_the_target_child(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        model = Script()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            for abandon in (True, False):
+                with model.held_child(INPUT, abandon=abandon):
+                    self.assertEqual(model.respond({'stream': True, 'messages': [message(COMMAND)]}), 'QA workflow OK')
+                    self.assertFalse(model.blocked.is_set())
+                    child = pool.submit(model.respond, {'messages': [message(f'Inspect {INPUT} and reply with OK.')]})
+                    self.assertTrue(model.blocked.wait(2))
+                    self.assertFalse(child.done())
+                self.assertIsNone(model.hold)
+                self.assertEqual(child.result(timeout=2), None if abandon else 'QA workflow OK')
+
+    def test_candidate_profile_registers_real_member_without_an_extra_template(self):
+        from workflow_dual import LEGACY, MEMBER, profile
+
+        with tempfile.TemporaryDirectory() as out, profile(Path(out), Script(), memory=True, candidate=True) as (home, _):
+            config = tomllib.loads((home / 'config.toml').read_text())
+            self.assertEqual({a['id'] for a in config['agents']['list']}, {'main', MEMBER})
+            self.assertFalse(config['gateway']['network_enabled'])
+            self.assertEqual({p.stem for p in (home / 'workflows').glob('*.json')}, {LEGACY, TEMPLATE})
+
+    def test_restart_checks_each_dispatch_and_task_again(self):
+        from workflow_dual import verify_restart
+        self.audit.workflow(self.task, self.dispatch)
+        prior = {'tasks': [self.task]}
+        def call(method, params):
+            self.assertEqual((method, params), ('chat.history', {'session_key': 'root-a'}))
+            return {'messages': [{'role': 'assistant', 'content': 'workflow-123'}]}
+        with patch('workflow_dual.snapshot', return_value=prior) as snap, \
+                patch('workflow_dual.dispatch_for', return_value=self.dispatch) as dispatch:
+            verify_restart(None, call, prior, self.audit, {})
+            dispatch.assert_called_once_with(None, self.task, 'root-a')
+            snap.return_value = {'tasks': [dict(self.task, status='in_progress')]}
+            with self.assertRaises(AssertionError):
+                verify_restart(None, call, prior, self.audit, {})
+
+    def test_management_uses_new_prompt_and_reads_structured_steps_and_archive(self):
+        from workflow_dual import check_status
+        model = Script()
+        prompt = model.plan('inspect', 'status', 'workflow-123')
+        messages = [message(COMMAND), message(prompt)]
+        self.assertEqual(model.tool_turn(messages, {'tool_search'})[1], 'tool_search')
+        call = model.tool_turn(messages, {'workflow'})
+        self.assertEqual(call[2], {'action': 'status', 'name': TEMPLATE, 'run_id': 'workflow-123'})
+        step = {'step': 'check', 'task_id': 'task-check', 'owner': 'explore', 'status': 'completed'}
+        status = {'action': 'status', 'run_id': 'workflow-123', 'steps': [step], 'archive': 'saved'}
+        block = {'type': 'tool_result', 'tool_use_id': call[0], 'content': json.dumps(json.dumps(status))}
+        messages.append({'role': 'user', 'content': [block]})
+        self.assertIsNone(model.tool_turn(messages, {'workflow'}))
+        check_status(model.results['inspect'], self.task, self.dispatch)
+        for changes in [{'archive': 'pending'}, {'run_id': 'other'}, {'steps': [step, step]},
+                        {'steps': [dict(step, owner='main')]}, {'steps': [dict(step, status='paused')]}]:
+            with self.subTest(changes=changes), self.assertRaises(AssertionError):
+                check_status(dict(block, content=json.dumps(dict(status, **changes))), self.task, self.dispatch)
+
+    def test_cancel_race_requires_a_single_winner(self):
+        from workflow_dual import check_cancel
+        def result(ids):
+            return {'content': json.dumps({'action': 'cancel', 'run_id': 'workflow-123', 'task_ids': ids})}
+        check_cancel(self.task, [result([]), result(['task-check'])])
+        for ids in [([], []), (['task-check'], ['task-check']), (['other'], [])]:
+            with self.subTest(ids=ids), self.assertRaises(AssertionError):
+                check_cancel(self.task, [result(keys) for keys in ids])
+
+    def test_retry_must_prove_same_run_in_each_new_reply(self):
+        from workflow_dual import check_race
+        sent = [{'run_id': run, 'message_id': 'receipt', 'session_key': 'root-a'} for run in ('a', 'b')]
+        def reply(run, content):
+            return {'role': 'assistant', 'run_id': run, 'content': content}
+        items = [reply('a', 'workflow-123'), reply('b', 'workflow-123')]
+        check_race(self.task, 'root-a', 'receipt', sent, [items, items])
+        for changed in [{'run_id': 'a'}, {'session_key': 'root-b'}, {'message_id': 'forged'}]:
+            with self.assertRaises(AssertionError):
+                check_race(self.task, 'root-a', 'receipt', [sent[0], dict(sent[1], **changed)], [items, items])
+        with self.assertRaises(AssertionError):
+            check_race(self.task, 'root-a', 'receipt', sent, [items, [items[0], reply('b', 'other')]])
+
+    def test_team_chat_must_be_answered_by_the_enrolled_member(self):
+        from workflow_dual import MEMBER, TEAM_REPLY, check_team_chat
+        items = [{'kind': 'agent', 'from_agent': MEMBER, 'content': TEAM_REPLY}]
+        state = {'teams': ['t'], 'members': [('t', MEMBER), ('t', 'main')], 'tasks': [self.task]}
+        check_team_chat(state, 't', items, [self.task])
+        for invalid in ([], [dict(items[0], from_agent='main')], items * 2):
+            with self.assertRaises(AssertionError):
+                check_team_chat(state, 't', invalid, [self.task])
+        with self.assertRaises(AssertionError):
+            check_team_chat(dict(state, members=[('t', 'main')]), 't', items, [self.task])
+
+
+class LiveTransportTest(unittest.IsolatedAsyncioTestCase):
+    async def test_reader_interleaves_reversed_replies_and_idle_events(self):
+        from workflow_dual import Audit, ObservingRpc
+
+        class Socket:
+            def __init__(self):
+                self.queue = asyncio.Queue()
+                self.ids = []
+
+            async def send(self, raw):
+                self.ids.append(json.loads(raw)['id'])
+                if len(self.ids) == 2:
+                    self.queue.put_nowait({'method': 'stream.run_complete', 'params': {'run_id': 'a'}})
+                    for seq in reversed(self.ids):
+                        self.queue.put_nowait({'id': seq, 'result': seq})
+
+            async def __aiter__(self):
+                while frame := await self.queue.get():
+                    yield json.dumps(frame)
+
+        socket, audit = Socket(), Audit()
+        rpc = ObservingRpc(socket, audit, 'web')
+        reader = asyncio.create_task(rpc.receive())
+        results = await asyncio.gather(rpc.result('one'), rpc.result('two'))
+        self.assertEqual(results, socket.ids)
+        await socket.queue.put({'method': 'stream.run_complete', 'params': {'run_id': 'b'}})
+        await socket.queue.put(None)
+        await reader
+        self.assertEqual([data['run_id'] for _, _, data in audit.frames], ['a', 'b'])
 
 
 class EvidenceTest(unittest.TestCase):
@@ -174,13 +378,35 @@ class EvidenceTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             check_receipt(task, [], {'content': 'run_201'})
 
+    def test_one_dispatch_per_launch_and_direct_child_matches(self):
+        from workflow_dual import dispatch_for
+        self.coord.executescript('''
+            CREATE TABLE coord_workflow_dispatches(dispatch_id, root, run, step, task_id, attempt,
+                                                   parent_session, child_session, phase);
+            CREATE TABLE workflow_archive_children(dispatch, child, turn, state, direct);
+            INSERT INTO coord_workflow_dispatches VALUES ('d','root','r','check','t',1,'root','child','settled');
+            INSERT INTO workflow_archive_children VALUES ('d','child','turn','saved',1);
+        ''')
+        task = {'run_id': 'r', 'id': 't', 'step': 'check', 'status': 'completed'}
+        self.assertEqual(dispatch_for(self.home, task, 'root')['turn'], 'turn')
+        with self.assertRaises(AssertionError):
+            dispatch_for(self.home, task, 'wrong')
+        for sql in ["UPDATE coord_workflow_dispatches SET attempt=2",
+                    "UPDATE workflow_archive_children SET child='other'",
+                    "INSERT INTO coord_workflow_dispatches SELECT * FROM coord_workflow_dispatches"]:
+            with self.subTest(sql=sql), self.assertRaises(AssertionError):
+                self.coord.execute(sql)
+                self.coord.commit()
+                dispatch_for(self.home, task, 'root')
+            self.coord.executescript("UPDATE coord_workflow_dispatches SET attempt=1;"
+                                     "UPDATE workflow_archive_children SET child='child';")
+
     def test_jsonl_preserves_failure_before_raising(self):
         output = io.StringIO()
         evidence = Evidence(output, baseline=True)
-        with self.assertRaisesRegex(AssertionError, 'leak'):
-            with evidence.case('ordinary_parallel', 'ipc') as record:
-                record['team_count'] = 1
-                raise AssertionError('leak')
+        with self.assertRaisesRegex(AssertionError, 'leak'), evidence.case('ordinary_parallel', 'ipc') as record:
+            record['team_count'] = 1
+            raise AssertionError('leak')
         row = json.loads(output.getvalue())
         self.assertTrue({'seed', 'variant', 'graph', 'attempt', 'event', 'owner', 'elapsed_ns',
                          'outcome'} <= row.keys())

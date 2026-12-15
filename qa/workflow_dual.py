@@ -2,28 +2,32 @@
 """Probe workflow admission on Desktop IPC and a paired loopback Panel (websockets >= 15)."""
 import argparse
 import asyncio
-from contextlib import closing, contextmanager
 import json
-from pathlib import Path
 import re
 import sqlite3
 import tempfile
-from threading import Lock
 import time
+from collections import Counter
+from contextlib import AsyncExitStack, asynccontextmanager, closing, contextmanager
+from pathlib import Path
+from threading import Event, Lock
+from uuid import uuid4
 
 import websockets
-
 from auto_mode_dual import send_turn
 from auto_mode_gateway import fixture_port, install, start_desktop, write_config
+from chat_session_activity import finished
 from gateway_network_access import SET, Rpc, assert_state, edit
 from gateway_network_live import wait_state
-
 
 TEMPLATE = 'qa-probe'
 LEGACY = 'qa-legacy'
 INPUT = 'qa-input'
 COMMAND = f'/workflow run {TEMPLATE} {INPUT}'
 REQUEST = f'Run the workflow template {TEMPLATE} now with input {INPUT}.'
+MEMBER = 'qa-reviewer'
+TEAM_MARKER = 'QA_TEAM_ONLY'
+TEAM_REPLY = 'QA_REGISTERED_REPLY'
 DENIALS = {'ordinary_parallel': 'Send three subagents in parallel to compare these samples.',
            'negated': 'Explain Workflow without running it.'}
 
@@ -35,8 +39,8 @@ class Evidence:
 
     @contextmanager
     def case(self, event, owner):
-        row = dict(seed=1, variant=self.variant, graph='single_step', attempt=1,
-                   event=event, owner=owner, outcome='passed')
+        row = {'seed': 1, 'variant': self.variant, 'graph': 'single_step', 'attempt': 1,
+                   'event': event, 'owner': owner, 'outcome': 'passed'}
         start = time.perf_counter_ns()
         try:
             yield row
@@ -48,12 +52,163 @@ class Evidence:
             print(json.dumps(row, ensure_ascii=False), file=self.stream, flush=True)
 
 
+class Audit:
+    """Correlate after collection. Notifications may precede their chat.send reply."""
+    def __init__(self):
+        self.frames = []
+        self.roots = {}
+        self.runs = {}
+        self.markers = {}
+        self.expected = set()
+        self.dispatches = {}
+
+    def track(self, side, sent):
+        key, run = sent['session_key'], sent['run_id']
+        private = side == 'other'
+        assert self.roots.setdefault(key, private) == private and run not in self.runs, sent
+        self.runs[run] = key
+        self.markers[run] = key
+        self.expected.add((side, run, key))
+
+    def workflow(self, task, dispatch):
+        root = dispatch['root']
+        self.dispatches[task['run_id']] = dispatch
+        self.runs[dispatch['turn']] = root
+        for marker in (task['id'], task['run_id'], dispatch['child'], dispatch['turn']):
+            assert marker and self.markers.setdefault(marker, root) == root, dispatch
+
+    def add(self, side, frame):
+        topic, data = frame.get('method'), frame.get('params') or {}
+        if topic == 'event':
+            topic, data = data.get('topic'), data.get('data') or {}
+        if topic:
+            self.frames.append((side, topic, data))
+
+    def report(self, row):
+        # The paired Panel and IPC share an account. A running-set broadcast or
+        # a correctly addressed peer echo is not delivery to the wrong chat.
+        counts, foreign, correlated, accepted = {}, [], {}, set()
+        for side, topic, data in self.frames:
+            counts.setdefault(side, Counter())[topic] += 1
+            payload = json.dumps(data, ensure_ascii=False)
+            roots = {root for marker, root in self.markers.items() if marker in payload}
+            roots.update(key for key in self.roots if key in payload)
+            params = data if isinstance(data, dict) else {}
+            run, session = params.get('run_id'), params.get('session_key')
+            addressed = self.runs.get(run)
+            if topic == 'stream.run_accepted':
+                accepted.add((side, run, session))
+            # A child can publish under either its own key or its root.
+            if session:
+                roots.add(self.markers.get(session, session))
+            if addressed:
+                roots.add(addressed)
+                if topic.startswith('stream.'):
+                    correlated.setdefault(side, set()).add(run)
+            wrong_user = any(self.roots[key] != (side == 'other') for key in roots if key in self.roots)
+            private_topic = topic.startswith(('stream.', 'sessions.', 'subagent.', 'subagents.', 'workflow.', 'chat.'))
+            if private_topic and (wrong_user or (topic != 'stream.running_set_changed' and len(roots) > 1)):
+                foreign.append({'side': side, 'topic': topic, 'run': run, 'session': session, 'roots': sorted(roots)})
+        row.update(observed=counts, correlated={k: sorted(v) for k, v in correlated.items()},
+                   foreign_events=foreign, accepted=sorted(accepted), missing=sorted(self.expected - accepted))
+        assert not foreign and not row['missing'], row
+        required = {'ipc', 'web', 'other'} if any(self.roots.values()) else {'ipc', 'web'}
+        assert required <= correlated.keys(), row
+
+
+class ObservingRpc(Rpc):
+    """Keep draining notifications even between calls and while another client is busy."""
+    def __init__(self, socket, audit, side):
+        super().__init__(socket)
+        self.audit, self.side, self.pending = audit, side, {}
+
+    async def receive(self):
+        try:
+            async for raw in self.socket:
+                frame = json.loads(raw)
+                if 'method' in frame:
+                    self.audit.add(self.side, frame)
+                elif frame.get('id') in self.pending:
+                    self.pending.pop(frame['id']).set_result(frame)
+        except websockets.ConnectionClosed:
+            # Revoking a fixture account closes its socket. Pending RPCs still fail.
+            pass
+        finally:
+            for future in self.pending.values():
+                if not future.done():
+                    future.set_exception(RuntimeError('Gateway disconnected during RPC'))
+
+    async def call(self, method, params=None):
+        seq = next(self.ids)
+        future = self.pending[seq] = asyncio.get_running_loop().create_future()
+        try:
+            await self.socket.send(json.dumps({'jsonrpc': '2.0', 'id': seq, 'method': method,
+                                               'params': params or {}}))
+            async with asyncio.timeout(20):
+                frame = await future
+            if method == 'chat.send' and 'result' in frame:
+                self.audit.track(self.side, frame['result'])
+            return frame
+        finally:
+            self.pending.pop(seq, None)
+
+
+@asynccontextmanager
+async def panel(port, ticket, audit, side):
+    async with websockets.connect(f'ws://127.0.0.1:{port}/ws', proxy=None) as ws:
+        client = ObservingRpc(ws, audit, side)
+        reader = asyncio.create_task(client.receive())
+        try:
+            hello = await client.result('connect', {'client_type': 'panel', 'device_id': f'workflow-{side}',
+                'device_name': f'Workflow QA {side}', 'bootstrap_ticket': ticket})
+            assert hello['authorized'] and hello['user_id'], hello.keys()
+            yield client, hello['user_id']
+        finally:
+            await ws.close()
+            await reader
+
+
 class Script:
     """Ask for a launch even on non-launch turns, then record Core's real tool result."""
     def __init__(self):
         self.sent = set()
         self.results = {}
         self.lock = Lock()
+        self.prompts = {**DENIALS, 'zero_team': COMMAND, 'explicit': REQUEST}
+        self.actions = {}
+        self.blocked = Event()
+        self.release = Event()
+        self.hold = None
+
+    @contextmanager
+    def held_child(self, value, *, abandon=False):
+        self.blocked, self.release = Event(), Event()
+        self.abandon = abandon
+        self.hold = f'Inspect {value} and reply with OK.'
+        try:
+            yield
+        finally:
+            self.hold = None
+            self.release.set()
+
+    def plan(self, key, action, run):
+        prompt = f'Please {action} the workflow run {run}. QA reference {key}.'
+        with self.lock:
+            self.actions[key] = {'action': action, 'name': TEMPLATE, 'run_id': run}
+            self.prompts[key] = prompt
+        return prompt
+
+    def respond(self, body):
+        history = json.dumps(body.get('messages', []))
+        if self.hold and self.hold in history and not self.release.is_set():
+            release, abandon = self.release, self.abandon
+            self.blocked.set()
+            assert release.wait(45), 'workflow child was never released'
+            if abandon:
+                return None
+        if TEAM_MARKER in history:
+            return TEAM_REPLY
+        return self.reply(body)
 
     @staticmethod
     def reply(body):
@@ -65,7 +220,7 @@ class Script:
                 if isinstance(content, list) and len(content) == 1:
                     content = content[0].get('text')
                 if content == REQUEST:
-                    return json.dumps(dict(decision='launch', template=TEMPLATE, input=INPUT, args={}))
+                    return json.dumps({'decision': 'launch', 'template': TEMPLATE, 'input': INPUT, 'args': {}})
             return json.dumps({'decision': 'deny'})
         if 'Compare the original request to the proposed workflow.' in system:
             return json.dumps({'fit': 'match'})
@@ -88,7 +243,7 @@ class Script:
                         key = block['tool_use_id']
                         if key in self.sent and key.startswith('run_'):
                             self.results[key[4:]] = block
-            for event, text in {**DENIALS, 'zero_team': COMMAND, 'explicit': REQUEST}.items():
+            for event, text in reversed(self.prompts.items()):
                 if not any(text in prompt for prompt in prompts):
                     continue
                 key = 'run_' + event
@@ -96,7 +251,8 @@ class Script:
                     return None
                 if 'workflow' in tools:
                     self.sent.add(key)
-                    return key, 'workflow', {'action': 'run', 'name': TEMPLATE, 'input': INPUT}
+                    args = self.actions.get(event, {'action': 'run', 'name': TEMPLATE, 'input': INPUT})
+                    return key, 'workflow', args
                 search = 'search_' + event
                 if 'tool_search' in tools and search not in self.sent:
                     self.sent.add(search)
@@ -105,7 +261,7 @@ class Script:
 
 
 @contextmanager
-def core(binary, output, model, *, memory=False):
+def profile(output, model, *, memory, candidate):
     # Use the same IPC boot and provider as auto_mode_dual, with scripted tool_use frames.
     with tempfile.TemporaryDirectory(prefix='aleph-workflow-') as directory:
         root = Path(directory).resolve()
@@ -122,13 +278,25 @@ def core(binary, output, model, *, memory=False):
         release = root / 'release'
         release.touch()
         provider = install(home, root / 'ready', release, release, output / 'provider.log',
-                           tool_turn=model.tool_turn, reply_for=model.reply)
+                           tool_turn=model.tool_turn, reply_for=model.respond)
         try:
-            with start_desktop(binary, home, output) as (rpc, _):
-                yield home, port, rpc
+            if candidate:
+                with config.open('a') as stream:
+                    stream.write('\n[gateway.rate_limit.rpc_default]\nmax_requests = 1000\n')
+                    stream.write(f'\n[[agents.list]]\nid = "{MEMBER}"\nname = "QA Reviewer"\n'
+                                 'provider = "qa-s3"\nmodel = "qa-s3-model"\n')
+            yield home, port
         finally:
             provider.shutdown()
             provider.server_close()
+
+
+@contextmanager
+def core(binary, output, model, *, memory=False):
+    # Preserve the comparison driver's two-template, network-off fixture.
+    with profile(output, model, memory=memory, candidate=False) as (home, port), \
+            start_desktop(binary, home, output) as (rpc, _):
+        yield home, port, rpc
 
 
 def snapshot(home):
@@ -138,13 +306,13 @@ def snapshot(home):
     with read('teams.db') as teams, read('coord.db') as coord:
         tasks = []
         for task, team, owner, status, description, raw in coord.execute(
-                'SELECT id, team_id, owner, status, description, metadata FROM coord_tasks'):
+                'SELECT id, team_id, owner, status, description, metadata FROM coord_tasks ORDER BY id'):
             meta = json.loads(raw)
-            tasks.append(dict(id=task, team_id=team, owner=owner, status=status,
-                              input_rendered=INPUT in description, workflow=meta.get('workflow'),
-                              step=meta.get('workflow_step'), run_id=meta.get('workflow_run_id')))
+            tasks.append({'id': task, 'team_id': team, 'owner': owner, 'status': status,
+                              'input_rendered': INPUT in description, 'workflow': meta.get('workflow'),
+                              'step': meta.get('workflow_step'), 'run_id': meta.get('workflow_run_id')})
         return {'teams': [row[0] for row in teams.execute('SELECT id FROM teams')],
-                'members': teams.execute('SELECT team_id, agent_id FROM team_members').fetchall(),
+                'members': teams.execute('SELECT team_id, agent_id FROM team_members ORDER BY team_id, agent_id').fetchall(),
                 'tasks': tasks}
 
 
@@ -219,25 +387,241 @@ def invocation(action, name, **params):
             'arguments': {'action': action, 'name': name, **params}}
 
 
-async def settled(home, row, *, prior=None):
+def new_tasks(state, prior, count):
+    tasks = state['tasks']
+    assert all(t in tasks for t in prior), state
+    assert len({task['id'] for task in tasks}) == len(tasks) == len(prior) + count, state
+    assert len({task['run_id'] for task in tasks}) == len(tasks), state
+    return [t for t in tasks if t not in prior]
+
+
+async def settled(home, row, *, prior=(), count=1):
     async with asyncio.timeout(30):
         while True:
             row['state'] = state = snapshot(home)
-            if prior is not None:
-                assert prior in state['tasks'], state
-                state = {**state, 'tasks': [task for task in state['tasks'] if task != prior]}
-            if state['tasks']:
-                assert len(state['tasks']) == 1, state
-                status = state['tasks'][0]['status']
-                if status == 'completed':
-                    return state
-                assert status not in ('failed', 'cancelled', 'skipped'), state
+            if len(state['tasks']) >= len(prior) + count:
+                tasks = new_tasks(state, prior, count)
+                if all(t['status'] == 'completed' for t in tasks):
+                    return {**state, 'tasks': tasks}
+                assert all(t['status'] not in ('failed', 'cancelled', 'skipped') for t in tasks), state
             await asyncio.sleep(.1)
 
 
-async def exercise(home, port, rpc, model, evidence, baseline):
+def dispatch_for(home, task, session):
+    uri = (home / 'data' / 'coord.db').as_uri() + '?mode=ro'
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        rows = [dict(r) for r in db.execute('''
+            SELECT d.root,d.step,d.task_id,d.attempt,d.parent_session,d.child_session,d.phase,
+                   c.child,c.turn,c.state AS archive
+            FROM coord_workflow_dispatches d LEFT JOIN workflow_archive_children c
+            ON c.dispatch=d.dispatch_id AND c.direct=1 WHERE d.run=?''', (task['run_id'],))]
+    assert len(rows) == 1, rows
+    d = rows[0]
+    assert d['root'] == d['parent_session'] == session and d['attempt'] == 1, d
+    assert d['step'] == task['step'] and d['task_id'] == task['id'], d
+    assert d['child_session'] == d['child'] and d['child'] != session and d['turn'], d
+    if task['status'] == 'completed':
+        assert (d['phase'], d['archive']) == ('settled', 'saved'), d
+    return d
+
+
+def tool_output(block, action, run=None):
+    assert block and not block.get('is_error'), block
+    data = block['content']
+    if isinstance(data, list):
+        data = ''.join(part['text'] for part in data)
+    for _ in range(2):
+        if isinstance(data, str):
+            data = json.loads(data)
+    assert data['action'] == action and data['run_id'] and (run is None or data['run_id'] == run), data
+    return data
+
+
+def check_status(block, task, dispatch):
+    result = tool_output(block, 'status', task['run_id'])
+    assert result['archive'] == dispatch['archive'] and len(result['steps']) == 1, result
+    step = result['steps'][0]
+    assert step['task_id'] == task['id'] and all(step[k] == task[k] for k in ('step', 'owner', 'status')), result
+    return result
+
+
+def check_team_chat(state, team, items, prior):
+    assert state['teams'] == [team] and state['tasks'] == prior, state
+    assert sorted(state['members']) == sorted([(team, 'main'), (team, MEMBER)]), state
+    replies = [(m['from_agent'], m['content']) for m in items if m['kind'] == 'agent']
+    assert replies == [(MEMBER, TEAM_REPLY)], items
+
+
+async def team_chat(home, local, web, evidence):
+    with evidence.case('registered_team_member', 'web') as row:
+        prior = snapshot(home)['tasks']
+        roster = (await local('agents.list', {}))['agents']
+        assert MEMBER in {agent['id'] for agent in roster}, roster
+        team = row['team'] = (await web.result('teams.create_from_roster', {
+            'team_name': 'Workflow QA', 'leader_id': 'main', 'member_ids': [MEMBER],
+            'idempotency_key': str(uuid4())}))['team_id']
+        sent = await web.result('teams.chat.send', {'team_id': team, 'message': f'@{MEMBER} {TEAM_MARKER}',
+                                                    'idempotency_key': str(uuid4())})
+        assert sent['run_id'] and sent['observed'] is False, sent
+        async with asyncio.timeout(25):
+            while True:
+                items = (await local('teams.chat.history', {'team_id': team}))['items']
+                if any(m['kind'] == 'agent' for m in items):
+                    break
+                await asyncio.sleep(.1)
+        row.update(items=items, state=snapshot(home))
+        check_team_chat(row['state'], team, items, prior)
+
+
+def check_race(task, session, receipt, sent, histories):
+    assert receipt and len(sent) == len(histories) == 2 and sent[0]['run_id'] != sent[1]['run_id']
+    for response, messages in zip(sent, histories):
+        assert response['session_key'] == session and response['message_id'] == receipt, response
+        check_receipt(task, [m for m in messages if m.get('run_id') == response['run_id']], None)
+
+
+def check_cancel(task, blocks):
+    results = [tool_output(block, 'cancel', task['run_id']) for block in blocks]
+    assert len(results) == 2 and sorted(r['task_ids'] for r in results) == [[], [task['id']]], results
+    return results
+
+
+async def race_turns(local, web, commands):
+    # Both transports submit before either waits for completion. The Core owns
+    # serialization on a busy root. Never let a follow-up fold into its peer.
+    clients = (local, web.result)
+    sent = await asyncio.gather(*(call('chat.send', {**params, 'queue_mode': 'queue'})
+                                  for call, params in zip(clients, commands)))
+    histories = await asyncio.gather(*(finished(call, response) for call, response in zip(clients, sent)))
+    return sent, [history['messages'] for history in histories]
+
+
+async def held_task(home, model, call, prior, value, row, audit):
+    sent = await call('chat.send', {'message': f'/workflow run {TEMPLATE} {value}', 'mode': 'work', 'stream': True})
+    history = await finished(call, sent)
+    assert await asyncio.to_thread(model.blocked.wait, 20), 'child did not reach provider'
+    row['session'] = key = sent['session_key']
+    row['state'] = state = snapshot(home)
+    task, = new_tasks(state, prior, 1)
+    check_launch({**state, 'tasks': [task]}, TEMPLATE, None, task['run_id'], [task['id']])
+    check_receipt(task, history['messages'], None)
+    assert task['status'] == 'in_progress', task
+    row['dispatch'] = dispatch = dispatch_for(home, task, key)
+    audit.workflow(task, dispatch)
+    return sent, task
+
+
+async def wait_transition(home, prior, task, status, row):
+    async with asyncio.timeout(15):
+        while True:
+            row['after'] = state = snapshot(home)
+            current, = new_tasks(state, prior, 1)
+            if current['status'] == status:
+                assert current == dict(task, status=status), current
+                if status != 'completed':
+                    row['final_dispatch'] = dispatch_for(home, current, row['session'])
+                return current
+            assert current['status'] == 'in_progress', current
+            await asyncio.sleep(.1)
+
+
+async def candidate_cases(home, local, web, other, user, model, evidence, audit, foreign_session):
+    with model.held_child(INPUT):
+        with evidence.case('zero_team', 'web') as row:
+            sent, original = await held_task(home, model, web.result, [], INPUT, row, audit)
+            key, receipt = sent['session_key'], sent['message_id']
+        with evidence.case('replay_same_message', 'ipc+web') as row:
+            command = {'message': COMMAND, 'mode': 'work', 'stream': True, 'session_key': key, 'retry_message_id': receipt}
+            replies, messages = await race_turns(local, web, [command, command])
+            row.update(session=key, turns=[r['run_id'] for r in replies], run_id=original['run_id'])
+            check_race(original, key, receipt, replies, messages)
+            assert snapshot(home)['tasks'] == [original] and not model.release.is_set()
+            row['dispatch'] = dispatch_for(home, original, key)
+    with evidence.case('status_after_replay', 'ipc') as row:
+        row['session'] = key
+        original = await wait_transition(home, [], original, 'completed', row)
+        row['archived'] = await archived(home, original['run_id'], key)
+        dispatch = row['dispatch'] = dispatch_for(home, original, key)
+        prompt = model.plan('inspect', 'status', original['run_id'])
+        await send_turn(local, prompt, key, mode='work', baseline=False)
+        row['status'] = check_status(model.results['inspect'], original, dispatch)
+        assert await archived(home, original['run_id'], key) == row['archived']
+        foreign = await local('chat.history', {'session_key': foreign_session})
+        assert original['run_id'] not in json.dumps(foreign['messages'])
+        assert 'error' in await other.call('chat.history', {'session_key': key})
+        rejected = await web.call('chat.send', {**command, 'session_key': foreign_session})
+        assert rejected['error']['code'] == -32602 and 'receipt' in rejected['error']['message'], rejected
+    with evidence.case('explicit_request', 'ipc+web') as row:
+        # Equal template and input do not authorize coalescing distinct turns.
+        left, right = await asyncio.gather(send_turn(local, REQUEST, mode='work', baseline=False),
+                                          send_turn(web.result, COMMAND, mode='work', baseline=False))
+        assert len({key, left, right}) == 3
+        state = await settled(home, row, prior=[original], count=2)
+        row['tool_result'] = model.results['explicit']
+        run = tool_output(row['tool_result'], 'run')['run_id']
+        task, = [t for t in state['tasks'] if t['run_id'] == run]
+        peer, = [t for t in state['tasks'] if t != task]
+        history = await web.result('chat.history', {'session_key': right})
+        check_receipt(peer, history['messages'], None)
+        assert run not in json.dumps(history['messages'])
+        row['launches'] = []
+        for current, session in [(task, left), (peer, right)]:
+            check_launch({**state, 'tasks': [current]}, TEMPLATE, None, current['run_id'], [current['id']])
+            count = await archived(home, current['run_id'], session)
+            dispatch = dispatch_for(home, current, session)
+            audit.workflow(current, dispatch)
+            row['launches'].append({'session': session, 'run': current['run_id'], 'archived': count, 'dispatch': dispatch})
+    prior = [original, task, peer]
+    value = INPUT + '-cancel'
+    with evidence.case('concurrent_cancel', 'ipc+web') as row, model.held_child(value, abandon=True):
+        launch, active = await held_task(home, model, local, prior, value, row, audit)
+        names = ['cancel_ipc', 'cancel_web']
+        commands = [{'message': model.plan(name, 'cancel', active['run_id']), 'mode': 'work', 'stream': True,
+                         'session_key': launch['session_key']} for name in names]
+        replies, _ = await race_turns(local, web, commands)
+        row['turns'] = [r['run_id'] for r in replies]
+        assert all(r['session_key'] == launch['session_key'] for r in replies), replies
+        row['results'] = check_cancel(active, [model.results[name] for name in names])
+        prior.append(await wait_transition(home, prior, active, 'cancelled', row))
+    value = INPUT + '-revoked'
+    with evidence.case('revoke_running_author', 'other') as row, model.held_child(value, abandon=True):
+        launch, active = await held_task(home, model, other.result, prior, value, row, audit)
+        assert 'error' in await web.call('chat.history', {'session_key': launch['session_key']})
+        assert other.socket.close_code is None
+        update = await web.result('users.update', {'user_id': user, 'status': 'deactivated'})
+        assert update['user']['status'] == 'deactivated' and update['revoked_devices'] >= 1, update
+        row['revoked_devices'] = update['revoked_devices']
+        prior.append(await wait_transition(home, prior, active, 'paused', row))
+    with evidence.case('stale_receipt', 'web') as row:
+        definition = (await local('tools.invoke', invocation('describe', TEMPLATE)))['result']['definition']
+        definition['steps'][0]['prompt'] += ' Revised.'
+        saved = await local('tools.invoke', {'tool_name': 'workflow', 'agent_id': 'main',
+                                            'arguments': {'action': 'save', 'definition': definition}})
+        assert saved['result']['action'] == 'save', saved
+        row['reply'] = reply = await web.call('chat.send', command)
+        assert reply['error']['code'] == -32602 and 'receipt' in reply['error']['message'], reply
+        state = row['state'] = snapshot(home)
+        assert len(state['tasks']) == len(prior) and all(t in state['tasks'] for t in prior), state
+    await team_chat(home, local, web, evidence)
+
+
+async def exercise(home, port, rpc, model, evidence, baseline, audit):
+    lock = asyncio.Lock()
+
     async def local(method, params):
-        return await asyncio.to_thread(rpc, method, params)
+        async with lock:
+            response = await asyncio.to_thread(rpc, method, params)
+        if method == 'chat.send':
+            audit.track('ipc', response)
+        return response
+
+    async def drain_ipc(stop):
+        # desktop_rpc consumes notifications on reads. Drive a read barrier
+        # during provider holds and WebSocket-only phases, never two readers.
+        while not stop.is_set():
+            await local('sessions.list', {})
+            await asyncio.sleep(.2)
 
     def toggle(item, enabled):
         receipt = rpc(SET, {**edit(item, enabled), 'idempotency_key': f'workflow-dual-{enabled}'})
@@ -254,11 +638,11 @@ async def exercise(home, port, rpc, model, evidence, baseline):
     with evidence.case('enable_gateway', 'ipc'):
         ready = toggle(disabled, True)
         ticket = rpc('gateway.ticket.create', {})['ticket']
-    async with websockets.connect(f'ws://127.0.0.1:{port}/ws', proxy=None) as ws:
-        web = Rpc(ws)
-        with evidence.case('pair_panel', 'web'):
-            await web.result('connect', {'client_type': 'panel', 'bootstrap_ticket': ticket,
-                                         'device_id': 'workflow-qa', 'device_name': 'Workflow QA'})
+    async with AsyncExitStack() as stack:
+        with evidence.case('pair_panel', 'web') as row:
+            web, owner = await stack.enter_async_context(panel(port, ticket, audit, 'web'))
+            ws = web.socket
+            row['user'] = owner
 
         with evidence.case('zero_team' if baseline else 'untrusted_rpc', 'web') as row:
             reply = await web.call('tools.invoke', invocation('run', TEMPLATE, input=INPUT))
@@ -282,54 +666,23 @@ async def exercise(home, port, rpc, model, evidence, baseline):
 
         async with asyncio.TaskGroup() as group:
             ipc = group.create_task(negative('ordinary_parallel', 'ipc', local))
-            panel = group.create_task(negative('negated', 'web', web.result))
-        assert ipc.result() != panel.result()
+            remote = group.create_task(negative('negated', 'web', web.result))
+        assert ipc.result() != remote.result()
         if not baseline:
-            with evidence.case('zero_team', 'web') as row:
-                receipts = []
-
-                async def record(call, method, params):
-                    if method == 'chat.send' and receipts:
-                        params = {**params, 'retry_message_id': receipts[0]}
-                    response = await call(method, params)
-                    if method == 'chat.send':
-                        assert response.get('message_id')
-                        receipts.append(response['message_id'])
-                    return response
-
-                row['session'] = await send_turn(lambda *args: record(web.result, *args), COMMAND,
-                                                 mode='work', baseline=False)
-                row['tool_result'] = model.results.get('zero_team')
-                state = await settled(home, row)
-                task, = state['tasks']
-                history = await web.result('chat.history', {'session_key': row['session']})
-                check_receipt(task, history['messages'], row['tool_result'])
-                check_launch(state, TEMPLATE, None, task['run_id'], [task['id']])
-                original, row_session = task, row['session']
-                archived_rows = row['archived'] = await archived(home, task['run_id'], row_session)
-            with evidence.case('replay_same_message', 'ipc') as row:
-                row['session'] = await send_turn(lambda *args: record(local, *args), COMMAND,
-                                                 row_session,
-                                                 mode='work', baseline=False)
-                assert len(receipts) == 2 and receipts[0] == receipts[1]
-                state = row['state'] = snapshot(home)
-                check_launch(state, TEMPLATE, None, original['run_id'], [original['id']])
-                after = await local('chat.history', {'session_key': row_session})
-                latest = [msg for msg in after['messages'] if msg['role'] == 'assistant'][-1:]
-                check_receipt(original, latest, None)
-                assert await archived(home, original['run_id'], row_session) == archived_rows
-                foreign = await local('chat.history', {'session_key': ipc.result()})
-                assert original['run_id'] not in json.dumps(foreign['messages'])
-            with evidence.case('explicit_request', 'ipc') as row:
-                row['session'] = await send_turn(local, REQUEST, mode='work', baseline=False)
-                assert row['session'] != row_session
-                state = await settled(home, row, prior=original)
-                task, = state['tasks']
-                assert task['run_id'] != original['run_id']
-                check_launch(state, TEMPLATE, None, task['run_id'], [task['id']])
-                row['tool_result'] = model.results['explicit']
-                check_receipt(task, [], row['tool_result'])
-                row['archived'] = await archived(home, task['run_id'], row['session'])
+            with evidence.case('private_observer', 'other') as row:
+                created = await web.result('users.create', {'display_name': 'Workflow QA', 'role': 'admin'})
+                user = created['user']['user_id']
+                ticket = (await local('gateway.ticket.create', {'user_id': user}))['ticket']
+                other, paired = await stack.enter_async_context(panel(port, ticket, audit, 'other'))
+                assert paired == user != owner
+                row['session'] = await send_turn(other.result, 'Private observer online.', mode='work', baseline=False)
+            stop = asyncio.Event()
+            pump = asyncio.create_task(drain_ipc(stop))
+            try:
+                await candidate_cases(home, local, web, other, user, model, evidence, audit, ipc.result())
+            finally:
+                stop.set()
+                await pump
         else:
             with evidence.case('legacy_template', 'ipc') as row:
                 team = rpc('teams.create', {'name': 'Workflow QA', 'leader_id': 'main'})['team_id']
@@ -339,7 +692,7 @@ async def exercise(home, port, rpc, model, evidence, baseline):
                 check_launch(state, LEGACY, team, result['result']['run_id'], result['result']['task_ids'])
         with evidence.case('disable_gateway', 'ipc'):
             assert ws.close_code is None
-            toggle(ready, False)
+            await asyncio.to_thread(toggle, ready, False)
             await asyncio.wait_for(ws.wait_closed(), timeout=5)
             assert ws.close_code == 1001, ws.close_code
     with evidence.case('ipc_after_disable', 'ipc') as row:
@@ -347,14 +700,45 @@ async def exercise(home, port, rpc, model, evidence, baseline):
         history = rpc('chat.history', {'session_key': ipc.result()})
         assert DENIALS['ordinary_parallel'] in str(history['messages'])
         assert DENIALS['negated'] not in str(history['messages'])
+    with evidence.case('live_event_ownership', 'ipc+web') as row:
+        audit.report(row)
+
+
+def verify_restart(home, rpc, prior, audit, row):
+    # Check persisted history and dispatch identity after a graceful IPC stop.
+    # No public RPC can interrupt the scheduler between reservation and send.
+    original = next(iter(audit.dispatches))
+    root = audit.dispatches[original]['root']
+    history = rpc('chat.history', {'session_key': root})
+    state = row['state'] = snapshot(home)
+    # All live sessions have stopped before the restart comparison.
+    assert state == prior and len(state['tasks']) == len(audit.dispatches), state
+    row['dispatches'] = {}
+    for task in state['tasks']:
+        run = task['run_id']
+        if run == original:
+            check_receipt(task, history['messages'], None)
+        old = audit.dispatches[run]
+        current = row['dispatches'][run] = dispatch_for(home, task, old['root'])
+        assert (current['child'], current['turn']) == (old['child'], old['turn']), current
 
 
 def run(binary, output, baseline):
     output.mkdir(parents=True, exist_ok=True)
     model = Script()
     path = output / 'workflow.jsonl'
-    with path.open('w', encoding='utf-8') as stream, core(binary, output, model, memory=True) as (home, port, rpc):
-        asyncio.run(exercise(home, port, rpc, model, Evidence(stream, baseline), baseline))
+    audit = Audit()
+    with path.open('w', encoding='utf-8') as stream, profile(
+            output, model, memory=True, candidate=not baseline) as (home, port):
+        evidence = Evidence(stream, baseline)
+        with start_desktop(binary, home, output, lambda frame: audit.add('ipc', frame)) as (rpc, _):
+            asyncio.run(exercise(home, port, rpc, model, evidence, baseline, audit))
+            if not baseline:
+                prior = snapshot(home)
+        if not baseline:
+            with evidence.case('graceful_restart', 'ipc') as row, \
+                    start_desktop(binary, home, output, name='restarted') as (rpc, _):
+                verify_restart(home, rpc, prior, audit, row)
     print(path)
 
 
