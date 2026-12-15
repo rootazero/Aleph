@@ -1422,12 +1422,25 @@ mod tests {
         };
         let mut images = OutboundMessage::text("123", "");
         images.attachments = vec![attachment; 3];
-        for message in [OutboundMessage::text("123", "a".repeat(6000)), images] {
+        let photo = serde_json::json!([{
+            "file_id":"img", "file_unique_id":"abc", "width":2, "height":2
+        }]);
+        for (message, field, value, method_name, expected) in [
+            (
+                OutboundMessage::text("123", "a".repeat(10000)),
+                "text",
+                "a".repeat(4000).into(),
+                <teloxide::payloads::SendMessage as teloxide::requests::Payload>::NAME,
+                2,
+            ),
+            (images.clone(), "photo", photo, "sendPhoto", 2),
+            (images, "text", "wrong kind".into(), "sendPhoto", 1),
+        ] {
             let server = MockServer::start().await;
             Mock::given(method("POST"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                     "ok":true, "result":{"message_id":42,"date":1700000000,
-                        "chat":{"id":123,"type":"private"}}
+                        "chat":{"id":123,"type":"private"}, (field):value}
                 })))
                 .up_to_n_times(1)
                 .mount(&server)
@@ -1448,7 +1461,15 @@ mod tests {
                 ))
                 .await
                 .unwrap();
-            assert_eq!(server.received_requests().await.unwrap().len(), 2);
+            let requests = server.received_requests().await.unwrap();
+            assert_eq!(
+                requests.len(),
+                expected,
+                "{field} receipt for {method_name}"
+            );
+            assert!(requests
+                .iter()
+                .all(|req| req.url.path().ends_with(method_name)));
             assert!(matches!(result, Err(ChannelError::DeliveryIndeterminate)));
         }
 
