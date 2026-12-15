@@ -46,16 +46,23 @@ where
     use teloxide::requests::Payload;
     let post = guarded_post(bot, R::Payload::NAME)?;
     let raw = receipt::<serde_json::Value>(post.json(request.payload_ref())).await?;
-    let result = if R::Payload::NAME == teloxide::payloads::EditMessageReplyMarkup::NAME {
-        // Markup can be edited on a media message without a text body.
-        serde_json::from_value(raw).ok()?
+    let field = if R::Payload::NAME == teloxide::payloads::EditMessageReplyMarkup::NAME {
+        // Markup edits preserve the original content. Reject ambiguous receipts before decoding.
+        [
+            "text",
+            "photo",
+            "sticker",
+            "video_note",
+            "video",
+            "voice",
+            "document",
+        ]
+        .into_iter()
+        .find(|key| raw.get(*key).is_some())?
     } else {
-        let message = content_receipt(raw, "text")?;
-        if message.text()?.is_empty() {
-            return None;
-        }
-        message
+        "text"
     };
+    let result = content_receipt(raw, field)?;
     (matches_route(&result, chat, topic) && edit.is_none_or(|id| result.id == id)).then_some(result)
 }
 
@@ -140,7 +147,18 @@ fn content_receipt(value: serde_json::Value, expected: &str) -> Option<teloxide:
     {
         return None;
     }
-    serde_json::from_value(value).ok()
+    let result: teloxide::types::Message = serde_json::from_value(value).ok()?;
+    let matches_kind = match expected {
+        "text" => result.text().is_some_and(|text| !text.is_empty()),
+        "photo" => result.photo().is_some_and(|sizes| !sizes.is_empty()),
+        "sticker" => result.sticker().is_some(),
+        "video_note" => result.video_note().is_some(),
+        "video" => result.video().is_some(),
+        "voice" => result.voice().is_some(),
+        "document" => result.document().is_some(),
+        _ => false,
+    };
+    matches_kind.then_some(result)
 }
 
 pub(super) async fn guarded_media(
@@ -190,16 +208,7 @@ pub(super) async fn guarded_media(
     }
     if !album {
         let result = content_receipt(receipt(post.multipart(form)).await?, field)?;
-        let matches_kind = match field {
-            "photo" => result.photo().is_some_and(|sizes| !sizes.is_empty()),
-            "sticker" => result.sticker().is_some(),
-            "video_note" => result.video_note().is_some(),
-            "video" => result.video().is_some(),
-            "voice" => result.voice().is_some(),
-            "document" => result.document().is_some(),
-            _ => false,
-        };
-        return (matches_kind && matches_route(&result, chat, topic)).then_some(result.id.0.into());
+        return matches_route(&result, chat, topic).then_some(result.id.0.into());
     }
     let form = form.text("media", serde_json::to_string(&media).ok()?);
     let results = receipt::<Vec<serde_json::Value>>(post.multipart(form))
@@ -215,7 +224,6 @@ pub(super) async fn guarded_media(
     if results.len() != files.len()
         || !results.iter().all(|result| {
             matches_route(result, chat, topic)
-                && result.photo().is_some_and(|sizes| !sizes.is_empty())
                 && result.media_group_id() == Some(group)
                 && ids.insert(result.id)
         })
@@ -400,6 +408,31 @@ mod tests {
         title["result"]["new_chat_title"] = "other".into();
         let mut unknown = receipt.clone();
         unknown["result"]["future_content"] = true.into();
+        for (response, valid) in [
+            (&receipt, true),
+            (&only_photo, true),
+            (&photo, false),
+            (&migration, false),
+            (&unknown, false),
+            (&empty, false),
+        ] {
+            server.reset().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(response))
+                .mount(&server)
+                .await;
+            let markup = bot.edit_message_reply_markup(chat, id);
+            assert_eq!(
+                delivery
+                    .run(super::guarded_message(&bot, markup, (chat, None), Some(id)))
+                    .await
+                    .unwrap()
+                    .is_some(),
+                valid,
+                "markup {response}"
+            );
+            assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        }
         for invalid in [missing, only_photo, photo, empty, migration, title, unknown] {
             server.reset().await;
             Mock::given(method("POST"))
