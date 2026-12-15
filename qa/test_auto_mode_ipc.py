@@ -20,6 +20,22 @@ def frame(data):
 
 
 class DesktopTests(unittest.TestCase):
+    def test_route_timings_require_unique_matches_after_log_scrubbing(self):
+        from auto_mode_gateway import attach_route_timings
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            (home / 'logs').mkdir()
+            log = home / 'logs/aleph-server.log.2026-12-15'
+            log.write_text('mode route run_id=[CREDIT_CARD]-92e1-b4c8419115d9, elapsed_ms=7\n'
+                           'mode route run_id=147eeceb-2875-412c-[CREDIT_CARD], elapsed_ms=8\n')
+            rows = [dict(run_id='47986626-6319-4709-92e1-b4c8419115d9', eligible=True),
+                    dict(run_id='147eeceb-2875-412c-9695-045522098253', eligible=True)]
+            attach_route_timings(home, rows)
+            self.assertEqual([row['routing_ms'] for row in rows], [7, 8])
+            for key in ['147eeceb-2875-412c-9695-045522098254', '147eeceb-2875-412c-9695-04552209825a']:
+                with self.assertRaises(ValueError):
+                    attach_route_timings(home, rows + [dict(run_id=key, eligible=True)])
+
     def test_profile_isolated(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
             'ALEPH_HOME': 'outside', 'ALEPH_API_KEY': 'secret', 'RUST_LOG': 'off',
