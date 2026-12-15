@@ -146,6 +146,14 @@ class GatewayGitFixtureTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(GatewayProbeError, "^git_canary_leaked$"):
             probe.check_canary_absent(model)
 
+    async def test_only_legacy_measurement_accepts_an_answer_without_approval(self):
+        from asyncio import get_running_loop
+        future = get_running_loop().create_future()
+        future.set_result(result())
+        with self.assertRaisesRegex(GatewayProbeError, '^approval_missing$'):
+            await probe.approve_once(None, 's', 'git', future)
+        self.assertFalse(await probe.approve_once(None, 's', 'git', future, legacy=True))
+
     async def test_shell_policy_checks_approval_and_replay_before_returning(self):
         from asyncio import get_running_loop
         record = {"session_key": "s", "command": "git", "id": 1, "preview": "CANARY",
@@ -208,7 +216,8 @@ class GatewayGitBoundaryTests(unittest.IsolatedAsyncioTestCase):
                     call(panel, model, START, session=session),
                     call(panel, model, old_input, session=session),
                     call(panel, model, {"process_action": "close_stdin", "process_id": old_job}, session=session),
-                    call(panel, model, answer(new_job, first_prompt, blob), session=session),
+                    call(panel, model, answer(new_job, first_prompt, blob), session=session,
+                         approval=(operator, f"Query one object type in Git job {new_job}"), legacy=False),
                     call(panel, model, {"process_action": "close_stdin", "process_id": new_job},
                          session=session, approval=(operator, f"Close input to Git job {new_job}")),
                 ])

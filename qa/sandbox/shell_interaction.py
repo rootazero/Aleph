@@ -430,7 +430,7 @@ async def capture_pair(args, evidence):
             if getattr(args, 'measure_input', False):
                 from gateway_shell_interaction import input_gateway
                 item.update(gateway_peak_rss_bytes=None, memory_error="input_gateway_pid_unavailable")
-                gateway = input_gateway(server, root)
+                gateway = input_gateway(server, root, item, legacy=side == "base")
             else:
                 gateway = running_gateway(server, root, args.streaming, item)
             gateways[side] = await stack.enter_async_context(gateway)
@@ -507,7 +507,7 @@ def compare(args):
               "timing": {"completion_ms": METRICS["completion_ms"],
                          "first_output_ms": METRICS["first_output_ms"] if args.streaming else METRICS["completion_ms"],
                          "cancel_to_cleanup_ms": "kill tool sent to wait receipt confirming killed for the same job",
-                         "input_ms": "fixed Git input tool sent to validated reply"}}
+                         "input_ms": "fixed Git input through validated reply including any one-shot approval RPC"}}
     try:
         asyncio.run(capture_pair(args, result))
         result["pairs"] = matched_pairs(result)
