@@ -308,6 +308,11 @@ fn authorized_adapter(
         .grant_for_session(caller.session_id())
         .ok_or("context grant is unavailable")?
         .clone();
+    if caller.grant_issuance.is_some_and(|id| id != grant.issuance)
+        || caller.session_epoch != grant.session_epoch
+    {
+        return Err("context grant changed before WASM invocation".into());
+    }
     Ok((
         WasmContextAdapter {
             declaration: declaration.clone(),

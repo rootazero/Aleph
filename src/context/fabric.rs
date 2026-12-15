@@ -98,6 +98,51 @@ mod lifecycle_tests;
 use crate::context::budget::pressure::estimate_tokens_smart;
 use crate::tools::descriptor::canonicalize_json;
 
+/// Session-local L1 selection. Selecting a mode never issues a grant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextMode {
+    Off,
+    #[default]
+    BuiltinAllowed,
+    PluginOnly,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionContextPolicy {
+    pub mode: ContextMode,
+    pub version: u64,
+    pub session_epoch: u64,
+}
+
+/// The ordered list contains only live, session-authorized implementations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicySnapshot {
+    pub mode: ContextMode,
+    pub session_id: String,
+    pub session_epoch: u64,
+    pub policy_version: u64,
+    pub authorization_version: String,
+    pub owners: Vec<(String, ContextCapabilityMode, Vec<ContextPhase>)>,
+}
+
+impl PolicySnapshot {
+    #[must_use]
+    pub fn cache_key(&self, branch: &str, source_digest: &str, producer_version: &str) -> String {
+        canonical_fingerprint(&serde_json::json!([
+            self.session_id,
+            self.session_epoch,
+            self.policy_version,
+            self.mode,
+            self.authorization_version,
+            self.owners,
+            producer_version,
+            branch,
+            source_digest
+        ]))
+    }
+}
+
 /// The only wire version this module understands.
 ///
 /// Every operation name is `"<api_version>/<operation>"` (see
@@ -865,6 +910,8 @@ impl ContextSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthenticatedCaller {
     session_id: String,
+    pub(crate) session_epoch: u64,
+    pub(crate) grant_issuance: Option<uuid::Uuid>,
 }
 
 impl AuthenticatedCaller {
@@ -883,7 +930,11 @@ impl AuthenticatedCaller {
         if session_id.trim() != session_id {
             return Err(ContextContractError::UntrimmedSessionId { session_id });
         }
-        Ok(Self { session_id })
+        Ok(Self {
+            session_id,
+            session_epoch: 0,
+            grant_issuance: None,
+        })
     }
 
     /// The authenticated session id.

@@ -7,14 +7,17 @@
 
 use super::{
     canonical_fingerprint, AuthenticatedCaller, ContextCapabilityDescriptor, ContextCapabilityMode,
-    ContextCapabilityRequest, ContextContractError, ContextLifecycleEvent, ContextNamespace,
-    ContextOperation, ContextPhase, ContextScope, ContextSnapshot, ContextTransformResult,
-    DegradedReason, CONTEXT_CAPABILITY_API_VERSION,
+    ContextCapabilityRequest, ContextContractError, ContextLifecycleEvent, ContextMode,
+    ContextNamespace, ContextOperation, ContextPhase, ContextScope, ContextSnapshot,
+    ContextTransformResult, DegradedReason, PolicySnapshot, SessionContextPolicy,
+    CONTEXT_CAPABILITY_API_VERSION,
 };
 use crate::context::budget::preflight::{NativePreflightRegistry, PreflightPipeline};
 use crate::context::budget::pressure::estimate_tokens_smart;
 use crate::context::budget::ContextPressure;
-use crate::context::compact::compactor::{CompactResult, CompactStrategy, ContextCompactor};
+use crate::context::compact::compactor::{
+    CompactResult, CompactStrategy, CompactorConfig, ContextCompactor, SummarizerOutcome,
+};
 use crate::extension::registry::{ContextRegistryError, PluginRegistry};
 use crate::providers::message::{ContentBlock, UnifiedMessage};
 use async_trait::async_trait;
@@ -50,6 +53,7 @@ pub trait ContextHandler: Send + Sync {
 /// its fold/event without inspecting transport internals.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContextOwner {
+    Raw,
     Builtin,
     Plugin(String),
     BuiltinFallback {
@@ -88,6 +92,7 @@ type HandlerResolver = Arc<dyn Fn(&str) -> Option<Arc<dyn ContextHandler>> + Sen
 /// The host-side context facade.
 pub struct ContextFabric {
     registry: Arc<RwLock<PluginRegistry>>,
+    policy_store: Option<Arc<dyn crate::session::SessionEventStore>>,
     preflight: PreflightPipeline,
     compactor: Option<Arc<ContextCompactor>>,
     handlers: HashMap<String, Arc<dyn ContextHandler>>,
@@ -100,6 +105,7 @@ pub struct ContextFabric {
 /// registry's namespaced component key.
 pub struct ContextFabricBuilder {
     registry: Arc<RwLock<PluginRegistry>>,
+    policy_store: Option<Arc<dyn crate::session::SessionEventStore>>,
     native_preflight: NativePreflightRegistry,
     native_pipeline: Option<PreflightPipeline>,
     compactor: Option<Arc<ContextCompactor>>,
@@ -113,6 +119,12 @@ impl ContextFabricBuilder {
     pub fn new(registry: Arc<RwLock<PluginRegistry>>) -> Self {
         Self {
             registry,
+            #[cfg(not(test))]
+            policy_store: None,
+            #[cfg(test)]
+            policy_store: Some(super::runtime_task3_tests::policy_store(
+                rusqlite::Connection::open_in_memory().unwrap(),
+            )),
             native_preflight: NativePreflightRegistry::new(),
             native_pipeline: None,
             compactor: None,
@@ -120,6 +132,12 @@ impl ContextFabricBuilder {
             handler_resolver: None,
             timeout: Duration::from_secs(15),
         }
+    }
+
+    #[must_use]
+    pub fn policy_store(mut self, store: Arc<dyn crate::session::SessionEventStore>) -> Self {
+        self.policy_store = Some(store);
+        self
     }
 
     /// Register one native preflight stage.
@@ -178,6 +196,7 @@ impl ContextFabricBuilder {
     pub fn build(self) -> ContextFabric {
         ContextFabric {
             registry: self.registry,
+            policy_store: self.policy_store,
             preflight: self
                 .native_pipeline
                 .unwrap_or_else(|| self.native_preflight.into_pipeline()),
@@ -193,6 +212,93 @@ impl ContextFabric {
     #[must_use]
     pub fn builder(registry: Arc<RwLock<PluginRegistry>>) -> ContextFabricBuilder {
         ContextFabricBuilder::new(registry)
+    }
+
+    pub(crate) fn session_store(&self) -> Option<Arc<dyn crate::session::SessionEventStore>> {
+        self.policy_store
+            .clone()
+            .or_else(crate::session::store::global_session_event_store)
+    }
+
+    pub async fn policy_for(
+        &self,
+        caller: &AuthenticatedCaller,
+    ) -> Result<PolicySnapshot, ContextFabricError> {
+        let settings = self
+            .session_store()
+            .ok_or_else(|| ContextFabricError::Policy("session store unavailable".into()))?
+            .context_policy(caller)
+            .await
+            .map_err(|error| ContextFabricError::Policy(error.to_string()))?;
+        let registry = self.registry.read().await;
+        Ok(Self::snapshot(&registry, caller, settings))
+    }
+
+    /// Pin registry grants until the fold transaction completes. The writer
+    /// must also compare the persistent policy and source in that transaction.
+    pub async fn pin_authorization<'a>(
+        &'a self,
+        caller: &AuthenticatedCaller,
+        expected: &PolicySnapshot,
+    ) -> Result<tokio::sync::RwLockReadGuard<'a, PluginRegistry>, ContextFabricError> {
+        let registry = self.registry.read().await;
+        let settings = SessionContextPolicy {
+            mode: expected.mode,
+            version: expected.policy_version,
+            session_epoch: expected.session_epoch,
+        };
+        if Self::snapshot(&registry, caller, settings) != *expected {
+            return Err(ContextFabricError::PolicyChanged);
+        }
+        Ok(registry)
+    }
+
+    fn snapshot(
+        registry: &PluginRegistry,
+        caller: &AuthenticatedCaller,
+        settings: SessionContextPolicy,
+    ) -> PolicySnapshot {
+        let session = caller.session_id();
+        let mut owners = Vec::new();
+        let mut grants = Vec::new();
+        if settings.mode != ContextMode::Off {
+            for key in registry.eligible_context_keys(session, now_seconds()) {
+                let Some(registration) = registry.resolve_context(&key) else {
+                    continue;
+                };
+                let Some(grant) = registration.grant_for_session(session) else {
+                    continue;
+                };
+                if grant.session_epoch != settings.session_epoch {
+                    continue;
+                }
+                grants.push(grant.issuance.to_string());
+                owners.push((
+                    key,
+                    registration.owner_mode,
+                    registration.descriptor.phases.clone(),
+                ));
+            }
+        }
+        PolicySnapshot {
+            mode: settings.mode,
+            session_id: session.into(),
+            session_epoch: settings.session_epoch,
+            policy_version: settings.version,
+            authorization_version: canonical_fingerprint(&serde_json::json!(grants)),
+            owners,
+        }
+    }
+
+    pub async fn revalidate_policy(
+        &self,
+        caller: &AuthenticatedCaller,
+        expected: &PolicySnapshot,
+    ) -> Result<(), ContextFabricError> {
+        if self.policy_for(caller).await? != *expected {
+            return Err(ContextFabricError::PolicyChanged);
+        }
+        Ok(())
     }
 
     /// Deliver bounded, read-only notifications through the existing transport.
@@ -218,10 +324,11 @@ impl ContextFabric {
         if check_cancel(cancel).is_err() {
             return;
         }
-        let Ok(entries) = self
-            .phase_entries(ContextPhase::Lifecycle, caller.session_id())
-            .await
-        else {
+        let Ok(policy) = self.policy_for(caller).await else {
+            return;
+        };
+        let policy = &policy;
+        let Ok(entries) = self.phase_entries(ContextPhase::Lifecycle, policy).await else {
             return;
         };
         let deliveries =
@@ -244,7 +351,7 @@ impl ContextFabric {
                     return;
                 };
                 let _ = self
-                    .invoke_request(&key, &descriptor, request, caller, handler, cancel)
+                    .invoke_request(&key, &descriptor, request, caller, handler, cancel, policy)
                     .await;
             });
         // One deadline bounds the whole observer batch, including a slow guest.
@@ -263,31 +370,35 @@ impl ContextFabric {
         cancel: Option<&CancellationToken>,
     ) -> Result<PreflightOutcome, ContextFabricError> {
         check_cancel(cancel)?;
+        let policy = &self.policy_for(caller).await?;
+        if policy.mode == ContextMode::Off {
+            return Ok(PreflightOutcome {
+                prompt_unchanged: true,
+                tokens_freed: 0,
+                owner: ContextOwner::Raw,
+                degraded: None,
+                skipped_observers: vec![],
+            });
+        }
         self.notify_lifecycle(ContextLifecycleEvent::BeforePreflight, caller, cancel)
             .await;
         check_cancel(cancel)?;
-        let entries = self
-            .phase_entries(ContextPhase::Preflight, caller.session_id())
-            .await?;
+        let entries = self.phase_entries(ContextPhase::Preflight, policy).await?;
         let skipped_observers = entries
             .iter()
             .filter(|(_, _, mode)| *mode == ContextCapabilityMode::Observer)
             .map(|(key, _, _)| key.clone())
             .collect::<Vec<_>>();
         let prompt_unchanged = self.preflight.below_preventive_band(pressure);
-        if prompt_unchanged || self.preflight.external_cut(messages, pressure, fresh_tail) == 0 {
-            let original = (!prompt_unchanged).then(|| messages.clone());
-            self.run_native(cancel, self.preflight.run(messages, pressure, fresh_tail))
-                .await?;
-            let tokens_freed = original
-                .as_ref()
-                .map_or(0, |before| freed_tokens(before, messages));
+        if prompt_unchanged {
             self.notify_lifecycle(ContextLifecycleEvent::AfterPreflight, caller, cancel)
                 .await;
+            check_cancel(cancel)?;
+            self.revalidate_policy(caller, policy).await?;
             return Ok(PreflightOutcome {
-                prompt_unchanged,
-                tokens_freed,
-                owner: ContextOwner::Builtin,
+                prompt_unchanged: true,
+                tokens_freed: 0,
+                owner: ContextOwner::Raw,
                 degraded: None,
                 skipped_observers,
             });
@@ -297,6 +408,11 @@ impl ContextFabric {
         let mut current = original.clone();
         let mut committed_owner = None;
 
+        let entries = if self.preflight.external_cut(messages, pressure, fresh_tail) == 0 {
+            Vec::new()
+        } else {
+            entries
+        };
         let replace_owner = entries.iter().find_map(|(key, descriptor, mode)| {
             if matches!(
                 mode,
@@ -311,6 +427,7 @@ impl ContextFabric {
         if let Some((key, descriptor, handler)) = replace_owner.as_ref() {
             match self
                 .invoke_messages(
+                    policy,
                     key,
                     descriptor,
                     &current,
@@ -328,13 +445,14 @@ impl ContextFabric {
                     current = candidate;
                     committed_owner = Some(ContextOwner::Plugin(key.clone()));
                 }
-                Err(error) if error.is_cancelled() => return Err(error),
+                Err(error) if error.prevents_fallback() => return Err(error),
                 Err(error) => degraded = Some(error.degraded_reason()),
             }
         }
 
         check_cancel(cancel)?;
-        if committed_owner.is_none() {
+        if committed_owner.is_none() && policy.mode == ContextMode::BuiltinAllowed {
+            self.revalidate_policy(caller, policy).await?;
             self.run_native(
                 cancel,
                 self.preflight.run(&mut current, pressure, fresh_tail),
@@ -342,6 +460,9 @@ impl ContextFabric {
             .await?;
         }
         let mut owner = committed_owner.unwrap_or_else(|| {
+            if policy.mode != ContextMode::BuiltinAllowed {
+                return ContextOwner::Raw;
+            }
             replace_owner
                 .as_ref()
                 .map(|(key, _, _)| ContextOwner::BuiltinFallback {
@@ -363,6 +484,7 @@ impl ContextFabric {
             };
             match self
                 .invoke_messages(
+                    policy,
                     key,
                     descriptor,
                     &current,
@@ -380,17 +502,19 @@ impl ContextFabric {
                     current = candidate;
                     owner = ContextOwner::Plugin(key.clone());
                 }
-                Err(error) if error.is_cancelled() => return Err(error),
+                Err(error) if error.prevents_fallback() => return Err(error),
                 Err(error) => degraded = Some(error.degraded_reason()),
             }
         }
         check_cancel(cancel)?;
         let tokens_freed = freed_tokens(&original, &current);
-        *messages = current;
         self.notify_lifecycle(ContextLifecycleEvent::AfterPreflight, caller, cancel)
             .await;
+        self.revalidate_policy(caller, policy).await?;
+        check_cancel(cancel)?;
+        *messages = current;
         Ok(PreflightOutcome {
-            prompt_unchanged: false,
+            prompt_unchanged: owner == ContextOwner::Raw,
             tokens_freed,
             owner,
             degraded,
@@ -398,36 +522,28 @@ impl ContextFabric {
         })
     }
 
-    /// Resolve the session's admitted output transformer in stable registry order.
-    pub(crate) async fn admission_key(
+    /// Keep the blocking ingress offload only for a permitted native-only pass.
+    pub(crate) async fn needs_scoped_admission(
         &self,
         caller: &AuthenticatedCaller,
-    ) -> Result<Option<String>, ContextFabricError> {
-        let entries = self
-            .phase_entries(ContextPhase::Admission, caller.session_id())
-            .await?;
-        Ok(entries
-            .iter()
-            .find(|(_, _, mode)| {
-                matches!(
-                    mode,
-                    ContextCapabilityMode::Replace | ContextCapabilityMode::Bundle
-                )
-            })
-            .or_else(|| {
-                entries.iter().find(|(_, _, mode)| {
-                    matches!(
+    ) -> Result<bool, ContextFabricError> {
+        let policy = self.policy_for(caller).await?;
+        Ok(policy.mode != ContextMode::BuiltinAllowed
+            || policy.owners.iter().any(|(_, mode, phases)| {
+                phases.contains(&ContextPhase::Admission)
+                    && matches!(
                         mode,
-                        ContextCapabilityMode::Compose | ContextCapabilityMode::Interceptor
+                        ContextCapabilityMode::Replace
+                            | ContextCapabilityMode::Bundle
+                            | ContextCapabilityMode::Compose
+                            | ContextCapabilityMode::Interceptor
                     )
-                })
-            })
-            .map(|(key, _, _)| key.clone()))
+            }))
     }
 
     /// Existing synchronous native admission path. It performs no registry
     /// lookup, projection, serialization, or plugin hash work.
-    pub fn admit_tool_output(
+    fn admit_tool_output(
         &self,
         tool_name: &str,
         tool_call_id: &str,
@@ -436,12 +552,7 @@ impl ContextFabric {
         store: Option<&crate::tools::result_store::ToolResultStore>,
         recovery: crate::tools::result_processing::RecoveryTools,
     ) -> crate::tools::result_processing::ProcessedResult {
-        let outcome = crate::tool_output::ingress::clean_for_ingress_of(
-            tool_name,
-            value,
-            budget,
-            Some(tool_call_id),
-        );
+        let outcome = native_ingress(tool_name, value, budget, Some(tool_call_id));
         crate::tools::result_processing::apply_result_budget(
             tool_call_id,
             tool_name,
@@ -468,214 +579,140 @@ impl ContextFabric {
         cancel: Option<&CancellationToken>,
     ) -> Result<AdmissionOutcome, ContextFabricError> {
         check_cancel(cancel)?;
-        if budget.is_none() {
-            return Ok(AdmissionOutcome {
-                result: self.admit_tool_output(
-                    tool_name,
-                    tool_call_id,
-                    value,
-                    budget,
-                    store,
-                    recovery,
-                ),
-                owner: ContextOwner::Builtin,
-                degraded: None,
-            });
-        }
-        let Some((descriptor, mode)) = self
-            .descriptor_for(capability_key, caller.session_id())
-            .await?
-        else {
-            return Ok(AdmissionOutcome {
-                result: self.admit_tool_output(
-                    tool_name,
-                    tool_call_id,
-                    value,
-                    budget,
-                    store,
-                    recovery,
-                ),
-                owner: ContextOwner::Builtin,
-                degraded: None,
-            });
-        };
-        if !descriptor.declares(ContextPhase::Admission)
-            || matches!(
+        let policy = &self.policy_for(caller).await?;
+        let entries = self.phase_entries(ContextPhase::Admission, policy).await?;
+        let replace = entries.iter().find(|(_, _, mode)| {
+            matches!(
                 mode,
-                ContextCapabilityMode::Builtin | ContextCapabilityMode::Observer
+                ContextCapabilityMode::Replace | ContextCapabilityMode::Bundle
             )
-        {
-            return Ok(AdmissionOutcome {
-                result: self.admit_tool_output(
-                    tool_name,
-                    tool_call_id,
-                    value,
-                    budget,
-                    store,
-                    recovery,
-                ),
-                owner: ContextOwner::Builtin,
-                degraded: None,
-            });
-        }
-        let Some(handler) = self.resolve_handler(capability_key) else {
-            return Ok(AdmissionOutcome {
-                result: self.admit_tool_output(
-                    tool_name,
-                    tool_call_id,
-                    value,
-                    budget,
-                    store,
-                    recovery,
-                ),
-                owner: ContextOwner::BuiltinFallback {
-                    plugin: capability_key.to_string(),
-                    reason: DegradedReason::Unavailable,
-                },
-                degraded: Some(DegradedReason::Unavailable),
-            });
-        };
-        let original = value.clone();
-        let plugin_input = if matches!(
-            mode,
-            ContextCapabilityMode::Compose | ContextCapabilityMode::Interceptor
-        ) {
-            let mut native = original.clone();
-            Value::String(
-                crate::tool_output::ingress::clean_for_ingress_of(
-                    tool_name,
-                    &mut native,
-                    budget,
-                    Some(tool_call_id),
-                )
-                .model_facing,
+        });
+        let compose = entries.iter().filter(|(_, _, mode)| {
+            matches!(
+                mode,
+                ContextCapabilityMode::Compose | ContextCapabilityMode::Interceptor
             )
-        } else {
-            original.clone()
-        };
-        let request = match make_payload_request(
-            capability_key,
-            &descriptor,
-            &plugin_input,
-            ContextPhase::Admission,
-            caller,
-        ) {
-            Ok(request) => request,
-            Err(error) => {
-                return Ok(AdmissionOutcome {
-                    result: self.admit_tool_output(
-                        tool_name,
-                        tool_call_id,
-                        value,
-                        budget,
-                        store,
-                        recovery,
-                    ),
-                    owner: ContextOwner::BuiltinFallback {
-                        plugin: capability_key.into(),
-                        reason: error.degraded_reason(),
-                    },
-                    degraded: Some(error.degraded_reason()),
-                })
-            }
-        };
-        let response = match self
-            .invoke_request(
-                capability_key,
-                &descriptor,
-                request,
-                caller,
-                handler,
-                cancel,
-            )
-            .await
-        {
-            Ok(response) => response,
-            Err(error) if error.is_cancelled() => return Err(error),
-            Err(error) => {
-                let reason = error.degraded_reason();
-                return Ok(AdmissionOutcome {
-                    result: self.admit_tool_output(
-                        tool_name,
-                        tool_call_id,
-                        value,
-                        budget,
-                        store,
-                        recovery,
-                    ),
-                    owner: ContextOwner::BuiltinFallback {
-                        plugin: capability_key.to_string(),
-                        reason,
-                    },
-                    degraded: Some(reason),
-                });
-            }
-        };
-        let mut candidate = response.output;
-        let mut committed_key = capability_key.to_string();
-        for (key, descriptor, mode) in self
-            .phase_entries(ContextPhase::Admission, caller.session_id())
-            .await?
-        {
-            if key == capability_key
-                || !matches!(
-                    mode,
-                    ContextCapabilityMode::Compose | ContextCapabilityMode::Interceptor
-                )
-            {
-                continue;
-            }
-            let Some(handler) = self.resolve_handler(&key) else {
-                continue;
-            };
-            let request = make_payload_request(
-                &key,
-                &descriptor,
-                &candidate,
-                ContextPhase::Admission,
-                caller,
-            )?;
-            match self
-                .invoke_request(&key, &descriptor, request, caller, handler, cancel)
-                .await
-            {
-                Ok(response) => {
-                    candidate = response.output;
-                    committed_key = key;
+        });
+        let selected = replace.or_else(|| compose.clone().next());
+        let mut candidate = value.clone();
+        let mut committed = None;
+        let mut degraded = None;
+        let selected_key = selected.map(|(key, _, _)| key.as_str());
+        let allowed = budget.is_some()
+            && selected_key.is_some_and(|key| capability_key.is_empty() || key == capability_key);
+        let mut native_input = None;
+        if allowed && super::privacy::contains_recognised_credential(value) {
+            degraded = Some(DegradedReason::InvalidContract);
+        } else if allowed {
+            for (key, descriptor, mode) in replace.into_iter().chain(compose) {
+                check_cancel(cancel)?;
+                self.revalidate_policy(caller, policy).await?;
+                if committed.is_none()
+                    && native_input.is_none()
+                    && policy.mode == ContextMode::BuiltinAllowed
+                    && matches!(
+                        mode,
+                        ContextCapabilityMode::Compose | ContextCapabilityMode::Interceptor
+                    )
+                {
+                    let mut native = value.clone();
+                    let ingress =
+                        native_ingress(tool_name, &mut native, budget, Some(tool_call_id));
+                    candidate = Value::String(ingress.model_facing.clone());
+                    native_input = Some((native, ingress));
                 }
-                Err(ContextFabricError::Cancelled) => return Err(ContextFabricError::Cancelled),
-                Err(_) => {}
+                let Some(handler) = self.resolve_handler(key) else {
+                    degraded = Some(DegradedReason::Unavailable);
+                    continue;
+                };
+                let response = match make_payload_request(
+                    key,
+                    descriptor,
+                    &candidate,
+                    ContextPhase::Admission,
+                    caller,
+                ) {
+                    Ok(request) => {
+                        self.invoke_request(
+                            key, descriptor, request, caller, handler, cancel, policy,
+                        )
+                        .await
+                    }
+                    Err(error) => Err(error),
+                };
+                match response {
+                    Ok(response) => {
+                        candidate = response.output;
+                        committed = Some(key.clone());
+                    }
+                    Err(error) if error.prevents_fallback() => return Err(error),
+                    Err(error) => degraded = Some(error.degraded_reason()),
+                }
             }
         }
+        self.revalidate_policy(caller, policy).await?;
         check_cancel(cancel)?;
-        let original_text = crate::providers::message::value_as_model_text(&original);
-        let output_changed = candidate != original;
-        let outcome = crate::tool_output::ingress::clean_for_ingress_of(
-            tool_name,
-            &mut candidate,
-            budget,
-            Some(tool_call_id),
-        );
-        *value = candidate;
-        let reduced_from = if output_changed {
-            Some(original_text.as_ref())
+        if let Some(key) = committed {
+            let original = crate::providers::message::value_as_model_text(value);
+            let text = crate::providers::message::value_as_model_text(&candidate);
+            let result = crate::tools::result_processing::apply_result_budget(
+                tool_call_id,
+                tool_name,
+                &text,
+                store,
+                budget,
+                (candidate != *value).then_some(original.as_ref()),
+                recovery,
+            );
+            *value = candidate;
+            return Ok(AdmissionOutcome {
+                result,
+                owner: ContextOwner::Plugin(key),
+                degraded,
+            });
+        }
+        if policy.mode != ContextMode::BuiltinAllowed {
+            return Ok(AdmissionOutcome {
+                result: Self::raw_tool_output(value),
+                owner: ContextOwner::Raw,
+                degraded,
+            });
+        }
+        let result = if let Some((native, ingress)) = native_input {
+            *value = native;
+            crate::tools::result_processing::apply_result_budget(
+                tool_call_id,
+                tool_name,
+                &ingress.model_facing,
+                store,
+                budget,
+                ingress.reduced_from.as_deref(),
+                recovery,
+            )
         } else {
-            outcome.reduced_from.as_deref()
+            self.admit_tool_output(tool_name, tool_call_id, value, budget, store, recovery)
         };
-        let result = crate::tools::result_processing::apply_result_budget(
-            tool_call_id,
-            tool_name,
-            &outcome.model_facing,
-            store,
-            budget,
-            reduced_from,
-            recovery,
-        );
         Ok(AdmissionOutcome {
             result,
-            owner: ContextOwner::Plugin(committed_key),
-            degraded: None,
+            owner: degraded.map_or(ContextOwner::Builtin, |reason| {
+                ContextOwner::BuiltinFallback {
+                    plugin: selected_key.unwrap_or(capability_key).into(),
+                    reason,
+                }
+            }),
+            degraded,
         })
+    }
+
+    pub(crate) fn raw_tool_output(
+        value: &Value,
+    ) -> crate::tools::result_processing::ProcessedResult {
+        let text = crate::providers::message::value_as_model_text(value).into_owned();
+        crate::tools::result_processing::ProcessedResult {
+            tokens_in_context: estimate_tokens_smart(&text),
+            text,
+            persisted_path: None,
+        }
     }
 
     /// Alias kept explicit for adapters that model this as an async admission.
@@ -717,13 +754,29 @@ impl ContextFabric {
         cancel: Option<&CancellationToken>,
     ) -> Result<CompactionOutcome, ContextFabricError> {
         check_cancel(cancel)?;
+        if session_id.is_some_and(|session| session != caller.session_id()) {
+            return Err(ContextFabricError::PolicyChanged);
+        }
+        let policy = &self.policy_for(caller).await?;
+        if policy.mode == ContextMode::Off {
+            return Ok(CompactionOutcome {
+                result: CompactResult {
+                    tokens_before: 0,
+                    tokens_after: 0,
+                    strategy_used: CompactStrategy::Skipped {
+                        reason: "context processing disabled".into(),
+                    },
+                },
+                owner: ContextOwner::Raw,
+                degraded: None,
+                skipped_observers: vec![],
+            });
+        }
         self.notify_lifecycle(ContextLifecycleEvent::BeforeCompaction, caller, cancel)
             .await;
         check_cancel(cancel)?;
         let original = messages.clone();
-        let entries = self
-            .phase_entries(ContextPhase::Compaction, caller.session_id())
-            .await?;
+        let entries = self.phase_entries(ContextPhase::Compaction, policy).await?;
         let skipped_observers = entries
             .iter()
             .filter(|(_, _, mode)| *mode == ContextCapabilityMode::Observer)
@@ -746,6 +799,7 @@ impl ContextFabric {
             };
             match self
                 .invoke_messages(
+                    policy,
                     key,
                     descriptor,
                     &original,
@@ -767,27 +821,32 @@ impl ContextFabric {
                     selected_owner = Some(ContextOwner::Plugin(key.clone()));
                     break;
                 }
-                Err(error) if error.is_cancelled() => return Err(error),
+                Err(error) if error.prevents_fallback() => return Err(error),
                 Err(error) => degraded = Some(error.degraded_reason()),
             }
         }
 
         check_cancel(cancel)?;
-        if strategy.is_none() {
-            let compactor = self
-                .compactor
-                .as_ref()
-                .ok_or(ContextFabricError::BuiltinUnavailable("compactor"))?;
-            let native_result = self
-                .run_native(
-                    cancel,
-                    compactor.compact(&mut current, fresh_tail, transient_tail, session_id),
-                )
-                .await?
-                .map_err(|error| ContextFabricError::Compaction(error.to_string()))?;
-            strategy = Some(native_result.strategy_used);
+        if strategy.is_none() && policy.mode == ContextMode::BuiltinAllowed {
+            self.revalidate_policy(caller, policy).await?;
+            if let Some(compactor) = &self.compactor {
+                match self
+                    .run_native(
+                        cancel,
+                        compactor.compact_uncached(&mut current, fresh_tail, transient_tail),
+                    )
+                    .await?
+                {
+                    SummarizerOutcome::Summary(_) => strategy = Some(CompactStrategy::LlmSummary),
+                    SummarizerOutcome::Failed => degraded = Some(DegradedReason::Unavailable),
+                    SummarizerOutcome::Cancelled => return Err(ContextFabricError::Cancelled),
+                }
+            }
         }
         let mut owner = selected_owner.unwrap_or_else(|| {
+            if strategy.is_none() {
+                return ContextOwner::Raw;
+            }
             if degraded.is_some() {
                 ContextOwner::BuiltinFallback {
                     plugin: entries
@@ -818,6 +877,7 @@ impl ContextFabric {
             };
             match self
                 .invoke_messages(
+                    policy,
                     key,
                     descriptor,
                     &current,
@@ -835,21 +895,25 @@ impl ContextFabric {
                     current = candidate;
                     owner = ContextOwner::Plugin(key.clone());
                 }
-                Err(error) if error.is_cancelled() => return Err(error),
+                Err(error) if error.prevents_fallback() => return Err(error),
                 Err(error) => degraded = Some(error.degraded_reason()),
             }
         }
         check_cancel(cancel)?;
-        *messages = current;
         let strategy = if let ContextOwner::Plugin(capability) = &owner {
             CompactStrategy::Plugin {
                 capability: capability.clone(),
             }
         } else {
-            strategy.expect("base strategy is selected before composition")
+            strategy.unwrap_or_else(|| CompactStrategy::Skipped {
+                reason: "no authorized summary available".into(),
+            })
         };
         self.notify_lifecycle(ContextLifecycleEvent::AfterCompaction, caller, cancel)
             .await;
+        self.revalidate_policy(caller, policy).await?;
+        check_cancel(cancel)?;
+        *messages = current;
         Ok(CompactionOutcome {
             result: measured_compact_result(&original, messages, strategy),
             owner,
@@ -871,12 +935,14 @@ impl ContextFabric {
         cancel: Option<&CancellationToken>,
     ) -> Result<(String, ContextOwner), ContextFabricError> {
         check_cancel(cancel)?;
+        let policy = &self.policy_for(caller).await?;
+        if policy.mode == ContextMode::Off {
+            return Err(ContextFabricError::NoSummary);
+        }
         self.notify_lifecycle(ContextLifecycleEvent::BeforeCompaction, caller, cancel)
             .await;
         check_cancel(cancel)?;
-        let entries = self
-            .phase_entries(ContextPhase::Compaction, caller.session_id())
-            .await?;
+        let entries = self.phase_entries(ContextPhase::Compaction, policy).await?;
         let mut summary: Option<String> = None;
         let mut owner = ContextOwner::Builtin;
         let mut failed_owner = None;
@@ -903,7 +969,7 @@ impl ContextFabric {
                 caller,
             ) {
                 Ok(request) => {
-                    self.invoke_request(key, descriptor, request, caller, handler, cancel)
+                    self.invoke_request(key, descriptor, request, caller, handler, cancel, policy)
                         .await
                 }
                 Err(error) => Err(error),
@@ -919,21 +985,25 @@ impl ContextFabric {
                     owner = ContextOwner::Plugin(key.clone());
                     break;
                 }
-                Err(ContextFabricError::Cancelled) => return Err(ContextFabricError::Cancelled),
+                Err(error) if error.prevents_fallback() => return Err(error),
                 _ => failed_owner = Some(key.clone()),
             }
         }
-        if summary.is_none() {
-            summary = Some(match native {
-                Some(compactor) => self
+        if summary.is_none() && policy.mode == ContextMode::BuiltinAllowed {
+            self.revalidate_policy(caller, policy).await?;
+            if let Some(compactor) = native {
+                match self
                     .run_native(
                         cancel,
-                        compactor.summarize_slice(messages, focus, instructions),
+                        compactor.summarize_slice_strict(messages, focus, instructions),
                     )
                     .await?
-                    .map_err(|error| ContextFabricError::Compaction(error.to_string()))?,
-                None => crate::context::compact::compactor::deterministic_truncation(messages),
-            });
+                {
+                    SummarizerOutcome::Summary(body) => summary = Some(body),
+                    SummarizerOutcome::Failed => (),
+                    SummarizerOutcome::Cancelled => return Err(ContextFabricError::Cancelled),
+                }
+            }
             if let Some(plugin) = failed_owner {
                 owner = ContextOwner::BuiltinFallback {
                     plugin,
@@ -941,7 +1011,7 @@ impl ContextFabric {
                 };
             }
         }
-        let mut body = summary.expect("base summary selected");
+
         for (key, descriptor, mode) in &entries {
             if !matches!(
                 mode,
@@ -954,7 +1024,7 @@ impl ContextFabric {
             };
             let payload = serde_json::json!({
                 "messages": safe_project(messages), "focus": focus,
-                "instructions": instructions, "summary": body,
+                "instructions": instructions, "summary": summary,
             });
             let response = match make_payload_request(
                 key,
@@ -964,7 +1034,7 @@ impl ContextFabric {
                 caller,
             ) {
                 Ok(request) => {
-                    self.invoke_request(key, descriptor, request, caller, handler, cancel)
+                    self.invoke_request(key, descriptor, request, caller, handler, cancel, policy)
                         .await
                 }
                 Err(error) => Err(error),
@@ -973,18 +1043,20 @@ impl ContextFabric {
                 Ok(result) => {
                     if let Some(candidate) = result.output.as_str().filter(|s| !s.trim().is_empty())
                     {
-                        body = candidate.to_owned();
+                        summary = Some(candidate.to_owned());
                         owner = ContextOwner::Plugin(key.clone());
                     }
                 }
-                Err(ContextFabricError::Cancelled) => return Err(ContextFabricError::Cancelled),
+                Err(error) if error.prevents_fallback() => return Err(error),
                 Err(_) => {}
             }
         }
         check_cancel(cancel)?;
         self.notify_lifecycle(ContextLifecycleEvent::AfterCompaction, caller, cancel)
             .await;
-        Ok((body, owner))
+        self.revalidate_policy(caller, policy).await?;
+        check_cancel(cancel)?;
+        Ok((summary.ok_or(ContextFabricError::NoSummary)?, owner))
     }
 
     fn resolve_handler(&self, key: &str) -> Option<Arc<dyn ContextHandler>> {
@@ -994,50 +1066,28 @@ impl ContextFabric {
             .or_else(|| self.handlers.get(key).cloned())
     }
 
-    async fn eligible_keys(&self, session: &str) -> Result<Vec<String>, ContextFabricError> {
-        let registry = self.registry.read().await;
-        Ok(registry.eligible_context_keys(session, now_seconds()))
-    }
-
     async fn phase_entries(
         &self,
         phase: ContextPhase,
-        session: &str,
+        policy: &PolicySnapshot,
     ) -> Result<Vec<(String, ContextCapabilityDescriptor, ContextCapabilityMode)>, ContextFabricError>
     {
-        let keys = self.eligible_keys(session).await?;
+        let registry = self.registry.read().await;
         let mut entries = Vec::new();
-        for key in keys {
-            if let Some((descriptor, mode)) = self.descriptor_for(&key, session).await? {
-                if descriptor.declares(phase) {
-                    entries.push((key, descriptor, mode));
-                }
+        for (key, mode, phases) in &policy.owners {
+            if phases.contains(&phase) {
+                let registration = registry
+                    .resolve_context(key)
+                    .ok_or(ContextFabricError::PolicyChanged)?;
+                entries.push((key.clone(), registration.descriptor.clone(), *mode));
             }
         }
         Ok(entries)
     }
 
-    async fn descriptor_for(
-        &self,
-        key: &str,
-        session: &str,
-    ) -> Result<Option<(ContextCapabilityDescriptor, ContextCapabilityMode)>, ContextFabricError>
-    {
-        let registry = self.registry.read().await;
-        let Some(registration) = registry.resolve_context(key) else {
-            return Ok(None);
-        };
-        if registration.grant_for_session(session).is_none() {
-            return Ok(None);
-        }
-        Ok(Some((
-            registration.descriptor.clone(),
-            registration.owner_mode,
-        )))
-    }
-
     async fn invoke_messages(
         &self,
+        policy: &PolicySnapshot,
         key: &str,
         descriptor: &ContextCapabilityDescriptor,
         messages: &[UnifiedMessage],
@@ -1060,8 +1110,17 @@ impl ContextFabric {
         } else {
             self.compactor
                 .as_ref()
-                .ok_or(ContextFabricError::BuiltinUnavailable("compactor"))?
-                .compression_window(messages, fresh_tail, transient_tail)
+                .map_or_else(
+                    || {
+                        ContextCompactor::window_for_config(
+                            &CompactorConfig::default(),
+                            messages,
+                            fresh_tail,
+                            transient_tail,
+                        )
+                    },
+                    |compactor| compactor.compression_window(messages, fresh_tail, transient_tail),
+                )
                 .ok_or(ContextFabricError::PreflightGated)?
         };
         if window.is_empty() {
@@ -1072,7 +1131,7 @@ impl ContextFabric {
             .map_err(|e| ContextFabricError::Serialization(e.to_string()))?;
         let request = make_request_from_projected(key, descriptor, projected, phase, caller)?;
         let response = self
-            .invoke_request(key, descriptor, request, caller, handler, cancel)
+            .invoke_request(key, descriptor, request, caller, handler, cancel, policy)
             .await?;
         let mut candidate: Vec<UnifiedMessage> = serde_json::from_value(response.output)
             .map_err(|e| ContextFabricError::MalformedOutput(e.to_string()))?;
@@ -1137,6 +1196,7 @@ impl ContextFabric {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn invoke_request(
         &self,
         key: &str,
@@ -1145,7 +1205,20 @@ impl ContextFabric {
         caller: &AuthenticatedCaller,
         handler: Arc<dyn ContextHandler>,
         cancel: Option<&CancellationToken>,
+        policy: &PolicySnapshot,
     ) -> Result<ContextTransformResult, ContextFabricError> {
+        self.revalidate_policy(caller, policy).await?;
+        let mut bound = caller.clone();
+        bound.session_epoch = policy.session_epoch;
+        {
+            let registry = self.pin_authorization(caller, policy).await?;
+            let grant = registry
+                .resolve_context(key)
+                .and_then(|r| r.grant_for_session(caller.session_id()))
+                .ok_or(ContextFabricError::PolicyChanged)?;
+            bound.grant_issuance = Some(grant.issuance);
+        }
+        let caller = &bound;
         let admitted_descriptor = self
             .validate_grant(key, descriptor, &request, caller)
             .await?;
@@ -1161,6 +1234,7 @@ impl ContextFabric {
             )
             .await?
             .map_err(ContextFabricError::Handler)?;
+        self.revalidate_policy(caller, policy).await?;
         let post_descriptor = self
             .validate_grant(key, descriptor, &request, caller)
             .await?;
@@ -1203,6 +1277,14 @@ impl ContextFabric {
         caller: &AuthenticatedCaller,
     ) -> Result<ContextCapabilityDescriptor, ContextFabricError> {
         let mut registry = self.registry.write().await;
+        if registry
+            .resolve_context(key)
+            .and_then(|r| r.grant_for_session(caller.session_id()))
+            .map(|g| g.issuance)
+            != caller.grant_issuance
+        {
+            return Err(ContextFabricError::PolicyChanged);
+        }
         let admitted = registry
             .validate_context_grant(key, request, caller, now_seconds())
             .map_err(|error| match error {
@@ -1324,6 +1406,23 @@ fn make_payload_request(
     })
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static NATIVE_INGRESS_CALLS: Arc<std::sync::atomic::AtomicUsize>;
+}
+
+fn native_ingress(
+    name: &str,
+    value: &mut Value,
+    budget: Option<usize>,
+    call_id: Option<&str>,
+) -> crate::tool_output::ingress::IngressOutcome {
+    #[cfg(test)]
+    let _ = NATIVE_INGRESS_CALLS
+        .try_with(|calls| calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+    crate::tool_output::ingress::clean_for_ingress_of(name, value, budget, call_id)
+}
+
 fn now_seconds() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1366,6 +1465,12 @@ fn check_cancel(cancel: Option<&CancellationToken>) -> Result<(), ContextFabricE
 
 #[derive(Debug, Error)]
 pub enum ContextFabricError {
+    #[error("context policy unavailable: {0}")]
+    Policy(String),
+    #[error("context policy or grant changed")]
+    PolicyChanged,
+    #[error("no authorized summary available")]
+    NoSummary,
     #[error("context registry rejected call: {0}")]
     Registry(#[from] ContextRegistryError),
     #[error("context contract rejected call: {0}")]
@@ -1395,8 +1500,11 @@ pub enum ContextFabricError {
 }
 
 impl ContextFabricError {
-    fn is_cancelled(&self) -> bool {
-        matches!(self, Self::Cancelled)
+    fn prevents_fallback(&self) -> bool {
+        matches!(
+            self,
+            Self::Cancelled | Self::Policy(_) | Self::PolicyChanged
+        )
     }
     fn degraded_reason(&self) -> DegradedReason {
         match self {
@@ -1409,7 +1517,10 @@ impl ContextFabricError {
             | Self::PreflightGated
             | Self::SensitiveInput
             | Self::OutputExceedsBudget => DegradedReason::InvalidContract,
-            Self::BuiltinUnavailable(_)
+            Self::Policy(_)
+            | Self::PolicyChanged
+            | Self::NoSummary
+            | Self::BuiltinUnavailable(_)
             | Self::Registry(_)
             | Self::Handler(_)
             | Self::Compaction(_) => DegradedReason::Unavailable,

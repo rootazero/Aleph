@@ -3421,10 +3421,21 @@ impl ScopedToolService {
                 compressed: false,
             };
             (outcome, admitted.result)
+        } else if let Err(error) = admitted {
+            // The effect already completed. Preserve its captured source without
+            // starting another L1 stage on cancellation or policy failure.
+            tracing::warn!(tool = name, %error, "context admission skipped");
+            let processed = crate::context::fabric::ContextFabric::raw_tool_output(&out.value);
+            (
+                crate::tool_output::ingress::IngressOutcome {
+                    model_facing: processed.text.clone(),
+                    reduced_from: None,
+                    reductions: Vec::new(),
+                    compressed: false,
+                },
+                processed,
+            )
         } else {
-            // A completed tool effect still needs its result persisted when
-            // context admission is cancelled. Its original stays untouched;
-            // the ordinary bounded ingress path supplies the durable result.
             let outcome = self
                 .run_ingress(name, &mut out.value, budget, &call_id)
                 .await;
