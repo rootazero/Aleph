@@ -68,6 +68,29 @@ class Durable:
                        for k,v in parse(row)['actual'].items())
 
 
+def joint_receipts(records, pid):
+    lines = records.splitlines(keepends=True)
+    require(lines[0].strip() == f'joint {pid}' and lines[3].strip() == '0 ok', 'joint process')
+    return ''.join(lines[1:4])
+
+
+async def replay_joint(root):
+    folder = root/'qa/combined9'
+    pid = parse((folder/'report.json').read_bytes())['pid']
+    rows = joint_receipts((root/'combined9.out').read_text(), pid)
+    with gzip.open(folder/'search.gz','rt') as stream:
+        g = Replay(stream,pid)
+        await inventory(g,0,1000,1)
+        with redirect_stdout(io.StringIO()) as out:
+            await matrix(g,1,Durable(rows))
+        require(out.getvalue()==rows, 'joint receipts')
+        g.tag = 'team'
+        response = await g.call(0,'sessions.directory',dict(session_key='invalid', action='inspect'),True)
+        require(response['error']==dict(code=-32602,message='Invalid session key'), 'directory')
+        require(next(g.frames,None) is None, 'joint extra frames')
+        return dict(pid=pid,cursor=g.cursor,calls=g.methods,bytes=g.length)
+
+
 async def replay(root, binary):
     result = {}
     for size,count in [(0,0),(1,0),(100,0),(1000,0),(1000,1),(1000,16),(1000,128)]:
@@ -93,4 +116,7 @@ async def replay(root, binary):
 
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'qa/channels'))
-    print(encode(asyncio.run(replay(Path(sys.argv[1]),sys.argv[2]))))
+    if sys.argv[1]=='--joint':
+        print(encode(asyncio.run(replay_joint(Path(sys.argv[2])))))
+    else:
+        print(encode(asyncio.run(replay(Path(sys.argv[1]),sys.argv[2]))))
