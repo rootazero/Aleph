@@ -160,6 +160,7 @@ impl ShellIngress {
 /// In particular no role, session tier, or merged tool permission is cached.
 #[derive(Clone)]
 pub(crate) struct PairedShellRoute {
+    pub(super) native_offer: Arc<std::sync::OnceLock<super::shell_native::NativeOffer>>,
     pub(super) origin: PairedShellOrigin,
     pub(super) agents: Arc<AgentRegistry>,
     pub(super) agent: Arc<AgentInstance>,
@@ -196,6 +197,7 @@ impl PairedShellRoute {
             return None;
         }
         Some(Self {
+            native_offer: Arc::default(),
             origin,
             agents: owners.agents,
             agent,

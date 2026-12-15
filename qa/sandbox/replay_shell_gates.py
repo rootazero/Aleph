@@ -35,9 +35,12 @@ def gates():
     output['mac_core.log'] = [
         'gateway::desktop_capability::provider::tests::shell_operator_cold_management_never_launches_or_survives_a_provider_transition',
         'gateway::desktop_capability::shell_auth::tests::native_handoff_never_starts_a_cold_helper',
+        'gateway::desktop_capability::shell_auth::tests::native_offer_rejects_a_replacement_with_the_same_selector',
     ]
     output['mac_desktop.log'] = [
         'shell_auth::identity::macos::keys::authentication::tests::macos_cancellation_invalidates_the_active_authentication_context',
+        'shell_auth::identity::release::tests::shell_auth_macos_requires_a_fixed_root_and_exact_role_path',
+        'shell_auth::enrollment::wire::tests::busy_management_retry_checks_peer_without_requesting_a_credential',
         'shell_auth::enrollment::wire::tests::macos_enrollment_keeps_isolation_after_core_cancels_until_host_returns',
         'shell_auth::enrollment::wire::tests::management_connection_rejects_enrollment_hidden_in_alternatives',
     ]

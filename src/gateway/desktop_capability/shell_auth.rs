@@ -297,7 +297,24 @@ pub(crate) struct ReadyShellHost {
     call: ComputerUseCall,
 }
 
+pub(crate) struct NativePublication {
+    provider: std::sync::Weak<ComputerUseProvider>,
+    generation: u64,
+}
+
 impl ReadyShellHost {
+    pub(crate) fn publication(&self) -> NativePublication {
+        NativePublication {
+            provider: Arc::downgrade(&self.provider),
+            generation: self.call.generation(),
+        }
+    }
+
+    pub(crate) fn matches(&self, published: &NativePublication) -> bool {
+        published.generation == self.call.generation()
+            && published.provider.ptr_eq(&Arc::downgrade(&self.provider))
+    }
+
     fn capture(provider: &Arc<ComputerUseProvider>) -> Option<Self> {
         let host = provider.shell_host.clone()?;
         let call = provider.try_acquire_ready()?;

@@ -11,7 +11,8 @@ pub use shell_auth::enrollment::EnrollmentLifetime;
 pub(crate) use shell_auth::enrollment::{EnrollmentLink, VerifiedEnrollmentData};
 pub(crate) use shell_auth::{
     native_cards, native_control, native_request_session, prepare_native, shell_host,
-    NativeApprovalCard, NativeControl, NativeHandoffRequest, NativeOrigin, ReadyShellHost,
+    NativeApprovalCard, NativeControl, NativeHandoffRequest, NativeOrigin, NativePublication,
+    ReadyShellHost,
 };
 
 #[cfg(test)]
