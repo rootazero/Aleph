@@ -12175,6 +12175,122 @@ test("Research does not select another run and renders an empty list", async () 
   await app.waitFor("No research in this conversation yet.");
 });
 
+test("Research pauses on the first question edit and waits for settlement before saving", async () => {
+  let study = { ...researchSnapshot(), state: "running", decisions: [] };
+  const app = await openChat(researchGateway("research", {
+    "research.get": () => study,
+    "research.update": params => {
+      const { action } = params as { action: { kind: string } };
+      study = { ...study, revision: String(Number(study.revision) + 1), state: action.kind === "pause" ? "pausing" : "paused" };
+      return study;
+    },
+  }));
+  await app.waitFor("Which is faster?");
+  await app.clear("label:Edit question");
+  expect(rpcParams(app, "research.update").map(p => p.action)).toEqual([{ kind: "pause" }]);
+  await app.waitFor("Pausing");
+  await app.type("label:Edit question", "Which is cheaper?");
+  expect(app.enabled("Save question")).toBe(false);
+  await app.submit("label:Edit question");
+  expect(rpcParams(app, "research.update")).toHaveLength(1);
+  study = { ...study, revision: "3", state: "paused" };
+  await app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: "study", revision: "3" } });
+  await app.waitFor("Revision 3");
+  await app.press("Save question");
+  await app.waitFor("Revision 4");
+  expect(app.shows("Resume research")).toBe(true);
+  const updates = rpcParams(app, "research.update");
+  expect(updates.map(p => p.expected_revision)).toEqual(["1", "3"]);
+  expect(updates.map(p => p.action)).toEqual([
+    { kind: "pause" }, { kind: "edit_question", id: "q1", text: "Which is cheaper?" },
+  ]);
+});
+
+test("Research pauses with the refreshed revision when typing overlaps a notification", async () => {
+  const running = { ...researchSnapshot(), state: "running", decisions: [] };
+  const held = deferredReply<void>();
+  let refresh = false;
+  const app = await openChat(researchGateway("research", {
+    "research.get": async () => {
+      if (!refresh) return running;
+      await held.wait();
+      return { ...running, revision: "2" };
+    },
+    "research.update": () => ({ ...running, revision: "3", state: "paused" }),
+  }));
+  await app.waitFor("Which is faster?");
+  refresh = true;
+  const notification = app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: "study", revision: "2" } });
+  await held.started;
+  const edit = app.type("label:New question", "During refresh");
+  try {
+    await waitForView("draft during refresh", () => app.shows("During refresh"));
+    expect(rpcParams(app, "research.update")).toHaveLength(0);
+  } finally {
+    held.resolve();
+    await Promise.all([notification, edit]);
+  }
+  await app.waitFor("Revision 3");
+  const updates = rpcParams(app, "research.update");
+  expect(updates.map(p => p.action)).toEqual([{ kind: "pause" }]);
+  expect(updates[0].expected_revision).toBe("2");
+  expect(app.shows("During refresh")).toBe(true);
+});
+
+test("Research keeps domain input editable during pause and saves scope only after settlement", async () => {
+  const held = deferredReply<void>();
+  const study = { ...researchSnapshot(), state: "running", decisions: [] };
+  const app = await openChat(researchGateway("research", {
+    "research.get": () => study,
+    "research.update": async params => {
+      const { action } = params as { action: { kind: string } };
+      if (action.kind === "pause") await held.wait();
+      return { ...study, revision: action.kind === "pause" ? "2" : "3", state: "paused" };
+    },
+  }));
+  await app.waitFor("Which is faster?");
+  await app.press("label:Research sections >> Sources");
+  const input = "label:Allowed domains";
+  const typing = app.type(input, "one");
+  await held.started;
+  try {
+    expect(app.enabled(input)).toBe(true);
+    expect(app.enabled("Save source scope")).toBe(false);
+  } finally {
+    held.resolve();
+    await typing;
+  }
+  await app.waitFor("Revision 2");
+  await app.type(input, ".org");
+  await app.press("Local only");
+  await app.press("Save source scope");
+  await app.waitFor("Revision 3");
+  const updates = rpcParams(app, "research.update");
+  expect(updates.map(p => p.action)).toEqual([{ kind: "pause" }, { kind: "set_scope", local_only: true, domains: ["one.org"] }]);
+  expect(updates.map(p => p.expected_revision)).toEqual(["1", "2"]);
+});
+
+for (const field of ["Local only", "Allowed domains", "Source location", "New question"]) {
+  test(`Research pauses on first edit of ${field} and refuses to save after a pause conflict`, async () => {
+    let revision = "1";
+    const app = await openChat(researchGateway("research", {
+      "research.get": () => ({ ...researchSnapshot(revision), state: "running", decisions: [] }),
+      "research.update": () => { revision = "2"; return new FixtureRefusal("revision conflict"); },
+    }));
+    await app.waitFor("Which is faster?");
+    if (field !== "New question") {
+      await app.press("label:Research sections >> Sources");
+      await app.type("label:Filter sources", "Measure");
+      expect(rpcParams(app, "research.update")).toHaveLength(0);
+    }
+    if (field === "Local only") await app.press(field);
+    else await app.type(`label:${field}`, "a");
+    expect(rpcParams(app, "research.update").map(p => p.action)).toEqual([{ kind: "pause" }]);
+    await app.waitFor("Revision 2");
+    expect(app.enabled(field === "New question" ? "Add question" : field === "Source location" ? "Add source" : "Save source scope")).toBe(false);
+  });
+}
+
 test("Research sends edits and controls with the latest Core revision and no implicit resume", async () => {
   let study = { ...researchSnapshot(), state: "running" };
   const app = await openChat(researchGateway("research", {
