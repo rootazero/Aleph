@@ -14,6 +14,7 @@ use teloxide::{
     types::{ChatId, InlineKeyboardButton, InlineKeyboardMarkup, InputFile, ParseMode, ThreadId},
 };
 
+use super::bot_instance::guarded_message;
 use super::chunking::split_html_safe;
 use super::config_resolver::ResolvedConfig;
 use super::config_v2::LinkPreviewMode;
@@ -484,7 +485,11 @@ pub async fn send_message(
             let reasoning_chunks = split_html_safe(&reasoning_html, 4000);
             for chunk in &reasoning_chunks {
                 let req = build_request(Some(ParseMode::Html), chunk, None, None);
-                if let Err(e) = req.await {
+                if guarded {
+                    guarded_message(bot, req, chat_id, None)
+                        .await
+                        .ok_or(ChannelError::DeliveryIndeterminate)?;
+                } else if let Err(e) = req.await {
                     tracing::warn!("Failed to send reasoning message: {}", e);
                     // Non-fatal: continue to main message
                 }
@@ -494,7 +499,7 @@ pub async fn send_message(
 
     // Send each chunk with retry logic. Only the first chunk carries
     // reply_to and inline_keyboard; subsequent chunks are plain continuations.
-    let max_retries = if guarded { 0 } else { config.max_retries };
+    let max_retries = config.max_retries;
     let mut first_msg: Option<teloxide::types::Message> = None;
 
     for (i, chunk) in chunks.iter().enumerate() {
@@ -514,11 +519,14 @@ pub async fn send_message(
 
         let mut attempts = 0u32;
         let sent = loop {
-            let result =
-                build_request(Some(ParseMode::Html), chunk, reply_to_ref, keyboard_ref).await;
-            match result {
+            let req = build_request(Some(ParseMode::Html), chunk, reply_to_ref, keyboard_ref);
+            if guarded {
+                break guarded_message(bot, req, chat_id, None)
+                    .await
+                    .ok_or(ChannelError::DeliveryIndeterminate)?;
+            }
+            match req.await {
                 Ok(msg) => break msg,
-                Err(_) if guarded && !is_first => return Err(ChannelError::DeliveryIndeterminate),
                 Err(e) => {
                     attempts += 1;
                     match classify_error(&e) {
@@ -612,9 +620,6 @@ pub async fn send_message(
                             tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
                         }
                         ErrorClass::PostConnect => {
-                            if guarded {
-                                return Err(ChannelError::DeliveryIndeterminate);
-                            }
                             // Data may have been sent — limit retries to avoid duplicates
                             let post_connect_max = max_retries.min(2);
                             if attempts > post_connect_max {
@@ -1056,6 +1061,28 @@ pub async fn send_attachment(
 // Edit message
 // ---------------------------------------------------------------------------
 
+async fn update_keyboard(
+    bot: &Bot,
+    chat: ChatId,
+    id: teloxide::types::MessageId,
+    markup: Option<InlineKeyboardMarkup>,
+) -> ChannelResult<()> {
+    let mut request = bot.edit_message_reply_markup(chat, id);
+    if let Some(markup) = markup {
+        request = request.reply_markup(markup);
+    }
+    if crate::event::global_bus::delivery_requires_source() {
+        return guarded_message(bot, request, chat, Some(id))
+            .await
+            .map(|_| ())
+            .ok_or(ChannelError::DeliveryIndeterminate);
+    }
+    request
+        .await
+        .map(|_| ())
+        .map_err(|e| ChannelError::SendFailed(e.to_string()))
+}
+
 /// Edit a message's text and/or inline keyboard.
 pub(crate) async fn edit_message(
     bot: &Bot,
@@ -1102,6 +1129,12 @@ pub(crate) async fn edit_message(
             request = request.reply_markup(InlineKeyboardMarkup::default());
         }
 
+        if crate::event::global_bus::delivery_requires_source() {
+            return guarded_message(bot, request, chat, Some(msg_id))
+                .await
+                .map(|_| ())
+                .ok_or(ChannelError::DeliveryIndeterminate);
+        }
         match request.await {
             Ok(_) => {}
             Err(ref e) if is_benign_edit_error(e) => {
@@ -1124,15 +1157,9 @@ pub(crate) async fn edit_message(
                 .collect::<Vec<_>>(),
         );
 
-        bot.edit_message_reply_markup(chat, msg_id)
-            .reply_markup(markup)
-            .await
-            .map_err(|e| ChannelError::SendFailed(e.to_string()))?;
+        return update_keyboard(bot, chat, msg_id, Some(markup)).await;
     } else {
-        // Remove keyboard only
-        bot.edit_message_reply_markup(chat, msg_id)
-            .await
-            .map_err(|e| ChannelError::SendFailed(e.to_string()))?;
+        return update_keyboard(bot, chat, msg_id, None).await;
     }
 
     Ok(())

@@ -31,6 +31,47 @@ fn create_bot_with_proxy(token: &str, proxy_url: Option<&str>) -> Bot {
     Bot::with_client(token, builder().build().expect("Telegram HTTP client"))
 }
 
+// Teloxide decodes JSON even for a 3xx response without a Location header.
+// A guarded delivery needs both the HTTP status and a matching message receipt.
+pub(super) async fn guarded_message<R>(
+    bot: &Bot,
+    request: R,
+    chat: teloxide::types::ChatId,
+    edit: Option<teloxide::types::MessageId>,
+) -> Option<teloxide::types::Message>
+where
+    R: teloxide::requests::HasPayload,
+    R::Payload: teloxide::requests::Payload<Output = teloxide::types::Message> + serde::Serialize,
+{
+    use teloxide::requests::Payload;
+    #[derive(serde::Deserialize)]
+    struct Receipt {
+        ok: bool,
+        result: teloxide::types::Message,
+    }
+    if !crate::event::global_bus::delivery_requires_source() {
+        return None;
+    }
+    let mut url = bot.api_url();
+    url.path_segments_mut()
+        .ok()?
+        .push(&format!("bot{}", bot.token()))
+        .push(R::Payload::NAME);
+    let response = bot
+        .client()
+        .post(url)
+        .json(request.payload_ref())
+        .send()
+        .await
+        .ok()?;
+    if response.status() != reqwest::StatusCode::OK {
+        return None;
+    }
+    let Receipt { ok, result } = response.json().await.ok()?;
+    (ok && result.chat.id == chat && result.id.0 > 0 && edit.is_none_or(|id| result.id == id))
+        .then_some(result)
+}
+
 pub struct BotInstance {
     pub account_id: String,
     pub bot: Bot,
@@ -90,14 +131,20 @@ mod tests {
         let server = MockServer::start().await;
         let bot = super::create_bot_with_proxy("123:test", None)
             .set_api_url(server.uri().parse().unwrap());
-        for guarded in [true, false] {
+        for (guarded, status, redirect) in [
+            (true, 307, true),
+            (false, 307, true),
+            (true, 307, false),
+            (true, 503, false),
+            (true, 200, false),
+        ] {
             server.reset().await;
+            let mut response = ResponseTemplate::new(status).set_body_json(&receipt);
+            if redirect {
+                response = response.insert_header("location", "/redirect");
+            }
             Mock::given(method("POST"))
-                .respond_with(
-                    ResponseTemplate::new(307)
-                        .insert_header("location", "/redirect")
-                        .set_body_json(&receipt),
-                )
+                .respond_with(response)
                 .up_to_n_times(1)
                 .mount(&server)
                 .await;
@@ -105,7 +152,16 @@ mod tests {
                 .respond_with(ResponseTemplate::new(200).set_body_json(&receipt))
                 .mount(&server)
                 .await;
-            let send = async { bot.send_message(ChatId(123), "message").await };
+            let send = async {
+                let req = bot.send_message(ChatId(123), "message");
+                if guarded {
+                    super::guarded_message(&bot, req, ChatId(123), None)
+                        .await
+                        .ok_or(())
+                } else {
+                    req.await.map_err(|_| ())
+                }
+            };
             let result = if guarded {
                 LiveDelivery::new(Arc::new(Active)).run(send).await.unwrap()
             } else {
@@ -113,8 +169,52 @@ mod tests {
             };
             let requests = server.received_requests().await.unwrap();
             assert_eq!(requests.len(), if guarded { 1 } else { 2 });
-            assert_eq!(result.is_err(), guarded);
+            assert_eq!(
+                result.is_err(),
+                guarded && status != 200,
+                "HTTP {status}, Location={redirect}"
+            );
         }
+        server.reset().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&receipt))
+            .mount(&server)
+            .await;
+        use teloxide::types::MessageId;
+        let delivery = LiveDelivery::new(Arc::new(Active));
+        let chat = ChatId(123);
+        let id = MessageId(42);
+        let edit = bot.edit_message_text(chat, id, "edited");
+        assert!(delivery
+            .run(super::guarded_message(&bot, edit, chat, Some(id)))
+            .await
+            .unwrap()
+            .is_some());
+        let other = MessageId(43);
+        let markup = bot.edit_message_reply_markup(chat, other);
+        assert!(delivery
+            .run(super::guarded_message(&bot, markup, chat, Some(other)))
+            .await
+            .unwrap()
+            .is_none());
+        let send = bot.send_message(ChatId(456), "wrong chat");
+        assert!(delivery
+            .run(super::guarded_message(&bot, send, ChatId(456), None))
+            .await
+            .unwrap()
+            .is_none());
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[0]
+            .url
+            .path()
+            .to_ascii_lowercase()
+            .ends_with("/editmessagetext"));
+        assert!(requests[1]
+            .url
+            .path()
+            .to_ascii_lowercase()
+            .ends_with("/editmessagereplymarkup"));
     }
 
     #[test]
