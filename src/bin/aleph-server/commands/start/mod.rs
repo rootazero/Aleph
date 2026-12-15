@@ -3951,7 +3951,7 @@ async fn start_server_body(
             )
             .await?;
         }
-        let dispatch_config = full_config.team_dispatcher.as_ref();
+        let dispatch_config = app_config_snapshot.team_dispatcher.as_ref();
         startup_resources.install_wakeup_runtime(
             alephcore::looping::runtime::WakeupRuntime::new(
                 loops,
