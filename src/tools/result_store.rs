@@ -35,7 +35,7 @@ use std::sync::OnceLock;
 use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
 use std::time::{Duration, SystemTime};
 
-use crate::sync_primitives::Arc;
+use crate::sync_primitives::{Arc, Mutex, MutexGuard};
 
 use crate::context::budget::pressure::estimate_tokens_smart;
 use crate::context::retrieval::{ContentIndex, IndexOutcome, SearchHit};
@@ -194,9 +194,9 @@ const INDEX_DB_NAME: &str = "index.db";
 struct StoreInner {
     raw_root: Option<PathBuf>,
     base_dir: PathBuf,
-    /// Lazily-opened retrieval index. `None` inside the `OnceLock` means an
-    /// open attempt failed once and indexing/search degrade to no-ops.
-    index: OnceLock<Option<ContentIndex>>,
+    /// Serialize temporary file publication, index updates and sweeping.
+    /// A failed reconciliation discards the handle until a clean reopen.
+    index: Mutex<Option<ContentIndex>>,
 }
 
 impl Drop for StoreInner {
@@ -271,7 +271,7 @@ impl ToolResultStore {
                     .and_then(|dir| dir.canonicalize().ok())
                     .map(|dir| dir.join("tool_sources")),
                 base_dir,
-                index: OnceLock::new(),
+                index: Mutex::new(None),
             }),
             session: String::new(),
         })
@@ -305,7 +305,7 @@ impl ToolResultStore {
             inner: Arc::new(StoreInner {
                 raw_root: Some(base_dir.with_extension("tool_sources")),
                 base_dir,
-                index: OnceLock::new(),
+                index: Mutex::new(None),
             }),
             session: String::new(),
         }
@@ -659,6 +659,7 @@ impl ToolResultStore {
     pub fn persist(&self, tool_call_id: &str, tool_name: &str, content: &str) -> Option<String> {
         let tokens = estimate_tokens_smart(content);
 
+        let cache = self.inner.index.lock().unwrap_or_else(|e| e.into_inner());
         let dir = self.blob_dir();
         if let Err(e) = create_private_dir(&dir) {
             tracing::warn!(
@@ -680,6 +681,7 @@ impl ToolResultStore {
             return None;
         }
 
+        drop(cache);
         let marker = Self::marker(&path, tokens, tool_name);
         crate::tools::result_processing::record_call_blob(
             self,
@@ -839,28 +841,45 @@ impl ToolResultStore {
             .any(|key| parent == root.join(cache_directory_name(key)))
     }
 
-    /// Lazily open (once) the FTS5 retrieval index in the shared `base_dir`.
-    /// Returns `None` if the index could not be opened — callers degrade to
-    /// no-ops. The DB is shared across sessions; the scoping happens in the
-    /// queries below, not in the file layout.
-    fn index(&self) -> Option<&ContentIndex> {
-        self.inner
-            .index
-            .get_or_init(|| {
-                let db_path = self.inner.base_dir.join(INDEX_DB_NAME);
-                match ContentIndex::open(&db_path) {
-                    Ok(idx) => Some(idx),
-                    Err(e) => {
-                        tracing::warn!(
-                            db = %db_path.display(),
-                            error = %e,
-                            "failed to open tool-result content index; ctx_search disabled"
-                        );
-                        None
-                    }
+    fn index(&self) -> MutexGuard<'_, Option<ContentIndex>> {
+        let mut guard = self.inner.index.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            self.reconcile_index(&mut guard);
+        }
+        guard
+    }
+
+    fn reconcile_index(&self, index: &mut Option<ContentIndex>) {
+        let opened = match index.take() {
+            Some(current) => Ok(current),
+            None => ContentIndex::open(&self.inner.base_dir.join(INDEX_DB_NAME)),
+        };
+        let checked = opened.and_then(|idx| {
+            idx.reconcile_tool_cache(|session, name, bytes, digest| {
+                use sha2::{Digest, Sha256};
+                if Path::new(name).file_name().and_then(|n| n.to_str()) != Some(name)
+                    || !name.ends_with(".txt")
+                {
+                    return false;
                 }
-            })
-            .as_ref()
+                let dir = self.blob_dir_for(session);
+                let path = dir.join(name);
+                if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
+                    || !std::fs::symlink_metadata(&path)
+                        .is_ok_and(|m| m.is_file() && m.len() == bytes)
+                {
+                    return false;
+                }
+                std::fs::read(path).is_ok_and(|body| hex::encode(Sha256::digest(body)) == digest)
+            })?;
+            Ok(idx)
+        });
+        match checked {
+            Ok(ready) => *index = Some(ready),
+            Err(error) => {
+                tracing::warn!(%error, "tool-result cache unavailable until reconciliation succeeds")
+            }
+        }
     }
 
     /// Index an offloaded tool output into the retrieval store so the model
@@ -873,7 +892,8 @@ impl ToolResultStore {
         tool_name: &str,
         content: &str,
     ) -> Option<IndexOutcome> {
-        let idx = self.index()?;
+        let index = self.index();
+        let idx = index.as_ref()?;
         // Label the rows `{tool_name}:{short_id}` rather than the bare call
         // id: a hit's `source` is surfaced to the model as "the tool call the
         // section came from", and a naked UUID says nothing about which tool
@@ -882,7 +902,15 @@ impl ToolResultStore {
         // chunk_no)` identity) instead of colliding with another call of the
         // same tool.
         let source = source_label(tool_name, tool_call_id);
-        match idx.index_text(&self.session, &source, tool_name, content) {
+        let name = blob_file_name(tool_call_id, tool_name);
+        // A stand-alone index is useful in this turn, but must not acquire
+        // a durable binding from a file written later under the same name.
+        let backing = self
+            .blob_dir()
+            .join(&name)
+            .is_file()
+            .then_some(name.as_str());
+        match idx.index_tool_text(&self.session, &source, tool_name, content, backing) {
             Ok(out) => Some(out),
             Err(e) => {
                 tracing::warn!(
@@ -925,7 +953,8 @@ impl ToolResultStore {
     /// first. Empty when nothing is indexed or the index is unavailable —
     /// never errors out to the caller.
     pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHit> {
-        let Some(idx) = self.index() else {
+        let index = self.index();
+        let Some(idx) = index.as_ref() else {
             return Vec::new();
         };
         let keys = self.read_scope_keys();
@@ -942,7 +971,8 @@ impl ToolResultStore {
     /// not flattened into an empty list here (unlike [`Self::search`], whose
     /// callers render no hits and a dead index the same way).
     pub fn search_source(&self, source: &str, query: &str, limit: usize) -> Option<Vec<SearchHit>> {
-        let idx = self.index()?;
+        let index = self.index();
+        let idx = index.as_ref()?;
         let keys = self.read_scope_keys();
         let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
         match idx.search_source(&key_refs, source, query, limit) {
@@ -958,7 +988,8 @@ impl ToolResultStore {
     /// plus earlier epochs of the same base key (see
     /// `Self::read_scope_keys`). `0` when the index is empty or unavailable.
     pub fn indexed_sections(&self) -> usize {
-        let Some(idx) = self.index() else {
+        let index = self.index();
+        let Some(idx) = index.as_ref() else {
             return 0;
         };
         let keys = self.read_scope_keys();
@@ -1051,6 +1082,7 @@ impl ToolResultStore {
     }
 
     fn purge_cache_for(&self, key: &str) {
+        let mut index = self.index();
         // 1. Remove this key's offloaded `.txt` blobs (the
         //    `read_file`-via-marker vector). Scoped by directory: each
         //    (base-key, epoch) wrote into its own `blob_dir_for(key)`.
@@ -1078,8 +1110,9 @@ impl ToolResultStore {
         // 2. Clear this key's FTS5 rows (the `ctx_search` vector). `index()`
         // opens it lazily, so this also catches an on-disk `index.db` left by
         // an earlier turn that was never reopened this run.
-        if let Some(idx) = self.index() {
-            if let Err(e) = idx.clear(key) {
+        if let Some(idx) = index.as_ref() {
+            if let Err(e) = idx.clear_tool_session(key) {
+                *index = None;
                 tracing::warn!(
                     session = %key,
                     error = %e,
@@ -1123,50 +1156,14 @@ impl ToolResultStore {
         }
     }
 
-    /// One-shot TTL GC pass over the **shared blob root**: remove per-session
-    /// dirs whose newest file is older than `cutoff`, then clear the removed
-    /// sessions' FTS index rows — so `ctx_search` cannot return hits whose
-    /// backing blobs are gone, and the index cannot grow without bound.
-    /// Returns the number of directories removed.
-    ///
-    /// Match full keys forward through the cache digest. Unowned legacy
-    /// directories expire here too, but their lossy names cannot authorize
-    /// clearing any session's index. Process-wide by design (the TTL is not a
-    /// per-session policy). This is the synchronous core of
-    /// [`spawn_periodic_sweeper`], exposed so test and admin bootstraps can
-    /// trigger deterministic GC.
+    /// Sweep temporary directories and reconcile both FTS tables even when
+    /// an earlier pass removed the files but failed to commit index cleanup.
+    /// Unowned legacy directories expire only through the global TTL.
     pub fn sweep_stale(&self, cutoff: Duration) -> usize {
-        let removed = sweep_stale_dirs_collect(&self.inner.base_dir, cutoff);
-        if removed.is_empty() {
-            return 0;
-        }
-        // Index-row GC for the sessions whose blob dirs just went away. The
-        // lazy open is fine here: a failure degrades to blob-only GC and the
-        // rows are retried on the next sweep.
-        if let Some(idx) = self.index() {
-            match idx.list_sessions() {
-                Ok(sessions) => {
-                    for session in sessions {
-                        if removed.contains(&cache_directory_name(&session)) {
-                            if let Err(e) = idx.clear(&session) {
-                                tracing::warn!(
-                                    session = %session,
-                                    error = %e,
-                                    "tool_result sweep: failed to clear index rows for removed session"
-                                );
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        error = %e,
-                        "tool_result sweep: failed to list indexed sessions"
-                    );
-                }
-            }
-        }
-        removed.len()
+        let mut index = self.inner.index.lock().unwrap_or_else(|e| e.into_inner());
+        let removed = sweep_stale_tool_result_dirs(&self.inner.base_dir, cutoff);
+        self.reconcile_index(&mut index);
+        removed
     }
 }
 
@@ -1379,27 +1376,20 @@ pub fn stabilize_persisted_ref(text: &str) -> std::borrow::Cow<'_, str> {
 /// so test bootstraps and tools (e.g. an admin `aleph` CLI) can trigger a
 /// one-shot dir GC pass without owning the background task.
 pub fn sweep_stale_tool_result_dirs(root: &Path, cutoff: Duration) -> usize {
-    sweep_stale_dirs_collect(root, cutoff).len()
-}
-
-/// Core of the sweep: removes stale per-session dirs under `root` and returns
-/// the *names* of the directories removed, so [`ToolResultStore::sweep_stale`]
-/// can clear the matching sessions' index rows.
-fn sweep_stale_dirs_collect(root: &Path, cutoff: Duration) -> Vec<String> {
     let entries = match std::fs::read_dir(root) {
         Ok(it) => it,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return 0,
         Err(e) => {
             tracing::warn!(
                 root = %root.display(),
                 error = %e,
                 "tool_result sweep: read_dir failed"
             );
-            return Vec::new();
+            return 0;
         }
     };
     let now = SystemTime::now();
-    let mut removed = Vec::new();
+    let mut removed = 0;
     for entry in entries.flatten() {
         let path = entry.path();
         // The store layout is one directory per session_id; ignore stray
@@ -1411,7 +1401,7 @@ fn sweep_stale_dirs_collect(root: &Path, cutoff: Duration) -> Vec<String> {
         }
         if dir_is_stale(&path, now, cutoff) {
             match std::fs::remove_dir_all(&path) {
-                Ok(()) => removed.push(entry.file_name().to_string_lossy().into_owned()),
+                Ok(()) => removed += 1,
                 Err(e) => {
                     tracing::warn!(
                         dir = %path.display(),
@@ -2824,6 +2814,129 @@ mod tests {
     // -------------------------------------------------------------------
 
     #[test]
+    fn raw_view_cache_expires_legacy_and_fileless_sources_across_reopen() {
+        let (_scratch, store, base) = test_store("raw_view_cache_expiry");
+        let root = Arc::new(store);
+        let left = "agent:a:cron:b_cron_c";
+        let right = "agent:a_cron_b:cron:c";
+        let a = ToolResultStore::for_session(&root, left);
+        let b = ToolResultStore::for_session(&root, right);
+        let old = base.join(sanitize_for_filename(left));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("same_bash.txt"), "legacyquartz").unwrap();
+        let source = source_label("bash", "same");
+        let check = |handle: &ToolResultStore, word: &str, present: bool| {
+            assert_eq!(!handle.search(word, 3).is_empty(), present);
+            assert_eq!(
+                !handle.search_source(&source, word, 3).unwrap().is_empty(),
+                present
+            );
+        };
+        // The pre-metadata schema can contain a matching name with an unrelated body.
+        b.persist("same", "bash", "currentquartz").unwrap();
+        {
+            let old_index = ContentIndex::open(&base.join(INDEX_DB_NAME)).unwrap();
+            old_index
+                .index_text(right, &source, "bash", "stalequartz")
+                .unwrap();
+            old_index
+                .index_text(left, &source, "bash", "legacyquartz")
+                .unwrap();
+        }
+        check(&b, "stalequartz", false);
+        check(&a, "legacyquartz", false);
+        a.index_output("same", "bash", "legacyquartz").unwrap();
+        assert!(!a.blob_dir().exists());
+        check(&a, "legacyquartz", true);
+        b.index_output("same", "bash", "currentquartz").unwrap();
+        check(&b, "currentquartz", true);
+        b.index_output("other", "bash", "unbackedquartz").unwrap();
+        assert!(!b.search("unbackedquartz", 3).is_empty());
+        touch_old(&old, 14 * 24 * 60 * 60);
+        assert_eq!(root.sweep_stale(DEFAULT_TOOL_RESULT_RETENTION), 1);
+        assert!(!old.exists());
+        assert!(b.search("unbackedquartz", 3).is_empty());
+        check(&a, "legacyquartz", false);
+        check(&b, "currentquartz", true);
+        a.index_output("same", "bash", "transientquartz").unwrap();
+        check(&a, "transientquartz", true);
+        // Reopen the durable DB without triggering StoreInner's teardown cleanup.
+        drop(root.inner.index.lock().unwrap().take());
+        check(&a, "transientquartz", false);
+        check(&b, "currentquartz", true);
+        b.persist("same", "bash", "changedquartz").unwrap();
+        assert_eq!(root.sweep_stale(DEFAULT_TOOL_RESULT_RETENTION), 0);
+        check(&b, "currentquartz", false);
+        b.index_output("same", "bash", "changedquartz").unwrap();
+        drop(root.inner.index.lock().unwrap().take());
+        check(&b, "changedquartz", true);
+        assert_eq!(b.indexed_sections(), 1);
+        // Failure between removing old chunks and inserting the new binding
+        // must leave the previous chunks and their binding in sync.
+        let db = rusqlite::Connection::open(base.join(INDEX_DB_NAME)).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fail_replace BEFORE INSERT ON tool_cache_sources_v1
+            BEGIN SELECT RAISE(ABORT,'injected replacement failure'); END;",
+        )
+        .unwrap();
+        assert!(b.index_output("same", "bash", "discardedquartz").is_none());
+        db.execute_batch("DROP TRIGGER fail_replace").unwrap();
+        drop(root.inner.index.lock().unwrap().take());
+        check(&b, "changedquartz", true);
+        check(&b, "discardedquartz", false);
+        b.invalidate_session_cache();
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM tool_cache_sources_v1", [], |row| row
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn raw_view_cache_retries_failed_gc_without_new_directory_removal() {
+        let (_scratch, store, base) = test_store("raw_view_cache_retry");
+        let root = Arc::new(store);
+        let a = ToolResultStore::for_session(&root, "agent:a:main");
+        a.persist("one", "bash", "expiredquartz").unwrap();
+        a.index_output("one", "bash", "expiredquartz").unwrap();
+        touch_old(&a.blob_dir(), 14 * 24 * 60 * 60);
+        let db = rusqlite::Connection::open(base.join(INDEX_DB_NAME)).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fail_gc BEFORE DELETE ON tool_cache_sources_v1
+            BEGIN SELECT RAISE(ABORT,'injected GC failure'); END;",
+        )
+        .unwrap();
+        assert_eq!(root.sweep_stale(DEFAULT_TOOL_RESULT_RETENTION), 1);
+        assert!(a.search("expiredquartz", 3).is_empty());
+        assert!(a
+            .search_source(&source_label("bash", "one"), "expiredquartz", 3)
+            .is_none());
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM chunks", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        db.execute_batch("DROP TRIGGER fail_gc").unwrap();
+        assert_eq!(root.sweep_stale(DEFAULT_TOOL_RESULT_RETENTION), 0);
+        assert_eq!(a.indexed_sections(), 0);
+        assert!(a
+            .search_source(&source_label("bash", "one"), "expiredquartz", 3)
+            .unwrap()
+            .is_empty());
+        for table in ["chunks", "chunks_tri", "tool_cache_sources_v1"] {
+            assert_eq!(
+                db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+    }
+
+    #[test]
     fn raw_view_cache_isolates_colliding_keys_and_unowned_legacy_directories() {
         let (_scratch, root, base) = test_store("raw_view_cache");
         let root = Arc::new(root);
@@ -2849,12 +2962,11 @@ mod tests {
         assert!(!a_path.exists());
         assert_eq!(b.read_call_blob(&b_path, "same").unwrap(), "right");
         assert_eq!(std::fs::read_to_string(&old).unwrap(), "unowned");
-        b.index_output("same", "bash", &"rightowner ".repeat(200))
-            .unwrap();
+        b.index_output("same", "bash", "right").unwrap();
         touch_old(&legacy, 14 * 24 * 60 * 60);
         let _ = root.sweep_stale(DEFAULT_TOOL_RESULT_RETENTION);
         assert!(!old.exists());
-        assert!(!b.search("rightowner", 5).is_empty());
+        assert!(!b.search("right", 5).is_empty());
         assert_eq!(b.read_call_blob(&b_path, "same").unwrap(), "right");
         let key = crate::routing::session_key::SessionKey::main("cache");
         let parent = ToolResultStore::for_session(&root, key.to_key_string());
