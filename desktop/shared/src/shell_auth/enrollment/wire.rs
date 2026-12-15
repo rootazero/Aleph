@@ -489,12 +489,15 @@ impl Wire {
         #[cfg(target_os = "macos")]
         let ready = if ready == REOPEN_AVAILABLE {
             self.send(&REOPEN_AVAILABLE, &|| false)?;
-            let ready = match receive() {
-                Err(IdentityError::EndpointUnverified) => return Ok(None),
+            match receive().and_then(|frame| verify().map(|()| frame)) {
+                Err(IdentityError::EndpointUnverified)
+                    if crate::shell_auth::identity::peer_eof(&self.stream)? =>
+                {
+                    self.check(&|| false)?;
+                    return Ok(None);
+                }
                 other => other?,
-            };
-            verify()?;
-            ready
+            }
         } else {
             ready
         };
@@ -934,6 +937,21 @@ mod tests {
                 .ok_or(IdentityError::EndpointUnverified)
         });
         assert!(matches!(rejected, Err(IdentityError::EndpointUnverified)));
+        let (host, mut core) = pair(Instant::now() + Duration::from_secs(1));
+        core.write_all(&[0, 2, WIRE_VERSION, 5]).unwrap();
+        core.write_all(&frame).unwrap();
+        let initial = std::cell::Cell::new(true);
+        let closed = host.menu_mode(|| {
+            if !initial.replace(false) {
+                core.shutdown(Shutdown::Write).unwrap();
+            }
+            crate::shell_auth::identity::check_socket(&host.stream)
+        });
+        assert!(matches!(closed, Ok(None)), "closed after a complete frame");
+        drop(host);
+        let mut bytes = Vec::new();
+        core.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, [0, 2, WIRE_VERSION, 5]);
         for count in 0..=frame.len() {
             let (host, mut core) = pair(Instant::now() + Duration::from_secs(1));
             core.write_all(&[0, 2, WIRE_VERSION, 5]).unwrap();

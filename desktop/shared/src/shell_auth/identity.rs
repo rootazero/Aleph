@@ -9,6 +9,10 @@ mod release;
 mod unix;
 #[cfg(unix)]
 pub(crate) use platform::launch_peer_pid;
+#[cfg(all(test, target_os = "macos"))]
+pub(super) use unix::check_socket;
+#[cfg(target_os = "macos")]
+pub(super) use unix::peer_eof;
 #[cfg(target_os = "windows")]
 mod windows;
 
