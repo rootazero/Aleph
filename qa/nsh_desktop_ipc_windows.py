@@ -16,7 +16,7 @@ import tempfile
 import time
 import uuid
 
-from nsh_desktop_ipc_smoke import check_pipe_child, sha256
+from nsh_desktop_ipc_smoke import check_pipe_child, check_pipe_pid, check_windows_image, sha256
 from memory_lifecycle.windows_console import (
     deliver_control_event,
     prepare_console_parent,
@@ -279,6 +279,10 @@ def pipe_connection(pipe, timeout=5, *, child=None, expected=None, connect_timeo
     peek.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,
                      ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
     peek.restype = wintypes.BOOL
+    # Hash the retained process before opening a pipe with a five-second hello budget.
+    if expected is not None:
+        require(child.poll() is None, 'IPC child has exited')
+        check_windows_image(kernel, child, expected)
     open_pipe = pipe_opener(kernel)
     deadline = time.monotonic() + (timeout if connect_timeout is None else connect_timeout)
     while True:
@@ -293,7 +297,7 @@ def pipe_connection(pipe, timeout=5, *, child=None, expected=None, connect_timeo
             time.sleep(.01)
     with os.fdopen(msvcrt.open_osfhandle(handle, os.O_BINARY), 'r+b', buffering=0) as stream:
         if expected is not None:
-            check_pipe_child(kernel, handle, child, expected, server=True)
+            check_pipe_pid(kernel, handle, child, server=True)
 
         def read_exact(size):
             deadline = time.monotonic() + timeout

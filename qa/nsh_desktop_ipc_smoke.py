@@ -80,7 +80,11 @@ def fixture_port():
 
 
 def check_pipe_child(kernel, handle, child, expected, *, server):
-    """Compare a native pipe peer with the Windows child retained by this fixture."""
+    check_pipe_pid(kernel, handle, child, server=server)
+    check_windows_image(kernel, child, expected)
+
+
+def check_pipe_pid(kernel, handle, child, *, server):
     import ctypes
     from ctypes import wintypes
     require(child.poll() is None, 'IPC child has exited')
@@ -90,6 +94,12 @@ def check_pipe_child(kernel, handle, child, expected, *, server):
     pid = wintypes.ULONG()
     require(identify(handle, ctypes.byref(pid)), 'missing pipe peer PID')
     require(pid.value == child.pid, 'unexpected peer PID')
+    require(child.poll() is None, 'peer exited during measurement')
+
+
+def check_windows_image(kernel, child, expected):
+    import ctypes
+    from ctypes import wintypes
     query = kernel.QueryFullProcessImageNameW
     query.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
     query.restype = wintypes.BOOL
