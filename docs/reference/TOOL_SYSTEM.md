@@ -406,13 +406,15 @@ Three things about this pair are load-bearing:
 
 | Tool | Description | Args |
 |------|-------------|------|
-| `bash` | Run the platform shell / 执行平台 Shell | `cmd`, `timeout?`, `background?`, `yield_ms?`; or `process_action`, `process_id?`, `cursor?` |
+| `bash` | Run the platform shell / 执行平台 Shell | `cmd`, `timeout?`, `background?`, `yield_ms?`; or `process_action`, `process_id?`, `cursor?`, `yield_ms?` (read only) |
 | `code_exec` | Execute code snippet | `language`, `code` |
 | `python_exec` | Run Python | `code`, `requirements?` |
 
 `bash` 和 `code_exec` 通过 Core 的 Sandbox 准入及策略校验。获准执行时启动或复用已安装的原生 Provider，禁用时返回拒绝。/ Core applies Sandbox admission and policy to `bash` and `code_exec`. Admitted execution starts or reuses the installed native provider. A disabled Sandbox returns a denial. [Sandbox Provider 生命周期 / Sandbox provider lifecycle](SANDBOX.md#provider-lifecycle--provider-生命周期)
 
-Plain `bash` waits for completion (default 60 s, ceiling 170 s). `background: true` starts a managed job with a 3600 s default and a 14400 s ceiling. `yield_ms` (1–10000) limits only the first wait: return the final result if it settles in time, otherwise return a `process_id`. Setting `yield_ms` alone does not opt into the longer background execution budget. Owned worktrees do not support either detached form.
+Plain `bash` waits for completion (default 60 s, ceiling 170 s). `background: true` starts a managed job with a 3600 s default and a 14400 s ceiling. On launch, `yield_ms` (1–10000) limits the first wait. It returns the final result if the job settles in time, or a `process_id` otherwise. Setting `yield_ms` alone does not opt into the longer background execution budget. Owned worktrees do not support either detached form.
+
+增量读取默认立即返回。`read` 携带 `yield_ms`（1–10000 毫秒）时，如果游标处没有输出、丢失、隐藏或待处理信息，就等待新输出、作业结束或窗口到期。超时不会取消作业。 / `read` returns immediately by default. With `yield_ms` (1–10000 ms), an empty read waits for output, settlement or the deadline. Loss, withheld ranges and pending data return immediately. Expiry leaves the job running.
 
 后续调用复用 `bash`：`list` 查作业，`poll` 看状态或滚动尾巴，`wait` 等完成（默认 60 秒，上限 170 秒），`kill` 请求取消；`read` 在同一会话内用 `next_cursor` 增量读取 stdout/stderr。游标只在本次 daemon 生命周期和原进程有效，终态保留同一滚动窗口直到淘汰。`read` 按源字节报告流各自的 `lost`（已滚出）、`withheld`（不能安全展示）和 `pending`（等待完整行）。保留窗口不是完整 transcript；终态 `poll`/`wait` 仍返回原有最终结果。详见 [Shell 生命周期](PROCESS_MANAGEMENT.md#agent-shell-子进程-agent-shell-children)。
 
