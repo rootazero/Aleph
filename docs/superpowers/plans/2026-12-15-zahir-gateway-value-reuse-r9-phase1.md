@@ -59,7 +59,7 @@ umask 077
 
 每项测试使用 `unittest.TestCase`。断言片段中 `self` 为测试实例，测试输入由同模块测试内构造，不依赖实验目录。Each test group must first run against the prior implementation and fail for the intended reason. A missing new public entry is a valid first red. Then demonstrate the negative case reaches the intended check, including mutations on otherwise valid inputs. Record command, stdout, stderr, exit, count, source and hashes in R. Zero discovered cases fail. Stage and commit only the named files, even when other paths are staged.
 
-### T1. 原始记录可信性 / Authenticate the input to replay
+### Task 1: 原始记录可信性 / Authenticate the input to replay
 
 **Files:** `records9.py`, `test_records9.py`. Avoid shadowing round eight’s `records` module. **Interfaces:** `read_run(root: Path) -> dict`, `check_frame(frame: dict, run: dict) -> None`. Invalid evidence raises `ValueError` with a stable field name. Output keys `manifest, schedule, frames, resources, inventory, config` are the sole input to T3.
 
@@ -69,7 +69,7 @@ umask 077
 - [ ] 绿灯 / Green. Repeat the red command. Require all mutations rejected, valid input replayed, nonzero tests and exit 0.
 - [ ] 提交 / Commit. `git add -- "$Q/records9.py" "$Q/test_records9.py" && git commit -m 'test(zahir): validate revision nine raw evidence' -- "$Q/records9.py" "$Q/test_records9.py"`.
 
-### T2. 可控服务与开放到达 / Stock fixture and open-loop arrivals
+### Task 2: 可控服务与开放到达 / Stock fixture and open-loop arrivals
 
 **Files:** `service.py`, `test_service.py`. **Interfaces:** `schedule(epoch_ns: int, t_ns: int, rounds: int, mode: str) -> list[dict]`, `async capture(spec: dict, out: Path) -> None`. Capture writes T1 files. Spec keys `phase, condition, pair, label, attempt, mode, server, fixture, schedule, seed`. Use separate schedule IDs for T estimation and controls.
 
@@ -81,7 +81,7 @@ umask 077
 - [ ] 绿灯 / Green. Repeat T2 tests. Confirm every reader sees every offset 40 times in measured rounds, all 1,200 slots retained, and tied timestamps impose no extra order.
 - [ ] 提交 / Commit. `git add -- "$Q/service.py" "$Q/test_service.py" && git commit -m 'test(zahir): capture four authorized sockets on a frozen clock' -- "$Q/service.py" "$Q/test_service.py"`.
 
-### T3. 真实版本账本 / Prove effective commits
+### Task 3: 真实版本账本 / Prove effective commits
 
 **Files:** `ledger.py`, `test_ledger.py`. **Interfaces:** consumes T1 `read_run`. `build_ledger(run: dict) -> dict` returns `anchor, operations, batches, reads, edges, unknown, contradictions`. A batch includes actual commit ordinal, request identity, evidence refs, ordered row vector and digest. Preserve unresolved alternatives for T4.
 
@@ -92,7 +92,7 @@ umask 077
 - [ ] 绿灯 / Green. Repeat the T3 command. Require a distinct cause for ambiguous gap, no advancement, mixed rows, collision and wrong authorization generation.
 - [ ] 提交 / Commit. `git add -- "$Q/ledger.py" "$Q/test_ledger.py" && git commit -m 'test(zahir): derive effective Search commits from same-run evidence' -- "$Q/ledger.py" "$Q/test_ledger.py"`.
 
-### T4. 独立穷举与全局判定 / Whole-history validation
+### Task 4: 独立穷举与全局判定 / Whole-history validation
 
 **Files:** `history.py`, `test_history.py`. **Interfaces:** `judge(ledger: dict) -> dict` returns `verdict, witness, conflicts, assignments, strata`. Verdict strings `unique`, `unknown`, `violation`. `oracle(case: dict) -> dict` lives only in the test module. Assignments key by run, socket and read ID.
 
@@ -104,7 +104,7 @@ umask 077
 - [ ] 绿灯 / Green. Repeat T4 tests. Require exact oracle agreement, no missing cases and no guessed verdict on budget exhaustion.
 - [ ] 提交 / Commit. `git add -- "$Q/history.py" "$Q/test_history.py" && git commit -m 'test(zahir): prove history verdicts against an exhaustive oracle' -- "$Q/history.py" "$Q/test_history.py"`.
 
-### T5. 冻结构成与 A/A 统计 / Lock distributions and noise gates
+### Task 5: 冻结构成与 A/A 统计 / Lock distributions and noise gates
 
 **Files:** `statistics9.py`, `test_statistics9.py`. **Interfaces:** `freeze(pilots: list[dict]) -> dict` for one condition, `quantile(rows: list[tuple[int,int]], weights: dict[int,Fraction] | None, q: Fraction) -> int` for (k, ns), `calibrate(pairs: list[tuple[dict,dict]], weights: dict, indices: list[list[int]]) -> dict`. Input arms combine T1 timings and unique T4 assignments. Output includes `eligible, reasons, endpoints, support, arrival, noise`.
 
@@ -116,7 +116,7 @@ umask 077
 - [ ] 绿灯 / Green. Repeat T5 tests. Check exact inclusive boundaries and deterministic bytes in two fresh interpreters.
 - [ ] 提交 / Commit. `git add -- "$Q/statistics9.py" "$Q/test_statistics9.py" && git commit -m 'test(zahir): enforce support and paired stock stability' -- "$Q/statistics9.py" "$Q/test_statistics9.py"`.
 
-### T6. 阶段和停止控制 / Enforce stage transitions
+### Task 6: 阶段和停止控制 / Enforce stage transitions
 
 **Files:** `campaign.py`, `test_campaign.py`. **Interfaces:** `advance(root: Path, stage: str, lab: Path, server: Path, fixture: Path) -> int` calls T2→T1→T3→T4→T5. CLI `campaign.py STAGE --root R --lab B --server FILE --fixture DIR`. Exit 0 passes the named stage, 2 records an evidence stop, 1 records a correctness or infrastructure failure. No E command.
 
@@ -127,7 +127,7 @@ umask 077
 - [ ] 绿灯 / Green. Repeat T6 tests. Require exact stage order, correct retry units and a stopped run that replays without pretending to be complete.
 - [ ] 提交 / Commit. `git add -- "$Q/campaign.py" "$Q/test_campaign.py" && git commit -m 'test(zahir): isolate stock cohorts and preserve blocked runs' -- "$Q/campaign.py" "$Q/test_campaign.py"`.
 
-### T7. 可迁移回放 / Portable replay before sampling
+### Task 7: 可迁移回放 / Portable replay before sampling
 
 **Files:** `replay.py`, `test_replay.py`, `check.sh`. **Interfaces:** `replay(root: Path, out: Path) -> None` recomputes T1–T6 without server access. `historical(archive: Path, out: Path) -> None` uses the sealed 423 frames and original clocks. CLI `replay.py --root R --out NEW` or `--historical ARCHIVE --out NEW`. `sh check.sh` runs tests with `PY`, rejects zero tests and requires the named negative cases.
 
@@ -137,7 +137,7 @@ umask 077
 - [ ] 绿灯 / Green. `PY="$PY" sh "$Q/check.sh"` must exercise every T1–T7 case. Recompute from a separate checkout or relocated tracked source export twice and require byte-identical tables via `diff -qr`. Run `"$PY" -B "$Q/replay.py" --historical "$W/../zahir-gateway-response-lab/baseline/aaL-4-0-A" --out "$R/development/legacy21"` and check the three unknown verdicts. Run the task's section 10 legacy commands in fresh output roots with all six original manifest digests verified. Require zero historical table differences, including negative tables.
 - [ ] 提交 / Commit. `git add -- "$Q/replay.py" "$Q/test_replay.py" "$Q/check.sh" && git commit -m 'test(zahir): replay stock evidence outside its original worktree' -- "$Q/replay.py" "$Q/test_replay.py" "$Q/check.sh"`.
 
-### T8. 先证明条件，再冻结试点 / Establish conditions and freeze the pilot
+### Task 8: 先证明条件，再冻结试点 / Establish conditions and freeze the pilot
 
 **Files:** `R/register/`, `R/controls/`, `R/pilot/`, `R/freeze/`. **Interfaces:** T6 CLI. Run stages separately. Inspect each receipt before the next. Resolve the private signed fixture and binary from the approved inventory launch record. Verify fixture manifest, codesign, actual executable bytes and source hash before use. Never silently substitute a rebuilt binary.
 
@@ -154,7 +154,7 @@ run_stock_stage() {
 - [ ] 执行 `run_stock_stage pilot`。Use a fresh T-estimation process per condition, five warm-up writes and median of 30 actual full writes, even median by mean of middle two. Save both T values, integer schedules and hashes. Then four different processes in P0,P1,P1,P0 order, each 5+400 rounds. Require every measured read and warm-up assignment proven, all post-drain anchors and all 2,400 measured reads per condition. No observation requests in the timed region. Report coverage and lag before looking at paired noise.
 - [ ] 执行 `run_stock_stage freeze`。Write `R/freeze/protocol.json` and `SHA256SUMS` covering per-condition timing, weights, support, exact phase order, retry policy, pinned executable, Python and seed. Recompute eligibility from raw data in a fresh process with T7. A failed pilot ends sampling. Missing layers never lead to post hoc binning or a different schedule.
 
-### T9. 正式原版配对及分流 / Calibrate stock pairs and branch
+### Task 9: 正式原版配对及分流 / Calibrate stock pairs and branch
 
 **Files:** `R/aa/`, `R/tables/`, `R/decision.json`. **Interfaces:** T6 `aa` writes decisions and expected tables, T7 independently reconstructs them.
 
@@ -162,7 +162,7 @@ run_stock_stage() {
 - [ ] 执行 `"$PY" -B "$Q/replay.py" --root "$R" --out "$B/replay-phase1-01"`，再运行 `diff -qr "$R/tables" "$B/replay-phase1-01"`。Require exact tables including stops. Inspect all 12 condition × tail × composition cells, both halves, 200/400 consistency, paired lag, common support, clock skew, resource pressure and all k. A failure in any cell keeps A. Report any missing stage as unexecuted.
 - [ ] 全部通过时，仅提交冻结噪声、反证和最小 E 设计供两路只读复审。Request separate approval of E and final service criteria, then write and confirm phase two before any candidate code. Never use this plan to implement E, run a candidate screen, estimate second noise or infer E/A. On any stop proceed to T10 with A. If phase two is authorized, carry T10 into its final verification.
 
-### T10. 原版回归、终审和交付 / Stock regression, review and delivery
+### Task 10: 原版回归、终审和交付 / Stock regression, review and delivery
 
 **Files:** `R/regression/`, `R/qa/`, `R/reviews/`, `R/SHA256SUMS`. On the A-only branch create `docs/superpowers/runs/2026-12-15-zahir-gateway-value-reuse-r9.md` using the actual delivery date if later, update `docs/reference/ARCHITECTURE.md` and `docs/reference/FEATURE_LOCATOR.md`. **Interfaces:** T7 replay and the task's sections 3, 4, 6–8, including the linked round-seven and round-eight acceptance lists.
 
