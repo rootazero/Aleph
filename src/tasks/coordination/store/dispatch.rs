@@ -60,11 +60,13 @@ impl SqliteCoordTaskStore {
         let mut runs = tx
             .prepare_cached(
                 "SELECT root, run_id, principal, scope, snapshot
-            FROM coord_workflow_runs AS r WHERE root IS NOT NULL AND principal IS NOT NULL
-            AND scope IS NOT NULL AND revision IS NOT NULL AND message_id IS NOT NULL
-            AND awaiting_loop = 0 AND snapshot IS NOT NULL AND EXISTS (SELECT 1 FROM coord_tasks t
-                WHERE t.scope_root = r.root AND t.scope_run = r.run_id AND t.team_id IS NULL
-                AND t.status IN ('pending', 'in_progress'))",
+                 FROM coord_workflow_runs AS r JOIN (
+                    SELECT DISTINCT scope_run, scope_root FROM coord_tasks INDEXED BY idx_workflow_ready
+                    WHERE team_id IS NULL AND scope_run IS NOT NULL AND status IN ('pending', 'in_progress')
+                 ) d ON r.run_id = d.scope_run AND r.root = d.scope_root
+                 WHERE root IS NOT NULL AND principal IS NOT NULL AND scope IS NOT NULL
+                   AND revision IS NOT NULL AND message_id IS NOT NULL
+                   AND awaiting_loop = 0 AND snapshot IS NOT NULL",
             )
             .map_err(db_err)?;
         let mut ids = tx

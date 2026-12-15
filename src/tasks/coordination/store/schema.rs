@@ -351,6 +351,8 @@ fn migrate_scope(conn: &Connection) -> crate::error::Result<()> {
             ON coord_tasks(scope_root, scope_run, scope_step) WHERE scope_run IS NOT NULL;
          CREATE INDEX IF NOT EXISTS idx_coord_task_session
             ON coord_tasks(scope_root, scope_run, status) WHERE scope_root IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS idx_workflow_ready ON coord_tasks(scope_run, scope_root)
+            WHERE team_id IS NULL AND scope_run IS NOT NULL AND status IN ('pending', 'in_progress');
          CREATE TRIGGER IF NOT EXISTS coord_task_scope_immutable
             BEFORE UPDATE OF team_id, scope_root, scope_run, scope_step ON coord_tasks
             WHEN OLD.team_id IS NOT NEW.team_id OR OLD.scope_root IS NOT NEW.scope_root
