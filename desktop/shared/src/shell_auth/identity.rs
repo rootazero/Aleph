@@ -301,7 +301,7 @@ impl InstallationKey<'_> {
             challenge,
         )?;
         #[cfg(target_os = "macos")]
-        let signature = self.key.sign(&message, deadline, || {
+        let signature = self.key.sign(challenge, &message, deadline, || {
             !self.peer.retired.is_cancelled() && self.peer.endpoint.connected()
         })?;
         #[cfg(target_os = "windows")]
