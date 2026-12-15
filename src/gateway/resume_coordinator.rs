@@ -2058,16 +2058,29 @@ impl ResumeCoordinator {
             report.unsnapshotted += 1;
         }
 
-        let Some(reduction) = self
-            .replay_dangling_calls(
-                session_id,
-                reduction,
-                ReplayRunContext::Production(&plan),
-                report,
-            )
-            .await
-        else {
-            return;
+        // A study owns its pending calls and requires an explicit continuation.
+        // Repair the transcript, but never replay a tool or create a new study.
+        use crate::config::types::policies::{SessionMode, MODE_SESSION_KEY};
+        let research = plan
+            .knobs
+            .get(MODE_SESSION_KEY)
+            .and_then(|id| SessionMode::from_id(id))
+            == Some(SessionMode::Research);
+        let reduction = if research {
+            reduction
+        } else {
+            let Some(repaired) = self
+                .replay_dangling_calls(
+                    session_id,
+                    reduction,
+                    ReplayRunContext::Production(&plan),
+                    report,
+                )
+                .await
+            else {
+                return;
+            };
+            repaired
         };
 
         // Crash-boundary repair — append a synthetic ToolError for every
@@ -2109,6 +2122,18 @@ impl ResumeCoordinator {
                 ));
                 return;
             }
+        }
+
+        if research {
+            self.abandon(
+                session_id,
+                Abandoned::InterruptedRun,
+                reduction.open_run.as_ref().map(|run| run.run_id.as_str()),
+                "the interrupted study requires explicit resumption in Research",
+            )
+            .await;
+            report.abandoned += 1;
+            return;
         }
 
         // §5.1: stamp the intent BEFORE the retrigger. The stamp is what the
