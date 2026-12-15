@@ -10,14 +10,13 @@
 # also AlephBridge, which aleph-server looks for beside itself), and the
 # release archive <dir>/Aleph-<version>-<os>-<arch>.{tar.gz|zip}. On macOS
 # the helpers and then the app are signed again (ad hoc by default, or
-# --developer-id <certificate SHA-1> for Developer ID), keeping the app's
-# entitlements; without that the bundle no longer verifies and the updater
-# refuses to install it. `--server` and `--bridge` use prebuilt binaries
+# --developer-id <certificate SHA-1> --provision-profile <path> for Developer ID).
+# Only the signed app receives its private keychain entitlement. `--server` and `--bridge` use prebuilt binaries
 # instead of building them. A prebuilt server requires all matching providers.
 set -euo pipefail
 
 usage() {
-    echo "usage: $0 --target <macos|windows|linux> --out <dir> [--server <path> --provider <path> --computer-use-provider <path> --webhook-provider <path> --graph-provider <path> --a2a-provider <path> --feishu-provider <path> --browser-provider <path> --skills-provider <path> --subagents-provider <path> --sandbox-provider <path> --voice-provider <path> --mcp-provider <path>] [--bridge <path>] [--native-panel] [--developer-id <certificate SHA-1>]" >&2
+    echo "usage: $0 --target <macos|windows|linux> --out <dir> [--server <path> --provider <path> --computer-use-provider <path> --webhook-provider <path> --graph-provider <path> --a2a-provider <path> --feishu-provider <path> --browser-provider <path> --skills-provider <path> --subagents-provider <path> --sandbox-provider <path> --voice-provider <path> --mcp-provider <path>] [--bridge <path>] [--native-panel] [--developer-id <certificate SHA-1> --provision-profile <path>]" >&2
     exit 2
 }
 
@@ -44,6 +43,7 @@ mcp_provider=""
 bridge=""
 native_panel=false
 developer_id=""
+profile=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --target) target="${2:-}"; shift 2 || usage ;;
@@ -63,6 +63,9 @@ while [ $# -gt 0 ]; do
         --computer-use-provider) computer_use_provider="${2:-}"; shift 2 || usage ;;
         --bridge) bridge="${2:-}"; shift 2 || usage ;;
         --native-panel) native_panel=true; shift ;;
+        --provision-profile)
+            [[ -z "$profile" && -n "${2:-}" ]] || fail 'expected one Developer ID Application profile'
+            profile="$2"; shift 2 ;;
         --developer-id)
             [[ -z "$developer_id" && "${2:-}" =~ ^[0-9A-Fa-f]{40}$ ]] || fail 'expected one Developer ID Application certificate SHA-1'
             developer_id="$2"; shift 2 ;;
@@ -74,9 +77,10 @@ case "$target" in
     *) usage ;;
 esac
 [ -n "$out" ] || usage
-if [[ -n "$developer_id" ]]; then
+if [[ -n "$developer_id" || -n "$profile" ]]; then
+    [[ -n "$developer_id" && -f "$profile" ]] || fail 'Developer ID Application signing requires a certificate and provisioning profile'
     [[ "$target" == macos && "$(uname -s)" == Darwin ]] || fail 'Developer ID Application requires a macOS build'
-    security find-identity -v -p codesigning |
+    /usr/bin/security find-identity -v -p codesigning |
         awk -v id="$developer_id" 'toupper($2) == toupper(id) && /"Developer ID Application: / { n++ } END { exit n != 1 }' ||
         fail 'expected one valid Developer ID Application identity'
 fi
@@ -309,7 +313,9 @@ case "$target" in
         done
         codesign --verify --strict "$provider_dir/aleph-providers/computer-use/$version/AlephBridge"
         if [[ -n "$developer_id" ]]; then
-            sign_macos "$app" --preserve-metadata=entitlements
+            install -m 644 "$profile" "$app/Contents/embedded.provisionprofile"
+            python3 -B "$root/scripts/nsh_macos_profile.py" "$app" "$developer_id" "$work/app.plist"
+            sign_macos "$app" --entitlements "$work/app.plist"
         else
             sign_macos "$app" --preserve-metadata=entitlements,requirements,flags,runtime
         fi

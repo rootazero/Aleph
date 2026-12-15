@@ -297,6 +297,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python3 -B -m unittest scripts.tests.test_nsh_package.DeveloperIdPackaging
           cargo test --locked -p aleph-desktop --lib -- shell_auth platform::enrollment_tests | tee "$RUNNER_TEMP/mac-desktop.log"
           python3 qa/sandbox/replay_shell_gates.py --mac-core "$RUNNER_TEMP/core.log" --mac-desktop "$RUNNER_TEMP/mac-desktop.log"
 
