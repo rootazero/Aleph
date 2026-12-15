@@ -16,10 +16,15 @@ from uuid import uuid4
 
 import websockets
 from auto_mode_dual import send_turn
-from auto_mode_gateway import desktop_rpc, fixture_port, install, start_desktop, write_config
-from gateway_network_access import boot, native_endpoint
+from auto_mode_gateway import (
+    desktop_rpc,
+    fixture_port,
+    install,
+    start_desktop,
+    write_config,
+)
 from chat_session_activity import finished
-from gateway_network_access import SET, Rpc, assert_state, edit
+from gateway_network_access import SET, Rpc, assert_state, boot, edit, native_endpoint
 from gateway_network_live import wait_state
 
 TEMPLATE = 'qa-probe'

@@ -3,9 +3,9 @@ import asyncio
 import io
 import json
 import os
-import time
 import sqlite3
 import tempfile
+import time
 import tomllib
 import unittest
 from contextlib import closing, nullcontext
@@ -290,7 +290,7 @@ wait
             self.assertIsNone(model.tool_turn([turns[first], turns[second]], {'workflow'}))
 
     def test_member_transcript_must_belong_to_registered_member(self):
-        from workflow_dual import check_member_memory, MEMBER, TEAM_MARKER, TEAM_REPLY
+        from workflow_dual import MEMBER, TEAM_MARKER, TEAM_REPLY, check_member_memory
         session = f'agent:{MEMBER}:team_chat:team'
         with tempfile.TemporaryDirectory() as root:
             home = Path(root)
