@@ -48,6 +48,49 @@ class Capture(unittest.IsolatedAsyncioTestCase):
         r["resources"] = [dict(priority=1, started="now", raw="now server")] * 4
         self.assertRaises(ValueError, check_samples, r)
 
+    def test_service_priority_incident(self):
+        r = self.run_data()
+        r["resources"] = [
+            dict(priority=1, started="now", raw="now 1 12 0:00.01 server")
+            for _ in range(4)
+        ]
+        r["manifest"]["spec"] = {"stage": "aa"}
+        self.assertEqual(check_samples(r), ["priority"])
+        r["resources"][0]["priority"] = 0
+        self.assertRaises(ValueError, check_samples, r)
+
+    def test_control_sequence(self):
+        from capture10 import check_controls
+        from service import message
+
+        frames = []
+        for i in range(2):
+            f = dict(
+                id=30001 + i,
+                method="connect",
+                params=dict(client="z9", version="1"),
+                start=3 * i,
+                returned=3 * i + 1,
+                end=3 * i + 2,
+            )
+            f["request"] = message(f)
+            f["raw"] = json.dumps(dict(jsonrpc="2.0", id=f["id"], result={}))
+            frames.append(f)
+        check_controls(frames, 0, 5)
+        for key, value in [
+            ("start", 1),
+            ("returned", 6),
+            ("raw", frames[0]["raw"]),
+            ("request", frames[0]["request"]),
+        ]:
+            self.assertRaises(
+                ValueError,
+                check_controls,
+                [frames[0], dict(frames[1], **{key: value})],
+                0,
+                5,
+            )
+
     async def test_invalid_send(self):
         for mode in ("send", "swap", "timeout"):
 

@@ -10,7 +10,10 @@ def interval(values, indices):
     rep = sorted(sorted(values[i] for i in row)[2] for row in indices)
     loo = [median(values[:i] + values[i + 1 :]) for i in range(5)]
     return dict(
-        median=ranked[2], loo=[min(loo), max(loo)], bootstrap=[rep[249], rep[9749]]
+        median=ranked[2],
+        leave_one_out=loo,
+        loo=[min(loo), max(loo)],
+        bootstrap=[rep[249], rep[9749]],
     )
 
 

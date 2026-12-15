@@ -24,6 +24,9 @@ class Selection(unittest.TestCase):
         self.assertEqual(f["winner"], 0)
         self.assertEqual(f["weights"][128][0], F(1, 2))
         self.assertEqual(validate(f, good)["status"], "pass")
+        self.assertEqual(validate(f, good)["score_delta"], 0)
+        self.assertIsNone(validate(f, good[:2])["score_delta"])
+        self.assertLess(validate(f, drift)["score_delta"], 0)
         self.assertEqual(validate(f, drift)["status"], "stop")
         self.assertEqual(select(empty_eligible)["status"], "stop")
         good[0]["reads"][0]["k"] = 1

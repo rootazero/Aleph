@@ -284,8 +284,14 @@ def read(root: Path, spec) -> dict:
         and env["RUST_MIN_STACK"] == "268435456",
         "launch",
     )
-    check_samples(run)
-    inventory(run["inventory"], spec["condition"])
+    run["service_incidents"] = check_samples(run)
+    data = run["inventory"]
+    check_controls(
+        data["roles"] + data["prewrite"] + data["before"] + data["after"],
+        resources[0]["ts"],
+        last,
+    )
+    inventory(data, spec["condition"])
     run["authority"] = authority(run)
     local = set()
     for f in run["inventory"]["roles"]:
@@ -305,18 +311,50 @@ def read(root: Path, spec) -> dict:
     return run
 
 
+def check_controls(frames, first, last):
+    for k, f in enumerate(frames, 30001):
+        response = parse(f["raw"])
+        require(
+            type(f["id"]) is int
+            and f["id"] == k
+            and f["request"] == message(f)
+            and type(response["id"]) is int
+            and response["id"] == k
+            and response["jsonrpc"] == "2.0"
+            and "result" in response
+            and "error" not in response,
+            "control correlation",
+        )
+        require(
+            first <= f["start"] <= f["returned"] <= f["end"] <= last
+            and f["end"] - f["start"] <= 20_000_000_000,
+            "control timeline",
+        )
+        first = f["end"]
+
+
 def check_samples(run):
     i = run["manifest"]["identity"]
     require(
         len(run["resources"]) >= 4 and type(i["pid"]) is int and i["pid"] > 0, "samples"
     )
+    changed = False
     for s in run["resources"]:
+        fields = s["raw"].split(maxsplit=len(i["started"].split()) + 3)
         require(
-            s["started"] == i["started"]
-            and s["priority"] == 0
-            and s["raw"].endswith(run["launch"]["args"][0]),
+            len(fields) >= 5
+            and " ".join(fields[:-4]) == s["started"] == i["started"]
+            and type(s["priority"]) is int
+            and fields[-4] == str(s["priority"])
+            and fields[-1] == run["launch"]["args"][0],
             "server identity",
         )
+        changed |= s["priority"] != 0
+    require(
+        not changed or run["manifest"].get("spec", {}).get("stage") == "aa",
+        "service priority",
+    )
+    return ["priority"] if changed else []
 
 
 def authority(run):

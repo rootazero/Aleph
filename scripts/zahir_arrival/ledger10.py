@@ -179,6 +179,7 @@ def analyze(root, spec):
             writes.append(entry)
     return dict(
         **spec,
+        service_incidents=r["service_incidents"],
         identity=m["identity"],
         digest=file_hash(root / "frames.jsonl.gz"),
         reads=reads,
