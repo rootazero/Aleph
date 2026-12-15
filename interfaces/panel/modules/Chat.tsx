@@ -1800,6 +1800,7 @@ export function Chat(props: {
   const desktop = () => props.desktop !== undefined && horizontalSizeClass() !== "compact";
   const wideComposer = () => horizontalSizeClass() !== "compact" && (props.desktop !== undefined || platform.os === "web");
   const enlargedCompact = () => !wideComposer() && props.fontFactor() > 1;
+  const stackedComposer = () => enlargedCompact() || horizontalSizeClass() === "compact";
   const showCommands = () => desktop() && !fullscreen() && !sending() && !directory.busy()
     && draft().trimStart().startsWith("/") && !isAppearanceCommand(draft())
     && parseDirectoryCommand(draft()) === null && draft() !== dismissedCommandDraft();
@@ -2449,7 +2450,7 @@ export function Chat(props: {
           </View>
         </If>
         <If when={!fullscreen()}>
-          <Scroll class={!wideComposer() && (plan() || directory.correction()) ? "max-h-16 shrink-0" : "shrink-0"} scrollbar>
+          <Scroll class={wideComposer() ? "shrink-0" : plan() || directory.correction() ? "max-h-16 shrink-0" : "max-h-48 shrink-0"} scrollbar>
             <View class="gap-2">
               <Questionnaire state={clarification} fontFactor={props.fontFactor} />
               <If when={visibleWorkspace() !== "approvals" && historyReady() && !waitingForAdmission() && sessionKey()}>
@@ -2525,9 +2526,9 @@ export function Chat(props: {
         </If>
         {/* Keep the composer mounted across card and compact layouts so focus and composition survive resizing. */}
         <View class={fullscreen() ? "hidden" : wideComposer()
-          ? `${panelCard()} gap-1.5 px-3 py-2` : enlargedCompact() ? "gap-1" : "flex-row items-end gap-2"}>
-          <If when={!wideComposer() && !enlargedCompact()}>{companion}</If>
-          <If when={!wideComposer() && !enlargedCompact()}>{attach}</If>
+          ? `${panelCard()} gap-1.5 px-3 py-2` : stackedComposer() ? "gap-1" : "flex-row items-end gap-2"}>
+          <If when={!wideComposer() && !stackedComposer()}>{companion}</If>
+          <If when={!wideComposer() && !stackedComposer()}>{attach}</If>
           <If when={showCommands()}>
             <ChatCommands sdk={sdk} draft={draft} load={commands}
               chinese={chinese} modeIds={() => modeCatalog()?.ids ?? []}
@@ -2562,10 +2563,10 @@ export function Chat(props: {
             accessibilityLabel={chinese() ? "消息" : "Message"}
             autoFocus
             appearance={wideComposer() ? "plain" : undefined}
-            class={wideComposer() ? "min-h-9 px-1 py-1.5" : enlargedCompact() ? "min-h-10" : "flex-1"}
+            class={wideComposer() ? "min-h-9 px-1 py-1.5" : stackedComposer() ? "min-h-10" : "flex-1"}
           />
           <If when={wideComposer()} else={<View class="flex-row flex-wrap items-center gap-1">
-            <If when={enlargedCompact()}>{companion}{attach}</If>
+            <If when={stackedComposer()}>{companion}{attach}</If>
             {conversationActions()}
             {submitFollowUp()}
             {voice()}

@@ -11870,9 +11870,23 @@ test("workflow_command_roundtrip discovers the template command and echoes the r
     ] : [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
   });
   const app = await openChat(handlers);
+  await app.setViewport(1280, 800);
   await app.type("label:Message", "/workf");
+  await app.waitFor("label:/workflow run");
+  const command = app.layout("label:/workflow run")!;
+  expect(command.clipped).toBe(false);
+  expect(command.x >= 0 && command.x + command.width <= 1280).toBe(true);
   await app.press("label:/workflow run");
   await app.type("label:Message", "MixedCase  原文  ");
+  await app.setViewport(390, 600);
+  expect(app.value("label:Message")).toBe(text);
+  const input = app.layout("label:Message")!;
+  expect(input.clipped).toBe(false);
+  expect(input.width).toBeGreaterThan(160);
+  const send = app.layout("label:Send")!;
+  expect(send.clipped).toBe(false);
+  expect(send.x >= 0 && send.x + send.width <= 390).toBe(true);
+  expect(send.y >= input.y + input.height && send.y + send.height <= 600).toBe(true);
   expect(rpcCalls(app, "chat.send")).toBe(0);
   await app.press("Send");
   settled = true;
