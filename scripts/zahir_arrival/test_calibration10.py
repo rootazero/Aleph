@@ -17,6 +17,14 @@ def pairs():
 
 
 class Calibration(unittest.TestCase):
+    def test_omission_order(self):
+        from calibration10 import interval
+
+        self.assertEqual(
+            interval([F(i) for i in range(5)], [[0] * 5] * 10000)["leave_one_out"],
+            [F(5, 2), F(5, 2), 2, F(3, 2), F(3, 2)],
+        )
+
     def test_joint_veto(self):
         f = select(build("selection"))
         held = build("validation")

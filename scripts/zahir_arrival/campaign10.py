@@ -322,6 +322,7 @@ def execute(path, lab, state, live):
             "lifetime",
         )
         state["last"] = env[-1]["ts"]
+        reasons = sorted(set(reasons).union(arm.pop("service_incidents")))
         arm["incidents"] = reasons
         arms.append(arm)
         files.add(name + ".env")

@@ -40,6 +40,15 @@ def gates(group, lag=True):
     return reasons
 
 
+def support_ratios(group):
+    return [
+        (e or F(0)) / (800 if w == "full" else 400)
+        for m in group
+        for w in REQUIRED
+        for e in m[w]["ess"]
+    ]
+
+
 def select(arms):
     require(
         [(x["vector"], x["condition"], x["index"]) for x in arms]
@@ -63,12 +72,7 @@ def select(arms):
             if errors:
                 reasons[c] = errors
             drift.append(spread([m["full"]["p"] for m in ms]))
-            ratios.extend(
-                (e or F(0)) / (800 if w == "full" else 400)
-                for m in ms
-                for w in REQUIRED
-                for e in m[w]["ess"]
-            )
+            ratios.extend(support_ratios(ms))
         score = (
             -min(ratios),
             max(drift),
@@ -109,7 +113,13 @@ def validate(frozen, held):
         errors = gates(groups[c])
         if errors:
             reasons[c] = errors
+    delta = None
+    if len(held) == 4:
+        chosen = [m for c in CONDITIONS for m in frozen["groups"][c]]
+        fresh = [m for c in CONDITIONS for m in groups[c][len(frozen["groups"][c]) :]]
+        delta = min(support_ratios(fresh)) - min(support_ratios(chosen))
     return dict(
+        score_delta=delta,
         status="stop" if reasons else "pass" if len(held) == 4 else "incomplete",
         groups=groups,
         reasons=reasons,
