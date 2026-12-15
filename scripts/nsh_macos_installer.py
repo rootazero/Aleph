@@ -14,8 +14,10 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 if __package__:
+    from .nsh_macos_profile import host_claims
     from .verify_nsh_release import ROOT, archive_name, stage_shell
 else:
+    from nsh_macos_profile import host_claims
     from verify_nsh_release import ROOT, archive_name, stage_shell
 
 
@@ -83,6 +85,26 @@ def verify_layout(package, root):
             raise ValueError("incomplete installer payload")
 
 
+def verify_peers(app, metadata, team):
+    provider = app / "Contents/Resources/aleph-providers/computer-use" / metadata["version"]
+    for path, identifier in [
+        (app, metadata["id"]),
+        (app / "Contents/MacOS/aleph-server", "ai.aleph.server"),
+        (provider / "aleph-computer-use-provider", "ai.aleph.computer-use-provider"),
+        (provider / "AlephBridge", "ai.aleph.bridge"),
+    ]:
+        requirement = ('anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists '
+                       f'and certificate leaf[subject.OU] = "{team}" and identifier "{identifier}"')
+        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--all-architectures",
+                        "-R=" + requirement, path], check=True)
+    subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app], check=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        prefix = Path(tmp) / "signer-"
+        subprocess.run(["/usr/bin/codesign", "-d", f"--extract-certificates={prefix}", app], check=True)
+        leaf = (Path(tmp) / "signer-0").read_bytes()
+    host_claims(app, hashlib.sha1(leaf).hexdigest(), signed=True)
+
+
 def build(release, identity, output):
     match = re.fullmatch(r"Developer ID Installer: .+ \(([A-Z0-9]{10})\)", identity)
     if not match or output.suffix != ".pkg" or output.exists():
@@ -100,13 +122,7 @@ def build(release, identity, output):
             path.chmod(0o644)
         app = root / "Aleph.app"
         verify_bridge(app / "Contents", metadata["version"])
-        if not (app / "Contents/embedded.provisionprofile").is_file():
-            raise ValueError("missing host provisioning profile")
-        requirement = ('anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists '
-                       f'and certificate leaf[subject.OU] = "{team}" and identifier "{metadata["id"]}"')
-        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--all-architectures",
-                        "-R=" + requirement, app], check=True)
-        subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app], check=True)
+        verify_peers(app, metadata, team)
         package = Path(work) / "candidate.pkg"
         subprocess.run(["/usr/bin/pkgbuild", "--root", root, "--ownership", "recommended",
                         "--component-plist", component_plist(Path(work) / "components.plist"),
