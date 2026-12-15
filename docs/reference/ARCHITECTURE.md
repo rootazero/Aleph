@@ -127,6 +127,10 @@ Discovery can read the provider registry more than once. Voice needs a live sour
 
 [Round seven](../superpowers/runs/2026-12-14-zahir-staggered-reads.md) separates client time, publication confirmation and catalog acquisition. Client time includes queues and transport. Search-scoped reads skip Channel instance confirmation but can wait on the catalog before or during mapping. Eligible full reads recheck publication generations and may retry. The special cursor is independent of resource revisions. Check all rows and their version vector to identify a batch.
 
+[第九轮实服测量](../superpowers/runs/2026-12-15-zahir-gateway-value-reuse-r9.md)保留上述响应契约。生产 Channel 服务和类型在零实例时仍然挂载。核验配置写入时，按发布者与目标序列检查 [Channel 确认](../../src/gateway/channel_registry/publication.rs)，独立检查 [Search 提交](../../src/search/handle.rs) 和有序读回。目录 cursor 不能标识 Search 批次。
+
+[Round 9](../superpowers/runs/2026-12-15-zahir-gateway-value-reuse-r9.md) keeps the response contract. Channel service and types remain mounted with zero instances. Match publication acknowledgements to the publisher and target sequence. Check Search commits and ordered reads independently. The directory cursor does not identify a Search batch.
+
 [Gateway 响应出口](../superpowers/runs/2026-12-15-zahir-gateway-response.md)位于中间件返回之后。常规路径将响应重新序列化为 JSON 值，插入同级的 traceparent，再编码发送。提前拒绝和普通幂等命中可直接编码。即使没有 Channel 实例，生产宿主也注册 Channel 服务并连接发布确认。比较发现成本时须核对完整挂载、可见域和写入确认，单看 Search 行无法证明等价。
 
 The [Gateway response path](../superpowers/runs/2026-12-15-zahir-gateway-response.md) rebuilds a JSON value after middleware, adds a sibling traceparent and encodes it. Early rejections and ordinary idempotency hits can encode directly. Even with zero Channel instances, production registers the Channel service and connects publication receipts. Match the full bindings, visibility and write acknowledgments before comparing discovery costs. Identical Search rows alone cannot establish equivalence.
