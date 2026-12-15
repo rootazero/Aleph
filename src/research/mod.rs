@@ -1,3 +1,4 @@
+mod attempt;
 mod capture;
 mod control;
 pub(crate) use control::rpc;
