@@ -56,6 +56,7 @@ pub(super) fn reserve(
         (dispatch_id, root, run, step, attempt, parent_session, task_id, child_session)
         SELECT ?1, ?2, ?3, ?4, ?5, ?6, id, ?8 FROM coord_tasks
         WHERE id = ?7 AND claim_id = ?1 AND status = 'in_progress'
+        AND json_extract(metadata, '$.paused_from') IS NULL
         ON CONFLICT DO NOTHING",
         params![
             dispatch.dispatch_id,
@@ -86,10 +87,10 @@ mod tests {
         migrate(conn).unwrap();
         migrate(conn).unwrap();
         let id = uuid::Uuid::new_v4().to_string();
-        conn.execute_batch("CREATE TABLE coord_tasks(id TEXT, status TEXT, claim_id TEXT);")
+        conn.execute_batch("CREATE TABLE coord_tasks(id TEXT, status TEXT, claim_id TEXT, metadata TEXT NOT NULL DEFAULT '{}');")
             .unwrap();
         conn.execute(
-            "INSERT INTO coord_tasks VALUES ('task', 'in_progress', ?1)",
+            "INSERT INTO coord_tasks(id, status, claim_id) VALUES ('task', 'in_progress', ?1)",
             [&id],
         )
         .unwrap();
@@ -123,6 +124,30 @@ mod tests {
             .unwrap();
         assert!(!current(&open(), &dispatch).unwrap());
         assert!(!reserve(&open(), &dispatch, "task", "child").unwrap());
+    }
+
+    #[test]
+    fn scheduler_paused_claim_cannot_be_reserved_after_restart() {
+        let db = tempfile::NamedTempFile::new().unwrap();
+        let open = || Connection::open(db.path()).unwrap();
+        let dispatch = setup(&open());
+        let pause = || {
+            open()
+                .execute(
+                    r#"UPDATE coord_tasks SET metadata = '{"paused_from":"in_progress"}'"#,
+                    [],
+                )
+                .unwrap()
+        };
+        pause();
+        assert!(!reserve(&open(), &dispatch, "task", "child").unwrap());
+        assert!(lookup(&open(), &dispatch.dispatch_id).unwrap().is_none());
+        open()
+            .execute("UPDATE coord_tasks SET metadata = '{}'", [])
+            .unwrap();
+        assert!(reserve(&open(), &dispatch, "task", "child").unwrap());
+        pause();
+        assert!(current(&open(), &dispatch).unwrap());
     }
 
     #[test]

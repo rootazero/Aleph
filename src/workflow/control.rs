@@ -369,7 +369,15 @@ pub(crate) async fn apply_step(
             .await?
         }
         (WorkflowAction::Pause, InProgress) => {
-            change(store, task, None, patch(Some(PAUSED_FROM_IN_PROGRESS))).await?
+            // The store checks the dispatch ledger under the same write lock.
+            // An already handed-off attempt keeps running until settlement.
+            change(
+                store,
+                task,
+                Some(Paused),
+                patch(Some(PAUSED_FROM_IN_PROGRESS)),
+            )
+            .await?
         }
         (WorkflowAction::Resume, Paused) => {
             let restore = if paused_from(&task.metadata) == Some(PAUSED_FROM_WAITING_REVIEW) {
@@ -509,6 +517,9 @@ mod policy_tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod stop_tests;
 
 #[cfg(test)]
 mod store_tests {
