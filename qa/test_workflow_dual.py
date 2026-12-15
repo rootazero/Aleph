@@ -8,7 +8,7 @@ import sqlite3
 import tempfile
 import tomllib
 import unittest
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from http.client import HTTPConnection
 from pathlib import Path
 from unittest.mock import patch
@@ -272,10 +272,43 @@ wait
         messages.append({'role': 'user', 'content': [block]})
         self.assertIsNone(model.tool_turn(messages, {'workflow'}))
         check_status(model.results['inspect'], self.task, self.dispatch)
+        messages.append({'role': 'user', 'content': '<system-reminder>Use cwd</system-reminder>'})
+        self.assertEqual(model.respond({'messages': messages}), json.dumps(status, sort_keys=True))
+        messages.append(message('another request'))
+        self.assertEqual(model.respond({'messages': messages}), 'QA workflow OK')
         for changes in [{'archive': 'pending'}, {'run_id': 'other'}, {'steps': [step, step]},
                         {'steps': [dict(step, owner='main')]}, {'steps': [dict(step, status='paused')]}]:
             with self.subTest(changes=changes), self.assertRaises(AssertionError):
                 check_status(dict(block, content=json.dumps(dict(status, **changes))), self.task, self.dispatch)
+
+    def test_latest_cancel_turn_is_selected_in_both_transport_orders(self):
+        for first, second in [('web', 'ipc'), ('ipc', 'web')]:
+            model = Script()
+            turns = {side: message(model.plan(side, 'cancel', 'run-123')) for side in ['ipc', 'web']}
+            self.assertEqual(model.tool_turn([turns[first]], {'workflow'})[0], 'run_' + first)
+            self.assertEqual(model.tool_turn([turns[first], turns[second]], {'workflow'})[0], 'run_' + second)
+            self.assertIsNone(model.tool_turn([turns[first], turns[second]], {'workflow'}))
+
+    def test_member_transcript_must_belong_to_registered_member(self):
+        from workflow_dual import check_member_memory, MEMBER, TEAM_MARKER, TEAM_REPLY
+        session = f'agent:{MEMBER}:team_chat:team'
+        with tempfile.TemporaryDirectory() as root:
+            home = Path(root)
+            with closing(sqlite3.connect(home / 'metadata.db')) as db:
+                db.execute('CREATE TABLE sessions(agent_id, session_id, transcript_path)')
+                db.execute("INSERT INTO sessions VALUES ('main', ?, 'member.md')", (session,))
+                db.commit()
+                (home / 'member.md').write_text(f'{TEAM_MARKER} {TEAM_REPLY}')
+                with self.assertRaises(AssertionError):
+                    check_member_memory(home, 'team')
+                db.execute('UPDATE sessions SET agent_id=?', (MEMBER,))
+                db.commit()
+                self.assertEqual(check_member_memory(home, 'team'), session)
+                db.execute("INSERT INTO sessions VALUES ('main', 'root', 'other.md')")
+                db.commit()
+                (home / 'other.md').write_text(TEAM_REPLY)
+                with self.assertRaises(AssertionError):
+                    check_member_memory(home, 'team')
 
     def test_client_must_receive_exact_status(self):
         from workflow_dual import check_client_status
