@@ -146,6 +146,10 @@ pub struct FoldRecord {
 }
 
 impl FoldRecord {
+    pub(crate) fn span(&self) -> (EventSeq, EventSeq) {
+        (self.from_seq, self.to_seq)
+    }
+
     /// Resolve the durable owner into the Core recovery route.
     #[must_use]
     pub fn recovery_route(&self) -> FoldRecoveryRoute {

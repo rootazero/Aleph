@@ -12,7 +12,65 @@
 //! Direction rule for every guard here: a snap may only move the cut so that
 //! **less** is compacted / **more** is kept verbatim — never the other way.
 
-use crate::session::events::{SessionEvent, SessionEventRecord};
+use crate::session::events::{SessionEvent, SessionEventRecord, TurnId};
+use std::collections::{HashMap, HashSet};
+
+pub(crate) fn child_calls(events: &[SessionEventRecord]) -> HashSet<(TurnId, &str)> {
+    events
+        .iter()
+        .filter_map(|record| match &record.event {
+            SessionEvent::ToolExecutionTracked {
+                key,
+                parent: Some(_),
+                ..
+            } => Some((key.turn_id, key.call_id.as_str())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Shared by prompt rendering and the view's indivisible exchange boundaries.
+pub(crate) fn replies_for<'a>(
+    events: &'a [SessionEventRecord],
+    idx: usize,
+    turn_id: TurnId,
+    child_calls: &HashSet<(TurnId, &str)>,
+) -> HashMap<&'a str, (usize, &'a SessionEvent)> {
+    let mut replies = HashMap::new();
+    for (reply_idx, record) in events.iter().enumerate().skip(idx + 1) {
+        if matches!(&record.event, SessionEvent::AssistantMessage { .. }) {
+            break;
+        }
+        if let Some(call_id) = result_call_id_of_turn(&record.event, turn_id) {
+            if !child_calls.contains(&(turn_id, call_id)) {
+                replies.entry(call_id).or_insert((reply_idx, &record.event));
+            }
+        }
+    }
+    replies
+}
+
+/// `call_id` of a `ToolResult` / `ToolError` that belongs to `turn`.
+///
+/// The orphan scan walks *forward* from an assistant message, and it must stop
+/// at that turn's boundary. Unbounded, a later turn's result — a late arrival,
+/// or a call id a weaker model reused — retroactively un-orphans a `tool_use`
+/// block in an assistant message the provider has already cached: the same
+/// history renders differently on a later turn, so the whole prefix is re-billed
+/// at `cache_creation`. Narrowing cannot drop a legitimate pair, because every
+/// synthetic closure (`act::emit_deferred_tool_results`,
+/// `think::close_unexecuted_tool_uses`) is emitted with its *original* turn id.
+fn result_call_id_of_turn(event: &SessionEvent, turn: TurnId) -> Option<&str> {
+    match event {
+        SessionEvent::ToolResult {
+            call_id, turn_id, ..
+        }
+        | SessionEvent::ToolError {
+            call_id, turn_id, ..
+        } if *turn_id == turn => Some(call_id),
+        _ => None,
+    }
+}
 
 /// Advance `cut` past any contiguous run of `ToolResult` / `ToolError` so the
 /// kept region never *begins* on a result whose `tool_use` was just retired.

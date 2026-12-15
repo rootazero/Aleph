@@ -807,7 +807,9 @@ const BUDGETED: [&str; 15] = [
 /// With prompt measurement reused across Think phases, the combined surface is 5077 lines.
 /// 2026-12-11 — Include the local and companion control adapters. Move inline
 /// tests to `tests/` so the line and backend checks read complete source files.
-const CEILING: usize = 5784;
+/// 2026-12-16 — Share the prompt reply lookup and child-call filter with the
+/// session view. The same 15 production files now measure 5743 lines (−41).
+const CEILING: usize = 5743;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

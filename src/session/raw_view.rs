@@ -168,54 +168,80 @@ pub(crate) async fn read_body(
     revision: &RawRevision,
     seq: u64,
 ) -> Result<RawBody, SessionError> {
+    let mut result = None;
+    read_bodies(store, caller, id, revision, Some(seq), |_, body| {
+        result = body;
+        Ok(())
+    })
+    .await?;
+    result.ok_or_else(unavailable)
+}
+
+/// Verify selected sources under one revision. Only a known gap can yield None.
+pub(crate) async fn read_bodies(
+    store: &dyn SessionEventStore,
+    caller: &AuthenticatedCaller,
+    id: &SessionId,
+    revision: &RawRevision,
+    only: Option<u64>,
+    mut bind: impl FnMut(&mut SessionEventRecord, Option<RawBody>) -> Result<(), SessionError> + Send,
+) -> Result<RawSnapshot, SessionError> {
     authorize(caller, id)?;
-    let mut body = None;
+    let mut result = None;
     store
         .with_fold_recovery(id, &mut |snapshot| {
-            let view = snapshot.raw_snapshot()?;
-            if &view.revision != revision
-                || revision.branch != caller.session_id()
-                || view.gaps.iter().any(|&(a, b)| a <= seq && seq <= b)
-            {
+            let mut view = snapshot.raw_snapshot()?;
+            if &view.revision != revision || revision.branch != caller.session_id() {
                 return Err(unavailable());
             }
-            let index = view
-                .events
-                .binary_search_by_key(&seq, |r| r.seq)
-                .map_err(|_| unavailable())?;
-            let event = &view.events[index].event;
-            let SessionEvent::ToolResult {
-                call_id, turn_id, ..
-            } = event
-            else {
-                return Err(unavailable());
-            };
-            let tool = view.events[..index]
-                .iter()
-                .rev()
-                .find_map(|row| match &row.event {
+            let mut requests = std::collections::HashMap::new();
+            let mut blobs = None;
+            for row in &mut view.events {
+                match &row.event {
                     SessionEvent::ToolCallRequested {
-                        turn_id: t,
-                        call_id: c,
+                        turn_id,
+                        call_id,
                         name,
                         ..
-                    } if t == turn_id && c == call_id => Some(name),
-                    _ => None,
-                })
-                .ok_or_else(unavailable)?;
-            let group = sources(event, tool).ok_or_else(unavailable)?;
-            let blobs = scoped_store(caller.session_id()).ok_or_else(unavailable)?;
-            let primary = blobs.read_raw(group.primary).map_err(|_| unavailable())?;
-            let mut linked = Vec::new();
-            for (ordinal, link) in group.linked {
-                linked.push((ordinal, blobs.read_raw(link).map_err(|_| unavailable())?));
+                    } => {
+                        requests.insert((*turn_id, call_id.clone()), name.clone());
+                    }
+                    SessionEvent::ToolResult {
+                        turn_id, call_id, ..
+                    } => {
+                        let tool = requests.remove(&(*turn_id, call_id.clone()));
+                        if only.is_some_and(|seq| row.seq != seq) {
+                            continue;
+                        }
+                        let end = view.gaps.partition_point(|&(a, _)| a <= row.seq);
+                        if end > 0 && view.gaps[end - 1].1 >= row.seq {
+                            bind(row, None)?;
+                            continue;
+                        }
+                        authorize(caller, id)?;
+                        let group = sources(&row.event, &tool.ok_or_else(unavailable)?)
+                            .ok_or_else(unavailable)?;
+                        let store = blobs
+                            .get_or_insert_with(|| scoped_store(caller.session_id()))
+                            .as_ref()
+                            .ok_or_else(unavailable)?;
+                        let primary = store.read_raw(group.primary).map_err(|_| unavailable())?;
+                        let mut linked = Vec::new();
+                        for (ordinal, link) in group.linked {
+                            linked
+                                .push((ordinal, store.read_raw(link).map_err(|_| unavailable())?));
+                        }
+                        bind(row, Some(RawBody { primary, linked }))?;
+                    }
+                    _ => {}
+                }
             }
-            authorize(caller, id)?;
-            body = Some(RawBody { primary, linked });
+            result = Some(view);
             Ok(())
         })
         .await?;
-    body.ok_or_else(unavailable)
+    authorize(caller, id)?;
+    result.ok_or_else(unavailable)
 }
 
 #[cfg(test)]
@@ -350,6 +376,73 @@ mod tests {
         verify(true);
         assert!(store.retire_record(&id, 11).await.unwrap());
         verify(false);
+    }
+
+    #[tokio::test]
+    async fn view_projection_boundaries_authorized_batch() {
+        use crate::context::compact::view::{project, HydratedSnapshot, ViewBudget};
+        let (store, svc, id) = fixture();
+        let key = id.to_key_string();
+        let caller = AuthenticatedCaller::from_host_boundary(&key).unwrap();
+        let foreign =
+            AuthenticatedCaller::from_host_boundary(id.with_epoch(1).to_key_string()).unwrap();
+        let blobs = ToolResultStore::for_session(&install_test_tool_result_store(), &key);
+        let mut events = pair(&blobs).to_vec();
+        let [request, mut result] = pair(&blobs);
+        if let SessionEvent::ToolResult { output, .. } = &mut result {
+            output.metadata.linked_sources.clear();
+        }
+        events.extend([request, result]);
+        svc.emit_batch(&id, events, None).await.unwrap();
+        let revision = authorized_snapshot(&svc, &caller, &id)
+            .await
+            .unwrap()
+            .revision;
+        assert!(
+            HydratedSnapshot::hydrate(store.as_ref(), &foreign, &id, &revision, &[])
+                .await
+                .is_err()
+        );
+        let raw = HydratedSnapshot::hydrate(store.as_ref(), &caller, &id, &revision, &[])
+            .await
+            .unwrap();
+        let budget = ViewBudget {
+            available: 4,
+            pinned: Default::default(),
+            live_events: &[],
+            cost: &|rows| rows.len() as u64,
+        };
+        let view = project(&raw, &[], &budget).unwrap();
+        let values = view
+            .rows
+            .iter()
+            .filter_map(|r| match &r.event {
+                SessionEvent::ToolResult { output, .. } => Some(output.value.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            values,
+            [
+                serde_json::json!({"primary":"outer","linked":[[2,"step 2"],[12,"step 12"]]}),
+                serde_json::json!("outer")
+            ]
+        );
+        blobs.delete_session_raw().unwrap();
+        let raw = HydratedSnapshot::hydrate(store.as_ref(), &caller, &id, &revision, &[])
+            .await
+            .unwrap();
+        let view = project(&raw, &[], &budget).unwrap();
+        assert_eq!(view.gaps, [(2, 2), (4, 4)]);
+        let rendered = format!("{:?}", view.rows);
+        assert!(!rendered.contains("excerpt"));
+        assert!(rendered.contains("Original unavailable"));
+        svc.emit_event(&id, system("advanced")).await.unwrap();
+        assert!(
+            HydratedSnapshot::hydrate(store.as_ref(), &caller, &id, &revision, &[])
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
