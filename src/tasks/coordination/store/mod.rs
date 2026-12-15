@@ -22,6 +22,7 @@ mod crud;
 mod deps;
 mod helpers;
 mod journal;
+pub(super) mod launch;
 mod locks;
 mod observation;
 mod row_decode;
@@ -30,6 +31,8 @@ mod schema;
 mod settlement;
 mod workflow_settlement;
 
+#[cfg(test)]
+mod launch_tests;
 #[cfg(test)]
 mod tests;
 
@@ -225,6 +228,23 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         tasks: Vec<NewCoordTask>,
     ) -> crate::error::Result<Vec<CoordTask>> {
         crud::create_workflow_tasks(self, run_id, tasks).await
+    }
+
+    async fn commit_launch(
+        &self,
+        graph: &launch::CompiledLaunch,
+    ) -> crate::error::Result<launch::MaterializedWorkflow> {
+        launch::commit(self, graph).await
+    }
+
+    async fn launch_tasks(
+        &self,
+        root: &str,
+        principal: &str,
+        scope: &str,
+        run: &str,
+    ) -> crate::error::Result<Vec<CoordTask>> {
+        launch::tasks(self, root, principal, scope, run).await
     }
 
     async fn get_task(&self, id: &str) -> crate::error::Result<Option<CoordTask>> {
