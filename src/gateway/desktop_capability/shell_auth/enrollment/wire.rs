@@ -260,9 +260,16 @@ fn run(
     if !current()
         || !session.link.try_with_current(&mut || {
             pending.take().is_some_and(|surface| {
-                issuer
-                    .protect_enrollment(operator, channel.peer().connection(), surface)
-                    .is_ok()
+                #[cfg(target_os = "macos")]
+                {
+                    channel.protect_signing(surface).is_ok()
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    issuer
+                        .protect_enrollment(operator, channel.peer().connection(), surface)
+                        .is_ok()
+                }
             })
         })
         || pending.is_some()

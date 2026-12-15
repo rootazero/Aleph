@@ -113,11 +113,11 @@ impl EnrollmentChannel {
         retired: CancellationToken,
         deadline: Instant,
     ) -> Result<Self, IdentityError> {
-        let wire = Wire {
+        let wire = Wire::new(
             stream,
             retired,
-            deadline: deadline.min(Instant::now() + ENROLLMENT_TIMEOUT),
-        };
+            deadline.min(Instant::now() + ENROLLMENT_TIMEOUT),
+        );
         let parent = unsafe { libc::getppid() };
         let peer = launch::open_core(&wire, parent as u32, || {
             VerifiedRelease::from_unix_installation(PeerRole::Core).map(Arc::new)
@@ -134,11 +134,7 @@ impl EnrollmentChannel {
         local: PeerRole,
         remote: PeerRole,
     ) -> Result<Self, IdentityError> {
-        let wire = Wire {
-            stream,
-            retired,
-            deadline,
-        };
+        let wire = Wire::new(stream, retired, deadline);
         let peer = wire.authenticate(release, nonce, local, remote)?;
         Ok(Self { peer, wire })
     }
@@ -154,6 +150,15 @@ impl EnrollmentChannel {
     /// Retire the connection if an owning operation stops waiting for the exchange.
     pub fn cancel_on_drop(&self) -> tokio_util::sync::DropGuard {
         self.wire.retired.clone().drop_guard()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn protect_signing(
+        &mut self,
+        surface: Arc<crate::platform::EnrollmentSurface>,
+    ) -> Result<(), IdentityError> {
+        self.peer.enrollment_lifetime()?;
+        self.wire.protect(surface)
     }
 
     pub fn signal_local_ready(&self, retired: &impl Fn() -> bool) -> Result<(), IdentityError> {
@@ -276,11 +281,11 @@ impl HostEnrollment {
         retired: CancellationToken,
         deadline: Instant,
     ) -> Result<Self, IdentityError> {
-        let wire = Wire {
+        let wire = Wire::new(
             stream,
             retired,
-            deadline: deadline.min(Instant::now() + ENROLLMENT_TIMEOUT),
-        };
+            deadline.min(Instant::now() + ENROLLMENT_TIMEOUT),
+        );
         let peer = launch::open_host(&wire, release, child)?;
         Ok(Self(EnrollmentChannel { peer, wire }))
     }
@@ -417,9 +422,34 @@ struct Wire {
     stream: EnrollmentEndpoint,
     retired: CancellationToken,
     deadline: Instant,
+    #[cfg(all(unix, any(test, target_os = "macos")))]
+    signing: Option<std::sync::mpsc::Sender<()>>,
 }
 
 impl Wire {
+    fn new(stream: EnrollmentEndpoint, retired: CancellationToken, deadline: Instant) -> Self {
+        Self {
+            stream,
+            retired,
+            deadline,
+            #[cfg(all(unix, any(test, target_os = "macos")))]
+            signing: None,
+        }
+    }
+
+    #[cfg(all(unix, any(test, target_os = "macos")))]
+    fn protect(
+        &mut self,
+        surface: Arc<crate::platform::EnrollmentSurface>,
+    ) -> Result<(), IdentityError> {
+        self.check(&|| false)?;
+        if self.signing.is_some() {
+            return Err(IdentityError::Retired);
+        }
+        self.signing = Some(transport::watch_signing(&self.stream, surface)?);
+        Ok(())
+    }
+
     fn confirm_intent(
         &self,
         expected: &NativeEnrollmentIntent,
@@ -625,6 +655,12 @@ impl Wire {
 impl Drop for Wire {
     fn drop(&mut self) {
         self.retired.cancel();
+        #[cfg(all(unix, any(test, target_os = "macos")))]
+        if self.signing.is_some() {
+            // Keep the read half alive until the host leaves its synchronous signing call.
+            let _ = self.stream.shutdown(std::net::Shutdown::Write);
+            return;
+        }
         #[cfg(unix)]
         transport::shutdown(&self.stream);
     }
@@ -689,11 +725,7 @@ mod tests {
         };
         let result = accepted.map(|stream| {
             let pid = crate::shell_auth::identity::launch_peer_pid(&stream);
-            let wire = Wire {
-                stream,
-                retired: CancellationToken::new(),
-                deadline,
-            };
+            let wire = Wire::new(stream, CancellationToken::new(), deadline);
             let authenticated = launch::open_core(&wire, child.id(), || {
                 Ok(Arc::new(VerifiedRelease::untrusted_fixture()))
             })
@@ -720,14 +752,33 @@ mod tests {
 
     fn pair(deadline: Instant) -> (Wire, EnrollmentEndpoint) {
         let (stream, other) = EnrollmentEndpoint::pair().unwrap();
-        (
-            Wire {
-                stream,
-                retired: CancellationToken::new(),
-                deadline,
-            },
-            other,
-        )
+        (Wire::new(stream, CancellationToken::new(), deadline), other)
+    }
+
+    #[tokio::test]
+    async fn macos_enrollment_keeps_isolation_after_core_cancels_until_host_returns() {
+        use crate::platform::EnrollmentSurface;
+        let gate = Arc::new(tokio::sync::RwLock::new(()));
+        let (mut core, mut host) = pair(Instant::now() + Duration::from_secs(2));
+        let retired = core.retired.clone();
+        let surface = EnrollmentSurface::new(
+            Arc::new(gate.clone().write_owned().await),
+            retired.clone(),
+            CancellationToken::new(),
+            core.deadline,
+        );
+        host.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        core.protect(surface).unwrap();
+        retired.cancel();
+        drop(core);
+        assert_eq!(host.read(&mut [0]).unwrap(), 0);
+        assert!(gate.try_read().is_err(), "host still owns the signing call");
+        host.write_all(b"late response").unwrap();
+        assert!(gate.try_read().is_err());
+        drop(host);
+        let _released = tokio::time::timeout(Duration::from_secs(2), gate.read())
+            .await
+            .unwrap();
     }
 
     fn send_raw_offer(core: &mut EnrollmentEndpoint, bytes: &[u8]) {
@@ -765,11 +816,7 @@ mod tests {
     fn enrollment_delivers_every_choice_across_bounded_frames() {
         let deadline = Instant::now() + Duration::from_secs(2);
         let (wire, stream) = pair(deadline);
-        let peer = Wire {
-            stream,
-            retired: CancellationToken::new(),
-            deadline,
-        };
+        let peer = Wire::new(stream, CancellationToken::new(), deadline);
         let offer = EnrollmentOffer {
             version: WIRE_VERSION,
             connection: "link-1".into(),
@@ -848,11 +895,7 @@ mod tests {
     #[test]
     fn enrollment_wire_rejects_an_intent_outside_the_core_scope() {
         let (wire, peer) = pair(Instant::now() + Duration::from_secs(1));
-        let peer = Wire {
-            stream: peer,
-            retired: CancellationToken::new(),
-            deadline: wire.deadline,
-        };
+        let peer = Wire::new(peer, CancellationToken::new(), wire.deadline);
         peer.send_json(&enrollment_intent("other"), &|| false)
             .unwrap();
         assert_eq!(
