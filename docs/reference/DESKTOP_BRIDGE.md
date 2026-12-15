@@ -24,6 +24,8 @@ The provider starts cold. Set `[policies.computer_use] enabled = false` to retir
 
 ### Shell 本机授权 / Native Shell authorization
 
+[本机 IPC 开关](../../shared/client/src/local_ipc.rs)目前仅在 Unix 启用。[服务启动](../../src/bin/aleph-server/main.rs)在 Windows 拒绝 Desktop IPC 参数。Windows 的配对 Web 测试使用 `qa/sandbox/shell_interaction.py policy --gateway-only`，只覆盖 Gateway。 / Local IPC is currently enabled on Unix only. Windows rejects Desktop IPC at startup. The paired Web probe covers Gateway alone and cannot establish desktop isolation.
+
 `ShellAuthCapability` 由可信桌面宿主提供。Core 对照请求人的已验证入口身份、目标机器、操作员登录会话和当前代次。只有发起请求的账户能在 Panel 查看状态、重试查找桌面或取消。重试不会批准操作。授权期间暂停同一路径的桌面采集和输入。默认打包的 Provider 未注册此执行器，普通桌面权限无法启用安装、密钥解锁或浏览器授权。
 
 Core checks the verified requester, target machine, live operator session and provider generation. The requester can see status, retry desktop discovery or cancel. Consent remains with the local operator. The handoff holds exclusive access against ordinary Computer Use operations. The bundled provider has no registered consent executor. Desktop access alone cannot enable installation, key unlock or browser login. See [Shell policy](SECURITY.md#exec-tier-plan--ask--auto--full).
