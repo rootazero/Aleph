@@ -327,6 +327,18 @@ impl SessionService for InProcessActorSessionService {
         Ok(SessionHandle { id, head_seq: head })
     }
 
+    async fn raw_snapshot(&self, id: &SessionId) -> Result<super::RawSnapshot, SessionError> {
+        let Some(sender) = self.sender_for(id).await else {
+            return super::raw_view::load(self.store.as_ref(), id).await;
+        };
+        let (reply, rx) = oneshot::channel();
+        sender
+            .send(ActorCommand::RawSnapshot { reply })
+            .await
+            .map_err(|_| SessionError::ActorShutdown)?;
+        rx.await.map_err(|_| SessionError::ActorShutdown)?
+    }
+
     async fn get_events(
         &self,
         id: &SessionId,

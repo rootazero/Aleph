@@ -45,6 +45,9 @@ pub enum ActorCommand {
         call_ids: Vec<String>,
         reply: oneshot::Sender<Result<usize, SessionError>>,
     },
+    RawSnapshot {
+        reply: oneshot::Sender<Result<super::RawSnapshot, SessionError>>,
+    },
     GetEvents {
         from: Option<EventSeq>,
         to: Option<EventSeq>,
@@ -360,6 +363,11 @@ impl SessionActor {
                             idle_deadline = Instant::now() + self.idle_timeout;
                         }
                     }
+                    Some(ActorCommand::RawSnapshot { reply }) => {
+                        let result = super::raw_view::load(self.store.as_ref(), &self.id).await;
+                        let _ = reply.send(result);
+                        idle_deadline = Instant::now() + self.idle_timeout;
+                    }
                     Some(ActorCommand::GetEvents { from, to, reply }) => {
                         let result = self.store.load_events_range(&self.id, from, to).await;
                         let _ = reply.send(result);
@@ -404,6 +412,10 @@ impl SessionActor {
                             }
                             ActorCommand::RepairToolCalls { turn_id, call_ids, reply } => {
                                 self.handle_repair_tool_calls(turn_id, &call_ids, reply).await;
+                            }
+                            ActorCommand::RawSnapshot { reply } => {
+                                let result = super::raw_view::load(self.store.as_ref(), &self.id).await;
+                                let _ = reply.send(result);
                             }
                             ActorCommand::GetEvents { from, to, reply } => {
                                 let result =

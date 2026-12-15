@@ -558,8 +558,11 @@ impl ToolResultStore {
         Ok(source)
     }
 
-    /// Callers must already hold the live session event and its read grant.
-    pub fn read_raw(&self, source: &RawRef) -> std::io::Result<String> {
+    pub(crate) fn raw_present(&self, source: &RawRef) -> bool {
+        self.checked_raw_path(source).is_ok()
+    }
+
+    fn checked_raw_path(&self, source: &RawRef) -> std::io::Result<PathBuf> {
         if crate::sandbox::exec_approval::denial_ledger::global().is_paused(&self.session) {
             return Err(std::io::ErrorKind::PermissionDenied.into());
         }
@@ -568,7 +571,12 @@ impl ToolResultStore {
         if !meta.is_file() || meta.len() != source.bytes || path.canonicalize()? != path {
             return Err(std::io::ErrorKind::InvalidData.into());
         }
-        let body = std::fs::read_to_string(path)?;
+        Ok(path)
+    }
+
+    /// Callers must already hold the live session event and its read grant.
+    pub fn read_raw(&self, source: &RawRef) -> std::io::Result<String> {
+        let body = std::fs::read_to_string(self.checked_raw_path(source)?)?;
         if body.len() as u64 != source.bytes
             || self.raw_digest(&source.call_id, &source.tool, &body) != source.digest
         {
@@ -578,6 +586,17 @@ impl ToolResultStore {
             return Err(std::io::ErrorKind::PermissionDenied.into());
         }
         Ok(body)
+    }
+
+    pub(crate) fn delete_raw(&self, source: &RawRef) -> std::io::Result<()> {
+        let path = self.raw_path(source)?;
+        if path.try_exists()? {
+            if path.canonicalize()? != path {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            std::fs::remove_file(path)?;
+        }
+        Ok(())
     }
 
     /// Exact-session deletion only. Cache purges and denial pauses must never erase L0.
@@ -1021,36 +1040,44 @@ impl ToolResultStore {
     /// hands the work to `spawn_blocking`; this private body holds the
     /// actual filesystem + index delete.
     fn purge_all_sync(&self) {
-        let idx = self.index();
         for key in self.read_scope_keys() {
-            // 1. Remove this key's offloaded `.txt` blobs (the
-            //    `read_file`-via-marker vector). Scoped by directory: each
-            //    (base-key, epoch) wrote into its own `blob_dir_for(key)`.
-            if let Ok(entries) = std::fs::read_dir(self.blob_dir_for(&key)) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.extension().and_then(|e| e.to_str()) == Some("txt") {
-                        if let Err(e) = std::fs::remove_file(&path) {
-                            tracing::warn!(
-                                file = %path.display(),
-                                error = %e,
-                                "purge_all: failed to remove offloaded tool-result blob"
-                            );
-                        }
+            self.purge_cache_for(&key);
+        }
+    }
+
+    // An edit invalidates the derived cache only for this exact epoch.
+    pub(crate) fn invalidate_session_cache(&self) {
+        self.purge_cache_for(&self.session);
+    }
+
+    fn purge_cache_for(&self, key: &str) {
+        // 1. Remove this key's offloaded `.txt` blobs (the
+        //    `read_file`-via-marker vector). Scoped by directory: each
+        //    (base-key, epoch) wrote into its own `blob_dir_for(key)`.
+        if let Ok(entries) = std::fs::read_dir(self.blob_dir_for(key)) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) == Some("txt") {
+                    if let Err(e) = std::fs::remove_file(&path) {
+                        tracing::warn!(
+                            file = %path.display(),
+                            error = %e,
+                            "purge_all: failed to remove offloaded tool-result blob"
+                        );
                     }
                 }
             }
-            // 2. Clear this key's FTS5 rows (the `ctx_search` vector). `index()`
-            // opens it lazily, so this also catches an on-disk `index.db` left by
-            // an earlier turn that was never reopened this run.
-            if let Some(idx) = idx {
-                if let Err(e) = idx.clear(&key) {
-                    tracing::warn!(
-                        session = %key,
-                        error = %e,
-                        "purge_all: failed to clear offloaded-output index"
-                    );
-                }
+        }
+        // 2. Clear this key's FTS5 rows (the `ctx_search` vector). `index()`
+        // opens it lazily, so this also catches an on-disk `index.db` left by
+        // an earlier turn that was never reopened this run.
+        if let Some(idx) = self.index() {
+            if let Err(e) = idx.clear(key) {
+                tracing::warn!(
+                    session = %key,
+                    error = %e,
+                    "purge_all: failed to clear offloaded-output index"
+                );
             }
         }
     }

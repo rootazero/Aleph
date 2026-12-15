@@ -69,6 +69,11 @@ pub trait SessionService: Send + Sync + 'static {
 
     async fn attach(&self, id: SessionId) -> Result<SessionHandle, SessionError>;
 
+    /// Trusted Core primitive. Adapters must use the authenticated raw view.
+    async fn raw_snapshot(&self, _id: &SessionId) -> Result<super::RawSnapshot, SessionError> {
+        Err(SessionError::Storage("raw replay unavailable".into()))
+    }
+
     async fn get_events(
         &self,
         id: &SessionId,

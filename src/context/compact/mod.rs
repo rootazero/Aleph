@@ -57,6 +57,7 @@ pub mod manual;
 /// them.
 mod plan_carry;
 mod preserve;
+pub(crate) use preserve::is_summary_text;
 pub mod rescue;
 pub mod session_split;
 pub mod summary_utils;

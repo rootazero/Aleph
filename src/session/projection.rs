@@ -225,6 +225,26 @@ pub(crate) fn project_assistant_response(
     }
 }
 
+/// Raw retains the whole replay record, including call arguments and attachments.
+/// A checkpoint can refer to an unmarked legacy summary by its turn id.
+pub(super) fn is_raw_original(
+    event: &SessionEvent,
+    summaries: &std::collections::HashSet<uuid::Uuid>,
+) -> bool {
+    match event {
+        SessionEvent::SystemMessage {
+            turn_id, content, ..
+        } => !summaries.contains(turn_id) && !crate::context::compact::is_summary_text(content),
+        SessionEvent::UserMessage { .. }
+        | SessionEvent::AssistantMessage { .. }
+        | SessionEvent::ToolCallRequested { .. }
+        | SessionEvent::ToolResult { .. }
+        | SessionEvent::ToolError { .. }
+        | SessionEvent::ToolCallDenied { .. } => true,
+        _ => false,
+    }
+}
+
 /// Pure map: one session event → at most one projected message row.
 /// Internal markers (turn/run/llm/budget/session lifecycle) yield None.
 #[must_use]
