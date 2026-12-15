@@ -82,6 +82,49 @@ fn switching_mode_is_available_without_charging_or_disclosing_a_query() {
 }
 
 #[test]
+fn publication_is_bound_to_one_exact_current_public_report() {
+    let mut study = Study::new("s", "r", "verify", "/tmp", false);
+    study
+        .contribute(Contribution::Finding {
+            question_id: study.questions[0].id.clone(),
+            text: "gap".into(),
+            dependencies: vec![],
+            counterevidence: vec![],
+            classification: crate::research::state::Kind::Insufficient,
+        })
+        .unwrap();
+    study.report("Evidence".into()).unwrap();
+    let data = json!({"title":"Evidence", "content":study.reports[0].content});
+    for (field, value) in [
+        ("content", json!("modified")),
+        ("title", json!("other")),
+        ("figures", json!(["other"])),
+        ("diagram", json!("graph TD")),
+    ] {
+        let mut changed = data.clone();
+        changed[field] = value;
+        assert!(study.reserve("x", "artifact_publish", &changed).is_err());
+    }
+    study.private = true;
+    assert!(study.reserve("x", "artifact_publish", &data).is_err());
+    study.private = false;
+    study.reports[0].stale = true;
+    assert!(study.reserve("x", "artifact_publish", &data).is_err());
+    study.reports[0].stale = false;
+    study.reserve("x", "artifact_publish", &data).unwrap();
+    assert_eq!(study.budget.in_flight, 1);
+    study.finish_call(
+        study.generation,
+        "x",
+        "artifact_publish",
+        Some(&json!({"artifact_id":"a"})),
+    );
+    assert_eq!(study.budget.in_flight, 0);
+    assert!(!study.private);
+    assert!(study.reserve("y", "artifact_publish", &data).is_err());
+}
+
+#[test]
 fn local_read_turns_private_before_another_call_can_start() {
     let mut s = Study::new("s", "r", "read", "/tmp", false);
     s.reserve("one", "file_read", &json!({"path":"private"}))

@@ -158,6 +158,8 @@ pub struct Study {
     pub sources: Vec<Source>,
     pub findings: Vec<Finding>,
     pub reports: Vec<Report>,
+    #[serde(default)]
+    pub publication_attempt: Option<String>,
     pub decisions: Vec<Decision>,
     pub budget: Budget,
     pub reason: Option<String>,
@@ -319,6 +321,7 @@ impl Study {
             sources: vec![],
             findings: vec![],
             reports: vec![],
+            publication_attempt: None,
             decisions: vec![],
             budget: Budget::default(),
             reason: None,

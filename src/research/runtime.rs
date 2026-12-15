@@ -20,12 +20,19 @@ struct Binding {
 }
 
 impl Binding {
-    fn validate(&self, s: &Study) -> Result<(), String> {
+    fn validate_generation(&self, s: &Study) -> Result<(), String> {
         self.lease
             .validate()
             .map_err(|_| "research capability revoked")?;
-        if s.run_id != self.run || s.generation != self.generation || s.state != State::Running {
+        if s.run_id != self.run || s.generation != self.generation {
             return Err("study paused, finished or changed".into());
+        }
+        Ok(())
+    }
+    fn validate(&self, s: &Study) -> Result<(), String> {
+        self.validate_generation(s)?;
+        if s.state != State::Running {
+            return Err("study is not running".into());
         }
         Ok(())
     }
@@ -272,7 +279,7 @@ impl Attempt {
         }
         let study = key
             .change(|s| {
-                key.validate(s)?;
+                key.validate_generation(s)?;
                 s.reserve(&id, &tool, &input)
             })
             .map_err(deny)?;
