@@ -369,13 +369,16 @@ pub(crate) struct RemoteChild {
 }
 
 pub async fn spawn(base: &SpawnerBase, req: SpawnRequest<'_>) -> Result<LoopRunResult, String> {
-    spawn_with_provider(base, req, None).await
+    let parent = crate::workflow::archive::WorkflowArchive::get(base.session.as_ref())
+        .and_then(|archive| archive.caller());
+    spawn_with_provider(base, req, None, parent.as_deref()).await
 }
 
 pub(crate) async fn spawn_with_provider(
     base: &SpawnerBase,
     req: SpawnRequest<'_>,
     mut remote: Option<RemoteChild>,
+    archive_parent: Option<&str>,
 ) -> Result<LoopRunResult, String> {
     let completion_target = remote.as_mut().and_then(|child| child.completion.take());
     let commit_lease = remote.as_ref().map(|child| child.lease.clone());
@@ -500,6 +503,25 @@ pub(crate) async fn spawn_with_provider(
     let run_body = async {
         // 2. Unique ephemeral session key for this sub-agent.
         let child_id = ephemeral_for(&req.agent_def.id, req.request_id);
+        let turn = uuid::Uuid::new_v4();
+        // Register before attach or fork seeding. Only the child's own turn
+        // can contribute events, even when a fork copies a full parent log.
+        let mut archive = crate::workflow::archive::WorkflowArchive::get(base.session.as_ref());
+        if let Some(candidate) = archive {
+            if !candidate
+                .register(
+                    base.parent_session_id.as_deref().unwrap_or_default(),
+                    req.request_id,
+                    archive_parent,
+                    &child_id,
+                    &turn,
+                )
+                .await
+                .map_err(|e| format!("sub-agent failed: archive registration: {e}"))?
+            {
+                archive = None;
+            }
+        }
 
         // 3. Attach the child session and seed the initial Turn + UserMessage.
         //    Any failure here surfaces immediately — the harness never runs.
@@ -661,7 +683,6 @@ pub(crate) async fn spawn_with_provider(
             _ => None,
         };
 
-        let turn = uuid::Uuid::new_v4();
         base.session
             .emit_event(
                 &child_id,
@@ -679,8 +700,20 @@ pub(crate) async fn spawn_with_provider(
         // reads what it is looking at and what it is being asked together —
         // rather than inferring an objective from a window that may start in
         // the middle of one.
+        let mut task_offset = if matches!(spawn_context, crate::agents::SpawnContext::Summary) {
+            effective_task.len() - req.task.len()
+        } else {
+            0
+        };
         if let Some(note) = fork_applied.as_ref().and_then(fork::ForkPlan::receipt) {
+            task_offset += note.len() + 2;
             effective_task = format!("{note}\n\n{effective_task}");
+        }
+        if let Some(archive) = archive {
+            archive
+                .task_range(&child_id, task_offset, req.task.len())
+                .await
+                .map_err(|e| format!("sub-agent failed: archive task range: {e}"))?;
         }
         base.session
             .emit_event(
@@ -896,7 +929,7 @@ pub(crate) async fn spawn_with_provider(
             // Tagged with the sub-role's `agent_def.id` (not the parent's)
             // so per-role tool stats attribute to the role that actually ran
             // the tool. No writer (tests / legacy callers) → Noop.
-            tool_signal_sink: match base.raw_memory_writer.clone() {
+            tool_signal_sink: match base.raw_memory_writer.clone().filter(|_| archive.is_none()) {
                 Some(store) => Arc::new(crate::memory::tool_signal_sink::RawMemoryToolSink::new(
                     store,
                     // The sub-role's id is the BASE; the partition it files
@@ -1049,7 +1082,7 @@ pub(crate) async fn spawn_with_provider(
                     .parent_agent_id
                     .clone()
                     .unwrap_or_else(|| "default".to_string());
-                let writer = base.raw_memory_writer.clone();
+                let writer = base.raw_memory_writer.clone().filter(|_| archive.is_none());
                 let captures = base.capture_registry.clone();
                 let memory_runtime = base.memory_runtime.clone();
                 let session = base.session.clone();

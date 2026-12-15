@@ -20,6 +20,8 @@ use crate::memory::store::raw_memory::{
 use super::utils::compute_sha256;
 use super::MarkdownSessionStore;
 
+mod workflow;
+
 fn storage_error(error: impl std::fmt::Display) -> AlephError {
     AlephError::other(format!("Markdown raw memory: {error}"))
 }
@@ -264,7 +266,11 @@ enum RawInsert {
 
 impl MarkdownSessionStore {
     pub(super) async fn recover_raw_deletions(&self) -> Result<(), AlephError> {
-        self.with_raw_db(recover_raw_deletions).await
+        self.with_raw_db(|db, base| {
+            workflow::migrate(db).map_err(storage_error)?;
+            recover_raw_deletions(db, base)
+        })
+        .await
     }
 
     /// Keep synchronous SQLite/filesystem I/O off the async executor. A write's
@@ -313,6 +319,11 @@ impl MarkdownSessionStore {
             let tx = db
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(storage_error)?;
+            if let Some(generation) = workflow::generation_of(&raw.id) {
+                if workflow::deleted(&tx, generation).map_err(storage_error)? {
+                    return Ok(false);
+                }
+            }
             if let RawInsert::Legacy { distilled } = mode {
                 if verify_import_target(&tx, base, &raw, distilled)? {
                     return Ok(false);
@@ -434,6 +445,9 @@ impl MarkdownSessionStore {
 
 #[async_trait]
 impl RawMemoryStore for MarkdownSessionStore {
+    fn workflow_link(&self) -> Option<&crate::memory::store::raw_memory::WorkflowMemoryLink> {
+        Some(&self.workflow_link)
+    }
     async fn raw_dashboard_page(
         &self,
         agent_ids: Option<&[String]>,
@@ -531,9 +545,10 @@ impl RawMemoryStore for MarkdownSessionStore {
     }
 
     async fn remove_raw(&self, id: &str, agent_id: &str) -> Result<bool, AlephError> {
+        let generation = workflow::generation_of(id);
         let id = id.to_owned();
         let agent = agent_id.to_owned();
-        self.with_raw_db(move |db, base| {
+        let removed = self.with_raw_db(move |db, base| {
             let tx = db
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(storage_error)?;
@@ -555,6 +570,7 @@ impl RawMemoryStore for MarkdownSessionStore {
             if backup.try_exists().map_err(storage_error)? {
                 return Err(storage_error("raw deletion recovery pending; reopen store"));
             }
+            workflow::mark_deleted(&tx, &id).map_err(storage_error)?;
             tx.execute(
                 "DELETE FROM raw_memory_index WHERE id = ?1 AND agent_id = ?2",
                 params![id, agent],
@@ -584,7 +600,22 @@ impl RawMemoryStore for MarkdownSessionStore {
             }
             Ok(true)
         })
-        .await
+        .await?;
+        if removed {
+            if let (Some(generation), Some(observer)) = (generation, self.workflow_observer()) {
+                // A crash here is safe. Startup replay reads the committed tombstone first.
+                if let Err(error) = observer.deleted(generation).await {
+                    tracing::warn!(%error, "Workflow deletion status deferred");
+                }
+            }
+        }
+        Ok(removed)
+    }
+
+    async fn workflow_deleted(&self, generation: &str) -> Result<bool, AlephError> {
+        let generation = generation.to_owned();
+        self.with_raw_db(move |db, _| workflow::deleted(db, &generation).map_err(storage_error))
+            .await
     }
 
     async fn insert_raw_memory(&self, raw: &RawMemory) -> Result<(), AlephError> {

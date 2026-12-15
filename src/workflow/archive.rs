@@ -1,0 +1,485 @@
+//! Replay persisted workflow child events into the initiating memory partition.
+//! The append observer only schedules work. Recovery reads the same ordered log,
+//! never a copy of a prompt, an ambient scope, or the agent's execution state.
+use crate::error::{AlephError, Result};
+use crate::memory::extensions::types::{CaptureCtx, CaptureDecision};
+use crate::memory::extensions::MemoryExtensionRegistry;
+use crate::memory::namespace::NamespaceScope;
+use crate::memory::runtime::MemoryRuntime;
+use crate::memory::store::raw_memory::{
+    RawMemory, RawMemorySource, RawMemoryStore, WorkflowMemoryObserver,
+};
+use crate::session::events::{SessionEvent, SessionEventRecord};
+use crate::session::observer::SessionEventObserver;
+use crate::session::service::{SessionId, SessionService};
+use crate::tasks::coordination::store::archive as store;
+use rusqlite::Connection;
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
+use std::time::Duration;
+pub use store::{bind_dispatch, run_state, ArchiveState, ArchiveTarget};
+use tokio::sync::{mpsc, Mutex as AsyncMutex};
+
+const CHUNK_BYTES: usize = 16 * 1024;
+
+fn parts(mut text: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        if text.is_empty() {
+            return None;
+        }
+        let (part, rest) = text.split_at(text.floor_char_boundary(CHUNK_BYTES));
+        text = rest;
+        Some(part)
+    })
+}
+
+#[derive(Default)]
+struct Index {
+    children: HashSet<String>,
+    turns: HashMap<String, String>,
+}
+
+impl Index {
+    fn add(&mut self, child: String, turn: String) {
+        self.children.insert(child.clone());
+        self.turns.insert(turn, child);
+    }
+}
+
+type Policy = Arc<dyn Fn() -> bool + Send + Sync>;
+
+pub struct WorkflowArchive {
+    db: Arc<AsyncMutex<Connection>>,
+    service: Weak<dyn SessionService>,
+    enabled: Policy,
+    registry: Arc<MemoryExtensionRegistry>,
+    runtime: Option<Weak<MemoryRuntime>>,
+    index: RwLock<Index>,
+    pending: Mutex<HashSet<SessionId>>,
+    send: mpsc::UnboundedSender<SessionId>,
+    writer: AsyncMutex<()>,
+}
+
+#[async_trait::async_trait]
+impl WorkflowMemoryObserver for WorkflowArchive {
+    async fn deleted(&self, generation: &str) -> Result<()> {
+        store::deleted(&*self.db.lock().await, generation)
+    }
+
+    fn captures(&self, session: Option<&str>) -> bool {
+        self.caller().is_some()
+            || session.is_some_and(|key| {
+                self.index
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .children
+                    .contains(key)
+            })
+    }
+}
+
+impl SessionEventObserver for WorkflowArchive {
+    fn on_appended(&self, id: &SessionId, _: &SessionEventRecord) {
+        self.queue(id);
+    }
+}
+
+impl WorkflowArchive {
+    pub async fn install(
+        service: &Arc<dyn SessionService>,
+        db: Arc<AsyncMutex<Connection>>,
+        enabled: Policy,
+        registry: Arc<MemoryExtensionRegistry>,
+        runtime: &Arc<MemoryRuntime>,
+    ) -> Result<()> {
+        Self::start(
+            service,
+            db,
+            enabled,
+            registry,
+            Some(Arc::downgrade(runtime)),
+        )
+        .await
+    }
+
+    pub(crate) async fn start(
+        service: &Arc<dyn SessionService>,
+        db: Arc<AsyncMutex<Connection>>,
+        enabled: Policy,
+        registry: Arc<MemoryExtensionRegistry>,
+        runtime: Option<Weak<MemoryRuntime>>,
+    ) -> Result<()> {
+        let slot = service
+            .workflow_archive_slot()
+            .ok_or_else(|| AlephError::other("session service cannot observe workflow events"))?;
+        let mut index = Index::default();
+        for (child, turn) in store::children(&*db.lock().await)? {
+            index.add(child, turn);
+        }
+        let (send, mut receive) = mpsc::unbounded_channel();
+        let archive = Arc::new(Self {
+            db,
+            service: Arc::downgrade(service),
+            enabled,
+            registry,
+            runtime,
+            index: RwLock::new(index),
+            pending: Mutex::default(),
+            send,
+            writer: AsyncMutex::new(()),
+        });
+        slot.set(archive.clone())
+            .map_err(|_| AlephError::other("workflow archive already installed"))?;
+        if let Some(writer) = service.raw_memory_writer() {
+            if let Some(link) = writer.workflow_link() {
+                let observer: Arc<dyn WorkflowMemoryObserver> = archive.clone();
+                *link.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(&observer));
+            }
+        }
+        let weak = Arc::downgrade(&archive);
+        tokio::spawn(async move {
+            while let Some(child) = receive.recv().await {
+                let Some(archive) = weak.upgrade() else { break };
+                archive
+                    .pending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&child);
+                if matches!(
+                    archive.flush(&child).await,
+                    Ok(ArchiveState::Failed) | Err(_)
+                ) {
+                    // A failed memory write must never re-enter dispatch or block other children.
+                    let retry = weak.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        if let Some(archive) = retry.upgrade() {
+                            archive.queue(&child);
+                        }
+                    });
+                }
+            }
+        });
+        for key in &archive
+            .index
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .children
+        {
+            if let Some(child) = SessionId::parse(key) {
+                archive.queue(&child);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn get(service: &dyn SessionService) -> Option<&Arc<Self>> {
+        service.workflow_archive_slot().and_then(OnceLock::get)
+    }
+
+    fn queue(&self, child: &SessionId) {
+        if self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(child.clone())
+        {
+            let _ = self.send.send(child.clone());
+        }
+    }
+
+    pub(crate) fn contains(&self, child: &SessionId) -> bool {
+        self.index
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .children
+            .contains(&child.to_key_string())
+    }
+
+    /// Capture the actual harness caller before either background or fan-out spawn.
+    /// The shared SubagentTool's parent_session_id always names the *root*.
+    pub(crate) fn caller(&self) -> Option<String> {
+        let index = self.index.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(caller) = crate::context::fabric::tool_admission::current_context_caller() {
+            if index.children.contains(caller.session_id()) {
+                return Some(caller.session_id().to_string());
+            }
+        }
+        let identity = crate::approval::current_call_identity()?;
+        index.turns.get(&identity.turn_id.to_string()).cloned()
+    }
+
+    pub(crate) async fn register(
+        &self,
+        root: &str,
+        request: Option<&str>,
+        parent: Option<&str>,
+        child: &SessionId,
+        turn: &uuid::Uuid,
+    ) -> Result<bool> {
+        if request.is_none() && parent.is_none() {
+            return Ok(false);
+        }
+        let key = child.to_key_string();
+        let turn = turn.to_string();
+        let registered =
+            store::register(&*self.db.lock().await, root, request, parent, &key, &turn)?;
+        if registered {
+            self.index
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .add(key, turn);
+        }
+        Ok(registered)
+    }
+
+    pub(crate) async fn task_range(
+        &self,
+        child: &SessionId,
+        offset: usize,
+        len: usize,
+    ) -> Result<()> {
+        store::task_range(&*self.db.lock().await, &child.to_key_string(), offset, len)
+    }
+
+    pub async fn flush(&self, child: &SessionId) -> Result<ArchiveState> {
+        let _guard = self.writer.lock().await;
+        let key = child.to_key_string();
+        let info = store::lineage(&*self.db.lock().await, &key)?
+            .ok_or_else(|| AlephError::other("unregistered workflow child"))?;
+        if info.deleted {
+            return Ok(ArchiveState::Deleted);
+        }
+        if !info.enabled {
+            return Ok(ArchiveState::Disabled);
+        }
+        match self.replay(child, &info).await {
+            Ok(state @ (ArchiveState::Disabled | ArchiveState::Deleted)) => {
+                store::stop(&*self.db.lock().await, &info.run, state)?;
+                Ok(state)
+            }
+            Err(error) => {
+                tracing::warn!(%error, child=%key, "Workflow archive write failed");
+                store::checkpoint(
+                    &*self.db.lock().await,
+                    &key,
+                    info.next_seq,
+                    ArchiveState::Failed,
+                )?;
+                Ok(ArchiveState::Failed)
+            }
+            result => result,
+        }
+    }
+
+    async fn replay(&self, child: &SessionId, info: &store::Lineage) -> Result<ArchiveState> {
+        if !(self.enabled)() {
+            return Ok(ArchiveState::Disabled);
+        }
+        let service = self
+            .service
+            .upgrade()
+            .ok_or_else(|| AlephError::other("session service stopped"))?;
+        let raw = service
+            .raw_memory_writer()
+            .ok_or_else(|| AlephError::other("raw memory unavailable"))?;
+        if raw.workflow_deleted(&info.generation).await? {
+            return Ok(ArchiveState::Deleted);
+        }
+        let rows = service
+            .get_events(child, Some(info.next_seq), None)
+            .await
+            .map_err(|e| AlephError::other(e.to_string()))?;
+        if !rows.is_empty() {
+            store::checkpoint(
+                &*self.db.lock().await,
+                &info.child,
+                info.next_seq,
+                ArchiveState::Pending,
+            )?;
+        }
+        let mut next = info.next_seq;
+        for record in rows {
+            if record.seq < next {
+                continue;
+            }
+            if let Some((kind, body)) = project(&record.event, info)? {
+                let state = self
+                    .save(&raw, info, child.agent_id(), record.seq, kind, body)
+                    .await?;
+                if state != ArchiveState::Saved {
+                    return Ok(state);
+                }
+            }
+            next = record.seq + 1;
+        }
+        if raw.workflow_deleted(&info.generation).await? {
+            return Ok(ArchiveState::Deleted);
+        }
+        let state = if next == 0 {
+            ArchiveState::Pending
+        } else {
+            ArchiveState::Saved
+        };
+        store::checkpoint(&*self.db.lock().await, &info.child, next, state)?;
+        Ok(state)
+    }
+
+    async fn save(
+        &self,
+        writer: &Arc<dyn RawMemoryStore>,
+        info: &store::Lineage,
+        agent: &str,
+        seq: u64,
+        kind: &'static str,
+        body: String,
+    ) -> Result<ArchiveState> {
+        if !(self.enabled)() {
+            return Ok(ArchiveState::Disabled);
+        }
+        let source = RawMemorySource::Delegation {
+            child_agent_id: agent.to_owned(),
+        };
+        let mut raw = RawMemory::new(body, source.clone())
+            .with_agent(&info.write_id)
+            .with_session(&info.root);
+        let context = CaptureCtx {
+            agent_id: info.write_id.clone(),
+            namespace: NamespaceScope::Owner,
+            session_id: Some(info.root.clone()),
+            source_hint: "delegation".into(),
+        };
+        let registry = self.registry.clone();
+        let writer = writer.clone();
+        let enabled = self.enabled.clone();
+        let info = info.clone();
+        let write = async move {
+            if let CaptureDecision::Block { .. } =
+                registry.dispatch_on_capture(&context, &mut raw).await?
+            {
+                return Ok(ArchiveState::Disabled);
+            }
+            // Only the filtered body crosses the extension boundary. Rebuild the
+            // record to keep the pinned identity, scope and stable IDs immutable.
+            let mut chunks = parts(&raw.content).enumerate().peekable();
+            while let Some((part, body)) = chunks.next() {
+                if !enabled() {
+                    return Ok(ArchiveState::Disabled);
+                }
+                let content = json!({"run":info.run,"step":info.step,"attempt":info.attempt,"dispatch":info.dispatch,
+                    "parent":info.parent,"child":info.child,"seq":seq,"kind":kind,"part":part,
+                    "last":chunks.peek().is_none(),"body":body}).to_string();
+                let mut row = RawMemory::new(content, source.clone())
+                    .with_agent(&info.write_id)
+                    .with_session(&info.root);
+                row.id = info.chunk_id(seq, part);
+                writer.insert_raw_memory_or_ignore(&row).await?;
+            }
+            Ok(ArchiveState::Saved)
+        };
+        if let Some(runtime) = &self.runtime {
+            let runtime = runtime
+                .upgrade()
+                .ok_or_else(|| AlephError::other("memory runtime stopped"))?;
+            runtime.operation()?.run(write).await
+        } else {
+            write.await
+        }
+    }
+}
+
+/// Redact individual strings before encoding, so a query parameter cannot consume
+/// the closing delimiters of a JSON tool result. Drop embedded private fields.
+fn tool_body(mut value: serde_json::Value) -> String {
+    fn scrub(value: &mut serde_json::Value) {
+        use serde_json::Value;
+        match value {
+            Value::String(s) => *s = crate::diagnostics::redact_secrets(s),
+            Value::Array(items) => items.iter_mut().for_each(scrub),
+            Value::Object(fields) => {
+                for (key, item) in fields.iter_mut() {
+                    match key.to_ascii_lowercase().as_str() {
+                        "password" | "api_key" | "apikey" | "authorization" | "token"
+                        | "access_token" | "refresh_token" | "secret" | "thinking"
+                        | "thinking_signature" | "reasoning" | "reasoning_content"
+                        | "system_prompt" => *item = Value::String("***".into()),
+                        _ => scrub(item),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    scrub(&mut value);
+    value.to_string()
+}
+
+fn project(event: &SessionEvent, info: &store::Lineage) -> Result<Option<(&'static str, String)>> {
+    use crate::diagnostics::redact_secrets;
+    use SessionEvent::*;
+    let own = |turn: &uuid::Uuid| turn.to_string() == info.turn;
+    let projected = match event {
+        UserMessage {
+            turn_id,
+            content,
+            synthetic: false,
+            ..
+        } if own(turn_id) => {
+            let (start, len) = info
+                .task
+                .ok_or_else(|| AlephError::other("missing delegation bounds"))?;
+            let text = content
+                .text
+                .get(start..start.saturating_add(len))
+                .ok_or_else(|| AlephError::other("invalid delegation bounds"))?;
+            ("delegation", redact_secrets(text))
+        }
+        AssistantMessage {
+            turn_id, content, ..
+        } if own(turn_id) && !content.text.is_empty() => ("reply", redact_secrets(&content.text)),
+        ToolCallRequested {
+            turn_id,
+            call_id,
+            name,
+            input,
+            ..
+        } if own(turn_id) => (
+            "call",
+            tool_body(json!({"id":call_id,"name":name,"input":input})),
+        ),
+        ToolResult {
+            turn_id,
+            call_id,
+            output,
+            ..
+        } if own(turn_id) => (
+            "result",
+            tool_body(json!({"id":call_id,"output":output.value})),
+        ),
+        ToolError {
+            turn_id,
+            call_id,
+            error,
+            ..
+        } if own(turn_id) => ("error", tool_body(json!({"id":call_id,"error":error}))),
+        ToolCallDenied {
+            turn_id,
+            call_id,
+            reason,
+            ..
+        } if own(turn_id) => ("denied", tool_body(json!({"id":call_id,"reason":reason}))),
+        Error {
+            turn_id: Some(turn),
+            message,
+            ..
+        } if own(turn) => ("error", redact_secrets(message)),
+        _ => return Ok(None),
+    };
+    Ok(Some(projected))
+}
+
+#[cfg(test)]
+mod replay_tests;
+#[cfg(test)]
+mod tests;

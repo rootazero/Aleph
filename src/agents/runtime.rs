@@ -217,6 +217,8 @@ pub struct AgentRuntime {
     /// Shared session actor used by the Harness spawner for the child's
     /// ephemeral session.
     session: Arc<dyn SessionService>,
+    /// Captured before the background/fan-out spawn loses its harness frame.
+    archive_parent: Option<String>,
     /// Parent tool service — decorated with `AllowlistToolService` inside
     /// the spawner.
     parent_tools: Arc<dyn ToolService>,
@@ -247,6 +249,8 @@ impl AgentRuntime {
         Self {
             child_chain,
             cancel_token,
+            archive_parent: crate::workflow::archive::WorkflowArchive::get(session.as_ref())
+                .and_then(|archive| archive.caller()),
             session,
             parent_tools,
             sandbox_factory: None,
@@ -718,7 +722,7 @@ impl AgentRuntime {
         } else {
             None
         };
-        spawn_with_provider(&base, req, remote).await
+        spawn_with_provider(&base, req, remote, self.archive_parent.as_deref()).await
     }
 }
 

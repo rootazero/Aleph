@@ -1126,6 +1126,86 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn archive_spawner_skips_summary_and_inherits_the_workflow_root() {
+        use crate::memory::store::markdown::MarkdownSessionStore;
+        use crate::workflow::archive::{
+            bind_dispatch, ArchiveState, ArchiveTarget, WorkflowArchive,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let writer = Arc::new(MarkdownSessionStore::new(dir.path()).await.unwrap());
+        let events = rusqlite::Connection::open_in_memory().unwrap();
+        migrate_add_session_events(&events).unwrap();
+        let provider = ScriptedProvider::new(vec![ProviderResponse::text_only(
+            "archived answer".to_string(),
+        )]);
+        let mut base = make_base(provider);
+        base.session = Arc::new(
+            InProcessActorSessionService::new(Arc::new(SqliteEventStore::new(events)))
+                .with_raw_memory_writer(writer.clone()),
+        );
+        let root = SessionId::main("owner").to_key_string();
+        base.parent_agent_id = Some("owner".to_string());
+        base.parent_session_id = Some(root.clone());
+        base.raw_memory_writer = Some(writer.clone());
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        crate::tasks::coordination::store::archive::migrate(&db).unwrap();
+        let dispatch = uuid::Uuid::new_v4().to_string();
+        ArchiveTarget::admit(&db, "run", &root, "owner__u-user", true).unwrap();
+        bind_dispatch(&db, "run", "step", 1, &dispatch).unwrap();
+        WorkflowArchive::start(
+            &base.session,
+            Arc::new(tokio::sync::Mutex::new(db)),
+            Arc::new(|| true),
+            Arc::new(MemoryExtensionRegistry::new()),
+            None,
+        )
+        .await
+        .unwrap();
+        let agent = agent_with_allowed("reviewer", vec!["*"]);
+        let req = SpawnRequest {
+            agent_def: &agent,
+            task: "delegated task",
+            context_summary: Some("PRIVATE"),
+            model: None,
+            timeout_secs: 5,
+            cancel: CancellationToken::new(),
+            spawn_context: Some(crate::agents::SpawnContext::Summary),
+            fork_source: None,
+            isolation: None,
+            strategy: None,
+            session_mode: None,
+            request_id: Some(&dispatch),
+        };
+        spawn(&base, req).await.unwrap();
+        let archive = WorkflowArchive::get(base.session.as_ref()).unwrap();
+        let child = background_child_session_key(&agent.id, &dispatch);
+        assert_eq!(archive.flush(&child).await.unwrap(), ArchiveState::Saved);
+        let ids = writer
+            .get_raw_ids_by_session("owner__u-user", &root, 10)
+            .await
+            .unwrap();
+        let records = writer.get_raws_by_ids("owner__u-user", &ids).await.unwrap();
+        assert_eq!(records.len(), 2);
+        assert!(records.iter().all(|r| !r.content.contains("PRIVATE")));
+        for text in ["delegated task", "archived answer"] {
+            assert!(records.iter().any(|r| r.content.contains(text)));
+        }
+        assert!(writer
+            .get_raw_ids_by_session("owner", &root, 10)
+            .await
+            .unwrap()
+            .is_empty());
+        let parent = base
+            .session
+            .get_events(&SessionId::main("owner"), None, None)
+            .await
+            .unwrap();
+        assert!(parent
+            .iter()
+            .any(|r| matches!(&r.event, SessionEvent::SubagentReturned { .. })));
+    }
+
     // -- G2 delegation hook regression test ---------------------------------
 
     /// Spec 1 G2 — when `SpawnerBase.raw_memory_writer` is set, a successful

@@ -17,6 +17,37 @@ fn raw(id: &str, created_at: i64, agent: &str, path: &str) -> RawMemory {
 }
 
 #[tokio::test]
+async fn raw_memory_archive_generation_survives_reopen_and_delayed_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let generation = uuid::Uuid::new_v4().to_string();
+    let removed = raw(&format!("wf:{generation}:a"), 1, "owner", "before");
+    let delayed = raw(&format!("wf:{generation}:b"), 2, "owner", "late");
+    let first = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    let concurrent = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    first.insert_raw_memory(&removed).await.unwrap();
+    assert!(!first.remove_raw(&removed.id, "other").await.unwrap());
+    assert!(!concurrent.workflow_deleted(&generation).await.unwrap());
+    assert!(first.remove_raw(&removed.id, "owner").await.unwrap());
+    concurrent
+        .insert_raw_memory_or_ignore(&delayed)
+        .await
+        .unwrap();
+    drop((first, concurrent));
+    let reopened = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    reopened
+        .insert_raw_memory_or_ignore(&removed)
+        .await
+        .unwrap();
+    let resurrected_rows = reopened
+        .get_raws_by_ids("owner", &[removed.id, delayed.id])
+        .await
+        .unwrap()
+        .len();
+    assert_eq!(resurrected_rows, 0);
+    assert!(reopened.workflow_deleted(&generation).await.unwrap());
+}
+
+#[tokio::test]
 async fn memory_connection_closes_while_raw_archival_continues() {
     use crate::memory::notes::store::NoteStore;
     use crate::memory::store::sqlite::SqliteMemoryBackend;

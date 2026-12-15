@@ -18,6 +18,8 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
     conn.execute_batch("PRAGMA foreign_keys = ON;")
         .map_err(db_err)?;
 
+    super::archive::migrate(conn)?;
+
     // --- Legacy schema migration -------------------------------------------
     // Detect old `coord_teams` table whose FK on `coord_tasks.team_id`
     // blocks inserts (teams now live in teams.db).

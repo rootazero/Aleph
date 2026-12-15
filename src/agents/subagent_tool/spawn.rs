@@ -431,6 +431,12 @@ impl SubagentTool {
 
         // X1 C2: capture on_delegation inputs before the task/registry are
         // moved into the spawned future.
+        let archive =
+            crate::workflow::archive::WorkflowArchive::get(self.tools.session.as_ref()).cloned();
+        let delegation_child = crate::agents::subagent_spawner::background_child_session_key(
+            &agent_def.id,
+            &request_id,
+        );
         let deleg_registry = self.memory.capture_registry.clone();
         let deleg_memory_runtime = self.memory.memory_runtime.clone();
         // Shared source for the delegation-ctx (`_deleg_*`) and announce
@@ -662,7 +668,12 @@ impl SubagentTool {
                         effects.await;
                     }
                 }
-                if let Some(reg) = deleg_registry {
+                // The workflow observer owns capture even for disabled and cancelled children.
+                if let Some(reg) = deleg_registry.filter(|_| {
+                    !archive
+                        .as_ref()
+                        .is_some_and(|a| a.contains(&delegation_child))
+                }) {
                     let result_summary = match &outcome {
                         CompletedOutcome::Ok { final_text, .. } => final_text.clone(),
                         CompletedOutcome::Err(e) => format!("(error) {e}"),

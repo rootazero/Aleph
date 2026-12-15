@@ -17,6 +17,7 @@
 //! - this module — `SqliteCoordTaskStore` + the thin `CoordTaskStore` trait
 //!   impl that delegates to the topic submodules above
 
+pub(crate) mod archive;
 mod comments;
 mod crud;
 mod deps;
