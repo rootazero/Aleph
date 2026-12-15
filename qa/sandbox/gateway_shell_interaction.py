@@ -22,6 +22,7 @@ PROFILE = "git_object_type"
 DEVICE_ID = "shell-interaction-qa"
 CANARY = "CANARY"
 START = {"stdin_profile": PROFILE}
+GIT_TERMINAL = "git --no-replace-objects cat-file --batch-check=%(objecttype)"
 TURN_TIMEOUT = 25
 DISCONNECT_REAP_TIMEOUT = 10
 
@@ -459,6 +460,50 @@ def git_pids(core_pid):
     return matches
 
 
+async def exercise_terminal(panel, operator, model, session, core_pid, object_id):
+    async def request(args, phase, command=None):
+        options = {"approval": (operator, command)} if command else {}
+        _, reply = await turn(panel, model, args, session=session, **options)
+        return tool_value(reply, phase)
+
+    value = await request({"interactive": True, "command": GIT_TERMINAL, "yield_ms": 5000},
+                          "terminal_start", "Start an interactive Git object type terminal")
+    job = value.get("process_id")
+    require(type(job) is int and job > 0, "terminal_id")
+    write = {"process_action": "write_stdin", "process_id": job}
+    poll = write | {"input": ""}
+    for _ in range(3):
+        if value.get("status") != "running":
+            break
+        require(value.get("process_id") == job and "input_id" not in value, "terminal_premature_write")
+        value = await request(poll, "terminal_ready")
+
+    def prompt(row, kind=None):
+        key = row.get("input_id")
+        require(row.get("process_id") == job and row.get("status") == "awaiting_input"
+                and row.get("supports_eof") is False and row.get("object_type") == kind
+                and isinstance(key, str) and re.fullmatch(r"[0-9a-f]{32}", key), "terminal_state")
+        return key
+
+    first = prompt(value)
+    children = await asyncio.to_thread(git_pids, core_pid)
+    require(len(children) == 1, "terminal_native_child")
+    require(prompt(await request(poll, "terminal_poll")) == first, "terminal_poll_rotated")
+    approval = f"Write one input frame to Git terminal {job}"
+    prefix = write | {"input_id": first, "input": object_id[:16]}
+    second = prompt(await request(prefix, "terminal_prefix", approval))
+    require(second != first, "terminal_prefix_id_reused")
+    _, replay = await turn(panel, model, prefix, session=session)
+    check_refusal(replay, "terminal_replay", "Protected Shell action refused (NotWritable)")
+    suffix = write | {"input_id": second, "input": object_id[16:] + "\n"}
+    final = prompt(await request(suffix, "terminal_suffix", approval), "blob")
+    require(final not in (first, second), "terminal_suffix_id_reused")
+    require(await asyncio.to_thread(git_pids, core_pid) == children, "terminal_child_changed")
+    stopped = await request({"process_action": "interrupt", "process_id": job}, "terminal_interrupt")
+    require(stopped == {"process_id": job, "status": "interrupted"}, "terminal_interrupt_receipt")
+    require(not await asyncio.to_thread(git_pids, core_pid), "terminal_child_survived")
+
+
 async def exercise_gateway(server, work, config, port, env, model, objects, evidence):
     async with (
         AsyncExitStack() as panel_connections,
@@ -478,6 +523,8 @@ async def exercise_gateway(server, work, config, port, env, model, objects, evid
             require(evidence["schema"]["bash_available"], "bash_not_discovered")
             check_git_schema(model.schema, model.bash_description)
             evidence["schema"]["validated"] = True
+            terminal = GIT_TERMINAL in model.schema.get("command", {}).get("enum", [])
+            evidence["interactive_git"] = "advertised" if terminal else "unavailable"
 
             evidence["phase"] = "unbound_native_actions"
             await check_hidden_actions(panel, model, session)
@@ -551,6 +598,11 @@ async def exercise_gateway(server, work, config, port, env, model, objects, evid
                     "repeated_close_receipt")
             require(not (await operator.result("exec.approvals.pending"))["pending"], "repeated_close_approval")
             evidence["repeated_close_without_approval"] = True
+
+            if terminal:
+                evidence["phase"] = "interactive_git"
+                await exercise_terminal(panel, operator, model, session, core_pid, objects["blob"])
+                evidence["interactive_git"] = "verified"
 
             evidence["phase"] = "reconnect"
             reconnect_process, reconnect_prompt = await start_git(panel, model, session, seen, "reconnect_start")

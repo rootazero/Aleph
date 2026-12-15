@@ -27,6 +27,33 @@ def prompt(process_id, prompt_id, object_type=None):
 
 
 class GatewayGitFixtureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_interactive_git_checks_id_rotation_approvals_and_interrupt(self):
+        operator = object()
+        def ready(key, kind=None):
+            return ('s', result(process_id=9, status='awaiting_input', supports_eof=False,
+                                input_id=key * 32, object_type=kind))
+        turns = [('s', result(process_id=9, status='running', supports_eof=False)),
+                 ready('a'), ready('a'), ready('b'), ('s', refusal('Protected Shell action refused (NotWritable)')),
+                 ready('c', 'blob'), ('s', result(process_id=9, status='interrupted'))]
+        with patch.object(probe, 'turn', AsyncMock(side_effect=turns)) as send, \
+                patch.object(probe, 'git_pids', side_effect=[[17], [17], []]):
+            await probe.exercise_terminal(None, operator, None, 's', 5, 'e' * 40)
+        calls = send.await_args_list
+        self.assertEqual([i for i, entry in enumerate(calls) if entry.kwargs.get('approval')], [0, 3, 5])
+        self.assertEqual(calls[3].args[2], calls[4].args[2])
+        self.assertEqual(calls[5].args[2]['input_id'], 'b' * 32)
+        self.assertEqual(calls[3].args[2]['input'] + calls[5].args[2]['input'], 'e' * 40 + '\n')
+        self.assertEqual(calls[-1].args[2], {'process_id': 9, 'process_action': 'interrupt'})
+
+    async def test_terminal_poll_cannot_rotate_input_id(self):
+        def ready(key):
+            return ('s', result(process_id=9, status='awaiting_input', supports_eof=False,
+                                input_id=key * 32, object_type=None))
+        with patch.object(probe, 'turn', AsyncMock(side_effect=[ready('a'), ready('b')])), \
+                patch.object(probe, 'git_pids', return_value=[17]):
+            with self.assertRaisesRegex(GatewayProbeError, 'terminal_poll'):
+                await probe.exercise_terminal(None, None, None, 's', 5, 'e' * 40)
+
     async def test_no_signer_means_no_native_catalog_or_forged_action(self):
         model = GitDialogueModel()
         model.schema = {}
