@@ -1,41 +1,19 @@
-//! Per-model `reasoning_effort` clamp matrix.
-//!
-//! Ports openclaw's `openai-reasoning-effort.ts` family table to Rust. The
-//! Chat (`map_think_level`) and Responses (`build_reasoning`) paths now emit
-//! every effort level faithfully (`minimal`/`low`/`medium`/`high`/`xhigh`), but
-//! not every model accepts every value: a generic reasoning model rejects
-//! `minimal`/`xhigh`, and gpt-5 caps at `high`. Sending an unsupported value is
-//! a hard `400`, so the requested effort is clamped to the nearest value the
-//! target model's family actually supports.
-//!
-//! This is a capability constraint (what the API physically accepts), not a
-//! reasoning decision — the same class of concern as the endpoint-level
-//! `supports_reasoning_effort` strip in [`super::provider_policy`], just at
-//! model-family granularity.
+//! OpenAI effort allowlists. The model catalog handles selection and fallback.
 
-/// Ordinal ladder used for nearest-supported clamping.
-///
-/// `none` is included so families that can disable reasoning sort correctly,
-/// even though the caller never *requests* `none` (`ThinkLevel::Off` omits the
-/// field entirely upstream).
-fn effort_ordinal(effort: &str) -> Option<u8> {
-    match effort {
-        "none" => Some(0),
-        "minimal" => Some(1),
-        "low" => Some(2),
-        "medium" => Some(3),
-        "high" => Some(4),
-        // `xhigh` and `max` are the SAME rung spelled two ways: OpenAI (and
-        // Anthropic 4.7+) call the top level `xhigh`, Kimi (and Anthropic 4.6)
-        // call it `max`. Sharing an ordinal is what lets a requested `xhigh`
-        // land exactly on `max` for a family that only spells it that way —
-        // with distinct ordinals it would tie with `high` at distance 1 and
-        // the tie-break would take the cheaper rung, leaving `max` a value no
-        // request could ever reach.
-        //
-        // No pre-existing family list contains `max`, so this widens nothing
-        // that was already in use; `map_think_level` never emits it either.
-        "xhigh" | "max" => Some(5),
+use crate::agents::thinking::ThinkLevel;
+use crate::config::ProviderConfig;
+use crate::providers::model_catalog::{thinking::effort_name, ThinkingProfile, ThinkingWire};
+
+/// Both OpenAI APIs must use the final endpoint, model and per-model override.
+pub(crate) fn request_effort(
+    config: &ProviderConfig,
+    model: &str,
+    level: Option<ThinkLevel>,
+) -> Option<&'static str> {
+    let requested = level?;
+    let profile = ThinkingProfile::for_protocol("openai", model, config);
+    match profile.resolve(requested, u32::MAX).ok()?.wire {
+        ThinkingWire::OpenAiEffort(value) => Some(value),
         _ => None,
     }
 }
@@ -104,7 +82,7 @@ fn is_kimi_k3(id: &str) -> bool {
 /// an id this table has never heard of (a future `kimi-k4`) sends no effort at
 /// all rather than inheriting the generic ladder and 400ing.
 fn is_other_moonshot(id: &str) -> bool {
-    id.starts_with("kimi") || id.starts_with("moonshot") || id == "k2p5"
+    id.starts_with("kimi") || id.starts_with("moonshot") || matches!(id, "k2p5" | "k2.5")
 }
 
 /// Supported `reasoning_effort` values for the given model's family.
@@ -175,7 +153,7 @@ pub fn supported_efforts(model: &str) -> &'static [&'static str] {
     }
 
     match minor_of(&id) {
-        Some(n) if n >= 2 => {
+        Some(2..=6) => {
             if id.contains("-pro") {
                 PRO
             } else {
@@ -183,37 +161,23 @@ pub fn supported_efforts(model: &str) -> &'static [&'static str] {
             }
         }
         Some(1) => GPT_51,
+        Some(_) => GENERIC,
         // Plain `gpt-5` / `gpt-5-mini` / `gpt-5-*` (non-codex, non-pro).
         _ => GPT_5,
     }
 }
 
-/// Clamp `requested` to the nearest effort the model's family supports.
-///
-/// When the requested value is supported it is returned unchanged; otherwise
-/// the nearest supported value by ordinal distance is chosen, ties breaking
-/// toward the lower (cheaper) effort. `"none"` is never a clamp target — a
-/// caller asking for an active effort wants reasoning *on*, so collapsing it to
-/// the disabled state would defeat the request (e.g. `minimal` on a family that
-/// exposes `none/low/…` clamps up to `low`, not down to `none`).
-///
-/// Returns `None` in two cases, both of which mean "omit the field": the token
-/// is not a recognized effort, or the family accepts no effort at all
-/// (empty [`supported_efforts`] — see the Moonshot rows there).
+/// Compatibility entry point for callers without endpoint context.
 #[must_use]
 pub fn clamp_effort(model: &str, requested: &str) -> Option<String> {
-    let supported = supported_efforts(model);
-    if supported.contains(&requested) {
-        return Some(requested.to_string());
+    let level = ThinkLevel::ALL
+        .into_iter()
+        .find(|&l| effort_name(l) == requested)?;
+    let profile = ThinkingProfile::for_target("openai", model, None, None);
+    match profile.resolve(level, u32::MAX).ok()?.wire {
+        ThinkingWire::OpenAiEffort(value) => Some(value.to_owned()),
+        _ => None,
     }
-    let want = effort_ordinal(requested)?;
-    supported
-        .iter()
-        .filter(|s| **s != "none")
-        .filter_map(|s| effort_ordinal(s).map(|o| (s, o)))
-        // Tie-break toward the lower effort by ordering on (distance, ordinal).
-        .min_by_key(|(_, o)| ((i16::from(*o) - i16::from(want)).unsigned_abs(), *o))
-        .map(|(s, _)| s.to_string())
 }
 
 #[cfg(test)]
@@ -377,11 +341,10 @@ mod tests {
             Some("max")
         );
         assert!(supported_efforts("moonshotai/kimi-k2.6").is_empty());
-        // Non-Kimi aggregator ids are untouched by the strip.
+        // Vendor prefixes do not change the selected family.
         assert_eq!(
             clamp_effort("openai/gpt-5.2", "xhigh").as_deref(),
-            Some("high"),
-            "the prefix strip must not reroute non-Kimi ids into a gpt-5 row"
+            Some("xhigh")
         );
     }
 

@@ -2,26 +2,22 @@
 
 use std::collections::HashMap;
 
-use crate::agents::thinking::{dispatch_think_level, select_think_level_copy, ThinkLevel};
 use crate::config::ProviderConfig;
 use crate::providers::anthropic::{
-    ContentBlock, ImageSource, Message, MessageContent, SystemBlock, ThinkingBlock,
+    ContentBlock, ImageSource, Message, MessageContent, SystemBlock,
 };
 use crate::providers::message::{dispatch_unified_message, UnifiedMessage};
 use crate::providers::model_catalog::binds_thinking_to_prefix;
 use crate::providers::protocols::anthropic::provider_policy::AnthropicCapabilities;
 use crate::sync_primitives::{Arc, RwLock};
+#[cfg(test)]
+use crate::{
+    agents::thinking::ThinkLevel,
+    providers::model_catalog::{ThinkingProfile, ThinkingWire},
+};
 use reqwest::Client;
 
 use super::{sanitize_anthropic_tool_name, AnthropicProtocol, CLAUDE_CODE_IDENTITY};
-
-/// Minimum output budget reserved when extended thinking is enabled.
-///
-/// Anthropic rejects (HTTP 400) any request where `max_tokens <=
-/// thinking.budget_tokens` — the budget is carved *out of* `max_tokens`, so at
-/// least some room must remain for the visible answer. Mirrors openclaw
-/// `adjustMaxTokensForThinking` (`minOutputTokens = 1024`).
-const MIN_OUTPUT_TOKENS_WITH_THINKING: u32 = 1024;
 
 /// Preserved-thinking controls. Sent alone (no `thinking.block_binding` field)
 /// it opts the request into the beta's default, `drop_block`: a replayed
@@ -474,18 +470,15 @@ impl AnthropicProtocol {
         key.starts_with("sk-ant-") || key.starts_with("eyJ") || key.starts_with("cc-")
     }
 
-    /// Map `ThinkLevel` to `budget_tokens`
-    pub(super) const fn map_think_level(level: &ThinkLevel) -> Option<u32> {
-        select_think_level_copy(
-            level,
-            None,
-            Some(1024),
-            Some(4096),
-            Some(10000),
-            Some(20000),
-            Some(50000),
-            Some(20000),
-        )
+    #[cfg(test)]
+    pub(super) fn map_think_level(level: &ThinkLevel) -> Option<u32> {
+        let model = "claude-3-7-sonnet";
+        let profile =
+            ThinkingProfile::for_protocol("anthropic", model, &ProviderConfig::test_config(model));
+        match profile.resolve(*level, u32::MAX).ok()?.wire {
+            ThinkingWire::ClaudeBudget(value) => Some(value),
+            _ => None,
+        }
     }
 
     /// Extract a model's version as `(major, minor)` from its ID segments.
@@ -507,7 +500,7 @@ impl AnthropicProtocol {
     /// sampling-params path, both of which 400 on those models. A numeric
     /// compare passes the future-proof test — a newer model ID gates
     /// correctly with no code change.
-    pub(super) fn claude_version(model: &str) -> Option<(u32, u32)> {
+    pub(crate) fn claude_version(model: &str) -> Option<(u32, u32)> {
         let is_version_seg = |seg: &str| seg.len() <= 2 && seg.parse::<u32>().is_ok();
         let mut numbers = model
             .split(['-', '.', '_'])
@@ -526,7 +519,7 @@ impl AnthropicProtocol {
     /// per turn. Version compare handles date-stamped variants like
     /// `claude-opus-4-6-20251110`, dot/hyphen normalization, and future
     /// generations (4.8, fable-5) without per-launch edits.
-    pub(super) fn supports_adaptive_thinking(model: &str) -> bool {
+    pub(crate) fn supports_adaptive_thinking(model: &str) -> bool {
         Self::claude_version(model).is_some_and(|v| v >= (4, 6))
     }
 
@@ -546,7 +539,7 @@ impl AnthropicProtocol {
     /// reasoning endpoints; the OpenAI-compat `supports_reasoning_effort` strip
     /// is the gate for those wires. Version compare keeps this future-proof: a
     /// newer generation needs no edit here (same rationale as [`claude_version`]).
-    pub(super) fn supports_extended_thinking(model: &str) -> bool {
+    pub(crate) fn supports_extended_thinking(model: &str) -> bool {
         Self::claude_version(model).is_none_or(|v| v >= (3, 7))
     }
 
@@ -557,10 +550,8 @@ impl AnthropicProtocol {
         Self::claude_version(model).is_some_and(|v| v >= (4, 7))
     }
 
-    /// True for models that accept the `xhigh` adaptive effort level (Claude
-    /// 4.7+). 4.6 models reject `xhigh` with a 400 — callers must downgrade
-    /// to `max` when this returns false.
-    pub(super) fn supports_xhigh_effort(model: &str) -> bool {
+    /// Claude 4.6 rejects `xhigh`.
+    pub(crate) fn supports_xhigh_effort(model: &str) -> bool {
         Self::claude_version(model).is_some_and(|v| v >= (4, 7))
     }
 
@@ -579,41 +570,21 @@ impl AnthropicProtocol {
     /// kept: the vendor's guidance there is a lower effort rather than
     /// disabling). 4.6–4.8 accept (and need) the explicit disabled block to
     /// suppress their default thinking, so this gates only 5.x+.
-    pub(super) fn omits_disabled_thinking(model: &str) -> bool {
+    pub(crate) fn omits_disabled_thinking(model: &str) -> bool {
         Self::claude_version(model).is_some_and(|v| v >= (5, 0))
     }
 
-    /// Map [`ThinkLevel`] to an Anthropic adaptive-thinking `effort` string.
-    ///
-    /// Anthropic 4.7+ exposes five levels (`low`, `medium`, `high`, `xhigh`,
-    /// `max`); 4.6 only exposes four (`low`, `medium`, `high`, `max`). When
-    /// `xhigh` would be selected on a 4.6 model we downgrade to `max`
-    /// (the strongest level it accepts) per hermes-agent
-    /// `ADAPTIVE_EFFORT_MAP` + `_supports_xhigh_effort`.
-    ///
-    /// `ThinkLevel::Off` is rejected at the call site (adaptive thinking
-    /// requires *some* effort), so this returns `None` for `Off`.
+    #[cfg(test)]
     pub(super) fn map_think_level_to_adaptive_effort(
         level: &ThinkLevel,
         model: &str,
     ) -> Option<&'static str> {
-        dispatch_think_level(
-            level,
-            &mut (),
-            |_| None,
-            |_| Some("low"),
-            |_| Some("low"),
-            |_| Some("medium"),
-            |_| Some("high"),
-            |_| {
-                if Self::supports_xhigh_effort(model) {
-                    Some("xhigh")
-                } else {
-                    Some("max")
-                }
-            },
-            |_| Some("high"),
-        )
+        let profile =
+            ThinkingProfile::for_protocol("anthropic", model, &ProviderConfig::test_config(model));
+        match profile.resolve(*level, u32::MAX).ok()?.wire {
+            ThinkingWire::ClaudeAdaptive(value) => Some(value),
+            _ => None,
+        }
     }
 
     /// Prepend the mandatory Claude Code identity block to an OAuth request's
@@ -639,29 +610,5 @@ impl AnthropicProtocol {
             blocks.extend(existing);
         }
         blocks
-    }
-
-    /// Guarantee `max_tokens > thinking.budget_tokens` for legacy (non-adaptive)
-    /// extended thinking.
-    ///
-    /// The legacy `{type: "enabled", budget_tokens: N}` thinking config carves
-    /// its budget out of `max_tokens`; Anthropic 400s when the budget meets or
-    /// exceeds `max_tokens`. With the default 16k cap this bites every
-    /// `High` (20k) / `XHigh` (50k) legacy-thinking turn. Mirror openclaw
-    /// `adjustMaxTokensForThinking`: raise `max_tokens` to `budget +
-    /// MIN_OUTPUT_TOKENS_WITH_THINKING` so a visible answer still fits.
-    ///
-    /// Adaptive thinking (4.6/4.7) carries `budget_tokens: None` and is left
-    /// untouched — those models size their own budget per turn.
-    pub(super) fn adjust_max_tokens_for_thinking_budget(
-        max_tokens: u32,
-        thinking: Option<&ThinkingBlock>,
-    ) -> u32 {
-        match thinking.and_then(|t| t.budget_tokens) {
-            Some(budget) if budget >= max_tokens => {
-                budget.saturating_add(MIN_OUTPUT_TOKENS_WITH_THINKING)
-            }
-            _ => max_tokens,
-        }
     }
 }

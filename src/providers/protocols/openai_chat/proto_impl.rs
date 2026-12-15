@@ -1,6 +1,7 @@
 //! `impl OpenAiProtocol` — construction and internal helpers.
 
-use crate::agents::thinking::{dispatch_think_level, ThinkLevel};
+#[cfg(test)]
+use crate::agents::thinking::ThinkLevel;
 use crate::config::ProviderConfig;
 use crate::providers::message::ContentBlock as UCB;
 use crate::providers::message::{dispatch_unified_message, UnifiedMessage};
@@ -257,17 +258,8 @@ impl OpenAiProtocol {
     /// The distinction that matters: `Off` (the user said "off") emits a value;
     /// `think_level: None` (nobody said anything) never reaches here at all and
     /// leaves the provider on its own default.
+    #[cfg(test)]
     pub(super) fn map_think_level(level: &ThinkLevel) -> Option<String> {
-        dispatch_think_level(
-            level,
-            &mut (),
-            |_| Some("none".to_string()),
-            |_| Some("minimal".to_string()),
-            |_| Some("low".to_string()),
-            |_| Some("medium".to_string()),
-            |_| Some("high".to_string()),
-            |_| Some("xhigh".to_string()),
-            |_| Some("high".to_string()),
-        )
+        Some(crate::providers::model_catalog::thinking::effort_name(*level).to_owned())
     }
 }

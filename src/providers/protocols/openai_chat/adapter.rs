@@ -95,22 +95,6 @@ impl ProtocolAdapter for OpenAiProtocol {
             body_obj.insert("presence_penalty".to_string(), json!(pres));
         }
 
-        // Add reasoning_effort for thinking models, clamped to the values the
-        // target model's family actually accepts (an unsupported effort like
-        // `minimal` on a generic reasoning model is a hard 400).
-        if let Some(ref level) = payload.think_level {
-            if let Some(effort) = Self::map_think_level(level) {
-                if let Some(clamped) =
-                    crate::providers::protocols::openai_common::reasoning_effort::clamp_effort(
-                        &model_name,
-                        &effort,
-                    )
-                {
-                    body_obj.insert("reasoning_effort".to_string(), json!(clamped));
-                }
-            }
-        }
-
         // stop sequences: parse comma-separated config value, trim, drop empties
         if let Some(raw) = config.stop_sequences.as_ref() {
             let sequences: Vec<String> = raw
@@ -243,6 +227,16 @@ impl ProtocolAdapter for OpenAiProtocol {
         }
 
         policy.apply(body_obj);
+        // The catalog already checks endpoint policy, including canonical model aliases.
+        if let Some(effort) =
+            crate::providers::protocols::openai_common::reasoning_effort::request_effort(
+                config,
+                &model_name,
+                payload.think_level,
+            )
+        {
+            body_obj.insert("reasoning_effort".to_string(), json!(effort));
+        }
 
         // Add tool_choice if specified
         if let Some(ref choice) = payload.tool_choice {
@@ -592,18 +586,49 @@ mod build_request_tests {
     }
 
     fn kimi_body(model: &str, level: crate::agents::thinking::ThinkLevel) -> serde_json::Value {
+        chat_body(&kimi_config(), model, level)
+    }
+
+    fn chat_body(
+        config: &ProviderConfig,
+        model: &str,
+        level: crate::agents::thinking::ThinkLevel,
+    ) -> serde_json::Value {
         let protocol = OpenAiProtocol::new(reqwest::Client::new());
-        let config = kimi_config();
         let messages = [UnifiedMessage::user("hi")];
         let payload = RequestPayload::new(&messages)
             .with_model(Some(model.to_string()))
             .with_think_level(Some(level));
         let req = protocol
-            .build_request(&payload, &config)
+            .build_request(&payload, config)
             .unwrap()
             .build()
             .unwrap();
         serde_json::from_slice(req.body().unwrap().as_bytes().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn thinking_wire_matrix_chat() {
+        use crate::agents::thinking::ThinkLevel;
+        let mut config = ProviderConfig::test_config("gpt-4o");
+        let model = "gpt-5.2";
+        let body = chat_body(&config, model, ThinkLevel::Max);
+        assert_eq!(body["reasoning_effort"], "xhigh");
+        assert!(body.get("reasoning").is_none());
+        config.model_defs.push(
+            serde_json::from_value(
+                serde_json::json!({"id": model, "thinking_level_map":{"max":"medium"}}),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            chat_body(&config, model, ThinkLevel::Max)["reasoning_effort"],
+            "medium"
+        );
+        config.base_url = Some("https://example.invalid/v1".into());
+        assert!(chat_body(&config, model, ThinkLevel::Max)
+            .get("reasoning_effort")
+            .is_none());
     }
 
     /// K3's headline control has to survive the whole path: `map_think_level`

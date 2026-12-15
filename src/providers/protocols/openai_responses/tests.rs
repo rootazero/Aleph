@@ -252,10 +252,10 @@ fn test_build_responses_request_with_reasoning() {
     use crate::providers::message::UnifiedMessage;
     let msgs = [UnifiedMessage::user("Think about this")];
     let payload = RequestPayload::new(&msgs).with_think_level(Some(ThinkLevel::High));
-    let config = ProviderConfig::test_config("gpt-4o");
+    let config = ProviderConfig::test_config("gpt-5.2");
     let request = OpenAiResponsesProtocol::build_responses_request(
         &payload,
-        "gpt-4o",
+        "gpt-5.2",
         &ResponsesVariant::default(),
         &config,
     );
@@ -379,7 +379,33 @@ fn test_prompt_cache_key_content_addressed_and_retention_gated() {
 }
 
 #[test]
-fn test_build_reasoning_emits_minimal_and_xhigh_faithfully() {
+fn thinking_wire_matrix_responses_body() {
+    use crate::agents::thinking::ThinkLevel;
+    use crate::providers::message::UnifiedMessage;
+    let messages = [UnifiedMessage::user("hi")];
+    let payload = RequestPayload::new(&messages).with_think_level(Some(ThinkLevel::Max));
+    let mut config = ProviderConfig::test_config("gpt-5.2");
+    config.max_tokens = Some(4096);
+    let body = |model, config: &ProviderConfig| {
+        serde_json::to_value(OpenAiResponsesProtocol::build_responses_request(
+            &payload,
+            model,
+            &ResponsesVariant::default(),
+            config,
+        ))
+        .unwrap()
+    };
+    assert!(body("gpt-4o", &config).get("reasoning").is_none());
+    let public = body("gpt-5.2", &config);
+    assert_eq!(public["reasoning"]["effort"], "xhigh");
+    assert!(public.get("max_output_tokens").is_none());
+    assert!(public.get("reasoning_effort").is_none());
+    config.base_url = Some("https://example.invalid/v1".into());
+    assert!(body("gpt-5.2", &config).get("reasoning").is_none());
+}
+
+#[test]
+fn thinking_wire_matrix_responses_effort() {
     use crate::agents::thinking::ThinkLevel;
     use crate::providers::message::UnifiedMessage;
     let msgs = [UnifiedMessage::user("hi")];
@@ -389,7 +415,13 @@ fn test_build_reasoning_emits_minimal_and_xhigh_faithfully() {
     // gpt-5.2 supports `xhigh`.
     for (model, level, expected) in [
         ("gpt-5", ThinkLevel::Minimal, "minimal"),
+        ("gpt-5.2", ThinkLevel::Off, "none"),
+        ("gpt-5.2", ThinkLevel::Minimal, "low"),
+        ("gpt-5.2", ThinkLevel::Low, "low"),
+        ("gpt-5.2", ThinkLevel::Medium, "medium"),
+        ("gpt-5.2", ThinkLevel::High, "high"),
         ("gpt-5.2", ThinkLevel::XHigh, "xhigh"),
+        ("gpt-5.2", ThinkLevel::Max, "xhigh"),
     ] {
         let config = ProviderConfig::test_config(model);
         let payload = RequestPayload::new(&msgs).with_think_level(Some(level));
