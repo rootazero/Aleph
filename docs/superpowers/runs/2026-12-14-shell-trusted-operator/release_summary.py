@@ -78,13 +78,14 @@ def summarize(data):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--capture-root', type=Path)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument('--capture-root', type=Path)
+    source.add_argument('--samples', type=Path, default=Path(__file__).with_name('release-timings.json'))
     parser.add_argument('--out', type=Path)
     parser.add_argument('--markdown', action='store_true')
     parser.add_argument('--check-report', type=Path)
     args = parser.parse_args()
-    data = extract(args.capture_root) if args.capture_root else json.loads(
-        Path(__file__).with_name('release-timings.json').read_text())
+    data = extract(args.capture_root) if args.capture_root else json.loads(args.samples.read_text())
     if args.check_report:
         check_report(data, args.check_report)
     if args.markdown:
