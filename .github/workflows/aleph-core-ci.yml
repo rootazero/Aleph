@@ -332,6 +332,14 @@ jobs:
         shell: bash
         run: grep -Fx 'test utils::shell::tests::shell_policy_windows_uses_process_cwd_when_provider_location_drifted ... ok' "$RUNNER_TEMP/core.log"
 
+      - name: Verify Windows AppContainer input and EOF
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p aleph-sandbox-provider --test windows_input | tee "$RUNNER_TEMP/windows-input.log"
+          grep -Fx 'test app_container_filter_receives_lines_and_eof ... ok' "$RUNNER_TEMP/windows-input.log"
+
       - name: Verify Windows Shell enrollment with a live child process
         if: runner.os == 'Windows'
         shell: bash
