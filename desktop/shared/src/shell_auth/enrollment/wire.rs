@@ -29,7 +29,7 @@ const LOCAL_READY: [u8; 2] = [WIRE_VERSION, 3];
 #[cfg(target_os = "macos")]
 const MANAGEMENT_READY: [u8; 2] = [WIRE_VERSION, 4];
 #[cfg(target_os = "macos")]
-const RETRY_MANAGEMENT: [u8; 2] = [WIRE_VERSION, 5];
+const REOPEN_AVAILABLE: [u8; 2] = [WIRE_VERSION, 5];
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -166,11 +166,14 @@ impl EnrollmentChannel {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn defer_management(&self, retired: &impl Fn() -> bool) -> Result<(), IdentityError> {
+    pub fn signal_reopen_available(
+        &self,
+        retired: &impl Fn() -> bool,
+    ) -> Result<(), IdentityError> {
         self.peer.revalidate()?;
-        self.wire.send(&RETRY_MANAGEMENT, retired)?;
+        self.wire.send(&REOPEN_AVAILABLE, retired)?;
         let mut ack = [0; 2];
-        if self.wire.receive(&mut ack, retired)? != ack.len() || ack != RETRY_MANAGEMENT {
+        if self.wire.receive(&mut ack, retired)? != ack.len() || ack != REOPEN_AVAILABLE {
             return Err(IdentityError::InvalidProof);
         }
         Ok(())
@@ -472,25 +475,33 @@ struct Wire {
 impl Wire {
     fn menu_mode(
         &self,
-        verify: impl FnOnce() -> Result<(), IdentityError>,
+        verify: impl Fn() -> Result<(), IdentityError>,
     ) -> Result<Option<MenuMode>, IdentityError> {
-        let mut ready = [0; 2];
-        if self.receive(&mut ready, &|| false)? != ready.len() {
-            return Err(IdentityError::InvalidProof);
-        }
+        let receive = || {
+            let mut frame = [0; 2];
+            if self.receive(&mut frame, &|| false)? != frame.len() {
+                return Err(IdentityError::InvalidProof);
+            }
+            verify()?;
+            Ok(frame)
+        };
+        let ready = receive()?;
+        #[cfg(target_os = "macos")]
+        let ready = if ready == REOPEN_AVAILABLE {
+            self.send(&REOPEN_AVAILABLE, &|| false)?;
+            match receive() {
+                Err(IdentityError::EndpointUnverified) => return Ok(None),
+                other => other?,
+            }
+        } else {
+            ready
+        };
         let mode = match ready {
             LOCAL_READY => MenuMode::Catalog,
             #[cfg(target_os = "macos")]
             MANAGEMENT_READY => MenuMode::Management,
-            #[cfg(target_os = "macos")]
-            RETRY_MANAGEMENT => {
-                verify()?;
-                self.send(&RETRY_MANAGEMENT, &|| false)?;
-                return Ok(None);
-            }
             _ => return Err(IdentityError::InvalidProof),
         };
-        verify()?;
         Ok(Some(mode))
     }
 
@@ -885,6 +896,7 @@ mod tests {
         for valid in [true, false] {
             let (host, mut core) = pair(Instant::now() + Duration::from_secs(1));
             core.write_all(&[0, 2, WIRE_VERSION, 5]).unwrap();
+            core.shutdown(Shutdown::Write).unwrap();
             let result = host.menu_mode(|| {
                 if valid {
                     Ok(())
@@ -902,6 +914,27 @@ mod tests {
                 assert!(matches!(result, Err(IdentityError::EndpointUnverified)));
                 assert!(bytes.is_empty());
             }
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn verified_reopen_survives_a_transition_during_the_ready_frame() {
+        let frame = [0, 2, WIRE_VERSION, 4];
+        for count in 0..=frame.len() {
+            let (host, mut core) = pair(Instant::now() + Duration::from_secs(1));
+            core.write_all(&[0, 2, WIRE_VERSION, 5]).unwrap();
+            core.write_all(&frame[..count]).unwrap();
+            core.shutdown(Shutdown::Write).unwrap();
+            let mode = host.menu_mode(|| Ok(())).unwrap();
+            assert_eq!(
+                matches!(mode, Some(MenuMode::Management)),
+                count == frame.len()
+            );
+            drop(host);
+            let mut bytes = Vec::new();
+            core.read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes, [0, 2, WIRE_VERSION, 5]);
         }
     }
 
