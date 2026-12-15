@@ -48,7 +48,7 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::context::compact::{
-    commit::{rejected, CommittedFolds, FoldAccess, FoldReceipt, FoldWrite},
+    commit::{rejected, CommittedFolds, FoldAccess, FoldOutcome, FoldReceipt, FoldWrite},
     view::{HydratedSnapshot, ViewFold},
 };
 use crate::context::fabric::{AuthenticatedCaller, ContextMode, SessionContextPolicy};
@@ -2084,6 +2084,35 @@ fn write_context_policy(
     Ok(())
 }
 
+fn producer(folds: &[ViewFold]) -> Result<(&str, &str), SessionError> {
+    let first = folds.first().ok_or_else(rejected)?;
+    let owner = first.record.owner.as_deref().ok_or_else(rejected)?;
+    if owner.trim().is_empty()
+        || first.producer_version.trim().is_empty()
+        || folds.iter().any(|f| {
+            f.record.owner.as_deref() != Some(owner) || f.producer_version != first.producer_version
+        })
+    {
+        return Err(rejected());
+    }
+    Ok((owner, &first.producer_version))
+}
+
+fn fold_receipt(
+    history: &[ViewFold],
+    folds: &[ViewFold],
+    request_id: String,
+    version: u64,
+) -> Result<FoldReceipt, SessionError> {
+    Ok(FoldReceipt {
+        request_id,
+        version,
+        ranges: folds.iter().map(|f| f.record.span()).collect(),
+        saved: crate::context::compact::fold_ledger::incremental_savings(history, folds)
+            .ok_or_else(rejected)?,
+    })
+}
+
 /// The joined marker must still be live at the original physical position.
 /// Neither copying its reference nor replaying a marker grants access.
 fn load_view_folds(
@@ -2092,12 +2121,12 @@ fn load_view_folds(
     access: &FoldAccess,
     registry: &PluginRegistry,
     write: Option<&FoldWrite>,
-) -> Result<(CommittedFolds, bool), SessionError> {
+) -> Result<(CommittedFolds, Option<FoldReceipt>), SessionError> {
     let policy_key = access.policy_key();
     let mut result = CommittedFolds::default();
-    let mut replay = false;
+    let mut replay = None;
     let mut stmt = conn.prepare(
-        "SELECT f.request_id,f.input_digest,f.seq,f.payload,f.policy_key,e.seq
+        "SELECT f.request_id,f.input_digest,f.seq,f.payload,f.policy_key,e.seq,f.reference
         FROM session_view_folds f LEFT JOIN session_events e ON e.session_id=f.session_id AND e.seq=f.seq
         AND e.retired_at IS NULL AND e.event_type='view_folds_v1'
         AND json_extract(e.payload_json,'$.type')='view_folds_committed'
@@ -2112,7 +2141,18 @@ fn load_view_folds(
         let retry = write.filter(|w| w.proposal.request_id == request);
         let policy: String = row.get(4).map_err(recovery_sql_error)?;
         let payload: Option<String> = row.get(3).map_err(recovery_sql_error)?;
-        if policy != policy_key || payload.is_none() {
+        let (scope, seal) = policy
+            .split_once('|')
+            .map_or((policy.as_str(), None), |(scope, seal)| (scope, Some(seal)));
+        let valid_hash = |s: &str| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit());
+        if !scope
+            .strip_prefix(crate::context::fabric::CONTEXT_FINGERPRINT_PREFIX)
+            .is_some_and(valid_hash)
+            || seal.is_some_and(|s| !valid_hash(s))
+        {
+            return Err(rejected());
+        }
+        if scope != policy_key || payload.is_none() {
             if retry.is_some() {
                 return Err(rejected());
             }
@@ -2122,24 +2162,64 @@ fn load_view_folds(
         if row.get::<_, Option<u64>>(5).map_err(recovery_sql_error)? != Some(seq) {
             return Err(rejected());
         }
+        let payload = payload.ok_or_else(rejected)?;
         let (folds, receipt): (Vec<ViewFold>, FoldReceipt) =
-            serde_json::from_str(&payload.ok_or_else(rejected)?).map_err(|_| rejected())?;
-        if receipt.version != seq || receipt.request_id != request || folds.is_empty() {
+            serde_json::from_str(&payload).map_err(|_| rejected())?;
+        let (owner, version) = producer(&folds)?;
+        let digest: String = row.get(1).map_err(recovery_sql_error)?;
+        let reference: String = row.get(6).map_err(recovery_sql_error)?;
+        if receipt.version != seq || receipt.request_id != request {
+            return Err(rejected());
+        }
+        if seal.is_some() {
+            if access.storage_key(owner, version, &reference, &digest, &payload) != policy {
+                return Err(rejected());
+            }
+        } else {
+            // Before producer namespaces the sole writer was manual compaction
+            // with no explicit pins. Check that original fingerprint as well.
+            let head = seq.checked_sub(1).ok_or_else(rejected)?;
+            if access.input_digest(head, &request, &folds, &Default::default())? != digest {
+                return Err(rejected());
+            }
+        }
+        // A producer switch starts a new projection. Do not merge unrelated
+        // trees or allow a retry to revive an obsolete producer's receipt.
+        if !access.current_owner(registry, &folds[0])? {
+            if retry.is_some() {
+                return Err(rejected());
+            }
+            continue;
+        }
+        if !result.folds.is_empty() && producer(&result.folds)? != (owner, version) {
+            result = CommittedFolds::default();
+        }
+        if receipt != fold_receipt(&result.folds, &folds, request, seq)? {
             return Err(rejected());
         }
         if let Some(w) = retry {
-            if w.input_digest != row.get::<_, String>(1).map_err(recovery_sql_error)?
-                || w.receipt != receipt
-            {
+            if w.input_digest != digest || w.version != seq {
                 return Err(rejected());
             }
-            replay = true;
-        }
-        for fold in &folds {
-            access.check_owner(registry, fold)?;
+            replay = Some(receipt.clone());
         }
         result.folds.extend(folds);
         result.receipts.push(receipt);
+    }
+    if let Some(w) = write {
+        let proposed = producer(&w.proposal.folds)?;
+        if !access.current_owner(registry, &w.proposal.folds[0])? {
+            return Err(rejected());
+        }
+        if !result.folds.is_empty() && producer(&result.folds)? != proposed {
+            result = CommittedFolds::default();
+        }
+        if replay
+            .as_ref()
+            .is_some_and(|receipt| !result.receipts.contains(receipt))
+        {
+            return Err(rejected());
+        }
     }
     Ok((result, replay))
 }
@@ -2161,7 +2241,7 @@ fn validate_view_sources(
         || raw.revision.branch != access.revision.branch
         || (!replay && raw.revision != access.revision)
     {
-        return Err(rejected());
+        return Err(SessionError::FoldChanged);
     }
     let live = fold_strict(query_rows(conn, key, 0, i64::MAX)?)
         .map_err(SessionError::UndecodableRecord)?;
@@ -2175,7 +2255,7 @@ fn write_view_folds(
     write: &FoldWrite,
     registry: &PluginRegistry,
     row: &EncodedRow,
-) -> Result<bool, SessionError> {
+) -> Result<FoldOutcome, SessionError> {
     let p = &write.proposal;
     let access = &p.access;
     let tx = begin_event_write(conn)?;
@@ -2188,25 +2268,41 @@ fn write_view_folds(
     };
     check()?;
     let (mut committed, replay) = load_view_folds(&tx, key, access, registry, Some(write))?;
-    if !replay {
-        for fold in &p.folds {
-            access.check_owner(registry, fold)?;
-        }
+    let replayed = replay.is_some();
+    let receipt = if let Some(receipt) = replay {
+        receipt
+    } else {
+        let receipt = fold_receipt(
+            &committed.folds,
+            &p.folds,
+            p.request_id.clone(),
+            write.version,
+        )?;
         committed.folds.extend_from_slice(&p.folds);
-    }
-    validate_view_sources(&tx, key, access, &committed, Some(write), replay)?;
-    if !replay {
+        receipt
+    };
+    validate_view_sources(&tx, key, access, &committed, Some(write), replayed)?;
+    if !replayed {
+        let (owner, version) = producer(&p.folds)?;
+        let payload = serde_json::to_string(&(&p.folds, &receipt))?;
+        let policy_key = access.storage_key(
+            owner,
+            version,
+            &write.reference,
+            &write.input_digest,
+            &payload,
+        );
         insert_event_rows(&tx, key, std::slice::from_ref(row))?;
         tx.execute(
             "INSERT INTO session_view_folds(session_id,epoch,request_id,input_digest,seq,reference,policy_key,payload)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![key, settings.session_epoch, p.request_id, write.input_digest, row.seq, write.reference, access.policy_key(), write.payload],
+            params![key, settings.session_epoch, p.request_id, write.input_digest, row.seq, write.reference, policy_key,payload],
         ).map_err(recovery_sql_error)?;
     }
     // A read guard freezes registration, not the grant's wall-clock expiry.
     check()?;
     commit_event_write(tx)?;
-    Ok(replay)
+    Ok(FoldOutcome { receipt, replayed })
 }
 
 #[async_trait]
@@ -2324,8 +2420,8 @@ impl SessionEventStore for SqliteEventStore {
             let access = &write.proposal.access;
             if reference != &write.reference
                 || session_id != &access.id
-                || first_seq != write.receipt.version
-                || write.replayed.get().is_some()
+                || first_seq != write.version
+                || write.outcome.get().is_some()
             {
                 return Err(rejected());
             }
@@ -2334,10 +2430,10 @@ impl SessionEventStore for SqliteEventStore {
             let key = session_id_to_string(session_id)?;
             let registry = access.registry.read().await;
             let mut conn = self.conn.lock().await;
-            let replay = with_synchronous_full(&mut conn, |c| {
+            let outcome = with_synchronous_full(&mut conn, |c| {
                 write_view_folds(c, &key, write, &registry, &row)
             })??;
-            write.replayed.set(replay).map_err(|_| rejected())?;
+            write.outcome.set(outcome).map_err(|_| rejected())?;
             return Ok(());
         }
         if events

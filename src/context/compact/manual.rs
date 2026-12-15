@@ -281,6 +281,7 @@ pub async fn compact_session_with_fabric(
     };
 
     let live_count = service.get_events(session_id, None, None).await?.len();
+    const CHANGED: &str = "conversation or authorization changed while the summary was generated";
     let skip = |reason: &str| ManualCompactOutcome::skipped(live_count, reason);
     let Some(fabric) = fabric else {
         return Ok(skip("context fabric unavailable"));
@@ -304,7 +305,7 @@ pub async fn compact_session_with_fabric(
     }
     let budget = ViewBudget {
         available: u64::MAX,
-        pinned: Default::default(),
+        pinned: raw.manual_pins(),
         live_events: &live,
         cost: &|rows| {
             rows.iter()
@@ -371,7 +372,11 @@ pub async fn compact_session_with_fabric(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    fabric.revalidate_policy(&caller, &policy).await?;
+    match fabric.revalidate_policy(&caller, &policy).await {
+        Ok(()) => {}
+        Err(ContextFabricError::PolicyChanged) => return Ok(skip(CHANGED)),
+        Err(error) => return Err(error.into()),
+    }
     let (body, owner) = match fabric
         .summarize_slice(
             &dropped,
@@ -384,6 +389,7 @@ pub async fn compact_session_with_fabric(
         .await
     {
         Ok(result) => result,
+        Err(ContextFabricError::PolicyChanged) => return Ok(skip(CHANGED)),
         Err(ContextFabricError::NoSummary) => return Ok(skip("no usable summary")),
         Err(e) => return Err(e.into()),
     };
@@ -404,17 +410,19 @@ pub async fn compact_session_with_fabric(
         ));
     }
 
-    fabric.revalidate_policy(&caller, &policy).await?;
+    match fabric.revalidate_policy(&caller, &policy).await {
+        Ok(()) => {}
+        Err(ContextFabricError::PolicyChanged) => return Ok(skip(CHANGED)),
+        Err(error) => return Err(error.into()),
+    }
     let (owner, producer_version) = match owner {
         ContextOwner::Plugin(key) => {
             let registry = fabric.fold_registry();
             let guard = registry.read().await;
-            let version = guard
-                .resolve_context(&key)
-                .ok_or_else(super::commit::rejected)?
-                .descriptor
-                .implementation_version
-                .clone();
+            let Some(registration) = guard.resolve_context(&key) else {
+                return Ok(skip(CHANGED));
+            };
+            let version = registration.descriptor.implementation_version.clone();
             (key, version)
         }
         ContextOwner::Builtin | ContextOwner::BuiltinFallback { .. }
@@ -457,11 +465,7 @@ pub async fn compact_session_with_fabric(
     )?;
     match service.commit_folds(proposal).await {
         Ok(_) => {}
-        Err(SessionError::Other(_)) => {
-            return Ok(skip(
-                "conversation or authorization changed while the summary was generated",
-            ))
-        }
+        Err(SessionError::FoldChanged) => return Ok(skip(CHANGED)),
         Err(error) => return Err(error.into()),
     }
     fabric
@@ -1517,5 +1521,106 @@ mod tests {
         );
         assert_eq!(manual_keep_tokens(), DEFAULT_KEEP_TOKENS);
         assert!(manual_compactor().is_none());
+    }
+    #[tokio::test]
+    async fn manual_policy_changed_during_summary_is_an_explicit_skip() {
+        let (service, store, id) = seeded_session(40).await;
+        let parked = std::sync::Arc::new(ParkingSummarizer::new());
+        let compactor = parked_compactor(&parked);
+        let fabric = test_fabric(&store);
+        let opts = tail_budget_opts();
+        let caller = AuthenticatedCaller::from_host_boundary(id.to_key_string()).unwrap();
+        let before = service.raw_snapshot(&id).await.unwrap().revision;
+        let (result, ()) = tokio::join!(
+            compact_session_with_fabric(&service, Some(&compactor), Some(&fabric), &id, &opts),
+            async {
+                parked.entered.notified().await;
+                store
+                    .set_context_mode(&caller, ContextMode::Off)
+                    .await
+                    .unwrap();
+                parked.release.notify_one();
+            }
+        );
+        assert!(result
+            .unwrap()
+            .skipped_reason
+            .unwrap()
+            .contains("changed while the summary"));
+        assert_eq!(service.raw_snapshot(&id).await.unwrap().revision, before);
+    }
+
+    #[tokio::test]
+    async fn manual_attachment_is_pinned_in_selection_and_at_commit() {
+        let (service, store, id) = seeded_session(3).await;
+        let mut attachment = user(0, "middle image").event;
+        if let SessionEvent::UserMessage { content, .. } = &mut attachment {
+            content.blocks.push(serde_json::json!({"type":"image"}));
+        }
+        let seq = service.emit_event(&id, attachment).await.unwrap();
+        for i in 0..30 {
+            service
+                .emit_event(
+                    &id,
+                    user(0, &format!("later {i} {}", "x".repeat(500))).event,
+                )
+                .await
+                .unwrap();
+        }
+        let fabric = test_fabric(&store);
+        let caller = AuthenticatedCaller::from_host_boundary(id.to_key_string()).unwrap();
+        let policy = fabric.policy_for(&caller).await.unwrap();
+        let revision = service.raw_snapshot(&id).await.unwrap().revision;
+        let raw = HydratedSnapshot::hydrate(store.as_ref(), &caller, &id, &revision, &[])
+            .await
+            .unwrap();
+        let forged = ViewFold {
+            record: FoldRecord {
+                fold_id: "bad".into(),
+                summary_ref: "bad".into(),
+                from_seq: seq,
+                to_seq: seq,
+                folded_tokens: 100,
+                summary_tokens: 1,
+                strategy: FoldStrategy::Manual,
+                trigger: FoldTrigger::ManualCommand,
+                owner: Some(BUILTIN_FOLD_OWNER.to_owned()),
+                at: 1,
+            },
+            summary: "text".into(),
+            producer_version: BUILTIN_VERSION.into(),
+            source_digest: raw.source_digest((seq, seq)).unwrap(),
+            branch: revision.branch.clone(),
+            children: vec![],
+        };
+        let proposal = FoldProposal::new(
+            &fabric,
+            &caller,
+            &id,
+            policy.clone(),
+            revision,
+            "forged".into(),
+            vec![forged],
+            Default::default(),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .unwrap();
+        assert!(service.commit_folds(proposal).await.is_err());
+        let outcome = compact_session_with_fabric(
+            &service,
+            Some(&ready_compactor("short".into())),
+            Some(&fabric),
+            &id,
+            &tail_budget_opts(),
+        )
+        .await
+        .unwrap();
+        assert!(outcome.compacted, "{:?}", outcome.skipped_reason);
+        let revision = service.raw_snapshot(&id).await.unwrap().revision;
+        let read = read_folds(&fabric, &caller, &id, &policy, &revision)
+            .await
+            .unwrap();
+        assert_eq!(read.folds.len(), 1);
+        assert!(read.folds[0].record.to_seq < seq);
     }
 }

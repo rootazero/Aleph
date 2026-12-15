@@ -21,6 +21,8 @@ pub enum SessionError {
     #[allow(dead_code)]
     #[error("session not found: {0:?}")]
     NotFound(SessionId),
+    #[error("fold revision or policy changed")]
+    FoldChanged,
     #[error("actor shutdown")]
     ActorShutdown,
     #[error(
