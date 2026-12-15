@@ -17,7 +17,6 @@ use crate::thinker::ProviderRegistry as ThinkerProviderRegistry;
 use std::collections::HashMap;
 use tokio::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
-use tracing::warn;
 
 const USER_TURN: &str = "mode_user_turn";
 pub(super) const INHERITED_MODE: &str = "inherited_session_mode";
@@ -83,14 +82,6 @@ pub(super) fn is_human_turn(request: &RunRequest) -> bool {
             request.session_key,
             SessionKey::Subagent { .. } | SessionKey::Task { .. }
         )
-}
-
-fn resolve_session_mode(
-    global: ModeChoice,
-    requested: Option<ModeChoice>,
-    stored: Option<ModeChoice>,
-) -> ModeChoice {
-    requested.or(stored).unwrap_or(global)
 }
 
 pub(super) enum Selection {
@@ -198,21 +189,20 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 inherited: concrete(request, INHERITED_MODE)?,
             }));
         }
-        let requested = request
-            .metadata
-            .get(MODE_SESSION_KEY)
-            .and_then(|id| ModeChoice::from_id(id));
-        let stored = self.session_mode(&request.session_key).await;
-        if let Some(mode) = super::knob_to_stamp(requested, stored, request.is_resume()) {
-            self.persist_session_mode(&request.session_key, mode).await;
-        }
-        let global = match &self.app_config {
-            Some(cfg) => cfg.read().await.policies.mode,
-            None => ModeChoice::default(),
+        let (requested, stored) = self
+            .session_preference(
+                request,
+                MODE_SESSION_KEY,
+                ModeChoice::from_id,
+                ModeChoice::id,
+            )
+            .await;
+        let choice = match (requested.or(stored), &self.app_config) {
+            (Some(choice), _) => choice,
+            (None, Some(cfg)) => cfg.read().await.policies.mode,
+            (None, None) => ModeChoice::default(),
         };
-        Ok(Selection::User(resolve_session_mode(
-            global, requested, stored,
-        )))
+        Ok(Selection::User(choice))
     }
 
     pub(super) async fn execution_mode(
@@ -232,58 +222,6 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             decide(active(), request, choice, agent, &model, cancel, deadline).await?;
         decision.binding = model.binding.into_inner();
         Ok(decision)
-    }
-
-    async fn session_mode(
-        &self,
-        session_key: &crate::gateway::router::SessionKey,
-    ) -> Option<ModeChoice> {
-        let store = self.session_manager.as_ref()?;
-        let meta = match store.get_metadata(session_key).await {
-            Ok(meta) => meta?,
-            Err(e) => {
-                warn!(error = %e, "Failed to read session metadata — session mode skipped");
-                return None;
-            }
-        };
-        let raw = meta
-            .identity_meta?
-            .custom
-            .get(MODE_SESSION_KEY)?
-            .as_str()?
-            .to_string();
-        match ModeChoice::from_id(&raw) {
-            Some(mode) => Some(mode),
-            None => {
-                warn!(
-                    value = %raw,
-                    "Unknown session mode — turn falls back to the global default"
-                );
-                None
-            }
-        }
-    }
-
-    /// Stamp a request-carried mode onto the session. Best-effort: a store
-    /// failure must not fail the run — the mode for THIS turn is already
-    /// resolved and will partition the surface either way.
-    async fn persist_session_mode(
-        &self,
-        session_key: &crate::gateway::router::SessionKey,
-        mode: ModeChoice,
-    ) {
-        use crate::gateway::session_store::types::SessionPatch;
-
-        let Some(store) = self.session_manager.as_ref() else {
-            return;
-        };
-        let patch = SessionPatch {
-            metadata: Some(serde_json::json!({ MODE_SESSION_KEY: mode.id() })),
-            ..Default::default()
-        };
-        if let Err(e) = store.patch_session(session_key, &patch).await {
-            warn!(error = %e, mode = mode.id(), "Failed to persist session mode");
-        }
     }
 }
 
