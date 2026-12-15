@@ -70,6 +70,17 @@ def wait_job(work):
             'stderr_present': bool(wait.output['stderr'])}
 
 
+async def stream_turn(gateway, work, item, loads, window, record_failures):
+    try:
+        await qa.measure_turn(*gateway, work, 5, item, loads, job=partial(stream_job, read_ms=window))
+    except (qa.MeasurementError, TimeoutError) as error:
+        if not record_failures:
+            raise
+        rows = item['samples']
+        rows.append({'workload': work.name, 'trial': work.token, 'warmup': len(rows) < 5 * len(loads),
+                     'failure': str(error) if isinstance(error, qa.MeasurementError) else 'timeout'})
+
+
 async def capture(args, result):
     async with AsyncExitStack() as stack:
         gateways = {}
@@ -83,9 +94,11 @@ async def capture(args, result):
             for side, work in qa.paired_order(30, 5, True, loads=loads):
                 work = replace(work, retry_interval_s=STREAM_RETRY_MS / 1000)
                 result['order'].append([side, work.token])
-                window = args.candidate_read_ms if side == 'candidate' else None
-                await qa.measure_turn(*gateways[side], work, 5, result[side], loads,
-                                      job=partial(stream_job, read_ms=window))
+                window = args.candidate_read_ms if side == 'candidate' else args.base_read_ms
+                await stream_turn(gateways[side], work, result[side], loads, window, args.record_failures)
+            result['failure_count'] = sum('failure' in row for side in gateways for row in result[side]['samples'])
+            if result['failure_count']:
+                raise qa.MeasurementError('failed_turns')
             for side in gateways:
                 item = result[side]
                 item['distributions'] = qa.distributions(item['samples'], loads)
@@ -112,18 +125,23 @@ def main():
     parser.add_argument('--streaming', action='store_true', help='Measure cursor reads and cancellation with drive diagnostics counted separately')
     parser.add_argument('--candidate-read-ms', type=int,
                         help='Request a bounded wait for first output on the candidate only')
+    parser.add_argument('--base-read-ms', type=int, help='First-read wait when the baseline also supports it')
+    parser.add_argument('--record-failures', action='store_true',
+                        help='Finish the streaming schedule after a failed turn and exit nonzero')
     parser.add_argument('--cancel-only', action='store_true', help='Measure only kill to confirmed cleanup')
     args = parser.parse_args()
-    if args.cancel_only and not args.streaming:
-        parser.error('--cancel-only requires --streaming')
-    if args.candidate_read_ms is not None and (not args.streaming or not 1 <= args.candidate_read_ms <= 10000):
-        parser.error('--candidate-read-ms requires --streaming and a value from 1 to 10000')
+    if (args.cancel_only or args.record_failures) and not args.streaming:
+        parser.error('--cancel-only and --record-failures require --streaming')
+    for window in (args.base_read_ms, args.candidate_read_ms):
+        if window is not None and (not args.streaming or not 1 <= window <= 10000):
+            parser.error('first-read waits require --streaming and a value from 1 to 10000')
     if sys.platform != 'win32' or args.out.exists():
         parser.error('requires Windows and a new output file')
     result = {'status': 'failed', 'order': [], 'warmups': 5, 'count': 30}
     if args.streaming:
         result.update(mode='windows_stream_diagnostic', cancel_only=args.cancel_only, retry_interval_ms=STREAM_RETRY_MS,
-                      candidate_read_ms=args.candidate_read_ms, strict=False)
+                      candidate_read_ms=args.candidate_read_ms, base_read_ms=args.base_read_ms,
+                      record_failures=args.record_failures, strict=False)
     try:
         asyncio.run(capture(args, result))
         result['status'] = 'complete'

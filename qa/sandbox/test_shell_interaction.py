@@ -55,6 +55,20 @@ class ShellMeasurementTests(unittest.TestCase):
             self.assertEqual(pair[0][0], 'base' if index % 2 else 'candidate')
             self.assertNotEqual(pair[0][0], pair[1][0])
 
+    def test_windows_fixed_schedule_retains_failures_and_correct_warmup_boundary(self):
+        import windows_shell_wait as diagnostic
+        from unittest.mock import AsyncMock
+        work = Workload('cancel', 'shell-qa-0005-cancel', 'powershell')
+        item = {'samples': [{} for _ in range(5)]}
+        with patch.object(probe, 'measure_turn', AsyncMock(side_effect=MeasurementError('read_tool'))) as run:
+            with self.assertRaisesRegex(MeasurementError, '^read_tool$'):
+                asyncio.run(diagnostic.stream_turn((None, None), work, item, ('cancel',), 3500, False))
+            asyncio.run(diagnostic.stream_turn((None, None), work, item, ('cancel',), 3500, True))
+            self.assertEqual(run.await_args.kwargs['job'].keywords, {'read_ms': 3500})
+        self.assertEqual(len(item['samples']), 6)
+        self.assertEqual(item['samples'][-1], {'workload': 'cancel', 'trial': work.token,
+                                               'failure': 'read_tool', 'warmup': False})
+
     def test_windows_diagnostic_preserves_strict_checks_and_counts_warnings(self):
         from windows_shell_wait import wait_job
         work = Workload('short', 'qa-unit', 'powershell', True)
