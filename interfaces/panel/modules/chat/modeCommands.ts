@@ -3,6 +3,7 @@ import type { ModeRoute } from "./sessionModes";
 
 const modeLabels: Record<string, [string, string]> = {
   auto: ["自动", "Auto"], chat: ["聊天", "Chat"], work: ["工作", "Work"], code: ["编程", "Code"], design: ["设计", "Design"],
+  research: ["研究", "Research"],
 };
 
 export function modeLabel(id: string, chinese: boolean): string {

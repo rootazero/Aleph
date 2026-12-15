@@ -44,6 +44,8 @@ import { createSessionDirectory, type DirectoryChoice, directoryPath, parseDirec
 import { Voice, type ComposerVoiceHold } from "./Voice";
 import { createExecutionApprovals, ExecutionApprovalList } from "./chat/ExecutionApprovals";
 import { ATTACHMENT_LIMIT_ERROR, attachmentsWithinLimit, encodedAttachmentsWithinLimit, createDraftAttachments, type DraftFile, draftAttachmentImage, draftAttachmentName, draftAttachmentPayload, withDesignFeedback } from "./chat/draftAttachments";
+import { ResearchPane } from "./chat/ResearchPane";
+import { listResearch, type ResearchIdentity } from "./chat/research";
 import { pinTrayArtifact, pinTrayDraft, WorkspaceTray } from "./chat/WorkspaceTray";
 import { Questionnaire } from "./chat/Questionnaire";
 import { dispatchAppearanceCommand, isAppearanceCommand } from "./chat/appearanceCommand";
@@ -208,9 +210,10 @@ export function Chat(props: {
   let queueRevision = 0;
   let submittingFollowUp = false;
   const routeCanvas = () => props.canvasRoute?.() ?? null;
-  type WorkspaceView = "files" | "canvas" | "browser" | "design" | "activity" | "approvals" | "tray";
+  type WorkspaceView = "files" | "canvas" | "browser" | "design" | "activity" | "approvals" | "tray" | "research";
   const workspace = signal<WorkspaceView>(routeCanvas() ? "canvas" : "files");
   const workspaceOpen = signal(routeCanvas() !== null);
+  const selectedResearch = signal<ResearchIdentity | null>(null);
   const inspectTool = signal<{ key: string } | null>(null);
   const canvasMounted = signal(routeCanvas() !== null);
   const requestedCanvas = signal(routeCanvas());
@@ -247,6 +250,7 @@ export function Chat(props: {
   const resetWorkspace = () => {
     hideWorkspace();
     workspace.set("files");
+    selectedResearch.set(null);
     workspaceOpener = null;
     canvasMounted.set(false);
     requestedCanvas.set(null);
@@ -258,6 +262,12 @@ export function Chat(props: {
   };
   const closeWorkspace = () => {
     dismissedCanvasRun = activeRun();
+    const key = sessionKey();
+    const run = activeRun();
+    if (key && run) {
+      const drafts = sdk.researchDrafts(key);
+      if (drafts) drafts.dismissedRun = run;
+    }
     const opener = workspaceOpener;
     hideWorkspace();
     const revision = workspaceRevision;
@@ -2185,6 +2195,7 @@ export function Chat(props: {
   const workspaceTabs = () => [
     ...filesAvailable() ? [{ key: "files" as const, label: chinese() ? "文件" : "Files" }] : [],
     { key: "canvas" as const, label: chinese() ? "画布" : "Canvas" },
+    ...filesAvailable() ? [{ key: "research" as const, label: chinese() ? "研究" : "Research" }] : [],
     ...browserAvailable() ? [{ key: "browser" as const, label: chinese() ? "浏览器" : "Browser" }] : [],
     ...designAvailable() ? [{ key: "design" as const, label: chinese() ? "设计预览" : "Design preview" }] : [],
     ...trayAvailable() ? [{ key: "tray" as const, label: chinese() ? "托盘" : "Tray" }] : [],
@@ -2218,6 +2229,36 @@ export function Chat(props: {
     const visible = visibleWorkspace();
     if (visible && visible !== workspace()) selectWorkspace(visible);
   });
+  const researchRun = () => {
+    const run = activeRun();
+    const route = turnRoute();
+    return run && (effectiveMode() === "research" || (route?.mode === "research" && route.run_id === run)) ? run : null;
+  };
+  let discovery = 0;
+  const discoverResearch = async () => {
+    const request = ++discovery;
+    const run = researchRun();
+    const key = sessionKey();
+    const revision = workspaceRevision;
+    if (!run || !key || !filesAvailable() || workspaceOpen() || team() || fullscreen() || thoughtTarget() ||
+      !sdk.chatForeground() || sdk.researchDrafts(key)?.dismissedRun === run) return;
+    try {
+      const items = await listResearch(sdk, key);
+      const match = items.find(item => item.run_id === run);
+      if (!match || request !== discovery || !sdk.active() || !sdk.chatForeground() || revision !== workspaceRevision ||
+        key !== sessionKey() || run !== researchRun() || !filesAvailable() || workspaceOpen() || team() || fullscreen() || thoughtTarget()) return;
+      selectedResearch.set(match);
+      selectWorkspace("research");
+    } catch {
+      // Manual selection shows read errors without displacing another workspace.
+    }
+  };
+  effect(() => { void discoverResearch(); });
+  cleanup(sdk.on("research.changed", ({ topic, data }) => {
+    if (topic === "research.changed" && (data as { session_key?: string } | null)?.session_key === sessionKey() && !workspaceOpen()) {
+      void discoverResearch();
+    }
+  }));
   const filesSession = () => visibleWorkspace() === "files" ? sessionKey() : null;
   const designSession = () => visibleWorkspace() === "design" ? sessionKey() : null;
   const recentTools = () => keys().slice(-100).reverse().flatMap((key) => {
@@ -2230,6 +2271,7 @@ export function Chat(props: {
   const workspaceTitle = () => {
     switch (visibleWorkspace()) {
       case "files": return chinese() ? "会话文件" : "Conversation files";
+      case "research": return chinese() ? "研究" : "Research";
       case "canvas": return chinese() ? "画布库" : "Canvas library";
       case "browser": return chinese() ? "浏览器" : "Browser workspace";
       case "design": return chinese() ? "原型预览" : "Prototype preview";
@@ -2242,6 +2284,7 @@ export function Chat(props: {
   const workspaceCloseLabel = () => {
     switch (visibleWorkspace()) {
       case "files": return chinese() ? "关闭会话文件" : "Close conversation files";
+      case "research": return chinese() ? "关闭研究" : "Close research";
       case "canvas": return chinese() ? "关闭画布库" : "Close Canvas library";
       case "browser": return chinese() ? "返回对话" : "Back to Chat";
       case "design": return chinese() ? "关闭预览" : "Close preview";
@@ -2595,6 +2638,10 @@ export function Chat(props: {
           {(key) => <ConversationFiles sessionKey={key()} projectId={activeProjectId()} sdk={sdk} chinese={chinese}
             files={conversationFiles} pin={trayAvailable() ? (id) => pinFile(key(), id) : undefined} />}
         </Each>
+        <If when={visibleWorkspace() === "research" ? sessionKey() : null}>{(key) =>
+          <ResearchPane sdk={sdk} sessionKey={key()} chinese={chinese} run={researchRun}
+            selected={selectedResearch()} onSelect={selectedResearch.set} />
+        }</If>
         <If when={visibleWorkspace() === "tray"}>
           <WorkspaceTray sdk={sdk} chinese={chinese()} capacity={attachments.capacity}
             attachmentTarget={() => attachments.picking() ? null : String(conversationEpoch)}

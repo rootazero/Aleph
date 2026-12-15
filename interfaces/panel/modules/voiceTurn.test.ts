@@ -44,6 +44,7 @@ function fixture({ delayAbort = false, composerScope }: { delayAbort?: boolean; 
     intent: () => null,
     rememberChat: () => false,
     chatComposer: () => null,
+    researchDrafts: () => null,
     rememberChatComposer: () => {},
     acquireChatSend: () => null,
     observationPosition: () => null,
