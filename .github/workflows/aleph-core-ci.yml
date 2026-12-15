@@ -292,6 +292,14 @@ jobs:
       - name: Run sandbox tests
         run: cargo test -p alephcore --lib sandbox
 
+      - name: Verify macOS Shell operator and authentication lifetimes
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p aleph-desktop --lib -- shell_auth platform::enrollment_tests | tee "$RUNNER_TEMP/mac-desktop.log"
+          python3 qa/sandbox/replay_shell_gates.py --mac-core "$RUNNER_TEMP/core.log" --mac-desktop "$RUNNER_TEMP/mac-desktop.log"
+
       - name: Verify Shell consent and fixed-input provider contracts
         if: runner.os == 'Linux'
         shell: bash
@@ -332,6 +340,7 @@ jobs:
             gateway::security::store::shell_operators::tests::local_enrollment_rejects_a_recreated_requester_before_key_access \
             gateway::security::store::tests::shell_operator_management_survives_catalog_removal_without_crossing_accounts \
             gateway::security::store::tests::shell_operator_menu_restricts_existing_binding_to_its_operator_account_and_generation \
+            gateway::desktop_capability::shell_auth::tests::native_handoff_never_starts_a_cold_helper \
             gateway::desktop_capability::shell_auth::tests::native_handoff_rechecks_private_proof_when_publishing \
             gateway::desktop_capability::shell_auth::tests::native_handoff_cannot_publish_when_requester_recheck_fails \
             gateway::execution_engine::shell_authority::tests::shell_authority_denial_always_precedes_prompt \
