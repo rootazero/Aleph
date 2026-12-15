@@ -63,7 +63,7 @@ impl FoldAccess {
     ) -> Result<(), SessionError> {
         crate::session::raw_view::authorize(&self.caller, &self.id)?;
         if ContextFabric::snapshot(registry, &self.caller, settings) != self.policy {
-            return Err(rejected());
+            return Err(SessionError::FoldChanged);
         }
         Ok(())
     }
@@ -79,18 +79,55 @@ impl FoldAccess {
         if raw.revision.branch != self.revision.branch
             || raw.revision.generation != self.revision.generation
         {
-            return Err(rejected());
+            return Err(SessionError::FoldChanged);
         }
         raw_view::verify_bodies(&mut raw, &self.caller, &self.id, None, |_, _| Ok(()))
     }
     pub(crate) fn policy_key(&self) -> String {
         self.policy.cache_key(&self.revision.branch, "", "view-v1")
     }
-    pub(crate) fn check_owner(
+    pub(crate) fn input_digest(
+        &self,
+        head: u64,
+        request: &str,
+        folds: &[ViewFold],
+        pinned: &BTreeSet<u64>,
+    ) -> Result<String, SessionError> {
+        let (before, after) = super::fold_ledger::proposal_totals(folds).ok_or_else(rejected)?;
+        let input = serde_json::to_vec(&(
+            self.policy_key(),
+            head,
+            self.revision.generation,
+            request,
+            folds,
+            before,
+            after,
+            pinned,
+        ))?;
+        Ok(hex::encode(Sha256::digest(input)))
+    }
+    /// Bind the producer namespace and serialized payload to this witness.
+    pub(crate) fn storage_key(
+        &self,
+        owner: &str,
+        version: &str,
+        reference: &str,
+        input: &str,
+        payload: &str,
+    ) -> String {
+        let namespace = self.policy.cache_key(&self.revision.branch, owner, version);
+        let mut hash = Sha256::new();
+        hash.update(namespace);
+        hash.update(reference);
+        hash.update(input);
+        hash.update(payload);
+        format!("{}|{}", self.policy_key(), hex::encode(hash.finalize()))
+    }
+    pub(crate) fn current_owner(
         &self,
         registry: &PluginRegistry,
         fold: &ViewFold,
-    ) -> Result<(), SessionError> {
+    ) -> Result<bool, SessionError> {
         let owner = fold.record.owner.as_deref().ok_or_else(rejected)?;
         let version = if owner == BUILTIN_FOLD_OWNER {
             if self.policy.mode != ContextMode::BuiltinAllowed {
@@ -115,10 +152,10 @@ impl FoldAccess {
                 .implementation_version
                 .as_str()
         };
-        if fold.producer_version != version {
+        if fold.producer_version.trim().is_empty() {
             return Err(rejected());
         }
-        Ok(())
+        Ok(fold.producer_version == version)
     }
 }
 
@@ -167,31 +204,15 @@ impl FoldProposal {
         }
         let revision = &self.access.revision;
         let seq = revision.head.checked_add(1).ok_or_else(rejected)?;
-        let input = serde_json::to_vec(&(
-            self.access.policy_key(),
-            revision.head,
-            revision.generation,
-            &self.request_id,
-            &self.folds,
-            self.before,
-            self.after,
-            &self.pinned,
-        ))
-        .map_err(|_| rejected())?;
-        let receipt = FoldReceipt {
-            request_id: self.request_id.clone(),
-            version: seq,
-            ranges: self.folds.iter().map(|f| f.record.span()).collect(),
-            saved: self.before - self.after,
-        };
-        let payload = serde_json::to_string(&(&self.folds, &receipt)).map_err(|_| rejected())?;
+        let input_digest =
+            self.access
+                .input_digest(revision.head, &self.request_id, &self.folds, &self.pinned)?;
         Ok(Arc::new(FoldWrite {
             proposal: self,
-            input_digest: hex::encode(Sha256::digest(input)),
+            input_digest,
             reference: uuid::Uuid::new_v4().to_string(),
-            receipt,
-            payload,
-            replayed: OnceLock::new(),
+            version: seq,
+            outcome: OnceLock::new(),
         }))
     }
 }
@@ -201,15 +222,19 @@ pub struct FoldWrite {
     pub(crate) proposal: FoldProposal,
     pub(crate) reference: String,
     pub(crate) input_digest: String,
+    pub(crate) version: u64,
+    pub(crate) outcome: OnceLock<FoldOutcome>,
+}
+pub(crate) struct FoldOutcome {
     pub(crate) receipt: FoldReceipt,
-    pub(crate) payload: String,
-    pub(crate) replayed: OnceLock<bool>,
+    pub(crate) replayed: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FoldReceipt {
     pub request_id: String,
     pub version: u64,
     pub ranges: Vec<(u64, u64)>,
+    /// Incremental savings relative to the preceding projection. Count once per request.
     pub saved: u64,
 }
 #[derive(Default)]
@@ -393,7 +418,7 @@ mod tests {
             store
                 .append_batch_with_effect(
                     &p.access.id,
-                    write.receipt.version,
+                    write.version,
                     &[(marker, 1)],
                     Some(BatchEffect::CommitFolds(write)),
                     Durability::Barrier,
@@ -456,10 +481,19 @@ mod tests {
             proposal.access.revision.clone(),
         )
         .unwrap();
+        // Switching actual producers under the same grants must not combine
+        // overlapping ranges, even when both implementations remain authorized.
+        service.commit_folds(proposal.clone()).await.unwrap();
+        proposal = next_fold(&service, &proposal, "plugin", (1, 1), 100, 8, &[]).await;
         proposal.folds[0].record.owner = Some("p:replace".into());
         proposal.folds[0].producer_version = "1.0.0".into();
         service.commit_folds(proposal.clone()).await.unwrap();
         let revision = service.raw_snapshot(&id).await.unwrap().revision;
+        let active = read_folds(&fabric, &caller, &id, &policy, &revision)
+            .await
+            .unwrap();
+        assert_eq!(active.folds.len(), 1);
+        assert_eq!(active.folds[0].record.owner.as_deref(), Some("p:replace"));
         assert_eq!(
             registry
                 .write()
@@ -521,5 +555,165 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM session_view_folds", [], |r| r.get(0))
             .unwrap();
         assert_eq!(revoked_commits, 0);
+    }
+    async fn next_fold(
+        service: &dyn SessionService,
+        base: &FoldProposal,
+        name: &str,
+        span: (u64, u64),
+        before: u64,
+        after: u64,
+        children: &[&str],
+    ) -> FoldProposal {
+        let mut p = base.clone();
+        let raw = service.raw_snapshot(&p.access.id).await.unwrap();
+        p.access.revision = raw.revision.clone();
+        p.request_id = name.into();
+        p.before = before;
+        p.after = after;
+        let f = &mut p.folds[0];
+        f.record.fold_id = name.into();
+        f.record.summary_ref = name.into();
+        f.record.from_seq = span.0;
+        f.record.to_seq = span.1;
+        f.record.folded_tokens = before;
+        f.record.summary_tokens = after;
+        f.children = children.iter().map(|s| s.to_string()).collect();
+        f.source_digest = HydratedSnapshot::durable_for_test(raw)
+            .source_digest(span)
+            .unwrap();
+        p
+    }
+    #[tokio::test]
+    async fn view_commit_atomic_nested_incremental_savings_survive_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        let (_, service, fabric) = open(&path);
+        let base = seed(&service, &fabric).await;
+        let id = &base.access.id;
+        assert_eq!(service.commit_folds(base.clone()).await.unwrap().saved, 90);
+        for (name, before, after) in [("loss", 120, 30), ("invalid", 95, 1)] {
+            let invalid = next_fold(&service, &base, name, (1, 2), before, after, &["f"]).await;
+            assert!(service.commit_folds(invalid).await.is_err());
+        }
+        let parent = next_fold(&service, &base, "parent", (1, 2), 120, 5, &["f"]).await;
+        let second = service.commit_folds(parent.clone()).await.unwrap();
+        assert_eq!(second.saved, 25);
+        let (_, restart, again) = open(&path);
+        assert_eq!(restart.commit_folds(parent.clone()).await.unwrap(), second);
+        let read = read_folds(
+            &again,
+            &base.access.caller,
+            id,
+            &base.access.policy,
+            &restart.raw_snapshot(id).await.unwrap().revision,
+        )
+        .await
+        .unwrap();
+        assert_eq!(read.receipts.iter().map(|r| r.saved).sum::<u64>(), 115);
+        for text in ["another", "tail"] {
+            restart.emit_event(id, message(text)).await.unwrap();
+        }
+        let sibling = next_fold(&restart, &base, "sibling", (3, 3), 50, 8, &[]).await;
+        assert_eq!(restart.commit_folds(sibling).await.unwrap().saved, 42);
+        let grand = next_fold(
+            &restart,
+            &base,
+            "grand",
+            (1, 3),
+            170,
+            3,
+            &["parent", "sibling"],
+        )
+        .await;
+        let receipt = restart.commit_folds(grand.clone()).await.unwrap();
+        assert_eq!(receipt.saved, 10);
+        let (_, reopen, final_fabric) = open(&path);
+        assert_eq!(reopen.commit_folds(grand).await.unwrap(), receipt);
+        let read = read_folds(
+            &final_fabric,
+            &base.access.caller,
+            id,
+            &base.access.policy,
+            &reopen.raw_snapshot(id).await.unwrap().revision,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            read.receipts.iter().map(|r| r.saved).collect::<Vec<_>>(),
+            [90, 25, 42, 10]
+        );
+        assert_eq!(read.receipts.iter().map(|r| r.saved).sum::<u64>(), 167);
+    }
+
+    #[tokio::test]
+    async fn view_commit_atomic_old_version_isolated_but_forgery_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        let (_, service, fabric) = open(&path);
+        let p = seed(&service, &fabric).await;
+        let id = &p.access.id;
+        service.commit_folds(p.clone()).await.unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        // Simulate a genuine earlier producer by installing its matching namespace.
+        let (payload, reference, digest): (String, String, String) = db
+            .query_row(
+                "SELECT payload,reference,input_digest FROM session_view_folds",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        // Legacy unscoped writes used the original input fingerprint.
+        db.execute(
+            "UPDATE session_view_folds SET policy_key=?1",
+            [p.access.policy_key()],
+        )
+        .unwrap();
+        let revision = service.raw_snapshot(id).await.unwrap().revision;
+        assert_eq!(
+            read_folds(&fabric, &p.access.caller, id, &p.access.policy, &revision)
+                .await
+                .unwrap()
+                .folds
+                .len(),
+            1
+        );
+        let old_payload = payload.replace(BUILTIN_VERSION, "older-version");
+        let old_key = p.access.storage_key(
+            BUILTIN_FOLD_OWNER,
+            "older-version",
+            &reference,
+            &digest,
+            &old_payload,
+        );
+        db.execute(
+            "UPDATE session_view_folds SET payload=?1,policy_key=?2",
+            rusqlite::params![old_payload, old_key],
+        )
+        .unwrap();
+        let (_, restart, again) = open(&path);
+        let revision = restart.raw_snapshot(id).await.unwrap().revision;
+        let read = read_folds(&again, &p.access.caller, id, &p.access.policy, &revision)
+            .await
+            .unwrap();
+        assert!(read.folds.is_empty());
+        assert!(restart.commit_folds(p.clone()).await.is_err());
+        let new = next_fold(&restart, &p, "new", (1, 1), 100, 8, &[]).await;
+        restart.commit_folds(new).await.unwrap();
+        let revision = restart.raw_snapshot(id).await.unwrap().revision;
+        assert_eq!(
+            read_folds(&again, &p.access.caller, id, &p.access.policy, &revision)
+                .await
+                .unwrap()
+                .folds
+                .len(),
+            1
+        );
+        db.execute("UPDATE session_view_folds SET payload=replace(payload,'older-version','forged') WHERE seq=4",[]).unwrap();
+        assert!(
+            read_folds(&again, &p.access.caller, id, &p.access.policy, &revision)
+                .await
+                .is_err()
+        );
     }
 }

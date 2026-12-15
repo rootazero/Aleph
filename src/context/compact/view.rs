@@ -86,6 +86,30 @@ impl HydratedSnapshot {
     pub(crate) fn revision(&self) -> &RawRevision {
         &self.raw.revision
     }
+    #[cfg(test)]
+    pub(super) fn durable_for_test(raw: RawSnapshot) -> Self {
+        Self::durable(raw)
+    }
+    fn durable(raw: RawSnapshot) -> Self {
+        Self {
+            raw,
+            result_hashes: BTreeMap::new(),
+            withheld: BTreeSet::new(),
+        }
+    }
+    /// Without an active attachment inventory, keep every rich user turn.
+    /// The exchange builder extends this pin to the complete interaction.
+    pub(super) fn manual_pins(&self) -> BTreeSet<u64> {
+        self.originals()
+            .iter()
+            .filter_map(|row| match &row.event {
+                SessionEvent::UserMessage { content, .. } if !content.blocks.is_empty() => {
+                    Some(row.seq)
+                }
+                _ => None,
+            })
+            .collect()
+    }
     /// Validate durable rows without rendering or retaining any archived body.
     pub(crate) fn validate_committed(
         raw: RawSnapshot,
@@ -93,11 +117,14 @@ impl HydratedSnapshot {
         folds: &[ViewFold],
         pinned: BTreeSet<u64>,
     ) -> Result<(), SessionError> {
-        let snapshot = Self {
-            raw,
-            result_hashes: BTreeMap::new(),
-            withheld: BTreeSet::new(),
-        };
+        let snapshot = Self::durable(raw);
+        let mut pinned = pinned;
+        if folds
+            .iter()
+            .any(|fold| fold.record.strategy == super::folds::FoldStrategy::Manual)
+        {
+            pinned.extend(snapshot.manual_pins());
+        }
         let budget = ViewBudget {
             available: u64::MAX,
             pinned,
@@ -845,7 +872,7 @@ mod tests {
         )];
         let mut budget = ViewBudget {
             available: 100,
-            pinned: [2].into(),
+            pinned: raw.manual_pins(),
             live_events: &live,
             cost: &|rows| rows.len() as u64,
         };

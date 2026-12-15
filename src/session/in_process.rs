@@ -345,7 +345,11 @@ impl SessionService for InProcessActorSessionService {
         )
         .await?;
         cancel.disarm();
-        Ok(write.receipt.clone())
+        write
+            .outcome
+            .get()
+            .map(|outcome| outcome.receipt.clone())
+            .ok_or_else(|| SessionError::AppendOutcomeUnknown("missing fold receipt".into()))
     }
     async fn raw_snapshot(&self, id: &SessionId) -> Result<super::RawSnapshot, SessionError> {
         let Some(sender) = self.sender_for(id).await else {

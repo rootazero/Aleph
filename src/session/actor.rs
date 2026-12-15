@@ -146,7 +146,7 @@ impl SessionActor {
     ) -> Result<EventSeq, SessionError> {
         let durability = batch_durability(events.iter().map(|(e, _)| e));
         if let Some(BatchEffect::CommitFolds(write)) = &effect {
-            let first = write.receipt.version;
+            let first = write.version;
             self.store
                 .append_batch_with_effect(&self.id, first, events, effect, durability)
                 .await?;
@@ -198,7 +198,7 @@ impl SessionActor {
         match self.write_batch(&pairs, effect.clone()).await {
             Ok(first) => {
                 if let Some(BatchEffect::CommitFolds(write)) = effect {
-                    if write.replayed.get() == Some(&true) {
+                    if write.outcome.get().is_some_and(|outcome| outcome.replayed) {
                         let _ = reply.send(Ok(vec![first]));
                         return false;
                     }

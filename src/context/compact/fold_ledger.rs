@@ -78,8 +78,43 @@ pub fn judge_fold(
     }
 }
 
-/// Only newly replaced, disjoint units count. Existing children have already
-/// been accounted for by the receipt that introduced them.
+/// Every estimate uses the original, unfolded span as its baseline.
+/// Subtract only immediate children's full savings: these already include
+/// their descendants. The transaction verifies the exact tree separately.
+pub(crate) fn incremental_savings(
+    history: &[super::view::ViewFold],
+    folds: &[super::view::ViewFold],
+) -> Option<u64> {
+    proposal_totals(folds)?;
+    let by_id = history
+        .iter()
+        .map(|f| (f.record.fold_id.as_str(), &f.record))
+        .collect::<std::collections::HashMap<_, _>>();
+    folds.iter().try_fold(0u64, |sum, f| {
+        let r = &f.record;
+        if history
+            .iter()
+            .any(|old| old.record.from_seq <= r.from_seq && old.record.to_seq >= r.to_seq)
+        {
+            return None;
+        }
+        let mut uncovered = r.folded_tokens;
+        let mut visible = 0u64;
+        for id in &f.children {
+            let child = by_id.get(id.as_str())?;
+            uncovered = uncovered.checked_sub(child.folded_tokens)?;
+            visible = visible.checked_add(child.summary_tokens)?;
+        }
+        let gain = uncovered
+            .checked_add(visible)?
+            .checked_sub(r.summary_tokens)?;
+        if gain == 0 {
+            return None;
+        }
+        sum.checked_add(gain)
+    })
+}
+
 pub(super) fn proposal_totals(folds: &[super::view::ViewFold]) -> Option<(u64, u64)> {
     let mut ranges: Vec<_> = folds.iter().map(|f| f.record.span()).collect();
     ranges.sort_unstable();
