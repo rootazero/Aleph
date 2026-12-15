@@ -484,6 +484,8 @@ jobs:
           python -m unittest discover -s qa/sandbox -p 'test_*.py'
           python qa/auto_mode_dual.py target/debug/aleph-server "$RUNNER_TEMP/mode-dual"
           python -m unittest discover -s qa -p 'test_workflow*.py'
+          cargo build --locked -p aleph-subagents-provider --bin aleph-subagents-provider
+          bash scripts/stage_development_provider.sh debug subagents
           python qa/workflow_dual.py target/debug/aleph-server "$RUNNER_TEMP/workflow-dual"
           python qa/chat_session_activity.py target/debug/aleph-server "$RUNNER_TEMP/chat-activity"
           python qa/auto_mode_gateway.py target/debug/aleph-server "$RUNNER_TEMP/mode-ipc" --interrupts
