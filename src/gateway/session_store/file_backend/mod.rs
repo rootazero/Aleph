@@ -855,7 +855,9 @@ impl SessionStore for FileSessionStore {
         let mut permit = self.metadata_locks.acquire_for_removal(&key_str).await;
         self.transcript_indexes.invalidate(&key_str);
         let dir = self.session_dir(&key_str);
-        if !dir.exists() {
+        if !dir.try_exists().map_err(|e| {
+            SessionStoreError::DatabaseError(format!("Check session directory failed: {e}"))
+        })? {
             return Ok(DeleteResult { deleted: false });
         }
         // Read under the same lock as the archive move. Once the directory
@@ -954,10 +956,15 @@ impl SessionStore for FileSessionStore {
         let mut guard = self.lock_metadata(&key_str).await?;
         self.transcript_indexes.invalidate(&key_str);
         let transcript = self.transcript_path(&key_str);
-        let deleted = transcript.exists();
-        if deleted {
-            tokio::fs::remove_file(&transcript).await.ok();
-        }
+        let deleted = match tokio::fs::remove_file(&transcript).await {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => {
+                return Err(SessionStoreError::DatabaseError(format!(
+                    "Remove session transcript failed: {e}"
+                )))
+            }
+        };
         if let Some(meta) = guard.existing_mut() {
             meta.message_count = 0;
             meta.last_active_at = chrono::Utc::now().timestamp();
@@ -3890,6 +3897,56 @@ mod rescope_attribution_tests {
 #[cfg(test)]
 mod transcript_path_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn failed_transcript_removal_preserves_private_research_until_reset_succeeds() {
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let _events = crate::session::store::install_test_event_store();
+        let temp = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(
+            FileSessionStore::new(FileSessionStoreConfig {
+                base_dir: temp.path().to_path_buf(),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let key = SessionKey::main("private-reset");
+        store.get_or_create(&key).await.unwrap();
+        let session = key.to_key_string();
+        crate::gateway::event_emitter::origin_fanout::seed_private_research(&session);
+        let transcript = store.transcript_path(&session);
+        std::fs::create_dir_all(&transcript).unwrap();
+        let request = |method: &str| crate::gateway::protocol::JsonRpcRequest {
+            jsonrpc: "2.0".into(),
+            method: method.into(),
+            params: Some(serde_json::json!({"session_key": session})),
+            id: Some(serde_json::json!(1)),
+        };
+        use crate::gateway::handlers::{chat::handle_clear, session::handle_reset_db};
+        let clear = handle_clear(request("chat.clear"), store.clone()).await;
+        assert_eq!(
+            clear.error.unwrap().code,
+            crate::gateway::protocol::INTERNAL_ERROR
+        );
+        assert!(crate::research::is_private_session(&session));
+        let reset = handle_reset_db(request("sessions.reset"), store.clone()).await;
+        assert_eq!(
+            reset.error.unwrap().code,
+            crate::gateway::protocol::INTERNAL_ERROR
+        );
+        assert!(crate::research::is_private_session(&session));
+        std::fs::remove_dir(&transcript).unwrap();
+        std::fs::write(&transcript, "private").unwrap();
+        assert!(handle_reset_db(request("sessions.reset"), store.clone())
+            .await
+            .error
+            .is_none());
+        assert!(!crate::research::is_private_session(&session));
+        assert!(!store.reset_session(&key).await.unwrap());
+    }
 
     /// The hook's answer comes from the store's own writer: `None` before the
     /// first line (never a path that does not exist), then exactly the file

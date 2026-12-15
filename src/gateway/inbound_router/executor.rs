@@ -10,12 +10,100 @@ use std::path::PathBuf;
 use tracing::{error, info};
 use uuid::Uuid;
 
+use crate::gateway::event_emitter::{EventEmitError, EventEmitter, StreamEvent};
 use crate::gateway::execution_engine::{ExecutionError, RunRequest};
 use crate::gateway::inbound_context::InboundContext;
 use crate::gateway::reply_emitter::{ReplyEmitter, ReplyEmitterConfig};
 
 use super::types::{ChannelConfig, RoutingError, SLASH_COMMAND_MODE_KEY};
 use super::InboundMessageRouter;
+
+/// Guard the shared entrance to both ReplyEmitter and Telegram's independent
+/// streaming path. A private run must stay muted even if its session is reset.
+struct ChannelPrivacy {
+    inner: Arc<dyn EventEmitter + Send + Sync>,
+    session: String,
+    private: std::sync::atomic::AtomicBool,
+    streaming: std::sync::atomic::AtomicBool,
+}
+
+impl ChannelPrivacy {
+    fn new(inner: Arc<dyn EventEmitter + Send + Sync>, session: String) -> Self {
+        Self {
+            inner,
+            session,
+            private: Default::default(),
+            streaming: Default::default(),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl EventEmitter for ChannelPrivacy {
+    async fn emit(&self, event: StreamEvent) -> Result<(), EventEmitError> {
+        use std::sync::atomic::Ordering;
+        if self.private.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        // Tools can introduce private evidence between model responses. Check
+        // each new response and every terminal delivery, without reopening the
+        // research database on each token of one continuous answer.
+        let delta = matches!(
+            event,
+            StreamEvent::ResponseChunk {
+                is_final: false,
+                is_intermediate: false,
+                ..
+            }
+        );
+        if !delta || !self.streaming.load(Ordering::Acquire) {
+            self.streaming.store(false, Ordering::Release);
+            if crate::research::is_private_session(&self.session) {
+                self.private.store(true, Ordering::Release);
+                return Ok(());
+            }
+            self.streaming.store(delta, Ordering::Release);
+        }
+        self.inner.emit(event).await
+    }
+
+    fn next_seq(&self) -> u64 {
+        self.inner.next_seq()
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn channel_privacy_blocks_private_chunks_and_a_newly_private_summary() {
+    use crate::gateway::event_emitter::{CollectingEventEmitter, RunSummary};
+    if !crate::utils::test_process::in_fresh_test_process().await {
+        return;
+    }
+    let _home = crate::utils::paths::IsolatedAlephHome::new();
+    let inner = Arc::new(CollectingEventEmitter::new());
+    let session = "agent:direct:main";
+    let output = ChannelPrivacy::new(inner.clone(), session.into());
+    output
+        .emit_response_chunk("r", "public", "public", 0, false, false)
+        .await;
+    crate::gateway::event_emitter::origin_fanout::seed_private_research(session);
+    output
+        .emit(StreamEvent::RunComplete {
+            run_id: "r".into(),
+            seq: 1,
+            total_duration_ms: 0,
+            summary: RunSummary {
+                final_response: Some("private summary".into()),
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap();
+    let next = ChannelPrivacy::new(inner.clone(), session.into());
+    next.emit_response_chunk("next", "private", "private", 0, false, false)
+        .await;
+    assert_eq!(inner.events().await.len(), 1);
+}
 
 /// Resolve the run identity a channel's inbound messages execute under:
 /// the `caller_role` fed to the tool-dispatch config-tier gate, and the
@@ -286,6 +374,11 @@ impl InboundMessageRouter {
                 );
                 Arc::new(attach_voice(re))
             };
+
+        let emitter: Arc<dyn EventEmitter + Send + Sync> = Arc::new(ChannelPrivacy::new(
+            emitter,
+            ctx.session_key.to_key_string(),
+        ));
 
         // Build the run request metadata
         let mut metadata = HashMap::new();
