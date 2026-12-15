@@ -204,6 +204,7 @@ pub(crate) fn build_reasoning(
         |_| "medium",
         |_| "high",
         |_| "xhigh",
+        |_| "high",
     );
     let clamped =
         crate::providers::protocols::openai_common::reasoning_effort::clamp_effort(model, effort)?;

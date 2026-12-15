@@ -484,6 +484,7 @@ impl AnthropicProtocol {
             Some(10000),
             Some(20000),
             Some(50000),
+            Some(20000),
         )
     }
 
@@ -611,6 +612,7 @@ impl AnthropicProtocol {
                     Some("max")
                 }
             },
+            |_| Some("high"),
         )
     }
 

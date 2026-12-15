@@ -47,32 +47,33 @@ pub use aleph_slot_api::ai::{dispatch_think_level, select_think_level_copy};
 /// Twin of [`crate::config::types::policies::EXEC_TIER_SESSION_KEY`] — same
 /// mechanism, same lifetime, same "the user picked this, honour it" contract.
 pub const THINK_LEVEL_SESSION_KEY: &str = "think_level";
+pub const THINK_LEVEL_VERSION_KEY: &str = "think_level_version";
 
-/// The reasoning-depth ladder as offered to a user surface, shallow → deep.
-///
-/// Same contract as `crate::config::types::policies::builtin_tiers` and
-/// `builtin_modes`: core ships ids, the surface writes the words. Rides
-/// `config.get_tool_permissions` next to those two, because a composer that
-/// needs three dials should not need three fetches — and because a client that
-/// hard-codes this ladder is a client that keeps offering a rung this build
-/// removed.
-///
-/// Note what is NOT here: a global default. `turn_thinking`'s precedence is
-/// request > session > **no directive at all**, so a surface's "follow" row
-/// means "send nothing and leave the provider on its own default", not "follow
-/// a configured global". A pill that labels it "follow global" is naming a
-/// setting that does not exist.
+/// Only version 2 distinguishes maximum effort from the old alias for high.
+#[must_use]
+pub fn stored_level(raw: &str, version: Option<u8>) -> Option<ThinkLevel> {
+    match normalize_think_level(raw)? {
+        ThinkLevel::Max if version != Some(2) => Some(ThinkLevel::High),
+        level => Some(level),
+    }
+}
+
+/// Frozen six-level vocabulary for legacy `config.get_tool_permissions` clients.
 #[must_use]
 pub const fn builtin_think_levels() -> &'static [crate::config::types::policies::DialPreset] {
     use crate::config::types::policies::DialPreset;
-    &[
-        DialPreset { id: "off" },
-        DialPreset { id: "minimal" },
-        DialPreset { id: "low" },
-        DialPreset { id: "medium" },
-        DialPreset { id: "high" },
-        DialPreset { id: "xhigh" },
-    ]
+    const fn preset(level: ThinkLevel) -> DialPreset {
+        DialPreset { id: level.id() }
+    }
+    const LEGACY: &[DialPreset] = &[
+        preset(ThinkLevel::Off),
+        preset(ThinkLevel::Minimal),
+        preset(ThinkLevel::Low),
+        preset(ThinkLevel::Medium),
+        preset(ThinkLevel::High),
+        preset(ThinkLevel::XHigh),
+    ];
+    LEGACY
 }
 
 #[cfg(test)]
@@ -80,12 +81,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builtin_ladder_matches_api_vocabulary() {
+    fn legacy_max_is_high() {
+        assert_eq!(stored_level("max", None), Some(ThinkLevel::High));
+        assert_eq!(stored_level(" MAX ", Some(1)), Some(ThinkLevel::High));
+        assert_eq!(stored_level("4", None), Some(ThinkLevel::High));
+        assert_eq!(stored_level("5", None), Some(ThinkLevel::XHigh));
+        assert_eq!(stored_level("high", Some(2)), Some(ThinkLevel::High));
+        assert_eq!(normalize_think_level("max"), Some(ThinkLevel::Max));
+        assert_eq!(ThinkLevel::default(), ThinkLevel::Minimal);
+        for level in ThinkLevel::ALL {
+            assert_eq!(stored_level(level.id(), Some(2)), Some(level));
+        }
+    }
+
+    #[test]
+    fn legacy_builtin_ladder_stays_at_six_levels() {
         let wire: Vec<&str> = builtin_think_levels().iter().map(|p| p.id).collect();
-        let enumerated: Vec<&str> = ThinkLevel::ALL.iter().map(|l| l.id()).collect();
-        assert_eq!(
-            wire, enumerated,
-            "the ladder shipped to surfaces must be ALL, in ALL's order"
-        );
+        assert_eq!(wire, ["off", "minimal", "low", "medium", "high", "xhigh"]);
     }
 }

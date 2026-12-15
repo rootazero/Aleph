@@ -199,7 +199,7 @@ impl<'a> RequestPayload<'a> {
 
 /// Thinking level for LLM reasoning depth control.
 ///
-/// Six levels from no thinking to extended deep reasoning. Not every model
+/// Seven levels from no thinking to extended deep reasoning. Not every model
 /// accepts every level; the per-protocol adapters clamp to the nearest value
 /// the target model's family actually supports.
 #[non_exhaustive]
@@ -222,9 +222,11 @@ pub enum ThinkLevel {
     Medium,
     /// High thinking depth, detailed reasoning
     High,
-    /// Extended high thinking (xhigh), deepest reasoning.
+    /// Extended high thinking (xhigh).
     /// Only supported by specific models (e.g. GPT-5.2, Claude Opus).
     XHigh,
+    /// Maximum thinking depth on models that explicitly support it.
+    Max,
 }
 
 impl ThinkLevel {
@@ -239,6 +241,7 @@ impl ThinkLevel {
             Self::Medium => "medium",
             Self::High => "high",
             Self::XHigh => "xhigh",
+            Self::Max => "max",
         }
     }
 
@@ -248,13 +251,14 @@ impl ThinkLevel {
     /// bottom. Pinned against a new variant by `all_covers_every_variant`,
     /// which is an exhaustive `match` — adding a rung fails to compile there
     /// rather than silently shipping a surface that cannot offer it.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Off,
         Self::Minimal,
         Self::Low,
         Self::Medium,
         Self::High,
         Self::XHigh,
+        Self::Max,
     ];
 
     /// Human-facing label for UI surfaces.
@@ -267,6 +271,7 @@ impl ThinkLevel {
             Self::Medium => "Medium",
             Self::High => "High",
             Self::XHigh => "Extended",
+            Self::Max => "Max",
         }
     }
 }
@@ -292,8 +297,9 @@ impl std::str::FromStr for ThinkLevel {
 /// - "think", "on", "enable" → Minimal
 /// - "thinkhard" → Low
 /// - "thinkharder", "harder" → Medium
-/// - "ultrathink", "ultra", "max" → High
+/// - "ultrathink", "ultra" → High
 /// - "xhigh", "extended" → `XHigh`
+/// - "max" → Max
 ///
 /// Returns `None` for anything unrecognized — callers must REJECT rather than
 /// default. Silently falling back would run the turn at a different depth (and
@@ -331,7 +337,9 @@ pub fn normalize_think_level(raw: &str) -> Option<ThinkLevel> {
 
         // High
         "high" | "ultra" | "ultrathink" | "ultra-think" | "ultra_think" | "thinkhardest"
-        | "think-hardest" | "highest" | "max" | "4" => Some(ThinkLevel::High),
+        | "think-hardest" | "highest" | "4" => Some(ThinkLevel::High),
+
+        "max" => Some(ThinkLevel::Max),
 
         // XHigh
         "xhigh" | "x-high" | "x_high" | "extended" | "ext" | "5" | "extreme" => {
@@ -371,6 +379,7 @@ pub fn dispatch_think_level<C, R>(
     on_medium: impl FnOnce(&mut C) -> R,
     on_high: impl FnOnce(&mut C) -> R,
     on_xhigh: impl FnOnce(&mut C) -> R,
+    on_max: impl FnOnce(&mut C) -> R,
 ) -> R {
     match level {
         ThinkLevel::Off => on_off(context),
@@ -379,6 +388,7 @@ pub fn dispatch_think_level<C, R>(
         ThinkLevel::Medium => on_medium(context),
         ThinkLevel::High => on_high(context),
         ThinkLevel::XHigh => on_xhigh(context),
+        ThinkLevel::Max => on_max(context),
     }
 }
 
@@ -390,6 +400,7 @@ pub fn dispatch_think_level<C, R>(
 /// [`dispatch_think_level`]; a new variant fails to compile here.
 #[doc(hidden)]
 #[must_use]
+#[allow(clippy::too_many_arguments)]
 pub const fn select_think_level_copy<T: Copy>(
     level: &ThinkLevel,
     off: T,
@@ -398,6 +409,7 @@ pub const fn select_think_level_copy<T: Copy>(
     medium: T,
     high: T,
     xhigh: T,
+    max: T,
 ) -> T {
     match level {
         ThinkLevel::Off => off,
@@ -406,6 +418,7 @@ pub const fn select_think_level_copy<T: Copy>(
         ThinkLevel::Medium => medium,
         ThinkLevel::High => high,
         ThinkLevel::XHigh => xhigh,
+        ThinkLevel::Max => max,
     }
 }
 
@@ -738,12 +751,13 @@ mod tests {
                 | ThinkLevel::Low
                 | ThinkLevel::Medium
                 | ThinkLevel::High
-                | ThinkLevel::XHigh => {}
+                | ThinkLevel::XHigh
+                | ThinkLevel::Max => {}
             }
         }
         assert_eq!(
             ThinkLevel::ALL.len(),
-            6,
+            7,
             "a rung was added to the enum without joining ALL"
         );
     }
@@ -753,14 +767,7 @@ mod tests {
     /// "unknown" on the next turn.
     #[test]
     fn id_round_trips_through_normalize() {
-        for level in [
-            ThinkLevel::Off,
-            ThinkLevel::Minimal,
-            ThinkLevel::Low,
-            ThinkLevel::Medium,
-            ThinkLevel::High,
-            ThinkLevel::XHigh,
-        ] {
+        for level in ThinkLevel::ALL {
             assert_eq!(
                 normalize_think_level(level.id()),
                 Some(level),
@@ -783,6 +790,7 @@ mod tests {
             (ThinkLevel::Medium, "medium"),
             (ThinkLevel::High, "high"),
             (ThinkLevel::XHigh, "xhigh"),
+            (ThinkLevel::Max, "max"),
         ] {
             let mut seen: Vec<&'static str> = Vec::new();
             let hit = dispatch_think_level(
@@ -812,6 +820,10 @@ mod tests {
                     c.push("xhigh");
                     "xhigh"
                 },
+                |c| {
+                    c.push("max");
+                    "max"
+                },
             );
             assert_eq!(hit, expected);
             assert_eq!(seen, [expected], "exactly one callback fired");
@@ -832,15 +844,17 @@ mod tests {
                 Some(10000),
                 Some(20000),
                 Some(50000),
+                Some(60000),
             )
         }
-        const BUDGETS: [Option<u32>; 6] = [
+        const BUDGETS: [Option<u32>; 7] = [
             budget(&ThinkLevel::Off),
             budget(&ThinkLevel::Minimal),
             budget(&ThinkLevel::Low),
             budget(&ThinkLevel::Medium),
             budget(&ThinkLevel::High),
             budget(&ThinkLevel::XHigh),
+            budget(&ThinkLevel::Max),
         ];
         assert_eq!(
             BUDGETS,
@@ -850,7 +864,8 @@ mod tests {
                 Some(4096),
                 Some(10000),
                 Some(20000),
-                Some(50000)
+                Some(50000),
+                Some(60000)
             ]
         );
     }

@@ -400,7 +400,7 @@ fn knob_validators() -> [(&'static str, KnobValidator); 4] {
             crate::config::types::policies::ModeChoice::parse_available(v).is_ok()
         }),
         (crate::agents::thinking::THINK_LEVEL_SESSION_KEY, |v| {
-            crate::agents::thinking::normalize_think_level(v).is_some()
+            crate::agents::thinking::stored_level(v, None).is_some()
         }),
         (
             crate::memory::session_memory_mode::MEMORY_MODE_SESSION_KEY,
@@ -512,7 +512,11 @@ pub async fn handle_patch_db(
     // was written — got none, so junk could be stored on it and silently
     // dropped every turn. `every_session_knob_is_validated_on_patch` pins the
     // table against the constants rather than against a remembered list.
-    if let Some(bag) = params.get("metadata").and_then(Value::as_object) {
+    let mut metadata = params.get("metadata").cloned();
+    if let Some(bag) = metadata.as_mut().and_then(Value::as_object_mut) {
+        use crate::agents::thinking::{
+            stored_level, THINK_LEVEL_SESSION_KEY, THINK_LEVEL_VERSION_KEY,
+        };
         use crate::config::types::policies::MODE_SESSION_KEY;
         use crate::teams::run_mode::is_team_session;
 
@@ -537,6 +541,13 @@ pub async fn handle_patch_db(
                 ),
             );
         }
+        if bag.contains_key(THINK_LEVEL_VERSION_KEY) {
+            return JsonRpcResponse::error(
+                request.id,
+                INVALID_PARAMS,
+                format!("{THINK_LEVEL_VERSION_KEY} is managed by the server"),
+            );
+        }
         if let Some((key, value)) = first_invalid_knob(bag) {
             return JsonRpcResponse::error(
                 request.id,
@@ -547,6 +558,14 @@ pub async fn handle_patch_db(
                     format!("Unknown {key}: {value}")
                 },
             );
+        }
+        // Legacy patches merge into existing metadata. Reset the marker even
+        // on clear so a later legacy write cannot inherit version 2.
+        if let Some(value) = bag.get_mut(THINK_LEVEL_SESSION_KEY) {
+            if let Some(level) = value.as_str().and_then(|raw| stored_level(raw, None)) {
+                *value = Value::from(level.id());
+            }
+            bag.insert(THINK_LEVEL_VERSION_KEY.to_owned(), Value::Null);
         }
     }
 
@@ -567,7 +586,7 @@ pub async fn handle_patch_db(
             .get("model_provider")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string()),
-        metadata: params.get("metadata").cloned(),
+        metadata,
     };
 
     let mut mode_write_permit = None;
@@ -1408,6 +1427,54 @@ mod tests {
                 "`{accepted}` is a legal exec_tier write: {:?}",
                 response.error
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn thinking_legacy_patch_overwrites_and_clears_versioned_max() {
+        use crate::gateway::session_manager::SessionPatch;
+
+        let temp = tempdir().unwrap();
+        let manager = SessionManager::new(SessionManagerConfig {
+            db_path: temp.path().join("patch_thinking.db"),
+            ..Default::default()
+        })
+        .unwrap();
+        let key = SessionKey::from_key_string("agent:thinkingpatch:main").unwrap();
+        manager.get_or_create(&key).await.unwrap();
+        let store: Arc<dyn SessionStore> = Arc::new(manager);
+        let patch = |metadata: Value| JsonRpcRequest {
+            jsonrpc: "2.0".into(),
+            method: "sessions.patch".into(),
+            params: Some(json!({"session_key": key.to_key_string(), "metadata": metadata})),
+            id: Some(json!(1)),
+        };
+        let versioned = json!({"think_level": "max", "think_level_version": 2});
+        let rejected = handle_patch_db(patch(versioned.clone()), Arc::clone(&store), None).await;
+        assert_eq!(rejected.error.unwrap().code, INVALID_PARAMS);
+        for clear in [false, true] {
+            let seed = SessionPatch {
+                metadata: Some(versioned.clone()),
+                ..Default::default()
+            };
+            assert!(store.patch_session(&key, &seed).await.unwrap());
+            let mut writes = vec![(json!(" MAX "), json!("high"))];
+            if clear {
+                writes.insert(0, (Value::Null, Value::Null));
+            }
+            for (requested, expected) in writes {
+                let response = handle_patch_db(
+                    patch(json!({"think_level": requested})),
+                    Arc::clone(&store),
+                    None,
+                )
+                .await;
+                assert!(response.error.is_none());
+                let metadata = store.get_metadata(&key).await.unwrap().unwrap();
+                let custom = metadata.identity_meta.unwrap().custom;
+                assert_eq!(custom.get("think_level"), Some(&expected));
+                assert!(custom.get("think_level_version").is_none_or(Value::is_null));
+            }
         }
     }
 

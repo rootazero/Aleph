@@ -185,9 +185,8 @@ pub fn workflow_model_override(
 }
 
 /// Read a step's per-step reasoning-effort override off its materialised
-/// `coord_task` metadata and normalise it against the live think-level
-/// vocabulary (`normalize_think_level` — the same table the run-time channel
-/// consumes, so `"max"` maps to `High` here exactly as it would in a turn).
+/// `coord_task` metadata. Workflow effort is unversioned and retains the
+/// original `max` alias for `High`.
 /// Missing / unknown → `None` (the run keeps the session's default depth).
 /// Pure — the dispatcher calls it at launch time.
 #[must_use]
@@ -195,7 +194,7 @@ pub fn workflow_effort_think_level(
     metadata: &serde_json::Value,
 ) -> Option<crate::agents::thinking::ThinkLevel> {
     let raw = metadata.get(WORKFLOW_EFFORT_KEY).and_then(|v| v.as_str())?;
-    crate::agents::thinking::normalize_think_level(raw)
+    crate::agents::thinking::stored_level(raw, None)
 }
 
 /// Every per-step override a template can push past [`WorkflowDef`] into the
@@ -1683,7 +1682,7 @@ mod tests {
             "listed step carries its effort override"
         );
         // The dispatcher-side reader normalises the .workflow.js vocabulary
-        // through the live think-level table ("max" → High).
+        // through the unversioned workflow vocabulary ("max" → High).
         assert_eq!(
             workflow_effort_think_level(&gather.metadata),
             Some(crate::agents::thinking::ThinkLevel::High)
@@ -1706,6 +1705,10 @@ mod tests {
         assert_eq!(
             workflow_effort_think_level(&json!({ WORKFLOW_EFFORT_KEY: "xhigh" })),
             Some(ThinkLevel::XHigh)
+        );
+        assert_eq!(
+            workflow_effort_think_level(&json!({ WORKFLOW_EFFORT_KEY: "max" })),
+            Some(ThinkLevel::High)
         );
         // Missing / unknown → None (run keeps the default depth).
         assert!(workflow_effort_think_level(&json!({})).is_none());
