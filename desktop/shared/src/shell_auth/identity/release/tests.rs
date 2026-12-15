@@ -1,5 +1,21 @@
 use super::*;
 
+#[cfg(target_os = "macos")]
+#[test]
+fn shell_auth_macos_requires_a_fixed_root_and_exact_role_path() {
+    let member = "Aleph.app/Contents/MacOS/aleph-server";
+    for (prefix, allowed) in [
+        ("/Applications", true),
+        ("/Library/Application Support/Aleph", true),
+        ("/Library/Application Support/Aleph/other", false),
+        ("/tmp", false),
+    ] {
+        let path = Path::new(prefix).join(member);
+        assert_eq!(installation_root(&path, member).is_ok(), allowed);
+        assert!(installation_root(&path, "Aleph.app/Contents/MacOS/Aleph").is_err());
+    }
+}
+
 #[test]
 fn shell_auth_identity_pins_the_packaged_version() {
     let app: App = serde_json::from_slice(APP_CONFIG).unwrap();

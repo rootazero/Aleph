@@ -128,6 +128,19 @@ struct Member {
     digest: [u8; 32],
 }
 
+#[cfg(unix)]
+fn installation_root(executable: &Path, member: &str) -> Result<&'static Path, IdentityError> {
+    #[cfg(target_os = "macos")]
+    let roots = super::platform::INSTALL_ROOTS;
+    #[cfg(not(target_os = "macos"))]
+    let roots = [super::platform::INSTALL_ROOT];
+    roots
+        .into_iter()
+        .map(Path::new)
+        .find(|root| root.join(member) == executable)
+        .ok_or(IdentityError::InstallUntrusted)
+}
+
 impl VerifiedRelease {
     #[cfg(target_os = "macos")]
     pub fn from_macos_installation(role: PeerRole) -> Result<Self, IdentityError> {
@@ -139,16 +152,13 @@ impl VerifiedRelease {
         let invalid = IdentityError::ReleaseUnverified;
         let app: App = serde_json::from_slice(APP_CONFIG).map_err(|_| invalid)?;
         let platform = Platform::current()?;
-        let root = Path::new(super::platform::INSTALL_ROOT);
-        let executable = platform
+        let executable = std::env::current_exe().map_err(|_| invalid)?;
+        let (_, member) = platform
             .members(&app.version)
             .into_iter()
             .find(|(member, _)| *member == role)
-            .map(|(_, path)| root.join(path))
             .ok_or(invalid)?;
-        if std::env::current_exe().map_err(|_| invalid)? != executable {
-            return Err(IdentityError::InstallUntrusted);
-        }
+        let root = installation_root(&executable, &member)?;
         let image = super::unix::protected_image(&executable)?;
         // The signed archive sits beside the application. Placing it inside the
         // sealed bundle would change the bytes that the manifest authenticates.
