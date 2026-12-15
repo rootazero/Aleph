@@ -28,6 +28,8 @@ const MAX_OFFER: usize = MAX_JSON * super::MAX_ENROLLMENT_CHOICES;
 const LOCAL_READY: [u8; 2] = [WIRE_VERSION, 3];
 #[cfg(target_os = "macos")]
 const MANAGEMENT_READY: [u8; 2] = [WIRE_VERSION, 4];
+#[cfg(target_os = "macos")]
+const RETRY_MANAGEMENT: [u8; 2] = [WIRE_VERSION, 5];
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -161,6 +163,17 @@ impl EnrollmentChannel {
     ) -> Result<(), IdentityError> {
         self.peer.enrollment_lifetime()?;
         self.wire.protect(surface)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn defer_management(&self, retired: &impl Fn() -> bool) -> Result<(), IdentityError> {
+        self.peer.revalidate()?;
+        self.wire.send(&RETRY_MANAGEMENT, retired)?;
+        let mut ack = [0; 2];
+        if self.wire.receive(&mut ack, retired)? != ack.len() || ack != RETRY_MANAGEMENT {
+            return Err(IdentityError::InvalidProof);
+        }
+        Ok(())
     }
 
     #[cfg(target_os = "macos")]
@@ -341,18 +354,13 @@ impl HostEnrollment {
     }
 
     pub fn wait_for_local_menu(self) -> Result<ReadyHostEnrollment, IdentityError> {
-        let mut ready = [0; 2];
-        if self.0.wire.receive(&mut ready, &|| false)? != ready.len() {
-            return Err(IdentityError::InvalidProof);
-        }
-        let mode = match ready {
-            LOCAL_READY => MenuMode::Catalog,
-            #[cfg(target_os = "macos")]
-            MANAGEMENT_READY => MenuMode::Management,
-            _ => return Err(IdentityError::InvalidProof),
-        };
-        self.0.peer.revalidate()?;
-        Ok(ReadyHostEnrollment(self, mode))
+        self.wait_for_menu_or_retry()?
+            .ok_or(IdentityError::PlatformUnavailable)
+    }
+
+    pub fn wait_for_menu_or_retry(self) -> Result<Option<ReadyHostEnrollment>, IdentityError> {
+        let mode = self.0.wire.menu_mode(|| self.0.peer.revalidate())?;
+        Ok(mode.map(|mode| ReadyHostEnrollment(self, mode)))
     }
 
     pub fn lifetime(&self) -> (CancellationToken, Instant) {
@@ -462,6 +470,30 @@ struct Wire {
 }
 
 impl Wire {
+    fn menu_mode(
+        &self,
+        verify: impl FnOnce() -> Result<(), IdentityError>,
+    ) -> Result<Option<MenuMode>, IdentityError> {
+        let mut ready = [0; 2];
+        if self.receive(&mut ready, &|| false)? != ready.len() {
+            return Err(IdentityError::InvalidProof);
+        }
+        let mode = match ready {
+            LOCAL_READY => MenuMode::Catalog,
+            #[cfg(target_os = "macos")]
+            MANAGEMENT_READY => MenuMode::Management,
+            #[cfg(target_os = "macos")]
+            RETRY_MANAGEMENT => {
+                verify()?;
+                self.send(&RETRY_MANAGEMENT, &|| false)?;
+                return Ok(None);
+            }
+            _ => return Err(IdentityError::InvalidProof),
+        };
+        verify()?;
+        Ok(Some(mode))
+    }
+
     fn new(stream: EnrollmentEndpoint, retired: CancellationToken, deadline: Instant) -> Self {
         Self {
             stream,
@@ -845,6 +877,32 @@ mod tests {
             wire.receive_offer("link-1"),
             Err(IdentityError::InvalidProof)
         ));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn busy_management_retry_checks_peer_without_requesting_a_credential() {
+        for valid in [true, false] {
+            let (host, mut core) = pair(Instant::now() + Duration::from_secs(1));
+            core.write_all(&[0, 2, WIRE_VERSION, 5]).unwrap();
+            let result = host.menu_mode(|| {
+                if valid {
+                    Ok(())
+                } else {
+                    Err(IdentityError::EndpointUnverified)
+                }
+            });
+            drop(host);
+            let mut bytes = Vec::new();
+            core.read_to_end(&mut bytes).unwrap();
+            if valid {
+                assert!(matches!(result, Ok(None)));
+                assert_eq!(bytes, [0, 2, WIRE_VERSION, 5]);
+            } else {
+                assert!(matches!(result, Err(IdentityError::EndpointUnverified)));
+                assert!(bytes.is_empty());
+            }
+        }
     }
 
     #[test]

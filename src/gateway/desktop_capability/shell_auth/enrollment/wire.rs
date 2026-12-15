@@ -172,7 +172,14 @@ fn run(
     let generation = EnrollmentGeneration::acquire(&provider);
     #[cfg(target_os = "macos")]
     let generation = generation.or_else(|error| {
-        let lease = provider.cold_management().ok_or(error)?;
+        let Some(lease) = provider.cold_management() else {
+            if issuer.is_none() && provider.snapshot().intent.enabled {
+                channel
+                    .defer_management(&|| lifetime.retired.is_cancelled())
+                    .map_err(transport_error)?;
+            }
+            return Err(error);
+        };
         Ok::<_, BindingError>(EnrollmentGeneration {
             retired: lease.retired.clone(),
             call: super::EnrollmentCall::Management(lease),

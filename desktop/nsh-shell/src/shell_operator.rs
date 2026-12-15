@@ -155,15 +155,23 @@ impl NativeEnrollmentSelection {
         ) {
             return menu;
         }
+        Ok(vec![Self::retry_only()])
+    }
+
+    #[cfg(any(
+        test,
+        all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos"))
+    ))]
+    pub(crate) fn retry_only() -> Self {
         let retired = CancellationToken::new();
         retired.cancel();
-        Ok(vec![Self {
+        Self {
             choice: None,
             permit: Arc::new(Mutex::new(None)),
             retired,
             view_closed: CancellationToken::new(),
             reopen: None,
-        }])
+        }
     }
 
     #[cfg(any(
