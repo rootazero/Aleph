@@ -1,6 +1,8 @@
 //! Core-owned routing for native consent. The waiting helper owns the effect.
 
 pub(crate) mod enrollment;
+#[cfg(all(target_os = "macos", feature = "local-shell-auth"))]
+pub(super) mod local;
 
 use std::{
     collections::HashMap,
@@ -32,6 +34,8 @@ const MAX_HANDOFFS: usize = 64;
 #[serde(rename_all = "snake_case")]
 pub(crate) enum NativeOrigin {
     PairedPanel,
+    #[cfg(all(target_os = "macos", feature = "local-shell-auth"))]
+    LocalDevelopment,
 }
 
 /// Created only by the live Shell policy route after admission. The requester
