@@ -163,10 +163,11 @@ impl SessionIdentityMeta {
     /// Legacy metadata was a flat object without identity fields. Never
     /// reinterpret a damaged modern identity as an owner with custom fields.
     pub(crate) fn from_legacy_object(value: &serde_json::Value) -> Option<Self> {
+        use super::session_store::thinking::REVISION;
+        use crate::agents::thinking::{THINK_LEVEL_SESSION_KEY, THINK_LEVEL_VERSION_KEY};
+
         let object = value.as_object()?;
-        if !object.contains_key(crate::agents::thinking::THINK_LEVEL_SESSION_KEY)
-            && !object.contains_key(super::session_store::thinking::REVISION)
-        {
+        if !object.contains_key(THINK_LEVEL_SESSION_KEY) && !object.contains_key(REVISION) {
             return None;
         }
         if ["role", "identity_id", "scope", "source_channel"]
@@ -175,8 +176,20 @@ impl SessionIdentityMeta {
         {
             return None;
         }
+        // A first thinking write adds a revision. It must not turn unrelated
+        // legacy fields into trusted model pins or other routing controls.
+        let custom = [
+            "topic",
+            "status",
+            THINK_LEVEL_SESSION_KEY,
+            THINK_LEVEL_VERSION_KEY,
+            REVISION,
+        ]
+        .into_iter()
+        .filter_map(|key| object.get(key).map(|value| (key.to_owned(), value.clone())))
+        .collect();
         Some(Self {
-            custom: object.clone().into_iter().collect(),
+            custom,
             ..Default::default()
         })
     }

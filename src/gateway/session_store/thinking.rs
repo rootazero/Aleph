@@ -580,6 +580,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn thinking_sqlite_legacy_pin_stays_inert_across_first_save() {
+        use crate::gateway::session_snapshot::snapshot_from_metadata;
+
+        let temp = tempfile::tempdir().unwrap();
+        let key = SessionKey::main("legacy-pin");
+        let store = open(temp.path(), false);
+        store.get_or_create(&key).await.unwrap();
+        let conn = rusqlite::Connection::open(temp.path().join("sessions.db")).unwrap();
+        let replace = |value: &Value| {
+            conn.execute(
+                "UPDATE sessions SET metadata=? WHERE key=?",
+                rusqlite::params![value.to_string(), key.to_key_string()],
+            )
+            .unwrap();
+        };
+        let legacy = json!({"topic":"旧标题","model_pin":"m1","model_pin_generation":"7"});
+        replace(&legacy);
+        let initial = store
+            .thinking_snapshot("alice", &key, "model")
+            .await
+            .unwrap();
+        assert_eq!(initial.session, None);
+        let meta = store.get_metadata(&key).await.unwrap().unwrap();
+        assert!(meta.identity_meta.is_none());
+        let before = snapshot_from_metadata(&meta);
+        assert_eq!(before.model_pin, None);
+        let mut previous = initial;
+        for level in [Some(High), None] {
+            let saved = store
+                .save_thinking(change(&key, &previous, ThinkingAction::SetSession(level)))
+                .await
+                .unwrap();
+            let reread = store
+                .thinking_snapshot("alice", &key, "model")
+                .await
+                .unwrap();
+            let meta = store.get_metadata(&key).await.unwrap().unwrap();
+            let after = snapshot_from_metadata(&meta);
+            assert_eq!((&saved, &before.model_pin), (&reread, &after.model_pin));
+            assert_eq!(after.model_pin_provider, before.model_pin_provider);
+            assert_eq!(after.model, before.model);
+            assert_eq!(after.model_provider, before.model_provider);
+            assert_eq!(after.think_level.as_deref(), level.map(|l| l.id()));
+            let raw: String = conn
+                .query_row(
+                    "SELECT metadata FROM sessions WHERE key=?",
+                    [key.to_key_string()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let identity = SessionIdentityMeta::from_json_str(Some(&raw));
+            assert!(!identity.custom.contains_key("model_pin"));
+            assert!(!identity.custom.contains_key("model_pin_generation"));
+            let mut actual: Value = serde_json::from_str(&raw).unwrap();
+            for field in [REVISION, LEVEL, FORMAT] {
+                actual.as_object_mut().unwrap().remove(field);
+            }
+            assert_eq!(actual, legacy);
+            previous = saved;
+        }
+
+        let mut modern = serde_json::to_value(SessionIdentityMeta::owner("panel")).unwrap();
+        replace(&modern);
+        let mut previous = store
+            .thinking_snapshot("alice", &key, "model")
+            .await
+            .unwrap();
+        for (field, value) in [
+            ("model_pin", "m1"),
+            ("model_pin_generation", "7"),
+            ("model_pin_provider", "p1"),
+        ] {
+            modern[field] = json!(value);
+            replace(&modern);
+            let current = store
+                .thinking_snapshot("alice", &key, "model")
+                .await
+                .unwrap();
+            assert_ne!(previous.version, current.version, "{field}");
+            previous = current;
+        }
+        let meta = store.get_metadata(&key).await.unwrap().unwrap();
+        assert_eq!(
+            snapshot_from_metadata(&meta).model_pin.as_deref(),
+            Some("m1")
+        );
+    }
+
+    #[tokio::test]
     async fn thinking_sqlite_raw_legacy_row_survives_restarts() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path();
