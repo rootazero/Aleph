@@ -10,15 +10,10 @@ pub use shell_auth::enrollment::admit_local_enrollment;
 pub use shell_auth::enrollment::EnrollmentLifetime;
 pub(crate) use shell_auth::enrollment::{EnrollmentLink, VerifiedEnrollmentData};
 pub(crate) use shell_auth::{
-    native_cards, native_control, native_request_session, prepare_native, NativeApprovalCard,
-    NativeControl, NativeHandoffRequest, NativeOrigin,
+    native_cards, native_control, native_request_session, prepare_native, shell_host,
+    NativeApprovalCard, NativeControl, NativeHandoffRequest, NativeOrigin, ReadyShellHost,
 };
 
-pub(crate) fn shell_host() -> Option<Arc<dyn aleph_desktop::platform::ShellAuthCapability>> {
-    crate::config::live_apply::computer_use_provider()?
-        .shell_host
-        .clone()
-}
 #[cfg(test)]
 mod tests;
 

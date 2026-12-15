@@ -22,7 +22,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::capability::computer_use::{ComputerUseAdmission, ComputerUseCall};
+use crate::capability::computer_use::ComputerUseCall;
 
 use super::provider::ComputerUseProvider;
 
@@ -265,7 +265,12 @@ impl NativeHandoffs {
 pub(crate) fn native_cards(caller: &str) -> (Vec<NativeApprovalCard>, bool) {
     crate::config::live_apply::computer_use_provider().map_or_else(
         || (Vec::new(), false),
-        |provider| (provider.native.cards(caller), provider.shell_host.is_some()),
+        |provider| {
+            (
+                provider.native.cards(caller),
+                provider.shell_host.is_some() && provider.snapshot().ready,
+            )
+        },
     )
 }
 
@@ -286,41 +291,71 @@ pub(crate) fn native_control(caller: &str, id: Uuid, action: NativeControl) -> b
         .is_some_and(|provider| provider.native.control(caller, id, action))
 }
 
-/// Resolve the operator and preflight the target without starting consent.
-/// Call only after the Shell route admits this exact action and target.
+pub(crate) struct ReadyShellHost {
+    provider: Arc<ComputerUseProvider>,
+    host: Arc<dyn ShellAuthCapability>,
+    call: ComputerUseCall,
+}
+
+impl ReadyShellHost {
+    fn capture(provider: &Arc<ComputerUseProvider>) -> Option<Self> {
+        let host = provider.shell_host.clone()?;
+        let call = provider.try_acquire_ready()?;
+        call.try_claim_native(&mut || true).then(|| Self {
+            provider: provider.clone(),
+            host,
+            call,
+        })
+    }
+
+    pub(crate) fn targets(&self, requester: &str) -> Vec<aleph_desktop::shell_auth::NativeTarget> {
+        let targets = self.host.targets(requester);
+        if self.call.try_claim_native(&mut || true) {
+            targets
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+pub(crate) fn shell_host() -> Option<ReadyShellHost> {
+    ReadyShellHost::capture(&crate::config::live_apply::computer_use_provider()?)
+}
+
 pub(crate) async fn prepare_native(
-    expected: &Arc<dyn ShellAuthCapability>,
+    expected: &ReadyShellHost,
     request: NativeHandoffRequest,
     deadline: Instant,
     cancel: CancellationToken,
 ) -> Result<PendingConsent, NativeStatus> {
     let provider =
         crate::config::live_apply::computer_use_provider().ok_or(NativeStatus::Unavailable)?;
-    if !provider
-        .shell_host
-        .as_ref()
-        .is_some_and(|host| Arc::ptr_eq(host, expected))
-    {
+    if !Arc::ptr_eq(&provider, &expected.provider) {
         return Err(NativeStatus::Unavailable);
     }
-    prepare_for(&provider, request, deadline, cancel).await
+    prepare_for(expected, request, deadline, cancel).await
 }
 
 async fn prepare_for(
-    provider: &Arc<ComputerUseProvider>,
+    expected: &ReadyShellHost,
     request: NativeHandoffRequest,
     deadline: Instant,
     cancel: CancellationToken,
 ) -> Result<PendingConsent, NativeStatus> {
+    let provider = &expected.provider;
+    let retired = provider
+        .native_retirement(expected.call.generation())
+        .ok_or(NativeStatus::Unavailable)?;
     if cancel.is_cancelled() || deadline <= Instant::now() {
         return Err(NativeStatus::Denied);
     }
     let entry = provider.native.insert(request, deadline, &cancel)?;
     let cancel_on_drop = entry.cancel.clone().drop_guard();
-    let waiting = prepare(provider, Arc::clone(&entry));
+    let waiting = prepare(expected, Arc::clone(&entry), retired.clone());
     let result = tokio::select! {
         biased;
         _ = entry.cancel.cancelled() => Err(NativeStatus::Denied),
+        _ = retired.cancelled() => Err(NativeStatus::Unavailable),
         result = timeout_at(deadline, waiting) => result.unwrap_or_else(|_| {
             Err(match entry.visible_status() {
                 NativeStatus::NeedsOperator => NativeStatus::NeedsOperator,
@@ -337,24 +372,19 @@ async fn prepare_for(
 }
 
 async fn prepare(
-    provider: &Arc<ComputerUseProvider>,
+    expected: &ReadyShellHost,
     entry: Arc<Entry>,
+    retired: CancellationToken,
 ) -> Result<PendingConsent, NativeStatus> {
-    let host = provider
-        .shell_host
-        .clone()
-        .ok_or(NativeStatus::Unavailable)?;
-    let (operator, call, isolation) = loop {
+    let host = expected.host.clone();
+    let call = expected.call.clone();
+    let (operator, isolation) = loop {
         let resolved = match host.verified_sessions().await {
             Ok(sessions) => resolve_operator(&entry.request.binding, &sessions),
             Err(status) => Err(status),
         };
         match resolved {
             Ok(operator) => {
-                let call = Arc::clone(provider)
-                    .acquire(entry.cancel.clone(), entry.deadline)
-                    .await
-                    .map_err(|_| NativeStatus::Unavailable)?;
                 let isolation = call
                     .runtime()
                     .isolate_shell_consent()
@@ -370,7 +400,7 @@ async fn prepare(
                     .as_ref()
                     == Some(&operator)
                 {
-                    break (operator, call, isolation);
+                    break (operator, isolation);
                 }
             }
             Err(NativeStatus::NeedsOperator) => {}
@@ -378,9 +408,6 @@ async fn prepare(
         }
         entry.retry.notified().await;
     };
-    let retired = provider
-        .native_retirement(call.generation())
-        .ok_or(NativeStatus::Unavailable)?;
     if !entry.set_status(NativeStatus::AwaitingConsent) {
         return Err(NativeStatus::Denied);
     }
