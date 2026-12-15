@@ -1036,13 +1036,26 @@ pub(crate) async fn spawn_with_provider(
             outcome
         };
 
-        match outcome {
-            Err(_elapsed) => Err(format!("Sub-agent timed out after {}s", req.timeout_secs)),
+        let (failure, receipt) = match outcome {
+            Err(_elapsed) => {
+                let timeout = format!("Sub-agent timed out after {}s", req.timeout_secs);
+                (timeout.clone(), timeout)
+            }
             Ok(Err(panic_payload)) => {
                 let msg = crate::utils::panic_payload::panic_message(&*panic_payload);
-                Err(format!("sub-agent panicked: {msg}"))
+                (
+                    format!("sub-agent panicked: {msg}"),
+                    "Sub-agent panicked".into(),
+                )
             }
-            Ok(Ok(Err(error))) => Err(error),
+            Ok(Ok(Err(error))) => {
+                let receipt = if error == "sub-agent failed: cancelled" {
+                    "Sub-agent cancelled"
+                } else {
+                    "Sub-agent execution failed"
+                };
+                (error, receipt.to_owned())
+            }
             Ok(Ok(Ok(()))) => {
                 // 8. Query the harness directly for the `hit_limit` and
                 //    `total_tokens` signals. The previous implementation
@@ -1125,9 +1138,25 @@ pub(crate) async fn spawn_with_provider(
                         .await;
                     }
                 });
-                Ok((result, effects))
+                return Ok((result, effects));
+            }
+        };
+        // Panic payloads and provider errors may echo private input or prompts.
+        // Preserve only the host classification in the child session and keep
+        // the original error contract (including exact cancellation text).
+        if archive.is_some() {
+            let event = SessionEvent::Error {
+                turn_id: Some(turn),
+                kind: crate::session::events::ErrorKind::Subagent,
+                message: receipt,
+                recoverable: false,
+                at: now_ms(),
+            };
+            if base.session.emit_event(&child_id, event).await.is_err() {
+                tracing::error!(%child_id, "Could not journal workflow child failure");
             }
         }
+        Err(failure)
     };
     let body = crate::sandbox::context::with_exec_workspace_binding(exec_workspace, run_body);
     let result = match fs_scope {

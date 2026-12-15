@@ -21,6 +21,9 @@ use std::time::Duration;
 pub use store::{bind_dispatch, run_state, ArchiveState, ArchiveTarget};
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 
+use crate::tools::result_store::{global_tool_result_store, ToolResultStore};
+pub(crate) mod original;
+
 const CHUNK_BYTES: usize = 16 * 1024;
 
 fn parts(mut text: &str) -> impl Iterator<Item = &str> {
@@ -407,33 +410,59 @@ impl WorkflowArchive {
     }
 }
 
-/// Redact individual strings before encoding, so a query parameter cannot consume
-/// the closing delimiters of a JSON tool result. Drop embedded private fields.
-fn tool_body(mut value: serde_json::Value) -> String {
-    fn scrub(value: &mut serde_json::Value) {
-        use serde_json::Value;
-        match value {
-            Value::String(s) => *s = crate::diagnostics::redact_secrets(s),
-            Value::Array(items) => items.iter_mut().for_each(scrub),
-            Value::Object(fields) => {
-                for (key, item) in fields.iter_mut() {
-                    match key.to_ascii_lowercase().as_str() {
-                        "password" | "api_key" | "apikey" | "authorization" | "token"
-                        | "access_token" | "refresh_token" | "secret" | "thinking"
-                        | "thinking_signature" | "reasoning" | "reasoning_content"
-                        | "system_prompt" => *item = Value::String("***".into()),
-                        _ => scrub(item),
-                    }
-                }
-            }
-            _ => {}
+// Scoped tools flatten JSON before admission. Scrub its fields as structured
+// data, keeping the exact original spelling when no replacement was needed.
+fn redact_tool_text(text: &str) -> String {
+    if text.trim_start().starts_with(['{', '[']) {
+        if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(text) {
+            let before = parsed.clone();
+            scrub(&mut parsed, false);
+            return if parsed == before {
+                text.to_owned()
+            } else {
+                parsed.to_string()
+            };
         }
     }
-    scrub(&mut value);
+    crate::diagnostics::redact_secrets(text)
+}
+
+fn scrub(value: &mut serde_json::Value, unpack: bool) {
+    use serde_json::Value;
+    match value {
+        Value::String(s) if unpack => *s = redact_tool_text(s),
+        Value::String(s) => *s = crate::diagnostics::redact_secrets(s),
+        Value::Array(items) => items.iter_mut().for_each(|v| scrub(v, unpack)),
+        Value::Object(fields) => {
+            for (key, item) in fields.iter_mut() {
+                match key.to_ascii_lowercase().as_str() {
+                    "password" | "api_key" | "apikey" | "authorization" | "token"
+                    | "access_token" | "refresh_token" | "secret" | "thinking"
+                    | "thinking_signature" | "reasoning" | "reasoning_content"
+                    | "system_prompt" | "private_key" | "client_secret" | "cookie"
+                    | "set-cookie" | "api-key" | "x-api-key" => *item = Value::String("***".into()),
+                    _ => scrub(item, unpack),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn tool_body(mut value: serde_json::Value) -> String {
+    scrub(&mut value, true);
     value.to_string()
 }
 
 fn project(event: &SessionEvent, info: &store::Lineage) -> Result<Option<(&'static str, String)>> {
+    project_with_store(event, info, global_tool_result_store().as_ref())
+}
+
+fn project_with_store(
+    event: &SessionEvent,
+    info: &store::Lineage,
+    results: Option<&Arc<ToolResultStore>>,
+) -> Result<Option<(&'static str, String)>> {
     use crate::diagnostics::redact_secrets;
     use SessionEvent::*;
     let own = |turn: &uuid::Uuid| turn.to_string() == info.turn;
@@ -466,15 +495,31 @@ fn project(event: &SessionEvent, info: &store::Lineage) -> Result<Option<(&'stat
             "call",
             tool_body(json!({"id":call_id,"name":name,"input":input})),
         ),
+        ToolCallEffectiveInput {
+            turn_id,
+            call_id,
+            input,
+            ..
+        } if own(turn_id) => (
+            "effective_input",
+            tool_body(json!({"id":call_id,"input":input})),
+        ),
         ToolResult {
             turn_id,
             call_id,
             output,
             ..
-        } if own(turn_id) => (
-            "result",
-            tool_body(json!({"id":call_id,"output":output.value})),
-        ),
+        } if own(turn_id) => {
+            let value = match output.metadata.workflow_result.as_deref() {
+                Some(reference) => {
+                    let store = results
+                        .ok_or_else(|| AlephError::other("workflow result store unavailable"))?;
+                    serde_json::Value::String(original::read(store, info, call_id, reference)?)
+                }
+                None => output.value.clone(),
+            };
+            ("result", tool_body(json!({"id":call_id,"output":value})))
+        }
         ToolError {
             turn_id,
             call_id,
@@ -497,6 +542,8 @@ fn project(event: &SessionEvent, info: &store::Lineage) -> Result<Option<(&'stat
     Ok(Some(projected))
 }
 
+#[cfg(test)]
+mod event_tests;
 #[cfg(test)]
 mod replay_tests;
 #[cfg(test)]

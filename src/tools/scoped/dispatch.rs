@@ -3498,6 +3498,18 @@ impl ScopedToolService {
             }
         }
 
+        // Only the host's current journal can issue an archive reference. Never
+        // accept one from a tool or infer one from a model-facing footer.
+        out.metadata.workflow_result = None;
+        let original = outcome
+            .reduced_from
+            .as_deref()
+            .unwrap_or(&outcome.model_facing);
+        if original != processed.text {
+            if let Some(journal) = ExecutionJournal::current() {
+                out.metadata.workflow_result = journal.retain_original(original).await;
+            }
+        }
         out.value = Value::String(processed.text);
         crate::context::fabric::tool_admission::notify_current_lifecycle(
             crate::context::fabric::ContextLifecycleEvent::ToolResultAdmitted,
