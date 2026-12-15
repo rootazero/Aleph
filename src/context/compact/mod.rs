@@ -25,7 +25,7 @@ pub mod directive;
 /// Event-level cut-boundary guards shared by the drain sites that cut into
 /// the persisted event log (`manual` / `session_split`) — the event-typed
 /// mirror of the compactor's message-level `snap_boundary_forward`.
-mod event_snap;
+pub(crate) mod event_snap;
 /// Cumulative "which files did this conversation read / change" ledger,
 /// re-emitted below the summary at every compaction drain site (pi
 /// `computeFileLists` parity). Private to the compaction module for the same
@@ -62,3 +62,4 @@ pub mod rescue;
 pub mod session_split;
 pub mod summary_utils;
 pub mod tool_aware_chunker;
+pub(crate) mod view;

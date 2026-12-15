@@ -8,11 +8,12 @@
 //! The body never returned an error (the old `Result<_, HarnessError>` was
 //! always `Ok`), so this is now an infallible sync fn.
 
-use std::collections::{HashMap, HashSet};
+use crate::context::compact::event_snap::{child_calls, replies_for};
+use std::collections::HashSet;
 
 use crate::providers::message::{ContentBlock, UnifiedMessage};
 use crate::providers::reasoning_replay::ThinkingOrigin;
-use crate::session::events::{RunOutcome, SessionEvent, SessionEventRecord, TurnId};
+use crate::session::events::{RunOutcome, SessionEvent, SessionEventRecord};
 use crate::session::projection::{model_tool_reply, resolve_tool_name};
 use crate::thinker::nudges::{orphan_tool_result_note, user_turn_text, INTERRUPTION_NOTE};
 
@@ -59,17 +60,7 @@ pub(crate) fn build_prompt_with_transient_tail(
     // between them. Pair them by turn and call ID and emit them immediately
     // after their assistant message in the assistant's original call order.
     let mut consumed_replies = HashSet::new();
-    let child_calls: HashSet<_> = events
-        .iter()
-        .filter_map(|record| match &record.event {
-            SessionEvent::ToolExecutionTracked {
-                key,
-                parent: Some(_),
-                ..
-            } => Some((key.turn_id, key.call_id.as_str())),
-            _ => None,
-        })
-        .collect();
+    let child_calls = child_calls(events);
     let current_turn = super::latest_turn_id(events);
 
     // Walk the FULL conversation in order, emitting one message per event.
@@ -87,17 +78,7 @@ pub(crate) fn build_prompt_with_transient_tail(
             SessionEvent::AssistantMessage {
                 turn_id, content, ..
             } => {
-                let mut replies = HashMap::new();
-                for (reply_idx, record) in events.iter().enumerate().skip(idx + 1) {
-                    if matches!(&record.event, SessionEvent::AssistantMessage { .. }) {
-                        break;
-                    }
-                    if let Some(call_id) = result_call_id_of_turn(&record.event, *turn_id) {
-                        if !child_calls.contains(&(*turn_id, call_id)) {
-                            replies.entry(call_id).or_insert((reply_idx, &record.event));
-                        }
-                    }
-                }
+                let mut replies = replies_for(events, idx, *turn_id, &child_calls);
                 let resolved = replies.keys().copied().collect();
                 let earlier = current_turn.is_some_and(|t| t != *turn_id);
                 if let Some(blocks) = reconstruct_assistant_blocks(content, &resolved, earlier) {
@@ -237,28 +218,6 @@ pub(crate) fn build_prompt_with_transient_tail(
 
     let transient_tail = messages.len() - persisted_len;
     (messages, transient_tail)
-}
-
-/// `call_id` of a `ToolResult` / `ToolError` that belongs to `turn`.
-///
-/// The orphan scan walks *forward* from an assistant message, and it must stop
-/// at that turn's boundary. Unbounded, a later turn's result — a late arrival,
-/// or a call id a weaker model reused — retroactively un-orphans a `tool_use`
-/// block in an assistant message the provider has already cached: the same
-/// history renders differently on a later turn, so the whole prefix is re-billed
-/// at `cache_creation`. Narrowing cannot drop a legitimate pair, because every
-/// synthetic closure (`act::emit_deferred_tool_results`,
-/// `think::close_unexecuted_tool_uses`) is emitted with its *original* turn id.
-fn result_call_id_of_turn(event: &SessionEvent, turn: TurnId) -> Option<&str> {
-    match event {
-        SessionEvent::ToolResult {
-            call_id, turn_id, ..
-        }
-        | SessionEvent::ToolError {
-            call_id, turn_id, ..
-        } if *turn_id == turn => Some(call_id),
-        _ => None,
-    }
 }
 
 /// Downgrade an orphaned / duplicate tool result to a plain user text note
