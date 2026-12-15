@@ -39,9 +39,9 @@ impl SubagentTool {
     /// `executor::INJECTED_TOOL_DESCRIPTIONS`; a literal in that table would
     /// only move the drift one layer up, hence the const.
     pub(crate) const DESCRIPTION: &'static str =
-        "Delegate tasks to autonomous sub-agents. For simple single tasks, use 'task'. \
-         For complex goals that can be broken into independent sub-tasks, use 'batch_tasks' \
-         to launch multiple sub-agents in parallel. By default (run_in_background=false), \
+        "Delegate one task with 'task'. For ordinary parallel requests, send independent \
+         sub-tasks directly via 'batch_tasks'. No team or Workflow is needed. \
+         By default (run_in_background=false), \
          a single task waits for its result; a batch waits for all rows until a bounded \
          deadline. If that deadline wins, the batch returns status 'batch_partial' with \
          completed results plus 'unfinished' rows, and cancels then aborts any unfinished \

@@ -87,8 +87,8 @@ impl TaskUpdateTool {
 impl AlephTool for TaskUpdateTool {
     const NAME: &'static str = "task_update";
     const DESCRIPTION: &'static str =
-        "Update a coordination task's status, owner, result, or metadata. \
-         When a task is completed, dependent tasks are automatically unblocked.";
+        "Update a session or team task's status, owner, result or metadata. \
+         Mark work completed only after success to unblock dependencies.";
 
     type Args = TaskUpdateArgs;
     type Output = TaskUpdateOutput;

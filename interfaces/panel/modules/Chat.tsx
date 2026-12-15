@@ -13,6 +13,7 @@ import { readOutcome, type OutcomeRef, type SessionOutcome } from "./chat/Sessio
 import { TranscriptList } from "./chat/TranscriptList";
 import { ChatAgentPicker } from "./chat/ChatAgentPicker";
 import { ChatCommands, loadChatCommands, type CommandGroup } from "./chat/ChatCommands";
+import { chatTurnInput, isWorkflowCommand } from "./chat/workflowCommand";
 import { ChatHero } from "./chat/ChatHero";
 import type { ChatSidebarContent } from "../shell/ChatSidebar";
 import { PaneFrame, PanelMeta } from "../ui";
@@ -408,7 +409,7 @@ export function Chat(props: {
   const canResume = signal(false);
   const limited = signal(false);
   const notice = signal<string | null>(null);
-  const retryProvenance = signal<{ session: string; run: string; text: string; attachments: boolean } | null>(null);
+  const retryProvenance = signal<{ session: string; run: string; text: string; attachments: boolean; receipt?: string } | null>(null);
   const lastCommittedPrompt = signal<{ run: string; text: string } | null>(null);
   const draft = props.projectRoom?.draft ?? signal("");
   const dismissedCommandDraft = signal<string | null>(null);
@@ -1478,7 +1479,8 @@ export function Chat(props: {
     return options;
   };
 
-  const sendMessageInternal = async (text: string, canvasAttachments?: CanvasAttachment[], queueMode?: QueueMode, preserveDraft = false): Promise<CanvasSendResult> => {
+  const sendMessageInternal = async (text: string, canvasAttachments?: CanvasAttachment[], queueMode?: QueueMode, retry?: { receipt?: string }): Promise<CanvasSendResult> => {
+    const preserveDraft = retry !== undefined;
     const key = sessionKey();
     const interruptRun = queueMode === "force_insert" ? activeRun() : null;
     if (queueMode === "force_insert" && !canForceInsert()) return "refused";
@@ -1498,7 +1500,7 @@ export function Chat(props: {
     closeVoice();
     const sendIsStale = () => !sdk.active() || submittedEpoch !== conversationEpoch || key !== sessionKey();
     const params: Record<string, unknown> = {
-      ...conversationTurnOptions(), message, channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
+      ...conversationTurnOptions(), ...chatTurnInput(message, retry?.receipt), channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
     };
     if (key) params.session_key = key;
     else if (newChatAgent()) params.agent_id = newChatAgent();
@@ -1550,7 +1552,7 @@ export function Chat(props: {
         if (sdk.active() && sessionKey() === result.session_key) void load();
         return "sent";
       }
-      if (!queueMode) retryProvenance.set({ session: result.session_key, run: result.run_id, text: message,
+      if (!queueMode) retryProvenance.set({ session: result.session_key, run: result.run_id, text: message, receipt: result.message_id,
         attachments: submittedFiles.length > 0 || (canvasAttachments?.length ?? 0) > 0 });
       if (!sdk.rememberChat(result.session_key)) return "unknown";
       if (result.queue_controls === true) queueControls.set(true);
@@ -1734,11 +1736,13 @@ export function Chat(props: {
     if (tier) return runTierCommand(tier[1]);
     const command = parseModeCommand(text);
     if (command) return runModeCommand(command);
-    if (insert) return sendMessage(text, undefined, insert);
+    const original = text ? input : "";
+    if (insert) return sendMessage(original, undefined, insert);
+    if (isWorkflowCommand(input)) return sendDraftMessage(input);
     const match = /^\/([^\s/]+)(?:\s+(.*))?$/s.exec(text);
-    if (!match) return sendDraftMessage(text);
+    if (!match) return sendDraftMessage(original);
     const epoch = conversationEpoch;
-    const unchanged = () => sdk.active() && epoch === conversationEpoch && draft().trim() === text;
+    const unchanged = () => sdk.active() && epoch === conversationEpoch && draft() === input;
     let entries: CommandGroup[];
     try {
       entries = await commands();
@@ -2019,7 +2023,7 @@ export function Chat(props: {
       notice.set(chinese() ? "无法重建上次提示所需的附件。" : "The attachments required by the previous prompt cannot be reconstructed.");
       return;
     }
-    void sendMessageInternal(prompt.text, undefined, undefined, true);
+    void sendMessageInternal(prompt.text, undefined, undefined, { receipt: provenance.receipt });
   };
   const conversationActions = () => <If when={sessionKey() && historyReady()}>
     <ComposerPopover open={conversationActionsOpen()} change={(open) => {

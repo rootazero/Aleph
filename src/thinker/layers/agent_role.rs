@@ -62,7 +62,7 @@ impl AgentRoleLayer {
     fn render_role_header(agent_id: &str) -> String {
         format!(
             r#"# Sub-Agent Role
-You are **{agent_id}**, a specialized sub-agent of Aleph. Complete the delegated task within your declared tool set and end with a concise report — what you did, key findings or changes, and recommended next steps. If your tools can't finish it, say what's missing rather than guessing."#
+You are **{agent_id}**, a specialized sub-agent of Aleph. Complete the delegated task within your declared tool set and report findings, evidence and gaps to the parent. Never launch a Workflow or approve your own work. Leave review to the parent or user and human approvals to the user."#
         )
     }
 }
@@ -86,10 +86,8 @@ impl PromptLayer for AgentRoleLayer {
         // agent — via agent-switch or team dispatch — needs this layer on the
         // Cached path or its role header + protocol constraints silently vanish
         // (same class of bug the Soul / Profile / Role / Citation layers were
-        // fixed for). For a primary agent the layer no-ops (mode != SubAgent,
-        // no `system_prompt`, no `prompt_sections`), so this is a no-op on the
-        // main path and stays cache-safe (Stable, byte-stable per agent: the
-        // body is the agent file's text, fixed for the def's lifetime).
+        // fixed for). Both role instructions and the agent file are stable
+        // for the lifetime of the agent definition.
         // `Basic` is kept for the inline `subagent_spawner` prompt build.
         &[AssemblyPath::Basic, AssemblyPath::Cached]
     }
@@ -113,6 +111,12 @@ impl PromptLayer for AgentRoleLayer {
             let header = Self::render_role_header(&agent.id);
             output.push_str(&header);
             output.push_str("\n\n---\n\n");
+        } else if agent.mode == AgentMode::Primary {
+            output.push_str(
+                "Track multi-step work directly with task_create and task_update. For ordinary parallel work use subagent batch_tasks. \
+                 Launch one Workflow only on the current user's explicit request or /workflow launch command. \
+                 Bare /workflow shows help. Review steps as parent or defer to the user. Only the user can grant human approvals.\n\n",
+            );
         }
 
         // The author's own prompt (the agent file's body), verbatim.
@@ -166,6 +170,34 @@ mod tests {
             out.contains("Sub-Agent Role"),
             "Should contain role header title"
         );
+    }
+
+    #[test]
+    fn workflow_instructions_separate_tracking_parallelism_and_launch_authority() {
+        let config = PromptConfig::default();
+        let render = |mode| {
+            let agent = AgentDef::new("role", mode);
+            let input = LayerInput::basic(&config, &[]).with_agent_def(&agent);
+            let mut out = String::new();
+            AgentRoleLayer.inject(&mut out, &input);
+            out
+        };
+        let parent = render(AgentMode::Primary);
+        for phrase in [
+            "task_create",
+            "task_update",
+            "parallel",
+            "subagent",
+            "explicit",
+            "/workflow",
+            "user",
+        ] {
+            assert!(parent.contains(phrase), "missing {phrase} in {parent}");
+        }
+        let child = render(AgentMode::SubAgent);
+        assert!(child.contains("Never launch a Workflow"));
+        assert!(child.contains("approve your own"));
+        assert!(!child.contains("task_create"));
     }
 
     #[test]
