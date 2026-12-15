@@ -55,6 +55,29 @@ def check_shell_policy(rows, listeners, *, gateway_only=False):
     return result
 
 
+async def check_live_ingress(call, model, root, origin):
+    """Flip the initially allowed entry in an isolated fixture without restarting Core."""
+    other = next(name for name in SHELL_ORIGINS if name != origin)
+    turns = []
+    for action in ('deny', 'allow'):
+        saved = await call('config.update_tool_permissions', {
+            'idempotency_key': str(uuid.uuid4()),
+            'panel_ingress': {origin: {'overrides': {'bash': action}}},
+        })
+        current = await call('config.get_tool_permissions', {})
+        for snapshot in (saved, current):
+            for name, expected in ((origin, action), (other, 'deny')):
+                entry = snapshot['panel_ingress'][name]
+                if any(entry[kind]['overrides']['bash'] != expected for kind in ('configured', 'effective')):
+                    raise RuntimeError('shell_policy_live_readback')
+        allowed = action == 'allow'
+        row = await shell_policy_turn(call, model, root, origin, 'full', None if allowed else 'live')
+        if row['prompts'] or row['effects'] != int(allowed) or row['tool_sent'] != allowed:
+            raise RuntimeError('shell_policy_live_effect')
+        turns.append(row)
+    return turns
+
+
 async def shell_policy_turn(call, model, root, origin, tier, denied_by):
     """Only decline observed approvals. Count effects independently of tool receipts."""
     marker = f'shell-qa-{uuid.uuid4().hex}.txt'
