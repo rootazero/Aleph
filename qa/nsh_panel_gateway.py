@@ -89,7 +89,8 @@ async def shell_policy_turn(call, model, root, origin, tier, denied_by):
                 if not history['active_run'] and any(row.get('run_id') == run and row['role'] == 'assistant'
                                                      for row in history['messages']):
                     break
-            await asyncio.sleep(.05)
+            # Leave room in the per-client RPC budget for approval and history checks.
+            await asyncio.sleep(.25)
     block = future.result()
     if not denied_by and tier in ('auto', 'full'):
         if not block or block.get('is_error') or json.loads(block['content']).get('success') is not True:

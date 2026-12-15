@@ -582,7 +582,9 @@ def baseline(args):
 
 
 async def capture_policy(server, evidence, *, gateway_only=False):
-    from gateway_shell_interaction import GitDialogueModel, connect_socket, paired, start_gateway
+    from types import SimpleNamespace
+    from gateway_shell_interaction import (GatewayProbeError, GitDialogueModel, check_unbound_shell, connect_socket,
+                                           paired, start_gateway)
     from nsh_desktop_ipc_smoke import desktop_network_listeners, shell_policy_desktop
     from nsh_panel_gateway import (SHELL_ORIGINS, SHELL_TIERS, check_shell_policy,
                                    shell_policy_config, shell_policy_turn)
@@ -617,6 +619,13 @@ async def capture_policy(server, evidence, *, gateway_only=False):
                 layer = ("ingress" if deny == origin else None) if deny in SHELL_ORIGINS else deny
                 for tier in (("full",) if layer else SHELL_TIERS):
                     rows.append(await shell_policy_turn(*clients[origin], origin, tier, layer))
+                if layer is None:
+                    call, model, _ = clients[origin]
+                    try:
+                        refused = await check_unbound_shell(SimpleNamespace(result=call), model)
+                    except GatewayProbeError as error:
+                        raise MeasurementError(f"{origin}_{error}") from None
+                    evidence.setdefault("unbound_refusals", {})[origin] = refused
 
             async def check_desktop():
                 listeners.append(await asyncio.to_thread(desktop_network_listeners, child.pid))
