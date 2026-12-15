@@ -193,6 +193,8 @@ pub struct WorkflowRunStep {
     /// `team_task_control` for per-step intervention.
     pub task_id: String,
     pub status: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub human_approval_required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
     /// Phase title this step sits under (`workflow_phase` metadata), so a

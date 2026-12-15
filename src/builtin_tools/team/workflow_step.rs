@@ -194,9 +194,10 @@ impl WorkflowStepReviewTool {
 impl AlephTool for WorkflowStepReviewTool {
     const NAME: &'static str = "workflow_step_review";
     const DESCRIPTION: &'static str =
-        "Approve / reject / retry / skip a single workflow step. The leader \
-         agent invokes this to resolve tasks the dispatcher parked in \
-         waiting_review (steps declared with `review: true`); downstream \
+        "Approve, reject or retry a workflow step. Skip is limited to historical team tasks. \
+         For human_approval_required, wait for the initiating user's exact message \
+         'approve <run_id> <task_id>' or 'reject <run_id> <task_id>'. Otherwise the \
+         parent agent can review steps in waiting_review. Downstream \
          dependents unblock only when an upstream step is Completed or \
          Skipped. When the task declares acceptance_criteria, judge approval \
          against every item — the response echoes the checklist for \

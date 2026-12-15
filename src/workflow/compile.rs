@@ -662,6 +662,9 @@ impl WorkflowLowering<'_> {
                     // tools' existing bounce reads it with zero new plumbing.
                     // `validate()` already refuses grounding without review, so
                     // this is the only place it can be stamped.
+                    if step.human_approval_required {
+                        obj.insert("human_approval_required".into(), json!(true));
+                    }
                     if step.require_grounding {
                         obj.insert(
                             crate::tasks::coordination::acceptance::REQUIRE_GROUNDING_METADATA_KEY
@@ -802,6 +805,7 @@ mod tests {
             kind: crate::workflow::def::WorkflowStepKind::Agent,
             choices: vec![],
             review: false,
+            human_approval_required: false,
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_seconds: None,
@@ -822,6 +826,7 @@ mod tests {
             kind: crate::workflow::def::WorkflowStepKind::Clarify,
             choices: choices.iter().map(|s| s.to_string()).collect(),
             review: false,
+            human_approval_required: false,
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_seconds: None,
@@ -842,6 +847,7 @@ mod tests {
             kind: crate::workflow::def::WorkflowStepKind::Collect,
             choices: Vec::new(),
             review: false,
+            human_approval_required: false,
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_seconds: None,
@@ -867,7 +873,10 @@ mod tests {
     #[tokio::test]
     async fn launch_loop_equivalence_and_general_dag() {
         use crate::tasks::coordination::CompiledLaunch;
-        let def = linear_def();
+        let mut def = linear_def();
+        def.steps[0].human_approval_required = true;
+        assert!(def.validate().is_err());
+        def.steps[0].review = true;
         let build = |ordered: bool| {
             let mut graph = CompiledLaunch::new(
                 "root",
@@ -893,6 +902,11 @@ mod tests {
         let ordinary = build(false);
         let ordered = build(true);
         assert_eq!(ordinary.run_id, ordered.run_id);
+        assert_eq!(ordinary.tasks[0].metadata["human_approval_required"], true);
+        assert!(ordinary.tasks[1]
+            .metadata
+            .get("human_approval_required")
+            .is_none());
         assert!(ordinary.tasks.iter().all(|t| t.team_id.is_none()));
         for (left, right) in ordinary.tasks.iter().zip(&ordered.tasks) {
             assert_eq!(left.blocked_by, right.blocked_by);

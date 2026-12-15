@@ -157,6 +157,13 @@ pub struct WorkflowStepDef {
     /// wire for every pre-existing template).
     #[serde(default, skip_serializing_if = "is_false")]
     pub review: bool,
+    /// Restrict this review to the initiating user.
+    #[serde(
+        default,
+        alias = "humanApprovalRequired",
+        skip_serializing_if = "is_false"
+    )]
+    pub human_approval_required: bool,
     /// Require the reviewer to attach real measured evidence before approving
     /// this step (exit code / count / line count — never a self-report).
     ///
@@ -414,6 +421,12 @@ impl WorkflowDef {
             // Grounding is enforced at the review gate, so demanding it without
             // one means nobody is ever asked for the evidence: the flag would
             // read as a guarantee while doing nothing at all.
+            if step.human_approval_required && !step.review {
+                return Err(AlephError::invalid_input(format!(
+                    "step '{}' requires review: true for human_approval_required",
+                    step.id
+                )));
+            }
             if step.require_grounding && !step.review {
                 return Err(AlephError::invalid_input(format!(
                     "step '{}' sets require_grounding without review — the evidence is \
@@ -697,6 +710,7 @@ mod tests {
             kind: WorkflowStepKind::Agent,
             choices: vec![],
             review: false,
+            human_approval_required: false,
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_seconds: None,
@@ -717,6 +731,7 @@ mod tests {
             kind: WorkflowStepKind::Clarify,
             choices: choices.iter().map(|s| s.to_string()).collect(),
             review: false,
+            human_approval_required: false,
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_seconds: None,
@@ -741,6 +756,7 @@ mod tests {
             kind: WorkflowStepKind::Collect,
             choices: Vec::new(),
             review: false,
+            human_approval_required: false,
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_seconds: None,

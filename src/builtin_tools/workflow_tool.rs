@@ -423,6 +423,7 @@ fn step_row(task: &CoordTask, include_output: bool) -> WorkflowRunStep {
             .to_string(),
         task_id: task.id.clone(),
         status: task.status.as_str().to_string(),
+        human_approval_required: task.metadata["human_approval_required"] == true,
         owner: task.owner.clone(),
         phase: pin(crate::workflow::WORKFLOW_PHASE_KEY),
         // The per-step model the dispatcher resolves at launch — read from the
@@ -1630,6 +1631,7 @@ mod tests {
                     kind: crate::workflow::WorkflowStepKind::Agent,
                     choices: vec![],
                     review: false,
+                    human_approval_required: false,
                     require_grounding: false,
                     tolerate_failed_deps: false,
                     timeout_seconds: None,
@@ -1647,6 +1649,7 @@ mod tests {
                     kind: crate::workflow::WorkflowStepKind::Agent,
                     choices: vec![],
                     review: false,
+                    human_approval_required: false,
                     require_grounding: false,
                     tolerate_failed_deps: false,
                     timeout_seconds: None,
@@ -1672,6 +1675,7 @@ mod tests {
             kind: crate::workflow::WorkflowStepKind::Agent,
             choices: vec![],
             review: false,
+            human_approval_required: false,
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_seconds: None,
@@ -3338,6 +3342,16 @@ mod tests {
     }
 
     #[test]
+    fn status_distinguishes_user_review_from_parent_review() {
+        let mut task = phase_task("Scan", CoordTaskStatus::WaitingReview);
+        let row = serde_json::to_value(step_row(&task, false)).unwrap();
+        assert!(row.get("human_approval_required").is_none());
+        task.metadata["human_approval_required"] = serde_json::json!(true);
+        let row = serde_json::to_value(step_row(&task, false)).unwrap();
+        assert_eq!(row["human_approval_required"], true);
+    }
+
+    #[test]
     fn only_result_bearing_statuses_echo_output() {
         // Which statuses may speak through `output`, asserted per status rather
         // than through a fixture that happens to leave `result` NULL. Every
@@ -3788,6 +3802,7 @@ mod tests {
             kind: crate::workflow::WorkflowStepKind::Agent,
             choices: vec![],
             review: false,
+            human_approval_required: false,
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_seconds: None,

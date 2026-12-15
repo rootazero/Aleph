@@ -49,6 +49,10 @@ Agent steps accept the four modes above. Omission follows task mode precedence. 
 
 A failed or cancelled dependency normally blocks its consumers. Tolerance applies only to that consumer's direct failed or cancelled dependencies. Handoff identifies missing inputs. Clarify rejects tolerance. Review holds a successful attempt in `WaitingReview` until the parent agent or initiating user reviews it. Children cannot approve themselves. Human-only decisions wait for the user.
 
+需要人工批准时，在步骤上同时设置 `review: true` 和 `humanApprovalRequired: true`（WorkflowDef 使用 `human_approval_required`）。缺少审核开关时校验失败。发起用户从 `status` 取得运行和任务标识，在原会话单独发送 `approve <run_id> <task_id>` 或 `reject <run_id> <task_id>`。主代理据此调用 `workflow_step_review`，不能自行替用户决定。若还要求 `require_grounding`，批准时必须附上测量证据。
+
+For a user-only decision, set both `review: true` and `humanApprovalRequired: true` on the step (`human_approval_required` in WorkflowDef). Validation rejects the flag without review. The initiating user reads the run and task IDs from `status` and sends exactly `approve <run_id> <task_id>` or `reject <run_id> <task_id>` in the originating conversation. The parent invokes `workflow_step_review` to carry out that decision. With `require_grounding`, approval still requires a measurement.
+
 ## 查询、重试和归档 / Inspection, retry and archiving
 
 [工具](../../src/builtin_tools/workflow_tool.rs)通过 `runs` 和 `status` 查询当前会话的运行。同名多次执行必须指定 `run_id`。旧团队历史与控制保留 `team_id`。暂停保留已完成结果。取消后，迟到的成功回执不能恢复任务。确定失败按预算和 `max_retries` 处理。
