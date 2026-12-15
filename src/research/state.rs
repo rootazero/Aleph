@@ -46,6 +46,8 @@ pub struct Source {
     pub lead_only: bool,
     pub private: bool,
     pub excluded: bool,
+    #[serde(default)]
+    pub superseded: bool,
     pub call_id: String,
     pub observed_ms: Option<i64>,
 }
@@ -238,9 +240,30 @@ impl Study {
             self.private |= item.private;
             if self.sources.iter().any(|s| {
                 s.locator == item.locator
-                    && (s.excluded || (s.digest == item.digest && s.lead_only == item.lead_only))
+                    && (s.excluded
+                        || (!s.superseded
+                            && ((s.digest == item.digest && s.lead_only == item.lead_only)
+                                || (!s.lead_only && item.lead_only))))
             }) {
                 continue;
+            }
+            if !item.lead_only {
+                let previous: Vec<_> = self
+                    .sources
+                    .iter_mut()
+                    .filter(|s| !s.superseded && s.locator == item.locator)
+                    .filter_map(|s| {
+                        s.superseded = true;
+                        (!s.lead_only).then(|| s.id.clone())
+                    })
+                    .collect();
+                for key in previous {
+                    if let Err(reason) = self.invalidate(key) {
+                        self.state = State::Failed;
+                        self.reason = Some(reason);
+                        return;
+                    }
+                }
             }
             self.sources.push(Source {
                 id: id(),
@@ -251,6 +274,7 @@ impl Study {
                 lead_only: item.lead_only,
                 private: item.private,
                 excluded: false,
+                superseded: false,
                 call_id: call_id.into(),
                 observed_ms: Some(chrono::Utc::now().timestamp_millis()),
             });
@@ -370,6 +394,7 @@ impl Study {
                     lead_only: true,
                     private: false,
                     excluded: false,
+                    superseded: false,
                     call_id: String::new(),
                     observed_ms: None,
                 });
@@ -506,7 +531,7 @@ impl Study {
                 let observed = |key: &String| {
                     self.sources
                         .iter()
-                        .any(|s| s.id == *key && !s.lead_only && !s.excluded)
+                        .any(|s| s.id == *key && !s.lead_only && !s.excluded && !s.superseded)
                 };
                 let supported = |key: &String| {
                     observed(key)

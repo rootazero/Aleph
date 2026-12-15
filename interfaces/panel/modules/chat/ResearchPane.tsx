@@ -289,7 +289,8 @@ function Study(props: StudyProps) {
               <Text class="text-sm font-semibold text-foreground">{item().title}</Text>
               <PanelStatus message={item().locator} />
               <If when={item().private}><PanelStatus message={t("Private", "私有")} /></If>
-              <If when={item().lead_only}><PanelStatus message={t("Lead only", "仅作线索")} /></If>
+              <If when={item().superseded}><PanelStatus message={t("Earlier version", "已被新版替代")} /></If>
+              <If when={item().lead_only && !item().superseded}><PanelStatus message={t("Lead only", "仅作线索")} /></If>
               <If when={item().excluded}><PanelStatus message={t("Excluded", "已排除")} /></If>
               <Text class="text-sm text-foreground">{item().excerpt}</Text>
               <PanelStatus message={item().digest} />

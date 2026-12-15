@@ -13,7 +13,7 @@ export type ResearchSnapshot = Omit<ResearchSummary, "generation"> & {
   state: "preparing" | "running" | "pausing" | "paused" | "awaiting_approval" | "complete" | "partial" | "stopped" | "failed";
   reason: string | null;
   questions: { id: string; text: string }[];
-  sources: { id: string; locator: string; title: string; excerpt: string; digest: string; lead_only: boolean; private: boolean; excluded: boolean }[];
+  sources: { id: string; locator: string; title: string; excerpt: string; digest: string; lead_only: boolean; private: boolean; excluded: boolean; superseded?: boolean }[];
   findings: { id: string; question_id: string; text: string; dependencies: string[]; counterevidence: string[]; stale: boolean;
     kind: "direct" | "inference" | "disputed" | "insufficient" }[];
   decisions: { id: string; kind: "query" | "experiment"; detail: string; destination: string; status: "pending" | "approved" | "denied" }[];

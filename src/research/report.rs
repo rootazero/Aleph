@@ -26,7 +26,7 @@ impl Study {
                         if let Some(s) = self
                             .sources
                             .iter()
-                            .find(|s| s.id == *key && !s.excluded && !s.lead_only)
+                            .find(|s| s.id == *key && !s.excluded && !s.lead_only && !s.superseded)
                         {
                             let _ = writeln!(
                                 body,
