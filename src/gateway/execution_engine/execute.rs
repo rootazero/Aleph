@@ -220,7 +220,9 @@ where
     /// parameter rather than `request.session_key`: the run may already have
     /// been redirected onto a session the user's client has never heard of, and
     /// a receipt has to arrive where the person is looking.
-    pub(super) async fn emit_pre_admission_run_error<E: EventEmitter + Send + Sync + 'static>(
+    pub(in crate::gateway) async fn emit_pre_admission_run_error<
+        E: EventEmitter + Send + Sync + 'static,
+    >(
         &self,
         emitter: &E,
         run_id: &str,
@@ -1152,17 +1154,23 @@ where
             )),
         );
         tokio::pin!(run);
+        let wait_for_cleanup = || {
+            owned_worktree
+                || output
+                    .directory_turn
+                    .get()
+                    .is_some_and(|turn| turn.switching())
+        };
         let result: Result<String, ExecutionError> = tokio::select! {
             result = &mut run => result,
 
             _ = cancel_rx.recv() => {
-                // Keep the harness alive until the checkout owner or managed run settles.
                 cancel_token.cancel();
                 info!("Run {} cancelled", run_id);
                 if chat_cancellation.is_some() {
                     run.await
                 } else {
-                    if owned_worktree {
+                    if wait_for_cleanup() {
                         let _ = run.await;
                     }
                     Err(ExecutionError::Cancelled)
@@ -1180,7 +1188,7 @@ where
                         result => result,
                     }
                 } else {
-                    if owned_worktree {
+                    if wait_for_cleanup() {
                         let _ = run.await;
                     }
                     Err(ExecutionError::Timeout)
@@ -1291,28 +1299,19 @@ where
                     runtime.record_turn().await;
                 }
 
-                // Async session compaction (hierarchical summarization).
-                // Capture this turn's project root AND scope attribution
-                // BEFORE the spawn: neither the `projects::run_context` nor
-                // the `crate::scope` task-local crosses a `tokio::spawn`
-                // boundary (and the run-loop's own scopes are already closed
-                // here), so resolving the storage agent id inside the spawned
-                // task would always fall back to the base/org id while the
-                // in-turn readers resolve the project- or personal-scoped id
-                // — writes and reads would silently split. Mirrors the
-                // workspace capture in the goal_continuation hook below.
-                if let Some(ref sc) = self.session_compactor {
+                // Async session compaction uses the final phase's frozen target.
+                if let (Some(sc), Some(target)) =
+                    (&self.session_compactor, output.compaction.get().cloned())
+                {
                     let sc = sc.clone();
                     let agent_clone = agent.clone();
                     let session_key_clone = request.session_key.clone();
-                    let project_root = request.workspace_path().map(std::path::Path::to_path_buf);
-                    let scope_attr = crate::scope::current_scope();
-                    tokio::spawn(crate::scope::with_scope(scope_attr, async move {
+                    tokio::spawn(crate::scope::with_scope(target.scope, async move {
                         if let Err(e) = sc
-                            .post_turn_compress(
+                            .post_turn_compress_partition(
                                 &agent_clone,
                                 &session_key_clone,
-                                project_root.as_deref(),
+                                target.partition,
                             )
                             .await
                         {
@@ -1327,6 +1326,7 @@ where
                 // post-run decision — lazy token-baseline capture, in-flight
                 // dedupe, cap enforcement, iteration bump — is ONE atomic store
                 // call (`GoalStore::try_claim_continuation`).
+                let request = output.final_request(&request);
                 let owned_worktree = request
                     .workspace_override
                     .as_ref()
@@ -1578,6 +1578,7 @@ pub(super) type OriginRoute = (
 /// Alice. Its role is still derived from that person's role AT FIRE TIME, not
 /// copied from here.
 ///
+/// The directory binding travels with the inherited workspace, including resets.
 /// Everything else is per-turn (locale / platform / busy-input mode / slash
 /// mode) and is deliberately dropped. `channel_id` / `conversation_id` stay out
 /// too: they are what make an approval routable, and an unattended run must keep
@@ -1591,6 +1592,7 @@ pub(super) fn carry_policy_metadata(
         crate::scope::OWNER_META_KEY,
         crate::scope::SCOPE_META_KEY,
         super::AUTHOR_USER_KEY,
+        crate::projects::DIRECTORY_KEY,
     ]
     .iter()
     .filter_map(|k| src.get(*k).map(|v| ((*k).to_string(), v.clone())))
@@ -1908,7 +1910,11 @@ pub(super) fn spawn_continuation_run(
         let authority = crate::scope::authority::resolve(
             &crate::gateway::fire_gate::subject_from_metadata(&policy_meta),
         );
-        let cont_request = match admit_continuation(authority, cont_request) {
+        let granted = matches!(
+            authority,
+            crate::scope::authority::FireAuthority::Granted(_)
+        );
+        let mut cont_request = match admit_continuation(authority, cont_request) {
             Ok(admitted) => admitted,
             Err(ContinuationStop::Refused { why, reason }) => {
                 warn!(session = %session_key_str, kind = ?kind, reason = %reason,
@@ -1987,7 +1993,15 @@ pub(super) fn spawn_continuation_run(
             ),
             None => base,
         };
-        let result = if let Some(receipt) = receipt {
+        let directory = crate::gateway::busy_queue::check_pending_directory(
+            &mut cont_request,
+            &cont_agent,
+            crate::gateway::busy_queue::PendingDirectory::Continuation { granted },
+        )
+        .await;
+        let result = if let Err(error) = directory {
+            Err(error)
+        } else if let Some(receipt) = receipt {
             let cancellation = crate::gateway::execution_adapter::ChatRunCancellation::for_ingress(
                 &receipt.cancellation,
             );
@@ -2337,6 +2351,25 @@ mod carry_policy_metadata_tests {
         // carrying the origin route would make its approvals look deliverable.
         assert!(!carried.contains_key("channel_id"));
         assert!(!carried.contains_key("conversation_id"));
+    }
+
+    #[test]
+    fn directory_admission_goal_retains_selection_and_reset_across_retries() {
+        for selection in [
+            serde_json::json!({"cwd":"/repo/src", "project_root":"/repo"}),
+            serde_json::Value::Null,
+        ] {
+            let binding = serde_json::json!({"revision": 8, "selection": selection}).to_string();
+            let mut carried = meta(&[
+                (crate::projects::DIRECTORY_KEY, &binding),
+                ("channel_id", "chat"),
+            ]);
+            for _ in 0..2 {
+                carried = carry_policy_metadata(&carried);
+                assert_eq!(carried.get(crate::projects::DIRECTORY_KEY), Some(&binding));
+                assert!(!carried.contains_key("channel_id"));
+            }
+        }
     }
 
     /// Panel / CLI turns carry no role and no channel layer — nothing to inherit.

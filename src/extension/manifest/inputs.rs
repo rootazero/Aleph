@@ -114,7 +114,19 @@ pub(super) struct SourceObservations {
 }
 
 impl SourceObservations {
+    pub(super) fn confined_to(&self, root: &Path) -> bool {
+        self.paths.iter().all(|(path, stamp)| {
+            stamp.file_type(true).is_none()
+                || path
+                    .canonicalize()
+                    .is_ok_and(|target| target.starts_with(root))
+        })
+    }
     pub(super) fn verify(&self) -> anyhow::Result<()> {
+        self.verify_under(None)
+    }
+
+    pub(super) fn verify_under(&self, root: Option<&Path>) -> anyhow::Result<()> {
         anyhow::ensure!(
             !self.inconsistent_read,
             "Plugin input changed between reads"
@@ -128,8 +140,9 @@ impl SourceObservations {
         }
         // File timestamps can coincide across writes, even when ctime is available.
         for (path, before) in &self.contents {
+            let target = resolve_input(path, root)?;
             anyhow::ensure!(
-                ContentStamp::read(path, before) == *before,
+                ContentStamp::read(&target, before) == *before,
                 "Plugin input changed while reading {}",
                 path.display()
             );
@@ -149,6 +162,7 @@ impl SourceObservations {
 
 #[derive(Default)]
 struct Capture {
+    project_package: Option<PathBuf>,
     observations: SourceObservations,
     json: HashMap<PathBuf, JsonInput>,
 }
@@ -158,7 +172,19 @@ thread_local! {
 }
 
 pub(super) fn capture<T>(read: impl FnOnce() -> T) -> (T, SourceObservations) {
-    let outer = OBSERVATIONS.with(|cell| cell.replace(Some(Capture::default())));
+    capture_under(None, read)
+}
+
+pub(super) fn capture_under<T>(
+    project_package: Option<&Path>,
+    read: impl FnOnce() -> T,
+) -> (T, SourceObservations) {
+    let outer = OBSERVATIONS.with(|cell| {
+        cell.replace(Some(Capture {
+            project_package: project_package.map(Path::to_owned),
+            ..Capture::default()
+        }))
+    });
     struct Restore(Option<Capture>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -254,6 +280,28 @@ pub(super) fn read_json(path: &Path) -> io::Result<JsonInput> {
     Ok(parsed)
 }
 
+fn read_path(path: &Path) -> io::Result<std::borrow::Cow<'_, Path>> {
+    let root = OBSERVATIONS.with_borrow(|active| active.as_ref()?.project_package.clone());
+    resolve_input(path, root.as_deref())
+}
+
+fn resolve_input<'a>(
+    path: &'a Path,
+    root: Option<&Path>,
+) -> io::Result<std::borrow::Cow<'a, Path>> {
+    let Some(root) = root else {
+        return Ok(path.into());
+    };
+    let target = canonicalize(path)?;
+    if !target.starts_with(root) {
+        return Err(io::Error::new(
+            ErrorKind::PermissionDenied,
+            "Project package input escapes its root",
+        ));
+    }
+    Ok(target.into())
+}
+
 pub(super) fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
     let path = path.as_ref();
     let observed_file = with_stamp(path, |stamp| {
@@ -261,12 +309,13 @@ pub(super) fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
     });
     #[cfg(test)]
     super::bench::count(|counts| counts.content_reads += 1);
+    let target = read_path(path)?;
     if observed_file != Some(true) {
-        return fs::read_to_string(path);
+        return fs::read_to_string(target);
     }
 
     let mut bytes = Vec::new();
-    let read = open_regular_file(path).and_then(|mut file| file.read_to_end(&mut bytes));
+    let read = open_regular_file(&target).and_then(|mut file| file.read_to_end(&mut bytes));
     let stamp = read
         .as_ref()
         .map(|_| ContentStamp::from_bytes(&bytes))
@@ -309,12 +358,30 @@ pub(super) fn read_dir(path: impl AsRef<Path>) -> io::Result<ReadDir> {
     observe(path);
     #[cfg(test)]
     super::bench::count(|counts| counts.directory_reads += 1);
-    fs::read_dir(path)
+    fs::read_dir(read_path(path)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_layers_package_inputs_recheck_links_before_reading() {
+        let package = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = package.path().canonicalize().unwrap();
+        let manifest = root.join("plugin.json");
+        let target = outside.path().join("metadata.json");
+        fs::write(&target, "foreign").unwrap();
+        std::os::unix::fs::symlink(&target, &manifest).unwrap();
+        let (result, _) = capture_under(Some(&root), || read_to_string(&manifest));
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
+        let (text, cached) = capture(|| read_to_string(&manifest).unwrap());
+        assert_eq!(text, "foreign");
+        cached.verify().unwrap();
+        assert!(cached.verify_under(Some(&root)).is_err());
+    }
 
     #[test]
     fn rejects_changes_to_an_observed_file_before_parse_finishes() {

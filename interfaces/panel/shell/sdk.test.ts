@@ -380,6 +380,18 @@ test("typed and voice sends share the pending acknowledgement slot across tab di
   expect(await next).toEqual({ run_id: "typed", session_key: "session" });
 });
 
+test("a voice send refused before dispatch leaves no pending or unknown chat", async () => {
+  const fake = standIn();
+  const chat = createSdk("aleph:chat", 1, fake.shell);
+  const voice = createSdk("aleph:voice", 1, fake.shell);
+  const send = voice.sendOwnedChat({ session_key: "B" }, () => false);
+  await expect(send.receipt).rejects.toThrow();
+  expect(send.dispatched()).toBe(false);
+  expect(fake.calls.length).toBe(0);
+  expect(chat.chatSendPending("B")).toBe(false);
+  expect(chat.chatSendUnknown("B")).toBe(false);
+});
+
 test("sendOwnedChat aborts only its valid receipt after same-generation disposal", async () => {
   const fake = standIn();
   const sdk = createSdk("aleph:voice", 1, fake.shell);

@@ -64,7 +64,7 @@ impl FileStamp {
 #[derive(Debug)]
 pub(super) struct CachedPackage {
     pub(super) output: AdapterOutput,
-    inputs: SourceObservations,
+    pub(super) inputs: SourceObservations,
 }
 
 #[derive(Debug)]
@@ -82,13 +82,21 @@ impl ManifestCache {
     }
 
     pub(super) fn get_package(&self, dir: &Path) -> Option<Arc<CachedPackage>> {
+        self.get_package_under(dir, None)
+    }
+
+    pub(super) fn get_package_under(
+        &self,
+        dir: &Path,
+        root: Option<&Path>,
+    ) -> Option<Arc<CachedPackage>> {
         let entry = self
             .packages
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(dir)
             .cloned()?;
-        entry.inputs.verify().ok()?;
+        entry.inputs.verify_under(root).ok()?;
         Some(entry)
     }
 

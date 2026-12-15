@@ -482,12 +482,17 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         let svc = session.ok_or_else(|| {
             ExecutionError::Failed("session service is unavailable before tool dispatch".into())
         })?;
+        let directory = crate::gateway::busy_queue::validated_directory(request)?;
+        let selected = directory
+            .as_ref()
+            .is_some_and(|binding| binding.selection.is_some());
         let mut journal = super::fast_path::FastPathJournal::new_with_telecom_public(
             svc,
             request.session_key.clone(),
             tool_id,
             request.telecom_public.as_ref(),
         );
+        journal.workspace_evidence = Some(crate::gateway::busy_queue::workspace_evidence(request));
         if chat_cancellation.is_some() {
             journal.run_id = run_id.to_owned();
         }
@@ -511,21 +516,17 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             })
             .await;
 
-        // Execute the tool directly. Publish this run's `FsScope` for the call
-        // so file / pdf tools anchor relative output at THIS run's workspace
-        // artifact dir instead of the shared `ToolContextHandle` — which a
-        // concurrent run (the full agent loop or another slash command) can
-        // rewrite mid-execution. Mirrors the scope `run_agent_loop` publishes;
-        // the fast path has no worktree / project-override notion, so a plain
-        // workspace scope over `agent.workspace()` is the sole per-run anchor
-        // (this path no longer writes the shared handle).
-        let fs_scope =
-            crate::tools::fs_scope::FsScope::workspace(agent.workspace().join("output/documents"));
+        // Resolve the same file root as the ordinary loop before spawning the owner.
+        let fs_scope = crate::tools::fs_scope::FsScope::for_run(
+            &super::run_loop::run_workspace(request, agent),
+            selected,
+        );
         let execution_journal = journal.execution();
         let registry = self.tool_registry.clone();
         let policy = self.capability_policy.clone();
         let name = tool_id.to_owned();
-        let scoped_request = matches!(tool_id, "cron_manage" | "loop").then(|| request.clone());
+        let scoped_request =
+            (selected || matches!(tool_id, "cron_manage" | "loop")).then(|| request.clone());
         let owner_cancel = tokio_util::sync::CancellationToken::new();
         let _cancel_on_drop = owner_cancel.clone().drop_guard();
         let execution = async move {
@@ -556,8 +557,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                         &request,
                         Box::pin(crate::tools::turn_context::TURN_CONTEXT.scope(
                             turn,
-                            crate::projects::with_project_root(
+                            crate::projects::with_directory_binding(
                                 root,
+                                directory,
                                 crate::sandbox::context::with_exec_workspace_binding(
                                     workspace,
                                     Box::pin(owner),
@@ -1641,10 +1643,8 @@ mod arg_mapping_tests {
     /// call site named "the mode and think-level twins", which was true on the
     /// day it was written and stopped being true when a fourth twin landed.
     ///
-    /// So this derives the set from the modules that actually stamp — a
-    /// `turn_*.rs` sibling containing a `persist_session_*` function — rather
-    /// than from any list a person maintains. A fifth twin turns this red on
-    /// the commit that adds it, which is the only moment the omission is cheap.
+    /// Discover writers by their calls to the shared preference resolver or
+    /// direct session patches. A new preference must reach every turn surface.
     ///
     /// # And the surfaces are derived too
     ///
@@ -1685,7 +1685,10 @@ mod arg_mapping_tests {
                 continue;
             }
             let body = code_text(&std::fs::read_to_string(&path).expect("turn module"));
-            if !body.contains("async fn persist_session_") {
+            if !body.contains(".session_preference(")
+                && !body.contains(".session_preference_from_snapshot(")
+                && !body.contains(".patch_session(")
+            {
                 // Not a stamp-on-carry twin. `turn_model` is the standing
                 // example: the model pin's writer is the `select_model` tool,
                 // and its `turn_*` module only rehydrates an already-persisted

@@ -185,10 +185,7 @@ impl QueuedRunPayload {
             metadata: request.metadata.clone(),
             timeout_secs: request.timeout_secs,
             workspace_override,
-            workspace_evidence: Some(request.workspace_override.as_ref().map_or(
-                crate::session::events::WorkspaceEvidence::NoWorkspace,
-                ExecWorkspace::workspace_evidence,
-            )),
+            workspace_evidence: Some(super::workspace_evidence(request)),
             max_iterations_override: request.max_iterations_override,
             model_override: request.model_override.clone(),
             attachments: request.attachments.clone(),
@@ -448,6 +445,24 @@ where
     let workspace = workspace_evidence
         .verified_path()
         .map_err(|reason| crate::gateway::fire_gate::FireStop::Refused(reason.to_owned()))?;
+    let binding = super::directory_binding(&payload.metadata)
+        .map_err(|reason| crate::gateway::fire_gate::FireStop::Refused(reason.into()))?;
+    if binding.is_some() || workspace_evidence.directory_binding().is_some() {
+        let expected = crate::session::events::WorkspaceEvidence::capture(
+            payload.workspace_override.as_deref(),
+        )
+        .with_session_directory(binding.as_ref());
+        if workspace_evidence != expected
+            || payload
+                .metadata
+                .get("project_root")
+                .is_some_and(|path| Some(path.as_str()) != workspace)
+        {
+            return Err(crate::gateway::fire_gate::FireStop::Refused(
+                "Queued workspace and session directory evidence disagree.".into(),
+            ));
+        }
+    }
     // Provenance first: an unrecognised / corrupt marker must never run as an
     // ordinary message, whatever the fire-time grant would say. Refused is
     // tombstoned by the caller (same arm as an authority refusal; the detail
@@ -461,12 +476,29 @@ where
             return Err(crate::gateway::fire_gate::FireStop::Refused(reason));
         }
     };
+    let mut granted = false;
     let metadata = crate::gateway::fire_gate::admit_session_metadata(
-        resolve,
+        |subject| {
+            let authority = resolve(subject);
+            granted = matches!(
+                authority,
+                crate::scope::authority::FireAuthority::Granted(_)
+            );
+            authority
+        },
         multi_user,
         row,
         payload.metadata.clone(),
     )?;
+    super::verify_directory_replay(
+        &metadata,
+        workspace.map(std::path::Path::new),
+        session_key,
+        row,
+        granted,
+        false,
+    )
+    .map_err(|reason| crate::gateway::fire_gate::FireStop::Refused(reason.into()))?;
     Ok(crate::gateway::execution_engine::RunRequest {
         run_id: payload.run_id.clone(),
         input: payload.input.clone(),
@@ -964,6 +996,224 @@ mod tests {
             payload,
             &key,
         )
+    }
+
+    #[test]
+    fn directory_admission_force_insert_preserves_pinned_drafts_on_conflict() {
+        use crate::gateway::busy_queue::{panel_draft_cancelled, register_panel_draft};
+        let session = crate::routing::session_key::SessionKey::main("directory-force");
+        let draft = |id: &str, revision: u64, cwd: Option<&str>| {
+            let mut request = live_request(None);
+            request.session_key = session.clone();
+            request.run_id = id.into();
+            request.input = id.into();
+            request.workspace_override =
+                cwd.map(|path| crate::sandbox::context::ExecWorkspace::Directory(path.into()));
+            request.metadata.insert("session_directory".into(), serde_json::json!({
+                "revision": revision,
+                "selection": cwd.map(|cwd| serde_json::json!({"cwd":cwd,"project_root":"/repo"})),
+            }).to_string());
+            request
+        };
+        let mut first = draft("first", 7, Some("/repo/a"));
+        let _first = register_panel_draft(&mut first, "alice".into(), 3, false).unwrap();
+        let pending = |user, authorized| {
+            super::super::pending_for_issuer(&session.to_key_string(), Some(user), authorized)
+                .into_iter()
+                .find(|row| row.run_id == "first")
+                .unwrap()
+                .directory
+        };
+        assert_eq!(
+            pending("alice", true).unwrap().cwd.as_deref(),
+            Some("/repo/a")
+        );
+        assert!(pending("alice", false).is_none());
+        assert!(pending("bob", true).is_none());
+        for (revision, cwd) in [(8, Some("/repo/a")), (7, Some("/repo/b")), (9, None)] {
+            let mut next = draft("next", revision, cwd);
+            assert!(register_panel_draft(&mut next, "alice".into(), 3, true).is_err());
+            assert_eq!(next.input, "next");
+            assert!(!panel_draft_cancelled(&session.to_key_string(), "first"));
+        }
+        let mut compatible = draft("same", 7, Some("/repo/a"));
+        let _merged = register_panel_draft(&mut compatible, "alice".into(), 3, true).unwrap();
+        assert_eq!(compatible.input, "first\n\nsame");
+    }
+
+    #[test]
+    fn directory_admission_journal_detects_rewritten_revision_and_missing_evidence() {
+        let mut request = live_request(None);
+        request.metadata.insert(
+            "session_directory".into(),
+            serde_json::json!({
+                "revision": 5, "selection": null,
+            })
+            .to_string(),
+        );
+        let queued =
+            QueuedRunPayload::from_request(&request, crate::gateway::i18n::Locale::En).unwrap();
+        let mut wire = serde_json::to_value(&queued).unwrap();
+        assert_eq!(wire["workspace_evidence"]["revision"], 5);
+        let mut restored: QueuedRunPayload = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(
+            admit(&restored).unwrap().metadata["session_directory"],
+            request.metadata["session_directory"]
+        );
+        restored.metadata.insert(
+            "session_directory".into(),
+            r#"{"revision":6,"selection":null}"#.into(),
+        );
+        assert!(admit(&restored).is_err());
+        wire.as_object_mut().unwrap().remove("workspace_evidence");
+        assert!(admit(&serde_json::from_value(wire).unwrap()).is_err());
+    }
+
+    #[test]
+    fn directory_admission_live_retry_refuses_demotion_and_project_changes() {
+        use crate::gateway::security::store::{SecurityStore, UserRole};
+        use crate::gateway::session_store::types::SessionMetadata;
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path().canonicalize().unwrap();
+        crate::projects::mark_git_root(&root);
+        let cwd = root.join("sub");
+        std::fs::create_dir(&cwd).unwrap();
+        let users = SecurityStore::in_memory().unwrap();
+        users
+            .create_user("u-alice", "Alice", UserRole::Admin)
+            .unwrap();
+        let row = SessionMetadata {
+            owner_user_id: Some("u-alice".into()),
+            scope_id: Some("personal:u-alice".into()),
+            ..Default::default()
+        };
+        let mut request = live_request(None);
+        request.workspace_override = Some(crate::sandbox::context::ExecWorkspace::Directory(
+            cwd.clone(),
+        ));
+        request
+            .metadata
+            .insert("caller_role".into(), "operator".into());
+        request.metadata.insert(
+            crate::gateway::execution_engine::AUTHOR_USER_KEY.into(),
+            "u-alice".into(),
+        );
+        request.metadata.insert(
+            crate::projects::DIRECTORY_KEY.into(),
+            serde_json::json!({
+                "revision": 9, "selection": {"cwd": cwd, "project_root": root}
+            })
+            .to_string(),
+        );
+        let retry = |mut next: crate::gateway::execution_engine::RunRequest, loopback| {
+            crate::gateway::busy_queue::admit_live_directory(&mut next, Some(&row), loopback, |s| {
+                crate::scope::authority::resolve_with(Some(&users), &s)
+            })
+            .map(|()| next)
+        };
+        let mut reset = request.clone();
+        reset.workspace_override = None;
+        reset.metadata.insert(
+            crate::projects::DIRECTORY_KEY.into(),
+            serde_json::json!({
+                "revision": 10, "selection": null
+            })
+            .to_string(),
+        );
+        assert!(retry(reset.clone(), false).is_ok());
+        let mut first = request.clone();
+        first.metadata.insert(
+            crate::projects::DIRECTORY_KEY.into(),
+            serde_json::to_string(&crate::projects::DirectoryBinding::default()).unwrap(),
+        );
+        let room = SessionMetadata {
+            scope_id: Some("project:room".into()),
+            ..Default::default()
+        };
+        for invalid in [None, Some(&room)] {
+            assert!(crate::gateway::busy_queue::admit_live_directory(
+                &mut first,
+                invalid,
+                false,
+                |s| { crate::scope::authority::resolve_with(Some(&users), &s) }
+            )
+            .is_err());
+        }
+        assert!(retry(first, false).is_ok());
+        assert_eq!(
+            retry(request.clone(), false).unwrap().workspace_path(),
+            Some(cwd.as_path())
+        );
+        users
+            .update_user("u-alice", None, Some(UserRole::Member), None)
+            .unwrap();
+        assert!(retry(request.clone(), false).is_err());
+        assert!(retry(reset, false).is_err());
+        assert_eq!(
+            retry(request.clone(), true).unwrap().metadata["caller_role"],
+            "member"
+        );
+        users
+            .update_user("u-alice", None, Some(UserRole::Admin), None)
+            .unwrap();
+        assert!(retry(request.clone(), false).is_ok());
+        crate::projects::mark_git_root(&cwd);
+        assert!(retry(request, false).is_err());
+    }
+
+    #[test]
+    fn directory_admission_reinjection_checks_the_original_project_and_current_role() {
+        use crate::gateway::security::store::{SecurityStore, UserRole};
+        use crate::gateway::session_store::types::SessionMetadata;
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path().canonicalize().unwrap();
+        crate::projects::mark_git_root(&root);
+        let cwd = root.join("sub");
+        std::fs::create_dir(&cwd).unwrap();
+        let mut request = live_request(None);
+        request.workspace_override = Some(crate::sandbox::context::ExecWorkspace::Directory(
+            cwd.clone(),
+        ));
+        request.metadata.insert(
+            "session_directory".into(),
+            serde_json::json!({
+                "revision": 9, "selection": {"cwd": cwd, "project_root": root},
+            })
+            .to_string(),
+        );
+        let queued =
+            QueuedRunPayload::from_request(&request, crate::gateway::i18n::Locale::En).unwrap();
+        let restored = serde_json::from_slice(&serde_json::to_vec(&queued).unwrap()).unwrap();
+        let users = SecurityStore::in_memory().unwrap();
+        users
+            .create_user("u-alice", "Alice", UserRole::Admin)
+            .unwrap();
+        let replay = |scope: &str| {
+            let row = SessionMetadata {
+                owner_user_id: Some("u-alice".into()),
+                scope_id: Some(scope.into()),
+                ..Default::default()
+            };
+            admit_reinjection(
+                |s| crate::scope::authority::resolve_with(Some(&users), &s),
+                || false,
+                Some(&row),
+                &restored,
+                &request.session_key,
+            )
+        };
+        let resumed = replay("personal:u-alice").unwrap();
+        assert_eq!(resumed.workspace_path(), Some(cwd.as_path()));
+        assert_eq!(
+            resumed.metadata["session_directory"],
+            request.metadata["session_directory"]
+        );
+        assert!(admit(&restored).is_err());
+        assert!(replay("project:room").is_err());
+        crate::projects::mark_git_root(&cwd);
+        assert!(replay("personal:u-alice").is_err());
+        std::fs::rename(&cwd, root.join("moved")).unwrap();
+        assert!(replay("personal:u-alice").is_err());
     }
 
     #[test]

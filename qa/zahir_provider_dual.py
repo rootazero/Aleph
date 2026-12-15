@@ -134,6 +134,33 @@ def validate(rows, baseline, providers, channels):
         assert rows[CHANNEL_TYPES][f'{CHANNEL_TYPES}/{name}']['provider_status']['transports'] == transports
 
 
+def check_search_edit(before, during, after, baseline):
+    alpha, beta = (f'{SEARCH}/{name}' for name in ('alpha', 'beta'))
+    assert after[alpha] > before[alpha], 'first paired read retained the old alpha binding'
+    if not baseline:
+        assert after[beta] == before[beta], 'edit replaced the untouched provider'
+    expected = [{key: state[key] for key in (alpha, beta)} for state in (before, after)]
+    assert during in expected, ('partial search projection during replacement', during, expected)
+
+
+async def concurrent_edit(local, gateway, change):
+    async def timed(call, method, params):
+        start = time.monotonic_ns()
+        result = await call(method, params)
+        return result, start, time.monotonic_ns()
+
+    update, read = await asyncio.gather(
+        timed(local, 'search_config.update', {'patch': change}),
+        timed(gateway, 'capabilities.describe', {'namespace': SEARCH}),
+    )
+    overlap = min(update[2], read[2]) - max(update[1], read[1])
+    assert overlap > 0, 'client calls did not overlap'
+    entries = read[0]['capabilities']
+    assert len(entries) == 2
+    revisions = {row['descriptor']['id']: row['descriptor']['revision'] for row in entries}
+    return update[0], {'client_overlap_ns': overlap, 'revisions': revisions}
+
+
 async def exercise(binary, home, process, rpc, port, replacement, report):
     baseline = report['baseline']
 
@@ -226,17 +253,20 @@ async def exercise(binary, home, process, rpc, port, replacement, report):
             ('edit', local, {'backends': [{'name': 'alpha', 'base_url': f'http://{HOST}:{replacement}'}]}),
             ('delete', owner.result, None),
         ]:
-            if change:
+            if stage == 'edit':
+                reply, report['edit'] = await concurrent_edit(call, owner.result, change)
+            elif change:
                 reply = await call('search_config.update', {'patch': change})
             else:
                 reply = await call('search_config.deleteBackend', {'name': 'alpha'})
             assert reply['success'], stage
+            after = await snapshot(stage, providers=('alpha', 'beta') if change else ('beta',))
             saved = rpc('search_config.get', {})
             assert saved['default_provider'] == 'beta'
             if stage == 'edit':
                 edited = next(row for row in saved['backends'] if row['name'] == 'alpha')
                 assert edited['base_url'] == f'http://{HOST}:{replacement}'
-            after = await snapshot(stage, providers=('alpha', 'beta') if change else ('beta',))
+                check_search_edit(before, report['edit']['revisions'], after, baseline)
             expected = {alpha} if stage == 'edit' else set()
             if baseline:
                 expected = {alpha, beta} if change else {beta}

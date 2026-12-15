@@ -2,7 +2,7 @@
 // module or Settings on the right), connection, the capability snapshot, the
 // user's layout and personal preferences. Layout, projection and preference
 // rules live in the Rust `aleph/panel` module.
-import { batch, cleanup, colorScheme, computed, effect, horizontalSizeClass, host, lifecycle, locale, platform, signal, Storage, Text, View, type JSX, type Signal, type ViewRef } from "nsh";
+import { batch, cleanup, colorScheme, computed, effect, fontScale, horizontalSizeClass, host, lifecycle, locale, platform, signal, Storage, Text, View, type JSX, type Signal, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
@@ -21,11 +21,13 @@ import { VOICE_CAPTURE_HOST_TIMEOUT_MS } from "../modules/voiceHostAudio";
 import { bindCommands, type BindingProblem, type KeyedCommand, menuCommands, resolveKeys, shellCommands, validateBinding } from "./commands";
 import { connectRemote } from "./auth";
 import { PairingForm } from "./PairingForm";
-import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPrefs } from "./prefs";
+import { type Binding, type Prefs, readPrefs } from "./prefs";
+import { appearanceController } from "./appearance";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
 import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type ChatSendLease, type CommandSpec, type ConnectionState, composerKey, createChatSends, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, readDashboardSection, type ShellAccess } from "./sdk";
 import { createWorkspaceEditor } from "./GatewayWorkspaces";
+import type { EmbeddingDraftRecovery } from "./GatewayEmbeddingProviders";
 import type { GenerationDraftRecovery } from "./GatewayGeneration";
 import { Settings, type SettingsNavigationGuard } from "./Settings";
 import { createGatewayGeneral } from "./GatewayGeneral";
@@ -33,6 +35,7 @@ import { SettingsSidebar } from "./SettingsSidebar";
 import type { FilterFocusRegistration } from "./ListFilter";
 import { isSettingsSection, type SettingsSection } from "./settingsSections";
 import { ChatSidebar, WorkbenchAlertsButton, type ChatSidebarContent } from "./ChatSidebar";
+import { createDesktopUpdate } from "./desktopUpdate";
 import { createLocalRestart, type LocalRestart, LocalRestartNotice } from "./localRestart";
 import { Sidebar, SidebarModules } from "./Sidebar";
 import { MoreDrawer } from "./MoreDrawer";
@@ -105,6 +108,7 @@ export function Shell() {
   const navigationFilter = registerFilter("navigation");
   const connection = signal<ConnectionState>(INITIAL);
   const localRestart = createLocalRestart();
+  const desktopUpdate = NATIVE_DESKTOP && host.available() ? createDesktopUpdate() : undefined;
   const generation = signal(0);
   const webForeground = signal(true);
   type Registration = { run_id: string; phase: "running" | "queued" };
@@ -156,7 +160,6 @@ export function Shell() {
   const prefs = signal<Prefs | null>(null);
   const typingSpeedDraft = signal<number | null>(null);
   const typingSpeed = computed(() => typingSpeedDraft() ?? (prefs() ?? readPrefs(null)).typingSpeed);
-  const fontScaleSupported = signal(true);
   const prefsSaveFailed = signal(false);
   const readerMode = signal(false);
   const sidebarOpen = signal(true);
@@ -174,6 +177,17 @@ export function Shell() {
   const intents = new Map<string, Intent>();
   let identity: { endpoint: string; subject: string } | null = null;
   let workspaceEditor = createWorkspaceEditor();
+  function createEmbeddingRecovery(): EmbeddingDraftRecovery {
+    return {
+      current: null,
+      trackEdit() {
+        const previous = desktopUpdate?.lastFailure();
+        return () => connection().state !== "connected" &&
+          (desktopUpdate?.offer()?.state === "installing" || desktopUpdate?.lastFailure() !== previous);
+      },
+    };
+  }
+  let embeddingRecovery = createEmbeddingRecovery();
   let generationRecovery: GenerationDraftRecovery = { current: null };
   let memoryBatchScopes = createMemoryBatchScopes();
   const observationPositions = new Map<string, ObservationPosition>();
@@ -194,6 +208,7 @@ export function Shell() {
     chatSendFiles.clear();
     pendingDrafts.clear();
     workspaceEditor = createWorkspaceEditor();
+    embeddingRecovery = createEmbeddingRecovery();
     generationRecovery = { current: null };
     memoryBatchScopes = createMemoryBatchScopes();
     identity = null;
@@ -427,6 +442,7 @@ export function Shell() {
   }
 
   const access: ShellAccess = {
+    runAppearanceCommand: (input) => appearance.run(input),
     rpc,
     generation: () => generation(),
     chatForeground: () => lifecycle() === "active" && webForeground() && !settingsOpen() && !phoneOverlay(),
@@ -584,10 +600,7 @@ export function Shell() {
               composerSettlements.get(target)?.update((value) => value + 1);
             };
             batch(() => {
-              chatComposers.set(target, {
-                text, files, revision: (previous?.revision ?? 0) + 1,
-                ...(current.workingDirectory ? { workingDirectory: current.workingDirectory } : {}),
-              });
+              chatComposers.set(target, { text, files, revision: (previous?.revision ?? 0) + 1 });
               chatComposers.set(key, { text: "", files: [], transferred: true, transferFiles });
               composerSettlements.get(key)?.update((value) => value + 1);
               composerSettlements.get(target)?.update((value) => value + 1);
@@ -609,7 +622,7 @@ export function Shell() {
     chatDrafts() { sendsRevision(); return sends.chatDrafts(); },
     newChatDraft(restore) {
       const current = chatComposers.get(composerKey(sends.composerId(null)));
-      return sends.newChatDraft(restore, !!(current?.text || current?.files.length || current?.workingDirectory));
+      return sends.newChatDraft(restore, !!(current?.text || current?.files.length || current?.firstTurn?.directory));
     },
     beginChatSend: sends.beginChatSend,
     chatSendPending(id) { sendsRevision(); return sends.chatSendPending(id); },
@@ -658,30 +671,11 @@ export function Shell() {
     for (const listener of [...eventListeners]) listener(event);
   };
 
-  const showPrefs = async (next: Prefs) => {
-    prefs.set(next);
-    const applied = await applyPrefs(next);
-    fontScaleSupported.set(applied.fontScale === "applied");
-  };
-
-  // An edit shows at once and is then stored; the next edit starts from it,
-  // not from what storage holds yet.
-  const keepPrefs = (stored: string) => {
-    void showPrefs(readPrefs(stored));
-    void persistPrefs(stored).then((saved) => prefsSaveFailed.set(!saved));
-  };
-
-  const changeAppearance = (axis: string, value: string) => {
-    const current = prefs();
-    if (!current) return;
-    const stored = PanelModel.setAppearance(current.stored, axis, value);
-    if (stored) keepPrefs(stored);
-  };
-
-  const resetAppearance = () => {
-    const current = prefs();
-    if (current) keepPrefs(PanelModel.resetAppearance(current.stored));
-  };
+  const appearance = appearanceController(NATIVE_DESKTOP, prefs, (next) => prefs.set(next),
+    (value) => prefsSaveFailed.set(value), (message) => notice.set(message), generation, chinese);
+  const keepPrefs = appearance.keep;
+  const changeAppearance = appearance.change;
+  const resetAppearance = () => changeAppearance();
 
   const themePicker = {
     scheme: () => prefs()?.appearance.scheme ?? "system" as const,
@@ -709,14 +703,6 @@ export function Shell() {
     }
     typingSpeedDraft.set(null);
   };
-
-  // A stored form that needed repair is written back, but the Panel shows
-  // either way: storage that refuses the write must not leave it blank.
-  void loadStored().then((stored) => {
-    const loaded = readPrefs(stored);
-    void showPrefs(loaded);
-    if (stored !== null && loaded.stored !== stored) keepPrefs(loaded.stored);
-  });
 
   let settingsGuard: SettingsNavigationGuard | undefined;
   const guardSettingsNavigation = (guard: SettingsNavigationGuard) => {
@@ -1112,7 +1098,7 @@ export function Shell() {
           />
           <If when={showWorkbenchSidebar()}>
             <ChatSidebar view={view} chinese={chinese} density={() => current().density}
-              navigate={openModule}
+              update={desktopUpdate} navigate={openModule}
               chat={() => chatSelected() ? chatSidebarContent() : null} currentLabel={currentSidebarLabel}
               openHub={() => access.navigateSection("extensions")} openSettings={() => setSettingsOpen(true)}
               toggleSettings={toggleSettings} settingsOpen={settingsOpen} theme={themePicker}
@@ -1136,6 +1122,7 @@ export function Shell() {
           </If>
           <If when={sidebarShown() && !wideWorkbench()}>
             <Sidebar
+              update={desktopUpdate}
               view={view}
               connection={connection}
               settingsOpen={settingsOpen}
@@ -1185,7 +1172,7 @@ export function Shell() {
                           appearance={() => prefs()?.appearance} diffViewMode={() => prefs()?.diffViewMode ?? "auto"}
                           workspaceWidth={() => prefs()?.workspaceWidth ?? null} changeWorkspaceWidth={changeWorkspaceWidth}
                           typingSpeed={typingSpeed} registerFilterFocus={moduleFilter}
-                          fontFactor={() => prefs()?.fontFactor ?? 1} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
+                          fontFactor={() => prefs()?.fontFactor ?? fontScale()} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
                           navigateAgent={platform.os === "web" && host.available() ? navigateWeb : undefined}
                           desktopChat={NATIVE_DESKTOP ? desktopChatControls : undefined}
                           chatAvailable={() => {
@@ -1218,7 +1205,12 @@ export function Shell() {
                 openSection={selectSettingsSection}
                 guardNavigation={guardSettingsNavigation}
                 prefs={current}
-                fontScaleSupported={fontScaleSupported}
+                fontScaleSupported={() => appearance.fonts().size !== "unsupported"}
+                fontFamilyStatus={() => {
+                  const value = appearance.fonts().family;
+                  return value === "inherited" ? "applied" : value;
+                }}
+                fontSizeStatus={() => appearance.fonts().size === "unsupported" ? "unsupported" : "applied"}
                 saveFailed={prefsSaveFailed}
                 onAppearance={changeAppearance}
                 resetAppearance={resetAppearance}
@@ -1243,6 +1235,7 @@ export function Shell() {
                 gatewaySdk={settingsSdk}
                 gatewayConnection={connection}
                 workspaceEditor={workspaceEditor}
+                embeddingRecovery={embeddingRecovery}
                 generationRecovery={generationRecovery}
                 gatewayGeneral={general}
                 onReconnect={reconnect}

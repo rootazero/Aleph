@@ -5,7 +5,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::phases::{PhaseGate, TurnPhase};
 use super::AgentHarness;
-use crate::context::budget::{pressure::estimate_tokens_aware, LoopDirective};
+use crate::context::budget::{
+    pressure::{estimate_tokens_aware, tool_schema_tokens},
+    LoopDirective,
+};
 use crate::context::compact::directive::{self, DirectiveOutcome};
 use crate::context::compact::rescue::{self, RescueCx, RescueHost};
 use crate::guardrails::SessionInputScreen;
@@ -385,27 +388,6 @@ fn may_stream_deltas(
     has_http_seam && !output_guarded
 }
 
-/// Estimate the token cost of the tool schema sent to the provider.
-///
-/// Mirrors the wire shape — name + description + JSON-serialized parameters —
-/// so the context-budget sensor accounts for the per-request overhead the tool
-/// definitions add on top of the conversation messages. Pure arithmetic
-/// scaffolding (R10): no reasoning, no decision.
-fn estimate_tool_schema_tokens(
-    tools: &[crate::tool_metadata::ToolDefinition],
-    ratio: f64,
-) -> usize {
-    use crate::memory::session_compactor::context_window::estimate_tokens;
-    tools
-        .iter()
-        .map(|t| {
-            estimate_tokens(&t.name, ratio)
-                + estimate_tokens(&t.description, ratio)
-                + estimate_tokens(&t.parameters.to_string(), ratio)
-        })
-        .sum()
-}
-
 /// Build a fresh `RequestPayload` borrowing the current message vec, system
 /// prompt, and tool schema. Extracted to a free function (was a stack-local
 /// closure capturing `&messages`) so the reactive-compaction rescue can take
@@ -499,7 +481,7 @@ fn promote_text_tool_calls(
 }
 
 /// The `ToolError` that closes call `call_id`, which will never run.
-fn unexecuted_tool_error(turn_id: TurnId, call_id: &str, reason: &str) -> SessionEvent {
+pub(super) fn unexecuted_tool_error(turn_id: TurnId, call_id: &str, reason: &str) -> SessionEvent {
     SessionEvent::ToolError {
         turn_id,
         call_id: call_id.to_owned(),
@@ -670,7 +652,7 @@ impl AgentHarness {
         let system_prompt = self.deps.system_prompt.as_deref().unwrap_or("");
         let budget_tool_tokens = if let Some(budget) = self.deps.context_budget.as_ref() {
             let ratio = budget.lock().await.token_estimate_ratio();
-            estimate_tool_schema_tokens(&metadata_tools, ratio)
+            tool_schema_tokens(&metadata_tools, ratio)
         } else {
             0
         };
@@ -1208,7 +1190,11 @@ impl AgentHarness {
                 productive: executed > 0,
                 ..verdict_metrics
             };
-            (Continue, metrics, TurnStep::cont(executed))
+            if crate::tools::directory_transition::ready() {
+                (Stop, metrics, TurnStep::done())
+            } else {
+                (Continue, metrics, TurnStep::cont(executed))
+            }
         };
 
         self.emit(|| crate::harness::trace::LoopTraceEvent::TurnCompleted {

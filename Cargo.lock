@@ -553,6 +553,7 @@ dependencies = [
  "reqwest 0.13.5",
  "serde",
  "serde_json",
+ "shared-ui-logic",
  "tempfile",
  "tokio",
  "tokio-native-tls",
@@ -774,6 +775,7 @@ dependencies = [
  "tracing-subscriber",
  "unicode-width",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -11156,10 +11158,12 @@ dependencies = [
  "aleph-protocol",
  "async-trait",
  "futures",
+ "notify",
  "proptest",
  "pulldown-cmark",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "unicode-width",
  "wasm-bindgen",

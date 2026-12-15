@@ -530,7 +530,10 @@ global**.
 - **request** — the Panel composer pill sends the tier *with* the first message
   (`chat.send`), so it governs the very turn it was armed for.
 - **session** — persisted to `identity_meta.custom["exec_tier"]` via
-  `sessions.patch` (the same carrier as `project_root`). `null` = follow global.
+  `sessions.patch`. Passing `null` follows the global setting.
+  工作目录有独立的选择和执行授权，见[会话目录](SESSION_SERVICE.md#session-directory)。
+  Directory selection and execution have separate checks described in
+  [Session directory](SESSION_SERVICE.md#session-directory).
   `sessions.patch` validates the value against `ExecTier::from_id`, exactly as
   `chat.send` does.
 - **global** — `[policies] exec_tier` in config, read live per turn (no restart).

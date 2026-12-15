@@ -24,6 +24,8 @@ use crate::credential::{ensure_credential_transport, DeviceCredential, VerifiedI
 use crate::error::{CliError, CliResult};
 use crate::tls;
 
+mod local_gateway;
+pub use local_gateway::LocalGatewayProof;
 mod panel_voice;
 mod requests;
 use requests::RequestState;
@@ -102,6 +104,7 @@ impl SocketWriter {
 
 /// The writer and request table are never repointed to a different socket.
 struct Socket {
+    peer: Option<std::net::SocketAddr>,
     write: Mutex<Option<SocketWriter>>,
     requests: Arc<RequestState>,
     retain_sent_requests: bool,
@@ -110,20 +113,22 @@ struct Socket {
 
 impl Socket {
     fn split(stream: WsStream) -> (Arc<Self>, SocketReader) {
+        let peer = stream.get_ref().get_ref().peer_addr().ok();
         let (write, read) = stream.split();
         (
-            Self::new(SocketWriter::WebSocket(write)),
+            Self::new(SocketWriter::WebSocket(write), peer),
             SocketReader::WebSocket(read),
         )
     }
 
-    fn new(write: SocketWriter) -> Arc<Self> {
+    fn new(write: SocketWriter, peer: Option<std::net::SocketAddr>) -> Arc<Self> {
         let retain_sent_requests = match &write {
             SocketWriter::WebSocket(_) => false,
             #[cfg(any(unix, windows))]
             SocketWriter::Local(_) => true,
         };
         Arc::new(Self {
+            peer,
             write: Mutex::new(Some(write)),
             requests: Arc::new(RequestState::new()),
             retain_sent_requests,
@@ -627,7 +632,7 @@ impl AlephClient {
         #[cfg(windows)]
         let (read, write) =
             tokio::io::split(local_ipc::windows::connect_for_pid(endpoint, expected_pid).await?);
-        let socket = Socket::new(SocketWriter::Local(write));
+        let socket = Socket::new(SocketWriter::Local(write), None);
         let live_events = hello.features.contains(&Feature::LiveEvents);
         let (grant_tx, chat_grant) = tokio::sync::oneshot::channel();
         let (client, events) = Self::with_socket(
