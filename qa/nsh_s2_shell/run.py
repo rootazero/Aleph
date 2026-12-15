@@ -1092,6 +1092,7 @@ verified = true'''), encoding='utf-8')
                     'chat_halt_prompt': halt_prompt if args.chat_halt else None,
                     'chat_approval_file': fixture_provider.APPROVAL_FILE if args.chat_approval else None,
                     'phone_alerts': args.phone_alerts,
+                    'approval_only': args.approval_only,
                     'chat_attachment': {'name': fixture_provider.ATTACHMENT_FILE, 'text': fixture_provider.ATTACHMENT_CONTENT,
                                         'image': fixture_provider.ATTACHMENT_IMAGE,
                                         'image_base64': fixture_provider.ATTACHMENT_IMAGE_BASE64,
@@ -1285,7 +1286,13 @@ verified = true'''), encoding='utf-8')
                 if desktop is not None and key is not None:
                     web_key = next(step['key'] for step in web_report['steps'] if step['name'] == 'layout_edited')
                     report['subject_matches_desktop'] = web_key.rsplit(':', 1)[1] == key.rsplit(':', 1)[1]
-                if args.legacy_credentials:
+                if args.approval_only:
+                    expected = 'phone_alerts_execution_approval' if args.phone_alerts else 'chat_execution_approval'
+                    steps = [step for step in web_report['steps'] if step['name'] == expected]
+                    require(len(steps) == 1 and steps[0]['width'] == (args.viewport_width or 390),
+                            'Missing approval receipt for the requested surface and viewport')
+                    print(f"PASS web: paired {expected} at {steps[0]['width']}px and verified workspace write", flush=True)
+                elif args.legacy_credentials:
                     print('PASS web: legacy ticket exchange, replay rejection, shared token removal and same-origin pairing', flush=True)
                 elif preview_behavior:
                     print('PASS web: legacy Behavior bookmark, navigation history and persisted reply delivery', flush=True)
@@ -1496,6 +1503,7 @@ def main():
     parser.add_argument('--chat-reasoning', action='store_true', help='verify first-turn and saved Chat reasoning depth')
     parser.add_argument('--chat-approval', action='store_true', help='verify an isolated execution approval and its file effect')
     parser.add_argument('--phone-alerts', action='store_true', help='resolve the isolated approval from Phone More → Alerts')
+    parser.add_argument('--approval-only', action='store_true', help='focus the paired Web run on approval and its isolated file effect')
     parser.add_argument('--settled-thoughts', action='store_true', help='verify persisted thought blocks and their scoped translation')
     parser.add_argument('--chat-attachments', action='store_true', help='verify the selected Chat files reach the Gateway and image provider')
     parser.add_argument('--conversation-exports', action='store_true', help='download the complete fixture session as HTML and Markdown')
@@ -1522,7 +1530,9 @@ def main():
         if not args.web_only or args.embedded_web or not args.viewport_width:
             parser.error('--overview-baseline requires --web-only, directory Web assets and --viewport-width')
         args.dashboard = args.scheduled_jobs = args.gateway_logs = True
-    args.chat_approval = args.chat_approval or args.phone_alerts
+    if args.approval_only and (not args.web_only or (args.phone_alerts and args.viewport_width == 1100)):
+        parser.error('--approval-only requires --web-only and a phone viewport for --phone-alerts')
+    args.chat_approval = args.chat_approval or args.phone_alerts or args.approval_only
     args.agent_files = args.agent_files or args.agent_file_edit or args.agent_file_create
     args.scheduled_job_toggle = args.scheduled_job_toggle or args.scheduled_job_action == 'run'
     args.scheduled_jobs = (args.scheduled_jobs or args.scheduled_job_toggle
