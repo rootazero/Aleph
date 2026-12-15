@@ -373,6 +373,17 @@ class ShellPolicyEvidenceTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 check_shell_policy(samples, listeners)
 
+    def test_unpublished_interaction_requires_a_specific_refusal(self):
+        from types import SimpleNamespace
+        import gateway_shell_interaction as gateway
+        model = SimpleNamespace(schema={}, bash_description="bash", tool_results=[])
+        for block in (None, {"is_error": True, "content": "unrelated error"},
+                      {"is_error": False, "content": "invalid protected Bash request"}):
+            with patch.object(gateway, "turn", return_value=("session", block)), \
+                    patch.object(gateway, "check_hidden_actions"):
+                with self.assertRaisesRegex(gateway.GatewayProbeError, "unpublished_terminal_not_refused"):
+                    asyncio.run(gateway.check_unbound_shell(None, model))
+
     def test_windows_dual_transport_probes_the_actual_binary(self):
         evidence = {"turns": [], "desktop_tcp_samples": [], "build": {"server_sha256": "a" * 64}}
         with patch.object(probe.sys, "platform", "win32"), patch(

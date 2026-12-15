@@ -116,6 +116,16 @@ async def check_hidden_actions(rpc, model, session):
     check_canary_absent(model)
 
 
+async def check_unbound_shell(rpc, model):
+    """Exercise only unbound native selectors and a command outside every adapter."""
+    session, _ = await turn(rpc, model)
+    await check_hidden_actions(rpc, model, session)
+    _, denied = await turn(rpc, model, {"interactive": True, "command": "aleph-unpublished-test-cli"}, session=session)
+    check_refusal(denied, "unpublished_terminal", "invalid protected Bash request")
+    check_canary_absent(model)
+    return ["github_login", "install", "unlock", "unpublished_terminal"]
+
+
 async def paired(rpc, **credential):
     reply = await rpc.call("connect", {"client_type": "panel", "device_id": DEVICE_ID,
                                        "device_name": "Shell Interaction QA", **credential})
