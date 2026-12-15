@@ -72,6 +72,11 @@ def schedule(epoch_ns, t_ns, rounds, mode):
                     params=dict(namespace=NS),
                 )
             )
+    if mode == "delay":
+        require(rounds == 4, "controlled length")
+        for s in result:
+            if s["id"] in (10000, 10003):
+                s["after"] = {10000: 10009, 10003: 10012}[s["id"]]
     return sorted(result, key=lambda x: x["plan"])
 
 
@@ -89,6 +94,10 @@ async def dispatch(sockets, slots, frames, events, clock=now):
     async def sender(i, ws):
         while (f := await queues[i].get()) is not None:
             k = f["id"]
+            if "after" in f:
+                async with asyncio.timeout(20):
+                    while "end" not in frames.get(f["after"], {}):
+                        await asyncio.sleep(0.001)
             pending.add(k)
             f["start"] = clock()
             async with asyncio.timeout(20):
