@@ -540,7 +540,7 @@ def run_case(path, variant, graph, seed, phase="check"):
     return sorted(rows, key=lambda row: row["elapsed_ns"])
 
 
-def experiment(output, samples=20):
+def experiment(output, samples=30):
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     with (
@@ -565,14 +565,17 @@ def experiment(output, samples=20):
                 eligible.append(variant)
 
         measured = {v: {g: [] for g in TIMED} for v in eligible}
-        for index in range(samples):
+        for index in range(-4, samples):
+            phase = "warmup" if index < 0 else "measure"
             offset = index % max(1, len(eligible))
             for graph in TIMED:
                 for variant in eligible[offset:] + eligible[:offset]:
-                    row = trial(variant, graph, SEED + index + 1, "measure")
+                    seed = SEED + index + (1 if index >= 0 else 0)
+                    row = trial(variant, graph, seed, phase)
                     if row["errors"]:
                         raise RuntimeError(f"Invalid measurement: {row}")
-                    measured[variant][graph].append(row)
+                    if phase == "measure":
+                        measured[variant][graph].append(row)
     summary = {}
     for variant, graphs in measured.items():
         summary[variant] = {}

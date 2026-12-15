@@ -107,7 +107,7 @@ class SchedulingTests(unittest.TestCase):
 
     def test_matched_trials_only_time_correct_adapters(self):
         output = self.root / "trials.jsonl"
-        variants.experiment(output, samples=2)
+        results = variants.experiment(output, samples=2)
         rows = [json.loads(line) for line in output.read_text().splitlines()]
         required = {
             "seed",
@@ -140,6 +140,18 @@ class SchedulingTests(unittest.TestCase):
                 pairs = [
                     r for r in timings if r["variant"] == name and r["graph"] == graph
                 ]
+                warm = [
+                    r
+                    for r in cases
+                    if r["phase"] == "warmup"
+                    and r["variant"] == name
+                    and r["graph"] == graph
+                ]
+                self.assertEqual(len(warm), 4)
+                self.assertTrue(
+                    {r["seed"] for r in warm}.isdisjoint(r["seed"] for r in pairs)
+                )
+                self.assertEqual(results["sqlite_models"][name][graph]["samples"], 2)
                 self.assertEqual(len(pairs), 2)
                 self.assertTrue(
                     all(r["elapsed_ns"] > 0 and not r["errors"] for r in pairs)
