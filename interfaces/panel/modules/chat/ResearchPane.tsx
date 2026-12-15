@@ -25,16 +25,21 @@ function progress(state: ResearchSnapshot["state"], t: Translate) {
   }[state];
 }
 
+function needsDraftPause(study: ResearchSnapshot) {
+  return study.state === "running" || study.state === "preparing";
+}
+
 export function ResearchPane(props: ResearchPaneProps) {
   const { sdk, sessionKey } = props;
   const t: Translate = (en, zh) => props.chinese() ? zh : en;
   const history = signal<ResearchSummary[]>([]);
   const snapshot = signal<ResearchSnapshot | null>(null);
   const loading = signal(false);
-  const updating = signal(false);
+  const updating = signal<ResearchAction["kind"] | null>(null);
   const error = signal("");
   const status = signal("");
-  const busy = () => loading() || updating();
+  const busy = () => loading() || updating() !== null;
+  const inputBusy = () => busy() && updating() !== "pause";
   let alive = true;
   let request = 0;
   let manual = false;
@@ -122,7 +127,7 @@ export function ResearchPane(props: ResearchPaneProps) {
     const { study_id, revision } = submitted;
     const sameRun = () => current() && selected !== null && selected.run_id === submitted.run_id &&
       acceptResearchUpdate(submitted, selected);
-    updating.set(true);
+    updating.set(action.kind);
     status.set("");
     error.set("");
     try {
@@ -150,9 +155,24 @@ export function ResearchPane(props: ResearchPaneProps) {
       }
       return false;
     } finally {
-      if (current()) updating.set(false);
+      if (current()) updating.set(null);
     }
   }
+
+  // A notification may already be refreshing the revision when typing starts.
+  const pendingEdit = signal<ResearchIdentity | null>(null);
+  function beginEdit() {
+    const item = snapshot();
+    if (item && needsDraftPause(item) && updating() !== "pause") pendingEdit.set(selected);
+  }
+  effect(() => {
+    const edit = pendingEdit();
+    if (!edit || busy()) return;
+    pendingEdit.set(null);
+    const item = snapshot();
+    if (!item || !selected || edit.run_id !== selected.run_id || !acceptResearchUpdate(edit, selected) || !needsDraftPause(item)) return;
+    void update({ kind: "pause" });
+  });
 
   return <View class="flex-1 min-h-0 min-w-0 p-3 gap-2">
     <View class="flex-row flex-wrap gap-1">
@@ -171,7 +191,7 @@ export function ResearchPane(props: ResearchPaneProps) {
           <PanelAction label={item().brief} disabled={busy()} onPress={() => open(item())} />
         }</Each>
       </Scroll>
-    }>{study => <Study study={study} t={t} busy={busy} update={update}
+    }>{study => <Study study={study} t={t} busy={busy} inputBusy={inputBusy} update={update} beginEdit={beginEdit}
       drafts={sdk.researchDrafts(sessionKey)?.fields ?? new Map()} />}</If>
   </View>;
 }
@@ -181,8 +201,15 @@ type StudyProps = {
   t: Translate;
   busy: () => boolean;
   update: (action: ResearchAction) => Promise<boolean>;
+  inputBusy: () => boolean;
+  beginEdit: () => void;
   drafts: Map<string, string>;
 };
+
+function draftBlocked(props: StudyProps) {
+  const item = props.study();
+  return props.busy() || needsDraftPause(item) || item.state === "pausing" || (item.budget.in_flight ?? 0) > 0;
+}
 
 function ResearchField(props: StudyProps & {
   field: string;
@@ -196,7 +223,7 @@ function ResearchField(props: StudyProps & {
   const key = JSON.stringify([props.study().study_id, props.field]);
   const draft = signal(props.drafts.get(key));
   const value = () => draft() ?? props.initial ?? "";
-  const disabled = () => props.busy() || !value().trim() || value().trim() === props.initial;
+  const disabled = () => draftBlocked(props) || !value().trim() || value().trim() === props.initial;
   const save = async () => {
     if (disabled()) return;
     const submitted = value();
@@ -208,7 +235,7 @@ function ResearchField(props: StudyProps & {
   };
   return <View class="gap-1">
     <PanelInput accessibilityLabel={props.label} placeholder={props.label} value={value()}
-      onChange={({ value }) => { draft.set(value); props.drafts.set(key, value); props.onDraftChange?.(); }}
+      onChange={({ value }) => { props.beginEdit(); draft.set(value); props.drafts.set(key, value); props.onDraftChange?.(); }}
       submitBehavior="submit" onSubmit={() => void save()} />
     <PanelAction disabled={disabled()} label={props.submit} onPress={() => void save()} />
     <If when={value() === props.initial}>{props.children}</If>
@@ -216,12 +243,14 @@ function ResearchField(props: StudyProps & {
 }
 
 function SourceScope(props: StudyProps) {
-  const { study, t, busy, update } = props;
+  const { study, t, inputBusy, update } = props;
   const local = signal<boolean | undefined>(undefined);
   const domains = signal<string | undefined>(undefined);
   const localOnly = () => local() ?? study().source_scope?.local_only ?? false;
   const allowed = () => domains() ?? study().source_scope?.domains.join(", ") ?? "";
+  const disabled = () => draftBlocked(props) || (local() === undefined && domains() === undefined);
   const save = async () => {
+    if (disabled()) return;
     if (await update({ kind: "set_scope", local_only: localOnly(), domains: allowed().split(/[,，\s]+/).filter(Boolean) })) {
       local.set(undefined);
       domains.set(undefined);
@@ -229,10 +258,10 @@ function SourceScope(props: StudyProps) {
   };
   return <View class={`${panelCard()} gap-2 p-3`}>
     <Text class="text-sm font-semibold text-foreground">{t("Source scope", "来源范围")}</Text>
-    <PanelCheck label={t("Local only", "仅本地")} checked={localOnly()} disabled={busy()} change={next => { local.set(next); }} />
-    <PanelInput accessibilityLabel={t("Allowed domains", "允许的域名")} value={allowed()} disabled={busy()}
-      placeholder={t("Allowed domains, separated by commas", "允许的域名，用逗号分隔")} onChange={({ value }) => domains.set(value)} />
-    <PanelAction label={t("Save source scope", "保存来源范围")} disabled={busy() || (local() === undefined && domains() === undefined)} onPress={() => void save()} />
+    <PanelCheck label={t("Local only", "仅本地")} checked={localOnly()} disabled={inputBusy()} change={next => { props.beginEdit(); local.set(next); }} />
+    <PanelInput accessibilityLabel={t("Allowed domains", "允许的域名")} value={allowed()} disabled={inputBusy()}
+      placeholder={t("Allowed domains, separated by commas", "允许的域名，用逗号分隔")} onChange={({ value }) => { props.beginEdit(); domains.set(value); }} />
+    <PanelAction label={t("Save source scope", "保存来源范围")} disabled={disabled()} onPress={() => void save()} />
   </View>;
 }
 
@@ -329,7 +358,7 @@ function Study(props: StudyProps) {
                 }</Each>
               </View>
             </If>
-            <PanelStatus message={t("Changing questions or sources pauses research for review.", "修改问题或来源后，研究会暂停，待复核后继续。")}/>
+            <PanelStatus message={t("Editing pauses research. Save your changes, then resume when ready.", "开始编辑时会暂停研究。保存修改后，可手动继续。")}/>
           </If>
           <Each of={study().questions} key={item => item.id}>{question =>
             <View class={card()}>

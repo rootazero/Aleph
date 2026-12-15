@@ -19,7 +19,7 @@ export type ResearchSnapshot = Omit<ResearchSummary, "generation"> & {
     kind: "direct" | "inference" | "disputed" | "insufficient" }[];
   decisions: { id: string; kind: "query" | "experiment"; detail: string; destination: string; status: "pending" | "approved" | "denied" }[];
   reports: { id: string; title: string; content: string; private: boolean; stale: boolean }[];
-  budget: { queries: number; fetches: number; experiments: number };
+  budget: { queries: number; fetches: number; experiments: number; in_flight?: number };
 };
 
 export type ResearchAction =
