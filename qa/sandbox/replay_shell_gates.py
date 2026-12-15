@@ -1,4 +1,4 @@
-"""Replay the checked-out Linux Shell gate against libtest logs and negative controls."""
+"""Replay the checked-out Shell gates against libtest logs and negative controls."""
 
 import argparse
 from pathlib import Path
@@ -32,6 +32,15 @@ def gates():
         for name in output['desktop-shell.log']:
             if not any(pattern in name for pattern in filters):
                 raise ValueError(f'Desktop CI filters exclude {name}')
+    output['mac_core.log'] = [
+        'gateway::desktop_capability::provider::tests::shell_operator_cold_management_never_launches_or_survives_a_provider_transition',
+        'gateway::desktop_capability::shell_auth::tests::native_handoff_never_starts_a_cold_helper',
+    ]
+    output['mac_desktop.log'] = [
+        'shell_auth::identity::macos::keys::authentication::tests::macos_cancellation_invalidates_the_active_authentication_context',
+        'shell_auth::enrollment::wire::tests::macos_enrollment_keeps_isolation_after_core_cancels_until_host_returns',
+        'shell_auth::enrollment::wire::tests::management_connection_rejects_enrollment_hidden_in_alternatives',
+    ]
     output['bins.log'] = [
         'commands::start::capability_init::tests::actual_startup_and_raw_registration_share_the_factory_arc',
         'commands::start::tests::disabled_startup_does_not_construct_diagnostic_control',
@@ -89,6 +98,8 @@ def replay(function, names, log):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--mac-core', type=Path)
+    parser.add_argument('--mac-desktop', type=Path)
     parser.add_argument('--core', type=Path)
     parser.add_argument('--slot', type=Path)
     parser.add_argument('--client', type=Path)
@@ -100,7 +111,8 @@ if __name__ == '__main__':
     if not any(vars(options).values()):
         parser.error('supply at least one log')
     function, groups = gates()
-    for group, filename in [('core', 'core.log'), ('slot', 'slot.log'), ('client', 'client.log'),
+    for group, filename in [('mac_core', 'mac_core.log'), ('mac_desktop', 'mac_desktop.log'),
+                            ('core', 'core.log'), ('slot', 'slot.log'), ('client', 'client.log'),
                             ('desktop', 'desktop-shell.log'),
                             ('ipc', 'shell-ipc.log'), ('nsh', 'nsh.log'), ('bins', 'bins.log')]:
         if path := getattr(options, group):
