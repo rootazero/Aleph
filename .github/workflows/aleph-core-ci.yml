@@ -321,10 +321,16 @@ jobs:
             gateway::execution_engine::tests::guest_slash_command_for_a_dangerous_tool_never_reaches_the_registry \
             builtin_tools::process_registry::tests::shell_policy_split_tail \
             builtin_tools::process_registry::tests::shell_policy_slow_reader \
+            builtin_tools::process_registry::tests::shell_policy_read_waits_for_output_or_exit_without_consuming_it \
             builtin_tools::process_registry::tests::shell_policy_cancel_during_drain
           do
             grep -Fxq "test $name ... ok" "$RUNNER_TEMP/core.log" || { echo "Missing Shell pass $name" >&2; exit 1; }
           done
+
+      - name: Require Windows sandbox working-directory regression
+        if: runner.os == 'Windows'
+        shell: bash
+        run: grep -Fx 'test utils::shell::tests::shell_policy_windows_uses_process_cwd_when_provider_location_drifted ... ok' "$RUNNER_TEMP/core.log"
 
       - name: Verify Shell consent and fixed-input provider contracts
         if: runner.os == 'Linux'

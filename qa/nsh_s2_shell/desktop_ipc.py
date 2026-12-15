@@ -13,10 +13,10 @@ import time
 
 
 @contextmanager
-def desktop_stream(endpoint):
+def desktop_stream(endpoint, *, child=None, expected=None):
     if sys.platform == 'win32':
         from nsh_desktop_ipc_windows import pipe_connection
-        with pipe_connection(str(endpoint), timeout=8) as (stream, read, _):
+        with pipe_connection(str(endpoint), timeout=8, child=child, expected=expected) as (stream, read, _):
             yield stream, read
         return
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
@@ -43,9 +43,9 @@ def read_packet(read, method, limit=1_048_576):
 
 
 @contextmanager
-def desktop_rpc(endpoint, *, name='session-restart-qa', observe_event=None):
+def desktop_rpc(endpoint, *, name='session-restart-qa', observe_event=None, child=None, expected=None):
     # Framed JSON-RPC, the same local transport as the Shell.
-    with desktop_stream(endpoint) as (stream, read):
+    with desktop_stream(endpoint, child=child, expected=expected) as (stream, read):
         request_id = 0
 
         def read_frame(method):

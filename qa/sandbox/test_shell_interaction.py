@@ -66,6 +66,32 @@ class ShellMeasurementTests(unittest.TestCase):
                     job.send(receipt)
                 self.assertEqual(done.exception.value, {'completion_ms': 3, 'stderr_present': True})
 
+    def test_windows_stream_counts_only_exact_drive_error_and_checks_both_cursors(self):
+        from windows_shell_wait import stream_job, DRIVE_ERRORS
+        work = Workload('short', 'qa-unit', 'powershell')
+        warning = DRIVE_ERRORS[0]
+        for extra in ('', 'other error\n'):
+            job = stream_job(work)
+            next(job)
+            job.send(ToolReceipt(tool_output(json.dumps({'process_id': 7, 'status': 'starting'})), 0, 1))
+            output = read_output('a', work.first)
+            row = json.loads(output['stdout'])
+            row['stderr']['text'] = warning + extra
+            receipt = ToolReceipt(tool_output(json.dumps(row)), 2, 3)
+            with self.assertRaises(MeasurementError):
+                probe.read_result(receipt, 'strict', 7)
+            if extra:
+                with self.assertRaises(MeasurementError):
+                    job.send(receipt)
+                continue
+            job.send(receipt)
+            job.send(ToolReceipt(tool_output() | {'stderr': warning}, 4, 5))
+            args, _ = job.send(ToolReceipt(tool_output(work.first + work.second) | {'stderr': warning}, 6, 7))
+            self.assertEqual(args['cursor'], 'a')
+            with self.assertRaises(StopIteration) as done:
+                job.send(ToolReceipt(read_output('b', work.second, status='done'), 8, 9))
+            self.assertEqual(done.exception.value['drive_diagnostics'], ['read', 'release', 'wait'])
+
     def test_input_samples_alternate_pairs_and_keep_partial_failure(self):
         from shell_interaction import measure_inputs
         seen = []
@@ -326,10 +352,29 @@ class ShellPolicyEvidenceTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 check_shell_policy(samples, listeners)
 
-    def test_unavailable_windows_desktop_cannot_pass_as_dual_transport(self):
-        with patch.object(probe.sys, "platform", "win32"):
-            with self.assertRaisesRegex(probe.MeasurementError, "desktop_ipc_unavailable"):
-                asyncio.run(probe.capture_policy(None, {"turns": [], "desktop_tcp_samples": []}))
+    def test_windows_dual_transport_probes_the_actual_binary(self):
+        evidence = {"turns": [], "desktop_tcp_samples": [], "build": {"server_sha256": "a" * 64}}
+        with patch.object(probe.sys, "platform", "win32"), patch(
+            "nsh_desktop_ipc_smoke.shell_policy_desktop", side_effect=RuntimeError("desktop_startup_failed")
+        ) as start:
+            with self.assertRaisesRegex(RuntimeError, "desktop_startup_failed"):
+                asyncio.run(probe.capture_policy(Path("server.exe"), evidence))
+            start.assert_called_once()
+        self.assertEqual(evidence["turns"], [])
+
+    def test_desktop_refusal_differs_from_an_unrelated_startup_error(self):
+        from nsh_desktop_ipc_smoke import shell_policy_desktop
+        for diagnostic, reason in ((b'Error: "Desktop IPC is unavailable on this platform"',
+                                    'desktop_ipc_unavailable'), (b'other error', 'desktop_startup_failed')):
+            with patch('nsh_desktop_ipc_smoke.subprocess.Popen') as launch:
+                def exit_early(*args, **kwargs):
+                    kwargs['stderr'].write(diagnostic)
+                    return launch.return_value
+                launch.side_effect = exit_early
+                launch.return_value.__enter__.return_value.poll.return_value = 1
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    with shell_policy_desktop(Path('test'), Path('.'), Path('config'), {}, expected='x'):
+                        self.fail('unavailable binary must not yield a client')
 
     def test_listener_count_uses_the_owned_child(self):
         from nsh_desktop_ipc_smoke import desktop_network_listeners

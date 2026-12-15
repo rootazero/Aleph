@@ -1,13 +1,54 @@
-"""Windows-only diagnostic for start-to-wait latency, separate from the strict streaming benchmark."""
+"""Windows start-to-wait or streaming diagnostics, separate from the strict benchmark."""
 import argparse
 import asyncio
+import json
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from pathlib import Path
 import sys
-import tempfile
 
 import shell_interaction as qa
+
+
+STREAM_RETRY_MS = 1200
+DRIVE_ERRORS = (
+    "尝试对 'FileSystem' 提供程序执行 InitializeDefaultDrives 操作失败。\n",
+    "Attempting to perform the InitializeDefaultDrives operation on the 'FileSystem' provider failed.\n",
+)
+# Both builds must release the same marker even if PowerShell cannot enumerate parent directories.
+WORKSPACE = ("if ($PWD.ProviderPath -cne [Environment]::CurrentDirectory) { "
+             "$null=New-PSDrive -Name QA -PSProvider FileSystem -Root ([Environment]::CurrentDirectory) "
+             "-ErrorAction Stop; Set-Location -LiteralPath 'QA:/' -ErrorAction Stop }; ")
+
+
+def stream_job(work):
+    job = qa.measure_job(work)
+    request, retry = next(job)
+    diagnostics = []
+    while True:
+        if 'cmd' in request:
+            request = request | {'cmd': WORKSPACE + request['cmd']}
+        receipt = yield request, retry
+        action = request.get('process_action', 'start' if request.get('background') else 'release')
+        output = receipt.output
+        if action == 'read':
+            view = qa.tool_object(receipt, 'read')
+            stream = view.get('stderr')
+            if isinstance(stream, dict) and is_drive_error(stream.get('text')):
+                diagnostics.append(action)
+                stream['text'] = ''
+                output = output | {'stdout': json.dumps(view)}
+        elif action in ('release', 'wait') and isinstance(output, dict) and is_drive_error(output.get('stderr')):
+            diagnostics.append(action)
+            output = output | {'stderr': ''}
+        try:
+            request, retry = job.send(replace(receipt, output=output))
+        except StopIteration as done:
+            return done.value | {'drive_diagnostics': diagnostics}
+
+
+def is_drive_error(text):
+    return isinstance(text, str) and text.replace('\r\n', '\n') in DRIVE_ERRORS
 
 
 def wait_job(work):
@@ -34,8 +75,19 @@ async def capture(args, result):
         for side in ('base', 'candidate'):
             server = getattr(args, side).resolve(strict=True)
             item = result[side] = {'samples': [], **qa.build_evidence(server)}
-            home = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='shell-wait-'))).resolve()
-            gateways[side] = await stack.enter_async_context(qa.running_gateway(server, home, False, item))
+            home = Path(stack.enter_context(qa.fixture_directory(prefix='shell-wait-'))).resolve()
+            gateways[side] = await stack.enter_async_context(qa.running_gateway(server, home, args.streaming, item))
+        if args.streaming:
+            for side, work in qa.paired_order(30, 5, True):
+                work = replace(work, retry_interval_s=STREAM_RETRY_MS / 1000)
+                result['order'].append([side, work.token])
+                await qa.measure_turn(*gateways[side], work, 5, result[side], job=stream_job)
+            for side in gateways:
+                item = result[side]
+                item['distributions'] = qa.distributions(item['samples'])
+                if any(d['count'] != 30 for group in item['distributions'].values() for d in group.values()):
+                    raise qa.MeasurementError('incomplete_pair')
+            return
         for index in range(35):
             work = qa.Workload('short', f'shell-qa-{index:04d}-short', 'powershell', True)
             for side in qa.pair_sides(index, 5):
@@ -53,10 +105,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ('base', 'candidate', 'out'):
         parser.add_argument('--' + key, type=Path, required=True)
+    parser.add_argument('--streaming', action='store_true', help='Measure cursor reads and cancellation with drive diagnostics counted separately')
     args = parser.parse_args()
     if sys.platform != 'win32' or args.out.exists():
         parser.error('requires Windows and a new output file')
     result = {'status': 'failed', 'order': [], 'warmups': 5, 'count': 30}
+    if args.streaming:
+        result.update(mode='windows_stream_diagnostic', retry_interval_ms=STREAM_RETRY_MS, strict=False)
     try:
         asyncio.run(capture(args, result))
         result['status'] = 'complete'

@@ -59,6 +59,7 @@ class Workload:
     token: str
     shell: str
     whole_output: bool = False
+    retry_interval_s: float = RETRY_INTERVAL_S
 
     @property
     def prompt(self):
@@ -265,7 +266,7 @@ class BaselineModel(Model):
         self.sequence += 1
         tool_id = f"toolu_{self.workload.token}_{self.sequence}"
         if retry:
-            await asyncio.sleep(RETRY_INTERVAL_S)
+            await asyncio.sleep(self.workload.retry_interval_s)
         self.pending = tool_id, time.monotonic_ns(), arguments
         return bash_tool_use(request, tool_id, arguments)
 
@@ -581,9 +582,6 @@ def baseline(args):
 
 
 async def capture_policy(server, evidence, *, gateway_only=False):
-    if sys.platform == 'win32' and not gateway_only:
-        # Mirrors shared/client/src/local_ipc.rs::AVAILABLE.
-        raise MeasurementError('desktop_ipc_unavailable')
     from gateway_shell_interaction import GitDialogueModel, connect_socket, paired, start_gateway
     from nsh_desktop_ipc_smoke import desktop_network_listeners, shell_policy_desktop
     from nsh_panel_gateway import (SHELL_ORIGINS, SHELL_TIERS, check_shell_policy,
@@ -602,7 +600,8 @@ async def capture_policy(server, evidence, *, gateway_only=False):
                 with config.open("a", encoding="utf-8") as file:
                     file.write(shell_policy_config(deny))
                 if origin == "desktop_ipc":
-                    rpc, child = stack.enter_context(shell_policy_desktop(server, root, config, env))
+                    rpc, child = stack.enter_context(shell_policy_desktop(
+                        server, root, config, env, expected=evidence["build"]["server_sha256"]))
 
                     async def call(method, params):
                         return await asyncio.to_thread(rpc, method, params)
