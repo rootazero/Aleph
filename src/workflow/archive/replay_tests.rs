@@ -93,6 +93,71 @@ async fn archive_recovery_retries_storage_without_repeating_dispatch() {
 }
 
 #[tokio::test]
+async fn archive_legacy_prefix_cannot_mix_or_resurrect_after_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let raw = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    let db = Connection::open_in_memory().unwrap();
+    store::migrate(&db).unwrap();
+    ArchiveTarget::admit(&db, "run", "root", "owner", true).unwrap();
+    let dispatch = uuid::Uuid::new_v4().to_string();
+    bind_dispatch(&db, "run", "step", 1, &dispatch).unwrap();
+    store::register(&db, "root", Some(&dispatch), None, "child", "turn").unwrap();
+    let info = store::lineage(&db, "child").unwrap().unwrap();
+    let chunk = |part| {
+        let content = json!({"run":info.run,"step":info.step,"attempt":info.attempt,
+            "dispatch":info.dispatch,"parent":info.parent,"child":info.child,"seq":12,
+            "kind":"reply","part":part,"last":part>=2,"body":"old"});
+        let mut row = RawMemory::new(
+            content.to_string(),
+            RawMemorySource::Delegation {
+                child_agent_id: "child".into(),
+            },
+        )
+        .with_agent(&info.write_id)
+        .with_session(&info.root);
+        row.id = info.chunk_id(12, part);
+        row
+    };
+    let chunks: Vec<_> = (0..3).map(&chunk).collect();
+    for row in &chunks[..2] {
+        raw.insert_raw_memory(row).await.unwrap();
+    }
+    assert!(raw.insert_workflow_event(chunks.clone()).await.is_err());
+    let mut changed = chunks.clone();
+    changed[0].content = "different filter".into();
+    assert!(raw.insert_workflow_event(changed).await.is_err());
+    assert!(!raw.workflow_event_recorded(&chunks[0].id).await.unwrap());
+    assert!(raw.raw_owner(&chunks[2].id).await.unwrap().is_none());
+    raw.insert_raw_memory(&chunks[2]).await.unwrap();
+    raw.insert_raw_memory(&chunk(3)).await.unwrap();
+    assert!(raw.insert_workflow_event(chunks.clone()).await.is_err());
+    assert!(!raw.workflow_event_recorded(&chunks[0].id).await.unwrap());
+    assert!(raw.remove_raw(&chunks[1].id, "owner").await.unwrap());
+    assert!(raw.workflow_event_recorded(&chunks[0].id).await.unwrap());
+    raw.insert_workflow_event(chunks).await.unwrap();
+    assert!(raw
+        .get_raw_ids_by_session("owner", "root", 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(!raw.workflow_deleted(&info.generation).await.unwrap());
+}
+
+struct RewriteOnRetry;
+
+#[async_trait::async_trait]
+impl crate::memory::extensions::MemoryExtension for RewriteOnRetry {
+    fn name(&self) -> &str {
+        "test.rewrite"
+    }
+
+    async fn on_capture(&self, _: &CaptureCtx, raw: &mut RawMemory) -> Result<CaptureDecision> {
+        raw.content = "changed".repeat(CHUNK_BYTES);
+        Ok(CaptureDecision::Allow)
+    }
+}
+
+#[tokio::test]
 async fn archive_replays_persisted_visible_events_only() {
     let dir = tempfile::tempdir().unwrap();
     let raw = Arc::new(MarkdownSessionStore::new(dir.path()).await.unwrap());
@@ -154,6 +219,12 @@ async fn archive_replays_persisted_visible_events_only() {
         .await
         .unwrap();
     let mut rows = raw.get_raws_by_ids("owner@project", &ids).await.unwrap();
+    let result_ids: Vec<_> = rows
+        .iter()
+        .filter(|row| serde_json::from_str::<Value>(&row.content).unwrap()["kind"] == "result")
+        .map(|row| row.id.clone())
+        .collect();
+    assert!(result_ids.len() > 2);
     let mut records: Vec<Value> = rows
         .drain(..)
         .map(|row| {
@@ -183,7 +254,8 @@ async fn archive_replays_persisted_visible_events_only() {
         .await
         .unwrap()
         .is_empty());
-    // Replay all rows after an interrupted checkpoint, including the long result.
+    // A changed capture filter must never append a new tail after a lost checkpoint.
+    archive.registry.register(Arc::new(RewriteOnRetry)).unwrap();
     db.lock()
         .await
         .execute("UPDATE workflow_archive_children SET next_seq=0", [])
@@ -196,6 +268,7 @@ async fn archive_replays_persisted_visible_events_only() {
             .len(),
         ids.len()
     );
+    assert!(archive.registry.unregister("test.rewrite"));
     let identity = crate::approval::CallIdentity {
         turn_id: turn,
         call_id: "nested".into(),
@@ -232,25 +305,55 @@ async fn archive_replays_persisted_visible_events_only() {
     let row: Value = serde_json::from_str(&nested[0].content).unwrap();
     assert_eq!(row["parent"], child.to_key_string());
     assert_eq!(row["body"], "nested");
-    assert!(raw.remove_raw(&ids[0], "owner@project").await.unwrap());
+    assert!(!raw.remove_raw(&result_ids[1], "reviewer").await.unwrap());
+    assert!(raw
+        .remove_raw(&result_ids[1], "owner@project")
+        .await
+        .unwrap());
     assert_eq!(
         run_state(&*db.lock().await, "run").unwrap(),
-        ArchiveState::Deleted
+        ArchiveState::Saved
     );
     db.lock()
         .await
         .execute("UPDATE workflow_archive_children SET next_seq=0", [])
         .unwrap();
-    assert_eq!(archive.flush(&child).await.unwrap(), ArchiveState::Deleted);
-    let reopened = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    service
+        .emit_event(
+            &child,
+            SessionEvent::AssistantMessage {
+                turn_id: turn,
+                content: message("after deletion"),
+                at: 8,
+                usage: None,
+                model: None,
+                model_provider: None,
+                model_generation: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(archive.flush(&child).await.unwrap(), ArchiveState::Saved);
     assert_eq!(
-        reopened
-            .get_raw_ids_by_session("owner@project", "root", 100)
-            .await
-            .unwrap()
-            .len(),
-        after_nested.len() - 1
+        archive.flush(&grandchild).await.unwrap(),
+        ArchiveState::Saved
     );
+    let reopened = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    let remaining = reopened
+        .get_raw_ids_by_session("owner@project", "root", 100)
+        .await
+        .unwrap();
+    assert_eq!(remaining.len(), after_nested.len() - result_ids.len() + 1);
+    for id in &after_nested {
+        assert_eq!(remaining.contains(id), !result_ids.contains(id));
+    }
+    let saved = reopened
+        .get_raws_by_ids("owner@project", &remaining)
+        .await
+        .unwrap();
+    assert!(saved
+        .iter()
+        .any(|row| row.content.contains("after deletion")));
     let other_id = uuid::Uuid::new_v4().to_string();
     ArchiveTarget::admit(
         &*db.lock().await,

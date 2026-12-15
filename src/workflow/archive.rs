@@ -307,6 +307,14 @@ impl WorkflowArchive {
             if record.seq < next {
                 continue;
             }
+            // A lost checkpoint must not send saved or erased text to capture hooks again.
+            if raw
+                .workflow_event_recorded(&info.chunk_id(record.seq, 0))
+                .await?
+            {
+                next = record.seq + 1;
+                continue;
+            }
             if let Some((kind, body)) = project(&record.event, info)? {
                 let state = self
                     .save(&raw, info, child.agent_id(), record.seq, kind, body)
@@ -365,6 +373,7 @@ impl WorkflowArchive {
             }
             // Only the filtered body crosses the extension boundary. Rebuild the
             // record to keep the pinned identity, scope and stable IDs immutable.
+            let mut rows = Vec::new();
             let mut chunks = parts(&raw.content).enumerate().peekable();
             while let Some((part, body)) = chunks.next() {
                 if !enabled().await {
@@ -377,7 +386,13 @@ impl WorkflowArchive {
                     .with_agent(&info.write_id)
                     .with_session(&info.root);
                 row.id = info.chunk_id(seq, part);
-                writer.insert_raw_memory_or_ignore(&row).await?;
+                rows.push(row);
+            }
+            if !rows.is_empty() {
+                if !enabled().await {
+                    return Ok(ArchiveState::Disabled);
+                }
+                writer.insert_workflow_event(rows).await?;
             }
             Ok(ArchiveState::Saved)
         };

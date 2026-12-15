@@ -348,6 +348,18 @@ pub trait RawMemoryStore: Send + Sync {
         ))
     }
 
+    /// A committed event or its tombstone suppresses replay before capture hooks.
+    /// The event key is the stable ID of its first chunk.
+    async fn workflow_event_recorded(&self, _event: &str) -> Result<bool, AlephError> {
+        Err(AlephError::other("workflow event lookup unavailable"))
+    }
+
+    /// Publish all filtered chunks in order, or none. First complete writer wins.
+    /// Implementations must fence both run and event deletion in this transaction.
+    async fn insert_workflow_event(&self, _chunks: Vec<RawMemory>) -> Result<(), AlephError> {
+        Err(AlephError::other("atomic workflow archive unavailable"))
+    }
+
     /// Insert a raw memory record.
     async fn insert_raw_memory(&self, raw: &RawMemory) -> Result<(), AlephError>;
 
