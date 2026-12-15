@@ -67,18 +67,57 @@ struct Offloads {
     incomplete: bool,
 }
 
+// A literal prefix (for example in file_read of Rust source) is not a
+// reference. Recognize only complete markers for this invocation's blobs.
+fn is_call_marker(fragment: &str, call_id: &str, tool: &str) -> bool {
+    use crate::tools::result_store::blob_file_name;
+    let Some((path, details)) = fragment
+        .split_once(")]")
+        .and_then(|(marker, _)| marker.rsplit_once(" ("))
+    else {
+        return false;
+    };
+    let Some((tokens, name)) = details.split_once(" tokens, ") else {
+        return false;
+    };
+    tokens.parse::<usize>().is_ok()
+        && offload_step(tool, name).is_some()
+        && path
+            .rsplit_once(['/', '\\'])
+            .is_some_and(|(_, file)| file == blob_file_name(call_id, name))
+}
+
+fn offload_step(tool: &str, name: &str) -> Option<usize> {
+    if name == tool {
+        return Some(0);
+    }
+    if tool != "browser_exec" {
+        return None;
+    }
+    let step = name
+        .strip_prefix("browser_exec-step-")?
+        .parse::<usize>()
+        .ok()?;
+    (step != 0 && name == format!("browser_exec-step-{step}")).then_some(step)
+}
+
 impl Offloads {
     fn verified_bodies(
         self,
         store: &ToolResultStore,
         call_id: &str,
+        tool: &str,
         body: &str,
     ) -> std::io::Result<Vec<(String, String)>> {
         use crate::tools::result_store::PERSISTED_REF_PREFIX;
         use std::io::ErrorKind::InvalidData;
         // No path from tool output is ever opened. Require a one-to-one match
         // with exact markers minted by this invocation, even in nested JSON.
-        if self.incomplete || body.matches(PERSISTED_REF_PREFIX).count() != self.by_step.len() {
+        let markers = body
+            .split(PERSISTED_REF_PREFIX)
+            .skip(1)
+            .filter(|fragment| is_call_marker(fragment, call_id, tool));
+        if self.incomplete || markers.count() != self.by_step.len() {
             return Err(InvalidData.into());
         }
         let mut remaining = body;
@@ -116,25 +155,19 @@ pub(crate) fn record_call_blob(
     marker: &str,
 ) {
     let _ = RESULT_CAPTURE.try_with(|frame| {
-        if frame.body.borrow().is_some() || frame.call_id != call_id {
+        if frame.body.borrow().is_some() {
             return;
         }
-        let step = if frame.tool == tool {
-            0
-        } else if frame.tool == "browser_exec" {
-            let Some(step) = tool
-                .strip_prefix("browser_exec-step-")
-                .and_then(|n| n.parse::<usize>().ok())
-            else {
-                return;
-            };
-            if step == 0 || tool != format!("browser_exec-step-{step}") {
-                return;
+        let Some(step) = offload_step(&frame.tool, tool) else {
+            if frame.tool == "browser_exec" && tool.starts_with("browser_exec-step-") {
+                missing_offload();
             }
-            step
-        } else {
             return;
         };
+        if frame.call_id != call_id {
+            missing_offload();
+            return;
+        }
         let witness = BlobWitness {
             tool: tool.into(),
             marker: marker.into(),
@@ -227,7 +260,7 @@ pub(crate) async fn with_result_source(
                 match tokio::task::spawn_blocking(move || {
                     let offloads =
                         std::mem::take(&mut *offloads.lock().unwrap_or_else(|e| e.into_inner()));
-                    let linked = offloads.verified_bodies(&store, &call_id, &body)?;
+                    let linked = offloads.verified_bodies(&store, &call_id, &tool, &body)?;
                     store.archive_result(&call_id, &tool, &body, &linked)
                 })
                 .await
@@ -1395,6 +1428,59 @@ fn char_byte_offset(text: &str, n: usize) -> usize {
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
+
+    #[tokio::test]
+    async fn raw_archive_roundtrip_literal_marker_prefix_with_and_without_offload() {
+        use crate::sync_primitives::Arc;
+        use crate::tools::result_store::PERSISTED_REF_PREFIX;
+        let (_guard, base) = crate::utils::scratch::scratch_root();
+        let store = ToolResultStore::for_session(
+            &Arc::new(ToolResultStore::with_dir_for_tests(base)),
+            "session",
+        );
+        let code = format!(
+            "44\tpub(crate) const PERSISTED_REF_PREFIX: &str = \"{PERSISTED_REF_PREFIX}\";\n\
+             45\t// 中文例子🙂 {}\n46\t{PERSISTED_REF_PREFIX}malformed\n",
+            store.marker_for("other", "file_read", 42),
+        );
+        for tool in ["file_read", "web_fetch"] {
+            let value = serde_json::json!({"content": code, "title":"示例"});
+            let (result, _) =
+                with_result_source(Some(store.clone()), "session", "call", tool, async {
+                    let mut original = value.clone();
+                    if tool == "web_fetch" {
+                        let marker = store.persist("call", tool, "整页🙂").unwrap();
+                        original["content"] = format!("{code}{marker}\n").into();
+                    }
+                    capture_scoped_source("call", tool, &original);
+                    (
+                        Ok(ToolOutput {
+                            value: original,
+                            metadata: Default::default(),
+                        }),
+                        None,
+                    )
+                })
+                .await;
+            let output = result.unwrap();
+            let Some(ToolResultSource::Archived(reference)) = output.metadata.source else {
+                panic!("literal prefix must not invalidate {tool}")
+            };
+            assert_eq!(
+                store.read_raw(&reference).unwrap(),
+                output.value.to_string()
+            );
+            if tool == "web_fetch" {
+                assert_eq!(output.metadata.linked_sources.len(), 1);
+                assert_eq!(
+                    store.read_raw(&output.metadata.linked_sources[0]).unwrap(),
+                    "整页🙂"
+                );
+            } else {
+                assert!(output.metadata.linked_sources.is_empty());
+            }
+        }
+    }
 
     #[tokio::test]
     async fn raw_archive_roundtrip_rejects_missing_and_replaced_markers_and_clears_all_sources() {
