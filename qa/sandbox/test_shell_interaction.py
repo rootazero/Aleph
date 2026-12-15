@@ -92,6 +92,27 @@ class ShellMeasurementTests(unittest.TestCase):
                 job.send(ToolReceipt(read_output('b', work.second, status='done'), 8, 9))
             self.assertEqual(done.exception.value['drive_diagnostics'], ['read', 'release', 'wait'])
 
+    def test_windows_wait_comparison_uses_bounded_reads_only_before_release(self):
+        from windows_shell_wait import stream_job
+        work = Workload('short', 'qa-unit', 'powershell')
+        for window in (None, 3500):
+            job = stream_job(work, read_ms=window)
+            start, _ = next(job)
+            self.assertNotIn('yield_ms', start)
+            ack = tool_output(json.dumps({'process_id': 7, 'status': 'starting'}))
+            first, _ = job.send(ToolReceipt(ack, 0, 1))
+            self.assertEqual(first.get('yield_ms'), window)
+            second, retry = job.send(ToolReceipt(read_output('a'), 2, 3))
+            self.assertEqual(second.get('yield_ms'), window)
+            self.assertTrue(retry)
+            self.assertEqual(second['cursor'], 'a')
+            release, _ = job.send(ToolReceipt(read_output('b', work.first), 4, 5))
+            self.assertNotIn('yield_ms', release)
+            job.send(ToolReceipt(tool_output(), 6, 7))
+            final, _ = job.send(ToolReceipt(tool_output(work.first + work.second), 8, 9))
+            self.assertNotIn('yield_ms', final)
+            self.assertEqual(final['cursor'], 'b')
+
     def test_input_samples_alternate_pairs_and_keep_partial_failure(self):
         from shell_interaction import measure_inputs
         seen = []
