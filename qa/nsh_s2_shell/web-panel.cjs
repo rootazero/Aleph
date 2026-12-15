@@ -2638,7 +2638,7 @@ async function verifyProjectMemory(page, frames, step, shot) {
   step('project_memory', { narrowWidth: 390, projectId, notes: notes.length });
 }
 
-async function verifyChatApproval(page, chat, approvals, step, shot, file, phoneAlerts, width = 390) {
+async function verifyChatApproval(page, chat, approvals, step, shot, root, file, phoneAlerts, width = 390) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 720 });
   await openPanelModule(page, 'Chat');
   const newConversation = page.getByRole('button', { name: 'Start new conversation', exact: true });
@@ -2655,6 +2655,8 @@ async function verifyChatApproval(page, chat, approvals, step, shot, file, phone
     .map(({ record }) => record).find(({ session_key }) => session_key === sessionKey);
   assert.ok(record?.allowed_decisions?.includes('allow-once'));
   await page.screenshot({ path: shot(width === 390 ? 'chat-approval-narrow' : 'chat-approval-wide') });
+  const entries = await fs.readdir(root, { recursive: true, withFileTypes: true });
+  assert.ok(!entries.some(entry => entry.name === file), 'fixture effect happened before approval');
   if (phoneAlerts) {
     await page.getByRole('button', { name: 'More, 1 execution approval pending', exact: true }).click();
     await page.getByText('1 pending', { exact: true }).waitFor();
@@ -2693,7 +2695,8 @@ async function verifyChatApproval(page, chat, approvals, step, shot, file, phone
   assert.equal(resolves[0].response.result.ok, true);
   await page.getByRole('button', { name: 'Send', exact: true }).waitFor();
   step(phoneAlerts ? 'phone_alerts_execution_approval' : 'chat_execution_approval', {
-    width, ...(width === 390 ? { narrowWidth: width } : {}), sessionKey, file, ...(phoneAlerts ? { route: '#/more/alerts', pendingBadge: [1, 0], keyboard: true } : {}),
+    width, ...(width === 390 ? { narrowWidth: width } : {}), sessionKey, file, absentBeforeApproval: true,
+    ...(phoneAlerts ? { route: '#/more/alerts', pendingBadge: [1, 0], keyboard: true } : {}),
   });
   await openPanelModule(page, 'Dashboard');
   await page.setViewportSize({ width: 1100, height: 720 });
@@ -4441,7 +4444,7 @@ async function run(fixturePath) {
     step('paired_overview_healthy', { cookies });
     if (fixture.approval_only) {
       await verifyChatApproval(page, approvalChatFrames, approvalFrames, step, shot,
-        fixture.chat_approval_file, fixture.phone_alerts, fixture.viewport_width ?? 390);
+        path.dirname(fixturePath), fixture.chat_approval_file, fixture.phone_alerts, fixture.viewport_width ?? 390);
       report.ok = true;
       return;
     }
@@ -4503,7 +4506,7 @@ async function run(fixturePath) {
     }
     step('sessions_listed', { count: listedSessions.length });
     if (approvalChatFrames) await verifyChatApproval(page, approvalChatFrames, approvalFrames, step, shot,
-      fixture.chat_approval_file, fixture.phone_alerts);
+      path.dirname(fixturePath), fixture.chat_approval_file, fixture.phone_alerts);
     const attachmentAddress = attachmentFrames
       ? await verifyChatAttachments(page, attachmentFrames, artifactFrames, step, shot,
         fixture.chat_attachment, fixture.certificate)
