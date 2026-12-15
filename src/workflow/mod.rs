@@ -16,6 +16,7 @@
 //! agent run; dependency edges drive Tokio-concurrent execution that the
 //! single-agent reference designs (e.g. `OpenHands`) cannot express.
 
+pub(crate) mod admission;
 pub mod budget;
 pub mod clarify;
 pub mod collect;
