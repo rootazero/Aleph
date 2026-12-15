@@ -17,11 +17,19 @@ pub(super) fn persist(
     call: &str,
     text: &str,
 ) -> Option<String> {
-    let body = super::redact_tool_text(text);
-    let reference = digest(info, call, &body);
+    persist_redacted(store, info, call, &super::redact_tool_text(text))
+}
+
+fn persist_redacted(
+    store: &Arc<ToolResultStore>,
+    info: &store::Lineage,
+    call: &str,
+    body: &str,
+) -> Option<String> {
+    let reference = digest(info, call, body);
     let scoped = ToolResultStore::for_session(store, info.child.clone());
     // Do not index this archive-only copy or publish its path to the model.
-    scoped.persist(&reference, "workflow", &body)?;
+    scoped.persist(&reference, "workflow", body)?;
     Some(reference)
 }
 
@@ -44,14 +52,44 @@ pub(super) fn read(
     Ok(body)
 }
 
-/// Only the host session can authorize a receipt. A storage failure must not
-/// look like an inline result, or replay would mark a truncated event saved.
 pub(crate) async fn retain(
     service: &dyn SessionService,
     child: &SessionId,
     turn: uuid::Uuid,
     call: &str,
     text: &str,
+) -> Option<String> {
+    retain_with(service, child, turn, |store, info| {
+        persist(store, info, call, text)
+    })
+    .await
+}
+
+/// A memo hit keeps the model preview, but its archive copy must verify under
+/// its own call ID. Only copy the verified, already redacted source body.
+pub(crate) async fn rebind(
+    service: &dyn SessionService,
+    child: &SessionId,
+    turn: uuid::Uuid,
+    source: &str,
+    call: &str,
+    reference: Option<&str>,
+) -> Option<String> {
+    let reference = reference?;
+    retain_with(service, child, turn, |store, info| {
+        let body = read(store, info, source, reference).ok()?;
+        persist_redacted(store, info, call, &body)
+    })
+    .await
+}
+
+/// Only the host session can authorize a receipt. A storage failure must not
+/// look like an inline result, or replay would mark a truncated event saved.
+async fn retain_with(
+    service: &dyn SessionService,
+    child: &SessionId,
+    turn: uuid::Uuid,
+    write: impl FnOnce(&Arc<ToolResultStore>, &store::Lineage) -> Option<String>,
 ) -> Option<String> {
     let archive = WorkflowArchive::get(service)?;
     if !archive.contains(child) || !(archive.enabled)().await {
@@ -72,6 +110,6 @@ pub(crate) async fn retain(
         Ok(true) => return None,
         Err(_) => return Some("unavailable".into()),
     }
-    let reference = global_tool_result_store().and_then(|store| persist(&store, &info, call, text));
+    let reference = global_tool_result_store().and_then(|store| write(&store, &info));
     Some(reference.unwrap_or_else(|| "unavailable".into()))
 }

@@ -807,7 +807,8 @@ const BUDGETED: [&str; 15] = [
 /// With prompt measurement reused across Think phases, the combined surface is 5077 lines.
 /// 2026-12-11 — Include the local and companion control adapters. Move inline
 /// tests to `tests/` so the line and backend checks read complete source files.
-const CEILING: usize = 5784;
+/// 2026-12-15 — Memo hits reuse the success event, trace and timeline writer.
+const CEILING: usize = 5764;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
