@@ -7,6 +7,7 @@ import type { DraftFile } from "../modules/chat/draftAttachments";
 // No `nsh` import: the shell lends everything through `ShellAccess`, so the
 // rules here are tested on their own (`sdk.test.ts`).
 
+export type ResearchDrafts = { fields: Map<string, string>; dismissedRun?: string };
 export type ComposerId = { generation: number; target: { session: string } | { draft: string } };
 export function composerKey({ generation, target }: ComposerId): string {
   return JSON.stringify([generation, "session" in target ? "session" : "draft", "session" in target ? target.session : target.draft]);
@@ -188,6 +189,7 @@ export type ShellAccess = {
   rememberChat(sessionKey: string | null): boolean;
   /** The composer kept for `sessionKey` on this live connection, if any. */
   chatComposer(sessionKey: string | null): ChatComposerState | null;
+  researchDrafts(sessionKey: string): ResearchDrafts | null;
   rememberChatComposer(sessionKey: string | null, state: ChatComposerState | null): void;
   chatAttachmentReservations?(sessionKey: string | null): DraftFile[];
   observationPosition(module: string): ObservationPosition | null;
@@ -308,6 +310,7 @@ export type PanelSdk = {
   intent(): Intent | null;
   rememberChat(sessionKey: string | null): boolean;
   chatComposer(sessionKey: string | null): ChatComposerState | null;
+  researchDrafts(sessionKey: string): ResearchDrafts | null;
   rememberChatComposer(sessionKey: string | null, state: ChatComposerState | null): void;
   chatAttachmentReservations?(sessionKey: string | null): DraftFile[];
   acquireChatSend(sessionKey: string | null, submitted: { text: string; files: DraftFile[] }): ChatSendLease | null;
@@ -619,6 +622,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     },
     intent: () => current() ? room ?? shell.intent(key) : null,
     rememberChat: (sessionKey) => ownsChat() && (room ? sessionKey === room.session_key : shell.rememberChat(sessionKey)),
+    researchDrafts: (sessionKey) => ownsChatSession(sessionKey) ? shell.researchDrafts(sessionKey) : null,
     chatComposer: (sessionKey) => ownsChatSession(sessionKey) ? shell.chatComposer(sessionKey) : null,
     rememberChatComposer(sessionKey, state) {
       if (ownsChatSession(sessionKey)) shell.rememberChatComposer(sessionKey, state);

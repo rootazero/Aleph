@@ -1,0 +1,26 @@
+import { expect, test } from "nsh/test";
+import { acceptResearchUpdate, type ResearchIdentity } from "./research";
+import { modeLabel } from "./modeCommands";
+
+const active: ResearchIdentity = {
+  generation: 3, session_key: "one", study_id: "study", revision: "9007199254740993", run_id: "current",
+};
+
+test("late_other_session_same_revision", () => {
+  expect(acceptResearchUpdate(active, { ...active, session_key: "other" })).toBe(false);
+  expect(acceptResearchUpdate(active, active)).toBe(true);
+  expect(acceptResearchUpdate(active, { ...active, run_id: "prior" })).toBe(false);
+  expect(acceptResearchUpdate(active, { ...active, generation: 2 })).toBe(false);
+  expect(acceptResearchUpdate(active, { ...active, study_id: "history" })).toBe(false);
+});
+
+test("research accepts revision gaps without rounding decimal revisions", () => {
+  expect(acceptResearchUpdate(active, { ...active, revision: "9007199254740992" })).toBe(false);
+  expect(acceptResearchUpdate(active, { ...active, revision: "10000000000000000" })).toBe(true);
+  expect(acceptResearchUpdate(active, { ...active, revision: "1e18" })).toBe(false);
+});
+
+test("research uses localized mode labels", () => {
+  expect(modeLabel("research", true)).toBe("研究");
+  expect(modeLabel("research", false)).toBe("Research");
+});
