@@ -121,7 +121,7 @@ export function ResearchPane(props: ResearchPaneProps) {
     else if (request === 0) void read();
   });
 
-  async function update(action: ResearchAction) {
+  async function update(action: ResearchAction, draftPause = false) {
     if (!selected || !snapshot() || busy() || !current()) return false;
     const submitted = selected;
     const { study_id, revision } = submitted;
@@ -151,7 +151,15 @@ export function ResearchPane(props: ResearchPaneProps) {
     } catch (cause) {
       if (sameRun()) {
         await read();
-        if (sameRun()) error.set(message(cause));
+        if (sameRun()) {
+          // A tool may settle between typing and the pause reaching Core.
+          // Retry only a draft pause, on a strictly newer revision of this run.
+          if (draftPause && selected && selected.revision !== revision && message(cause).includes("revision conflict")) {
+            pendingEdit.set(selected);
+          } else {
+            error.set(message(cause));
+          }
+        }
       }
       return false;
     } finally {
@@ -171,7 +179,7 @@ export function ResearchPane(props: ResearchPaneProps) {
     pendingEdit.set(null);
     const item = snapshot();
     if (!item || !selected || edit.run_id !== selected.run_id || !acceptResearchUpdate(edit, selected) || !needsDraftPause(item)) return;
-    void update({ kind: "pause" });
+    void update({ kind: "pause" }, true);
   });
 
   return <View class="flex-1 min-h-0 min-w-0 p-3 gap-2">
