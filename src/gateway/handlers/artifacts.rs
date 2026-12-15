@@ -458,6 +458,25 @@ enum ExportFormat {
     Markdown,
 }
 
+struct SessionExport {
+    title: String,
+    messages: Vec<crate::export::ExportMessage>,
+    artifacts: Vec<crate::export::ExportArtifact>,
+}
+
+impl SessionExport {
+    fn for_transfer(self, private: bool) -> Self {
+        if !private {
+            return self;
+        }
+        Self {
+            title: crate::session::projection::PRIVATE_RESEARCH_PLACEHOLDER.into(),
+            messages: Vec::new(),
+            artifacts: Vec::new(),
+        }
+    }
+}
+
 /// `session.export_html { session_key, format? }` → a session transcript.
 ///
 /// HTML is the default. Both formats use the same visible session and
@@ -527,12 +546,20 @@ pub async fn handle_export_html(
         _ => session_key.clone(),
     };
 
+    // Check after all asynchronous reads, before either renderer sees any content.
+    let export = SessionExport {
+        title,
+        messages: export_messages,
+        artifacts: export_artifacts,
+    }
+    .for_transfer(crate::research::is_private_session(&session_key));
+
     // Refuse before the document is built: the store would reject it anyway,
     // and a session this large deserves an explanation rather than a storage
     // error on a document that was already rendered in full.
     let projected = crate::export::exported_document_bytes(
-        export_messages.iter().map(|m| m.text.len() as u64).sum(),
-        &export_artifacts,
+        export.messages.iter().map(|m| m.text.len() as u64).sum(),
+        &export.artifacts,
     );
     if projected > crate::export::MAX_EXPORTED_DOCUMENT_BYTES {
         return JsonRpcResponse::error(
@@ -547,12 +574,12 @@ pub async fn handle_export_html(
 
     let (document, extension, media_type) = match params.format {
         ExportFormat::Html => (
-            crate::export::render_session_html(&title, &export_messages, &export_artifacts),
+            crate::export::render_session_html(&export.title, &export.messages, &export.artifacts),
             "html",
             "text/html",
         ),
         ExportFormat::Markdown => (
-            render_session_markdown(&title, &export_messages),
+            render_session_markdown(&export.title, &export.messages),
             "md",
             "text/markdown",
         ),
@@ -1216,6 +1243,45 @@ mod tests {
         let (whole, truncated) = truncate_utf8(text.as_bytes(), text.len());
         assert!(!truncated);
         assert_eq!(whole, text);
+    }
+
+    #[test]
+    fn private_summary_never_leaves_with_session() {
+        use crate::export::{ExportArtifact, ExportMessage};
+        use crate::session::projection::PRIVATE_RESEARCH_PLACEHOLDER;
+
+        const PRIVATE_SENTINEL: &str = "PRIVATE_SENTINEL";
+        for private in [true, false] {
+            let export = SessionExport {
+                title: format!("{PRIVATE_SENTINEL} derived title"),
+                messages: vec![ExportMessage {
+                    role: "assistant".into(),
+                    timestamp: PRIVATE_SENTINEL.into(),
+                    text: format!("{PRIVATE_SENTINEL} [citation](https://private.invalid/)"),
+                }],
+                artifacts: vec![ExportArtifact {
+                    filename: format!("{PRIVATE_SENTINEL}.txt"),
+                    mime_type: "text/plain".into(),
+                    bytes: Some(b"secret".to_vec()),
+                    size: 6,
+                }],
+            }
+            .for_transfer(private);
+            let html = crate::export::render_session_html(
+                &export.title,
+                &export.messages,
+                &export.artifacts,
+            );
+            assert_eq!(html.contains("c2VjcmV0"), !private);
+            for document in [
+                html,
+                render_session_markdown(&export.title, &export.messages),
+            ] {
+                assert_eq!(document.contains(PRIVATE_SENTINEL), !private);
+                assert_eq!(document.contains("private.invalid"), !private);
+                assert_eq!(document.contains(PRIVATE_RESEARCH_PLACEHOLDER), private);
+            }
+        }
     }
 
     /// Byte-budget behaviour is `export::collect_artifacts`' own business and

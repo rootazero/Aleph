@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 use crate::gateway::router::SessionKey;
-use crate::gateway::session_store::types::SessionFilter;
+use crate::gateway::session_store::types::{MessageRecord, SessionFilter};
 use crate::gateway::session_store::SessionStore;
 use crate::gateway::visibility;
 
@@ -197,6 +197,15 @@ async fn list(
                         )
                     });
 
+                    let (topic, status, label) = if crate::research::is_private_session(&m.key) {
+                        (
+                            Some(crate::session::projection::PRIVATE_RESEARCH_PLACEHOLDER.into()),
+                            None,
+                            None,
+                        )
+                    } else {
+                        (topic, status, m.label)
+                    };
                     SessionListRow {
                         activity: activity.for_row(&m.key),
                         key: m.key,
@@ -212,7 +221,7 @@ async fn list(
                         topic,
                         status,
                         state: m.state.map(|s| s.to_string()),
-                        label: m.label,
+                        label,
                         input_tokens: m.input_tokens as u64,
                         output_tokens: m.output_tokens as u64,
                         model: m.model,
@@ -295,20 +304,23 @@ pub async fn handle_history_db(
 
     match manager.get_history(&session_key, limit).await {
         Ok(messages) => {
-            let history: Vec<HistoryMessage> = messages
-                .into_iter()
-                .map(|m| HistoryMessage {
-                    // Timestamp reads the whole record before its fields move.
-                    timestamp: m.rfc3339(),
-                    content: crate::session::projection::redact_projected_tool_request(
-                        &m.role,
-                        m.tool_name.as_deref(),
-                        m.content,
-                    ),
-                    role: m.role,
-                    metadata: m.metadata,
-                })
-                .collect();
+            let history: Vec<HistoryMessage> = MessageRecord::for_transfer(
+                messages,
+                crate::research::is_private_session(&session_key.to_key_string()),
+            )
+            .into_iter()
+            .map(|m| HistoryMessage {
+                // Timestamp reads the whole record before its fields move.
+                timestamp: m.rfc3339(),
+                content: crate::session::projection::redact_projected_tool_request(
+                    &m.role,
+                    m.tool_name.as_deref(),
+                    m.content,
+                ),
+                role: m.role,
+                metadata: m.metadata,
+            })
+            .collect();
             let count = history.len();
             JsonRpcResponse::success(
                 request.id,
@@ -514,8 +526,8 @@ pub async fn handle_preview_db(
         .await
     {
         Ok(preview) => {
-            let mut messages: Vec<Value> = preview
-                .messages
+            let private = crate::research::is_private_session(&session_key.to_key_string());
+            let mut messages: Vec<Value> = MessageRecord::for_transfer(preview.messages, private)
                 .into_iter()
                 .map(|m| {
                     let timestamp = m.rfc3339();
@@ -547,7 +559,7 @@ pub async fn handle_preview_db(
             });
             messages.truncate(limit);
 
-            let meta_json = preview.meta.map(|m| {
+            let meta_json = preview.meta.filter(|_| !private).map(|m| {
                 json!({
                     "key": m.key,
                     "agent_id": m.agent_id,

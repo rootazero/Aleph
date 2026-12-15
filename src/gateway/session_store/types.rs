@@ -228,6 +228,24 @@ pub(crate) fn producer_instant(raw: Option<i64>) -> Option<chrono::DateTime<chro
 }
 
 impl MessageRecord {
+    /// Build a fresh row so no source IDs, tool arguments or attachment metadata survive.
+    pub(crate) fn for_transfer(messages: Vec<Self>, private: bool) -> Vec<Self> {
+        if !private {
+            return messages;
+        }
+        vec![Self {
+            id: "research-omitted".into(),
+            role: "system".into(),
+            content: crate::session::projection::PRIVATE_RESEARCH_PLACEHOLDER.into(),
+            timestamp: 0,
+            metadata: None,
+            input_tokens: 0,
+            output_tokens: 0,
+            tool_call_id: None,
+            tool_name: None,
+        }]
+    }
+
     /// The instant this message was recorded, resolving the store's mixed
     /// units. `None` for a value no calendar can represent.
     ///
@@ -436,6 +454,28 @@ mod tests {
             tool_call_id: None,
             tool_name: None,
         }
+    }
+
+    #[test]
+    fn private_history_drops_message_and_attachment_metadata() {
+        let mut record = record_at(123);
+        record.content = "private answer".into();
+        record.metadata = Some(serde_json::json!({ "attachment": "private.pdf" }));
+        record.tool_call_id = Some("private call".into());
+        record.tool_name = Some("private tool".into());
+        let ordinary = MessageRecord::for_transfer(vec![record.clone()], false);
+        assert_eq!(ordinary[0].metadata, record.metadata);
+        assert_eq!(ordinary[0].content, record.content);
+        let projected = MessageRecord::for_transfer(vec![record.clone(), record], true);
+        assert_eq!(projected.len(), 1);
+        assert_eq!(
+            projected[0].content,
+            crate::session::projection::PRIVATE_RESEARCH_PLACEHOLDER
+        );
+        assert!(!serde_json::to_string(&projected)
+            .unwrap()
+            .contains("private"));
+        assert_eq!(projected[0].timestamp, 0);
     }
 
     /// Regression: a millisecond timestamp read as seconds dated exported

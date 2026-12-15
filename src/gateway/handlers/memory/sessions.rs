@@ -241,6 +241,15 @@ async fn list_sessions(
         );
     }
 
+    let mut sessions = sessions;
+    for row in &mut sessions {
+        if crate::research::is_private_session(&row.session_id) {
+            row.transcript_path.clear();
+            row.tool_outputs_path.clear();
+            row.content_hash = None;
+            row.tags = vec![crate::session::projection::PRIVATE_RESEARCH_PLACEHOLDER.into()];
+        }
+    }
     JsonRpcResponse::success(
         request.id,
         json!(ListSessionsResponse {
@@ -753,6 +762,7 @@ pub async fn handle_preview(
     };
     if metadata.session_id != params.session_id
         || !raw_session_visible(&gateway_store, &params.session_id, &metadata).await
+        || crate::research::is_private_session(&params.session_id)
     {
         return visibility::not_found_response(request.id);
     }
@@ -876,7 +886,10 @@ pub async fn handle_get(
         }
     };
 
-    if !raw_session_visible(&gateway_store, &params.session_id, &metadata).await {
+    if metadata.session_id != params.session_id
+        || !raw_session_visible(&gateway_store, &params.session_id, &metadata).await
+        || crate::research::is_private_session(&params.session_id)
+    {
         return visibility::not_found_response(request.id);
     }
 
@@ -976,6 +989,7 @@ pub async fn handle_search_summary(
     };
     let matches: Vec<_> = matches
         .into_iter()
+        .filter(|row| !crate::research::is_private_session(&row.session_id))
         .map(|row| {
             json!({
                 "session_id": row.session_id,
@@ -1062,8 +1076,14 @@ pub async fn handle_search(
         }
         match store.get_session_metadata(&search_result.session_id).await {
             Ok(metadata)
-                if raw_session_visible(&gateway_store, &search_result.session_id, &metadata)
-                    .await =>
+                if metadata.session_id == search_result.session_id
+                    && raw_session_visible(
+                        &gateway_store,
+                        &search_result.session_id,
+                        &metadata,
+                    )
+                    .await
+                    && !crate::research::is_private_session(&search_result.session_id) =>
             {
                 enriched_results.push(EnrichedSearchResult {
                     search_result,

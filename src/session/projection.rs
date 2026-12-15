@@ -11,6 +11,9 @@ use crate::session::events::{ErrorKind, MessageContent, SessionEvent, SessionEve
 use crate::session::tool_execution::{call_key, ToolExecutionEvidence, ToolExecutionState};
 use serde_json::Value;
 
+pub(crate) const PRIVATE_RESEARCH_PLACEHOLDER: &str =
+    "Private research omitted. Open the original session to view it.";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectedRow {
     pub role: String,

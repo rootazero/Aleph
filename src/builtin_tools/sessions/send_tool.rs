@@ -233,9 +233,11 @@ impl SessionsSendTool {
         agent: &crate::gateway::agent_instance::AgentInstance,
         session_key: &crate::routing::session_key::SessionKey,
     ) -> Option<String> {
-        let history = agent
-            .get_history(&session_key_to_gateway(session_key), Some(1))
-            .await;
+        let key = session_key_to_gateway(session_key);
+        let history = agent.get_history(&key, Some(1)).await;
+        if crate::research::is_private_session(&key.to_key_string()) {
+            return Some(crate::session::projection::PRIVATE_RESEARCH_PLACEHOLDER.into());
+        }
         history
             .last()
             .filter(|msg| {

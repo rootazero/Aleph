@@ -373,11 +373,14 @@ pub(crate) async fn snapshot(
     session: &dyn crate::session::service::SessionService,
     parent: &crate::session::service::SessionId,
 ) -> Result<ForkSource, String> {
-    session
+    let events = session
         .get_events(parent, None, None)
         .await
-        .map(std::sync::Arc::new)
-        .map_err(|e| format!("sub-agent failed: fork: read parent log: {e}"))
+        .map_err(|e| format!("sub-agent failed: fork: read parent log: {e}"))?;
+    if crate::research::is_private_session(&parent.to_key_string()) {
+        return Err(crate::session::projection::PRIVATE_RESEARCH_PLACEHOLDER.into());
+    }
+    Ok(std::sync::Arc::new(events))
 }
 
 /// Plan a fork from `source` and seed the child session with it.
@@ -403,6 +406,10 @@ pub(crate) async fn seed(
     source: &[SessionEventRecord],
     budget: &ForkBudget,
 ) -> Result<Option<ForkPlan>, String> {
+    // A fan-out can outlive the privacy decision made at snapshot time.
+    if crate::research::is_private_session(&parent.to_key_string()) {
+        return Err(crate::session::projection::PRIVATE_RESEARCH_PLACEHOLDER.into());
+    }
     let plan = plan(source, budget);
     if plan.is_empty() {
         return Ok(None);

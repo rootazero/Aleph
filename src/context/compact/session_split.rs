@@ -76,7 +76,11 @@ pub async fn perform_session_split(
 ) -> Result<SplitOutcome, SplitError> {
     // 1. Mint child; non-epoch kinds are not splittable.
     let child = parent_session_id.with_next_epoch();
-    if &child == parent_session_id {
+    // A new epoch has a different research key. Keep private runs on the
+    // existing in-session compact-to-fit fallback instead of copying the tail.
+    if &child == parent_session_id
+        || crate::research::is_private_session(&parent_session_id.to_key_string())
+    {
         return Err(SplitError::NotSplittable);
     }
 
