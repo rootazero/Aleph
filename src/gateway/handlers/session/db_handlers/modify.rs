@@ -140,6 +140,10 @@ pub async fn handle_reset_db(
                 Some(manager.clone()),
             );
 
+            if let Err(error) = crate::research::purge(&session_key.to_key_string()) {
+                return JsonRpcResponse::error(request.id, INTERNAL_ERROR, error);
+            }
+
             match manager.reset_session(&session_key).await {
                 Ok(reset) => JsonRpcResponse::success(
                     request.id,
@@ -334,6 +338,10 @@ async fn handle_delete_db_inner(
                     );
                 }
             };
+
+            if let Err(error) = crate::research::purge(&session_key.to_key_string()) {
+                return JsonRpcResponse::error(request.id, INTERNAL_ERROR, error);
+            }
 
             match manager.delete_session(&session_key).await {
                 Ok(result) => {
