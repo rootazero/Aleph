@@ -15,15 +15,16 @@ pub async fn with_policy<F: Future>(approved: Vec<(String, String)>, scope: F) -
 pub(crate) fn authorize(provider: &str, terms: &str) -> Result<(), &'static str> {
     APPROVED
         .try_with(|approved| {
-            if !super::runtime::validate_outbound() {
-                return Err("Research scope changed");
-            }
             if approved
                 .iter()
                 .any(|(name, query)| name == provider && query == terms)
             {
-                return Ok(());
+                return super::runtime::validate_outbound()
+                    .then_some(())
+                    .ok_or("Research scope changed");
             }
+            // Collect sibling requests even after the first one paused dispatch.
+            // queue_query rechecks the run, scope generation and lease itself.
             super::queue_query(provider, terms)
                 .map_err(|_| "Could not request research search approval")?;
             Err("Research search requires approval for this provider and query")
