@@ -2,7 +2,7 @@
 
 2026-12-15 · `feat/research-mode` · `2fade89bb831f4e6e19912d30029a12a11dcc42e`
 
-本文是待批准的设计。下文区分现状、用户选择和工程提案。 / This proposal distinguishes the current checkout, user decisions, and proposed engineering choices. It awaits approval.
+本设计已获批准。下文区分设计时的基线、用户选择和工程提案。 / This approved design distinguishes the baseline, user decisions and engineering proposals.
 
 ## 目标与范围 / Intent and scope
 
