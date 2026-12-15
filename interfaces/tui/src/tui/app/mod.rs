@@ -766,11 +766,8 @@ struct SubmittedMode {
 pub struct AppState {
     // -- Chat --
     pub messages: Transcript,
-    /// The last locally echoed user entry ID and its opaque Core retry receipt.
-    pub(super) user_receipt: Option<(String, String)>,
-    /// A session switch discards the binding, not the observed Gateway
-    /// behavior. None means that no turn has been accepted yet.
-    pub(super) gateway_issues_receipts: Option<bool>,
+    /// Only an accepted local message can be retried across a legacy gateway.
+    pub(super) user_receipt: Option<(String, super::commands::RetryBinding)>,
     /// Recovery is deferred while a run has no replay/live watermark.
     pub transcript_needs_resync: bool,
     /// Incremented on a session replacement to reject late hydration.
@@ -1084,7 +1081,7 @@ impl AppState {
             messages: Transcript::new(),
             transcript_needs_resync: false,
             user_receipt: None,
-            gateway_issues_receipts: None,
+
             transcript_generation: 0,
             scroll_offset: 0,
             mouse: false,
