@@ -15,7 +15,7 @@
 | 定位 / Workflow | 对话与记忆 / Conversation and memory | 文档、表格、汇报与排期 / Documents, spreadsheets, reports and schedules | 软件开发 / Software development | 视觉需求、预览、迭代与交付 / Visual brief, preview, iteration, and delivery | 比较来源、查证与按需实测 / Compare, verify and measure on request |
 | 工具呈现 / Tool presentation | 开发和操作类工具按需发现 / Discover development and operational tools on demand | 标准目录 / Standard catalog | `apply_patch`、`ctx_search`、`codemode` 与 `code_worker_*` 常驻 / Keeps the editing, search, composition and worker tools in the initial catalog | 预览、Canvas、文件编辑和发布工具常驻 / Keeps preview, canvas, editing, and publishing in the initial catalog | 检索、文件读取和 `research_contribute` / Search, file reading and study contributions |
 
-Research 仅允许 `artifact_publish` 原样发布一次当前公开报告，私有报告需单独导出。`tool_search` 可晋升延迟工具。右栏继续展示当前会话的产物和 Canvas。 / Research permits one `artifact_publish` attempt for the unchanged current public report. Export private reports separately. `tool_search` can promote deferred tools. The workspace continues to show the conversation’s artifacts and canvas. [设计工作流 / Design workflow](DESIGN_WORKFLOW.md)
+Research 可用 `artifact_publish` 原样发布当前公开报告。存储明确失败后可重试，已成功或结果未知时阻止重复发布。私有报告需单独导出。`tool_search` 可晋升延迟工具。右栏继续展示当前会话的产物和 Canvas。 / Research allows `artifact_publish` for the exact current public report. Only a confirmed store failure permits a retry. Export private reports separately. `tool_search` can promote deferred tools. The workspace continues to show the conversation’s artifacts and canvas. [设计工作流 / Design workflow](DESIGN_WORKFLOW.md)
 
 **匹配语义（v2）**：族条目在 `_` 词边界匹配（`matches_family`——`desktop` 命中 `desktop`/`desktop_som`，
 永不命中 `desktops`；`goal` 不误伤 `goals_list`）；**MCP 限定名（`{server}__{tool}`）整体豁免**内建表
@@ -145,13 +145,17 @@ QuickJS 每次使用独立 VM。脚本、单个宿主回复和总输出各限 64
 
 ### 研究 / Research
 
-通过 `/research`、`/mode research` 或 Auto 进入。每次新研究在原会话保存独立记录。右栏按本轮运行打开，历史记录需手动选择。修改问题、来源或范围会暂停研究。编辑后可继续，原有偏好保留。旧版本结论和报告保留待复核状态。进程中断后，[恢复协调器](../../src/gateway/resume_coordinator.rs) 修复对话记录，研究保持暂停。用户在右栏继续后才会重新执行。 / Start with a direct alias, a fixed mode or Auto. Each new study belongs to its conversation. The pane follows the current run or an explicit history selection. Edits pause work. Resume keeps the preference. Affected findings and prior reports remain available for review. After a crash, transcript recovery leaves the study paused until the owner resumes it in the pane.
+通过 `/research`、`/mode research` 或 Auto 进入。每次新研究在原会话保存独立记录。右栏按本轮运行打开，历史记录需手动选择。首次改动草稿会请求暂停，在途操作结算后才能保存。手动继续时保留原有偏好，并按私有研究处理当前会话历史。旧版本结论和报告保留待复核状态。进程中断后，[恢复协调器](../../src/gateway/resume_coordinator.rs) 修复对话记录，研究保持暂停。用户在右栏继续后才会重新执行。 / Start with a direct alias, a fixed mode or Auto. Each new study belongs to its conversation. The pane follows the current run or an explicit history selection. The first draft change requests a pause. Save once in-flight work settles. Manual resume preserves preferences and treats current conversation history as private. Affected findings and prior reports remain available for review. After a crash, transcript recovery leaves the study paused until the owner resumes it in the pane.
+
+明确追问时，模型可先检查上一份研究，再用 `research_contribute` 的 `reference` 引用其 ID 和修订号。[Core](../../src/research/state.rs) 核对会话、属主、工作目录和状态。新记录沿用问题、来源范围、普通证据及排除项，重新查证结论并申请所需授权。暂停的研究须由用户继续。 / For an explicit follow-up the model may inspect and reference the latest completed or partial study by ID and revision. Core checks session, owner and workspace. The new study inherits questions, source scope, non-experiment evidence and exclusions. It needs fresh findings and approvals. Paused studies require manual resume.
 
 [研究能力](../../src/capability/research.rs) 和 [所有者操作](../../src/gateway/handlers/research.rs) 提供 `research.list`、`research.get`、`research.update`。提交需要修订号和命令 ID。发生冲突或收到 `research.changed` 时，[右栏](../../interfaces/panel/modules/chat/ResearchPane.tsx) 按会话、研究、运行和修订号回读。 / Owner requests use the same Core over Desktop IPC and paired Web. Writes carry a revision and command ID. Clients refresh from Core on conflicts and after change notifications.
 
 [证据与报告](../../src/research/report.rs) 区分直接证据、推断、争议和资料不足。摘要只能作线索。引用对应实际读取的正文、附件或实验回执。私有研究须确认供应商和具体外发词，完整网址单独确认。选择仅本地会阻止搜索和抓取，模型仍使用当前提供商。导出时复查原会话所有权和引用可用性。 / Search snippets are leads. Reports cite observed texts, attachments or experiment receipts and distinguish direct claims, inference, disagreement and gaps. Private queries require confirmation of the provider and exact terms. Confirm full fetch URLs separately. Local-only blocks search and fetch. It does not change model hosting. Export rechecks ownership and citations.
 
 [预算](../../src/research/experiment.rs) 每项研究最多 20 次查询、40 次抓取、3 个在途操作。从首次预留起计时 30 分钟，暂停不重置。用户要求实测后，先在右栏检查并批准方案，再继续。默认一对基线与候选，最多五对。Core 仍检查工具权限、命令和工作目录。缺少沙箱或样本失败时不判胜负。 / Each study allows up to 20 queries, 40 fetches and three in-flight calls. The 30-minute clock starts at first reservation and survives pause. For requested measurements, approve the exact plan, then resume. The default is one pair and the maximum is five. Commands, directory and execution authority remain enforced. Missing or failed measurements cannot establish a winner.
+
+实验计划可列出最多 32 个在工作目录内已经读取的普通文件，合计不超过 8 MiB。Core 在每个样本前后校验文件内容和选定的环境变量。未声明输入文件时，比较结果为未验证。已排除或未引用的实验不会写入新报告的附录。 / Declare up to 32 previously read regular files in the workspace, 8 MiB total. Core checks their contents and selected environment variables before and after each sample. With no declared file inputs the result stays unverified. New appendices omit excluded or uncited experiments.
 
 ## 5. 排查 / Troubleshooting
 
