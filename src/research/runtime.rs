@@ -205,8 +205,6 @@ impl Drop for Run {
             }
             if key.cancel.is_cancelled() || s.budget.in_flight > 0 {
                 s.pause(false);
-            } else if s.reports.iter().any(|r| !r.stale) {
-                s.state = State::Complete;
             } else {
                 s.state = State::Partial;
                 s.reason = Some("Research ended without a current report".into());

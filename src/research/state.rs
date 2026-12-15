@@ -479,6 +479,10 @@ impl Study {
                     return Err("study is not ready to resume".into());
                 }
                 self.generation += 1;
+                // A new run needs its own report, even when the model stops early.
+                for report in &mut self.reports {
+                    report.stale = true;
+                }
                 self.resume_nonce = Some(id());
                 self.process = process_id().into();
                 self.state = State::Running;

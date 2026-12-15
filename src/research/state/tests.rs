@@ -69,6 +69,27 @@ fn changed_document_invalidates_only_dependent_findings_and_cannot_be_recited() 
     s.contribute(claim(s.sources[3].id.clone())).unwrap();
 }
 #[test]
+fn continuing_a_partial_report_does_not_promote_it_or_export_changed_findings() {
+    let mut s = study();
+    let q = s.questions[0].id.clone();
+    s.contribute(Contribution::Finding {
+        question_id: q,
+        text: "no data".into(),
+        dependencies: vec![],
+        counterevidence: vec![],
+        classification: Kind::Insufficient,
+    })
+    .unwrap();
+    s.report("gap".into()).unwrap();
+    assert_eq!(s.state, State::Partial);
+    s.control(Action::Resume).unwrap();
+    s.contribute(Contribution::Question {
+        text: "further work".into(),
+    })
+    .unwrap();
+    assert!(s.reports[0].stale);
+}
+#[test]
 fn batch_consent_binds_all_terms_and_never_approves_an_experiment() {
     let mut s = study();
     s.request("query", "first", "a");
