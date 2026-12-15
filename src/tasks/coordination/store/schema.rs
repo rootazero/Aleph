@@ -364,16 +364,43 @@ fn migrate_scope(conn: &Connection) -> crate::error::Result<()> {
                   AND c.scope_root IS p.scope_root AND c.scope_run IS p.scope_run
             )
             BEGIN SELECT RAISE(ABORT, 'dependency is unavailable'); END;
-         -- Keep historical cross-team edges on disk, but never reveal the foreign
-         -- ID or let such an edge unblock a task, even after the parent settles.
-         CREATE VIEW IF NOT EXISTS coord_scoped_edges AS
-            SELECT d.rowid AS edge_order, d.task_id,
-                   CASE WHEN c.team_id IS p.team_id AND c.scope_root IS p.scope_root
-                         AND c.scope_run IS p.scope_run THEN p.id END AS depends_on
-            FROM coord_task_dependencies d JOIN coord_tasks c ON c.id = d.task_id
-            LEFT JOIN coord_tasks p ON p.id = d.depends_on;",
+         CREATE TRIGGER IF NOT EXISTS coord_task_edge_immutable
+            BEFORE UPDATE OF task_id, depends_on ON coord_task_dependencies
+            WHEN OLD.task_id IS NOT NEW.task_id OR OLD.depends_on IS NOT NEW.depends_on
+            BEGIN SELECT RAISE(ABORT, 'immutable task dependency'); END;",
     )
     .map_err(db_err)?;
+    // Edges and scopes are immutable after creation. Snapshot legacy violations
+    // once, with a foreign key only to the child so deleting a foreign parent
+    // can never turn a hidden dependency into permission to run.
+    let quarantined: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='coord_quarantined_edges')",
+        [], |row| row.get(0),
+    ).map_err(db_err)?;
+    if !quarantined {
+        tx.execute_batch(
+            "CREATE TABLE coord_quarantined_edges (
+                task_id TEXT NOT NULL REFERENCES coord_tasks(id) ON DELETE CASCADE,
+                depends_on TEXT NOT NULL,
+                PRIMARY KEY (task_id, depends_on)
+             ) WITHOUT ROWID;
+             INSERT INTO coord_quarantined_edges
+                SELECT d.task_id, d.depends_on FROM coord_task_dependencies d
+                JOIN coord_tasks c ON c.id = d.task_id
+                LEFT JOIN coord_tasks p ON p.id = d.depends_on
+                WHERE p.id IS NULL OR c.team_id IS NOT p.team_id
+                   OR c.scope_root IS NOT p.scope_root OR c.scope_run IS NOT p.scope_run;
+             DROP VIEW IF EXISTS coord_scoped_edges;
+             CREATE VIEW coord_scoped_edges AS
+                SELECT d.rowid AS edge_order, d.task_id, d.depends_on
+                FROM coord_task_dependencies d
+                WHERE NOT EXISTS (SELECT 1 FROM coord_quarantined_edges q
+                    WHERE q.task_id = d.task_id AND q.depends_on = d.depends_on)
+                UNION ALL
+                SELECT NULL, task_id, NULL FROM coord_quarantined_edges;",
+        )
+        .map_err(db_err)?;
+    }
     tx.commit().map_err(db_err)
 }
 

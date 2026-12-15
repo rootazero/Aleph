@@ -49,13 +49,14 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
         BEGIN
             INSERT INTO coord_task_observation_notice VALUES (NEW.team_id, NEW.id);
         END;
-        CREATE TRIGGER IF NOT EXISTS coord_task_observation_update AFTER UPDATE ON coord_tasks
+        DROP TRIGGER IF EXISTS coord_task_observation_update;
+        CREATE TRIGGER IF NOT EXISTS coord_task_observation_scoped_update AFTER UPDATE ON coord_tasks
         BEGIN
             INSERT INTO coord_task_observation_notice VALUES (NEW.team_id, NEW.id);
             INSERT INTO coord_task_observation_notice
                 SELECT OLD.team_id, OLD.id WHERE OLD.team_id IS NOT NEW.team_id;
             INSERT INTO coord_task_observation_notice
-                SELECT child.team_id, child.id FROM coord_task_dependencies edge
+                SELECT child.team_id, child.id FROM coord_scoped_edges edge
                 JOIN coord_tasks child ON child.id = edge.task_id
                 WHERE edge.depends_on = NEW.id AND OLD.status IS NOT NEW.status;
         END;
@@ -71,8 +72,11 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
             INSERT INTO coord_task_observation_notice
                 SELECT team_id, id FROM coord_tasks WHERE id = NEW.task_id;
         END;
-        CREATE TRIGGER IF NOT EXISTS coord_task_observation_edge_delete
+        DROP TRIGGER IF EXISTS coord_task_observation_edge_delete;
+        CREATE TRIGGER IF NOT EXISTS coord_task_observation_scoped_edge_delete
         AFTER DELETE ON coord_task_dependencies
+        WHEN NOT EXISTS (SELECT 1 FROM coord_quarantined_edges
+                         WHERE task_id = OLD.task_id AND depends_on = OLD.depends_on)
         BEGIN
             INSERT INTO coord_task_observation_notice
                 SELECT team_id, id FROM coord_tasks WHERE id = OLD.task_id;
