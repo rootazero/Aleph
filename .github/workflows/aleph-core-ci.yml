@@ -330,6 +330,7 @@ jobs:
             builtin_tools::process_registry::tests::shell_policy_split_tail \
             builtin_tools::process_registry::tests::shell_policy_slow_reader \
             builtin_tools::process_registry::tests::shell_policy_read_waits_for_output_or_exit_without_consuming_it \
+            sandbox::provider::transport::dialogue::tests::shell_policy_terminal_interrupt_requires_both_streams_and_complete_drain \
             builtin_tools::process_registry::tests::shell_policy_cancel_during_drain
           do
             grep -Fxq "test $name ... ok" "$RUNNER_TEMP/core.log" || { echo "Missing Shell pass $name" >&2; exit 1; }
