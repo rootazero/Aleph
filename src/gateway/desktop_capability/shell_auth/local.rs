@@ -2,10 +2,14 @@
 use super::*;
 use crate::capability::computer_use::ComputerUseAdmission;
 use crate::gateway::desktop_capability::provider::ComputerUseIntent;
-use aleph_desktop::shell_auth::{enrollment::ENROLLMENT_TIMEOUT, identity::LocalKeyConsent};
+use aleph_desktop::shell_auth::enrollment::ENROLLMENT_TIMEOUT;
+#[cfg(target_os = "macos")]
+use aleph_desktop::shell_auth::identity::LocalKeyConsent as LocalConsent;
+#[cfg(target_os = "linux")]
+use aleph_desktop::shell_auth::install::LocalInstallConsent as LocalConsent;
 use tokio_util::task::TaskTracker;
 
-pub async fn local_key_check(interactive: bool) -> Result<(), String> {
+pub async fn local_consent_check(interactive: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let provider = Arc::new(ComputerUseProvider::bundled(
         exe,
@@ -17,7 +21,7 @@ pub async fn local_key_check(interactive: bool) -> Result<(), String> {
     let result = tokio::select! {
         biased;
         _ = tokio::signal::ctrl_c() => Err("Cancelled by console".to_owned()),
-        _ = tokio::time::sleep_until(deadline) => Err("Local key verification timed out".to_owned()),
+        _ = tokio::time::sleep_until(deadline) => Err("Local authorization timed out".to_owned()),
         result = verify(&provider, interactive, deadline, &cancel, &workers) => result,
     };
     cancel.cancel();
@@ -53,7 +57,7 @@ async fn verify(
     let enrollment = tokio::select! {
         biased;
         _ = retired.cancelled() => return Err("Provider retired".into()),
-        result = LocalKeyConsent::enroll(interactive, surface, cancel.child_token(), workers) => result,
+        result = LocalConsent::enroll(interactive, surface, cancel.child_token(), workers) => result,
     };
     let host = Arc::new(enrollment.map_err(|err| format!("Local enrollment refused ({err:?})"))?);
     if !interactive {
@@ -96,7 +100,7 @@ async fn verify(
     let observed = handoff
         .observe()
         .await
-        .ok_or("No independent key-use receipt")?;
+        .ok_or("No independent operation receipt")?;
     let status = observed.publish();
     if status != NativeStatus::Verified {
         return Err(status.as_str().into());

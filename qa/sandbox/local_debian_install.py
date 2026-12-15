@@ -49,6 +49,11 @@ def stage(work):
     package.write_bytes((Path('/var/cache/apt/archives') / PACKAGE).read_bytes())
     require(digest(package.read_bytes()) == DIGEST, 'package hash mismatch')
     package.chmod(0o400)
+    return package, payload(package)
+
+
+def payload(package):
+    require(digest(package.read_bytes()) == DIGEST, 'package hash mismatch')
     with tarfile.open(fileobj=io.BytesIO(run('/usr/bin/dpkg-deb', '--ctrl-tarfile', package))) as archive:
         require({item.name for item in archive} == {'.', './control', './md5sums'}, 'control hooks')
     with tarfile.open(fileobj=io.BytesIO(run('/usr/bin/dpkg-deb', '--fsys-tarfile', package))) as archive:
@@ -61,7 +66,7 @@ def stage(work):
                     and '..' not in path.parts and path not in files, 'unexpected payload')
             files[path] = digest(archive.extractfile(item).read())
     require(len(files) == 5, 'inventory count')
-    return package, files
+    return files
 
 
 def verify(root, files):
@@ -97,6 +102,41 @@ def verify(root, files):
     require(state == f'install ok installed {VERSION}', 'package not installed')
 
 
+def install(package, root):
+    import fcntl
+    data = package.read_bytes()
+    require(digest(data) == DIGEST, 'package hash mismatch')
+    fd = os.memfd_create(PACKAGE, os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    with os.fdopen(fd, 'wb') as sealed:
+        sealed.write(data)
+        sealed.flush()
+        fcntl.fcntl(fd, fcntl.F_ADD_SEALS, fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW
+                    | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+        root.mkdir()
+        db = root / 'var/lib/dpkg'
+        db.mkdir(parents=True)
+        (db / 'status').touch()
+        run('/usr/bin/dpkg', f'--root={root}', '--force-not-root',
+            f'--log={root.parent}/install.log', '--install', f'/proc/{os.getpid()}/fd/{fd}')
+
+
+def transaction(action):
+    require(os.getuid() == os.geteuid() != 0, 'requires an unprivileged user')
+    os.umask(0o022)
+    work = Path.cwd()
+    require(work.stat().st_uid == os.getuid() and stat.S_IMODE(work.stat().st_mode) == 0o700,
+            'private directory required')
+    if action == 'stage':
+        stage(work)
+    elif action == 'install':
+        install(work / PACKAGE, work / 'root')
+    elif action == 'observe':
+        files = payload(work / PACKAGE)
+        verify(work / 'root', files)
+    else:
+        raise ValueError('unknown operation')
+
+
 def main():
     require(os.getuid() == os.geteuid() != 0, 'requires an unprivileged user')
     os.umask(0o022)
@@ -105,10 +145,8 @@ def main():
         package, files = stage(work)
         root = work / 'root'
         db = root / 'var/lib/dpkg'
-        db.mkdir(parents=True)
-        (db / 'status').touch()
         start = time.monotonic_ns()
-        run('/usr/bin/dpkg', f'--root={root}', '--force-not-root', f'--log={work}/install.log', '--install', package)
+        install(package, root)
         installed = time.monotonic_ns()
         verify(root, files)
         checked = time.monotonic_ns()
@@ -155,4 +193,10 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    import sys
+    if len(sys.argv) == 1:
+        main()
+    elif sys.argv[0] == '-c' and len(sys.argv) == 2:
+        transaction(sys.argv[1])
+    else:
+        raise SystemExit(2)

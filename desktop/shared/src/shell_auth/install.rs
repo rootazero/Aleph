@@ -328,5 +328,10 @@ impl WaitingInstall<'_> {
     }
 }
 
+#[cfg(all(target_os = "linux", feature = "local-shell-auth"))]
+mod local_debian;
+#[cfg(all(target_os = "linux", feature = "local-shell-auth"))]
+pub use local_debian::LocalInstallConsent;
+
 #[cfg(test)]
 mod tests;
