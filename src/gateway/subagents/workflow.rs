@@ -80,6 +80,10 @@ pub(crate) async fn check_workflow_dispatch(
     Ok(())
 }
 
+pub(crate) fn workflow_effort() -> Option<crate::agents::thinking::ThinkLevel> {
+    WORKFLOW.try_with(|(_, guard)| guard.effort).ok().flatten()
+}
+
 fn may_commit(expected: GenerationId, current: GenerationId, authorized: bool) -> bool {
     authorized && expected == current
 }

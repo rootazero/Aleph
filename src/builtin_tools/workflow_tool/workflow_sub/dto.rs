@@ -14,6 +14,8 @@ use crate::workflow::WorkflowDef;
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "action")]
 pub enum WorkflowArgs {
+    /// Show usage, available templates and the current session's runs.
+    Help {},
     /// Save (create or overwrite) a reusable workflow template to disk.
     Save { definition: WorkflowDef },
     /// List every saved workflow template with its description, `whenToUse`
@@ -329,6 +331,8 @@ pub struct WorkflowToolOutput {
     /// order.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub steps: Option<Vec<WorkflowRunStep>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archive: Option<crate::workflow::archive::ArchiveState>,
     /// Populated by `export` — the rendered `.mjs` (dynamic-workflow) text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rendered: Option<String>,

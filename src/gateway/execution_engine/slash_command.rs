@@ -825,6 +825,11 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // run's own `ScopedToolService`, which is where that floor actually
         // lives.
         let permissions = self.resolve_turn_permissions(request, agent).await;
+        if matches!(name, "workflow" | "loop") {
+            let scope = super::slash_skill_scope::from_metadata(&request.metadata);
+            self.bind_workflow_context(request, run_id, agent, &permissions, scope.as_ref())
+                .await;
+        }
         let turn = permissions.turn_context(request, run_id, false);
         let super::turn_permissions::TurnPermissions {
             shell_policy: _,

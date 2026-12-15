@@ -219,6 +219,7 @@ pub struct AgentRuntime {
     session: Arc<dyn SessionService>,
     /// Captured before the background/fan-out spawn loses its harness frame.
     archive_parent: Option<String>,
+    workflow_effort: Option<crate::agents::thinking::ThinkLevel>,
     /// Parent tool service — decorated with `AllowlistToolService` inside
     /// the spawner.
     parent_tools: Arc<dyn ToolService>,
@@ -249,6 +250,7 @@ impl AgentRuntime {
         Self {
             child_chain,
             cancel_token,
+            workflow_effort: crate::gateway::subagents::workflow_effort(),
             archive_parent: crate::workflow::archive::WorkflowArchive::get(session.as_ref())
                 .and_then(|archive| archive.caller()),
             session,
@@ -651,6 +653,10 @@ impl AgentRuntime {
             &self.provider_routing.provider_routes,
             config.spawn_override.model.as_deref(),
         );
+        let provider: Arc<dyn AiProvider> = match self.workflow_effort {
+            Some(level) => Arc::new(crate::providers::ThinkLevelProvider::new(provider, level)),
+            None => provider,
+        };
         let base = SpawnerBase {
             sandbox_factory: self.sandbox_factory.clone(),
             session: self.session.clone(),

@@ -9,6 +9,7 @@ use crate::tools::turn_context::current_user_turn;
 use std::sync::Arc;
 
 pub(crate) struct LaunchContext {
+    pub archive: (String, bool),
     pub agents: Arc<crate::agents::AgentRegistry>,
     pub project: Option<std::path::PathBuf>,
     pub provider: Arc<dyn crate::providers::AiProvider>,
@@ -27,7 +28,7 @@ impl LaunchContext {
         turn: &UserTurn,
         plan: &LaunchPlan,
         clarification: Option<&ClarifyContext>,
-    ) -> Result<()> {
+    ) -> Result<i64> {
         let key = crate::routing::session_key::SessionKey::from_key_string(turn.root())
             .ok_or_else(unavailable)?;
         let session = self
@@ -77,7 +78,7 @@ impl LaunchContext {
                     .ok_or_else(missing)?;
             }
         }
-        Ok(())
+        Ok(session.created_at)
     }
 }
 
@@ -126,17 +127,26 @@ where
     let ctx = turn.launch_context.get().ok_or_else(unavailable)?;
     let grant = admission::admit(&turn, &plan, Some(ctx.provider.as_ref())).await?;
     let plan = grant.plan();
-    let snapshot = serde_json::json!({"manifest":manifest,"input":plan.inputs.input,"args":plan.inputs.args,"ordered":plan.ordered,"digest":grant.digest(),"reason":grant.reason()});
+    let routing = crate::tools::turn_context::current_turn_context().ok_or_else(unavailable)?;
+    let session_created_at = ctx
+        .preflight(grant.turn(), plan, clarification.as_ref())
+        .await?;
+    let snapshot = serde_json::json!({
+        "manifest":manifest,"input":plan.inputs.input,"args":plan.inputs.args,
+        "ordered":plan.ordered,"digest":grant.digest(),"reason":grant.reason(),
+        "caller_role":routing.caller_role, "channel_tool_permissions":routing.channel_tool_permissions,
+        "workspace":ctx.project, "inherited_mode":crate::tools::turn_context::current_session_mode(),
+        "session_created_at":session_created_at,
+    });
     let mut graph = CompiledLaunch::new(
         turn.root(),
         turn.principal(),
         turn.scope(),
         turn.message_id(),
         &plan.revision,
+        (&ctx.archive.0, ctx.archive.1),
         snapshot,
     )?;
-    ctx.preflight(grant.turn(), plan, clarification.as_ref())
-        .await?;
     let strategy = plan_strategy(plan.definition.clone(), plan.inputs.input.clone()).await;
     compile::lower_session(
         &mut graph,

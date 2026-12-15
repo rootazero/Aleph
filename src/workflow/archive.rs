@@ -47,7 +47,7 @@ impl Index {
     }
 }
 
-type Policy = Arc<dyn Fn() -> bool + Send + Sync>;
+type Policy = Arc<dyn Fn() -> futures::future::BoxFuture<'static, bool> + Send + Sync>;
 
 pub struct WorkflowArchive {
     db: Arc<AsyncMutex<Connection>>,
@@ -89,14 +89,17 @@ impl WorkflowArchive {
     pub async fn install(
         service: &Arc<dyn SessionService>,
         db: Arc<AsyncMutex<Connection>>,
-        enabled: Policy,
+        config: Arc<tokio::sync::RwLock<crate::Config>>,
         registry: Arc<MemoryExtensionRegistry>,
         runtime: &Arc<MemoryRuntime>,
     ) -> Result<()> {
         Self::start(
             service,
             db,
-            enabled,
+            Arc::new(move || {
+                let config = config.clone();
+                Box::pin(async move { config.read().await.effective_memory_enabled() })
+            }),
             registry,
             Some(Arc::downgrade(runtime)),
         )
@@ -274,7 +277,7 @@ impl WorkflowArchive {
     }
 
     async fn replay(&self, child: &SessionId, info: &store::Lineage) -> Result<ArchiveState> {
-        if !(self.enabled)() {
+        if !(self.enabled)().await {
             return Ok(ArchiveState::Disabled);
         }
         let service = self
@@ -335,7 +338,7 @@ impl WorkflowArchive {
         kind: &'static str,
         body: String,
     ) -> Result<ArchiveState> {
-        if !(self.enabled)() {
+        if !(self.enabled)().await {
             return Ok(ArchiveState::Disabled);
         }
         let source = RawMemorySource::Delegation {
@@ -364,7 +367,7 @@ impl WorkflowArchive {
             // record to keep the pinned identity, scope and stable IDs immutable.
             let mut chunks = parts(&raw.content).enumerate().peekable();
             while let Some((part, body)) = chunks.next() {
-                if !enabled() {
+                if !enabled().await {
                     return Ok(ArchiveState::Disabled);
                 }
                 let content = json!({"run":info.run,"step":info.step,"attempt":info.attempt,"dispatch":info.dispatch,

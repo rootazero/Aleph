@@ -39,7 +39,7 @@ struct Snapshot {
     channel_tool_permissions: Option<String>,
     workspace: Option<PathBuf>,
     inherited_mode: Option<SessionMode>,
-    session_created_at: Option<i64>,
+    session_created_at: i64,
 }
 
 #[derive(Clone)]
@@ -48,7 +48,7 @@ struct Binding {
     principal: String,
     scope: String,
     role: Option<String>,
-    created_at: Option<i64>,
+    created_at: i64,
 }
 
 impl Binding {
@@ -63,9 +63,7 @@ impl Binding {
             || session.parent_session_key.is_some()
             || self.key.to_key_string() != session.key
             || scope != self.scope
-            || self
-                .created_at
-                .is_some_and(|stamp| stamp != session.created_at)
+            || self.created_at != session.created_at
             || !crate::gateway::visibility::session_visible_to(&session, &self.principal)
         {
             return None;
@@ -86,6 +84,7 @@ impl Binding {
 pub(crate) struct DispatchGuard {
     pub(crate) dispatch: DispatchRef,
     pub(crate) role: String,
+    pub(crate) effort: Option<crate::agents::thinking::ThinkLevel>,
     store: Arc<SqliteCoordTaskStore>,
     sessions: Arc<dyn SessionStore>,
     binding: Binding,

@@ -28,6 +28,8 @@ pub struct CompiledLaunch {
     scope: String,
     message_id: String,
     pub(crate) revision: String,
+    write_id: String,
+    archive_enabled: bool,
     pub(crate) snapshot: Value,
     pub(crate) tasks: Vec<NewCoordTask>,
 }
@@ -52,6 +54,7 @@ impl CompiledLaunch {
         scope: &str,
         message_id: &str,
         revision: &str,
+        archive: (&str, bool),
         mut snapshot: Value,
     ) -> Result<Self> {
         if [root, principal, scope, message_id, revision]
@@ -78,6 +81,8 @@ impl CompiledLaunch {
             scope: scope.into(),
             message_id: message_id.into(),
             revision: revision.into(),
+            write_id: archive.0.into(),
+            archive_enabled: archive.1,
             snapshot,
             tasks: Vec::new(),
         })
@@ -148,9 +153,16 @@ pub(super) async fn commit(
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_err)?;
         let inserted=tx.execute("INSERT INTO coord_workflow_runs(run_id,request_digest,root,principal,scope,message_id,revision,snapshot,task_ids) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(run_id) DO NOTHING",params![g.run_id,digest.as_slice(),g.root,g.principal,g.scope,g.message_id,g.revision,g.snapshot.to_string(),json!(ids).to_string()]).map_err(db_err)?;
-        if inserted==1 {
-            let now=now_epoch();
-            for (id,task) in ids.iter().zip(&tasks){let scope=crate::tasks::coordination::TaskScope::Workflow{root:g.root.clone(),run:g.run_id.clone(),step:task.metadata[WORKFLOW_STEP_KEY].as_str().expect("validated step id").to_owned()};crud::insert_task(&tx,id,&scope,task,now)?;}
+        if inserted == 1 {
+            super::archive::ArchiveTarget::admit(&tx, &g.run_id, &g.root, &g.write_id, g.archive_enabled)?;
+            let now = now_epoch();
+            for (id,task) in ids.iter().zip(&tasks) {
+                let scope = crate::tasks::coordination::TaskScope::Workflow {
+                    root:g.root.clone(),run:g.run_id.clone(),
+                    step:task.metadata[WORKFLOW_STEP_KEY].as_str().expect("validated step id").to_owned(),
+                };
+                crud::insert_task(&tx,id,&scope,task,now)?;
+            }
         } else if !tx.query_row("SELECT EXISTS(SELECT 1 FROM coord_workflow_runs WHERE run_id=?1 AND request_digest=?2 AND root=?3 AND principal=?4 AND scope=?5 AND message_id=?6)",params![g.run_id,digest.as_slice(),g.root,g.principal,g.scope,g.message_id],|r|r.get::<_,bool>(0)).map_err(db_err)? {
             return Err(AlephError::invalid_input("This message already admitted a different workflow"));
         }

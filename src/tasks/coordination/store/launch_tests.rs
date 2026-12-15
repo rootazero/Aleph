@@ -9,6 +9,7 @@ fn diamond() -> CompiledLaunch {
         "scope",
         "message",
         "revision",
+        ("parent-project", true),
         json!({"input":"test"}),
     )
     .unwrap();
@@ -40,6 +41,15 @@ async fn launch_rollback() {
     store.conn.lock().await.execute_batch("CREATE TRIGGER reject_last BEFORE INSERT ON coord_task_dependencies WHEN (SELECT count(*) FROM coord_task_dependencies)=3 BEGIN SELECT RAISE(ABORT, 'last edge'); END;").unwrap();
     let err = store.commit_launch(&diamond()).await.unwrap_err();
     assert!(err.to_string().contains("last edge"), "{err}");
+    let count: u32 = store
+        .conn
+        .lock()
+        .await
+        .query_row("SELECT count(*) FROM workflow_archive_targets", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(count, 0);
     assert_eq!(counts(&store).await, (0, 0, 0));
 }
 
@@ -101,6 +111,21 @@ async fn launch_concurrent_replay() {
         .await
         .unwrap()
         .is_empty());
+    let target: (String, String, u32) = store
+        .conn
+        .lock()
+        .await
+        .query_row(
+            "SELECT root, write_id, count(*) FROM workflow_archive_targets GROUP BY root,write_id",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(target, ("root".into(), "parent-project".into(), 1));
+    assert_eq!(
+        store.archive_state(&right.run_id).await.unwrap(),
+        super::archive::ArchiveState::Pending
+    );
     let mut retry = diamond();
     retry.tasks[0].metadata["workflow_strategy"] = json!("regenerated");
     assert_eq!(store.commit_launch(&retry).await.unwrap(), right);

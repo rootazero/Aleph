@@ -22,7 +22,7 @@ mod registration;
 mod supervisor;
 mod workflow;
 pub(crate) use supervisor::Lease;
-pub(crate) use workflow::check_workflow_dispatch;
+pub(crate) use workflow::{check_workflow_dispatch, workflow_effort};
 
 use aleph_protocol::subagents_provider::ProviderFault;
 use supervisor::Supervisor;

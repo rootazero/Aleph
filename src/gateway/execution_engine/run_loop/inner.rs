@@ -64,6 +64,48 @@ impl Default for PhaseState {
 }
 
 impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionEngine<P, R> {
+    pub(in crate::gateway::execution_engine) async fn bind_workflow_context(
+        &self,
+        request: &RunRequest,
+        run_id: &str,
+        agent: &AgentInstance,
+        permissions: &super::super::turn_permissions::TurnPermissions,
+        scope: Option<&HashSet<String>>,
+    ) {
+        if permits_unattended_subagents(permissions, scope) {
+            if let (Some(turn), Some(agents), Some(sessions)) = (
+                super::super::LiveUserTurn::lookup(run_id, &request.session_key),
+                self.orchestrator
+                    .get()
+                    .and_then(|o| o.agent_registry.clone()),
+                self.session_manager.clone(),
+            ) {
+                let (project_scoped, enabled) = if let Some(config) = &self.app_config {
+                    let config = config.read().await;
+                    (
+                        config.memory.project_scoped,
+                        config.effective_memory_enabled(),
+                    )
+                } else {
+                    (false, false)
+                };
+                let target =
+                    super::super::helpers::CompactionTarget::capture(agent.id(), project_scoped);
+                let _ = turn
+                    .launch_context
+                    .set(crate::workflow::launch::LaunchContext {
+                        archive: (target.partition, enabled),
+                        agents,
+                        sessions,
+                        project: request.workspace_path().map(ToOwned::to_owned),
+                        provider: self.provider_registry.default_provider(),
+                        subagents: self.subagents.clone(),
+                        channels: self.channel_registry.clone(),
+                    });
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn project_request_tools(
         &self,
@@ -992,26 +1034,14 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // literal at the far end.
         let turn_permissions = self.resolve_turn_permissions(request, &agent).await;
         let exec_tier = turn_permissions.tier;
-        if permits_unattended_subagents(&turn_permissions, slash_skill_scope.as_ref()) {
-            if let (Some(turn), Some(agents), Some(sessions)) = (
-                super::super::LiveUserTurn::lookup(run_id, &request.session_key),
-                self.orchestrator
-                    .get()
-                    .and_then(|o| o.agent_registry.clone()),
-                self.session_manager.clone(),
-            ) {
-                let _ = turn
-                    .launch_context
-                    .set(crate::workflow::launch::LaunchContext {
-                        agents,
-                        sessions,
-                        project: request.workspace_path().map(ToOwned::to_owned),
-                        provider: self.provider_registry.default_provider(),
-                        subagents: self.subagents.clone(),
-                        channels: self.channel_registry.clone(),
-                    });
-            }
-        }
+        self.bind_workflow_context(
+            request,
+            run_id,
+            &agent,
+            &turn_permissions,
+            slash_skill_scope.as_ref(),
+        )
+        .await;
         // This turn's reasoning depth (composer pill / RPC `thinking` param /
         // the model's own `self_config` call, else whatever the session was
         // last stamped with). `None` = send no thinking directive, which is the
