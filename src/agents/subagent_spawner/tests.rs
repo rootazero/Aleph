@@ -1504,7 +1504,7 @@ mod tests {
             .await
             .unwrap();
 
-        let result = extract_run_result(session.as_ref(), &child_id, false, 0)
+        let result = extract_run_result(session.as_ref(), &child_id, TerminateReason::Completed, 0)
             .await
             .expect("extract ok");
 
@@ -1572,10 +1572,11 @@ mod tests {
             .await
             .unwrap();
 
-        let result = extract_run_result(session.as_ref(), &child_id, false, 0)
+        let result = extract_run_result(session.as_ref(), &child_id, TerminateReason::Completed, 0)
             .await
             .expect("extract ok");
 
+        assert_eq!(result.workflow_receipt(), "workflow_no_output");
         assert_eq!(result.iterations, 0);
         assert_eq!(
             result.final_text, None,
@@ -1600,9 +1601,15 @@ mod tests {
             seed_session_with_assistant_texts(&session, &child_id, &[Some("thinking..."), None])
                 .await;
 
-        let result = extract_run_result(session.as_ref(), &child_id, true, 777)
-            .await
-            .expect("extract ok");
+        let result = extract_run_result(
+            session.as_ref(),
+            &child_id,
+            TerminateReason::HitMaxIterations { used: 2 },
+            777,
+        )
+        .await
+        .expect("extract ok");
+        assert_eq!(result.workflow_receipt(), "workflow_hit_max_iterations");
 
         assert_eq!(result.iterations, 2, "should count both assistant turns");
         assert!(
@@ -1633,9 +1640,10 @@ mod tests {
             seed_session_with_assistant_texts(&session, &child_id, &[None, Some("final answer")])
                 .await;
 
-        let result = extract_run_result(session.as_ref(), &child_id, false, 0)
+        let result = extract_run_result(session.as_ref(), &child_id, TerminateReason::Completed, 0)
             .await
             .expect("extract ok");
+        assert_eq!(result.workflow_receipt(), "workflow_completed");
         assert_eq!(result.final_text.as_deref(), Some("final answer"));
         assert!(!result.hit_limit);
         assert_eq!(

@@ -58,16 +58,16 @@ pub(crate) async fn supervised_result(
     dispatch_id: &str,
 ) -> Option<String> {
     let child = background_child_session_key(role, dispatch_id);
-    let events = journal.get_events(&child, None, None).await.ok()?;
-    events
-        .into_iter()
-        .rev()
-        .find_map(|record| match record.event {
-            SessionEvent::AssistantMessage { content, .. } if !content.text.is_empty() => {
-                Some(content.text)
-            }
-            _ => None,
-        })
+    crate::agents::subagent_spawner::extract_run_result(
+        journal,
+        &child,
+        crate::orchestrator::dispatch::TerminateReason::Completed,
+        0,
+    )
+    .await
+    .ok()?
+    .final_text
+    .filter(|text| !text.trim().is_empty())
 }
 
 /// How much of one recovered transcript line the parent is shown.

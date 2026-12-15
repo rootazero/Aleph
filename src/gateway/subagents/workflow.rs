@@ -65,9 +65,9 @@ pub(crate) async fn check_workflow_dispatch(
     root: Option<&str>,
     role: &str,
     generation: GenerationId,
-) -> Result<(), String> {
+) -> Result<Option<DispatchGuard>, String> {
     let Ok((expected, guard)) = WORKFLOW.try_with(Clone::clone) else {
-        return Ok(());
+        return Ok(None);
     };
     let authorized = guard.check().await.is_ok();
     if guard.dispatch.dispatch_id != dispatch_id
@@ -77,17 +77,13 @@ pub(crate) async fn check_workflow_dispatch(
     {
         return Err("Workflow authority, role, root or provider generation changed".into());
     }
-    Ok(())
+    Ok(Some(guard))
 }
 
 pub(crate) fn is_workflow_dispatch(id: &str) -> bool {
     WORKFLOW
         .try_with(|(_, guard)| guard.dispatch.dispatch_id == id)
         .unwrap_or(false)
-}
-
-pub(crate) fn workflow_effort() -> Option<crate::agents::thinking::ThinkLevel> {
-    WORKFLOW.try_with(|(_, guard)| guard.effort).ok().flatten()
 }
 
 fn may_commit(expected: GenerationId, current: GenerationId, authorized: bool) -> bool {

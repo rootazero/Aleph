@@ -139,11 +139,10 @@ pub fn settled_label(record: &PersistedRun) -> &'static str {
     match record.phase {
         RunPhase::Running => "running",
         RunPhase::Abandoned => "interrupted_by_restart",
-        // The four words the tracker actually settles with. An unrecognised or
-        // absent outcome is `settled_unknown`, never `completed`: a label the
-        // model reads as success has to be earned by a producer that said so.
+        // A scoped clean Workflow receipt also projects as completed. An
+        // unrecognised or absent outcome stays `settled_unknown`.
         RunPhase::Settled => match record.outcome.as_deref() {
-            Some("completed") => "completed",
+            Some("completed" | "workflow_completed") => "completed",
             Some("failed") => "failed",
             Some("timed_out") => "timed_out",
             Some("cancelled") => "cancelled",

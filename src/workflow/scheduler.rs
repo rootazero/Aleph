@@ -1,5 +1,7 @@
 //! Supervised, session-owned workflow scheduling. The claim precedes the
 //! durable dispatch fence. Only an absent fence permits an automatic send.
+#[cfg(test)]
+mod dispatch_tests;
 mod steps;
 
 use super::{def::WorkflowStepDef, WorkflowManifest};
@@ -68,12 +70,19 @@ impl Binding {
         {
             return None;
         }
-        match crate::scope::authority::resolve(&FireSubject {
+        let subject = FireSubject {
             owner: session.owner_user_id.as_deref(),
             scope: Some(&scope),
             author: Some(&self.principal),
             carried_role: self.role.as_deref(),
-        }) {
+        };
+        #[cfg(test)]
+        let authority = dispatch_tests::USERS
+            .try_with(|users| crate::scope::authority::resolve_with(Some(users), &subject))
+            .unwrap_or_else(|_| crate::scope::authority::resolve(&subject));
+        #[cfg(not(test))]
+        let authority = crate::scope::authority::resolve(&subject);
+        match authority {
             FireAuthority::Granted(grant) => Some(grant),
             _ => None,
         }
@@ -92,6 +101,53 @@ pub(crate) struct DispatchGuard {
 }
 
 impl DispatchGuard {
+    /// A native intent may spend most of its budget waiting for a slot. Count
+    /// from the persisted claim, including time spent before a Core restart.
+    pub(crate) async fn check_start(
+        &self,
+        cancel: &CancellationToken,
+        timeout: u64,
+    ) -> std::result::Result<(), aleph_protocol::subagents_provider::ProviderFault> {
+        use crate::tasks::coordination::{paused_from, PAUSED_FROM_IN_PROGRESS};
+        use aleph_protocol::subagents_provider::ProviderFault;
+        let tasks = self
+            .store
+            .launch_tasks(
+                &self.dispatch.root,
+                &self.binding.principal,
+                &self.binding.scope,
+                &self.dispatch.run,
+            )
+            .await
+            .map_err(|e| ProviderFault::EffectOutcomeUnknown(e.to_string()))?;
+        let start = tasks
+            .iter()
+            .find(|task| {
+                task.claim_id
+                    .as_ref()
+                    .is_some_and(|id| id.as_str() == self.dispatch.dispatch_id)
+                    && paused_from(&task.metadata) != Some(PAUSED_FROM_IN_PROGRESS)
+            })
+            .and_then(|task| task.started_at)
+            .ok_or_else(|| {
+                ProviderFault::EffectOutcomeUnknown("Workflow claim unavailable or paused".into())
+            })?;
+        self.check()
+            .await
+            .map_err(ProviderFault::EffectOutcomeUnknown)?;
+        if cancel.is_cancelled() {
+            return Err(ProviderFault::Cancelled);
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| ProviderFault::EffectOutcomeUnknown("Workflow clock unavailable".into()))?
+            .as_secs();
+        if now.saturating_sub(start) >= timeout {
+            return Err(ProviderFault::DeadlineExceeded);
+        }
+        Ok(())
+    }
+
     pub(crate) async fn check(&self) -> std::result::Result<(), String> {
         if self
             .binding
@@ -242,7 +298,9 @@ impl WorkflowScheduler {
             return Ok(DispatchState::Unknown);
         };
         let outcome = match settled_label(&run.record) {
-            "completed" => {
+            // Legacy `completed` also covered capped runs and synthetic text.
+            // Only a clean Workflow receipt proves the final answer is usable.
+            "completed" if run.record.outcome.as_deref() == Some("workflow_completed") => {
                 let result = match tracker.result_snapshot(id, scope).map(|s| s.outcome) {
                     Some(CompletedOutcome::Ok { final_text, .. }) => Some(final_text),
                     _ => {
@@ -254,7 +312,7 @@ impl WorkflowScheduler {
                         .await
                     }
                 };
-                let Some(text) = result else {
+                let Some(text) = result.filter(|s| !s.trim().is_empty()) else {
                     return Ok(DispatchState::Unknown);
                 };
                 Outcome::Success(text)
