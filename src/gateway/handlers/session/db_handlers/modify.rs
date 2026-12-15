@@ -454,12 +454,53 @@ fn first_invalid_knob(
     })
 }
 
+/// Keep legacy metadata writes separate from optimistic, versioned actions.
+pub async fn handle_patch_with_thinking(
+    request: JsonRpcRequest,
+    manager: Arc<dyn SessionStore>,
+    runs: Option<Arc<crate::gateway::handlers::agent::AgentRunManager>>,
+    thinking: Option<Arc<crate::gateway::thinking::ThinkingResource>>,
+) -> JsonRpcResponse {
+    if request.params.as_ref().is_some_and(|params| {
+        ["operation", "model_key", "revision"]
+            .iter()
+            .any(|k| params.get(k).is_some())
+    }) {
+        return match thinking {
+            Some(resource) => resource.handle(request).await,
+            None => JsonRpcResponse::error(
+                request.id,
+                crate::gateway::protocol::SERVICE_UNAVAILABLE,
+                "Thinking resource unavailable",
+            ),
+        };
+    }
+    handle_patch_db(request, manager, runs).await
+}
+
 /// Handle sessions.patch RPC request with database backend
 pub async fn handle_patch_db(
     request: JsonRpcRequest,
     manager: Arc<dyn SessionStore>,
     runs: Option<Arc<crate::gateway::handlers::agent::AgentRunManager>>,
 ) -> JsonRpcResponse {
+    if request.params.as_ref().is_some_and(|p| {
+        [
+            "think_level_version",
+            "thinking_version",
+            "operation",
+            "model_key",
+            "revision",
+        ]
+        .iter()
+        .any(|k| p.get(k).is_some())
+    }) {
+        return JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "Unsupported thinking version or operation",
+        );
+    }
     let params = match &request.params {
         Some(Value::Object(map)) => map,
         _ => {
@@ -543,6 +584,7 @@ pub async fn handle_patch_db(
         }
         for key in [
             THINK_LEVEL_VERSION_KEY,
+            "thinking_version",
             crate::gateway::session_store::thinking::REVISION,
         ] {
             if bag.contains_key(key) {
@@ -1433,6 +1475,44 @@ mod tests {
                 response.error
             );
         }
+    }
+
+    #[tokio::test]
+    async fn thinking_resource_contract_legacy_patch_rejects_unknown_top_level_version() {
+        let temp = tempdir().unwrap();
+        let store: Arc<dyn SessionStore> = Arc::new(
+            SessionManager::new(SessionManagerConfig {
+                db_path: temp.path().join("version.db"),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let key = SessionKey::from_key_string("agent:main:main").unwrap();
+        store.get_or_create(&key).await.unwrap();
+        for version in [json!(3), json!("2"), Value::Null] {
+            for params in [
+                json!({"session_key":key.to_key_string(),"think_level_version":version,"metadata":{"think_level":"max"}}),
+                json!({"session_key":key.to_key_string(),"metadata":{"thinking_version":version,"think_level":"max"}}),
+            ] {
+                let request = JsonRpcRequest::with_id("sessions.patch", Some(params), json!(1));
+                assert_eq!(
+                    handle_patch_db(request, store.clone(), None)
+                        .await
+                        .error
+                        .unwrap()
+                        .code,
+                    INVALID_PARAMS
+                );
+            }
+        }
+        assert_eq!(
+            store
+                .thinking_snapshot("alice", &key, "model")
+                .await
+                .unwrap()
+                .session,
+            None
+        );
     }
 
     #[tokio::test]

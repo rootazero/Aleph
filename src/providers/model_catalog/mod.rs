@@ -36,7 +36,9 @@ pub mod endpoint;
 pub mod lifecycle;
 pub mod record;
 pub mod thinking;
-pub use thinking::{Adjustment, ResolvedThinking, ThinkingError, ThinkingProfile, ThinkingWire};
+pub use thinking::{
+    Adjustment, ResolvedThinking, ThinkingError, ThinkingProfile, ThinkingTarget, ThinkingWire,
+};
 
 #[cfg(test)]
 mod drift_tests;

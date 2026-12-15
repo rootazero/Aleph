@@ -168,6 +168,13 @@ impl<'de> Deserialize<'de> for AgentRunParams {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error as _;
         let fields = serde_json::Map::<String, serde_json::Value>::deserialize(deserializer)?;
+        for field in ["think_level_version", "thinking_version"] {
+            if fields.contains_key(field) {
+                return Err(D::Error::custom(format!(
+                    "`{field}` is not supported on legacy run requests"
+                )));
+            }
+        }
         for (name, replacement) in REFUSED_REMOVED_FIELDS {
             if fields.contains_key(*name) {
                 return Err(D::Error::custom(format!(
@@ -1904,6 +1911,15 @@ mod tests {
         assert_eq!(parsed.thinking, shared.thinking);
         assert_eq!(parsed.mode, shared.mode);
         assert_eq!(parsed.exec_tier, shared.exec_tier);
+    }
+
+    #[test]
+    fn thinking_resource_contract_legacy_run_rejects_version_markers() {
+        for field in ["think_level_version", "thinking_version"] {
+            let mut raw = json!({"input":"hello", "thinking":"max"});
+            raw[field] = json!(3);
+            assert!(serde_json::from_value::<AgentRunParams>(raw).is_err());
+        }
     }
 
     /// A client still sending the removed `plan_phase` field believes its turn
