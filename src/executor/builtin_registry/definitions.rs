@@ -3149,7 +3149,8 @@ mod tests {
     // The ledger above names runtime identifiers (`JsonSchema` and friends)
     // as prose; `doc_markdown` would flag every one of them.
     #[allow(clippy::doc_markdown)]
-    const CATALOG_DESCRIPTION_CEILING_BYTES: usize = 120_318;
+    // Research contributes 318 bytes for the evidence and approval boundary.
+    const CATALOG_DESCRIPTION_CEILING_BYTES: usize = 120_636;
     #[test]
     fn catalog_description_bytes_ratchet() {
         let catalog: usize = BUILTIN_TOOL_DEFINITIONS
@@ -3694,7 +3695,8 @@ mod tests {
     /// (`bash` +249, `session_decompress` +105, `artifact_publish` +76,
     /// `desktop` -18).
     // 2026-12-14: the runtime now registers project_manage (+768 measured bytes).
-    const REGISTRY_SCHEMA_CEILING_BYTES: usize = 104_953;
+    // Contribution's five tagged variants measured 1,625 bytes with schemars 1.2.3.
+    const REGISTRY_SCHEMA_CEILING_BYTES: usize = 106_578;
 
     /// That same measurement, decomposed per tool.
     ///
@@ -3769,6 +3771,7 @@ mod tests {
         ("read_config_guide", 854),
         ("recall_events", 553),
         ("remember", 1907),
+        ("research_contribute", 1625),
         ("runtime_manage", 528),
         ("scratchpad", 4014),
         ("search", 2411),
