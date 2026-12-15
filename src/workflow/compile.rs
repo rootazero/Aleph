@@ -194,15 +194,13 @@ pub fn workflow_effort_think_level(
 /// runtime consumers.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StepPins {
-    /// `"model"` or `"provider/model"` → `RunRequest.model_override`.
+    /// Per-step model or provider/model override.
     pub model: Option<String>,
-    /// `low`..`max` → the member run's `think_level`.
+    /// Per-step thinking level.
     pub effort: Option<String>,
     /// Phase title this step sits under → grouped `status` reporting.
     pub phase: Option<String>,
-    /// Requested output contract (JSON Schema) → an `## Output Contract`
-    /// section in the member's handoff. Requested, never validated — see
-    /// [`WORKFLOW_SCHEMA_KEY`].
+    /// JSON Schema for handoff and result validation. See [`WORKFLOW_SCHEMA_KEY`].
     pub schema: Option<serde_json::Value>,
 }
 
