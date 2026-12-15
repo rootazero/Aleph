@@ -1,6 +1,6 @@
 import unittest
 
-from workflow_compare import comparable, summarize
+from workflow_compare import comparable, execution_result, summarize
 
 
 class Comparison(unittest.TestCase):
@@ -13,6 +13,16 @@ class Comparison(unittest.TestCase):
             self.assertFalse(comparable([a, dict(b, **patch)]))
         self.assertFalse(comparable([a]))
         self.assertTrue(comparable([b, a]))
+
+    def test_execution_requires_equivalent_work(self):
+        task = ('run', 'qa-probe', 'check', 'explore', 'team', 'Inspect qa-input and reply with OK.',
+                'completed', 'QA workflow OK')
+        before = execution_result(task, 'team')
+        after = execution_result((*task[:4], None, *task[5:]), None)
+        self.assertEqual(before, after)
+        for column, wrong in enumerate(('', 'other', 'other', 'main', None, 'other', 'failed', 'unexpected')):
+            with self.subTest(column=column), self.assertRaises(ValueError):
+                execution_result((*task[:column], wrong, *task[column + 1:]), 'team')
 
     def test_nearest_rank_and_throughput(self):
         stats = summarize(list(range(1, 21)))
