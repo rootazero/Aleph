@@ -43,7 +43,8 @@ pub enum LoopTrigger {
         idle_ms: Option<u64>,
     },
     Workflow {
-        team_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team_id: Option<String>,
         selection: WorkflowSelection,
     },
     Batch {
@@ -195,5 +196,34 @@ impl LoopOperationResult {
                 success, message, ..
             } => (success, message),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn workflow_trigger_omits_absent_team_for_all_selections() {
+        for selection in [
+            json!({"mode":"attach", "run_id":"run"}),
+            json!({"mode":"registered", "name":"pipeline", "input":"topic"}),
+            json!({"mode":"stages", "objective":"topic", "stages":[{"agent":"writer", "prompt":"write"}]}),
+        ] {
+            let wire = json!({"kind":"workflow", "selection":selection});
+            let trigger: LoopTrigger = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(trigger).unwrap(), wire);
+        }
+    }
+
+    #[test]
+    fn workflow_trigger_round_trips_legacy_team() {
+        let wire = json!({"kind":"workflow", "team_id":"legacy", "selection":{"mode":"attach", "run_id":"run"}});
+        let trigger: LoopTrigger = serde_json::from_value(wire.clone()).unwrap();
+        assert!(
+            matches!(&trigger, LoopTrigger::Workflow { team_id: Some(id), .. } if id == "legacy")
+        );
+        assert_eq!(serde_json::to_value(trigger).unwrap(), wire);
     }
 }
