@@ -89,7 +89,7 @@ pub enum LocalCommand {
     Stop,
     /// Truncate the last user+assistant turn from history
     Undo,
-    /// Undo last turn and re-submit the previous user message
+    /// Replay with the original receipt, or undo and resend legacy chat.
     Retry,
     /// Switch tool-progress display mode (None prints the current mode)
     Tools {
@@ -259,7 +259,10 @@ const LOCAL_COMMAND_CATALOG: &[(&str, &str)] = &[
     ),
     ("/stop", "Abort the currently active run"),
     ("/undo", "Remove the last user+assistant turn from history"),
-    ("/retry", "Undo + re-send the previous user message"),
+    (
+        "/retry",
+        "Replay the last message (legacy chat undoes it first)",
+    ),
     ("/tools", "Tool progress mode: off|new|all|verbose"),
     (
         "/tier",
