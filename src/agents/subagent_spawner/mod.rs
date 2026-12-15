@@ -365,6 +365,7 @@ pub(crate) type CompletionEffects = futures::future::BoxFuture<'static, ()>;
 pub(crate) struct RemoteChild {
     pub(crate) lease: crate::gateway::subagents::Lease,
     pub(crate) scope: aleph_protocol::subagents_provider::ChildScope,
+    pub(crate) workflow: Option<crate::workflow::scheduler::DispatchGuard>,
     pub(crate) completion: Option<tokio::sync::oneshot::Sender<CompletionEffects>>,
 }
 
@@ -415,6 +416,12 @@ pub(crate) async fn spawn_with_provider(
                 permit = sem.acquire_owned() => permit
                     .map_err(|e| format!("sub-agent failed: subagent semaphore closed: {e}"))?,
             };
+            if let Some(guard) = remote.as_ref().and_then(|child| child.workflow.as_ref()) {
+                guard
+                    .check_start(&req.cancel, req.timeout_secs)
+                    .await
+                    .map_err(|fault| terminal_error(fault, req.timeout_secs))?;
+            }
             Some(permit)
         }
         None => None,
@@ -1042,11 +1049,10 @@ pub(crate) async fn spawn_with_provider(
                 //    reconstructed these from the event log because the harness
                 //    had been moved into the async closure; with
                 //    `Arc<AgentHarness>` we just read the flags.
-                let hit_limit = harness.hit_limit();
-
+                let termination = harness.terminate_reason();
                 let total_tokens = harness.total_tokens();
                 let result =
-                    extract_run_result(base.session.as_ref(), &child_id, hit_limit, total_tokens)
+                    extract_run_result(base.session.as_ref(), &child_id, termination, total_tokens)
                         .await?;
 
                 // Emit SubagentReturned to the parent session. Same
@@ -1205,6 +1211,8 @@ async fn run_in_companion(
                 settings,
             },
             cancel,
+            remote.workflow.as_ref(),
+            request.timeout_secs,
         )
         .await?;
     let effect_result = harness
@@ -1222,7 +1230,7 @@ async fn run_in_companion(
     }
 }
 
-fn terminal_error(
+pub(crate) fn terminal_error(
     fault: aleph_protocol::subagents_provider::ProviderFault,
     timeout_secs: u64,
 ) -> String {
@@ -1287,15 +1295,14 @@ fn build_effective_task(
 /// `iterations` := count of `AssistantMessage` events.
 /// `tool_calls_made` := count of `ToolCallRequested` events.
 /// `final_text` := text of the last `AssistantMessage`, or `None`.
-/// `hit_limit` := passed in by the caller (sourced from
-///                 `AgentHarness::hit_limit()` after the run); surfaced to the
-///                 parent model as `hit_iteration_limit` by the subagent tool.
+/// `hit_limit` := derived from the harness termination reason. Recovery
+/// supplies `Completed` only after verifying the scoped terminal receipt.
 /// `total_tokens` := passed in by the caller (sourced from
 ///                 `AgentHarness::total_tokens()` after the run).
-async fn extract_run_result(
+pub(crate) async fn extract_run_result(
     session: &dyn SessionService,
     child_id: &SessionId,
-    hit_limit: bool,
+    termination: TerminateReason,
     total_tokens: u64,
 ) -> Result<LoopRunResult, String> {
     let all = session
@@ -1348,7 +1355,8 @@ async fn extract_run_result(
         iterations,
         tool_calls_made,
         total_tokens: total_tokens as usize,
-        hit_limit,
+        hit_limit: termination.is_forced_stop(),
+        termination,
     })
 }
 
