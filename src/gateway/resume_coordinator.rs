@@ -3779,11 +3779,17 @@ mod tests {
             "a stamped resume must not pay for the origin-route lookup"
         );
 
-        retrigger_emitter(bus, Some(registry), route(looked_up.clone()), false)
-            .await
-            .emit(reply("ordinary answer"))
+        let ordinary =
+            retrigger_emitter(bus, Some(registry), route(looked_up.clone()), false).await;
+        ordinary
+            .emit(StreamEvent::RunAccepted {
+                run_id: "r".into(),
+                session_key: "agent:ordinary:main".into(),
+                accepted_at: String::new(),
+            })
             .await
             .unwrap();
+        ordinary.emit(reply("ordinary answer")).await.unwrap();
         assert!(
             looked_up.load(std::sync::atomic::Ordering::SeqCst),
             "the unstamped twin looks the route up"

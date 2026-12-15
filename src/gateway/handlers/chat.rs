@@ -1398,19 +1398,20 @@ pub async fn handle_clear(
         Some(session_manager.clone()),
     );
 
-    if let Err(error) = crate::research::purge(&session_key.to_key_string()) {
-        return JsonRpcResponse::error(request.id, INTERNAL_ERROR, error);
-    }
-
     match session_manager.reset_session(&session_key).await {
-        Ok(cleared) => JsonRpcResponse::success(
-            request.id,
-            json!({
-                "session_key": params.session_key,
-                "cleared": cleared || retired > 0,
-                "events_retired": retired,
-            }),
-        ),
+        Ok(cleared) => {
+            if let Err(error) = crate::research::purge(&session_key.to_key_string()) {
+                return JsonRpcResponse::error(request.id, INTERNAL_ERROR, error);
+            }
+            JsonRpcResponse::success(
+                request.id,
+                json!({
+                    "session_key": params.session_key,
+                    "cleared": cleared || retired > 0,
+                    "events_retired": retired,
+                }),
+            )
+        }
         Err(e) => JsonRpcResponse::error(
             request.id,
             INTERNAL_ERROR,
