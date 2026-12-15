@@ -25,14 +25,17 @@ pub enum WorkflowArgs {
     Describe { name: String },
     /// Delete a saved workflow template. Idempotent.
     Delete { name: String },
-    /// Run a saved workflow: compile its steps into coordination tasks owned
-    /// by the named team's members and start execution. Create the team first
-    /// (with `team_create`) so every step's `agent` resolves to a member.
+    /// Start one user-requested workflow in this session. Supply exactly one of name and definition.
     Run {
-        /// Name of the saved template to run.
+        #[serde(default)]
         name: String,
-        /// Team that hosts the run; its members own the materialised steps.
-        team_id: String,
+        /// Inline plan for this run only. It does not change saved templates.
+        #[serde(default)]
+        definition: Option<WorkflowDef>,
+        /// Rejected on new runs. Only old management commands accept a team.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(skip)]
+        team_id: Option<String>,
         /// Run input substituted for `{input}` in each step's prompt.
         #[serde(default)]
         input: String,
@@ -44,16 +47,14 @@ pub enum WorkflowArgs {
         #[serde(default)]
         args: std::collections::HashMap<String, String>,
     },
-    /// Report the live status of a workflow run: one row per step with the
-    /// backing task id, status, and owner. Defaults to the most recently
-    /// started run of `name` on `team_id`; pass `run_id` (returned by `run`)
-    /// to inspect an older one.
+    /// Report step states. Specify run_id when several runs exist.
     Status {
         /// Name of the workflow template the run was started from.
         name: String,
-        /// Team hosting the run.
+        /// Only for a historical team run.
+        #[serde(default)]
         team_id: String,
-        /// Specific run to inspect; omitted → the latest run.
+        /// Specific run to inspect. Required when ambiguous.
         #[serde(default)]
         run_id: Option<String>,
         /// Also return each completed step's (bounded) output. Off by default:
@@ -72,9 +73,10 @@ pub enum WorkflowArgs {
     Cancel {
         /// Name of the workflow template the run was started from.
         name: String,
-        /// Team hosting the run.
+        /// Only for a historical team run.
+        #[serde(default)]
         team_id: String,
-        /// Specific run to cancel; omitted → the latest run.
+        /// Specific run to cancel. Required when ambiguous.
         #[serde(default)]
         run_id: Option<String>,
     },
@@ -89,9 +91,10 @@ pub enum WorkflowArgs {
     Pause {
         /// Name of the workflow template the run was started from.
         name: String,
-        /// Team hosting the run.
+        /// Only for a historical team run.
+        #[serde(default)]
         team_id: String,
-        /// Specific run to pause; omitted → the latest run.
+        /// Specific run to pause. Required when ambiguous.
         #[serde(default)]
         run_id: Option<String>,
     },
@@ -102,21 +105,19 @@ pub enum WorkflowArgs {
     Resume {
         /// Name of the workflow template the run was started from.
         name: String,
-        /// Team hosting the run.
+        /// Only for a historical team run.
+        #[serde(default)]
         team_id: String,
-        /// Specific run to resume; omitted → the latest run.
+        /// Specific run to resume. Required when ambiguous.
         #[serde(default)]
         run_id: Option<String>,
     },
-    /// List every run of a workflow on a team — one row per run id, newest
-    /// first, with its step count, per-status summary and whether it has
-    /// settled. `status` inspects ONE run (the latest by default); this is how
-    /// you find the older ones, and how you tell "that run finished" from
-    /// "that run is still going" without polling each in turn.
+    /// List runs in this session, newest first.
     Runs {
         /// Name of the workflow template.
         name: String,
-        /// Team hosting the runs.
+        /// Only for a historical team run.
+        #[serde(default)]
         team_id: String,
     },
     /// Re-queue the failed steps of a run: every step that failed, plus every
@@ -128,9 +129,10 @@ pub enum WorkflowArgs {
     RerunFailed {
         /// Name of the workflow template the run was started from.
         name: String,
-        /// Team hosting the run.
+        /// Only for a historical team run.
+        #[serde(default)]
         team_id: String,
-        /// Specific run to re-arm; omitted → the latest run.
+        /// Specific run to re-arm. Required when ambiguous.
         #[serde(default)]
         run_id: Option<String>,
     },

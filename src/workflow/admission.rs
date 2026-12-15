@@ -200,6 +200,7 @@ pub(crate) struct UserTurn {
     message_id: String,
     original: String,
     binding: Binding,
+    pub(crate) launch_context: std::sync::Arc<std::sync::OnceLock<super::launch::LaunchContext>>,
 }
 impl UserTurn {
     pub(crate) fn principal(&self) -> &str {
@@ -216,6 +217,9 @@ impl UserTurn {
     }
     pub(crate) fn message_id(&self) -> &str {
         &self.message_id
+    }
+    pub(crate) fn text(&self) -> &str {
+        &self.original
     }
     pub(crate) fn matches_text(&self, text: &str) -> bool {
         self.original == text
@@ -307,6 +311,7 @@ impl UserTurn {
             message_id,
             original: text.into(),
             binding,
+            launch_context: Default::default(),
         })
     }
 }

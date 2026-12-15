@@ -21,9 +21,11 @@ pub mod budget;
 pub mod clarify;
 pub mod collect;
 pub mod compile;
+pub(crate) mod control;
 pub mod def;
 pub mod determinism;
 pub mod interop;
+pub(crate) mod launch;
 pub mod proposal;
 pub mod store;
 

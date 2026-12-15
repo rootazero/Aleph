@@ -101,6 +101,16 @@ async fn launch_concurrent_replay() {
         .await
         .unwrap()
         .is_empty());
+    let mut retry = diamond();
+    retry.tasks[0].metadata["workflow_strategy"] = json!("regenerated");
+    assert_eq!(store.commit_launch(&retry).await.unwrap(), right);
+    assert!(store
+        .launch_tasks("root", "principal", "scope", &right.run_id)
+        .await
+        .unwrap()[0]
+        .metadata
+        .get("workflow_strategy")
+        .is_none());
     let mut edited = diamond();
     edited.snapshot["input"] = json!("changed");
     assert!(store.commit_launch(&edited).await.is_err());
