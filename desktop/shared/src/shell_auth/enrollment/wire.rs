@@ -488,11 +488,14 @@ impl Wire {
         verify()?;
         #[cfg(target_os = "macos")]
         let ready = if ready == REOPEN_AVAILABLE {
-            self.send(&REOPEN_AVAILABLE, &|| false)?;
-            match receive().and_then(|frame| match frame {
-                LOCAL_READY | MANAGEMENT_READY => verify().map(|()| frame),
-                _ => Err(IdentityError::InvalidProof),
-            }) {
+            let ready = self
+                .send(&REOPEN_AVAILABLE, &|| false)
+                .and_then(|()| receive())
+                .and_then(|frame| match frame {
+                    LOCAL_READY | MANAGEMENT_READY => verify().map(|()| frame),
+                    _ => Err(IdentityError::InvalidProof),
+                });
+            match ready {
                 Err(IdentityError::PeerClosed) => {
                     self.check(&|| false)?;
                     return Ok(None);
@@ -934,7 +937,39 @@ mod tests {
     #[test]
     #[cfg(target_os = "macos")]
     fn verified_reopen_survives_a_transition_during_the_ready_frame() {
+        let (host, mut core) = pair(Instant::now() + Duration::from_secs(1));
+        core.write_all(&[0, 2, WIRE_VERSION, 5]).unwrap();
+        let closing = std::cell::RefCell::new(Some(core));
+        let acknowledged = host.menu_mode(|| {
+            drop(closing.borrow_mut().take());
+            Ok(())
+        });
+        assert!(
+            matches!(acknowledged, Ok(None)),
+            "closed before the acknowledgement"
+        );
+
+        let (host, core) = pair(Instant::now() + Duration::from_secs(1));
+        drop(core);
+        assert_eq!(
+            host.send(b"test", &|| false),
+            Err(IdentityError::PeerClosed)
+        );
+        assert_eq!(host.send(b"test", &|| true), Err(IdentityError::Retired));
+
         let frame = [0, 2, WIRE_VERSION, 4];
+        for count in 0..=frame.len() {
+            let (host, mut core) = pair(Instant::now() + Duration::from_secs(1));
+            core.write_all(&frame[..count]).unwrap();
+            drop(core);
+            let mut received = [0; 2];
+            let read = host.receive(&mut received, &|| false);
+            match count {
+                0 => assert_eq!(read, Err(IdentityError::PeerClosed)),
+                n if n == frame.len() => assert_eq!(read, Ok(2)),
+                _ => assert_eq!(read, Err(IdentityError::InvalidProof)),
+            }
+        }
         let (host, mut core) = pair(Instant::now() + Duration::from_secs(1));
         core.write_all(&[0, 2, WIRE_VERSION, 5]).unwrap();
         core.write_all(&frame).unwrap();
