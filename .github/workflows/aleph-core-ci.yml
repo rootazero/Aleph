@@ -332,6 +332,14 @@ jobs:
         shell: bash
         run: grep -Fx 'test utils::shell::tests::shell_policy_windows_uses_process_cwd_when_provider_location_drifted ... ok' "$RUNNER_TEMP/core.log"
 
+      - name: Verify Windows Shell enrollment with a live child process
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p aleph-desktop --lib shell_policy_windows_live_peer | tee "$RUNNER_TEMP/windows-peer.log"
+          grep -Fx 'test shell_auth::identity::windows::peer_tests::shell_policy_windows_live_peer ... ok' "$RUNNER_TEMP/windows-peer.log"
+
       - name: Verify Shell consent and fixed-input provider contracts
         if: runner.os == 'Linux'
         shell: bash
