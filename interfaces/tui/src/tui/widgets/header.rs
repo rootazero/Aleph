@@ -1,7 +1,7 @@
 // The transcript's first entry: who you are talking to, on what, about which
 // folder.
 //
-// `ℵ Aleph 26.9.1 · claude-opus-5 · ~/proj (main)`
+// `ℵ Aleph 26.9.1 · claude-opus-5 · Core · /work/proj`
 //
 // Not stored in `AppState::messages`. It is derived at paint time from the
 // state it describes, because every part of it can change after the entry
@@ -9,8 +9,6 @@
 // `/session` can move this screen to a conversation scoped to another folder.
 // A stored first entry would be a second copy of those facts, going stale the
 // moment either moved (判据 §1).
-
-use std::path::Path;
 
 use ratatui::{
     style::{Modifier, Style},
@@ -120,21 +118,9 @@ fn pad_line(line: Line<'static>, width: usize) -> Line<'static> {
     line
 }
 
-/// Build the header line.
-///
-/// Every argument after the model is optional and *absent* rather than
-/// guessed: a conversation scoped to no folder shows no folder, and a folder
-/// this machine cannot read shows no branch. The alternative — printing this
-/// terminal's own `cwd` — would be the header stating a fact about a
-/// different machine's filesystem (判据 §1, the copy that describes another
-/// subsystem's behaviour).
+/// Only a Core directory projection or explicit draft may name a path.
 #[must_use]
-pub fn header_line(
-    version: &str,
-    model: &str,
-    project_root: Option<&str>,
-    branch: Option<&str>,
-) -> Line<'static> {
+pub fn header_line(version: &str, model: &str, directory: Option<&str>) -> Line<'static> {
     let colors = theme();
     let dim = Style::default().fg(colors.muted);
     let mut spans = vec![
@@ -153,15 +139,8 @@ pub fn header_line(
         Span::styled(SEP.to_string(), dim),
         Span::styled(model.to_string(), Style::default().fg(colors.tool_name)),
     ];
-    if let Some(root) = project_root {
-        spans.push(Span::styled(SEP.to_string(), dim));
-        spans.push(Span::styled(
-            abbreviate_home(root, home_dir().as_deref()),
-            dim,
-        ));
-        if let Some(b) = branch {
-            spans.push(Span::styled(format!(" ({b})"), dim));
-        }
+    if let Some(label) = directory {
+        spans.push(Span::styled(format!("{SEP}Core{SEP}{label}"), dim));
     }
     Line::from(spans)
 }
@@ -172,13 +151,12 @@ pub fn header_line(
 pub fn header_lines(
     version: &str,
     model: &str,
-    project_root: Option<&str>,
-    branch: Option<&str>,
+    directory: Option<&str>,
     width: u16,
     welcome: bool,
 ) -> Vec<Line<'static>> {
     let width = usize::from(width);
-    let identity = header_line(version, model, project_root, branch);
+    let identity = header_line(version, model, directory);
     if !welcome {
         return vec![fit_line(identity, width)];
     }
@@ -207,17 +185,8 @@ pub fn header_lines(
             Span::styled("\u{2135} ", accent),
             Span::styled(model.to_string(), command),
         ]));
-        left.push(match project_root {
-            Some(root) => {
-                let mut spans = vec![Span::styled(
-                    abbreviate_home(root, home_dir().as_deref()),
-                    muted,
-                )];
-                if let Some(b) = branch {
-                    spans.push(Span::styled(format!(" ({b})"), muted));
-                }
-                Line::from(spans)
-            }
+        left.push(match directory {
+            Some(label) => Line::from(Span::styled(format!("Core{SEP}{label}"), muted)),
             None => Line::default(),
         });
         // inner = width - 2 edges; content = 1 lead pad + left + " │ " + right + 1 pad.
@@ -305,91 +274,6 @@ fn hero_frame_line(
     Line::from(spans)
 }
 
-/// `C:\Users\me\proj` → `~\proj`. Cosmetic only: a path that does not start
-/// with the home directory is printed as it came.
-///
-/// `home` is a parameter rather than an ambient read so its test does not have
-/// to set a process-wide environment variable — which in this test binary
-/// would race every other test that reads one.
-fn abbreviate_home(path: &str, home: Option<&str>) -> String {
-    let Some(home) = home else {
-        return path.to_string();
-    };
-    if home.is_empty() {
-        return path.to_string();
-    }
-    let Some(rest) = path.strip_prefix(home) else {
-        return path.to_string();
-    };
-    if rest.is_empty() {
-        return "~".to_string();
-    }
-    // Only when the match ends on a separator — `/home/meagain` must not
-    // become `~again`.
-    if rest.starts_with('/') || rest.starts_with('\\') {
-        return format!("~{rest}");
-    }
-    path.to_string()
-}
-
-/// This machine's home directory, as a string to compare a path prefix
-/// against.
-///
-/// Delegates to [`aleph_protocol::paths::home_dir`] rather than reading the
-/// variables here. B6 wrote its own `HOME`-then-`USERPROFILE` version, which
-/// was the shared one minus its `HOMEDRIVE` + `HOMEPATH` arm — a copy that is
-/// born weaker than its original and agrees with it on every machine except
-/// the ones the missing arm exists for (判据 §1).
-fn home_dir() -> Option<String> {
-    aleph_protocol::paths::home_dir()
-        .map(|p| p.to_string_lossy().into_owned())
-        .filter(|h| !h.is_empty())
-}
-
-/// The git branch checked out at `root`, read from this machine's filesystem.
-///
-/// # Why this is allowed to be wrong, and how it fails when it is
-///
-/// `project_root` is the server's answer — the folder the conversation is
-/// scoped to. The branch is not on the wire at all, and no RPC reports it, so
-/// the only way to know it is to read the path here. When the gateway runs on
-/// this machine (loopback, which is the default and the overwhelming case)
-/// that is the same filesystem and the answer is exact. When it does not, the
-/// path almost always fails to resolve and the branch is simply absent — the
-/// fail-closed direction. The residual: a remote gateway whose `project_root`
-/// happens to name a path that *also* exists here would show this machine's
-/// branch for it. Left standing rather than gated on a loopback check the
-/// client has no accessor for, and recorded here so the next reader does not
-/// have to re-derive it.
-///
-/// Returns the branch name, or the short commit for a detached HEAD. `None`
-/// for anything it cannot read — never a placeholder, and never the string
-/// `HEAD`.
-#[must_use]
-pub fn git_branch_of(root: &str) -> Option<String> {
-    let git = Path::new(root).join(".git");
-    // A worktree (and a submodule) has `.git` as a FILE holding
-    // `gitdir: <path>`. This repository is itself a worktree, so the case is
-    // not exotic.
-    let head = if git.is_dir() {
-        git.join("HEAD")
-    } else {
-        let pointer = std::fs::read_to_string(&git).ok()?;
-        let dir = pointer.trim().strip_prefix("gitdir:")?.trim();
-        Path::new(dir).join("HEAD")
-    };
-    let contents = std::fs::read_to_string(head).ok()?;
-    let contents = contents.trim();
-    if let Some(reference) = contents.strip_prefix("ref:") {
-        let name = reference.trim().rsplit('/').next()?;
-        return (!name.is_empty()).then(|| name.to_string());
-    }
-    // Detached HEAD: the raw object id. Short form, because the long one is
-    // 40 columns of a header that has other things to say.
-    let short: String = contents.chars().take(7).collect();
-    (short.len() == 7 && short.chars().all(|c| c.is_ascii_hexdigit())).then_some(short)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -413,14 +297,7 @@ mod tests {
     #[test]
     fn wide_hero_fills_every_cell_with_borders_logo_and_real_commands() {
         for width in [73, 80, 120, 240] {
-            let lines = header_lines(
-                "26.9.1",
-                "model",
-                Some("/w/proj"),
-                Some("main"),
-                width,
-                true,
-            );
+            let lines = header_lines("26.9.1", "model", Some("/w/proj"), width, true);
             assert_eq!(lines.len(), 10);
             for line in &lines {
                 assert_eq!(line.width(), usize::from(width), "{}", text(line));
@@ -439,7 +316,7 @@ mod tests {
             // Left column text is left-aligned, and a rule splits the columns
             // at the same cell on every body row.
             assert!(rows[7].starts_with("│ ℵ model "), "{}", rows[7]);
-            assert!(rows[8].starts_with("│ /w/proj (main) "), "{}", rows[8]);
+            assert!(rows[8].starts_with("│ Core · /w/proj "), "{}", rows[8]);
             let rule_at = 2 + LOGO_WIDTH + 2 + 1;
             for row in &rows[1..9] {
                 assert_eq!(row.chars().nth(rule_at), Some('│'), "{row}");
@@ -472,7 +349,6 @@ mod tests {
                 "版本26.9.1🦀",
                 "模型e\u{301}🦀",
                 Some("/项目/界面"),
-                Some("分支"),
                 width,
                 true,
             );
@@ -500,17 +376,27 @@ mod tests {
     }
 
     #[test]
+    fn cwd_command_labels_core_host_without_using_local_home() {
+        let home = aleph_protocol::paths::home_dir()
+            .unwrap()
+            .display()
+            .to_string();
+        for (width, welcome) in [(44, false), (120, true)] {
+            let lines = header_lines("1", "m", Some(&home), width, welcome);
+            let rendered = lines.iter().map(text).collect::<Vec<_>>().join("\n");
+            assert!(rendered.contains("Core"), "{rendered}");
+            assert!(!rendered.contains('~'), "{rendered}");
+            assert!(lines.iter().all(|line| line.width() <= usize::from(width)));
+        }
+    }
+
+    #[test]
     fn existing_conversations_keep_one_compact_identity_line() {
-        let lines = header_lines("26.9.1", "model", Some("/w/proj"), Some("main"), 80, false);
+        let lines = header_lines("26.9.1", "model", Some("/w/proj"), 80, false);
         assert_eq!(lines.len(), 1);
         assert_eq!(
             text(&lines[0]),
-            text(&header_line(
-                "26.9.1",
-                "model",
-                Some("/w/proj"),
-                Some("main")
-            ))
+            text(&header_line("26.9.1", "model", Some("/w/proj")))
         );
         assert!(!text(&lines[0]).contains("Welcome"));
     }
@@ -520,10 +406,10 @@ mod tests {
     /// `CARGO_PKG_VERSION`.
     #[test]
     fn the_header_names_the_app_the_model_and_the_folder() {
-        let line = header_line("26.9.1", "claude-opus-5", Some("/w/proj"), Some("main"));
+        let line = header_line("26.9.1", "claude-opus-5", Some("/w/proj"));
         assert_eq!(
             text(&line),
-            "\u{2135} Aleph 26.9.1 \u{b7} claude-opus-5 \u{b7} /w/proj (main)"
+            "\u{2135} Aleph 26.9.1 \u{b7} claude-opus-5 \u{b7} Core · /w/proj"
         );
     }
 
@@ -533,13 +419,8 @@ mod tests {
     /// reader has no way to tell the two apart.
     #[test]
     fn an_unscoped_conversation_shows_no_folder_and_no_branch() {
-        let line = header_line("26.9.1", "m", None, Some("main"));
+        let line = header_line("26.9.1", "m", None);
         assert_eq!(text(&line), "\u{2135} Aleph 26.9.1 \u{b7} m");
-        let unreadable = header_line("26.9.1", "m", Some("/w/proj"), None);
-        assert_eq!(
-            text(&unreadable),
-            "\u{2135} Aleph 26.9.1 \u{b7} m \u{b7} /w/proj"
-        );
     }
 
     #[test]
@@ -553,49 +434,5 @@ mod tests {
         let from_file = std::fs::read_to_string(format!("{}/../../VERSION", manifest_dir))
             .expect("workspace VERSION file");
         assert_eq!(VERSION, from_file.trim());
-    }
-
-    #[test]
-    fn home_is_abbreviated_only_on_a_component_boundary() {
-        let home = Some("/home/me");
-        assert_eq!(abbreviate_home("/home/me/proj", home), "~/proj");
-        assert_eq!(abbreviate_home("/home/me", home), "~");
-        // The trap: a sibling directory whose name merely starts with the
-        // home path.
-        assert_eq!(
-            abbreviate_home("/home/meagain/proj", home),
-            "/home/meagain/proj"
-        );
-        assert_eq!(abbreviate_home("/elsewhere", home), "/elsewhere");
-        // No home known: print what came, rather than nothing.
-        assert_eq!(abbreviate_home("/home/me/proj", None), "/home/me/proj");
-        assert_eq!(abbreviate_home("/home/me/proj", Some("")), "/home/me/proj");
-        // Windows separators take the same boundary rule.
-        assert_eq!(
-            abbreviate_home(r"C:\Users\me\proj", Some(r"C:\Users\me")),
-            r"~\proj"
-        );
-    }
-
-    /// The branch of the repository this test is compiled in. It is a
-    /// worktree, so this also exercises the `.git`-is-a-file path — the one
-    /// a `.git/HEAD`-only implementation gets wrong.
-    #[test]
-    fn a_worktrees_branch_is_readable_through_its_gitdir_pointer() {
-        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-        let branch = git_branch_of(root);
-        assert!(
-            branch.is_some(),
-            "this crate's own repository root must resolve a branch: {root}"
-        );
-        let branch = branch.unwrap_or_default();
-        assert_ne!(branch, "HEAD", "`ref: refs/heads/x` must yield `x`");
-        assert!(!branch.contains('/'), "only the leaf name: {branch}");
-    }
-
-    #[test]
-    fn a_folder_that_is_not_a_repository_has_no_branch() {
-        assert_eq!(git_branch_of(env!("CARGO_MANIFEST_DIR")), None);
-        assert_eq!(git_branch_of("/definitely/not/here"), None);
     }
 }

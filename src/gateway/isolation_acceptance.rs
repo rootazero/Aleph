@@ -1446,6 +1446,7 @@ async fn two_members_of_a_room_work_in_the_same_bound_folder() {
             attachments: vec![],
             agent_id: None,
             project_root: None,
+            initial_directory: None,
             model_override: None,
             exec_tier: None,
             mode: None,

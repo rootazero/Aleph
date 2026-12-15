@@ -431,19 +431,11 @@ fn stamp_open_loops(loops: &str, today: &str) -> String {
 /// injection side (`capture_curated`, via `resolve_storage_id`) reads the
 /// same location. `None` if the home dir is unresolvable.
 ///
-/// `agent_id` is resolved through `session_write_id` before the path is
-/// built: a personal-scoped session's open loops must land in ITS OWN
-/// directory, not the shared base one, or the read side (which resolves
-/// through session scope) would find nothing there. `project_scoped=false`/
-/// `project_root=None` deliberately — the legacy project-directory feature
-/// is not threaded onto this write path (no live `current_project_root()`
-/// task-local at session-close time to resolve it with; this only closes the
-/// personal-scope split, which is P1's actual mandate), so `session_write_id`
-/// falls through to the base id unchanged for every non-personal session,
-/// exactly as before this fix.
+/// A verified run may already supply the storage partition. At session close
+/// resolve a legacy base id from persisted scope only once.
 fn open_loops_path(agent_id: &str) -> Option<PathBuf> {
     let base = crate::discovery::aleph_home_dir().ok()?;
-    let resolved_id = crate::memory::project_scope::session_write_id(agent_id, false, None);
+    let (_, resolved_id) = crate::memory::project_scope::session_end_identity(agent_id);
     // Sanitize the agent id so it cannot traverse out of the agents directory.
     let safe_id = resolved_id
         .replace(['/', '\\', '\0'], "_")

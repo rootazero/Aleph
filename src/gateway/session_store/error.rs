@@ -4,6 +4,8 @@ use thiserror::Error;
 pub enum SessionStoreError {
     #[error("Conflicting child session identity: {0}")]
     ChildIdentityConflict(String),
+    #[error("Session directory changed (current revision {current})")]
+    DirectoryConflict { current: u64 },
     #[error("Database error: {0}")]
     DatabaseError(String),
     #[error("Session not found: {0}")]

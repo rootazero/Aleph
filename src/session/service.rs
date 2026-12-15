@@ -223,6 +223,10 @@ pub(crate) const SESSION_SERVICE_READERS: &[(&str, &str)] = &[
         "each replayed client-history message is dropped, at `warn`",
     ),
     (
+        "src/memory/project_scope/history.rs",
+        "project history supplies no segments when the run journal is unavailable",
+    ),
+    (
         "src/session/call_log.rs",
         "the park / approval decision is not persisted, at `warn`",
     ),

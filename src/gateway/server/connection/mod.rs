@@ -352,6 +352,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     aleph_protocol::memory_graph::GRAPH_NODE_DETAIL_METHOD,
     aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD,
     "chat.history",
+    "commands.list",
     "chat.queue.withdraw",
     "chat.queue.recovery.read",
     "chat.queue.recovery.ack",
@@ -373,6 +374,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "config.get_tool_permissions",
     "config.update_tool_permissions",
     "sessions.patch",
+    "sessions.directory",
     "chat.send",
     "chat.abort",
     "clarification.pending",
@@ -499,6 +501,17 @@ fn activity_stats_is_a_v1_operator_query() {
         crate::gateway::lane::Lane::for_method("activity.stats"),
         crate::gateway::lane::Lane::Query
     );
+}
+
+#[cfg(test)]
+#[test]
+fn v1_mounts_session_directory_controls() {
+    use crate::gateway::protocol::JsonRpcRequest;
+    for method in ["sessions.directory", "commands.list"] {
+        assert!(v1_request_mounted(&JsonRpcRequest::notification(
+            method, None
+        )));
+    }
 }
 
 #[cfg(test)]
@@ -793,6 +806,7 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     "stream.session_updated",
     "stream.running_set_changed",
     "stream.session_receipt_changed",
+    "sessions.directory.changed",
     "stream.run_complete",
     "stream.run_error",
     // The only frame a send's id ever gets when the message was folded into

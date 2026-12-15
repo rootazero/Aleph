@@ -459,6 +459,7 @@ pub(crate) mod tests {
         ("sessions.patch", Class::Open),
         ("sessions.preview", Class::Open),
         ("sessions.reset", Class::Open),
+        ("sessions.directory", Class::Open),
         ("sessions.set_project_root", Class::Open),
         ("sessions.set_topic", Class::Open),
         ("skills.install", Class::Admin),

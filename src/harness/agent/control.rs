@@ -191,7 +191,8 @@ impl HarnessPorts for NativeControl<'_> {
     }
 
     async fn has_unanswered_user_message(&mut self, session: &SessionId) -> bool {
-        let reopened = self.harness.has_unanswered_user_message(session).await;
+        let reopened = !crate::tools::directory_transition::ready()
+            && self.harness.has_unanswered_user_message(session).await;
         if reopened {
             // The loop answers the message: the degraded turn before it is
             // not how the run ends, and the truncation streak starts over.
