@@ -34,15 +34,57 @@ def openssl_pkeyutl_supports_rawin():
 
 
 class DeveloperIdPackaging(unittest.TestCase):
+    def test_profile_cannot_be_used_without_a_developer_identity(self):
+        with tempfile.TemporaryDirectory() as work:
+            out = Path(work) / "out"
+            result = subprocess.run(
+                ["bash", str(SCRIPT), "--target", "macos", "--out", str(out),
+                 "--provision-profile", str(Path(work) / "missing")], capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("Developer ID Application", result.stderr)
+            self.assertFalse(out.exists())
+
+    def test_only_the_app_gets_its_own_keychain_group(self):
+        from datetime import datetime, timedelta, timezone
+        from scripts.nsh_macos_profile import app_entitlements
+
+        certificate = b"selected fixture certificate"
+        fingerprint = hashlib.sha1(certificate).hexdigest()
+        team = "TEAM123456"
+        bundle = "ai.aleph.desktop"
+        app_id = f"{team}.{bundle}"
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        grants = {"com.apple.application-identifier": app_id,
+                  "com.apple.developer.team-identifier": team}
+        profile = {"DeveloperCertificates": [certificate], "ProvisionsAllDevices": True,
+                   "TeamIdentifier": [team], "ApplicationIdentifierPrefix": [team],
+                   "ExpirationDate": now + timedelta(days=1),
+                   "Entitlements": {**grants, "keychain-access-groups": [team + ".*"]}}
+        entitlements = app_entitlements(profile, fingerprint, bundle, {})
+        self.assertEqual({k: entitlements[k] for k in grants}, grants)
+        self.assertNotIn("keychain-access-groups", entitlements)
+        for change in [{"DeveloperCertificates": [b"other"]}, {"ProvisionsAllDevices": False},
+                       {"TeamIdentifier": ["OTHER12345"]}, {"ExpirationDate": now},
+                       {"Entitlements": {**grants, "com.apple.application-identifier": team + ".*"}}]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                app_entitlements({**profile, **change}, fingerprint, bundle, {})
+        for key in ("keychain-access-groups", "com.apple.security.get-task-allow"):
+            with self.assertRaises(ValueError):
+                app_entitlements(profile, fingerprint, bundle, {key: True})
+
     def test_explicit_identity_never_falls_back_to_adhoc(self):
         with tempfile.TemporaryDirectory() as work:
             out = Path(work) / "out"
+            profile = Path(work) / "candidate.provisionprofile"
+            profile.write_bytes(b"invalid")
             for target, identity in [("macos", "-"), ("macos", ""), ("macos", "0" * 40),
                                      ("linux", "0" * 40)]:
                 with self.subTest(target=target, identity=identity):
                     result = subprocess.run(
                         ["bash", str(SCRIPT), "--target", target, "--out", str(out),
-                         "--developer-id", identity], text=True, capture_output=True,
+                         "--developer-id", identity, "--provision-profile", str(profile)],
+                        text=True, capture_output=True,
                     )
                     self.assertEqual(result.returncode, 1)
                     self.assertIn("Developer ID Application", result.stderr)
