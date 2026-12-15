@@ -32,13 +32,15 @@ pub mod store;
 pub use budget::{BudgetOutcome, BudgetSnapshot, WorkflowRunBudget};
 pub use clarify::{ClarifyContext, CLARIFY_DELIVERY_PENDING_KEY};
 pub use collect::{is_collect_task, CollectTaskMeta, COLLECT_META_KEY, COLLECT_OWNER};
+#[cfg(test)]
+pub use compile::materialize;
 pub use compile::{
-    materialize, parallel_groups_for, workflow_effort_think_level, workflow_model_override,
-    workflow_origin, MaterializedWorkflow, StepPins, NOTIFIED_BY_CANCEL, NOTIFIED_BY_SETTLE,
-    WORKFLOW_EFFORT_KEY, WORKFLOW_MODEL_KEY, WORKFLOW_NAME_KEY, WORKFLOW_NOTIFIED_BY_KEY,
-    WORKFLOW_NOTIFIED_KEY, WORKFLOW_ORIGIN_KEY, WORKFLOW_PARALLEL_GROUP_KEY,
-    WORKFLOW_PARALLEL_INDEX_KEY, WORKFLOW_PARALLEL_SIZE_KEY, WORKFLOW_PHASE_KEY,
-    WORKFLOW_RUN_ID_KEY, WORKFLOW_SCHEMA_KEY, WORKFLOW_STEP_KEY, WORKFLOW_STRATEGY_KEY,
+    parallel_groups_for, workflow_effort_think_level, workflow_model_override, workflow_origin,
+    MaterializedWorkflow, StepPins, NOTIFIED_BY_CANCEL, NOTIFIED_BY_SETTLE, WORKFLOW_EFFORT_KEY,
+    WORKFLOW_MODEL_KEY, WORKFLOW_NAME_KEY, WORKFLOW_NOTIFIED_BY_KEY, WORKFLOW_NOTIFIED_KEY,
+    WORKFLOW_ORIGIN_KEY, WORKFLOW_PARALLEL_GROUP_KEY, WORKFLOW_PARALLEL_INDEX_KEY,
+    WORKFLOW_PARALLEL_SIZE_KEY, WORKFLOW_PHASE_KEY, WORKFLOW_RUN_ID_KEY, WORKFLOW_SCHEMA_KEY,
+    WORKFLOW_STEP_KEY, WORKFLOW_STRATEGY_KEY,
 };
 pub use def::{
     render_prompt, CollectReduce, RunInputs, WorkflowDef, WorkflowStepDef, WorkflowStepKind,

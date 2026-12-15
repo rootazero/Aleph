@@ -237,6 +237,20 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         launch::commit(self, graph).await
     }
 
+    async fn launch_history(
+        &self,
+        root: &str,
+        principal: &str,
+        scope: &str,
+    ) -> crate::error::Result<Vec<CoordTask>> {
+        launch::rows(self, root, Some((principal, scope)), None).await
+    }
+
+    /// Poll an already authorized loop subscription without a live user turn.
+    async fn observe_launch(&self, root: &str, run: &str) -> crate::error::Result<Vec<CoordTask>> {
+        launch::rows(self, root, None, Some(run)).await
+    }
+
     async fn launch_tasks(
         &self,
         root: &str,
@@ -244,7 +258,7 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         scope: &str,
         run: &str,
     ) -> crate::error::Result<Vec<CoordTask>> {
-        launch::tasks(self, root, principal, scope, run).await
+        launch::rows(self, root, Some((principal, scope)), Some(run)).await
     }
 
     async fn get_task(&self, id: &str) -> crate::error::Result<Option<CoordTask>> {

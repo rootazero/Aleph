@@ -870,6 +870,16 @@ pub trait CoordTaskStore: Send + Sync {
         graph: &CompiledLaunch,
     ) -> crate::error::Result<MaterializedWorkflow>;
 
+    async fn launch_history(
+        &self,
+        root: &str,
+        principal: &str,
+        scope: &str,
+    ) -> crate::error::Result<Vec<CoordTask>>;
+
+    /// Poll an already authorized loop subscription without a live user turn.
+    async fn observe_launch(&self, root: &str, run: &str) -> crate::error::Result<Vec<CoordTask>>;
+
     async fn launch_tasks(
         &self,
         root: &str,
