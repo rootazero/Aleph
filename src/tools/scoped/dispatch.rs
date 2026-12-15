@@ -3436,7 +3436,7 @@ impl ScopedToolService {
                 processed,
             )
         } else {
-            let outcome = self
+            let (outcome, allowed) = self
                 .run_ingress(name, &mut out.value, budget, &call_id)
                 .await;
             let processed = crate::tools::result_processing::apply_result_budget(
@@ -3444,7 +3444,7 @@ impl ScopedToolService {
                 name,
                 &outcome.model_facing,
                 self.result_store.as_deref(),
-                budget,
+                budget.filter(|_| allowed),
                 outcome.reduced_from.as_deref(),
                 recovery,
             );
@@ -3564,17 +3564,49 @@ impl ScopedToolService {
         value: &mut Value,
         budget: Option<usize>,
         call_id: &str,
-    ) -> crate::tool_output::ingress::IngressOutcome {
-        use crate::tool_output::ingress::clean_for_ingress_of;
+    ) -> (crate::tool_output::ingress::IngressOutcome, bool) {
+        let allowed = crate::context::fabric::tool_admission::native_ingress_allowed().await;
+        let clean = move |name: &str, value: &mut Value, call_id: &str| {
+            if !allowed() {
+                return (
+                    crate::tool_output::ingress::IngressOutcome {
+                        model_facing: crate::providers::message::value_as_model_text(value)
+                            .into_owned(),
+                        reduced_from: None,
+                        reductions: Vec::new(),
+                        compressed: false,
+                    },
+                    false,
+                );
+            }
+            (
+                crate::tool_output::ingress::clean_for_ingress_of(
+                    name,
+                    value,
+                    budget,
+                    Some(call_id),
+                ),
+                true,
+            )
+        };
         if crate::tool_output::ingress::size_hint(value) < INGRESS_BLOCKING_THRESHOLD {
-            return clean_for_ingress_of(name, value, budget, Some(call_id));
+            return clean(name, value, call_id);
         }
         let tool_name = name.to_owned();
         let call_id = call_id.to_owned();
         let mut owned = std::mem::take(value);
+        #[cfg(test)]
+        let calls = crate::tool_output::ingress::NATIVE_INGRESS_CALLS
+            .try_with(Arc::clone)
+            .ok();
         let joined = tokio::task::spawn_blocking(move || {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                clean_for_ingress_of(&tool_name, &mut owned, budget, Some(&call_id))
+                #[cfg(test)]
+                if let Some(calls) = calls {
+                    return crate::tool_output::ingress::NATIVE_INGRESS_CALLS
+                        .sync_scope(calls, || clean(&tool_name, &mut owned, &call_id));
+                }
+                clean(&tool_name, &mut owned, &call_id)
             }))
         })
         .await;
@@ -3591,7 +3623,7 @@ impl ScopedToolService {
                     panic = detail,
                     "ingress worker panicked; tool output omitted"
                 );
-                ingress_failed_outcome()
+                (ingress_failed_outcome(), false)
             }
             Err(join_error) => {
                 tracing::error!(
@@ -3599,7 +3631,7 @@ impl ScopedToolService {
                     error = %join_error,
                     "ingress worker failed to join; tool output omitted"
                 );
-                ingress_failed_outcome()
+                (ingress_failed_outcome(), false)
             }
         }
     }
@@ -4140,6 +4172,90 @@ mod tests {
                 ..
             } if *settled == key
         )));
+    }
+
+    #[tokio::test]
+    async fn view_policy_matrix_real_dispatch_checks_policy_with_and_without_fabric() {
+        use crate::context::fabric::{
+            tool_admission, AuthenticatedCaller, ContextFabric, ContextMode,
+        };
+        use crate::session::SessionEventStore;
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let svc = bare_service();
+        let who = AuthenticatedCaller::from_host_boundary("dispatch-session").unwrap();
+        for with_fabric in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("store.sqlite");
+            let store = crate::context::fabric::runtime_task3_tests::policy_store(
+                rusqlite::Connection::open(&path).unwrap(),
+            );
+            let fabric = with_fabric.then(|| {
+                Arc::new(
+                    ContextFabric::builder(Arc::new(tokio::sync::RwLock::new(
+                        crate::extension::registry::PluginRegistry::new(),
+                    )))
+                    .policy_store(store.clone())
+                    .build(),
+                )
+            });
+            for (mode, cancelled, broken, expected) in [
+                (ContextMode::BuiltinAllowed, false, false, 1),
+                (ContextMode::Off, false, false, 0),
+                (ContextMode::PluginOnly, false, false, 0),
+                (ContextMode::BuiltinAllowed, true, false, 0),
+                (ContextMode::BuiltinAllowed, false, true, 0),
+            ] {
+                store.set_context_mode(&who, mode).await.unwrap();
+                if broken {
+                    rusqlite::Connection::open(&path)
+                        .unwrap()
+                        .execute("DROP TABLE session_context_policy", [])
+                        .unwrap();
+                }
+                for large in [false, true] {
+                    let token = tokio_util::sync::CancellationToken::new();
+                    if cancelled {
+                        token.cancel();
+                    }
+                    let calls = Arc::new(AtomicUsize::new(0));
+                    let original = ToolOutput {
+                        value: Value::String("x".repeat(if large {
+                            super::INGRESS_BLOCKING_THRESHOLD + 1
+                        } else {
+                            2048
+                        })),
+                        metadata: Default::default(),
+                    };
+                    let outcome = crate::tool_output::ingress::NATIVE_INGRESS_CALLS
+                        .scope(
+                            calls.clone(),
+                            tool_admission::TEST_SESSION_STORE.scope(
+                                store.clone(),
+                                tool_admission::with_tool_admission(
+                                    fabric.clone(),
+                                    who.session_id().into(),
+                                    token,
+                                    svc.apply_layer_two_with_budget(
+                                        "bash",
+                                        original.clone(),
+                                        soon(),
+                                        Some(256),
+                                    ),
+                                ),
+                            ),
+                        )
+                        .await;
+                    assert_eq!(
+                        calls.load(SeqCst),
+                        expected,
+                        "fabric={with_fabric}, large={large}, {mode:?}"
+                    );
+                    if expected == 0 {
+                        assert_eq!(outcome.value, original.value);
+                    }
+                }
+            }
+        }
     }
 
     #[tokio::test]

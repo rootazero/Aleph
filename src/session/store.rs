@@ -45,6 +45,7 @@ use aleph_protocol::{OutcomeRef, SessionOutcome};
 use async_trait::async_trait;
 use rusqlite::{params, Connection, OptionalExtension};
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 use crate::context::fabric::{AuthenticatedCaller, ContextMode, SessionContextPolicy};
 use crate::error::AlephError;
@@ -108,6 +109,16 @@ pub struct SubagentRelation {
 
 #[async_trait]
 pub trait SessionEventStore: Send + Sync + 'static {
+    /// The store invalidates the token before committing a mode or epoch change.
+    async fn context_policy_lease(
+        &self,
+        _caller: &AuthenticatedCaller,
+    ) -> Result<(SessionContextPolicy, CancellationToken), SessionError> {
+        Err(SessionError::Storage(
+            "context policy lease unavailable".into(),
+        ))
+    }
+
     async fn context_policy(
         &self,
         _caller: &AuthenticatedCaller,
@@ -1004,6 +1015,11 @@ pub fn migrate_add_session_events_fts(conn: &Connection) -> Result<(), AlephErro
 /// `gateway::session_manager`, `resilience::database::state_database`).
 pub struct SqliteEventStore {
     conn: Arc<Mutex<Connection>>,
+    // Access only while holding conn. Workers check a child token without I/O.
+    policy_leases: std::sync::Mutex<std::collections::HashMap<String, CancellationToken>>,
+    #[cfg(test)]
+    policy_read_pause:
+        std::sync::Mutex<Option<(usize, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1023,7 +1039,29 @@ impl SqliteEventStore {
         let _ = migrate_add_session_events_fts(&conn);
         Self {
             conn: Arc::new(Mutex::new(conn)),
+            policy_leases: Default::default(),
+            #[cfg(test)]
+            policy_read_pause: Default::default(),
         }
+    }
+
+    fn invalidate_context_policy(&self, session: &str) {
+        if let Some(token) = self.policy_leases.lock().unwrap().remove(session) {
+            token.cancel();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_context_read(
+        &self,
+        count: usize,
+    ) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+        let pause = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        *self.policy_read_pause.lock().unwrap() = Some((count, pause.0.clone(), pause.1.clone()));
+        pause
     }
 
     /// Insert one `session_events` row exactly as another build would have
@@ -2023,10 +2061,46 @@ fn write_context_policy(
 
 #[async_trait]
 impl SessionEventStore for SqliteEventStore {
+    async fn context_policy_lease(
+        &self,
+        caller: &AuthenticatedCaller,
+    ) -> Result<(SessionContextPolicy, CancellationToken), SessionError> {
+        let conn = self.conn.lock().await;
+        let settings = context_policy_in_txn(&conn, caller.session_id())?;
+        let token = self
+            .policy_leases
+            .lock()
+            .unwrap()
+            .entry(caller.session_id().to_owned())
+            .or_default()
+            .child_token();
+        Ok((settings, token))
+    }
+
     async fn context_policy(
         &self,
         caller: &AuthenticatedCaller,
     ) -> Result<SessionContextPolicy, SessionError> {
+        #[cfg(test)]
+        {
+            let pause = {
+                let mut state = self.policy_read_pause.lock().unwrap();
+                if let Some((left, _, _)) = state.as_mut() {
+                    *left -= 1;
+                    if *left == 0 {
+                        state.take()
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some((_, entered, resume)) = pause {
+                entered.notify_one();
+                resume.notified().await;
+            }
+        }
         context_policy_in_txn(&*self.conn.lock().await, caller.session_id())
     }
 
@@ -2041,6 +2115,7 @@ impl SessionEventStore for SqliteEventStore {
             .map_err(|e| SessionError::Storage(e.to_string()))?;
         write_context_policy(&tx, caller.session_id(), mode, false)?;
         let updated = context_policy_in_txn(&tx, caller.session_id())?;
+        self.invalidate_context_policy(caller.session_id());
         tx.commit()
             .map_err(|e| SessionError::Storage(e.to_string()))?;
         Ok(updated)
@@ -2766,6 +2841,9 @@ impl SessionEventStore for SqliteEventStore {
         if n > 0 {
             bump_retire_generation(&tx, &session_key)
                 .map_err(|e| SessionError::Storage(e.to_string()))?;
+        }
+        if from_seq == 1 {
+            self.invalidate_context_policy(&session_id.to_key_string());
         }
         tx.commit()
             .map_err(|e| SessionError::Storage(format!("retire_from COMMIT failed: {e}")))?;
