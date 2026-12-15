@@ -780,7 +780,9 @@ pub(crate) fn now_epoch_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tasks::coordination::{store::SqliteCoordTaskStore, CoordTaskStatus};
+    use crate::tasks::coordination::{
+        store::SqliteCoordTaskStore, CoordTaskStatus, CoordTaskUpdate,
+    };
     use crate::workflow::def::WorkflowStepDef;
     use rusqlite::Connection;
 
