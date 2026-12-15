@@ -12,17 +12,41 @@ KNOWN_HOSTS = (
     "/Volumes/TBU4/Workspace/Aleph/.superpowers/sdd/"
     "2026-11-30-nsh-panel-s6-cutover/Windows-test.known_hosts"
 )
-SSH_TIMEOUT = 30
+# Administrative inventory may take over a minute on the test VM.
+# This does not configure the sandbox Provider or the Shell handshake.
+SSH_TIMEOUT = 180
 
 POWERSHELL = r"""
 $rows = @(& qwinsta.exe 2>$null)
 $queryExit = $LASTEXITCODE
+$targets = @($rows | Where-Object { $_ -match '^\s*>?\s*(?:\S+\s+)?zou(?:\s|$)' })
+$protocols = @{}
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class WTSTransport {
+ [DllImport("wtsapi32.dll")] static extern bool WTSQuerySessionInformationW(IntPtr server,int session,int cls,out IntPtr data,out int len);
+ [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr data);
+ public static int Protocol(int id) {
+  IntPtr ptr; int bytes; const int WTSClientProtocolType = 16;
+  if(!WTSQuerySessionInformationW(IntPtr.Zero,id,WTSClientProtocolType,out ptr,out bytes)) return -1;
+  try {return bytes>=2?Marshal.ReadInt16(ptr):-1;} finally {WTSFreeMemory(ptr);}
+ }
+}
+'@
+foreach ($row in $targets) {
+    if ($row -match '\bzou\s+([0-9]+)\s+') {
+        $id = $Matches[1]
+        $protocols[$id] = [WTSTransport]::Protocol([int]$id)
+    }
+}
 [pscustomobject]@{
     remote_utc = [DateTime]::UtcNow.ToString('o')
     observer_session = [Diagnostics.Process]::GetCurrentProcess().SessionId
     system_drive_free_bytes = [IO.DriveInfo]::new($env:SystemDrive).AvailableFreeSpace
     query_exit = $queryExit
-    target_rows = @($rows | Where-Object { $_ -match '^\s*>?\s*(?:\S+\s+)?zou(?:\s|$)' })
+    target_rows = $targets
+    protocols = $protocols
 } | ConvertTo-Json -Compress
 """
 
@@ -87,7 +111,29 @@ def classify_query(stdout):
             "console": "console_active",
             "unknown": "unknown_active_transport",
         }[active[0]["transport"]]
+        protocols = result.get("protocols")
+        if isinstance(protocols, dict):
+            protocol = protocols.get(str(active[0]["id"]))
+            if type(protocol) is int:
+                metadata["active_protocol"] = protocol
+        if outcome == "rdp_candidate" and metadata.get("active_protocol") != 2:
+            outcome = "rdp_protocol_unverified"
     return {**metadata, "outcome": outcome, "zou_sessions": sessions}
+
+
+def ssh_progress(stderr):
+    # Never persist paths, key metadata, host banners or command arguments.
+    lines = (stderr or b"").splitlines()
+    for prefix, phase in (
+        (b"debug1: Sending command:", "command_sent"),
+        (b"Authenticated to ", "authenticated"),
+        (b"debug1: SSH2_MSG_KEXINIT received", "key_exchange"),
+        (b"debug1: Remote protocol version ", "protocol_version"),
+        (b"debug1: Connection established.", "connected"),
+    ):
+        if any(line.startswith(prefix) for line in lines):
+            return phase
+    return "unknown"
 
 
 def collect():
@@ -99,7 +145,7 @@ def collect():
     }
     encoded = base64.b64encode(POWERSHELL.encode("utf-16le")).decode("ascii")
     command = [
-        "ssh", "-T",
+        "ssh", "-T", "-v",
         "-o", f"UserKnownHostsFile={KNOWN_HOSTS}",
         "-o", "StrictHostKeyChecking=yes",
         "-o", "IdentitiesOnly=yes",
@@ -111,8 +157,9 @@ def collect():
         response = subprocess.run(
             command, stdin=subprocess.DEVNULL, capture_output=True, timeout=SSH_TIMEOUT, check=False
         )
-    except subprocess.TimeoutExpired:
-        return {**receipt, "outcome": "ssh_timeout", "timeout_seconds": SSH_TIMEOUT}
+    except subprocess.TimeoutExpired as exc:
+        return {**receipt, "outcome": "ssh_timeout", "timeout_seconds": SSH_TIMEOUT,
+                "ssh_last_observed": ssh_progress(exc.stderr)}
     except OSError:
         return {**receipt, "outcome": "ssh_unavailable"}
     receipt["ssh_exit"] = response.returncode
@@ -129,7 +176,8 @@ def collect():
             if detail in diagnostics:
                 reason = label
                 break
-        return {**receipt, "outcome": "ssh_failed", "ssh_failure": reason}
+        return {**receipt, "outcome": "ssh_failed", "ssh_failure": reason,
+                "ssh_last_observed": ssh_progress(response.stderr)}
     if response.returncode != 0:
         return {**receipt, "outcome": "remote_command_failed"}
     try:
