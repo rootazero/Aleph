@@ -2316,7 +2316,9 @@ impl ScopedToolService {
                 .await
             };
             if journaled {
-                let owner = tokio::spawn(crate::memory::runtime::carry(invoke));
+                let owner = tokio::spawn(crate::tools::result_processing::carry_result_capture(
+                    crate::memory::runtime::carry(invoke),
+                ));
                 owner
                     .await
                     .map_err(|_| ToolError::OutcomeUnknown { name })?
@@ -3310,7 +3312,7 @@ impl ScopedToolService {
         deadline: std::time::Instant,
         explicit: Option<usize>,
     ) -> ToolOutput {
-        out.metadata.source = None;
+        out.metadata.clear_sources();
         // Rescue any inline image payload (e.g. a `desktop` screenshot) into the
         // out-of-band metadata channel BEFORE the structured value is flattened
         // to text and truncated below. Otherwise the base64 is destroyed by the
@@ -4021,6 +4023,115 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn raw_archive_roundtrip_journaled_inner_carries_the_blob_witness() {
+        use crate::routing::session_key::SessionKey;
+        use crate::session::events::{now_ms, SessionEvent, ToolResultSource};
+        use crate::session::in_process::InProcessActorSessionService;
+        use crate::session::service::SessionService;
+        use crate::session::store::{migrate_add_session_events, SqliteEventStore};
+        use crate::session::tool_execution::{ToolExecutionKey, ToolExecutionSettlement};
+        use crate::tools::result_store::ToolResultStore;
+        use crate::tools::runtime::{LoopTool, LoopToolRegistry, ToolResult};
+        struct Offload(Arc<ToolResultStore>);
+        #[async_trait::async_trait]
+        impl LoopTool for Offload {
+            fn name(&self) -> &str {
+                "inner_page"
+            }
+            fn description(&self) -> &str {
+                "Offload a test page"
+            }
+            fn schema(&self) -> Value {
+                serde_json::json!({"type":"object"})
+            }
+            async fn execute(&self, _: Value, _: CancellationToken) -> ToolResult {
+                let id = crate::approval::current_tool_call_id().unwrap();
+                let marker = self.0.persist(&id, self.name(), "inner full text").unwrap();
+                ToolResult::Success {
+                    output: serde_json::json!({"content":marker, "title":"inner"}),
+                }
+            }
+        }
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        migrate_add_session_events(&connection).unwrap();
+        let sessions: Arc<dyn SessionService> = Arc::new(InProcessActorSessionService::new(
+            Arc::new(SqliteEventStore::new(connection)),
+        ));
+        let session = SessionKey::main("inner-capture");
+        sessions.attach(session.clone()).await.unwrap();
+        let key = ToolExecutionKey {
+            turn_id: uuid::Uuid::new_v4(),
+            call_id: "call".into(),
+        };
+        let journal = ExecutionJournal::new(sessions.clone(), session.clone(), key.clone());
+        journal
+            .open(SessionEvent::ToolCallRequested {
+                turn_id: key.turn_id,
+                call_id: key.call_id.clone(),
+                name: "inner_page".into(),
+                input: serde_json::json!({}),
+                identity: None,
+                at: now_ms(),
+            })
+            .await
+            .unwrap();
+        let (_guard, base) = crate::utils::scratch::scratch_root();
+        let store = ToolResultStore::for_session(
+            &Arc::new(ToolResultStore::with_dir_for_tests(base)),
+            session.to_key_string(),
+        );
+        let mut registry = LoopToolRegistry::new();
+        registry.register(Box::new(Offload(store.clone())));
+        let svc = ScopedToolService::new(Arc::new(registry), Default::default())
+            .with_result_store(store.clone());
+        let (result, _) = ExecutionJournal::scope(
+            Some(journal),
+            crate::tools::result_processing::with_result_source(
+                Some(store.clone()),
+                &session.to_key_string(),
+                &key.call_id,
+                "inner_page",
+                async {
+                    let result = svc
+                        .route_and_execute(
+                            RoutingTarget::Inner,
+                            "inner_page",
+                            &serde_json::json!({}),
+                            CancellationToken::new(),
+                            soon(),
+                            None,
+                            Arc::new(GateAdmissionToken::new(false)),
+                        )
+                        .await;
+                    (result, None)
+                },
+            ),
+        )
+        .await
+        .unwrap();
+        let metadata = result.unwrap().metadata;
+        assert!(matches!(
+            metadata.source,
+            Some(ToolResultSource::Archived(_))
+        ));
+        assert_eq!(metadata.linked_sources.len(), 1);
+        store.purge_all().await;
+        assert_eq!(
+            store.read_raw(&metadata.linked_sources[0]).unwrap(),
+            "inner full text"
+        );
+        let events = sessions.get_events(&session, None, None).await.unwrap();
+        assert!(events.iter().any(|row| matches!(
+            &row.event,
+            SessionEvent::ToolExecutionSettled {
+                key: settled,
+                settlement: ToolExecutionSettlement::Succeeded,
+                ..
+            } if *settled == key
+        )));
+    }
+
+    #[tokio::test]
     async fn raw_archive_roundtrip_captures_real_scoped_output_before_admission() {
         use crate::session::events::ToolResultSource;
         use crate::tools::result_store::ToolResultStore;
@@ -4033,6 +4144,10 @@ mod tests {
             call_id: "actual-call".into(),
         };
         let mut original = long_listing();
+        original
+            .metadata
+            .linked_sources
+            .push(store.archive_raw("forged", "bash", "linked").unwrap());
         original.metadata.source = Some(ToolResultSource::Archived(
             store.archive_raw("forged", "bash", "short").unwrap(),
         ));
@@ -4048,6 +4163,7 @@ mod tests {
                 )
                 .await;
                 assert!(admitted.metadata.source.is_none());
+                assert!(admitted.metadata.linked_sources.is_empty());
                 (Ok(admitted), None)
             },
         )

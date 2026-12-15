@@ -69,9 +69,7 @@ use super::{AgentHarness, ToolCallGuardOutcome};
 use crate::harness::callback::HarnessCallback;
 use crate::harness::trait_def::HarnessError;
 use crate::providers::adapter::NativeToolCall;
-use crate::session::events::{
-    now_ms, SessionEvent, ToolOutput, ToolResultSource, ToolSourceGap, TurnId,
-};
+use crate::session::events::{now_ms, SessionEvent, ToolOutput, ToolSourceGap, TurnId};
 use crate::session::service::SessionId;
 use crate::session::tool_execution::{call_key, ToolExecutionKey};
 use crate::sync_primitives::{Arc, AtomicBool, Ordering};
@@ -611,7 +609,8 @@ impl AgentHarness {
             );
             let mut output = cached.clone();
             output.metadata.latency_ms = 0;
-            output.metadata.source = Some(ToolResultSource::Gap(ToolSourceGap::Duplicate));
+            // A memo hit has no new invocation to authorize linked bodies.
+            output.metadata.source_gap(ToolSourceGap::Duplicate);
             self.deps
                 .session
                 .emit_event(
@@ -624,7 +623,7 @@ impl AgentHarness {
                     },
                 )
                 .await?;
-            output.metadata.source = None;
+            output.metadata.clear_sources();
             callback.on_tool_call_done(&call.id, Some(&output), None, 0);
             let memo_value = self.deps.trace_sink.as_ref().map(|_| output.value.clone());
             self.emit(
@@ -889,7 +888,7 @@ impl AgentHarness {
         match exec {
             Ok(mut output) => {
                 if private {
-                    output.metadata.source = Some(ToolResultSource::Gap(ToolSourceGap::Protected));
+                    output.metadata.source_gap(ToolSourceGap::Protected);
                 } else {
                     self.apply_turn_budget(budget_turn_id, call, &mut output);
                 }
@@ -902,7 +901,8 @@ impl AgentHarness {
                     iteration,
                 )
                 .await?;
-                output.metadata.source = None;
+                // Only the durable receipt may carry source references.
+                output.metadata.clear_sources();
                 callback.on_tool_call_done(&call.id, Some(&output), None, dur_ms);
                 Ok(Committed {
                     memo: Some(true),

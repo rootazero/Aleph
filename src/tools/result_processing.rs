@@ -31,7 +31,7 @@ use crate::tools::result_store::{extract_persisted_path, ToolResultStore};
 // fill this slot. A tool-supplied metadata field never establishes authority.
 #[derive(Clone)]
 struct ResultCapture {
-    preoffload_digest: crate::sync_primitives::Arc<std::sync::OnceLock<String>>,
+    offloads: crate::sync_primitives::Arc<crate::sync_primitives::Mutex<Offloads>>,
     call_id: String,
     tool: String,
     body: std::cell::RefCell<Option<Result<String, ToolSourceGap>>>,
@@ -55,12 +55,107 @@ pub(crate) fn carry_result_capture<F: std::future::Future>(
     }
 }
 
-pub(crate) fn record_call_blob(store: &ToolResultStore, call_id: &str, tool: &str, body: &str) {
+struct BlobWitness {
+    tool: String,
+    marker: String,
+    digest: String,
+}
+
+#[derive(Default)]
+struct Offloads {
+    by_step: std::collections::BTreeMap<usize, BlobWitness>,
+    incomplete: bool,
+}
+
+impl Offloads {
+    fn verified_bodies(
+        self,
+        store: &ToolResultStore,
+        call_id: &str,
+        body: &str,
+    ) -> std::io::Result<Vec<(String, String)>> {
+        use crate::tools::result_store::PERSISTED_REF_PREFIX;
+        use std::io::ErrorKind::InvalidData;
+        // No path from tool output is ever opened. Require a one-to-one match
+        // with exact markers minted by this invocation, even in nested JSON.
+        if self.incomplete || body.matches(PERSISTED_REF_PREFIX).count() != self.by_step.len() {
+            return Err(InvalidData.into());
+        }
+        let mut remaining = body;
+        self.by_step
+            .into_values()
+            .map(|witness| {
+                let encoded = serde_json::to_string(&witness.marker)?;
+                // Browser steps are emitted in execution order, including nested steps.
+                remaining = remaining
+                    .split_once(witness.marker.as_str())
+                    .or_else(|| remaining.split_once(&encoded[1..encoded.len() - 1]))
+                    .ok_or(InvalidData)?
+                    .1;
+                let path = store.blob_path(call_id, &witness.tool);
+                if !std::fs::symlink_metadata(&path)?.is_file() {
+                    return Err(InvalidData.into());
+                }
+                let full = store.read_call_blob(&path, call_id)?;
+                if store.raw_digest(call_id, &witness.tool, &full) != witness.digest {
+                    return Err(InvalidData.into());
+                }
+                Ok((witness.tool, full))
+            })
+            .collect()
+    }
+}
+
+// Only the handler can supply a write witness. A later Layer 2 cache write
+// must not turn a preview, an old marker or a failed offload into a source.
+pub(crate) fn record_call_blob(
+    store: &ToolResultStore,
+    call_id: &str,
+    tool: &str,
+    body: &str,
+    marker: &str,
+) {
     let _ = RESULT_CAPTURE.try_with(|frame| {
-        if frame.call_id == call_id && frame.tool == tool && frame.body.borrow().is_none() {
+        if frame.body.borrow().is_some() || frame.call_id != call_id {
+            return;
+        }
+        let step = if frame.tool == tool {
+            0
+        } else if frame.tool == "browser_exec" {
+            let Some(step) = tool
+                .strip_prefix("browser_exec-step-")
+                .and_then(|n| n.parse::<usize>().ok())
+            else {
+                return;
+            };
+            if step == 0 || tool != format!("browser_exec-step-{step}") {
+                return;
+            }
+            step
+        } else {
+            return;
+        };
+        let witness = BlobWitness {
+            tool: tool.into(),
+            marker: marker.into(),
+            digest: store.raw_digest(call_id, tool, body),
+        };
+        let mut offloads = frame.offloads.lock().unwrap_or_else(|e| e.into_inner());
+        if offloads.by_step.insert(step, witness).is_some() {
+            offloads.incomplete = true;
+        }
+    });
+}
+
+/// A producer lost part of the original before it could issue a marker.
+pub(crate) fn missing_offload() {
+    let _ = RESULT_CAPTURE.try_with(|frame| {
+        if frame.body.borrow().is_none() {
             frame
-                .preoffload_digest
-                .get_or_init(|| store.raw_digest(call_id, tool, body));
+                .offloads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .incomplete = true;
         }
     });
 }
@@ -99,9 +194,10 @@ pub(crate) async fn with_result_source(
     tool: &str,
     invocation: impl std::future::Future<Output = EffectiveResult>,
 ) -> EffectiveResult {
-    let preoffload_digest = crate::sync_primitives::Arc::new(std::sync::OnceLock::new());
+    let offloads =
+        crate::sync_primitives::Arc::new(crate::sync_primitives::Mutex::new(Offloads::default()));
     let frame = ResultCapture {
-        preoffload_digest: preoffload_digest.clone(),
+        offloads: offloads.clone(),
         call_id: call_id.into(),
         tool: tool.into(),
         body: Default::default(),
@@ -115,6 +211,7 @@ pub(crate) async fn with_result_source(
         })
         .await;
     if let Ok(output) = &mut result {
+        output.metadata.clear_sources();
         let source = match (
             store.filter(|store| store.matches_session(session)),
             captured,
@@ -128,24 +225,17 @@ pub(crate) async fn with_result_source(
                 let call_id = call_id.to_owned();
                 let tool = tool.to_owned();
                 match tokio::task::spawn_blocking(move || {
-                    // Browser and web_fetch can offload inside the handler. A marker
-                    // alone is untrusted, including one copied from an older turn.
-                    if carries_own_persisted_marker(&body, &call_id, &tool) {
-                        let digest = preoffload_digest
-                            .get()
-                            .ok_or(std::io::ErrorKind::NotFound)?;
-                        let full =
-                            store.read_call_blob(&store.blob_path(&call_id, &tool), &call_id)?;
-                        if store.raw_digest(&call_id, &tool, &full) != *digest {
-                            return Err(std::io::ErrorKind::InvalidData.into());
-                        }
-                        return store.archive_raw(&call_id, &tool, &full);
-                    }
-                    store.archive_raw(&call_id, &tool, &body)
+                    let offloads =
+                        std::mem::take(&mut *offloads.lock().unwrap_or_else(|e| e.into_inner()));
+                    let linked = offloads.verified_bodies(&store, &call_id, &body)?;
+                    store.archive_result(&call_id, &tool, &body, &linked)
                 })
                 .await
                 {
-                    Ok(Ok(source)) => ToolResultSource::Archived(source),
+                    Ok(Ok((source, linked))) => {
+                        output.metadata.linked_sources = linked;
+                        ToolResultSource::Archived(source)
+                    }
                     Ok(Err(err)) if err.kind() == std::io::ErrorKind::PermissionDenied => {
                         ToolResultSource::Gap(ToolSourceGap::Protected)
                     }
@@ -1305,6 +1395,62 @@ fn char_byte_offset(text: &str, n: usize) -> usize {
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
+
+    #[tokio::test]
+    async fn raw_archive_roundtrip_rejects_missing_and_replaced_markers_and_clears_all_sources() {
+        use crate::session::events::ToolOutputMetadata;
+        use crate::sync_primitives::Arc;
+        let (_guard, base) = crate::utils::scratch::scratch_root();
+        let store = ToolResultStore::for_session(
+            &Arc::new(ToolResultStore::with_dir_for_tests(base)),
+            "session",
+        );
+        let mut metadata: ToolOutputMetadata =
+            serde_json::from_value(serde_json::json!({})).unwrap();
+        let legacy = serde_json::to_value(&metadata).unwrap();
+        assert!(legacy.get("source").is_none() && legacy.get("linked_sources").is_none());
+        let forged = store
+            .archive_raw("other", "browser_snapshot", "unrelated")
+            .unwrap();
+        metadata.source = Some(ToolResultSource::Archived(forged.clone()));
+        metadata.linked_sources.push(forged);
+        let serialized = serde_json::to_value(&metadata).unwrap();
+        assert_eq!(
+            serde_json::from_value::<ToolOutputMetadata>(serialized).unwrap(),
+            metadata
+        );
+        for gap in [ToolSourceGap::Duplicate, ToolSourceGap::Protected] {
+            let mut copy = metadata.clone();
+            copy.source_gap(gap);
+            assert!(copy.linked_sources.is_empty());
+            assert_eq!(copy.source, Some(ToolResultSource::Gap(gap)));
+            copy.clear_sources();
+            assert_eq!(serde_json::to_value(&copy).unwrap(), legacy);
+        }
+        for fault in ["failed", "stripped", "substituted", "repeated", "replaced"] {
+            let (result, _) = with_result_source(Some(store.clone()), "session", "call", "browser_snapshot", async {
+                let marker = store.persist("call", "browser_snapshot", "complete tree").unwrap();
+                let snapshot = match fault {
+                    "failed" => { missing_offload(); marker },
+                    "stripped" => String::new(),
+                    "substituted" => marker.replace(" tokens,", " forged,"),
+                    "repeated" => format!("{marker}\n{marker}"),
+                    "replaced" => { discard_replaced_source(); marker },
+                    _ => unreachable!(),
+                };
+                (Ok(ToolOutput {
+                    value: serde_json::json!({"snapshot": snapshot, "ref_count": 15, "page_title":"title"}),
+                    metadata: metadata.clone(),
+                }), None)
+            }).await;
+            let output = result.unwrap();
+            assert!(
+                matches!(output.metadata.source, Some(ToolResultSource::Gap(_))),
+                "{fault}"
+            );
+            assert!(output.metadata.linked_sources.is_empty(), "{fault}");
+        }
+    }
 
     // ========================================================================
     // The process-global handle, as a capability slot
