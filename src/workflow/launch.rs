@@ -22,6 +22,40 @@ fn unavailable() -> AlephError {
     AlephError::invalid_input("Workflow launch requires explicit user intent in an authorized live session with Subagents enabled")
 }
 
+pub(crate) fn archive_partition(
+    agent: &str,
+    scope: &str,
+    project_scoped: bool,
+    workspace: Option<&std::path::Path>,
+    selected: Option<&std::path::Path>,
+) -> Option<String> {
+    let scope = crate::scope::ScopeId::parse(scope)?;
+    Some(crate::memory::project_scope::write_id(
+        agent,
+        Some(&scope),
+        project_scoped,
+        workspace,
+        selected,
+    ))
+}
+
+#[cfg(test)]
+#[test]
+fn command_archive_uses_authenticated_scope_without_ambient_context() {
+    use crate::scope::ScopeId;
+    let personal = ScopeId::Personal("owner".into()).render();
+    let root = std::path::Path::new("/workspace");
+    let base = archive_partition("agent", &personal, false, None, None).unwrap();
+    assert_eq!(
+        base,
+        crate::memory::project_scope::scoped_agent_id("agent", "owner")
+    );
+    let project = archive_partition("agent", &personal, false, None, Some(root)).unwrap();
+    assert_ne!(project, base);
+    assert_ne!(project, "agent");
+    assert!(archive_partition("agent", "invalid", false, None, None).is_none());
+}
+
 impl LaunchContext {
     async fn preflight(
         &self,

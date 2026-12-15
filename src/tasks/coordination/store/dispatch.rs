@@ -156,9 +156,11 @@ impl SqliteCoordTaskStore {
     }
 
     pub(crate) async fn dispatch_phase(&self, dispatch: &DispatchRef, phase: &str) -> Result<()> {
-        self.conn
-            .lock()
-            .await
+        let mut conn = self.conn.lock().await;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        let updated = tx
             .execute(
                 "UPDATE coord_workflow_dispatches SET phase = ?1
             WHERE dispatch_id = ?2 AND root = ?3 AND run = ?4 AND step = ?5 AND attempt = ?6",
@@ -172,6 +174,14 @@ impl SqliteCoordTaskStore {
                 ],
             )
             .map_err(db_err)?;
-        Ok(())
+        if updated == 1 && phase == "refused" {
+            tx.execute(
+                "DELETE FROM workflow_archive_dispatches WHERE dispatch=?1 AND NOT EXISTS
+                (SELECT 1 FROM workflow_archive_children WHERE dispatch=?1)",
+                [&dispatch.dispatch_id],
+            )
+            .map_err(db_err)?;
+        }
+        tx.commit().map_err(db_err)
     }
 }

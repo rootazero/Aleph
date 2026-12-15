@@ -80,6 +80,12 @@ pub(crate) async fn check_workflow_dispatch(
     Ok(())
 }
 
+pub(crate) fn is_workflow_dispatch(id: &str) -> bool {
+    WORKFLOW
+        .try_with(|(_, guard)| guard.dispatch.dispatch_id == id)
+        .unwrap_or(false)
+}
+
 pub(crate) fn workflow_effort() -> Option<crate::agents::thinking::ThinkLevel> {
     WORKFLOW.try_with(|(_, guard)| guard.effort).ok().flatten()
 }
