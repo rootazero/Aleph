@@ -208,11 +208,15 @@ class Script:
             assert release.wait(45), 'workflow child was never released'
             if abandon:
                 return None
-        for turn in reversed(body.get('messages', [])[-1:]):
-            for block in turn.get('content', []):
+        for turn in reversed(body.get('messages', [])):
+            content = turn.get('content', [])
+            if isinstance(content, str) and content.startswith('<system-reminder>'):
+                continue
+            for block in content:
                 if (isinstance(block, dict) and block.get('type') == 'tool_result'
                         and block.get('tool_use_id') == 'run_inspect' and not block.get('is_error')):
                     return json.dumps(tool_output(block, 'status'), sort_keys=True)
+            break
         if TEAM_MARKER in history:
             return TEAM_REPLY
         return self.reply(body)
@@ -250,9 +254,12 @@ class Script:
                         key = block['tool_use_id']
                         if key in self.sent and key.startswith('run_'):
                             self.results[key[4:]] = block
-            for event, text in reversed(self.prompts.items()):
-                if not any(text in prompt for prompt in prompts):
+            # The two transports may reach the Core in either order.
+            for prompt in reversed(prompts):
+                matches = [(prompt.rfind(text), event) for event, text in self.prompts.items() if text in prompt]
+                if not matches:
                     continue
+                _, event = max(matches)
                 key = 'run_' + event
                 if key in self.sent:
                     return None
@@ -291,6 +298,8 @@ def profile(output, model, *, memory, candidate):
                            tool_turn=model.tool_turn, reply_for=model.respond)
         try:
             if candidate:
+                # Mirror a registered agent's directory identity alongside its roster entry.
+                (home / 'agents' / MEMBER).mkdir(parents=True)
                 with config.open('a') as stream:
                     stream.write('\n[gateway.rate_limit.rpc_default]\nmax_requests = 1000\n')
                     stream.write(f'\n[[agents.list]]\nid = "{MEMBER}"\nname = "QA Reviewer"\n'
@@ -476,25 +485,48 @@ def check_team_chat(state, team, items, prior):
     assert replies == [(MEMBER, TEAM_REPLY)], items
 
 
-async def team_chat(home, web, evidence):
-    with evidence.case('registered_team_member', 'web') as row:
+def check_member_memory(home, team):
+    expected = f'agent:{MEMBER}:team_chat:{team}'
+    with closing(sqlite3.connect((home / 'metadata.db').as_uri() + '?mode=ro', uri=True)) as db:
+        records = db.execute('SELECT agent_id, session_id, transcript_path FROM sessions').fetchall()
+    matches = []
+    for agent, session, path in records:
+        transcript = home / path
+        if not transcript.is_file():
+            continue
+        text = transcript.read_text()
+        if TEAM_REPLY in text or TEAM_MARKER in text:
+            assert agent == MEMBER and session == expected, (agent, session)
+            if TEAM_REPLY in text and TEAM_MARKER in text:
+                matches.append(session)
+    return expected if matches == [expected] else None
+
+
+async def team_chat(home, local, evidence):
+    with evidence.case('registered_team_member', 'ipc') as row:
         prior = snapshot(home)['tasks']
-        roster = (await web.result('agents.list', {}))['agents']
+        roster = (await local('agents.list', {}))['agents']
         assert MEMBER in {agent['id'] for agent in roster}, roster
-        team = row['team'] = (await web.result('teams.create_from_roster', {
+        team = row['team'] = (await local('teams.create_from_roster', {
             'team_name': 'Workflow QA', 'leader_id': 'main', 'member_ids': [MEMBER],
             'idempotency_key': str(uuid4())}))['team_id']
-        sent = await web.result('teams.chat.send', {'team_id': team, 'message': f'@{MEMBER} {TEAM_MARKER}',
+        sent = await local('teams.chat.send', {'team_id': team, 'message': f'@{MEMBER} {TEAM_MARKER}',
                                                     'idempotency_key': str(uuid4())})
         assert sent['run_id'] and sent['observed'] is False, sent
         async with asyncio.timeout(25):
             while True:
-                items = (await web.result('teams.chat.history', {'team_id': team}))['items']
+                items = (await local('teams.chat.history', {'team_id': team}))['items']
+                row['items'] = items
+                assert not any(m['kind'] == 'system' and MEMBER in m['content'] for m in items), items
                 if any(m['kind'] == 'agent' for m in items):
                     break
                 await asyncio.sleep(.1)
         row.update(items=items, state=snapshot(home))
         check_team_chat(row['state'], team, items, prior)
+        async with asyncio.timeout(10):
+            while not (session := check_member_memory(home, team)):
+                await asyncio.sleep(.1)
+        row['memory_session'] = session
 
 
 def check_race(task, session, receipt, sent, histories):
@@ -627,7 +659,7 @@ async def candidate_cases(home, local, web, other, user, model, evidence, audit,
         assert reply['error']['code'] == -32602 and 'receipt' in reply['error']['message'], reply
         state = row['state'] = snapshot(home)
         assert len(state['tasks']) == len(prior) and all(t in state['tasks'] for t in prior), state
-    await team_chat(home, web, evidence)
+    await team_chat(home, local, evidence)
 
 
 async def exercise(home, port, rpc, model, evidence, baseline, audit):
