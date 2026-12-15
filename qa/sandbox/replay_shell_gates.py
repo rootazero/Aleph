@@ -40,6 +40,7 @@ def gates():
         'gateway::desktop_capability::shell_auth::tests::native_offer_cannot_publish_an_approval_after_replacement_or_retirement',
     ]
     output['mac_desktop.log'] = [
+        'shell_auth::identity::macos::keys::authentication::tests::macos_authentication_identifies_the_selected_binding',
         'shell_auth::identity::macos::keys::authentication::tests::macos_cancellation_invalidates_the_active_authentication_context',
         'shell_auth::identity::release::tests::shell_auth_macos_requires_a_fixed_root_and_exact_role_path',
         'shell_auth::enrollment::wire::tests::busy_management_retry_checks_peer_without_requesting_a_credential',

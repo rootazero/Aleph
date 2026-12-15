@@ -45,11 +45,12 @@ impl Key {
 
     pub(in crate::shell_auth::identity) fn sign(
         &self,
+        challenge: &crate::shell_auth::enrollment::EnrollmentChallenge,
         message: &[u8],
         deadline: std::time::Instant,
         current: impl Fn() -> bool + Sync,
     ) -> Result<Vec<u8>, IdentityError> {
-        Authentication::run(deadline, current, |context| {
+        Authentication::run(challenge, deadline, current, |context| {
             let private = self.current(Some(context))?;
             let message = CFData::from_buffer(message);
             let signature = Owned::get(

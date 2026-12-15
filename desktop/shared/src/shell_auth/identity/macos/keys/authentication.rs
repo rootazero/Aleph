@@ -1,6 +1,8 @@
 use super::{IdentityError, INVALID};
+use crate::shell_auth::enrollment::{BindingAction, EnrollmentChallenge, EnrollmentPurpose};
 use core_foundation::base::CFTypeRef;
 use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+use objc2_foundation::NSString;
 use std::time::{Duration, Instant};
 
 #[link(name = "LocalAuthentication", kind = "framework")]
@@ -17,9 +19,33 @@ impl Authentication {
         Retained::as_ptr(&self.0).cast()
     }
 
-    fn new() -> Result<Self, IdentityError> {
+    fn new(challenge: &EnrollmentChallenge) -> Result<Self, IdentityError> {
         let object: Option<Retained<AnyObject>> = unsafe { msg_send![class!(LAContext), new] };
-        object.map(Self).ok_or(INVALID)
+        let context = Self(object.ok_or(INVALID)?);
+        let action = match challenge.operation {
+            BindingAction::Enroll => "enroll operator".to_owned(),
+            BindingAction::Inspect => "inspect the binding of operator".to_owned(),
+            BindingAction::Revoke { binding_generation } => {
+                format!("revoke binding {binding_generation} of operator")
+            }
+        };
+        let purpose = match &challenge.purpose {
+            EnrollmentPurpose::Install => "Installation".to_owned(),
+            EnrollmentPurpose::Unlock { purpose } => format!("Credential {purpose}"),
+            EnrollmentPurpose::Login {
+                host,
+                account,
+                scopes,
+            } => format!("{host}/{account} ({})", scopes.join(", ")),
+        };
+        let reason = NSString::from_str(&format!(
+            "{action} {} for requester {} · {purpose}",
+            challenge.operator, challenge.requester
+        ));
+        unsafe {
+            let _: () = msg_send![&*context.0, setLocalizedReason: &*reason];
+        }
+        Ok(context)
     }
 
     fn invalidate(&self) {
@@ -29,11 +55,12 @@ impl Authentication {
     }
 
     pub(super) fn run<T>(
+        challenge: &EnrollmentChallenge,
         deadline: Instant,
         current: impl Fn() -> bool + Sync,
         sign: impl FnOnce(&Self) -> Result<T, IdentityError>,
     ) -> Result<T, IdentityError> {
-        let context = Self::new()?;
+        let context = Self::new(challenge)?;
         if Instant::now() >= deadline || !current() {
             return Err(IdentityError::Retired);
         }
@@ -74,11 +101,65 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
+    fn challenge() -> EnrollmentChallenge {
+        EnrollmentChallenge {
+            operation: BindingAction::Enroll,
+            nonce: [1; 32],
+            installation: [2; 32],
+            generation: 4,
+            operator: "alice".into(),
+            requester: "bob".into(),
+            os_account: "local-user".into(),
+            session: "private-session".into(),
+            connection: "private-connection".into(),
+            purpose: EnrollmentPurpose::Install,
+        }
+    }
+
+    #[test]
+    fn macos_authentication_identifies_the_selected_binding() {
+        let mut selection = challenge();
+        for (operation, purpose, expected) in [
+            (
+                BindingAction::Enroll,
+                EnrollmentPurpose::Install,
+                "enroll operator alice for requester bob · Installation",
+            ),
+            (
+                BindingAction::Inspect,
+                EnrollmentPurpose::Unlock {
+                    purpose: "build".into(),
+                },
+                "inspect the binding of operator alice for requester bob · Credential build",
+            ),
+            (
+                BindingAction::Revoke {
+                    binding_generation: 17.try_into().unwrap(),
+                },
+                EnrollmentPurpose::Login {
+                    host: "github.com".into(),
+                    account: "octo".into(),
+                    scopes: vec!["read:user".into(), "repo".into()],
+                },
+                "revoke binding 17 of operator alice for requester bob · github.com/octo (read:user, repo)",
+            ),
+        ] {
+            selection.operation = operation;
+            selection.purpose = purpose;
+            assert!(selection.signing_bytes().is_some());
+            let context = Authentication::new(&selection).unwrap();
+            let reason: Option<Retained<NSString>> =
+                unsafe { msg_send![&*context.0, localizedReason] };
+            assert_eq!(reason.map(|s| s.to_string()).as_deref(), Some(expected));
+        }
+    }
+
     #[test]
     fn macos_cancellation_invalidates_the_active_authentication_context() {
         let live = AtomicBool::new(true);
         let end = Instant::now() + Duration::from_secs(2);
         let result = Authentication::run(
+            &challenge(),
             end,
             || live.load(Ordering::Acquire),
             |context| {
