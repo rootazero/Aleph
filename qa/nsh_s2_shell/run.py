@@ -1093,6 +1093,7 @@ verified = true'''), encoding='utf-8')
                     'chat_approval_file': fixture_provider.APPROVAL_FILE if args.chat_approval else None,
                     'phone_alerts': args.phone_alerts,
                     'approval_only': args.approval_only,
+                    'approval_decision': 'deny' if args.deny_approval else 'allow-once',
                     'chat_attachment': {'name': fixture_provider.ATTACHMENT_FILE, 'text': fixture_provider.ATTACHMENT_CONTENT,
                                         'image': fixture_provider.ATTACHMENT_IMAGE,
                                         'image_base64': fixture_provider.ATTACHMENT_IMAGE_BASE64,
@@ -1247,8 +1248,11 @@ verified = true'''), encoding='utf-8')
                             'The structured Sandbox rate limit was not persisted')
                 if args.chat_approval:
                     files = list(root.rglob(fixture_provider.APPROVAL_FILE))
-                    require(len(files) == 1 and files[0].read_text(encoding='utf-8') == fixture_provider.APPROVAL_CONTENT,
-                            'Approved fixture write did not reach the isolated workspace')
+                    if args.deny_approval:
+                        require(not files, 'Denied fixture write reached the isolated workspace')
+                    else:
+                        require(len(files) == 1 and files[0].read_text(encoding='utf-8') == fixture_provider.APPROVAL_CONTENT,
+                                'Approved fixture write did not reach the isolated workspace')
                 if args.chat_attachments:
                     attachment_step = next(step for step in web_report['steps'] if step['name'] == 'chat_attachments')
                     artifacts = [(path, json.loads(path.read_text(encoding='utf-8')))
@@ -1291,7 +1295,10 @@ verified = true'''), encoding='utf-8')
                     steps = [step for step in web_report['steps'] if step['name'] == expected]
                     require(len(steps) == 1 and steps[0]['width'] == (args.viewport_width or 390),
                             'Missing approval receipt for the requested surface and viewport')
-                    print(f"PASS web: paired {expected} at {steps[0]['width']}px and verified workspace write", flush=True)
+                    decision = fixture['approval_decision']
+                    require(steps[0].get('decision') == decision, 'Unexpected approval decision')
+                    effect = 'no workspace write' if args.deny_approval else 'workspace write'
+                    print(f"PASS web: paired {expected} at {steps[0]['width']}px, {decision}, verified {effect}", flush=True)
                 elif args.legacy_credentials:
                     print('PASS web: legacy ticket exchange, replay rejection, shared token removal and same-origin pairing', flush=True)
                 elif preview_behavior:
@@ -1503,6 +1510,7 @@ def main():
     parser.add_argument('--chat-reasoning', action='store_true', help='verify first-turn and saved Chat reasoning depth')
     parser.add_argument('--chat-approval', action='store_true', help='verify an isolated execution approval and its file effect')
     parser.add_argument('--phone-alerts', action='store_true', help='resolve the isolated approval from Phone More → Alerts')
+    parser.add_argument('--deny-approval', action='store_true', help='deny the isolated write in --approval-only and verify no effect')
     parser.add_argument('--approval-only', action='store_true', help='focus the paired Web run on approval and its isolated file effect')
     parser.add_argument('--settled-thoughts', action='store_true', help='verify persisted thought blocks and their scoped translation')
     parser.add_argument('--chat-attachments', action='store_true', help='verify the selected Chat files reach the Gateway and image provider')
@@ -1530,6 +1538,8 @@ def main():
         if not args.web_only or args.embedded_web or not args.viewport_width:
             parser.error('--overview-baseline requires --web-only, directory Web assets and --viewport-width')
         args.dashboard = args.scheduled_jobs = args.gateway_logs = True
+    if args.deny_approval and not args.approval_only:
+        parser.error('--deny-approval requires --approval-only')
     if args.approval_only and (not args.web_only or (args.phone_alerts and args.viewport_width == 1100)):
         parser.error('--approval-only requires --web-only and a phone viewport for --phone-alerts')
     args.chat_approval = args.chat_approval or args.phone_alerts or args.approval_only
