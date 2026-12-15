@@ -191,7 +191,14 @@ async fn send_turn(
                 // the run that answers it, and this is the only place that id
                 // exists. A stale acceptance belongs to the prior view.
                 state.btw.claim_pending_run(accepted.run_id);
-                return message_id;
+                // Only an accepted turn can establish legacy behavior. A later
+                // omission cannot downgrade a Gateway that issued a receipt.
+                if state.gateway_issues_receipts != Some(true) {
+                    state.gateway_issues_receipts = Some(message_id.is_some());
+                }
+                // A successful replay can reuse its original receipt even if
+                // the reply omitted it. Never treat a failed RPC as accepted.
+                return message_id.or_else(|| retry_message_id.map(str::to_owned));
             }
         }
         Err(e)
@@ -2090,28 +2097,51 @@ async fn execute_retry(state: &mut AppState, client: &AlephClient) {
     let retry = state
         .user_receipt
         .as_ref()
-        .filter(|(id, _)| id == entry_id)
+        .filter(|(id, receipt)| id == entry_id && !receipt.trim().is_empty())
         .map(|(_, receipt)| receipt.clone());
     let last_user = last_user.to_owned();
 
-    // Phase 1: undo the last turn — abort the retry if the revert didn't happen,
-    // otherwise we'd re-send on top of the still-present old turn (duplicated turn).
-    if !execute_undo(state, client).await {
+    if let Some(retry) = retry {
+        // Core validates the receipt in agent.run, including for free text.
+        // Truncation cannot be rolled back on rejection, and after acceptance
+        // it could remove the new turn. Echo the replay only once accepted.
+        if let Some(receipt) =
+            send_turn(state, client, &last_user, "Retry send error", Some(&retry)).await
+        {
+            state.add_user_message(last_user.clone(), vec![]);
+            state.push_send_history(last_user);
+            remember_user_receipt(state, Some(receipt));
+        }
         return;
     }
 
-    // Phase 2: re-submit the captured user message via the shared send site
+    // Free text can also launch a workflow. Leave intent classification to
+    // Core and never downgrade a missing receipt to a new launch on a
+    // workflow-capable Gateway, including a freshly loaded session.
+    let command = last_user.split_whitespace().next().unwrap_or_default();
+    let requires_receipt = state.gateway_issues_receipts.unwrap_or_else(|| {
+        state
+            .gateway_commands
+            .iter()
+            .any(|entry| entry.name.eq_ignore_ascii_case("workflow"))
+    });
+    if command.eq_ignore_ascii_case("/workflow") || (!command.starts_with('/') && requires_receipt)
+    {
+        state.add_system_message(
+            "Cannot retry without the original receipt. Check the existing run before sending a new request.".into(),
+        );
+        return;
+    }
+
+    // Older gateways supply no receipt for ordinary chat. Preserve their
+    // undo-and-resend behavior, including aborting if undo failed.
+    if !execute_undo(state, client).await {
+        return;
+    }
     state.add_user_message(last_user.clone(), vec![]);
     state.push_send_history(last_user.clone());
-    let receipt = send_turn(
-        state,
-        client,
-        &last_user,
-        "Retry send error",
-        retry.as_deref(),
-    )
-    .await;
-    remember_user_receipt(state, receipt.or(retry));
+    let receipt = send_turn(state, client, &last_user, "Retry send error", None).await;
+    remember_user_receipt(state, receipt);
 }
 
 fn execute_tools(state: &mut AppState, mode: Option<ToolProgressMode>) {
@@ -3676,19 +3706,28 @@ mod tests {
         #[tokio::test]
         async fn workflow_command_roundtrip_retries_only_the_selected_message() {
             let text = " /workflow run MixedCase  原文  ";
-            let h = scripted_gateway(move |method, _| match method {
+            let h = scripted_gateway(|method, params| match method {
                 "connect" => Ok(json!({"role":"operator"})),
+                "agent.run" if params.get("retry_message_id").is_some() => {
+                    Ok(json!({"session_key":"s","run_id":"retry"}))
+                }
                 "agent.run" => {
                     Ok(json!({"session_key":"s","run_id":"r","message_id":"opaque.receipt"}))
                 }
-                "chat.history" => Ok(json!({"messages":[{"role":"user", "content":text}]})),
-                "session.truncate" => Ok(json!({})),
                 _ => Err("unexpected method"),
             })
             .await;
             let mut state = AppState::new("s".into(), "m".into());
             dispatch_gateway_text(&mut state, &h.client, text, "Send error").await;
             execute_retry(&mut state, &h.client).await;
+            assert!(rpcs(&h.log, "chat.history").is_empty());
+            assert!(rpcs(&h.log, "session.truncate").is_empty());
+            assert_eq!(state.messages.len(), 2);
+            let (entry_id, _) = last_user_entry(&state).unwrap();
+            assert_eq!(
+                state.user_receipt,
+                Some((entry_id.to_owned(), "opaque.receipt".into()))
+            );
             dispatch_gateway_text(&mut state, &h.client, text, "Send error").await;
             let sends = rpcs(&h.log, "agent.run");
             assert_eq!(sends.len(), 3);
@@ -3701,6 +3740,144 @@ mod tests {
             assert!(sends[0].get("retry_message_id").is_none());
             assert_eq!(sends[1]["retry_message_id"], "opaque.receipt");
             assert!(sends[2].get("retry_message_id").is_none());
+        }
+
+        #[tokio::test]
+        async fn workflow_command_roundtrip_restored_rows_cannot_reuse_local_receipts() {
+            let command = "  /WoRkFlOw\t run audit  原文  ";
+            let prompt = "Please run the audit workflow";
+            for (text, switch) in [
+                (command, true),
+                (command, false),
+                (prompt, true),
+                (prompt, false),
+            ] {
+                let h = scripted_gateway(|method, _| match method {
+                    "connect" => Ok(json!({"role":"operator"})),
+                    "agent.run" => {
+                        Ok(json!({"session_key":"s","run_id":"r","message_id":"original"}))
+                    }
+                    _ => Err("unexpected method"),
+                })
+                .await;
+                let mut state = AppState::new("s".into(), "m".into());
+                dispatch_gateway_text(&mut state, &h.client, text, "Send error").await;
+                assert!(state.user_receipt.is_some());
+                if switch {
+                    state.switch_session("other");
+                    state.switch_session("s");
+                } else {
+                    state.begin_reattach();
+                }
+                // A new transcript can assign the same local ID to a different turn.
+                let history = app::build_completed_history(
+                    state.session_key.clone(),
+                    state.transcript_generation,
+                    &[
+                        json!({"role":"user", "content":text}),
+                        json!({"role":"assistant", "content":"original answer"}),
+                    ],
+                    None,
+                    None,
+                );
+                assert!(state.apply_completed_hydration(history));
+                let before = state.messages.entries().to_vec();
+                execute_retry(&mut state, &h.client).await;
+                assert!(state.messages.entries().starts_with(&before));
+                assert!(notices(&state).join("\n").contains("receipt"));
+                assert!(rpcs(&h.log, "chat.history").is_empty());
+                assert!(rpcs(&h.log, "session.truncate").is_empty());
+                assert_eq!(rpcs(&h.log, "agent.run").len(), 1);
+            }
+        }
+
+        #[tokio::test]
+        async fn workflow_command_roundtrip_unknown_receipt_never_starts_a_new_run() {
+            let h = scripted_gateway(|method, _| match method {
+                "connect" => Ok(json!({"role":"operator"})),
+                _ => Err("unexpected method"),
+            })
+            .await;
+            let mut state = AppState::new("s".into(), "m".into());
+            state.add_user_message(" /WORKFLOW\nrun audit".into(), vec![]);
+            execute_retry(&mut state, &h.client).await;
+            assert!(notices(&state).join("\n").contains("receipt"));
+            state.switch_session("other");
+            state.gateway_commands = command_tree::CommandEntry::parse_from_json(&json!({
+                "commands": [{"name":"workflow", "is_namespace":false}]
+            }));
+            state.add_user_message("Please run the audit workflow".into(), vec![]);
+            execute_retry(&mut state, &h.client).await;
+            assert!(notices(&state).join("\n").contains("receipt"));
+            for method in ["chat.history", "session.truncate", "agent.run", "chat.send"] {
+                assert!(rpcs(&h.log, method).is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn workflow_command_roundtrip_rejection_keeps_the_turn_and_receipt() {
+            for text in ["/workflow run audit", "Please run the audit workflow"] {
+                let h = scripted_gateway(|method, p| match method {
+                    "connect" => Ok(json!({"role":"operator"})),
+                    "agent.run" if p.get("retry_message_id").is_some() => Err("stale template"),
+                    "agent.run" => {
+                        Ok(json!({"session_key":"s","run_id":"r","message_id":"original"}))
+                    }
+                    "chat.history" => Ok(json!({"messages":[{"role":"user"}]})),
+                    "session.truncate" => Ok(json!({})),
+                    _ => Err("unexpected method"),
+                })
+                .await;
+                let mut state = AppState::new("s".into(), "m".into());
+                dispatch_gateway_text(&mut state, &h.client, text, "Send error").await;
+                state.append_assistant_content("original answer");
+                let before = state.messages.entries().to_vec();
+                let receipt = state.user_receipt.clone();
+                for _ in 0..2 {
+                    execute_retry(&mut state, &h.client).await;
+                    assert!(state.messages.entries().starts_with(&before));
+                    assert_eq!(state.user_receipt, receipt);
+                    assert!(state.send_history.is_empty());
+                }
+                assert!(notices(&state).join("\n").contains("Retry send error"));
+                assert!(rpcs(&h.log, "session.truncate").is_empty());
+                let sends = rpcs(&h.log, "agent.run");
+                assert_eq!(sends.len(), 3);
+                for replay in &sends[1..] {
+                    assert_eq!(replay["retry_message_id"], "original");
+                    assert_eq!(replay["input"], text);
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn workflow_command_roundtrip_legacy_chat_retry_still_replaces_last_turn() {
+            let text = "Explain /workflow";
+            let h = scripted_gateway(move |method, _| match method {
+                "connect" => Ok(json!({"role":"operator"})),
+                "chat.history" => Ok(json!({"messages":[{"role":"user","content":text}]})),
+                "session.truncate" => Ok(json!({})),
+                "agent.run" => Ok(json!({"session_key":"s","run_id":"r"})),
+                _ => Err("unexpected method"),
+            })
+            .await;
+            let mut state = AppState::new("s".into(), "m".into());
+            // An older gateway can list a workflow tool but omit retry receipts.
+            state.gateway_commands = command_tree::CommandEntry::parse_from_json(&json!({
+                "commands": [{"name":"workflow", "is_namespace":false}]
+            }));
+            submit_message(&mut state, &mut TextArea::default(), &h.client, text.into()).await;
+            state.append_assistant_content("old reply");
+            execute_retry(&mut state, &h.client).await;
+            assert_eq!(
+                rpcs(&h.log, "session.truncate"),
+                [json!({"session_key":"s","keep_count":0})]
+            );
+            let sends = rpcs(&h.log, "agent.run");
+            assert_eq!(sends.len(), 2);
+            assert_eq!(sends[1]["input"], text);
+            assert!(sends[1].get("retry_message_id").is_none());
+            assert_eq!(last_user_entry(&state).map(|(_, text)| text), Some(text));
         }
 
         #[tokio::test]
