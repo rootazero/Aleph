@@ -292,6 +292,47 @@ mod tests {
     use serde_json::json;
 
     #[tokio::test]
+    async fn no_launch_bypass_via_registered_or_inline_stages() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let tasks = Arc::new(SqliteCoordTaskStore::new(
+            Connection::open_in_memory().unwrap(),
+        ));
+        tasks.migrate().await.unwrap();
+        let source = TaskEvents::new(tasks.clone(), None);
+        let def = serde_json::from_value(json!({
+            "name":"audit", "steps":[{"id":"one","agent":"writer","prompt":"inspect"}]
+        }))
+        .unwrap();
+        crate::workflow::store::save(&WorkflowManifest::from_def(&def)).unwrap();
+        for selection in [
+            WorkflowSelection::Registered {
+                name: "audit".into(),
+                input: "src".into(),
+            },
+            WorkflowSelection::Stages {
+                objective: "src".into(),
+                stages: vec![OrderedStage {
+                    agent: "writer".into(),
+                    prompt: "inspect".into(),
+                }],
+            },
+        ] {
+            let error = WorkflowWatch::prepare(&source, "root", None, selection, None)
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("explicit user intent"),
+                "{error}"
+            );
+            assert!(tasks
+                .list_tasks(Default::default())
+                .await
+                .unwrap()
+                .is_empty());
+        }
+    }
+
+    #[tokio::test]
     async fn launch_loop_equivalence_legacy_attach_only_observes_and_pending_plans_pause() {
         let tasks = Arc::new(SqliteCoordTaskStore::new(
             Connection::open_in_memory().unwrap(),
