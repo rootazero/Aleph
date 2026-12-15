@@ -320,65 +320,79 @@ impl MarkdownSessionStore {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(storage_error)?;
             if let Some(generation) = workflow::generation_of(&raw.id) {
-                if workflow::deleted(&tx, generation).map_err(storage_error)? {
+                if workflow::deleted(&tx, generation).map_err(storage_error)?
+                    || workflow::recorded(&tx, &raw.id).map_err(storage_error)?
+                {
                     return Ok(false);
                 }
             }
-            if let RawInsert::Legacy { distilled } = mode {
-                if verify_import_target(&tx, base, &raw, distilled)? {
-                    return Ok(false);
-                }
-            }
-            let file_id = uuid::Uuid::new_v4().to_string();
-            let sql = if matches!(mode, RawInsert::Live { ignore: true }) {
-                "INSERT OR IGNORE INTO raw_memory_index
-                 (id, file_id, agent_id, session_id, path, source, is_processed, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
-            } else {
-                "INSERT INTO raw_memory_index
-                 (id, file_id, agent_id, session_id, path, source, is_processed, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
-            };
-            let inserted = tx
-                .execute(
-                    sql,
-                    params![
-                        raw.id,
-                        file_id,
-                        raw.agent_id,
-                        raw.session_id,
-                        raw.path,
-                        raw.source.as_str(),
-                        raw.is_processed,
-                        raw.created_at
-                    ],
-                )
-                .map_err(storage_error)?;
-            if inserted == 0 {
+            let Some(path) = Self::stage_raw(&tx, base, &raw, mode)? else {
                 return Ok(false);
-            }
-            if let RawInsert::Legacy {
-                distilled: Some(distilled),
-            } = mode
-            {
-                let updated = tx.execute(
-                    "UPDATE raw_correction_sequence SET legacy_distilled = ?1 WHERE raw_id = ?2",
-                    params![distilled, raw.id],
-                ).map_err(storage_error)?;
-                if updated != 1 {
-                    return Err(storage_error("missing sequence for imported correction"));
-                }
-            }
-            let path = memory_file(base, &raw.agent_id, &file_id)?;
+            };
             write_memory(&path, &raw)?;
             // Only publish the index after the complete Markdown file exists.
             // A crash/commit failure can leave an unindexed file, never a
-            // committed reference to a partially written body. Orphan recovery
-            // and index rebuild are intentionally outside this store phase.
+            // committed reference to a partially written body.
             tx.commit().map_err(storage_error)?;
             Ok(true)
         })
         .await
+    }
+
+    fn stage_raw(
+        tx: &Connection,
+        base: &Path,
+        raw: &RawMemory,
+        mode: RawInsert,
+    ) -> Result<Option<PathBuf>, AlephError> {
+        if let RawInsert::Legacy { distilled } = mode {
+            if verify_import_target(tx, base, raw, distilled)? {
+                return Ok(None);
+            }
+        }
+        let file_id = uuid::Uuid::new_v4().to_string();
+        let sql = if matches!(mode, RawInsert::Live { ignore: true }) {
+            "INSERT OR IGNORE INTO raw_memory_index
+                 (id, file_id, agent_id, session_id, path, source, is_processed, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
+        } else {
+            "INSERT INTO raw_memory_index
+                 (id, file_id, agent_id, session_id, path, source, is_processed, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
+        };
+        let inserted = tx
+            .execute(
+                sql,
+                params![
+                    raw.id,
+                    file_id,
+                    raw.agent_id,
+                    raw.session_id,
+                    raw.path,
+                    raw.source.as_str(),
+                    raw.is_processed,
+                    raw.created_at
+                ],
+            )
+            .map_err(storage_error)?;
+        if inserted == 0 {
+            return Ok(None);
+        }
+        if let RawInsert::Legacy {
+            distilled: Some(distilled),
+        } = mode
+        {
+            let updated = tx
+                .execute(
+                    "UPDATE raw_correction_sequence SET legacy_distilled = ?1 WHERE raw_id = ?2",
+                    params![distilled, raw.id],
+                )
+                .map_err(storage_error)?;
+            if updated != 1 {
+                return Err(storage_error("missing sequence for imported correction"));
+            }
+        }
+        memory_file(base, &raw.agent_id, &file_id).map(Some)
     }
 
     /// Predicates are internal SQL constants; all caller input is bound data.
@@ -545,10 +559,9 @@ impl RawMemoryStore for MarkdownSessionStore {
     }
 
     async fn remove_raw(&self, id: &str, agent_id: &str) -> Result<bool, AlephError> {
-        let generation = workflow::generation_of(id);
         let id = id.to_owned();
         let agent = agent_id.to_owned();
-        let removed = self.with_raw_db(move |db, base| {
+        let (removed, generation) = self.with_raw_db(move |db, base| {
             let tx = db
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(storage_error)?;
@@ -561,50 +574,68 @@ impl RawMemoryStore for MarkdownSessionStore {
                 .optional()
                 .map_err(storage_error)?;
             let Some(file_id) = file_id else {
-                return Ok(false);
+                return Ok((false, None));
             };
-            let path = memory_file(base, &agent, &file_id)?;
-            let backup = recovery_file(base, &file_id)?;
+            let event = workflow::deletion_group(&tx, base, &id, &agent, &file_id)?;
+            let mut generation = None;
+            let files = if let Some(event) = event {
+                // Keep the links as tombstones. Only this owner's index rows can be removed.
+                let mut stmt = tx.prepare(
+                    "DELETE FROM raw_memory_index WHERE agent_id=? AND id IN
+                     (SELECT id FROM raw_workflow_chunks WHERE event_id=?) RETURNING file_id"
+                ).map_err(storage_error)?;
+                let rows = stmt.query_map(params![agent, event], |r| r.get::<_, String>(0))
+                    .map_err(storage_error)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(storage_error)?
+            } else {
+                workflow::mark_deleted(&tx, &id).map_err(storage_error)?;
+                generation = workflow::generation_of(&id).map(str::to_owned);
+                tx.execute(
+                    "DELETE FROM raw_memory_index WHERE id = ?1 AND agent_id = ?2",
+                    params![id, agent],
+                ).map_err(storage_error)?;
+                vec![file_id]
+            };
             std::fs::create_dir_all(base.join("raw/recovery")).map_err(storage_error)?;
-            // Never overwrite a pending backup from an earlier interrupted delete.
-            if backup.try_exists().map_err(storage_error)? {
-                return Err(storage_error("raw deletion recovery pending; reopen store"));
+            let mut moves = Vec::new();
+            for file in files {
+                let path = memory_file(base, &agent, &file)?;
+                let backup = recovery_file(base, &file)?;
+                if backup.try_exists().map_err(storage_error)? {
+                    return Err(storage_error("raw deletion recovery pending; reopen store"));
+                }
+                moves.push((path, backup));
             }
-            workflow::mark_deleted(&tx, &id).map_err(storage_error)?;
-            tx.execute(
-                "DELETE FROM raw_memory_index WHERE id = ?1 AND agent_id = ?2",
-                params![id, agent],
-            )
-            .map_err(storage_error)?;
-            // Atomic move on the same filesystem: before commit, the index
-            // still owns this complete body; after commit it is safe to discard.
-            std::fs::rename(&path, &backup).map_err(storage_error)?;
-            if let Err(error) = tx.commit() {
-                // Reacquire SQLite's write lock before restoration/cleanup, using
-                // the actual committed index state. A failed restore leaves the
-                // stable tombstone available for the next initialization.
+            // Drop or commit the transaction before reacquiring the write lock for
+            // recovery. A failure on a later file must restore every earlier move.
+            let publish = || -> Result<(), AlephError> {
+                for (path, backup) in &moves {
+                    std::fs::rename(path, backup).map_err(storage_error)?;
+                }
+                tx.commit().map_err(storage_error)
+            };
+            if let Err(error) = publish() {
                 recover_raw_deletions(db, base).map_err(|restore| {
                     storage_error(format!(
-                        "commit failed: {error}; file restoration failed: {restore}"
+                        "delete failed: {error}; file restoration failed: {restore}"
                     ))
                 })?;
-                return Err(storage_error(error));
+                return Err(error);
             }
-            if let Err(error) = std::fs::remove_file(&backup) {
-                // Another initializer may already have cleaned this tombstone.
-                // Other cleanup errors are retryable at startup, not a failed
-                // deletion: the index removal has already committed.
-                if error.kind() != std::io::ErrorKind::NotFound {
-                    tracing::warn!(path = %backup.display(), %error, "Raw deletion cleanup deferred");
+            for (_, backup) in moves {
+                if let Err(error) = std::fs::remove_file(&backup) {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        tracing::warn!(path = %backup.display(), %error, "Raw deletion cleanup deferred");
+                    }
                 }
             }
-            Ok(true)
+            Ok((true, generation))
         })
         .await?;
         if removed {
             if let (Some(generation), Some(observer)) = (generation, self.workflow_observer()) {
                 // A crash here is safe. Startup replay reads the committed tombstone first.
-                if let Err(error) = observer.deleted(generation).await {
+                if let Err(error) = observer.deleted(&generation).await {
                     tracing::warn!(%error, "Workflow deletion status deferred");
                 }
             }
@@ -615,6 +646,17 @@ impl RawMemoryStore for MarkdownSessionStore {
     async fn workflow_deleted(&self, generation: &str) -> Result<bool, AlephError> {
         let generation = generation.to_owned();
         self.with_raw_db(move |db, _| workflow::deleted(db, &generation).map_err(storage_error))
+            .await
+    }
+
+    async fn workflow_event_recorded(&self, event: &str) -> Result<bool, AlephError> {
+        let event = event.to_owned();
+        self.with_raw_db(move |db, _| workflow::recorded(db, &event).map_err(storage_error))
+            .await
+    }
+
+    async fn insert_workflow_event(&self, chunks: Vec<RawMemory>) -> Result<(), AlephError> {
+        self.with_raw_db(move |db, base| workflow::publish(db, base, &chunks))
             .await
     }
 
