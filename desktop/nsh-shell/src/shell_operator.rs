@@ -151,7 +151,7 @@ impl NativeEnrollmentSelection {
     ) -> Result<Vec<Self>, IdentityError> {
         if !matches!(
             menu,
-            Err(IdentityError::AccountUnverified | IdentityError::EndpointUnverified)
+            Err(IdentityError::AccountUnverified | IdentityError::PeerClosed)
         ) {
             return menu;
         }
