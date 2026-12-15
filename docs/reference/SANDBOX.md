@@ -153,6 +153,14 @@ Windows 配置启用作业对象时，取消或超时会先请求终止整棵进
 
 When Windows job objects are enabled, cancellation or timeout terminates the job before the final pipe drain. The Provider waits for the wrapper and checks that the job has zero active processes before confirming cleanup.
 
+**交互发现 / Interactive discovery**
+
+首次发现不会启动 Provider。首个受控作业后重新查询当前会话的工具定义。只有发布了具体命令才可申请交互。中断后等待两个输出流结束及回收回执。缺失证据时不能报告完整排空。
+
+Cold discovery leaves the provider stopped. Query the session tools again after the first controlled job. Only advertised commands can request interaction. After interrupt, wait for both output streams and a reap receipt. Missing evidence leaves the drain incomplete.
+
+[双通道和 Git 终端实测 / Transport and Git terminal results](../superpowers/runs/2026-12-16-shell-pve.md)
+
 **复现 / Reproduction**
 
 从仓库根目录运行。把 `BASE_SERVER` 和 `CANDIDATE_SERVER` 设为各自带配套 Sandbox Provider 的已安装服务端路径，`NEW_DIR` 设为新的输出目录。仅在两侧都支持 Git 输入的 Linux 或 macOS 环境追加 `--measure-input`。 / Set `BASE_SERVER` and `CANDIDATE_SERVER` to installed server paths with their matching Sandbox Providers. Set `NEW_DIR` to a fresh output directory and run from the repository root. Add `--measure-input` only on Linux or macOS when both installations support Git input.
