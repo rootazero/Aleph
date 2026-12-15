@@ -314,6 +314,7 @@ jobs:
           for name in \
             config::types::policies::tests::shell_policy_generation_tracks_replacement_and_restoration \
             gateway::execution_engine::shell_authority::tests::shell_policy_pending_approval_rechecks_only_its_ingress \
+            gateway::execution_engine::shell_authority::tests::shell_policy_contention_only_rechecks_uncommitted_authority \
             gateway::session_store::file_backend::meta::tests::shell_policy_panel_session_survives_transcript_writes_but_not_revocation \
             extension::inline_shell::tests::ask_withholds_inline_commands_even_for_operators \
             gateway::execution_engine::shell_dialogue::tests::shell_policy_terminal_failed_admission_releases_reservation \

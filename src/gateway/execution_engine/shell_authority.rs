@@ -86,6 +86,36 @@ pub(crate) struct PanelShellSubmission {
     snapshot: Result<Arc<ChannelShellSnapshot>, &'static str>,
 }
 
+enum PanelRefusal {
+    Busy,
+    Changed(&'static str),
+}
+
+impl PanelRefusal {
+    fn stage(self) -> &'static str {
+        match self {
+            Self::Busy => "account busy",
+            Self::Changed(stage) => stage,
+        }
+    }
+}
+
+// Only a read-only preflight can wait. Never retain a guard across an await
+// or retry a submission or a publication, even if its delivery is uncertain.
+async fn check_panel_authority(
+    mut check: impl FnMut() -> Result<(), PanelRefusal>,
+) -> Result<(), &'static str> {
+    for delay in [1, 2, 4, 8] {
+        match check() {
+            Err(PanelRefusal::Busy) => {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await
+            }
+            result => return result.map_err(PanelRefusal::stage),
+        }
+    }
+    check().map_err(PanelRefusal::stage)
+}
+
 impl PanelShellSubmission {
     pub(super) fn capture(
         request: &RunRequest,
@@ -118,25 +148,34 @@ impl PanelShellSubmission {
         }))
     }
 
+    pub(crate) async fn preflight(&self) -> Result<(), &'static str> {
+        check_panel_authority(|| self.try_admit(|| ())).await
+    }
+
     pub(crate) fn admit<T>(&self, apply: impl FnOnce() -> T) -> Result<T, &'static str> {
-        let snapshot = self.snapshot.as_ref().map_err(|stage| *stage)?;
+        self.try_admit(apply).map_err(PanelRefusal::stage)
+    }
+
+    fn try_admit<T>(&self, apply: impl FnOnce() -> T) -> Result<T, PanelRefusal> {
+        use PanelRefusal::Changed;
+        let snapshot = self.snapshot.as_ref().map_err(|stage| Changed(stage))?;
         let _session = snapshot
             .session
             .try_pin_for_panel(self.origin.user_id())
-            .ok_or("session or membership")?;
-        let _policy = snapshot.policy.pin().ok_or("policy")?;
+            .ok_or(Changed("session or membership"))?;
+        let _policy = snapshot.policy.pin().ok_or(Changed("policy"))?;
         let _agent = self
             .agents
             .try_shell_agent_guard(&self.agent)
-            .map_err(|_| "agent")?;
+            .map_err(|_| Changed("agent"))?;
         let account = self
             .origin
             .try_effect_guard()
             .map_err(|error| match error {
-                ShellEffectDenied::Busy => "account busy",
-                _ => "connection or account",
+                ShellEffectDenied::Busy => PanelRefusal::Busy,
+                _ => Changed("connection or account"),
             })?;
-        account.role_at_effect().ok_or("account expiry")?;
+        account.role_at_effect().ok_or(Changed("account expiry"))?;
         Ok(apply())
     }
 }
@@ -927,6 +966,26 @@ fn require_permission(policies: [PermissionAction; 3]) -> Result<bool, ShellEffe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn shell_policy_contention_only_rechecks_uncommitted_authority() {
+        let mut checks = 0;
+        let result = check_panel_authority(|| {
+            checks += 1;
+            match checks {
+                1 => Err(PanelRefusal::Busy),
+                2 => Err(PanelRefusal::Changed("policy")),
+                _ => Ok(()),
+            }
+        })
+        .await;
+        assert_eq!(result, Err("policy"));
+        assert_eq!(checks, 2);
+        assert_eq!(
+            check_panel_authority(|| Err(PanelRefusal::Busy)).await,
+            Err("account busy")
+        );
+    }
 
     #[test]
     fn shell_channel_rechecks_global_policy_under_the_change_lock() {
