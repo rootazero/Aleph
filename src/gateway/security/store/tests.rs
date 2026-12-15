@@ -37,6 +37,7 @@ fn shell_operator_management_survives_catalog_removal_without_crossing_accounts(
     shell_operator_add_users(&store);
     let account = "os-account-incarnation";
     let list = |id, actor, os| store.operator_bindings(id, actor, os).unwrap();
+    assert!(!store.has_local_bindings(account, None).unwrap());
     let mut expected = Vec::new();
     for purpose in [
         Purpose::Install,
@@ -61,11 +62,23 @@ fn shell_operator_management_survives_catalog_removal_without_crossing_accounts(
     assert!(list([8; 32], "operator", account).is_empty());
     assert!(list([7; 32], "other-operator", account).is_empty());
     assert!(list([7; 32], "operator", "new-os-account").is_empty());
+    assert!(store.has_local_bindings(account, None).unwrap());
+    assert!(store.has_local_bindings(account, Some("operator")).unwrap());
+    assert!(!store
+        .has_local_bindings(account, Some("other-operator"))
+        .unwrap());
+    assert!(!store.has_local_bindings("new-os-account", None).unwrap());
     let first = expected.remove(0);
     store
         .revoke_operator(&first.key, first.generation, "operator")
         .unwrap();
     assert_eq!(list([7; 32], "operator", account), expected);
+    for binding in expected {
+        store
+            .revoke_operator(&binding.key, binding.generation, "operator")
+            .unwrap();
+    }
+    assert!(!store.has_local_bindings(account, None).unwrap());
 }
 
 #[test]

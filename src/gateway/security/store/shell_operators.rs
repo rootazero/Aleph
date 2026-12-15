@@ -345,6 +345,22 @@ impl SecurityStore {
         current_epoch(&conn)
     }
 
+    #[cfg(any(test, target_os = "macos"))]
+    pub(crate) fn has_local_bindings(
+        &self,
+        os_account: &str,
+        operator: Option<&str>,
+    ) -> Result<bool, BindingError> {
+        let conn = self.conn.lock().map_err(|_| BindingError::Stale)?;
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM shell_operator_bindings
+             WHERE os_account_incarnation = ?1 AND revoked_at_ms IS NULL
+               AND (?2 IS NULL OR operator_id = ?2))",
+            params![os_account, operator],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn operator_bindings(
         &self,
         installation: [u8; 32],
