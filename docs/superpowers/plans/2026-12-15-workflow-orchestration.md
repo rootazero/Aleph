@@ -35,7 +35,7 @@
 
 以下均用仓库相对路径。新 Rust 文件由同目录模块声明。Rust 单测与实现同文件，另列测试文件时除外。Paths are repository relative. Register new modules in their parents. Tests are colocated unless listed. `Result<T>` denotes `crate::error::Result<T>` unless specified. Store evidence under `.superpowers/workflow/`. 本机 Python 命令用 `uv run --offline --no-project --with websockets python`。Use a private test HOME and ALEPH_HOME with pinned toolchains and an isolated target directory. Require each filtered test name to run. Zero matching tests fail verification.
 
-### 1. 复现与五版对照 / Reproduction and five variants
+### Task 1 · 复现与五版对照 / Reproduction and five variants
 
 **Files** 新建 / Create `qa/workflow_dual.py`, `qa/workflow_variants.py`, `qa/test_workflow_variants.py`. 复用 / Reuse `qa/auto_mode_dual.py` and `qa/team_coordination/workflow_probe.rs`.
 
@@ -47,7 +47,7 @@
 - [ ] 重跑单测与五版命令 / Repeat the tests and variant command. Require the harness to detect injected duplication and leakage. Record each variant’s actual failures, then compare only passing variants. 核实 A 无越权、重复和串写。
 - [ ] 提交 / Commit `test: reproduce workflow boundaries and compare five schedulers`.
 
-### 2. 任务归属与原子领取 / Ownership and claims
+### Task 2 · 任务归属与原子领取 / Ownership and claims
 
 **Files** 新建 / Create `src/tasks/coordination/scope.rs`. 修改 / Modify `src/tasks/coordination/mod.rs`, `src/tasks/coordination/store/{mod,schema,row_decode,crud,deps,settlement,runs,tests}.rs`, `src/builtin_tools/task_manage/{create,list,update,wait}.rs`, `src/teams/dispatcher/schedule/{mod,select}.rs`, `src/teams/dispatcher/{clarify,handoff}.rs`, `src/builtin_tools/team/task_submit.rs`, `src/gateway/handlers/teams/tests.rs`, `tests/teams_kanban_e2e.rs`, `qa/team_coordination/store_probe/src/experiment.rs`, `src/looping/task_events.rs`, `src/gateway/{event_visibility,event_emitter/team_fanout}.rs`.
 
@@ -59,7 +59,7 @@
 - [ ] 重跑定向测试及 / Repeat and run `cargo test -p alephcore --lib coordination` and `cargo test -p alephcore --lib task_manage`. Require unchanged legacy IDs, zero cross-scope effects and no duplicate claim. 迁移两次仍一致。
 - [ ] 提交 / Commit `refactor: scope coordination tasks and fence scheduler claims`.
 
-### 3. 用户意图与首次计划 / User intent and first submission
+### Task 3 · 用户意图与首次计划 / User intent and first submission
 
 **Files** 新建 / Create `src/workflow/admission.rs`. 修改 / Modify `src/gateway/handlers/{agent,chat}.rs`, `src/gateway/execution_engine/{mod,execute,slash_command}.rs`, `src/tools/turn_context.rs`, `src/builtin_tools/workflow_tool.rs` and `src/builtin_tools/workflow_tool/workflow_sub/dto.rs`.
 
@@ -71,7 +71,7 @@
 - [ ] 重跑并断言 / Repeat and require `assert_eq!(explicit_launches, 1)` and zero denied runs. Exercise missing and malformed model replies. Record scripted and live classifier results separately if available. 区分夹具和真实模型证据。
 - [ ] 提交 / Commit `feat: bind workflow admission to the authenticated user request`.
 
-### 4. 一次提交全图 / Atomic graph launch
+### Task 4 · 一次提交全图 / Atomic graph launch
 
 **Files** 新建 / Create `src/tasks/coordination/store/launch.rs`. 修改 / Modify `src/workflow/{compile,def,mod}.rs`, `src/tasks/coordination/{mod,store/mod,store/schema,store/crud}.rs`, `shared/protocol/src/loop_wakeups.rs`, `src/builtin_tools/loop_manage.rs`, `src/looping/{control,types,workflow,task_events}.rs`, `src/builtin_tools/workflow_tool.rs`, `src/executor/builtin_registry/builder/constructor/coord_team_tools.rs`. Test also `tests/loop_wakeups_gateway.rs`.
 
@@ -83,7 +83,7 @@
 - [ ] 重跑并执行 / Repeat plus `cargo test -p alephcore --lib workflow` and `cargo test -p alephcore --test loop_wakeups_gateway`. Require no orphan rows and unchanged legacy lookup. 确认无团队也能建图。
 - [ ] 提交 / Commit `feat: admit and commit workflow graphs atomically across entry points`.
 
-### 5. 派发与崩溃恢复 / Dispatch and crash recovery
+### Task 5 · 派发与崩溃恢复 / Dispatch and crash recovery
 
 **Files** 新建 / Create `src/workflow/scheduler.rs`, `src/tasks/coordination/store/dispatch.rs`. 修改 / Modify `src/gateway/execution_engine/run_loop/inner.rs`, `src/gateway/subagents/mod.rs`, `src/agents/subagent_tool/{spawn,recovery}.rs`, `src/bin/aleph-server/commands/start/builder/agent_init/{mod,coord_stores}.rs` and `src/tasks/coordination/store/mod.rs`.
 
@@ -95,7 +95,7 @@
 - [ ] 重跑并执行 / Repeat and run `cargo test -p aleph-subagents-provider -p aleph-subagents-provider-ipc` and `cargo test -p alephcore --lib subagent`. Require exactly one send per confirmed attempt, no revoked execution and no member lookup for clusters. 核对派发账本。
 - [ ] 提交 / Commit `feat: dispatch workflow steps through supervised subagents and reconcile attempts`.
 
-### 6. 审核、控制与旧运行 / Review, controls and legacy runs
+### Task 6 · 审核、控制与旧运行 / Review, controls and legacy runs
 
 **Files** 新建 / Create `src/workflow/control.rs`. 修改 / Modify `src/workflow/{scheduler,clarify,collect,budget}.rs`, `src/builtin_tools/{workflow_tool,team/workflow_step,team/task_review,team/task_control}.rs`, `src/tasks/coordination/store/{runs,workflow_settlement}.rs` and `src/looping/workflow.rs`.
 
@@ -107,7 +107,7 @@
 - [ ] 重跑并执行 / Repeat plus `cargo test -p alephcore --lib teams` and `cargo test -p alephcore --lib looping`. Require the actor matrix, retries, joins and notifications to match the design. 对比旧运行升级前后结果。
 - [ ] 提交 / Commit `feat: enforce workflow review and retry authority across lifecycle controls`.
 
-### 7. 后代会话与记忆 / Descendant transcripts and memory
+### Task 7 · 后代会话与记忆 / Descendant transcripts and memory
 
 **Files** 新建 / Create `src/workflow/archive.rs`, `src/tasks/coordination/store/archive.rs`. 修改 / Modify `src/agents/{runtime,subagent_spawner/mod,subagent_tool/spawn}.rs`, `src/session/in_process.rs`, `src/a2a/sub_agent.rs`, `src/memory/store/markdown/raw_memory.rs`, `src/gateway/handlers/memory/mod.rs`, `src/tasks/coordination/store/{schema,mod}.rs` and `src/workflow/admission.rs`. Test also `src/memory/store/markdown/raw_memory_tests.rs`, `src/agents/subagent_spawner/tests.rs` and `src/teams/broadcast/mod.rs`.
 
@@ -119,7 +119,7 @@
 - [ ] 重跑并执行 / Repeat plus `cargo test -p alephcore --lib raw_memory`. Compare every eligible event by child and sequence, including a crash after write before checkpoint. Require zero extra executions and isolated project/personal partitions. 检查记忆失败状态可见。
 - [ ] 提交 / Commit `feat: archive workflow descendants under the initiating memory scope`.
 
-### 8. 客户端与真实双通道 / Clients and dual transport
+### Task 8 · 客户端与真实双通道 / Clients and dual transport
 
 **Files** 修改 / Modify `qa/workflow_dual.py`, `interfaces/panel/modules/chat/ChatCommands.tsx`, `interfaces/tui/src/tui/slash.rs`, `src/gateway/execution_engine/slash_command.rs` and `src/thinker/layers/agent_role.rs`. 新建 / Create `interfaces/panel/modules/chat/workflowCommand.test.ts`. 复用 / Reuse `shared/protocol/src/loop_wakeups.rs` and `qa/team_coordination/drive.mjs`.
 
@@ -131,7 +131,7 @@
 - [ ] 运行 / Run `nsh test interfaces/panel`, `nsh check interfaces/panel`, `node --test interfaces/panel/web/host.test.mjs`, `cargo test -p aleph-protocol -p aleph-tui -p aleph-panel-ui`, rebuild the server as in 1 and run the driver. Start with network off via IPC, enable Gateway, pair WebSocket, race both against one Core, disable network and repeat IPC. Inspect actual events and databases after replay, interruption, revocation, concurrent cancellation and stale receipts. 双端逐项比对，不以端口就绪替代 IPC。
 - [ ] 提交 / Commit `feat: expose workflow commands and verify concurrent IPC and Gateway behavior`.
 
-### 9. 清理、实测与文档 / Cleanup, measurement and references
+### Task 9 · 清理、实测与文档 / Cleanup, measurement and references
 
 **Files** 清理 / Prune `src/workflow/compile.rs`, `src/builtin_tools/workflow_tool.rs` and `src/looping/workflow.rs`. 新建 / Create `qa/workflow_compare.py`, `qa/test_workflow_compare.py` and `docs/superpowers/runs/2026-12-15-workflow-orchestration.md`. 复用任务 4 的入口测试，增加绕过检查。Extend the entry tests in Task 4. 校对 / Reconcile `docs/reference/{FEATURE_LOCATOR,WORKFLOW_TEMPLATES,WORKFLOW_INTEROP,MULTI_AGENT_SYSTEM,SUBAGENTS_CAPABILITY,SUBSYSTEM_ROUTING}.md`.
 
