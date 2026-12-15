@@ -148,6 +148,9 @@ impl Store {
             changed: true,
         })
     }
+    pub fn private(&self, session: &str) -> Result<bool> {
+        self.0.query_row("SELECT EXISTS(SELECT 1 FROM research_studies WHERE session=? AND json_extract(body,'$.private') IS NOT 0)", [session], |row| row.get(0)).map_err(err)
+    }
     pub fn purge(&self, session: &str) -> Result<()> {
         self.0
             .execute("DELETE FROM research_studies WHERE session=?", [session])

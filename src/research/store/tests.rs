@@ -2,6 +2,16 @@ use super::*;
 use serde_json::{json, Value};
 
 #[test]
+fn transfer_guard_tracks_only_its_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Store::open(&dir.path().join("db")).unwrap();
+    db.create("s", "r", "id", &json!({"private":true})).unwrap();
+    assert!(db.private("s").unwrap());
+    assert!(!db.private("other").unwrap());
+    db.purge("s").unwrap();
+    assert!(!db.private("s").unwrap());
+}
+#[test]
 fn concurrent_writers_and_overflow() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("study.db");
