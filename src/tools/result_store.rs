@@ -348,18 +348,22 @@ impl ToolResultStore {
     }
 
     fn protected_body(body: &str) -> bool {
+        const MAX_DEPTH: usize = 64;
         // A file or web response can itself be JSON encoded inside a string.
         // Check decoded fields as well as text fragments and legacy raw bytes.
-        fn protected_value(value: &serde_json::Value, depth: usize) -> bool {
+        fn protected_value(value: &serde_json::Value, depth: usize, remaining: &mut usize) -> bool {
             use serde_json::Value;
-            if depth > 64 {
+            if depth > MAX_DEPTH {
                 return true;
             }
             match value {
-                Value::String(text) => protected_text(text, depth),
-                Value::Array(items) => items.iter().any(|item| protected_value(item, depth + 1)),
+                Value::String(text) => protected_text(text, depth, remaining),
+                Value::Array(items) => items
+                    .iter()
+                    .any(|item| protected_value(item, depth + 1, remaining)),
                 Value::Object(fields) => fields.iter().any(|(key, value)| {
-                    protected_field(key, value.as_str()) || protected_value(value, depth + 1)
+                    protected_field(key, value.as_str())
+                        || protected_value(value, depth + 1, remaining)
                 }),
                 _ => false,
             }
@@ -379,7 +383,50 @@ impl ToolResultStore {
                 | <(?:think|thinking|reasoning)>
             "#).expect("literal privacy pattern"))
         }
-        fn protected_text(text: &str, depth: usize) -> bool {
+        // FileReadOutput renders each line as a padded decimal ordinal, a tab
+        // and the source line. Strip only consecutive runs in a private copy,
+        // leaving snippets, indentation and line endings intact.
+        fn file_read_contents(text: &str) -> Option<String> {
+            fn numbered(line: &str) -> Option<(usize, &str)> {
+                let (gutter, content) = line.split_once('\t')?;
+                let digits = gutter.trim_start_matches(' ');
+                if !digits.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+                    return None;
+                }
+                let number = digits.parse::<usize>().ok()?;
+                (number > 0).then_some((number, content))
+            }
+            if !text.contains('\t') || !text.contains('\n') {
+                return None;
+            }
+            let mut lines = text.split_inclusive('\n').peekable();
+            let mut expected = None;
+            let mut copy = String::with_capacity(text.len());
+            while let Some(line) = lines.next() {
+                let Some((number, content)) = numbered(line) else {
+                    expected = None;
+                    copy.push_str(line);
+                    continue;
+                };
+                let follows = expected == Some(number);
+                expected = number.checked_add(1);
+                let starts_run = lines
+                    .peek()
+                    .and_then(|next| numbered(next))
+                    .is_some_and(|(next, _)| expected == Some(next));
+                copy.push_str(if follows || starts_run { content } else { line });
+            }
+            (copy.len() != text.len()).then_some(copy)
+        }
+        fn protected_text(text: &str, depth: usize, remaining: &mut usize) -> bool {
+            inspect(text, depth, remaining)
+                || file_read_contents(text).is_some_and(|copy| inspect(&copy, depth, remaining))
+        }
+        fn inspect(text: &str, depth: usize, remaining: &mut usize) -> bool {
+            let Some(left) = remaining.checked_sub(text.len()) else {
+                return true;
+            };
+            *remaining = left;
             if private_fields().is_match(text)
                 || crate::diagnostics::redact_secrets(text) != text
                 || crate::pii::PiiEngine::global().is_some_and(|engine| {
@@ -395,7 +442,7 @@ impl ToolResultStore {
             let text = text.trim();
             if text.starts_with(['{', '[', '"']) {
                 if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
-                    return protected_value(&value, depth + 1);
+                    return protected_value(&value, depth + 1, remaining);
                 }
             }
             // Embedded JSON in line-numbered files, JSONL and fenced tool output
@@ -430,11 +477,15 @@ impl ToolResultStore {
                 .find_iter(text)
                 .filter(|token| token.as_str().contains('\\'))
                 .any(|token| {
-                    serde_json::from_str::<String>(token.as_str())
-                        .is_ok_and(|inner| depth >= 64 || protected_text(&inner, depth + 1))
+                    serde_json::from_str::<String>(token.as_str()).is_ok_and(|inner| {
+                        depth >= MAX_DEPTH || protected_text(&inner, depth + 1, remaining)
+                    })
                 })
         }
-        protected_text(body, 0)
+        // Bound the combined work of both representations even if a decoded
+        // string itself contains another numbered file. Exhaustion fails closed.
+        let mut remaining = body.len().saturating_mul(2 * (MAX_DEPTH + 1));
+        protected_text(body, 0, &mut remaining)
     }
 
     /// Archive the permitted original independently of cache eviction and StoreInner::drop.
@@ -1705,18 +1756,66 @@ mod tests {
         assert!(!store.raw_dir().unwrap().exists());
     }
 
+    #[tokio::test]
+    async fn raw_archive_roundtrip_rejects_numbered_multiline_fields_before_publication() {
+        use crate::session::events::{ToolOutput, ToolResultSource, ToolSourceGap};
+        use crate::tools::result_processing::with_result_source;
+        let (_guard, store, _) = test_store("numbered-private");
+        let store = ToolResultStore::for_session(&Arc::new(store), "session");
+        let nested = serde_json::json!({"message":r#"{"\u0074oken":"private"}"#});
+        for content in [
+            "1\t{\"\\u0074oken\"\n2\t: \"private\"}\n".to_owned(),
+            " 98\t{\"token\"\r\n 99\t :\r\n100\t \"private\"}\r\n".to_owned(),
+            "51\t{\"\\u0074ype\"\n52\t:\n53\t\"th\\u0069nking\",\n54\t\"text\":\"hidden\"}\n"
+                .to_owned(),
+            "snippet:\n 7\t\"type\"\n 8\t:\n 9\t\"redacted_thinking\",\nend".to_owned(),
+            " 25\t\"reasoning_\\u0063ontent\"\n 26\t\n 27\t: \"private\",".to_owned(),
+            format!("41\t{{\"nested\":\n42\t{nested}}}\n"),
+            serde_json::json!({"nested":" 1\t\"\\u0074oken\"\n 2\t:\n 3\t\"private\""}).to_string(),
+            "40\t\"ordinary\"\n41\t: 12\n...\n91\t\"api_key\"\n92\t: \"private\"".to_owned(),
+        ] {
+            let value = serde_json::json!({"content":content});
+            let (result, _) =
+                with_result_source(Some(store.clone()), "session", "call", "file_read", async {
+                    (
+                        Ok(ToolOutput {
+                            value: value.clone(),
+                            metadata: Default::default(),
+                        }),
+                        None,
+                    )
+                })
+                .await;
+            let output = result.unwrap();
+            assert_eq!(output.value, value);
+            assert_eq!(
+                output.metadata.source,
+                Some(ToolResultSource::Gap(ToolSourceGap::Protected))
+            );
+            assert!(output.metadata.linked_sources.is_empty());
+            assert!(!store.raw_dir().unwrap().exists());
+        }
+    }
+
     #[test]
     fn raw_archive_roundtrip_preserves_ordinary_numbered_unicode_and_malformed_text() {
         let (_guard, store, _) = test_store("numbered-public");
         let store = ToolResultStore::for_session(&Arc::new(store), "session");
         for content in [
+            " 98\t{\"title\"\r\n 99\t:\r\n100\t\"中文🙂\"}\r\n",
+            "snippet\n 8\t\"name\"\n 9\t:\n10\t\"\\u0074oken\",\nend",
+            "7\tordinary text\n9\twith gaps\n10\t\tand tabs\r\n",
             " 1\t你好，世界🙂\n 2\t{\"\\u540d称\":\"张三\"}\n",
             " 1\t{\"label\":\"\\u0074oken\", \"type\":\"text\"}\n",
             " 1\tunfinished {\"ordinary\":\"\\u12Z\"\n 2\t\\\"partial",
         ] {
-            let body = serde_json::json!({"content":content}).to_string();
-            let source = store.archive_raw("call", "file_read", &body).unwrap();
-            assert_eq!(store.read_raw(&source).unwrap(), body);
+            for body in [
+                content.to_owned(),
+                serde_json::json!({"content":content}).to_string(),
+            ] {
+                let source = store.archive_raw("call", "file_read", &body).unwrap();
+                assert_eq!(store.read_raw(&source).unwrap().as_bytes(), body.as_bytes());
+            }
         }
     }
 
@@ -1725,6 +1824,8 @@ mod tests {
         let (_guard, store, _) = test_store("legacy-private");
         let store = ToolResultStore::for_session(&Arc::new(store), "session");
         for body in [
+            r#"{"content":"1\t{\"\\u0074oken\"\n2\t: \"private\"}\n"}"#,
+            " 8\t\"type\"\r\n 9\t:\r\n10\t\"thinking\"",
             r#"{"content":"{\"reasoning_content\":\"private\"}"}"#,
             r#"{"content":"1\t{\"\\u0074oken\":\"private\"}\n"}"#,
         ] {
