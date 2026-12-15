@@ -45,7 +45,7 @@ impl SqliteCoordTaskStore {
                 "SELECT root, run_id, principal, scope, snapshot
             FROM coord_workflow_runs AS r WHERE root IS NOT NULL AND principal IS NOT NULL
             AND scope IS NOT NULL AND revision IS NOT NULL AND message_id IS NOT NULL
-            AND snapshot IS NOT NULL AND EXISTS (SELECT 1 FROM coord_tasks t
+            AND awaiting_loop = 0 AND snapshot IS NOT NULL AND EXISTS (SELECT 1 FROM coord_tasks t
                 WHERE t.scope_root = r.root AND t.scope_run = r.run_id AND t.team_id IS NULL
                 AND t.status IN ('pending', 'in_progress'))",
             )

@@ -923,6 +923,9 @@ pub trait CoordTaskStore: Send + Sync {
         scope: &str,
     ) -> crate::error::Result<Vec<CoordTask>>;
 
+    /// Release an ordered run only after the durable owner watch is visible.
+    async fn activate_loop_launch(&self, root: &str, run: &str) -> crate::error::Result<()>;
+
     /// Poll an already authorized loop subscription without a live user turn.
     async fn observe_launch(&self, root: &str, run: &str) -> crate::error::Result<Vec<CoordTask>>;
 

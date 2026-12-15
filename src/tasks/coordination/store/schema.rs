@@ -202,6 +202,12 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
     ] {
         add_column_if_missing(conn, "coord_workflow_runs", column, "TEXT")?;
     }
+    add_column_if_missing(
+        conn,
+        "coord_workflow_runs",
+        "awaiting_loop",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
     conn.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS coord_launch_identity ON coord_workflow_runs(root, principal, scope, message_id) WHERE root IS NOT NULL;").map_err(db_err)?;
     migrate_scope(conn)?;
 

@@ -322,6 +322,17 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         launch::rows(self, root, Some((principal, scope)), None).await
     }
 
+    async fn activate_loop_launch(&self, root: &str, run: &str) -> crate::error::Result<()> {
+        let changed = self.conn.lock().await.execute(
+            "UPDATE coord_workflow_runs SET awaiting_loop=0 WHERE root=?1 AND run_id=?2 AND awaiting_loop=1",
+            rusqlite::params![root,run],
+        ).map_err(helpers::db_err)?;
+        if changed > 0 {
+            self.notify_workflows();
+        }
+        Ok(())
+    }
+
     /// Poll an already authorized loop subscription without a live user turn.
     async fn observe_launch(&self, root: &str, run: &str) -> crate::error::Result<Vec<CoordTask>> {
         launch::rows(self, root, None, Some(run)).await

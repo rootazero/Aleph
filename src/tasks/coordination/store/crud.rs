@@ -799,6 +799,15 @@ pub(super) async fn claim_scoped_at(
         {
             return Ok(None);
         }
+        if let TaskScope::Workflow { root, run, .. } = scope {
+            let waiting = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM coord_workflow_runs WHERE root=?1 AND run_id=?2 AND awaiting_loop=1)",
+                params![root, run], |row| row.get::<_, bool>(0),
+            ).map_err(db_err)?;
+            if waiting {
+                return Ok(None);
+            }
+        }
         let (target, started_at, lock_owner, metadata) = match claim {
             ScheduledClaim::Run => (CoordTaskStatus::InProgress, Some(now), owner, None),
             ScheduledClaim::Clarification => {

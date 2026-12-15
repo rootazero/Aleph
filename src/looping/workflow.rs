@@ -151,6 +151,12 @@ impl WorkflowWatch {
         source: &TaskEvents,
         session: &str,
     ) -> Result<(Self, Option<WakeReason>)> {
+        if self.owns_run && self.team_id.is_none() && self.plan.is_none() {
+            source
+                .tasks
+                .activate_loop_launch(session, &self.run_id)
+                .await?;
+        }
         let tasks = match self.read_tasks(source, session).await {
             Ok(tasks) => tasks,
             Err(_) if self.legacy_pending() => return Ok((self.awaiting_confirmation(), None)),
@@ -172,7 +178,9 @@ impl WorkflowWatch {
         if !self.owned_pending() {
             return Ok(None);
         }
-        if let Some(team) = &self.team_id {source.require_team(team).await?;}
+        if let Some(team) = &self.team_id {
+            source.require_team(team).await?;
+        }
         let tasks = self.read_tasks(source, session).await?;
         let mut has_live_run = false;
         for task in tasks {

@@ -35,6 +35,36 @@ async fn counts(store: &SqliteCoordTaskStore) -> (usize, usize, usize) {
 }
 
 #[tokio::test]
+async fn loop_launch_waits_for_committed_watch_even_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("loop.sqlite");
+    let open = || SqliteCoordTaskStore::new(Connection::open(&path).unwrap());
+    let store = open();
+    store.migrate().await.unwrap();
+    let mut graph = diamond();
+    graph.snapshot["ordered"] = json!(true);
+    let run = store.commit_launch(&graph).await.unwrap().run_id;
+    drop(store);
+    let store = open();
+    store.migrate().await.unwrap();
+    store
+        .activate_loop_launch("wrong-root", &run)
+        .await
+        .unwrap();
+    assert!(store.workflow_runs_due().await.unwrap().is_empty());
+    let task = store.observe_launch("root", &run).await.unwrap().remove(0);
+    assert!(store
+        .claim_scoped(&task.scope, &task, ScheduledClaim::Run)
+        .await
+        .unwrap()
+        .is_none());
+    store.activate_loop_launch("root", &run).await.unwrap();
+    store.activate_loop_launch("root", &run).await.unwrap();
+    store.commit_launch(&graph).await.unwrap();
+    assert_eq!(store.workflow_runs_due().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn launch_rollback() {
     let store = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
     store.migrate().await.unwrap();
