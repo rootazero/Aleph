@@ -417,7 +417,7 @@ impl ShellAuthority {
             service,
             summary,
             true,
-            Some(binding),
+            Some((binding, host)),
             approval,
             cancellation,
             || Some(()),
@@ -467,7 +467,10 @@ impl ShellAuthority {
         service: &crate::tools::ScopedToolService,
         summary: String,
         require_once: bool,
-        binding: Option<&Binding>,
+        native: Option<(
+            &Binding,
+            &crate::gateway::desktop_capability::ReadyShellHost,
+        )>,
         approval: &crate::approval::operator_requester::OperatorApprovalRequester,
         cancellation: &'a tokio_util::sync::CancellationToken,
         enter: impl FnOnce() -> Option<G>,
@@ -484,19 +487,27 @@ impl ShellAuthority {
         let card = ApprovalAction::for_shell_effect(summary);
         let mut enter = Some(enter);
         let pending = retry_admission(|| {
-            admission.with_authority(binding, |needs| {
+            admission.with_authority(native.map(|(binding, _)| binding), |needs| {
                 if !needs && !require_once {
                     return Ok(Ok(None));
                 }
-                Ok(approval
-                    .begin_operator_once(
-                        &card,
-                        cancellation.clone(),
-                        deadline.into(),
-                        enter.take().expect("one approval publication"),
-                    )
-                    .map(Some)
-                    .map_err(|_| ShellEffectDenied::ApprovalRequired))
+                let mut publish = || {
+                    approval
+                        .begin_operator_once(
+                            &card,
+                            cancellation.clone(),
+                            deadline.into(),
+                            enter.take().expect("one approval publication"),
+                        )
+                        .map(Some)
+                        .map_err(|_| ShellEffectDenied::ApprovalRequired)
+                };
+                Ok(match native {
+                    Some((_, host)) => host
+                        .publish_approval(publish)
+                        .unwrap_or(Err(ShellEffectDenied::Stale)),
+                    None => publish(),
+                })
             })
         })
         .await?;

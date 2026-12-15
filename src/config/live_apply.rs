@@ -84,6 +84,13 @@ pub(crate) fn computer_use_provider() -> Option<Arc<ComputerUseProvider>> {
     COMPUTER_USE_PROVIDER.get()?.read().unwrap().upgrade()
 }
 
+pub(crate) fn with_current_computer_use<T>(
+    publish: impl FnOnce(&Arc<ComputerUseProvider>) -> Option<T>,
+) -> Option<T> {
+    let current = COMPUTER_USE_PROVIDER.get()?.try_read().ok()?;
+    publish(&current.upgrade()?)
+}
+
 pub fn computer_use_status() -> Option<ComputerUseStatus> {
     computer_use_provider().map(|provider| provider.snapshot())
 }

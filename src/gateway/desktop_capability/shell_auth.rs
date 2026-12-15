@@ -303,6 +303,32 @@ pub(crate) struct NativePublication {
 }
 
 impl ReadyShellHost {
+    pub(crate) fn publish_approval<T>(&self, publish: impl FnOnce() -> T) -> Option<T> {
+        crate::config::live_apply::with_current_computer_use(|current| {
+            self.publish_from(current, publish)
+        })
+    }
+
+    fn publish_from<T>(
+        &self,
+        current: &Arc<ComputerUseProvider>,
+        publish: impl FnOnce() -> T,
+    ) -> Option<T> {
+        if !Arc::ptr_eq(&self.provider, current) {
+            return None;
+        }
+        let mut publish = Some(publish);
+        let mut result = None;
+        self.call.try_claim_native(&mut || {
+            let Some(publish) = publish.take() else {
+                return false;
+            };
+            result = Some(publish());
+            true
+        });
+        result
+    }
+
     pub(crate) fn publication(&self) -> NativePublication {
         NativePublication {
             provider: Arc::downgrade(&self.provider),
