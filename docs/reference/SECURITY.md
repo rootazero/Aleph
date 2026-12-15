@@ -231,6 +231,16 @@ Shell follows the Global, Agent and Channel policy merge. Controlled input also 
 
 Schema 21 retires affected bindings and rotates the enrollment epoch in the account deletion transaction. Schema 22 assigns a fresh `users.authority_nonce` on creation and on role or status changes. Both paired Panel and linked channel requests check the captured revision. Restoring the previous role or reusing the account ID cannot revive an old request. A display name edit preserves the revision.
 
+**本机临时开发验证 / Local development consent**
+
+Debian 13 的开发命令仅以当前用户身份在私有临时根内安装固定的 libexo-common 数据包。身份来自 logind 的本地座席或测试机的 XRDP 登录服务。SSH 不能充当图形操作员。交互前后都要求 polkit 返回需要认证，排除持续静默授予。撤销时并行等待取消和原请求，3 秒内无可信终态就断开专用系统总线连接并拒绝继续。该时限仅适用于这一步，无法保证整个进程在 60 秒内退出。
+
+On Debian 13 the development command installs only the pinned libexo-common data package in a private disposable root as the current user. The operator must hold a local graphical seat or the test host's XRDP login. SSH does not qualify. Noninteractive checks must require authentication before and after the polkit challenge. On cancellation the caller waits up to three seconds for both replies. If settlement is uncertain it disconnects the dedicated bus subject and refuses to proceed. This bounds cancellation settlement only. Total process exit can exceed the 60-second authorization deadline.
+
+macOS 构建需显式启用 `local-shell-auth`。独立命令占用当前数据目录的实例锁，在专用 Computer Use Provider 完成输入释放后，用当前已解锁控制台和临时 Secure Enclave 公钥构造单次绑定。只有 `--authorize-once` 允许系统显示确认。Core 放行后再申请一次系统认证，独立验签后检查撤销。该命令没有网络请求入口，不登记配对用户、不获取已有凭据、不授予安装或登录权限。锁与输入隔离仅覆盖当前数据目录和本次 Provider，不能证明其他进程已停止。参阅[临时验证记录](../superpowers/runs/2026-12-15-shell-local-auth.md)。
+
+The macOS build requires the explicit `local-shell-auth` feature. The standalone command locks the selected data directory, releases inputs through its own Computer Use Provider and binds the unlocked console to one ephemeral Secure Enclave public key. Only `--authorize-once` permits system prompts. A fresh OS check follows Core release, followed by signature verification and revocation checks. No remote route, paired user, existing credential, installation privilege or login grant is involved. Isolation covers the selected data directory and this provider only. See the [local verification record](../superpowers/runs/2026-12-15-shell-local-auth.md).
+
 **本机操作员绑定 / Local operator binding**
 
 Core 安全库（版本 22）按安装公钥指纹、请求人和用途登记操作员。登记与主动撤销要求有效的 Core 管理员，且只能撤销自己的绑定。登录用途还限定账户和权限集合。登记、查询和撤销使用不同的签名动作，撤销还须匹配原绑定代次。一次性挑战在 60 秒时失效，撤销和角色或状态变更会使待提交的旧证明失效。发起本机提示、交付授权和发布结果前，Core 分别在当前权限及绑定事务内复核操作员。请求取消会传递给本机授权流程。交付后若无法核验，结果为未知，禁止自动重试。受信 macOS 安装可在缺少目录时查看和撤销本人的已有绑定，不能借此创建密钥或执行操作。首次公布后，Core 按本轮原始 Provider、代次、目标和绑定重新核验选项。正式签发者仍未注册，三类原生执行入口仍隐藏。
