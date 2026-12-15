@@ -167,6 +167,22 @@ async fn mode_route_only_for_new_human_turns() {
 }
 
 #[tokio::test]
+async fn continuing_research_does_not_stamp_or_reclassify_the_session() {
+    let mut request = human();
+    request
+        .metadata
+        .insert(MODE_SESSION_KEY.into(), "auto".into());
+    request.metadata.insert(
+        crate::research::runtime::CONTINUATION.into(),
+        "ticket".into(),
+    );
+    assert!(matches!(
+        test_engine().resolve_turn_mode(&request).await.unwrap(),
+        Selection::Resume(SessionMode::Research)
+    ));
+}
+
+#[tokio::test]
 async fn research_task_preserves_grants_and_resumes_without_routing() {
     let research = SessionMode::Research;
     let model = Model("chat", AtomicUsize::new(0));

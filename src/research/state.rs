@@ -86,8 +86,63 @@ pub struct Decision {
     pub status: String,
     pub scope: u64,
 }
+#[derive(Default, Serialize, Deserialize)]
+pub struct SourceScope {
+    local_only: bool,
+    domains: Vec<String>,
+}
+impl SourceScope {
+    fn new(local_only: bool, domains: Vec<String>) -> Result<Self> {
+        if domains.len() > 32 {
+            return Err("too many domains".into());
+        }
+        let mut set = BTreeSet::new();
+        for domain in domains {
+            let name = domain.trim().to_ascii_lowercase();
+            if name.len() > 253
+                || name.split('.').any(|label| {
+                    label.is_empty()
+                        || label.len() > 63
+                        || label.starts_with('-')
+                        || label.ends_with('-')
+                        || !label
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                })
+            {
+                return Err("expected a domain name".into());
+            }
+            set.insert(name);
+        }
+        Ok(Self {
+            local_only,
+            domains: set.into_iter().collect(),
+        })
+    }
+    pub fn permits(&self, url: &url::Url) -> bool {
+        !self.local_only
+            && (self.domains.is_empty()
+                || url.domain().is_some_and(|host| {
+                    self.domains.iter().any(|domain| {
+                        host == domain
+                            || host
+                                .strip_suffix(domain.as_str())
+                                .is_some_and(|p| p.ends_with('.'))
+                    })
+                }))
+    }
+    pub fn permits_search(&self, args: &serde_json::Value) -> bool {
+        !self.local_only
+            && (self.domains.is_empty() || args["domains"] == serde_json::json!(self.domains))
+    }
+    pub fn restricted(&self) -> bool {
+        self.local_only || !self.domains.is_empty()
+    }
+}
 #[derive(Serialize, Deserialize)]
 pub struct Study {
+    #[serde(default)]
+    pub source_scope: SourceScope,
     pub owner: String,
     pub session_key: String,
     pub study_id: String,
@@ -120,15 +175,44 @@ pub enum Action {
     Pause,
     Resume,
     Stop,
-    AddQuestion { text: String },
-    EditQuestion { id: String, text: String },
-    RemoveQuestion { id: String },
-    AddSource { locator: String },
-    ExcludeSource { id: String },
-    RestoreSource { id: String },
-    DecideQuery { id: String, approve: bool },
-    ConfirmExperiment { id: String, approve: bool },
-    ExportReport { id: String },
+    AddQuestion {
+        text: String,
+    },
+    EditQuestion {
+        id: String,
+        text: String,
+    },
+    RemoveQuestion {
+        id: String,
+    },
+    AddSource {
+        locator: String,
+    },
+    ExcludeSource {
+        id: String,
+    },
+    RestoreSource {
+        id: String,
+    },
+    SetScope {
+        local_only: bool,
+        domains: Vec<String>,
+    },
+    EditQuery {
+        id: String,
+        terms: String,
+    },
+    DecideQuery {
+        id: String,
+        approve: bool,
+    },
+    ConfirmExperiment {
+        id: String,
+        approve: bool,
+    },
+    ExportReport {
+        id: String,
+    },
 }
 #[derive(Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -182,6 +266,13 @@ impl Study {
             .into(),
         );
     }
+    pub fn release_resume(&mut self, token: &str) -> Result<()> {
+        if self.resume_nonce.is_none() || self.resume_message() != token {
+            return Err("already claimed".into());
+        }
+        self.pause(false);
+        Ok(())
+    }
     pub fn resume_message(&self) -> String {
         format!(
             "Resume research study {} / {}",
@@ -205,6 +296,7 @@ impl Study {
     }
     pub fn new(session: &str, run: &str, brief: &str, cwd: &str, private: bool) -> Self {
         Self {
+            source_scope: SourceScope::default(),
             owner: String::new(),
             session_key: session.into(),
             study_id: id(),
@@ -237,6 +329,9 @@ impl Study {
     }
     pub fn observe(&mut self, tool: &str, call_id: &str, value: &serde_json::Value) {
         for item in super::capture::capture(tool, value) {
+            if !item.private && !self.permits_locator(&item.locator) {
+                continue;
+            }
             self.private |= item.private;
             if self.sources.iter().any(|s| {
                 s.locator == item.locator
@@ -279,6 +374,35 @@ impl Study {
                 observed_ms: Some(chrono::Utc::now().timestamp_millis()),
             });
         }
+    }
+    pub fn filter_search(&self, value: &mut serde_json::Value) {
+        if self.source_scope.restricted() || self.sources.iter().any(|s| s.excluded) {
+            if let Some(rows) = value["results"].as_array_mut() {
+                rows.retain(|row| {
+                    row["url"]
+                        .as_str()
+                        .is_some_and(|locator| self.permits_locator(locator))
+                });
+            }
+            if let Some(fields) = value.as_object_mut() {
+                fields.retain(|k, _| {
+                    matches!(
+                        k.as_str(),
+                        "results" | "query" | "queries" | "provider_used"
+                    )
+                });
+            }
+        }
+    }
+    pub fn permits_locator(&self, locator: &str) -> bool {
+        url::Url::parse(locator).is_ok_and(|mut url| {
+            url.set_fragment(None);
+            self.source_scope.permits(&url)
+                && !self
+                    .sources
+                    .iter()
+                    .any(|s| s.excluded && s.locator == url.as_str())
+        })
     }
     fn invalidate(&mut self, changed: String) -> Result<()> {
         let edges = self
@@ -376,10 +500,12 @@ impl Study {
             }
             Action::AddSource { locator } => {
                 check(&locator)?;
-                let url = url::Url::parse(&locator).map_err(|_| "invalid source")?;
+                let mut url = url::Url::parse(&locator).map_err(|_| "invalid source")?;
+                url.set_fragment(None);
                 if !matches!(url.scheme(), "http" | "https")
                     || !url.username().is_empty()
                     || url.password().is_some()
+                    || !self.source_scope.permits(&url)
                     || self.sources.iter().any(|s| s.locator == url.as_str())
                 {
                     return Err("invalid or duplicate source".into());
@@ -422,6 +548,31 @@ impl Study {
                     self.invalidate(source)?
                 }
                 self.pause(false);
+                return Ok(());
+            }
+            Action::SetScope {
+                local_only,
+                domains,
+            } => {
+                self.source_scope = SourceScope::new(local_only, domains)?;
+                for f in &mut self.findings {
+                    f.stale = true;
+                }
+                id()
+            }
+            Action::EditQuery { id, terms } => {
+                check(&terms)?;
+                let d = self
+                    .decisions
+                    .iter_mut()
+                    .find(|d| {
+                        d.id == id
+                            && d.kind == "query"
+                            && d.scope == self.scope
+                            && d.status == "pending"
+                    })
+                    .ok_or("query is not pending")?;
+                d.detail = terms;
                 return Ok(());
             }
             Action::DecideQuery {
@@ -510,12 +661,20 @@ impl Study {
             }
             Contribution::Experiment { plan } => {
                 plan.validate()?;
-                if plan.cwd != self.cwd || self.receipt.is_some() {
+                if plan.cwd != self.cwd
+                    || self.receipt.as_ref().is_some_and(|r| {
+                        r.plan != plan
+                            || self.commands.len() != r.samples.len()
+                            || r.samples.len() >= 2 * plan.repetitions as usize
+                    })
+                {
                     return Err("experiment plan or workspace conflict".into());
                 }
                 self.private = true;
                 self.request("experiment", "bash", &plan.detail());
-                self.receipt = Some(Receipt::new(plan)?);
+                if self.receipt.is_none() {
+                    self.receipt = Some(Receipt::new(plan)?);
+                }
             }
             Contribution::Finding {
                 question_id,
@@ -529,9 +688,13 @@ impl Study {
                     return Err("unknown question".into());
                 }
                 let observed = |key: &String| {
-                    self.sources
-                        .iter()
-                        .any(|s| s.id == *key && !s.lead_only && !s.excluded && !s.superseded)
+                    self.sources.iter().any(|s| {
+                        s.id == *key
+                            && !s.lead_only
+                            && !s.excluded
+                            && !s.superseded
+                            && (s.private || self.permits_locator(&s.locator))
+                    })
                 };
                 let supported = |key: &String| {
                     observed(key)

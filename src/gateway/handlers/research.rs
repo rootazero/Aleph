@@ -122,12 +122,16 @@ async fn execute(
                 let Some(runs) = runs else {
                     return failure(id, "research execution unavailable".into());
                 };
-                let params = json!({"input":message,"session_key":key.to_key_string(),"mode":"research","stream":true});
+                let ticket = crate::research::runtime::Continuation {
+                    session: key.to_key_string(),
+                    study: value["study_id"].as_str().unwrap_or_default().into(),
+                    token: message.as_str().unwrap_or_default().into(),
+                };
+                let params = json!({"input":"Continue the selected research study. Inspect the current questions, sources and decisions first.","session_key":key.to_key_string(),"stream":true});
                 let Ok(params) = serde_json::from_value(params) else {
                     return failure(id, "invalid research continuation".into());
                 };
-                if runs.start_chat_run(params).await.is_err() {
-                    crate::research::runtime::resume_failed(&value);
+                if runs.resume_research(params, ticket).await.is_err() {
                     return failure(
                         id,
                         "Unable to resume. Wait for the previous turn to finish, then retry."

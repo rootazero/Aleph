@@ -437,14 +437,23 @@ impl AgentRunManager {
 
     /// Start a new agent run
     pub async fn start_run(&self, params: AgentRunParams) -> Result<AgentRunResult, StartRunError> {
-        self.start_run_with_control(params, None).await
+        self.start_run_with_control(params, None, None).await
     }
 
     pub(super) async fn start_chat_run(
         &self,
         params: AgentRunParams,
     ) -> Result<AgentRunResult, StartRunError> {
-        self.start_run_with_control(params, self.chat_run_control())
+        self.start_run_with_control(params, self.chat_run_control(), None)
+            .await
+    }
+
+    pub(super) async fn resume_research(
+        &self,
+        params: AgentRunParams,
+        ticket: crate::research::runtime::Continuation,
+    ) -> Result<AgentRunResult, StartRunError> {
+        self.start_run_with_control(params, self.chat_run_control(), Some(ticket))
             .await
     }
 
@@ -491,6 +500,7 @@ impl AgentRunManager {
         &self,
         params: AgentRunParams,
         chat_cancellation: Option<ChatRunControl>,
+        continuation: Option<crate::research::runtime::Continuation>,
     ) -> Result<AgentRunResult, StartRunError> {
         // Generate run ID
         let run_id = uuid::Uuid::new_v4().to_string();
@@ -544,7 +554,7 @@ impl AgentRunManager {
 
         // Build errors are surfaced as strings on this path; the real-engine
         // handlers keep the typed variants.
-        let request = build_run_request_with_services(
+        let mut request = build_run_request_with_services(
             run_id.clone(),
             &session_key,
             params,
@@ -557,6 +567,12 @@ impl AgentRunManager {
         .await
         .map_err(|e| StartRunError::Refused(e.to_string()))?;
 
+        if let Some(ticket) = &continuation {
+            request.metadata.insert(
+                crate::research::runtime::CONTINUATION.into(),
+                ticket.token.clone(),
+            );
+        }
         // An exact receipt can be cancelled before engine admission. Persist
         // and authorize the same session row the event filter will consult.
         if chat_cancellation.is_some() {
@@ -654,6 +670,7 @@ impl AgentRunManager {
         let run_id_for_spawn = run_id.clone();
 
         tokio::spawn(async move {
+            let _continuation = continuation;
             let result = match &chat_cancellation {
                 Some(control) => {
                     execution_adapter
