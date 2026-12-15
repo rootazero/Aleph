@@ -689,6 +689,13 @@ async fn retired_telecom_cannot_follow_recreation() {
         assert_eq!(old.events.count(SEND_ATTEMPT), 0, "{path:?}");
         assert_eq!(next.events.count(SEND_ATTEMPT), 0, "{path:?}");
         assert!(result.is_err(), "{path:?}");
+        tokio::time::timeout(Duration::from_secs(2), path.send(&registry, &id, &cancel))
+            .await
+            .unwrap()
+            .unwrap()
+            .expect("the successor must acknowledge a fresh send");
+        assert_eq!(old.events.count(SEND_ATTEMPT), 0, "{path:?}");
+        assert_eq!(next.events.count(SEND_ATTEMPT), 1, "{path:?}");
     }
 }
 

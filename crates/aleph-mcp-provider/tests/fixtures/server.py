@@ -44,6 +44,8 @@ class Peer:
                                      'nextCursor': str(page + 1)})
             page = 2 if params.get('cursor') == 'next' else 1
             suffix = f'{self.epoch}-{page}'
+            if self.mode == 'same-name' and method == 'tools/list':
+                suffix = f'1-{page}'
             item = {'tools/list': ('tools', {'name': 'tool-' + suffix, 'inputSchema': {'type': 'object'}}),
                     'resources/list': ('resources', {'name': 'resource-' + suffix, 'uri': 'file:///r-' + suffix}),
                     'resources/templates/list': ('resourceTemplates', {'name': 'template-' + suffix, 'uriTemplate': 'file:///t-' + suffix + '/{page}'}),

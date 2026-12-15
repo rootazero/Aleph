@@ -21,6 +21,14 @@ Gateway owns server definitions, project and plugin visibility, authorization, V
 
 - [Core runtime](../../src/gateway/mcp_provider/mod.rs) · [Outbound engine](../../crates/aleph-mcp-provider/src/lib.rs) · [IPC contract](../../crates/aleph-mcp-provider-ipc/src/lib.rs)
 
+## 采样的模型选择 / Model selection for sampling
+
+[启动代码](../../src/bin/aleph-server/commands/start/mod.rs)先向 MCP 管理器安装 `serve_sampling`。[管理器](../../src/mcp/manager/provider_manager.rs)建连时检查回调是否存在，并通过 `sampling_enabled` 将结果交给 [Provider](../../crates/aleph-mcp-provider/src/binding.rs)。对端看到采样声明时，模型仍可能尚未就绪。
+
+[模型初始化](../../src/bin/aleph-server/commands/start/builder/agent_init/mod.rs)通过 `register_sampling_resolver` 在 `CapabilitySlot` 中安装默认模型解析器。[采样桥](../../src/mcp/sampling_bridge.rs)为每个有效请求调用一次 `current()`。替换同名模型或切换默认项后，新请求使用当前实例。旧绑定在执行准入前失效时返回错误，已经准入的调用在原实例上完成。没有模型时拒绝请求。手动调用 `register_sampling_llm` 的宿主仍使用首次安装的固定实例。
+
+At connection setup the MCP manager sets `sampling_enabled` from callback availability. An advertised callback can still reject a request when no model is available. Server initialization installs a default provider resolver in a `CapabilitySlot`. Each valid sampling request reads the default once. A new request follows a same-name replacement or default switch. A retired binding fails before admission, and an admitted call finishes on its original instance. Hosts using `register_sampling_llm` retain the first static provider.
+
 ## 启动和配置 / Activation and configuration
 
 Gateway 启动时读取定义并登记被动资源 `mcp.runtime`。清单查询保持冷态。允许访问的首轮会在构造工具视图前按需尝试发现自动启动的服务。Plan 回合和访客回合跳过这一步。管理面可显式启动或停止 Provider。停止确认涵盖旧进程树的回收。`[mcp_provider].enabled = false` 可持久禁用，`provider_revision` 可选择已安装版本。省略此配置段时沿用旧 `[mcp].enabled`。每个服务的 `auto_start = false` 保留显式连接方式。
@@ -60,6 +68,14 @@ Core replaces the persisted definition on edit and preserves usage. Confirmed re
 出站连接提交完整的目录版本，覆盖 Tools、Resources、Resource templates、Prompts 与 instructions。工具进入既有 Tool Registry，后三类可读取对象作为 Resource 进入 Capability 视图。项目、插件、Provider 代际和连接代际限制绑定的生命周期。目录更新、连接关闭和代际退役会撤销对应的旧绑定。Core 托管 OAuth 刷新和 Sampling 的授权与模型调用。断线后无法确认已派发调用的结果时，Core 将其标记为 outcome unknown，以防自动重放副作用。
 
 Each outbound connection publishes complete catalog revisions for Tools, Resources, Resource templates, Prompts, and instructions. Tools use the existing Tool Registry. Resources, templates, and prompts appear as Resources in the Capability view. Project, plugin, Provider, and connection identity bound the lifetime of each binding. Catalog updates, disconnects, and generation retirement revoke the corresponding old bindings. Core owns OAuth refresh and the authorization and model call for Sampling. Loss of a dispatched operation's confirmed result surfaces as outcome unknown to prevent automatic replay of external effects.
+
+[工具桥](../../src/mcp/tool_bridge.rs)从同一份就绪目录读取工具声明，并将该目录保存在[处理器](../../src/tools/handlers/mcp.rs)中。派发前，`McpBinding::request` 核对快照身份。完整目录更新后，即使只改了资源，旧处理器也会失效。工具桥重建处理器之前，调用可能暂时被拒绝。复用连接、工具名和输入模式都不能恢复旧处理器的权限。首次捕获前，普通 MCP 工具可以在原来源上绑定替代实现，但[投影](../../src/tools/adapters/mcp_adapter.rs)要求输入模式及其版本完全相同，调度与权限检查仍然生效。
+
+The [tool bridge](../../src/mcp/tool_bridge.rs) reads declarations and builds [handlers](../../src/tools/handlers/mcp.rs) from one ready catalog. `McpBinding::request` checks snapshot identity before dispatch. A full catalog update, even one changing only resources, invalidates old handlers. Calls may be rejected until the bridge rebuilds them. Reusing a connection, tool name and schema cannot restore the old handler. Before first capture, an ordinary MCP [projection](../../src/tools/adapters/mcp_adapter.rs) may bind a replacement from the same source only with equal input schemas and schema versions. Scheduling and access checks still apply.
+
+[Core](../../src/mcp/manager/provider_manager.rs) 在同一连接上按顺序提交目录请求和调用。一次目录请求发出后，必须确认本地目录与回执的版本一致，才能继续派发。本地队列拒绝快照请求时，原有派发状态保持不变。快照请求已入队但结果无法确认时，该连接暂停派发，直到下次成功同步。普通调用[入队](../../src/gateway/mcp_provider/client.rs)后立刻释放读锁，远程执行期间允许刷新目录。[Provider](../../crates/aleph-mcp-provider/src/runtime.rs) 在排队前保存已交给 Core 的版本，[执行前](../../crates/aleph-mcp-provider/src/binding.rs)对照当前目录。先匹配完整工具名，再尝试去掉一层服务器前缀。跨进程保护需要 Core 与 Provider 同时更新，不改变协议字段。
+
+[Core](../../src/mcp/manager/provider_manager.rs) orders snapshot requests and calls on the same connection. Dispatch resumes after the local catalog matches the returned revision. Local queue rejection preserves the previous dispatch state. An enqueued snapshot with an uncertain outcome blocks dispatch until the next successful refresh. For ordinary calls, the read lock ends at [submission](../../src/gateway/mcp_provider/client.rs), so remote work can overlap further updates. The [Provider](../../crates/aleph-mcp-provider/src/runtime.rs) captures the revision issued to Core before scheduling and [checks it](../../crates/aleph-mcp-provider/src/binding.rs) against its live catalog before execution. Full tool names take precedence over names with one server prefix removed. Both processes need the update for this guarantee. Wire formats are unchanged.
 
 目录在提交时构建 Resource、Template 和 Prompt 描述符，按完整 Capability ID 与 `OwnershipTree` 返回的注册令牌配对。`describe` 按已发布的顺序列出当前可见条目。`resolve` 在可见且活跃的连接内按完整 ID 查询。`validate_lease` 以发放 lease 的 `ConnectionKey` 找到对应连接，复验实时所有权并比较完整 lease。目录收到更新公告后，旧版本立即退出读取视图，直到新版本成功提交。连接退役时精确撤回对应令牌。
 

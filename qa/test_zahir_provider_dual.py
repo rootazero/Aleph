@@ -71,6 +71,17 @@ class FirstReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(receipt['ipc']['error'], 'RuntimeError')
         self.assertNotIn('private RPC data', json.dumps(receipt))
 
+    def test_search_overlap_requires_a_complete_snapshot_and_fresh_first_read(self):
+        alpha, beta = (f'{dual.SEARCH}/{name}' for name in ('alpha', 'beta'))
+        before = {alpha: 1, beta: 2}
+        after = {alpha: 3, beta: 2}
+        for during in (before, after):
+            dual.check_search_edit(before, during, after, False)
+        for during, first in [(before, before), ({beta: 2}, after), ({alpha: 2, beta: 2}, after),
+                              (before, {alpha: 3, beta: 4})]:
+            with self.subTest(during=during, first=first), self.assertRaises(AssertionError):
+                dual.check_search_edit(before, during, first, False)
+
     async def test_same_stale_reply_on_both_transports_fails(self):
         async def stale(*args):
             return response(('qa-cold',))

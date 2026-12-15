@@ -306,6 +306,55 @@ async fn answer_sample(pipe: &mut Pipe, key: &ConnectionKey) {
 }
 
 #[tokio::test]
+async fn queued_invocation_cannot_follow_a_same_name_catalog_refresh() {
+    use crate::binding::{Binding, Invocation};
+    use crate::sampling::Callbacks;
+    use tokio::sync::mpsc;
+    use tokio_util::sync::CancellationToken;
+
+    let (tx, mut events) = mpsc::channel(8);
+    let (binding, initial) = Binding::start(
+        stdio(1, "same-name", None),
+        tx.clone(),
+        std::sync::Arc::new(Callbacks::new(tx)),
+        std::sync::Arc::new(SsrfPolicy::default()),
+    );
+    initial.await.unwrap().unwrap();
+    let first = binding.snapshot();
+    let call = |mode: &str| {
+        binding.clone().invoke(
+            Invocation::CallTool(first.tools[0].name.clone(), json!({"mode": mode})),
+            CancellationToken::new(),
+        )
+    };
+    let queued = call("simple");
+    assert_tool(call("change").await, "fixture tool result");
+    timeout(DEADLINE, async {
+        while let Some(frame) = events.recv().await {
+            if matches!(frame, ProviderFrame::CatalogChanged { revision: 2, .. }) {
+                return;
+            }
+        }
+        panic!("missing replacement");
+    })
+    .await
+    .unwrap();
+    let before_snapshot = call("simple").await;
+    let next = binding.snapshot();
+    assert_eq!(next.tools[0].name, first.tools[0].name);
+    let after_snapshot = queued.await;
+    assert_tool(call("simple").await, "fixture tool result");
+    binding.stop.cancel();
+    binding.join().await.unwrap();
+    for result in [after_snapshot, before_snapshot] {
+        assert!(
+            matches!(result, Err(WireFailure::NotDispatched { .. })),
+            "{result:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn stdio_catalog_pagination_atomic_refresh_and_sampling() {
     let mut pipe = Pipe::new(SsrfPolicy::default()).await;
     let spec = stdio(1, "normal", None);

@@ -2,7 +2,9 @@
 
 mod access;
 mod handlers;
-pub(crate) use access::{current_plugin_access, is_management_method, with_plugin_access};
+pub(crate) use access::{
+    current_plugin_access, is_management_method, with_plugin_access, PluginSessions,
+};
 pub mod types;
 
 pub use handlers::*;

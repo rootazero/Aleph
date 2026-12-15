@@ -531,8 +531,36 @@ mod tests {
     }
 
     #[test]
-    fn mount_generation_is_nonzero() {
-        assert!(NEXT_MOUNT_GENERATION.load(Ordering::Relaxed) > 0);
+    fn input_from_a_retired_mount_cannot_enter_the_new_queue() {
+        let previous = NEXT_MOUNT_GENERATION.fetch_add(1, Ordering::Relaxed);
+        let current = NEXT_MOUNT_GENERATION.fetch_add(1, Ordering::Relaxed);
+        assert!(previous > 0 && current > previous);
+        let owner = CapabilityCallContext::from_trusted_parts(
+            OwnerRef::Runtime,
+            Some("principal".into()),
+            Some("session".into()),
+            None,
+            Some("connection".into()),
+            "attach".into(),
+        );
+        let surface = UiSurface::new(
+            UiAttachment {
+                surface_id: "same".into(),
+                mount_generation: current,
+            },
+            owner,
+            Arc::new(|_| Ok(())),
+        );
+        let input = |mount_generation| UiSubmitInput {
+            surface_id: "same".into(),
+            mount_generation,
+            event: UiInputEvent::KeyDown { key: "a".into() },
+        };
+        assert!(surface.submit_input("connection", input(previous)).is_err());
+        assert!(surface.input().unwrap().is_none());
+        surface.submit_input("connection", input(current)).unwrap();
+        assert_eq!(surface.input().unwrap(), Some(input(current).event));
+        assert!(surface.input().unwrap().is_none());
     }
 
     #[test]

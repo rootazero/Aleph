@@ -25,6 +25,7 @@ pub(super) struct FastPathJournal {
     pub(super) run_id: String,
     pub(super) call_id: String,
     tool: String,
+    pub(super) workspace_evidence: Option<crate::session::events::WorkspaceEvidence>,
     telecom_provenance: PersistedTelecomMarker,
 }
 
@@ -52,6 +53,7 @@ impl FastPathJournal {
             run_id: format!("slash-{}", uuid::Uuid::new_v4()),
             call_id: format!("slash-{}", uuid::Uuid::new_v4()),
             tool: tool.to_string(),
+            workspace_evidence: None,
             telecom_provenance: PersistedTelecomMarker::capture(telecom_public),
         }
     }
@@ -92,7 +94,7 @@ impl FastPathJournal {
             turn,
             user,
             SessionEvent::RunStarted {
-                workspace_evidence: None,
+                workspace_evidence: self.workspace_evidence.clone(),
                 run_id: self.run_id.clone(),
                 at,
                 project_root: None,
@@ -598,7 +600,13 @@ mod tests {
     async fn the_open_batch_carries_one_turn_the_envelope_and_the_input() {
         let (svc, store) = svc();
         let sid = SessionKey::main("fp-shape");
-        let j = FastPathJournal::new(svc, sid.clone(), "session_rename");
+        let mut j = FastPathJournal::new(svc, sid.clone(), "session_rename");
+        let evidence = crate::session::events::WorkspaceEvidence::SessionDirectory {
+            cwd: "/project/sub".into(),
+            project_root: "/project".into(),
+            revision: 3,
+        };
+        j.workspace_evidence = Some(evidence.clone());
         let envelope = RunEnvelopeSnapshot {
             exec_tier: Some("full".into()),
             session_mode: Some("code".into()),
@@ -637,8 +645,10 @@ mod tests {
             SessionEvent::RunStarted {
                 run_id,
                 envelope: e,
+                workspace_evidence,
                 ..
             } => {
+                assert_eq!(workspace_evidence.as_ref(), Some(&evidence));
                 assert_eq!(*run_id, j.run_id);
                 assert_eq!(e.as_ref(), Some(&envelope));
             }

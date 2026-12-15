@@ -2,7 +2,7 @@ use std::{
     collections::{HashMap, VecDeque},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -40,6 +40,7 @@ type CleanupResult = std::result::Result<(), WireFailure>;
 pub(crate) struct Binding {
     pub stop: CancellationToken,
     state: Mutex<State>,
+    issued_revision: AtomicU64,
     done: watch::Receiver<Option<CleanupResult>>,
     invocations: RwLock<()>,
     timeout: Duration,
@@ -81,6 +82,7 @@ impl Binding {
         let (initial_tx, initial) = oneshot::channel();
         let binding = Arc::new(Self {
             stop,
+            issued_revision: AtomicU64::new(0),
             state: Mutex::new(State {
                 catalog,
                 ready: None,
@@ -107,7 +109,10 @@ impl Binding {
     }
 
     pub fn snapshot(&self) -> CatalogSnapshot {
-        self.state.lock().unwrap().catalog.clone()
+        let snapshot = self.state.lock().unwrap().catalog.clone();
+        self.issued_revision
+            .store(snapshot.revision, Ordering::Release);
+        snapshot
     }
 
     pub async fn join(&self) -> CleanupResult {
@@ -118,7 +123,22 @@ impl Binding {
             .map(|result| result.clone().unwrap())?
     }
 
-    pub async fn invoke(&self, invocation: Invocation, cancel: CancellationToken) -> Reply {
+    // Capture the revision issued on this ordered pipe before the worker can be delayed.
+    pub fn invoke(
+        self: Arc<Self>,
+        invocation: Invocation,
+        cancel: CancellationToken,
+    ) -> impl Future<Output = Reply> {
+        let issued = self.issued_revision.load(Ordering::Acquire);
+        async move { self.invoke_at(issued, invocation, cancel).await }
+    }
+
+    async fn invoke_at(
+        &self,
+        issued: u64,
+        invocation: Invocation,
+        cancel: CancellationToken,
+    ) -> Reply {
         let dispatch = Arc::new(AtomicBool::new(false));
         let result = DISPATCHED.scope(dispatch.clone(), async {
             let _invocation = tokio::select! {
@@ -129,6 +149,9 @@ impl Binding {
             };
             let (ready, param_headers) = {
                 let state = self.state.lock().unwrap();
+                if state.catalog.revision != issued {
+                    return Err(EngineError::Local(Diagnosis::ConnectionUnavailable));
+                }
                 let ready = state.ready.clone().ok_or(EngineError::Local(Diagnosis::ConnectionUnavailable))?;
                 if let Invocation::CallTool(name, _) = &invocation
                     && !state.catalog.tools.iter().any(|tool| tool.name == *name || strip_server_prefix(&tool.name, &state.catalog.key.server_id) == name) {
@@ -216,9 +239,10 @@ impl Binding {
             let _ = initial.send(Err(failure));
             return cleanup;
         }
-        let _ = initial.send(Ok(Response::Connect {
-            binding: self.summary(),
-        }));
+        let binding = self.summary();
+        self.issued_revision
+            .store(binding.revision, Ordering::Release);
+        let _ = initial.send(Ok(Response::Connect { binding }));
         loop {
             let failure = self.monitor(&spec.key, &ready, &output).await;
             if let Err(failure) = self.close(&ready).await {

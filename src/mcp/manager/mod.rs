@@ -10,6 +10,7 @@ mod provider_management;
 mod provider_manager;
 mod provider_resources;
 pub use provider_binding::McpBinding;
+pub(crate) use provider_binding::McpToolCatalog;
 mod secret_resolver;
 mod types;
 

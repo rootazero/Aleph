@@ -15,6 +15,17 @@ pub enum WorkspaceEvidence {
     Verified {
         path: String,
     },
+    /// A session-selected cwd and its independently resolved project identity.
+    SessionDirectory {
+        revision: u64,
+        cwd: String,
+        project_root: String,
+    },
+    /// Reset/default has a revision too. A one-turn override may still set a path.
+    SessionDefault {
+        revision: u64,
+        path: Option<String>,
+    },
     Unverified,
     #[serde(other)]
     Unsupported,
@@ -33,6 +44,60 @@ impl WorkspaceEvidence {
         }
     }
 
+    /// Bind only evidence for the workspace the run actually received. A
+    /// conflicting selection must never turn an unverified workspace into one
+    /// that can be replayed after restart.
+    pub fn with_session_directory(
+        self,
+        binding: Option<&crate::projects::DirectoryBinding>,
+    ) -> Self {
+        let Some(binding) = binding else { return self };
+        let revision = binding.revision;
+        match (self, &binding.selection) {
+            (Self::Verified { path }, Some(selection)) if selection.cwd.to_str() == Some(&path) => {
+                let Some(root) = selection.project_root.to_str() else {
+                    return Self::Unverified;
+                };
+                Self::SessionDirectory {
+                    revision,
+                    cwd: path,
+                    project_root: root.to_owned(),
+                }
+            }
+            (Self::Verified { path }, None) => Self::SessionDefault {
+                revision,
+                path: Some(path),
+            },
+            (Self::NoWorkspace, None) => Self::SessionDefault {
+                revision,
+                path: None,
+            },
+            _ => Self::Unverified,
+        }
+    }
+
+    pub(crate) fn directory_binding(&self) -> Option<crate::projects::DirectoryBinding> {
+        use crate::projects::{DirectoryBinding, SelectedDirectory};
+        match self {
+            Self::SessionDirectory {
+                revision,
+                cwd,
+                project_root,
+            } => Some(DirectoryBinding {
+                revision: *revision,
+                selection: Some(SelectedDirectory {
+                    cwd: cwd.into(),
+                    project_root: project_root.into(),
+                }),
+            }),
+            Self::SessionDefault { revision, .. } => Some(DirectoryBinding {
+                revision: *revision,
+                selection: None,
+            }),
+            _ => None,
+        }
+    }
+
     /// Old text may have been produced by a lossy native conversion.
     pub fn legacy(path: Option<&str>) -> Self {
         match path {
@@ -47,7 +112,8 @@ impl WorkspaceEvidence {
     pub fn verified_path(&self) -> Result<Option<&str>, &'static str> {
         match self {
             Self::NoWorkspace => Ok(None),
-            Self::Verified { path } => Ok(Some(path)),
+            Self::Verified { path } | Self::SessionDirectory { cwd: path, .. } => Ok(Some(path)),
+            Self::SessionDefault { path, .. } => Ok(path.as_deref()),
             Self::Unverified => Err("workspace identity is unverified; confirm and rebind the directory before submitting again"),
             Self::Unsupported => Err("workspace evidence version is unsupported; automatic recovery stopped"),
         }
@@ -361,6 +427,9 @@ pub struct RunEnvelopeSnapshot {
     /// The exact seed from human ingress. Missing on background and legacy runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub human_turn_id: Option<TurnId>,
+    /// Private memory destination captured before any later directory switch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_partition: Option<String>,
     /// `ThinkLevel::id()`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub think_level: Option<String>,
@@ -436,6 +505,7 @@ impl RunEnvelopeSnapshot {
             && self.session_mode.is_none()
             && self.mode_route_reason.is_none()
             && self.human_turn_id.is_none()
+            && self.memory_partition.is_none()
             && self.think_level.is_none()
             && self.memory_mode.is_none()
             && self.model.is_none()
@@ -1797,6 +1867,7 @@ mod tests {
                 session_mode: Some("code".into()),
                 mode_route_reason: Some("model".into()),
                 human_turn_id: Some(TurnId::nil()),
+                memory_partition: Some("agent::u-owner".into()),
                 think_level: Some("high".into()),
                 memory_mode: Some("off".into()),
                 model: Some("m-old".into()),
@@ -1816,6 +1887,7 @@ mod tests {
                 assert_eq!(env.session_mode.as_deref(), Some("code"));
                 assert_eq!(env.mode_route_reason.as_deref(), Some("model"));
                 assert_eq!(env.human_turn_id, Some(TurnId::nil()));
+                assert_eq!(env.memory_partition.as_deref(), Some("agent::u-owner"));
                 assert_eq!(env.think_level.as_deref(), Some("high"));
                 assert_eq!(env.memory_mode.as_deref(), Some("off"));
                 assert_eq!(env.model.as_deref(), Some("m-old"));
@@ -1907,6 +1979,7 @@ mod tests {
             session_mode: Some("b".into()),
             mode_route_reason: Some("model".into()),
             human_turn_id: Some(TurnId::nil()),
+            memory_partition: Some("agent::u-owner".into()),
             think_level: Some("c".into()),
             memory_mode: Some("d".into()),
             model: Some("e".into()),

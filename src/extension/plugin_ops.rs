@@ -285,14 +285,36 @@ impl ExtensionManager {
     }
 
     async fn ensure_plugin_active(&self, plugin_id: &str) -> ExtensionResult<()> {
-        let registry = self.plugin_registry.read().await;
-        match registry.get_plugin_by_runtime_key(plugin_id) {
-            Some(record) if record.status.is_active() => Ok(()),
-            Some(_) => Err(ExtensionError::Runtime(format!(
-                "Plugin '{plugin_id}' is disabled"
-            ))),
-            None => Err(ExtensionError::PluginNotFound(plugin_id.to_string())),
+        let instance = {
+            let registry = self.plugin_registry.read().await;
+            match registry.get_plugin_by_runtime_key(plugin_id) {
+                Some(record) if record.status.is_active() => record.instance_key(),
+                Some(_) => {
+                    return Err(ExtensionError::Runtime(format!(
+                        "Plugin '{plugin_id}' is disabled"
+                    )))
+                }
+                None => return Err(ExtensionError::PluginNotFound(plugin_id.to_string())),
+            }
+        };
+        if self.is_directory_instance(&instance)
+            && !self
+                .plugins_config
+                .read()
+                .await
+                .directory_approved(&instance)
+        {
+            return Err(ExtensionError::PluginNotFound(plugin_id.to_owned()));
         }
+        if crate::projects::current_directory().is_some()
+            && !self.plugin_visible(
+                plugin_id,
+                &super::visibility::VisibilityCtx::for_authorized_run(),
+            )
+        {
+            return Err(ExtensionError::PluginNotFound(plugin_id.to_owned()));
+        }
+        Ok(())
     }
 
     /// A runtime call needs the plugin's module in the loader. Modules load
@@ -1096,11 +1118,25 @@ impl ExtensionManager {
         }
         candidate.save(&self.plugins_config_path).await?;
         let policy = candidate.owner_trust_policy();
-        *self.plugins_config.write().await = candidate.clone();
+        let withdrawn = {
+            let mut current = self.plugins_config.write().await;
+            let withdrawn: Vec<_> = self
+                .directory_instances
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .filter(|instance| {
+                    current.directory_approved(instance) && !candidate.directory_approved(instance)
+                })
+                .cloned()
+                .collect();
+            *current = candidate.clone();
+            withdrawn
+        };
         self.set_owner_trust_policy(policy.clone());
-        self.revoke_native_locked(&candidate, &policy)
-            .await
-            .map_err(PluginConfigCommitError::NativeCleanup)
+        let native = self.revoke_native_locked(&candidate, &policy).await;
+        self.revoke_directory_plugins_locked(withdrawn).await;
+        native.map_err(PluginConfigCommitError::NativeCleanup)
     }
 
     /// Serialized candidate save -> live publication -> runtime reconciliation.
