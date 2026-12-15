@@ -34,6 +34,29 @@ def openssl_pkeyutl_supports_rawin():
 
 
 class DeveloperIdPackaging(unittest.TestCase):
+    def test_macos_installer_uses_protected_modes_and_refuses_links(self):
+        from scripts.nsh_macos_installer import unpack_app
+
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            archive = root / 'sample.tar.gz'
+            app = root / 'Aleph.app'
+            with tarfile.open(archive, 'w:gz') as tar:
+                for file, mode in [('Contents/MacOS/Aleph', 0o777), ('Contents/Info.plist', 0o600)]:
+                    entry = tarfile.TarInfo('Aleph.app/' + file)
+                    entry.mode, entry.size = mode, 1
+                    tar.addfile(entry, io.BytesIO(b'x'))
+            unpack_app(archive, root)
+            self.assertEqual((app / 'Contents/MacOS/Aleph').stat().st_mode & 0o7777, 0o755)
+            self.assertEqual((app / 'Contents/Info.plist').stat().st_mode & 0o7777, 0o644)
+            with tarfile.open(archive, 'w:gz') as tar:
+                entry = tarfile.TarInfo('Aleph.app/Contents/escape')
+                entry.type, entry.linkname = tarfile.SYMTYPE, '../../outside'
+                tar.addfile(entry)
+            with self.assertRaises(ValueError):
+                unpack_app(archive, root)
+            self.assertFalse((app / 'Contents/escape').is_symlink())
+
     def test_profile_cannot_be_used_without_a_developer_identity(self):
         with tempfile.TemporaryDirectory() as work:
             out = Path(work) / "out"
