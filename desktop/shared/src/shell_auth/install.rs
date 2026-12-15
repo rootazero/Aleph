@@ -163,6 +163,7 @@ pub struct WaitingInstall<'a> {
     execution: Execution<'a>,
     staged: Box<dyn StagedInstall + 'a>,
     waiter: WaitingNativeExecutor,
+    protection: Protection,
 }
 
 impl<'a> Execution<'a> {
@@ -171,20 +172,21 @@ impl<'a> Execution<'a> {
             Ok(staged) => staged,
             Err(status) => return Break(status),
         };
-        let (release, waiter) = Protection {
+        let protection = Protection {
             deadline: self.attempt.deadline,
             cancelled: self.attempt.cancelled.clone(),
             retired: self.attempt.generation_retired.clone(),
             #[cfg(all(target_os = "macos", feature = "local-shell-auth"))]
             console: None,
-        }
-        .rendezvous();
+        };
+        let (release, waiter) = protection.rendezvous();
         Continue((
             release,
             WaitingInstall {
                 execution: self,
                 staged,
                 waiter,
+                protection,
             },
         ))
     }
@@ -288,8 +290,9 @@ impl WaitingInstall<'_> {
             mut execution,
             mut staged,
             waiter,
+            protection,
         } = self;
-        let Some(window) = waiter.wait_until(execution.attempt.deadline) else {
+        let Some(window) = waiter.wait_while_current(protection.deadline, Some(&protection)) else {
             return NativeStatus::Denied;
         };
         execution.attempt.deadline = window.deadline;
