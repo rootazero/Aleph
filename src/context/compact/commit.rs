@@ -1,0 +1,525 @@
+//! Conditional L1 writes. Neither a public event reference nor a fold id conveys authority.
+use super::{folds::BUILTIN_FOLD_OWNER, view::ViewFold};
+use crate::{
+    context::fabric::{
+        AuthenticatedCaller, ContextCapabilityMode, ContextFabric, ContextMode, ContextPhase,
+        PolicySnapshot, SessionContextPolicy,
+    },
+    extension::registry::PluginRegistry,
+    session::{
+        service::{SessionError, SessionId},
+        RawRevision,
+    },
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, OnceLock},
+};
+use tokio::sync::RwLock;
+use tokio_util::sync::CancellationToken;
+
+pub(crate) const BUILTIN_VERSION: &str = concat!("aleph-view-v1/", env!("CARGO_PKG_VERSION"));
+pub(crate) fn rejected() -> SessionError {
+    SessionError::Other("invalid, unauthorized or stale view fold".into())
+}
+
+#[derive(Clone)]
+pub struct FoldAccess {
+    pub(crate) caller: AuthenticatedCaller,
+    pub(crate) id: SessionId,
+    pub(crate) policy: PolicySnapshot,
+    pub(crate) registry: Arc<RwLock<PluginRegistry>>,
+    pub(crate) revision: RawRevision,
+}
+impl FoldAccess {
+    fn new(
+        fabric: &ContextFabric,
+        caller: &AuthenticatedCaller,
+        id: &SessionId,
+        policy: PolicySnapshot,
+        revision: RawRevision,
+    ) -> Result<Self, SessionError> {
+        crate::session::raw_view::authorize(caller, id)?;
+        if policy.mode == ContextMode::Off
+            || policy.session_id != caller.session_id()
+            || revision.branch != caller.session_id()
+        {
+            return Err(rejected());
+        }
+        Ok(Self {
+            caller: caller.clone(),
+            id: id.clone(),
+            policy,
+            registry: fabric.fold_registry(),
+            revision,
+        })
+    }
+    pub(crate) fn check(
+        &self,
+        registry: &PluginRegistry,
+        settings: SessionContextPolicy,
+    ) -> Result<(), SessionError> {
+        crate::session::raw_view::authorize(&self.caller, &self.id)?;
+        if ContextFabric::snapshot(registry, &self.caller, settings) != self.policy {
+            return Err(rejected());
+        }
+        Ok(())
+    }
+    /// Verify immutable content before acquiring the registry pin or write lock.
+    /// The transaction replays durable references, presence, gaps and digests.
+    pub(crate) async fn verify_sources(
+        &self,
+        store: &dyn crate::session::store::SessionEventStore,
+    ) -> Result<(), SessionError> {
+        use crate::session::raw_view;
+        raw_view::authorize(&self.caller, &self.id)?;
+        let mut raw = raw_view::load(store, &self.id).await?;
+        if raw.revision.branch != self.revision.branch
+            || raw.revision.generation != self.revision.generation
+        {
+            return Err(rejected());
+        }
+        raw_view::verify_bodies(&mut raw, &self.caller, &self.id, None, |_, _| Ok(()))
+    }
+    pub(crate) fn policy_key(&self) -> String {
+        self.policy.cache_key(&self.revision.branch, "", "view-v1")
+    }
+    pub(crate) fn check_owner(
+        &self,
+        registry: &PluginRegistry,
+        fold: &ViewFold,
+    ) -> Result<(), SessionError> {
+        let owner = fold.record.owner.as_deref().ok_or_else(rejected)?;
+        let version = if owner == BUILTIN_FOLD_OWNER {
+            if self.policy.mode != ContextMode::BuiltinAllowed {
+                return Err(rejected());
+            }
+            BUILTIN_VERSION
+        } else {
+            if !self.policy.owners.iter().any(|(key, mode, phases)| {
+                key == owner
+                    && !matches!(
+                        mode,
+                        ContextCapabilityMode::Observer | ContextCapabilityMode::Builtin
+                    )
+                    && phases.contains(&ContextPhase::Compaction)
+            }) {
+                return Err(rejected());
+            }
+            registry
+                .resolve_context(owner)
+                .ok_or_else(rejected)?
+                .descriptor
+                .implementation_version
+                .as_str()
+        };
+        if fold.producer_version != version {
+            return Err(rejected());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct FoldProposal {
+    pub(crate) access: FoldAccess,
+    pub(crate) request_id: String,
+    pub(crate) folds: Vec<ViewFold>,
+    pub(crate) before: u64,
+    pub(crate) after: u64,
+    pub(crate) pinned: BTreeSet<u64>,
+    pub(crate) cancel: CancellationToken,
+}
+impl FoldProposal {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        fabric: &ContextFabric,
+        caller: &AuthenticatedCaller,
+        id: &SessionId,
+        policy: PolicySnapshot,
+        revision: RawRevision,
+        request_id: String,
+        folds: Vec<ViewFold>,
+        pinned: BTreeSet<u64>,
+        cancel: CancellationToken,
+    ) -> Result<Self, SessionError> {
+        let access = FoldAccess::new(fabric, caller, id, policy, revision)?;
+        let (before, after) = super::fold_ledger::proposal_totals(&folds).ok_or_else(rejected)?;
+        Ok(Self {
+            access,
+            request_id,
+            folds,
+            before,
+            after,
+            pinned,
+            cancel,
+        })
+    }
+    pub(crate) fn prepare(self) -> Result<Arc<FoldWrite>, SessionError> {
+        if self.cancel.is_cancelled()
+            || self.request_id.trim().is_empty()
+            || self.before <= self.after
+            || super::fold_ledger::proposal_totals(&self.folds) != Some((self.before, self.after))
+        {
+            return Err(rejected());
+        }
+        let revision = &self.access.revision;
+        let seq = revision.head.checked_add(1).ok_or_else(rejected)?;
+        let input = serde_json::to_vec(&(
+            self.access.policy_key(),
+            revision.head,
+            revision.generation,
+            &self.request_id,
+            &self.folds,
+            self.before,
+            self.after,
+            &self.pinned,
+        ))
+        .map_err(|_| rejected())?;
+        let receipt = FoldReceipt {
+            request_id: self.request_id.clone(),
+            version: seq,
+            ranges: self.folds.iter().map(|f| f.record.span()).collect(),
+            saved: self.before - self.after,
+        };
+        let payload = serde_json::to_string(&(&self.folds, &receipt)).map_err(|_| rejected())?;
+        Ok(Arc::new(FoldWrite {
+            proposal: self,
+            input_digest: hex::encode(Sha256::digest(input)),
+            reference: uuid::Uuid::new_v4().to_string(),
+            receipt,
+            payload,
+            replayed: OnceLock::new(),
+        }))
+    }
+}
+
+/// Constructed only by the trusted service, consumed once by the actor.
+pub struct FoldWrite {
+    pub(crate) proposal: FoldProposal,
+    pub(crate) reference: String,
+    pub(crate) input_digest: String,
+    pub(crate) receipt: FoldReceipt,
+    pub(crate) payload: String,
+    pub(crate) replayed: OnceLock<bool>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoldReceipt {
+    pub request_id: String,
+    pub version: u64,
+    pub ranges: Vec<(u64, u64)>,
+    pub saved: u64,
+}
+#[derive(Default)]
+pub struct CommittedFolds {
+    pub(crate) folds: Vec<ViewFold>,
+    pub(crate) receipts: Vec<FoldReceipt>,
+}
+
+/// Recover only the current producer set, bound to this precise authorized snapshot.
+pub(crate) async fn read_folds(
+    fabric: &ContextFabric,
+    caller: &AuthenticatedCaller,
+    id: &SessionId,
+    policy: &PolicySnapshot,
+    revision: &RawRevision,
+) -> Result<CommittedFolds, SessionError> {
+    let access = FoldAccess::new(fabric, caller, id, policy.clone(), revision.clone())?;
+    fabric
+        .session_store()
+        .ok_or_else(rejected)?
+        .committed_folds(&access)
+        .await
+}
+#[cfg(test)]
+mod tests {
+    use super::super::folds::{FoldRecord, FoldStrategy, FoldTrigger};
+    use super::super::view::HydratedSnapshot;
+    use super::*;
+    use crate::session::{
+        events::SessionEvent,
+        in_process::InProcessActorSessionService,
+        service::SessionService,
+        store::{migrate_add_session_events, SessionEventStore, SqliteEventStore},
+    };
+    fn open(
+        path: &std::path::Path,
+    ) -> (
+        Arc<SqliteEventStore>,
+        InProcessActorSessionService,
+        ContextFabric,
+    ) {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        migrate_add_session_events(&conn).unwrap();
+        let store = Arc::new(SqliteEventStore::new(conn));
+        let fabric =
+            ContextFabric::builder(Arc::new(tokio::sync::RwLock::new(PluginRegistry::new())))
+                .policy_store(store.clone())
+                .build();
+        (
+            store.clone(),
+            InProcessActorSessionService::new(store),
+            fabric,
+        )
+    }
+    fn message(text: &str) -> SessionEvent {
+        SessionEvent::SystemMessage {
+            turn_id: uuid::Uuid::new_v4(),
+            content: text.into(),
+            at: 1,
+        }
+    }
+    async fn seed(service: &dyn SessionService, fabric: &ContextFabric) -> FoldProposal {
+        let id = SessionId::main(uuid::Uuid::new_v4().to_string());
+        for text in ["one", "two", "latest"] {
+            service.emit_event(&id, message(text)).await.unwrap();
+        }
+        let caller = AuthenticatedCaller::from_host_boundary(id.to_key_string()).unwrap();
+        let policy = fabric.policy_for(&caller).await.unwrap();
+        let revision = service.raw_snapshot(&id).await.unwrap().revision;
+        let raw = HydratedSnapshot::hydrate(
+            fabric.session_store().unwrap().as_ref(),
+            &caller,
+            &id,
+            &revision,
+            &[],
+        )
+        .await
+        .unwrap();
+        let fold = ViewFold {
+            record: FoldRecord {
+                fold_id: "f".into(),
+                from_seq: 1,
+                to_seq: 1,
+                summary_ref: "f".into(),
+                strategy: FoldStrategy::Manual,
+                trigger: FoldTrigger::ManualCommand,
+                folded_tokens: 100,
+                summary_tokens: 10,
+                owner: Some(BUILTIN_FOLD_OWNER.into()),
+                at: 1,
+            },
+            branch: id.to_key_string(),
+            producer_version: BUILTIN_VERSION.into(),
+            source_digest: raw.source_digest((1, 1)).unwrap(),
+            children: vec![],
+            summary: "private summary".into(),
+        };
+        FoldProposal::new(
+            fabric,
+            &caller,
+            &id,
+            policy,
+            revision,
+            "request".into(),
+            vec![fold],
+            BTreeSet::new(),
+            CancellationToken::new(),
+        )
+        .unwrap()
+    }
+    #[tokio::test]
+    async fn view_commit_atomic_writers_restart_and_private_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        let (store, a, fabric) = open(&path);
+        let (_, b, _) = open(&path);
+        let p = seed(&a, &fabric).await;
+        let id = &p.access.id;
+        let mut broadcasts = a.subscribe(id).await.unwrap();
+        let mut other_broadcasts = b.subscribe(id).await.unwrap();
+        let (x, y) = tokio::join!(a.commit_folds(p.clone()), b.commit_folds(p.clone()));
+        let first = x.unwrap();
+        assert_eq!(first, y.unwrap());
+        assert_eq!(first.saved, 90);
+        let live = a.get_events(id, None, None).await.unwrap();
+        assert_eq!(live.len(), 4);
+        assert!(!serde_json::to_string(&live)
+            .unwrap()
+            .contains("private summary"));
+        let witnesses = [broadcasts.try_recv().ok(), other_broadcasts.try_recv().ok()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        assert_eq!(witnesses.len(), 1);
+        assert!(!serde_json::to_string(&witnesses)
+            .unwrap()
+            .contains("private summary"));
+        assert!(broadcasts.try_recv().is_err());
+        assert!(other_broadcasts.try_recv().is_err());
+        assert!(a
+            .emit_event(id, live.last().unwrap().event.clone())
+            .await
+            .is_err());
+        let new_retirements = a.raw_snapshot(id).await.unwrap().revision.generation;
+        assert_eq!(new_retirements, 0);
+        let (_, restart, again) = open(&path);
+        let retry = restart.commit_folds(p.clone()).await.unwrap();
+        assert_eq!(retry, first);
+        let revision = restart.raw_snapshot(id).await.unwrap().revision;
+        let read = read_folds(&again, &p.access.caller, id, &p.access.policy, &revision)
+            .await
+            .unwrap();
+        assert_eq!(read.folds.len(), 1);
+        assert_eq!(read.receipts, vec![first]);
+        let other =
+            AuthenticatedCaller::from_host_boundary(SessionId::main("other").to_key_string())
+                .unwrap();
+        assert!(read_folds(&again, &other, id, &p.access.policy, &revision)
+            .await
+            .is_err());
+        let mut mismatch = p.clone();
+        mismatch.folds[0].summary.push('!');
+        assert!(restart.commit_folds(mismatch).await.is_err());
+        store.retire_from(id, 1).await.unwrap();
+        assert!(restart.commit_folds(p.clone()).await.is_err());
+    }
+    #[tokio::test]
+    async fn view_commit_atomic_restart_after_commit_before_acknowledgement() {
+        use crate::session::{events::Durability, store::BatchEffect};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        let mut proposal = {
+            let (store, service, fabric) = open(&path);
+            let p = seed(&service, &fabric).await;
+            service.detach(&p.access.id).await.unwrap();
+            let write = p.clone().prepare().unwrap();
+            let marker = SessionEvent::ViewFoldsCommitted {
+                reference: write.reference.clone(),
+            };
+            // Stop at the durable boundary. No actor receives this acknowledgement.
+            store
+                .append_batch_with_effect(
+                    &p.access.id,
+                    write.receipt.version,
+                    &[(marker, 1)],
+                    Some(BatchEffect::CommitFolds(write)),
+                    Durability::Barrier,
+                )
+                .await
+                .unwrap();
+            p
+        };
+        let (_, restart, fabric) = open(&path);
+        proposal.access.registry = fabric.fold_registry();
+        let access = &proposal.access;
+        let revision = restart.raw_snapshot(&access.id).await.unwrap().revision;
+        let recovered = read_folds(
+            &fabric,
+            &access.caller,
+            &access.id,
+            &access.policy,
+            &revision,
+        )
+        .await
+        .unwrap();
+        let mut broadcasts = restart.subscribe(&access.id).await.unwrap();
+        let retry = restart.commit_folds(proposal.clone()).await.unwrap();
+        assert_eq!(recovered.receipts, vec![retry]);
+        assert!(broadcasts.try_recv().is_err());
+        assert_eq!(
+            restart.raw_snapshot(&access.id).await.unwrap().revision,
+            revision
+        );
+    }
+
+    #[tokio::test]
+    async fn view_commit_atomic_plugin_revocation_blocks_replay_and_read() {
+        use crate::context::fabric::runtime_task3_tests::{descriptor, registry_for};
+        let dir = tempfile::tempdir().unwrap();
+        let (store, service, base) = open(&dir.path().join("log"));
+        let mut proposal = seed(&service, &base).await;
+        let caller = proposal.access.caller.clone();
+        let id = proposal.access.id.clone();
+        let registry = registry_for(
+            &caller,
+            vec![(
+                "p",
+                descriptor(
+                    "replace",
+                    ContextPhase::Compaction,
+                    ContextCapabilityMode::Replace,
+                ),
+            )],
+        );
+        let fabric = ContextFabric::builder(registry.clone())
+            .policy_store(store)
+            .build();
+        let policy = fabric.policy_for(&caller).await.unwrap();
+        proposal.access = FoldAccess::new(
+            &fabric,
+            &caller,
+            &id,
+            policy.clone(),
+            proposal.access.revision.clone(),
+        )
+        .unwrap();
+        proposal.folds[0].record.owner = Some("p:replace".into());
+        proposal.folds[0].producer_version = "1.0.0".into();
+        service.commit_folds(proposal.clone()).await.unwrap();
+        let revision = service.raw_snapshot(&id).await.unwrap().revision;
+        assert_eq!(
+            registry
+                .write()
+                .await
+                .revoke_context_grants("p", caller.session_id()),
+            1
+        );
+        assert!(service.commit_folds(proposal).await.is_err());
+        assert!(read_folds(&fabric, &caller, &id, &policy, &revision)
+            .await
+            .is_err());
+        let now = fabric.policy_for(&caller).await.unwrap();
+        assert!(read_folds(&fabric, &caller, &id, &now, &revision)
+            .await
+            .unwrap()
+            .folds
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn view_commit_atomic_conflicts_and_revocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        let (store, a, fabric) = open(&path);
+        let p = seed(&a, &fabric).await;
+        let id = &p.access.id;
+        let before = a.raw_snapshot(id).await.unwrap().revision;
+        let mut invalid = p.clone();
+        let mut bad = p.folds[0].clone();
+        bad.record.fold_id = "bad".into();
+        bad.record.from_seq = 3;
+        bad.record.to_seq = 3;
+        invalid.folds.push(bad);
+        invalid.before += 100;
+        invalid.after += 10;
+        assert!(a.commit_folds(invalid).await.is_err());
+        let mut zero = p.clone();
+        zero.after = zero.before;
+        assert!(a.commit_folds(zero).await.is_err());
+        let mut cancelled = p.clone();
+        cancelled.cancel = CancellationToken::new();
+        cancelled.cancel.cancel();
+        assert!(a.commit_folds(cancelled).await.is_err());
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TRIGGER refuse BEFORE INSERT ON session_view_folds BEGIN SELECT RAISE(ABORT,'rollback'); END;").unwrap();
+        assert!(a.commit_folds(p.clone()).await.is_err());
+        db.execute_batch("DROP TRIGGER refuse").unwrap();
+        let after_conflict = a.raw_snapshot(id).await.unwrap().revision;
+        assert_eq!(after_conflict, before);
+        a.emit_event(id, message("correction")).await.unwrap();
+        assert!(a.commit_folds(p.clone()).await.is_err());
+        let fresh = seed(&a, &fabric).await;
+        store
+            .set_context_mode(&fresh.access.caller, ContextMode::Off)
+            .await
+            .unwrap();
+        assert!(a.commit_folds(fresh).await.is_err());
+        let revoked_commits: i64 = db
+            .query_row("SELECT COUNT(*) FROM session_view_folds", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(revoked_commits, 0);
+    }
+}

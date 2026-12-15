@@ -1,81 +1,25 @@
-//! User-driven `/compact` — summarize-and-retire over the session event log.
-//!
-//! # Why this module exists
-//!
-//! `/compact` (and its `/compress` alias, the `session_compact` tool, and the
-//! `session.compact` RPC) used to call `SessionStore::compact(KeepLastN{50})`,
-//! which deletes rows from the **`messages` table**. That table is a read
-//! projection for the Panel (`gateway::session_projector`: "`session_events` is
-//! the single source of truth … the `messages` table is an *eventually
-//! consistent* read projection"), while the agent's prompt is rebuilt every
-//! turn from `session_events` (`SessionService::get_events` →
-//! `harness::agent::prompt::build_prompt`). The two never met: `/compact`
-//! permanently deleted the user's visible scrollback and reduced the next
-//! prompt by exactly zero tokens, while reporting a fabricated
-//! `deleted × 50` token saving.
-//!
-//! This module compacts the thing the prompt is actually built from.
-//!
-//! # How it works (pi `CompactionEntry` / codex replacement-history parity)
-//!
-//! 1. Walk the live event log newest-first, accumulating per-event token
-//!    estimates until `keep_tokens` is filled — a **token** boundary, not a
-//!    message count. Fifty huge tool results still overflow the window; fifty
-//!    one-line turns throw away context for nothing.
-//! 2. Snap the cut so it never orphans a `tool_result` from its `tool_use`, and
-//!    never lands inside an open run's `RunStarted … RunFinished` span.
-//! 3. Summarize the dropped span through the same `ContextCompactor` the
-//!    automatic path uses (LLM, deterministic-truncation fallback), optionally
-//!    steered by the user's own `/compact <instructions>` directive.
-//! 4. **One transaction**: append the summary as a `SystemMessage` plus a
-//!    `CompactionPerformed` checkpoint — finally giving that long-declared,
-//!    never-produced event a producer — and its `FoldRecorded` fold-registry
-//!    entry (Context Fabric spec §3.1a), and **soft-retire** the compacted
-//!    prefix (`Retire::Through`) in the same `SessionService::emit_batch`
-//!    call. The rows survive (the log stays append-only, `/undo` and export
-//!    are unaffected) and the BM25 mirror is deliberately kept, so
-//!    `recall_events` can still surface a detail the summary abstracted away.
-//!
-//! Nothing is deleted, anywhere. The Panel keeps the full scrollback and gains
-//! a visible summary row; the agent's next prompt starts from the summary.
-//!
-//! # One at a time, over a span that is still there
-//!
-//! The sequence runs inside a per-session `CompactionBracket`, and the batch
-//! commits only if the span it summarized is still exactly there: its
-//! `Retire::Through` names how many live rows it read, and the store rolls the
-//! whole batch back when any other count retires. Without the first, two
-//! `/compact`s racing from different surfaces each append a summary the other
-//! never retires; without the second, a `chat.clear` landing during the
-//! summarize await is undone by a summary of the turns it just erased. The
-//! span check lives inside the transaction because `chat.clear` does not go
-//! through the session actor: a re-read followed by a separate batch left a
-//! window between the two in which a clear still landed (FOLLOW-UP F25).
-//!
-//! # Where the summary sits
-//!
-//! The log is append-only, so the summary lands **after** the kept tail rather
-//! than before it. This is deliberate rather than a compromise waiting to be
-//! fixed: the alternative — retiring everything and re-emitting the tail — would
-//! duplicate every kept turn into the `messages` projection, i.e. show the user
-//! their last ten turns twice. The summary therefore carries an explicit framing
-//! line saying what it covers, and rides at the position with the most attention.
+//! Manual compaction replaces a visible, eligible span in L1 only. The log
+//! remains authoritative for raw replay, search and legacy checkpoint recovery.
 
+use super::{
+    commit::{read_folds, FoldProposal, BUILTIN_VERSION},
+    folds::{FoldRecord, FoldStrategy, FoldTrigger, BUILTIN_FOLD_OWNER},
+    view::{manual_span, project, HydratedSnapshot, ViewBudget, ViewFold},
+};
 use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
 use crate::context::budget::pressure::estimate_tokens_smart;
-use crate::context::compact::compactor::{
-    deterministic_truncation, CompactorConfig, ContextCompactor,
-};
+use crate::context::compact::compactor::{CompactorConfig, ContextCompactor};
 use crate::context::compact::event_snap::{snap_out_of_open_run, snap_past_tool_results};
 use crate::context::compact::preserve::SUMMARY_MARKER;
 use crate::context::compact::session_split::event_to_message;
 use crate::context::compact::summary_utils::{
-    cap_summary_lines, clamp_start_to_budget, latest_user_task, MAX_SUMMARY_LINES,
+    cap_summary_lines, cap_transcript_text, latest_user_task, MAX_SUMMARY_LINES,
     SUMMARIZER_INPUT_TOKEN_BUDGET,
 };
+use crate::context::fabric::{AuthenticatedCaller, ContextFabricError, ContextMode, ContextOwner};
 use crate::providers::message::UnifiedMessage;
 use crate::providers::AiProvider;
-use crate::session::events::{Retire, SessionEvent, SessionEventRecord};
+use crate::session::events::SessionEventRecord;
 use crate::session::service::{SessionError, SessionId, SessionService};
 use crate::sync_primitives::{Arc, Mutex};
 
@@ -97,12 +41,8 @@ const MIN_KEEP_TOKENS: usize = 2_000;
 /// instead of silently turning the command into a no-op.
 const MAX_KEEP_TOKENS: usize = 400_000;
 
-/// Framing line under the marker. The log is append-only so this summary sits
-/// *after* the turns it does not cover; saying so plainly costs one line and
-/// removes the only real ambiguity of the tail placement.
-const SUMMARY_FRAMING: &str = "(Compacted at the user's request. This condenses the earlier turns \
-     of this conversation, which are no longer replayed in full. The messages above are the most \
-     recent turns, kept verbatim.)";
+const SUMMARY_FRAMING: &str =
+    "(Earlier turns condensed at the user's request. Historical context only.)";
 
 /// Options for one manual compaction.
 #[derive(Debug, Clone, Default)]
@@ -177,14 +117,13 @@ impl ManualCompactOutcome {
 /// `set_global_session_event_store` handles this module already depends on.
 pub struct ManualCompactWiring {
     /// The main provider for the side-channel summarization call — the floor
-    /// a failing cheap tier falls back to. `None` degrades to deterministic
-    /// truncation — still a real compaction, just a blunt summary.
+    /// a failing cheap tier falls back to. `None` leaves only plugin summaries.
     pub summarizer: Option<Arc<dyn AiProvider>>,
     /// The cheap-tier summarizer (`[context_budget] summary_model` / the
     /// preset's aux model), tried first. Carried beside `summarizer` rather
     /// than instead of it so a cheap model the endpoint does not serve falls
     /// back to the main model exactly as the automatic path does, instead of
-    /// degrading every `/compact` to truncation.
+    /// skipping a request the main provider could serve.
     pub cheap_summarizer: Option<Arc<dyn AiProvider>>,
     /// Operator default for the verbatim tail budget
     /// (`[context_budget] manual_compact_keep_tokens`).
@@ -200,20 +139,12 @@ pub struct ManualCompactWiring {
 /// `IndistinguishableDefault`, derived across both readers: one substitutes a
 /// compiled constant ([`manual_keep_tokens`] → [`DEFAULT_KEEP_TOKENS`]) and the
 /// other returns no compactor ([`manual_compactor`]), so `compact_session`
-/// sizes its input with [`SUMMARIZER_INPUT_TOKEN_BUDGET`] and degrades
-/// `/compact` to deterministic truncation — "still a real
-/// compaction, just a blunt summary", as this module's own doc puts it.
-///
-/// Every one of those is a legal-looking answer. An operator who set
-/// `[context_budget] manual_compact_keep_tokens` gets the compiled number
-/// instead, a user who ran `/compact` gets a truncation where a summary was
-/// promised, and nothing on any surface distinguishes that from a deployment
-/// that was configured exactly this way.
+/// uses the default input budget and depends on a plugin for any summary.
 static MANUAL_WIRING: CapabilitySlot<ManualCompactWiring> = CapabilitySlot::new(
     "context/manual-compact-wiring",
     MissingSemantics::IndistinguishableDefault {
         reads_as: "the compiled DEFAULT_KEEP_TOKENS and SUMMARIZER_INPUT_TOKEN_BUDGET, \
-                   and no summarizer -- /compact truncates instead of summarising",
+                   and no native summarizer -- /compact requires a plugin",
     },
 );
 
@@ -232,9 +163,7 @@ pub fn install_manual_compaction(wiring: ManualCompactWiring) {
 /// Record that boot reached this slot and had nothing to install.
 ///
 /// Boot installs this from inside `initialize_orchestrator`, which is gated on
-/// a default provider plus a session service. Absent, every `/compact` surface
-/// truncates instead of summarising and reports success. `because` is quoted
-/// verbatim to an operator.
+/// a default provider plus a session service. `because` is quoted to an operator.
 pub fn decline_manual_compaction(because: &'static str) {
     MANUAL_WIRING.decline(because);
 }
@@ -286,18 +215,8 @@ static IN_FLIGHT: Mutex<std::collections::BTreeSet<String>> =
 /// RAII claim on one session's manual compaction, released on drop — including
 /// on every early return and `?` propagation in [`compact_session`].
 ///
-/// Nothing else serializes this operation. Of the surfaces that reach
-/// `/compact`, only the two that run inside a lane-admitted run (the Panel slash
-/// fast path and the model's own `session_compact` call) are serialized against
-/// each other by the session's busy queue; the `session.compact` RPC — TUI
-/// `/compress`, `aleph session compact`, any WS client — rides the Mutate lane,
-/// which is a concurrency *semaphore*, not a per-session mutex.
-///
-/// Two overlapping compactions are not merely wasteful. Both read the same
-/// un-retired log, both pay the summarizer, and both append their summary
-/// *above* the other's `Retire::Through` boundary — so neither retires the
-/// other's, and every future prompt of that session carries two near-identical
-/// `[Context Summary]` blocks until some later compaction sweeps them up.
+/// Avoid duplicate model calls across overlapping entry points. The SQLite
+/// transaction independently serializes version checks and durable writes.
 struct CompactionBracket {
     key: String,
 }
@@ -327,17 +246,7 @@ impl Drop for CompactionBracket {
 // The compaction itself
 // ---------------------------------------------------------------------------
 
-/// Compact `session_id`'s live conversation: summarize everything older than
-/// the verbatim tail, record the summary and its checkpoint, and retire the
-/// compacted prefix.
-///
-/// `summarizer` is optional so a deployment with no provider wired still gets a
-/// real (deterministic) compaction instead of a silent failure.
-///
-/// All-or-nothing: the summary, its checkpoint and the retire are one store
-/// transaction, so a crash leaves either the old log or the compacted one —
-/// never a summary of a prefix that is still live, nor a retired prefix with
-/// no record of what it said.
+/// A missing fabric or unavailable summary leaves the previous view intact.
 pub async fn compact_session(
     service: &dyn SessionService,
     summarizer: Option<&ContextCompactor>,
@@ -360,8 +269,6 @@ pub async fn compact_session_with_fabric(
     session_id: &SessionId,
     opts: &ManualCompactOptions,
 ) -> anyhow::Result<ManualCompactOutcome> {
-    // Claim the session before the log is read: a snapshot taken outside the
-    // bracket can already describe a log another compaction is about to retire.
     let Some(_bracket) = CompactionBracket::try_acquire(session_id) else {
         // Every other skip reports the live log it left alone. This is the one
         // that never took a snapshot to count, so it reads the log once rather
@@ -373,7 +280,40 @@ pub async fn compact_session_with_fabric(
         ));
     };
 
-    let events = service.get_events(session_id, None, None).await?;
+    let live_count = service.get_events(session_id, None, None).await?.len();
+    let skip = |reason: &str| ManualCompactOutcome::skipped(live_count, reason);
+    let Some(fabric) = fabric else {
+        return Ok(skip("context fabric unavailable"));
+    };
+    let caller = AuthenticatedCaller::from_host_boundary(session_id.to_key_string())?;
+    let policy = fabric.policy_for(&caller).await?;
+    if policy.mode == ContextMode::Off {
+        return Ok(skip("context mode is off"));
+    }
+    let revision = crate::session::raw_view::authorized_snapshot(service, &caller, session_id)
+        .await?
+        .revision;
+    let prior = read_folds(fabric, &caller, session_id, &policy, &revision).await?;
+    let store = fabric.session_store().ok_or_else(super::commit::rejected)?;
+    let raw =
+        HydratedSnapshot::hydrate(store.as_ref(), &caller, session_id, &revision, &prior.folds)
+            .await?;
+    let live = service.get_events(session_id, None, None).await?;
+    if service.raw_snapshot(session_id).await?.revision != revision {
+        return Ok(skip("conversation changed while preparing summary"));
+    }
+    let budget = ViewBudget {
+        available: u64::MAX,
+        pinned: Default::default(),
+        live_events: &live,
+        cost: &|rows| {
+            rows.iter()
+                .filter_map(|r| event_to_message(&r.event))
+                .map(|m| estimate_tokens_smart(&cap_transcript_text(&m.transcript_text())) as u64)
+                .sum()
+        },
+    };
+    let events = project(&raw, &prior.folds, &budget)?.rows;
     let keep_tokens = opts
         .keep_tokens
         .unwrap_or_else(manual_keep_tokens)
@@ -386,9 +326,22 @@ pub async fn compact_session_with_fabric(
         ));
     };
 
-    // Only conversational events carry summarizable content; lifecycle markers
-    // ride along in the retired span but contribute nothing to the summary.
-    let dropped: Vec<UnifiedMessage> = events[..cut]
+    let input_budget = summarizer.map_or(SUMMARIZER_INPUT_TOKEN_BUDGET, |c| {
+        c.summarizer_input_budget()
+    });
+    let Some(span) = manual_span(
+        &raw,
+        &prior.folds,
+        &budget,
+        events[cut - 1].seq,
+        input_budget as u64,
+    )?
+    else {
+        return Ok(skip("no eligible original history"));
+    };
+    let start = events.partition_point(|r| r.seq < span.0);
+    let end = events.partition_point(|r| r.seq <= span.1);
+    let dropped: Vec<UnifiedMessage> = events[start..end]
         .iter()
         .filter_map(|r| event_to_message(&r.event))
         .collect();
@@ -399,23 +352,11 @@ pub async fn compact_session_with_fabric(
         ));
     }
 
-    // What the compacted span was actually costing the prompt each turn —
-    // measured on the real message bodies, not on the capped summarizer input.
+    // Estimate the visible transcript only. Hidden reasoning is not L1 input.
     let tokens_before: usize = dropped
         .iter()
-        .map(|m| estimate_tokens_smart(&m.text_content()))
+        .map(|m| estimate_tokens_smart(&m.transcript_text()))
         .sum();
-
-    // Bound the summarizer's own input: keep the NEWEST budget-worth so a huge
-    // history cannot overflow the (possibly flash-tier) summarizer's window.
-    // The budget comes from the compactor when one is wired — it was derived
-    // from the summarizer model's own window at startup — and falls back to
-    // the historical constant for a summarizer-less (deterministic-only) run.
-    let input_budget = summarizer.map_or(SUMMARIZER_INPUT_TOKEN_BUDGET, |c| {
-        c.summarizer_input_budget()
-    });
-    let elided = clamp_start_to_budget(&dropped, input_budget);
-    let summarizer_input = &dropped[elided..];
 
     // Anchor on the live task from the KEPT tail, exactly like every other
     // drain site. The user's explicit directive outranks it inside the prompt.
@@ -430,37 +371,23 @@ pub async fn compact_session_with_fabric(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    let (body, owner) = if let Some(fabric) = fabric {
-        let caller = crate::context::fabric::AuthenticatedCaller::from_host_boundary(
-            session_id.to_key_string(),
-        )?;
-        fabric
-            .summarize_slice(
-                summarizer_input,
-                focus.as_deref(),
-                instructions,
-                summarizer,
-                &caller,
-                None,
-            )
-            .await?
-    } else {
-        let body = match summarizer {
-            Some(compactor) => {
-                compactor
-                    .summarize_slice(summarizer_input, focus.as_deref(), instructions)
-                    .await?
-            }
-            None => deterministic_truncation(summarizer_input),
-        };
-        (body, crate::context::fabric::ContextOwner::Builtin)
+    fabric.revalidate_policy(&caller, &policy).await?;
+    let (body, owner) = match fabric
+        .summarize_slice(
+            &dropped,
+            focus.as_deref(),
+            instructions,
+            summarizer,
+            &caller,
+            None,
+        )
+        .await
+    {
+        Ok(result) => result,
+        Err(ContextFabricError::NoSummary) => return Ok(skip("no usable summary")),
+        Err(e) => return Err(e.into()),
     };
     let body = cap_summary_lines(body, MAX_SUMMARY_LINES);
-    let body = if elided > 0 {
-        format!("[{elided} earlier events elided from this summary]\n{body}")
-    } else {
-        body
-    };
     if body.trim().is_empty() {
         return Ok(ManualCompactOutcome::skipped(
             events.len(),
@@ -469,13 +396,7 @@ pub async fn compact_session_with_fabric(
     }
 
     let summary_content = format!("{SUMMARY_MARKER}\n{SUMMARY_FRAMING}\n\n{body}");
-    let tokens_after = estimate_tokens_smart(&summary_content);
-    // A "summary" that is not smaller than what it replaces is pure loss: the
-    // structure goes, the token cost stays. Reachable in practice on the
-    // deterministic fallback, whose first-line-per-message rendering barely
-    // shrinks a span of single-line turns. Refusing here is what makes
-    // `tokens_saved() > 0` an invariant of every successful compaction, so the
-    // number reported to the user is never zero-or-negative dressed up as a win.
+    let tokens_after = estimate_tokens_smart(&format!("[Historical summary]\n{summary_content}"));
     if tokens_after >= tokens_before {
         return Ok(ManualCompactOutcome::skipped(
             events.len(),
@@ -483,124 +404,74 @@ pub async fn compact_session_with_fabric(
         ));
     }
 
-    let cut_seq = events[cut - 1].seq;
-    let from_seq = events[0].seq;
-
-    // The summarize above is a network call measured in seconds, and the bracket
-    // only excludes another compaction — `chat.clear` and `chat.rewind` retire
-    // live rows the whole time it runs. They go through `retire_from`, which
-    // deletes the BM25 mirror precisely so erased turns can never be recalled;
-    // appending a summary *of* that span now would hand the model the very turns
-    // the user just erased, at the head of every future prompt. So the batch
-    // below names how many live rows it summarized (`events[..cut]` is every
-    // live row at or below `cut_seq`: `events` is the whole live log in seq
-    // order), and the store commits only if exactly that many retire. Growth
-    // past the cut is expected and fine — the run that asked for the
-    // compaction keeps appending while the summary is being written.
-    let summary_turn = uuid::Uuid::new_v4();
-    // One instant for both payloads: the batch is one moment, and two
-    // `now_ms()` calls can straddle a millisecond.
-    let at = crate::session::events::now_ms();
-    let batch = vec![
-        SessionEvent::SystemMessage {
-            turn_id: summary_turn,
-            content: summary_content,
-            at,
-        },
-        SessionEvent::CompactionPerformed {
-            from_seq,
-            to_seq: cut_seq,
-            // The summary's turn_id: the one reference known BEFORE the batch
-            // commits (its seq is allocated by the actor inside the commit).
-            summary_ref: summary_turn.to_string(),
-            at,
-        },
-        // The fold-registry record, in the SAME batch as its checkpoint —
-        // both land or neither does (Context Fabric spec §3.1a, FL §2.14).
-        // Host-selected producer, committed atomically with this fold.
-        // A fallback is Core-owned; legacy None continues to mean builtin.
-        SessionEvent::FoldRecorded {
-            fold_id: crate::context::compact::folds::derive_fold_id(
-                &session_id.to_key_string(),
-                from_seq,
-            ),
-            from_seq,
-            to_seq: cut_seq,
-            summary_ref: summary_turn.to_string(),
-            strategy: crate::context::compact::folds::FoldStrategy::Manual
-                .as_str()
-                .to_string(),
-            trigger: crate::context::compact::folds::FoldTrigger::ManualCommand
-                .as_str()
-                .to_string(),
+    fabric.revalidate_policy(&caller, &policy).await?;
+    let (owner, producer_version) = match owner {
+        ContextOwner::Plugin(key) => {
+            let registry = fabric.fold_registry();
+            let guard = registry.read().await;
+            let version = guard
+                .resolve_context(&key)
+                .ok_or_else(super::commit::rejected)?
+                .descriptor
+                .implementation_version
+                .clone();
+            (key, version)
+        }
+        ContextOwner::Builtin | ContextOwner::BuiltinFallback { .. }
+            if policy.mode == ContextMode::BuiltinAllowed =>
+        {
+            (BUILTIN_FOLD_OWNER.to_owned(), BUILTIN_VERSION.to_owned())
+        }
+        _ => return Ok(skip("no authorized summary producer")),
+    };
+    let fold_id = uuid::Uuid::new_v4().to_string();
+    let fold = ViewFold {
+        record: FoldRecord {
+            summary_ref: fold_id.clone(),
+            fold_id,
+            from_seq: span.0,
+            to_seq: span.1,
+            strategy: FoldStrategy::Manual,
+            trigger: FoldTrigger::ManualCommand,
             folded_tokens: tokens_before as u64,
             summary_tokens: tokens_after as u64,
-            owner: Some(match &owner {
-                crate::context::fabric::ContextOwner::Plugin(key) => key.clone(),
-                _ => crate::context::compact::folds::BUILTIN_FOLD_OWNER.to_string(),
-            }),
-            at,
+            owner: Some(owner),
+            at: crate::session::events::now_ms(),
         },
-    ];
-    // Summary, checkpoint and retire commit together or not at all (§4.1).
-    let retire = Retire::Through {
-        through: cut_seq,
-        live: cut,
+        branch: revision.branch.clone(),
+        producer_version,
+        source_digest: raw.source_digest(span)?,
+        children: vec![],
+        summary: summary_content,
     };
-    match service.emit_batch(session_id, batch, Some(retire)).await {
+    let proposal = FoldProposal::new(
+        fabric,
+        &caller,
+        session_id,
+        policy,
+        revision,
+        uuid::Uuid::new_v4().to_string(),
+        vec![fold],
+        budget.pinned,
+        tokio_util::sync::CancellationToken::new(),
+    )?;
+    match service.commit_folds(proposal).await {
         Ok(_) => {}
-        // Not a failure: the conversation moved under the summary, and the
-        // store rolled the batch back so nothing about it landed.
-        Err(SessionError::RetireSpanChanged { expected, found }) => {
-            tracing::info!(
-                ?session_id,
-                expected,
-                found,
-                "manual compaction: the summarized span changed before commit; skipped",
-            );
-            let live = service.get_events(session_id, None, None).await?;
-            return Ok(ManualCompactOutcome::skipped(
-                live.len(),
-                "the conversation changed while the summary was being written",
-            ));
+        Err(SessionError::Other(_)) => {
+            return Ok(skip(
+                "conversation or authorization changed while the summary was generated",
+            ))
         }
-        Err(e) => {
-            // Nothing landed: no stray `[Context Summary]` for a reader of the
-            // log to mistake for a compaction that happened.
-            tracing::warn!(
-                ?session_id,
-                error = %e,
-                "manual compaction: transaction did not commit; context unchanged",
-            );
-            return Err(anyhow::Error::from(e));
-        }
+        Err(error) => return Err(error.into()),
     }
-    // Notify only after the event-store transaction committed; observers are
-    // disposable and cannot turn a successful commit into a failed operation.
-    if let Some(fabric) = fabric {
-        if let Ok(caller) = crate::context::fabric::AuthenticatedCaller::from_host_boundary(
-            session_id.to_key_string(),
-        ) {
-            fabric
-                .notify_lifecycle(
-                    crate::context::fabric::ContextLifecycleEvent::FoldRecorded,
-                    &caller,
-                    None,
-                )
-                .await;
-        }
-    }
-    // Tell the prompt-cache watchdog this break was deliberate.
-    //
-    // Retiring the prefix guarantees the next turns are cache-cold — that is
-    // the entire point of the operation. Without this the watchdog counts them
-    // as evidence and warns "the stable prefix may have changed" about a
-    // change the user just asked for. That is the same false-positive class
-    // the armed gate and per-prefix keying were introduced to eliminate, and an
-    // alarm that cries wolf after every `/compact` is one operators learn to
-    // ignore — it is the only early signal this domain has. Scoped to THIS
-    // conversation, never the process-wide reset: only this session's prefix was
-    // retired, so silencing the agent's other sessions would hide a real break.
+    fabric
+        .notify_lifecycle(
+            crate::context::fabric::ContextLifecycleEvent::FoldRecorded,
+            &caller,
+            None,
+        )
+        .await;
+    let cut = end - start;
     crate::thinker::prompt_builder::cache_monitor::global_cache_monitor().notify_compaction(Some(
         &crate::thinker::prompt_builder::cache_monitor::cache_scope(
             session_id.agent_id(),
@@ -614,7 +485,7 @@ pub async fn compact_session_with_fabric(
         tokens_before,
         tokens_after,
         instructed = instructions.is_some(),
-        "manual compaction: summarized and retired the conversation prefix",
+        "manual compaction: committed a versioned history fold",
     );
 
     Ok(ManualCompactOutcome {
@@ -689,11 +560,13 @@ fn task_focus(tail: &[UnifiedMessage]) -> Option<String> {
 mod tests {
     use super::*;
     use crate::session::events::{
-        batch_durability, now_ms, EventSeq, MessageContent, RunOutcome, ToolOutput,
+        now_ms, EventSeq, MessageContent, RunOutcome, SessionEvent, ToolOutput,
     };
-    use crate::session::store::test_support::CountingStore;
     use crate::session::store::SessionEventStore;
-    use std::sync::atomic::Ordering;
+    use crate::session::{
+        in_process::InProcessActorSessionService,
+        store::{migrate_add_session_events, SqliteEventStore},
+    };
 
     fn rec(seq: EventSeq, event: SessionEvent) -> SessionEventRecord {
         SessionEventRecord {
@@ -1081,99 +954,17 @@ mod tests {
     // End-to-end: the wire this whole module exists to connect
     // -----------------------------------------------------------------------
 
-    /// A `SessionService` backed by a real `SqliteEventStore`, so `get_events`
-    /// observes retirement exactly as production does. The old `/compact`
-    /// looked correct against a mock precisely because nothing checked that the
-    /// thing the prompt reads had actually changed.
-    ///
-    /// The store is a [`CountingStore`] so a test can assert "one transaction"
-    /// as a number; `emit_batch` allocates seqs the way the actor does (one
-    /// contiguous block per batch) and hands the whole batch to ONE
-    /// `append_batch`.
-    struct StoreBackedService {
-        store: std::sync::Arc<CountingStore>,
-        next_seq: tokio::sync::Mutex<EventSeq>,
-    }
-
-    #[async_trait::async_trait]
-    impl SessionService for StoreBackedService {
-        async fn attach(
-            &self,
-            id: SessionId,
-        ) -> Result<crate::session::service::SessionHandle, crate::session::service::SessionError>
-        {
-            Ok(crate::session::service::SessionHandle { id, head_seq: 0 })
-        }
-        async fn get_events(
-            &self,
-            id: &SessionId,
-            from: Option<EventSeq>,
-            to: Option<EventSeq>,
-        ) -> Result<Vec<SessionEventRecord>, crate::session::service::SessionError> {
-            self.store.load_events_range(id, from, to).await
-        }
-        async fn emit_event(
-            &self,
-            id: &SessionId,
-            event: SessionEvent,
-        ) -> Result<EventSeq, crate::session::service::SessionError> {
-            let seqs = self.emit_batch(id, vec![event], None).await?;
-            seqs.first().copied().ok_or_else(|| {
-                crate::session::service::SessionError::Other(
-                    "emit_batch: one event in, no seq out".into(),
-                )
-            })
-        }
-        async fn emit_batch(
-            &self,
-            id: &SessionId,
-            events: Vec<SessionEvent>,
-            retire: Option<Retire>,
-        ) -> Result<Vec<EventSeq>, crate::session::service::SessionError> {
-            let mut guard = self.next_seq.lock().await;
-            let first = *guard;
-            *guard += events.len() as EventSeq;
-            let at = now_ms();
-            let pairs: Vec<(SessionEvent, i64)> = events.into_iter().map(|e| (e, at)).collect();
-            let durability = batch_durability(pairs.iter().map(|(e, _)| e));
-            self.store
-                .append_batch(id, first, &pairs, retire, durability)
-                .await?;
-            Ok((0..pairs.len() as EventSeq).map(|i| first + i).collect())
-        }
-        async fn subscribe(
-            &self,
-            _id: &SessionId,
-        ) -> Result<
-            tokio::sync::broadcast::Receiver<SessionEventRecord>,
-            crate::session::service::SessionError,
-        > {
-            let (_tx, rx) = tokio::sync::broadcast::channel(1);
-            Ok(rx)
-        }
-        async fn wake(
-            &self,
-            id: &SessionId,
-        ) -> Result<crate::session::service::SessionHandle, crate::session::service::SessionError>
-        {
-            self.attach(id.clone()).await
-        }
-        async fn detach(
-            &self,
-            _id: &SessionId,
-        ) -> Result<(), crate::session::service::SessionError> {
-            Ok(())
-        }
-    }
-
     async fn seeded_session(
         turns: usize,
-    ) -> (StoreBackedService, std::sync::Arc<CountingStore>, SessionId) {
-        let store = CountingStore::in_memory();
-        let service = StoreBackedService {
-            store: std::sync::Arc::clone(&store),
-            next_seq: tokio::sync::Mutex::new(1),
-        };
+    ) -> (
+        InProcessActorSessionService,
+        std::sync::Arc<SqliteEventStore>,
+        SessionId,
+    ) {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        migrate_add_session_events(&conn).unwrap();
+        let store = std::sync::Arc::new(SqliteEventStore::new(conn));
+        let service = InProcessActorSessionService::new(store.clone());
         let sid: SessionId = crate::routing::session_key::SessionKey::ephemeral("manual-compact");
         for i in 0..turns {
             service
@@ -1195,318 +986,171 @@ mod tests {
         (service, store, sid)
     }
 
+    fn test_fabric(
+        store: &std::sync::Arc<SqliteEventStore>,
+    ) -> crate::context::fabric::ContextFabric {
+        crate::context::fabric::ContextFabric::builder(std::sync::Arc::new(
+            tokio::sync::RwLock::new(crate::extension::registry::PluginRegistry::new()),
+        ))
+        .policy_store(store.clone())
+        .build()
+    }
+    fn ready_compactor(body: String) -> ContextCompactor {
+        let parked = std::sync::Arc::new(ParkingSummarizer {
+            body,
+            ..ParkingSummarizer::new()
+        });
+        parked.release.notify_one();
+        parked_compactor(&parked)
+    }
     #[tokio::test]
-    async fn compaction_actually_shrinks_what_the_prompt_is_rebuilt_from() {
-        // THE regression test for this whole module: the old `/compact` deleted
-        // rows from the `messages` read projection while the prompt was rebuilt
-        // from `session_events`, so it freed nothing. Assert against
-        // `get_events` — the exact call `harness::agent::think` makes.
-        let (service, _store, sid) = seeded_session(40).await;
+    async fn manual_compact_is_one_store_transaction() {
+        let (service, store, sid) = seeded_session(40).await;
+        let fabric = test_fabric(&store);
         let before = service.get_events(&sid, None, None).await.unwrap();
-        assert_eq!(before.len(), 80);
-
-        // No summarizer wired: the deterministic fallback still produces a real
-        // compaction, which is the floor this feature must never drop below.
-        let outcome = compact_session(
+        let compactor = ready_compactor("migration summary".into());
+        let outcome = compact_session_with_fabric(
             &service,
-            None,
+            Some(&compactor),
+            Some(&fabric),
             &sid,
-            &ManualCompactOptions {
-                instructions: None,
-                keep_tokens: Some(MIN_KEEP_TOKENS),
-            },
+            &tail_budget_opts(),
         )
         .await
         .unwrap();
         assert!(outcome.compacted, "{:?}", outcome.skipped_reason);
         assert!(outcome.tokens_saved() > 0);
-
         let after = service.get_events(&sid, None, None).await.unwrap();
-        assert!(
-            after.len() < before.len(),
-            "the live event log must shrink: {} -> {}",
-            before.len(),
-            after.len()
+        assert_eq!(after.len(), before.len() + 1);
+        assert_eq!(
+            serde_json::to_value(&before).unwrap(),
+            serde_json::to_value(&after[..before.len()]).unwrap()
         );
-        // The summary and its checkpoint survive (they were appended after the
-        // retired prefix), and the checkpoint names the summary by its
-        // `turn_id` — the one reference known before the batch commits.
-        let (summary_seq, summary_turn) = after
-            .iter()
-            .find_map(|r| match &r.event {
-                SessionEvent::SystemMessage {
-                    turn_id, content, ..
-                } if content.starts_with(SUMMARY_MARKER) => Some((r.seq, *turn_id)),
-                _ => None,
-            })
-            .expect("the summary must be live after compaction");
-        let checkpoint = after
-            .iter()
-            .find_map(|r| match &r.event {
-                SessionEvent::CompactionPerformed {
-                    to_seq,
-                    summary_ref,
-                    ..
-                } => Some((*to_seq, summary_ref.clone())),
-                _ => None,
-            })
-            .expect("CompactionPerformed must be emitted — it had no producer before this module");
-        assert_eq!(checkpoint.1, summary_turn.to_string());
-        assert!(
-            after.iter().all(|r| r.seq > checkpoint.0
-                || r.seq == summary_seq
-                || matches!(r.event, SessionEvent::CompactionPerformed { .. })),
-            "nothing at or below the checkpoint boundary may still be live"
-        );
+        assert_eq!(live_fold_markers(&after), 1);
+        let caller = AuthenticatedCaller::from_host_boundary(sid.to_key_string()).unwrap();
+        let policy = fabric.policy_for(&caller).await.unwrap();
+        let revision = service.raw_snapshot(&sid).await.unwrap().revision;
+        assert_eq!(revision.generation, 0);
+        let prior = read_folds(&fabric, &caller, &sid, &policy, &revision)
+            .await
+            .unwrap();
+        assert_eq!(prior.receipts.len(), 1);
+        assert_eq!(prior.folds.len(), 1);
+        assert_eq!(prior.receipts[0].saved, outcome.tokens_saved() as u64);
+        let raw = HydratedSnapshot::hydrate(store.as_ref(), &caller, &sid, &revision, &prior.folds)
+            .await
+            .unwrap();
+        let projected = project(
+            &raw,
+            &prior.folds,
+            &ViewBudget {
+                available: u64::MAX,
+                pinned: Default::default(),
+                live_events: &after,
+                cost: &|_| 0,
+            },
+        )
+        .unwrap();
+        assert!(projected.rows.len() < before.len());
+        assert_eq!(projected.rows[0].seq, 1);
+        assert_eq!(projected.rows.last().unwrap().seq, 80);
+        assert!(!store
+            .search_events(&sid, "migration", 20)
+            .await
+            .unwrap()
+            .is_empty());
     }
-
-    /// §4.1: summary, checkpoint and retire are ONE `append_batch`. Counted on
-    /// the store, not inferred from the log: a two-step implementation leaves
-    /// the same log behind when nothing crashes, so only the number of write
-    /// entry points can tell the two apart.
     #[tokio::test]
-    async fn manual_compact_is_one_store_transaction() {
+    async fn unavailable_or_disabled_summary_never_retires_history() {
         let (service, store, sid) = seeded_session(40).await;
-        let before = store.append_batches.load(Ordering::SeqCst);
-        // The same tail budget as the regression test above: at the 20k
-        // default the 40-turn fixture already fits and nothing is written.
-        let out = compact_session(
-            &service,
-            None,
-            &sid,
-            &ManualCompactOptions {
-                instructions: None,
-                keep_tokens: Some(MIN_KEEP_TOKENS),
-            },
-        )
-        .await
-        .unwrap();
-        assert!(out.compacted, "{:?}", out.skipped_reason);
+        let fabric = test_fabric(&store);
+        let before = service.get_events(&sid, None, None).await.unwrap();
+        for f in [None, Some(&fabric)] {
+            assert!(
+                !compact_session_with_fabric(&service, None, f, &sid, &tail_budget_opts())
+                    .await
+                    .unwrap()
+                    .compacted
+            );
+        }
+        let caller = AuthenticatedCaller::from_host_boundary(sid.to_key_string()).unwrap();
+        for mode in [ContextMode::PluginOnly, ContextMode::Off] {
+            store.set_context_mode(&caller, mode).await.unwrap();
+            assert!(
+                !compact_session_with_fabric(
+                    &service,
+                    None,
+                    Some(&fabric),
+                    &sid,
+                    &tail_budget_opts()
+                )
+                .await
+                .unwrap()
+                .compacted
+            );
+        }
         assert_eq!(
-            store.append_batches.load(Ordering::SeqCst) - before,
-            1,
-            "summary + checkpoint + retire = ONE append_batch"
-        );
-        assert_eq!(
-            store.retire_froms.load(Ordering::SeqCst),
-            0,
-            "no second step: the only other write entry point was never called"
-        );
-        let after = service.get_events(&sid, None, None).await.unwrap();
-        let summary = after
-            .iter()
-            .find(|r| {
-                matches!(&r.event, SessionEvent::SystemMessage { content, .. }
-                    if content.starts_with(SUMMARY_MARKER))
-            })
-            .expect("summary live");
-        let ckpt = after
-            .iter()
-            .find(|r| matches!(r.event, SessionEvent::CompactionPerformed { .. }))
-            .expect("checkpoint live");
-        assert_eq!(ckpt.seq, summary.seq + 1, "same batch ⇒ adjacent seqs");
-        let (
-            SessionEvent::SystemMessage { turn_id, .. },
-            SessionEvent::CompactionPerformed {
-                summary_ref,
-                to_seq,
-                ..
-            },
-        ) = (&summary.event, &ckpt.event)
-        else {
-            unreachable!()
-        };
-        assert_eq!(
-            summary_ref,
-            &turn_id.to_string(),
-            "summary_ref names the summary by turn_id (known before the batch commits)"
-        );
-        assert!(
-            after.iter().all(|r| r.seq > *to_seq),
-            "prefix retired in the same step"
-        );
-        // Fixture consistency, not a production pin: the `created_at_ms` here
-        // is the TEST DOUBLE's one-stamp-per-batch (`StoreBackedService::
-        // emit_batch`), standing in for the actor's (`session::actor::
-        // handle_emit_batch`, pinned by T2's actor tests). What it guards on
-        // this side is that a reader must never order inside a batch by time —
-        // seq is the order.
-        assert_eq!(
-            summary.created_at_ms, ckpt.created_at_ms,
-            "the double stamps one created_at_ms per batch; seq is the order inside it"
+            serde_json::to_value(before).unwrap(),
+            serde_json::to_value(service.get_events(&sid, None, None).await.unwrap()).unwrap()
         );
     }
-
-    /// Context Fabric spec §3.1a: every manual compaction leaves a
-    /// `FoldRecorded` in the SAME batch as its `CompactionPerformed`, and the
-    /// registry view lists exactly one fold carrying the compaction's real
-    /// token accounting — an effect assertion over the log, not a call count.
     #[tokio::test]
-    async fn manual_compact_records_a_fold_in_the_same_batch_as_the_checkpoint() {
-        let (service, _store, sid) = seeded_session(40).await;
-        let outcome = compact_session(
-            &service,
-            None,
-            &sid,
-            &ManualCompactOptions {
-                instructions: None,
-                keep_tokens: Some(MIN_KEEP_TOKENS),
-            },
-        )
-        .await
-        .unwrap();
-        assert!(outcome.compacted, "{:?}", outcome.skipped_reason);
-
-        let after = service.get_events(&sid, None, None).await.unwrap();
-        let ckpt = after
-            .iter()
-            .find(|r| matches!(r.event, SessionEvent::CompactionPerformed { .. }))
-            .expect("checkpoint live");
-        let fold_ev = after
-            .iter()
-            .find(|r| matches!(r.event, SessionEvent::FoldRecorded { .. }))
-            .expect("the fold record must be live in the same log");
-        assert_eq!(
-            fold_ev.seq,
-            ckpt.seq + 1,
-            "same batch ⇒ the fold record lands adjacent to its checkpoint"
-        );
-        let (
-            SessionEvent::CompactionPerformed {
-                from_seq,
-                to_seq,
-                summary_ref,
-                ..
-            },
-            SessionEvent::FoldRecorded {
-                from_seq: f_from,
-                to_seq: f_to,
-                summary_ref: f_ref,
-                folded_tokens,
-                summary_tokens,
-                owner,
-                ..
-            },
-        ) = (&ckpt.event, &fold_ev.event)
-        else {
-            unreachable!()
-        };
-        assert_eq!(
-            (f_from, f_to, f_ref),
-            (from_seq, to_seq, summary_ref),
-            "the fold annotates the checkpoint's exact span and summary"
-        );
-        assert_eq!(*folded_tokens, outcome.tokens_before as u64);
-        let content = after
-            .iter()
-            .find_map(|row| match &row.event {
-                SessionEvent::SystemMessage {
-                    turn_id, content, ..
-                } if &turn_id.to_string() == summary_ref => Some(content),
-                _ => None,
-            })
-            .expect("summary_ref must resolve to the persisted summary");
-        assert_eq!(*summary_tokens, outcome.tokens_after as u64);
-        assert_eq!(outcome.tokens_after, estimate_tokens_smart(content));
-        assert_eq!(
-            content.strip_prefix(&format!("{SUMMARY_MARKER}\n{SUMMARY_FRAMING}\n\n")),
-            Some(outcome.summary.as_str())
-        );
-        assert_eq!(
-            owner.as_deref(),
-            Some(crate::context::compact::folds::BUILTIN_FOLD_OWNER),
-            "Core manual compaction records its builtin recovery owner"
-        );
-
-        // The registry view over this session lists ONE fold (recorded wins
-        // over the legacy derivation for the same span) with Manual provenance.
-        let events: Vec<SessionEvent> = after.iter().map(|r| r.event.clone()).collect();
-        let folds = crate::context::compact::folds::list_folds(&sid.to_key_string(), &events);
-        assert_eq!(folds.len(), 1, "one compaction, one fold: {folds:?}");
-        assert_eq!(
-            folds[0].strategy,
-            crate::context::compact::folds::FoldStrategy::Manual
-        );
-        assert_eq!(folds[0].folded_tokens, outcome.tokens_before as u64);
-    }
-
-    #[tokio::test]
-    async fn compacted_turns_stay_searchable() {
-        // The "not a net loss" contract: unlike `chat.clear`, compaction keeps
-        // the BM25 mirror so `recall_events` can still surface a detail the
-        // summary abstracted away. If this ever flips, the claim in the tool
-        // description becomes false.
+    async fn failed_and_cancelled_manual_summary_leave_the_originals_intact() {
+        use crate::providers::{MockError, MockProvider};
         let (service, store, sid) = seeded_session(40).await;
-        compact_session(
-            &service,
-            None,
-            &sid,
-            &ManualCompactOptions {
-                instructions: None,
-                keep_tokens: Some(MIN_KEEP_TOKENS),
-            },
-        )
-        .await
-        .unwrap();
-
-        let hits = store.search_events(&sid, "migration", 20).await.unwrap();
-        assert!(
-            !hits.is_empty(),
-            "compacted turns must remain recallable via the event index"
+        let fabric = test_fabric(&store);
+        let opts = tail_budget_opts();
+        let before = service.get_events(&sid, None, None).await.unwrap();
+        let failed = ContextCompactor::new(
+            Arc::new(
+                MockProvider::new("never returned")
+                    .with_error(MockError::Provider("provider failed".into())),
+            ),
+            CompactorConfig::default(),
+        );
+        let outcome =
+            compact_session_with_fabric(&service, Some(&failed), Some(&fabric), &sid, &opts)
+                .await
+                .unwrap();
+        assert!(!outcome.compacted);
+        let parked = std::sync::Arc::new(ParkingSummarizer::new());
+        let compactor = parked_compactor(&parked);
+        tokio::select! {
+            _ = parked.entered.notified()=>{},
+            result=compact_session_with_fabric(&service,Some(&compactor),Some(&fabric),&sid,&opts)=>panic!("cancelled request already finished: {result:?}"),
+        }
+        let after = service.get_events(&sid, None, None).await.unwrap();
+        assert_eq!(
+            serde_json::to_value(before).unwrap(),
+            serde_json::to_value(after).unwrap()
         );
     }
 
     #[tokio::test]
     async fn a_summary_that_would_not_shrink_the_prompt_is_refused() {
-        // Single-line turns: the deterministic summarizer keeps the first line
-        // of each message, so its "summary" is the corpus. Compacting there
-        // would trade structure for nothing — the guard must decline and say so
-        // rather than report a zero-token "success".
-        let store = CountingStore::in_memory();
-        let service = StoreBackedService {
-            store: std::sync::Arc::clone(&store),
-            next_seq: tokio::sync::Mutex::new(1),
-        };
-        let sid: SessionId = crate::routing::session_key::SessionKey::ephemeral("no-shrink");
-        for i in 0..40 {
-            service
-                .emit_event(
-                    &sid,
-                    assistant(0, &format!("turn {i} {}", "z".repeat(400))).event,
-                )
-                .await
-                .unwrap();
-        }
-
-        let outcome = compact_session(
+        let (service, store, sid) = seeded_session(10).await;
+        let compactor = ready_compactor("z".repeat(100000));
+        let outcome = compact_session_with_fabric(
             &service,
-            None,
+            Some(&compactor),
+            Some(&test_fabric(&store)),
             &sid,
-            &ManualCompactOptions {
-                instructions: None,
-                keep_tokens: Some(MIN_KEEP_TOKENS),
-            },
+            &tail_budget_opts(),
         )
         .await
         .unwrap();
         assert!(!outcome.compacted);
-        assert!(outcome
-            .skipped_reason
-            .as_deref()
-            .is_some_and(|r| r.contains("not be smaller")));
         assert_eq!(
             service.get_events(&sid, None, None).await.unwrap().len(),
-            40,
-            "a refused compaction must leave the log untouched"
+            20
         );
     }
-
     #[tokio::test]
     async fn a_summary_that_only_shrinks_without_framing_is_refused() {
-        let (service, _store, sid) = seeded_session(10).await;
+        let (service, store, sid) = seeded_session(10).await;
         let before = service.get_events(&sid, None, None).await.unwrap();
         let cut = select_cut(&before, MIN_KEEP_TOKENS).unwrap();
-        let original_tokens: usize = before[..cut]
+        let original_tokens: usize = before[1..cut]
             .iter()
             .filter_map(|row| event_to_message(&row.event))
             .map(|message| estimate_tokens_smart(&message.text_content()))
@@ -1525,9 +1169,10 @@ mod tests {
         });
         parked.release.notify_one();
 
-        let outcome = compact_session(
+        let outcome = compact_session_with_fabric(
             &service,
             Some(&parked_compactor(&parked)),
+            Some(&test_fabric(&store)),
             &sid,
             &tail_budget_opts(),
         )
@@ -1547,14 +1192,17 @@ mod tests {
 
     #[tokio::test]
     async fn compacting_twice_is_idempotent_once_the_tail_fits() {
-        let (service, _store, sid) = seeded_session(40).await;
+        let (service, store, sid) = seeded_session(40).await;
         let opts = ManualCompactOptions {
             instructions: None,
             keep_tokens: Some(MAX_KEEP_TOKENS),
         };
         // A huge keep budget leaves nothing to compact — an honest no-op with a
         // reason, not a fabricated success.
-        let out = compact_session(&service, None, &sid, &opts).await.unwrap();
+        let out =
+            compact_session_with_fabric(&service, None, Some(&test_fabric(&store)), &sid, &opts)
+                .await
+                .unwrap();
         assert!(!out.compacted);
         assert!(out.skipped_reason.is_some());
         assert_eq!(out.tokens_saved(), 0);
@@ -1634,15 +1282,11 @@ mod tests {
         }
     }
 
-    /// Live summaries in the log — the count that must stay at one per
-    /// `/compact` no matter how the surfaces overlap.
-    fn live_summaries(events: &[SessionEventRecord]) -> usize {
+    /// Count public witnesses, never private summary bodies.
+    fn live_fold_markers(events: &[SessionEventRecord]) -> usize {
         events
             .iter()
-            .filter(|r| {
-                matches!(&r.event, SessionEvent::SystemMessage { content, .. }
-                    if content.starts_with(SUMMARY_MARKER))
-            })
+            .filter(|r| matches!(&r.event, SessionEvent::ViewFoldsCommitted { .. }))
             .count()
     }
 
@@ -1653,16 +1297,17 @@ mod tests {
         // and the model's own `session_compact` genuinely overlap. Both would
         // read the same un-retired log and append a summary above the other's
         // retire boundary — two summaries in every future prompt.
-        let (service, _store, sid) = seeded_session(40).await;
+        let (service, store, sid) = seeded_session(40).await;
         let parked = std::sync::Arc::new(ParkingSummarizer::new());
         let compactor = parked_compactor(&parked);
+        let fabric = test_fabric(&store);
         let opts = tail_budget_opts();
 
         // The second entry deliberately takes the deterministic path: a
         // regression must fail this test's assertions, not deadlock waiting on
         // a summarizer only the first entry can release.
         let (first, second) = tokio::join!(
-            compact_session(&service, Some(&compactor), &sid, &opts),
+            compact_session_with_fabric(&service, Some(&compactor), Some(&fabric), &sid, &opts),
             async {
                 parked.entered.notified().await;
                 let out = compact_session(&service, None, &sid, &opts).await;
@@ -1689,7 +1334,7 @@ mod tests {
 
         let after = service.get_events(&sid, None, None).await.unwrap();
         assert_eq!(
-            live_summaries(&after),
+            live_fold_markers(&after),
             1,
             "one compaction, one live summary"
         );
@@ -1705,10 +1350,11 @@ mod tests {
         let (service, store, sid) = seeded_session(40).await;
         let parked = std::sync::Arc::new(ParkingSummarizer::new());
         let compactor = parked_compactor(&parked);
+        let fabric = test_fabric(&store);
         let opts = tail_budget_opts();
 
         let (outcome, ()) = tokio::join!(
-            compact_session(&service, Some(&compactor), &sid, &opts),
+            compact_session_with_fabric(&service, Some(&compactor), Some(&fabric), &sid, &opts),
             async {
                 parked.entered.notified().await;
                 store.retire_from(&sid, 1).await.unwrap();
@@ -1743,10 +1389,18 @@ mod tests {
         // A leaked claim is silent and permanent: every later `/compact` on
         // that session answers "already in progress" for the life of the
         // process, and the conversation just stops being compactable.
-        let (service, _store, sid) = seeded_session(40).await;
+        let (service, store, sid) = seeded_session(40).await;
         let opts = tail_budget_opts();
 
-        let first = compact_session(&service, None, &sid, &opts).await.unwrap();
+        let first = compact_session_with_fabric(
+            &service,
+            Some(&ready_compactor("short".into())),
+            Some(&test_fabric(&store)),
+            &sid,
+            &opts,
+        )
+        .await
+        .unwrap();
         assert!(first.compacted, "{:?}", first.skipped_reason);
 
         let second = compact_session(&service, None, &sid, &opts).await.unwrap();

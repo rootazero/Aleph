@@ -78,6 +78,32 @@ pub fn judge_fold(
     }
 }
 
+/// Only newly replaced, disjoint units count. Existing children have already
+/// been accounted for by the receipt that introduced them.
+pub(super) fn proposal_totals(folds: &[super::view::ViewFold]) -> Option<(u64, u64)> {
+    let mut ranges: Vec<_> = folds.iter().map(|f| f.record.span()).collect();
+    ranges.sort_unstable();
+    if ranges.is_empty() || ranges.windows(2).any(|w| w[0].1 >= w[1].0) {
+        return None;
+    }
+    folds.iter().try_fold((0u64, 0u64), |(before, after), f| {
+        let r = &f.record;
+        if r.summary_tokens == 0
+            || r.folded_tokens <= r.summary_tokens
+            || !matches!(
+                r.strategy,
+                super::folds::FoldStrategy::Manual | super::folds::FoldStrategy::AutoLlm
+            )
+        {
+            return None;
+        }
+        Some((
+            before.checked_add(r.folded_tokens)?,
+            after.checked_add(r.summary_tokens)?,
+        ))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

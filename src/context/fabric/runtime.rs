@@ -282,7 +282,11 @@ impl ContextFabric {
         Ok(registry)
     }
 
-    fn snapshot(
+    pub(crate) fn fold_registry(&self) -> Arc<RwLock<PluginRegistry>> {
+        self.registry.clone()
+    }
+
+    pub(crate) fn snapshot(
         registry: &PluginRegistry,
         caller: &AuthenticatedCaller,
         settings: SessionContextPolicy,
