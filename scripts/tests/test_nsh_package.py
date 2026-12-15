@@ -33,6 +33,22 @@ def openssl_pkeyutl_supports_rawin():
     return "-rawin" in help_result.stdout + help_result.stderr
 
 
+class DeveloperIdPackaging(unittest.TestCase):
+    def test_explicit_identity_never_falls_back_to_adhoc(self):
+        with tempfile.TemporaryDirectory() as work:
+            out = Path(work) / "out"
+            for target, identity in [("macos", "-"), ("macos", ""), ("macos", "0" * 40),
+                                     ("linux", "0" * 40)]:
+                with self.subTest(target=target, identity=identity):
+                    result = subprocess.run(
+                        ["bash", str(SCRIPT), "--target", target, "--out", str(out),
+                         "--developer-id", identity], text=True, capture_output=True,
+                    )
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("Developer ID Application", result.stderr)
+                    self.assertFalse(out.exists())
+
+
 def tiny_executable(path: Path) -> None:
     """Build a native stand-in for a release executable."""
     subprocess.run(
