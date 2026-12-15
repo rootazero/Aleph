@@ -1324,9 +1324,17 @@ mod tests {
         };
         let album =
             |ids: &[i32]| serde_json::Value::Array(ids.iter().map(|&id| message(id, 32)).collect());
+        let mut text = message(42, 32);
+        text.as_object_mut().unwrap().remove("photo");
+        text["text"] = "unexpected".into();
+        let mut mixed = album(&[42, 43]);
+        mixed[1].as_object_mut().unwrap().remove("photo");
+        mixed[1]["document"] = serde_json::json!({"file_id":"file", "file_unique_id":"xyz"});
         let mut split = album(&[42, 43]);
         split[1]["media_group_id"] = "other".into();
         for (status, count, receipt, valid) in [
+            (200, 1, text, false),
+            (200, 2, mixed, false),
             (200, 2, split, false),
             (200, 1, message(42, 32), true),
             (200, 1, message(42, 33), false),
