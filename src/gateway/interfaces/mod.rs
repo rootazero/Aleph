@@ -29,6 +29,7 @@
 
 pub mod cli;
 pub mod plugin;
+mod queued_write;
 pub mod voice_call;
 pub mod wechat;
 

@@ -47,7 +47,9 @@ use crate::sync_primitives::Arc;
 pub(crate) const COMPUTER_USE_TARGET: &str = "policies.computer_use";
 pub(crate) const VOICE_ENABLE_TARGET: &str = "voice.enabled";
 
-use crate::gateway::desktop_capability::provider::{ComputerUseProvider, ComputerUseStatus};
+use crate::gateway::desktop_capability::provider::{
+    ComputerUseProvider, ComputerUseStatus, NativeAdmissionError,
+};
 use std::sync::{OnceLock, RwLock, Weak};
 
 use crate::gateway::voice::provider::VoiceProviderSupervisor;
@@ -82,6 +84,17 @@ pub fn install_computer_use_provider_weak(provider: Weak<ComputerUseProvider>) {
 
 pub(crate) fn computer_use_provider() -> Option<Arc<ComputerUseProvider>> {
     COMPUTER_USE_PROVIDER.get()?.read().unwrap().upgrade()
+}
+
+pub(crate) fn with_current_computer_use<T>(
+    publish: impl FnOnce(&Arc<ComputerUseProvider>) -> Result<T, NativeAdmissionError>,
+) -> Result<T, NativeAdmissionError> {
+    let current = COMPUTER_USE_PROVIDER
+        .get()
+        .ok_or(NativeAdmissionError::Stale)?
+        .try_read()
+        .map_err(NativeAdmissionError::from)?;
+    publish(&current.upgrade().ok_or(NativeAdmissionError::Stale)?)
 }
 
 pub fn computer_use_status() -> Option<ComputerUseStatus> {

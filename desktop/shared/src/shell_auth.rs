@@ -144,6 +144,17 @@ pub enum NativeProof {
     Unlocked(protected_use::VerifiedKeyUse),
 }
 
+impl NativeProof {
+    /// Recheck the lifetime of an already matched proof at receipt publication.
+    pub fn is_current(&self) -> bool {
+        match self {
+            Self::Installed(installation) => installation.current(),
+            Self::Account(account) => account.is_current(),
+            Self::Unlocked(key) => key.is_current(),
+        }
+    }
+}
+
 /// An unavailable or ambiguous read must never trigger a second external grant.
 pub enum Observation {
     Unknown,
@@ -239,13 +250,16 @@ impl NativeTarget {
     }
 
     /// Continue only for a verified target known to require the effect.
-    pub fn preflight(&self, observation: Observation) -> std::ops::ControlFlow<NativeStatus> {
+    pub fn preflight(
+        &self,
+        observation: impl std::borrow::Borrow<Observation>,
+    ) -> std::ops::ControlFlow<NativeStatus> {
         use std::ops::ControlFlow::{Break, Continue};
-        match observation {
+        match observation.borrow() {
             Observation::Present(value) => {
-                let verified = match &value {
+                let verified = match value {
                     NativeProof::Account(account) => account.matches(self, false),
-                    NativeProof::Installed(_) => self.verifies(&value),
+                    NativeProof::Installed(_) => self.verifies(value),
                     NativeProof::Unlocked(_) => false,
                 };
                 Break(if verified {
@@ -283,7 +297,7 @@ impl NativeTarget {
         self.valid()
             && match (&self.operation, proof) {
                 (NativeRequest::Install(approved), NativeProof::Installed(actual)) => {
-                    approved.permits(&actual.0)
+                    actual.current() && approved.permits(&actual.plan)
                 }
                 (NativeRequest::GitHubLogin { .. }, NativeProof::Account(account)) => {
                     account.matches(self, true)
@@ -406,6 +420,14 @@ impl WaitingNativeExecutor {
     }
 
     fn wait_until(self, deadline: Instant) -> Option<ReleaseWindow> {
+        self.wait_while_current(deadline, None)
+    }
+
+    fn wait_while_current(
+        self,
+        deadline: Instant,
+        protection: Option<&protected_use::Protection>,
+    ) -> Option<ReleaseWindow> {
         let mut state = self.0.state.lock().unwrap();
         if !matches!(*state, RendezvousState::Initial) {
             return None;
@@ -413,11 +435,17 @@ impl WaitingNativeExecutor {
         *state = RendezvousState::Waiting(deadline);
         while matches!(*state, RendezvousState::Waiting(_)) {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
+            if remaining.is_zero() || protection.is_some_and(|p| !p.current()) {
                 *state = RendezvousState::Closed;
                 return None;
             }
-            state = self.0.wake.wait_timeout(state, remaining).unwrap().0;
+            // A cancelled caller can retain its sender without notifying the condvar.
+            let interval = if protection.is_some() {
+                remaining.min(Duration::from_millis(50))
+            } else {
+                remaining
+            };
+            state = self.0.wake.wait_timeout(state, interval).unwrap().0;
         }
         match *state {
             RendezvousState::Released(window) => Some(window),

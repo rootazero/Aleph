@@ -135,9 +135,9 @@ pub(super) async fn connect(
             let device_token = credential
                 .persistable_parts()
                 .map(|(_, token)| token.to_owned())
-                .ok_or_else(|| ConnectError {
+                .ok_or(ConnectError {
                     code: AUTH_REQUIRED,
-                    message: "Gateway did not issue a persistable device token".into(),
+                    message: "Gateway did not issue a persistable device token",
                 })?;
             Ok(IssuedDevice {
                 device_id: credential.device_id().to_owned(),

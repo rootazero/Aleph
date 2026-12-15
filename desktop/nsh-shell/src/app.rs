@@ -171,6 +171,12 @@ fn window_content(
 ) -> impl IntoElement {
     #[cfg(all(feature = "embedded-core", feature = "tsx-panel"))]
     let desktop_ipc = crate::panel_surface::uses_bundled_gateway();
+    #[cfg(all(
+        feature = "embedded-core",
+        feature = "tsx-panel",
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    let (menu_sender, mut menu_receiver) = tokio::sync::mpsc::channel(1);
     let switch = Switch {
         view: signal(connect_form::initial_view(
             &launch.settings.target,
@@ -180,18 +186,30 @@ fn window_content(
         operation: signal(false),
         home: std::env::home_dir(),
         #[cfg(feature = "embedded-core")]
-        service: LocalService::bundled({
-            use crate::local_service::BundledMode;
-            #[cfg(all(any(unix, windows), feature = "tsx-panel"))]
-            let mode = if desktop_ipc {
-                BundledMode::DesktopIpc(crate::panel_host::hello())
-            } else {
-                BundledMode::Http
-            };
-            #[cfg(not(all(any(unix, windows), feature = "tsx-panel")))]
-            let mode = BundledMode::Http;
-            mode
-        }),
+        service: LocalService::bundled(
+            {
+                use crate::local_service::BundledMode;
+                #[cfg(all(any(unix, windows), feature = "tsx-panel"))]
+                let mode = if desktop_ipc {
+                    BundledMode::DesktopIpc(crate::panel_host::hello())
+                } else {
+                    BundledMode::Http
+                };
+                #[cfg(not(all(any(unix, windows), feature = "tsx-panel")))]
+                let mode = BundledMode::Http;
+                mode
+            },
+            #[cfg(all(
+                feature = "embedded-core",
+                feature = "tsx-panel",
+                any(target_os = "linux", target_os = "macos")
+            ))]
+            (desktop_ipc
+                && launch.qa.is_none()
+                && selections.is_empty()
+                && launch.settings.target == ConnectionTarget::Local)
+                .then_some(menu_sender),
+        ),
         #[cfg(feature = "embedded-core")]
         start_bundled: {
             #[cfg(feature = "tsx-panel")]
@@ -211,22 +229,23 @@ fn window_content(
     ))]
     crate::panel_surface::install_local_service(switch.service.clone());
     let window = current_window();
+    let observed = window.clone();
+    let visibility =
+        crate::shell_operator::menu_visibility(move || observed.state().map(|state| state.visible));
     #[cfg(feature = "tsx-panel")]
     if crate::panel_surface::registered() {
-        let observed_window = window.clone();
-        let last_visible = Cell::new(None);
-        // Native window visibility can also change outside the shell's show action.
         nsh_core::element::effect(move || {
-            if let Some(state) = observed_window.state() {
-                let visible = Some(state.visible);
-                if last_visible.replace(visible) != visible {
-                    crate::panel_surface::set_voice_visible(state.visible);
-                }
+            if let Some(visible) = visibility.get() {
+                crate::panel_surface::set_voice_visible(visible);
             }
         });
     }
+    let authority_window = window.clone();
+    let offers = Rc::new(RefCell::new(selections));
+    let closing = offers.clone();
     let hide_window = window.clone();
     let hide = move || {
+        crate::shell_operator::active_menu(&mut closing.borrow_mut(), false, Some(false));
         #[cfg(feature = "tsx-panel")]
         crate::panel_surface::set_voice_visible(false);
         hide_window.hide();
@@ -317,23 +336,80 @@ fn window_content(
                 .menu(commands.tray(shell_authority)),
         );
     };
-    if selections.is_empty() {
-        install_menus(None);
-    } else {
-        let revision = signal(0_u64);
-        let refresh = move || {
-            if let Some(value) = revision.try_get() {
-                revision.try_set(value.wrapping_add(1));
-            }
-        };
-        for selection in &selections {
-            selection.watch(refresh);
+    let revision = signal(0_u64);
+    let refresh = move || {
+        if let Some(value) = revision.try_get() {
+            revision.try_set(value.wrapping_add(1));
         }
-        nsh_core::element::effect(move || {
-            revision.get();
-            install_menus(crate::shell_operator::menu(&selections, refresh));
-        });
+    };
+    for selection in offers.borrow().iter() {
+        selection.watch(refresh);
     }
+    let current = offers.clone();
+    nsh_core::prelude::cleanup(move || {
+        for old in current.take() {
+            old.retire();
+        }
+    });
+    let publish = {
+        let incoming = offers.clone();
+        move |group: Vec<crate::shell_operator::NativeEnrollmentSelection>| {
+            if let Some(first) = group.first() {
+                first.watch(refresh);
+            }
+            for old in incoming.replace(group) {
+                old.retire();
+            }
+            refresh();
+        }
+    };
+    #[cfg(all(
+        feature = "embedded-core",
+        feature = "tsx-panel",
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    let (deliver, service) = (publish.clone(), switch.service.clone());
+    #[cfg(all(
+        feature = "embedded-core",
+        feature = "tsx-panel",
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    spawn(async move {
+        while let Some(group) = menu_receiver.recv().await {
+            let owner = group.first().and_then(|first| first.launch_token());
+            deliver(group);
+            if let Some(owner) = owner {
+                service.watch_launch(owner).await;
+                refresh();
+            }
+        }
+    });
+    let active_view = switch.view;
+    let window_owner = nsh_core::element::reactive::Owner::current();
+    nsh_core::element::effect(move || {
+        revision.get();
+        let local = matches!(
+            active_view.get(),
+            View::Starting
+                | View::Panel {
+                    target: ConnectionTarget::Local
+                }
+        );
+        let visible = visibility.get();
+        if !crate::shell_operator::active_menu(&mut offers.borrow_mut(), local, visible) {
+            install_menus(None);
+            return;
+        }
+        let group = offers.borrow();
+        let owner = authority_window.clone();
+        install_menus(crate::shell_operator::menu(
+            window_owner,
+            &group,
+            publish.clone(),
+            refresh,
+            move || owner.state().is_some_and(|state| state.visible),
+        ));
+    });
     #[cfg(all(target_os = "macos", feature = "embedded-core"))]
     if launch.qa.is_none() {
         crate::perm_monitor::start(switch.service.clone(), switch.home.clone());

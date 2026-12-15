@@ -11,9 +11,10 @@ use crate::gateway::formatter::{MarkupFormat, MessageFormatter};
 use chrono::Utc;
 use teloxide::{
     prelude::*,
-    types::{ChatId, InlineKeyboardButton, InlineKeyboardMarkup, InputFile, ParseMode, ThreadId},
+    types::{ChatId, InlineKeyboardButton, InlineKeyboardMarkup, ParseMode, ThreadId},
 };
 
+use super::bot_instance::{guarded_media, guarded_message};
 use super::chunking::split_html_safe;
 use super::config_resolver::ResolvedConfig;
 use super::config_v2::LinkPreviewMode;
@@ -395,6 +396,7 @@ pub async fn send_message(
         }
     }
 
+    let guarded = crate::event::global_bus::delivery_requires_source();
     // Voice-only: if text is empty but attachments exist, skip text and send attachments only
     if message.text.is_empty() && !message.attachments.is_empty() {
         let mut first_msg_id: Option<i64> = None;
@@ -405,6 +407,7 @@ pub async fn send_message(
                 Ok(id) => {
                     first_msg_id.get_or_insert(id);
                 }
+                Err(_) if guarded => return Err(ChannelError::DeliveryIndeterminate),
                 Err(e) => {
                     tracing::warn!("Failed to send voice attachment: {}", e);
                     if first_error.is_none() {
@@ -482,7 +485,11 @@ pub async fn send_message(
             let reasoning_chunks = split_html_safe(&reasoning_html, 4000);
             for chunk in &reasoning_chunks {
                 let req = build_request(Some(ParseMode::Html), chunk, None, None);
-                if let Err(e) = req.await {
+                if guarded {
+                    guarded_message(bot, req, (chat_id, thread_id), None)
+                        .await
+                        .ok_or(ChannelError::DeliveryIndeterminate)?;
+                } else if let Err(e) = req.await {
                     tracing::warn!("Failed to send reasoning message: {}", e);
                     // Non-fatal: continue to main message
                 }
@@ -492,8 +499,7 @@ pub async fn send_message(
 
     // Send each chunk with retry logic. Only the first chunk carries
     // reply_to and inline_keyboard; subsequent chunks are plain continuations.
-    let guarded = crate::event::global_bus::delivery_requires_source();
-    let max_retries = if guarded { 0 } else { config.max_retries };
+    let max_retries = config.max_retries;
     let mut first_msg: Option<teloxide::types::Message> = None;
 
     for (i, chunk) in chunks.iter().enumerate() {
@@ -513,9 +519,13 @@ pub async fn send_message(
 
         let mut attempts = 0u32;
         let sent = loop {
-            let result =
-                build_request(Some(ParseMode::Html), chunk, reply_to_ref, keyboard_ref).await;
-            match result {
+            let req = build_request(Some(ParseMode::Html), chunk, reply_to_ref, keyboard_ref);
+            if guarded {
+                break guarded_message(bot, req, (chat_id, thread_id), None)
+                    .await
+                    .ok_or(ChannelError::DeliveryIndeterminate)?;
+            }
+            match req.await {
                 Ok(msg) => break msg,
                 Err(e) => {
                     attempts += 1;
@@ -590,9 +600,6 @@ pub async fn send_message(
                             }
                         }
                         ErrorClass::RateLimited(secs) => {
-                            if guarded && i > 0 {
-                                return Err(ChannelError::DeliveryIndeterminate);
-                            }
                             if attempts > max_retries {
                                 cooldown.record_failure(conv_id, ErrorKind::Retryable);
                                 if !cooldown.should_send_error(conv_id, &config.error_policy, "") {
@@ -613,9 +620,6 @@ pub async fn send_message(
                             tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
                         }
                         ErrorClass::PostConnect => {
-                            if guarded {
-                                return Err(ChannelError::DeliveryIndeterminate);
-                            }
                             // Data may have been sent — limit retries to avoid duplicates
                             let post_connect_max = max_retries.min(2);
                             if attempts > post_connect_max {
@@ -718,7 +722,15 @@ pub async fn send_message(
     // image/*, send them as a single `sendMediaGroup` so Telegram renders
     // them as one album instead of N separate messages).
     if !message.attachments.is_empty() {
-        send_attachments(bot, chat_id, thread_id, &message.attachments).await?;
+        send_attachments(bot, chat_id, thread_id, &message.attachments)
+            .await
+            .map_err(|error| {
+                if guarded {
+                    ChannelError::DeliveryIndeterminate
+                } else {
+                    error
+                }
+            })?;
     }
 
     // Delivery succeeded — clear any cooldown for this conversation
@@ -909,6 +921,17 @@ async fn flush_image_album(
         return Ok(());
     }
 
+    if crate::event::global_bus::delivery_requires_source() {
+        return guarded_media(
+            bot,
+            (chat_id, thread_id),
+            ("sendMediaGroup", "media"),
+            images,
+        )
+        .await
+        .map(|_| ())
+        .ok_or(ChannelError::DeliveryIndeterminate);
+    }
     let media: Vec<InputMedia> = images
         .iter()
         .map(|att| {
@@ -976,70 +999,33 @@ pub async fn send_attachment(
     thread_id: Option<i32>,
     attachment: &Attachment,
 ) -> ChannelResult<i64> {
-    let input_file = if let Some(data) = &attachment.data {
-        InputFile::memory(data.clone())
-    } else if let Some(path) = &attachment.path {
-        InputFile::file(path)
-    } else if let Some(url) = &attachment.url {
-        InputFile::url(
-            url.parse()
-                .map_err(|e| ChannelError::SendFailed(format!("Invalid attachment URL: {e}")))?,
-        )
-    } else {
-        return Err(ChannelError::SendFailed(
-            "Attachment has no data, path, or URL".to_string(),
-        ));
-    };
-
-    // Determine attachment type by MIME type
-    let mime = &attachment.mime_type;
-    let sent = if mime == "image/webp" || mime == "application/x-tgsticker" || mime == "video/webm"
-    {
-        // Sticker formats: static (webp), animated (tgsticker), video (webm)
-        let req = with_thread!(bot.send_sticker(chat_id, input_file), thread_id);
-        req.await
-            .map_err(|e| ChannelError::SendFailed(format!("Failed to send sticker: {e}")))?
-    } else if mime.starts_with("image/") {
-        let req = with_thread!(bot.send_photo(chat_id, input_file), thread_id);
-        req.await
-            .map_err(|e| ChannelError::SendFailed(format!("Failed to send photo: {e}")))?
-    } else if mime == "audio/ogg" || mime == "audio/opus" || mime == "audio/ogg; codecs=opus" {
-        // Voice messages: OGG/Opus → send as voice (inline playable)
-        let req = with_thread!(bot.send_voice(chat_id, input_file), thread_id);
-        req.await
-            .map_err(|e| ChannelError::SendFailed(format!("Failed to send voice: {e}")))?
-    } else if mime.starts_with("audio/") {
-        // Other audio: MP3, WAV, etc. → also send as voice for TTS output
-        let req = with_thread!(bot.send_voice(chat_id, input_file), thread_id);
-        req.await
-            .map_err(|e| ChannelError::SendFailed(format!("Failed to send voice: {e}")))?
-    } else if mime.starts_with("video/") {
-        // `Some(true)` triggers the round-bubble `sendVideoNote` dispatch;
-        // `Some(false)` and `None` both fall through to the generic
-        // `sendVideo` (the historical default). Other channels that ignore
-        // the hint leave it `None` and pay no cost.
-        if attachment.is_video_note {
-            // Video note (round bubble) — Telegram-specific surface; ignored
-            // by other channels via the `is_video_note` flag.
-            let req = with_thread!(bot.send_video_note(chat_id, input_file), thread_id);
-            req.await
-                .map_err(|e| ChannelError::SendFailed(format!("Failed to send video note: {e}")))?
-        } else {
-            let req = with_thread!(bot.send_video(chat_id, input_file), thread_id);
-            req.await
-                .map_err(|e| ChannelError::SendFailed(format!("Failed to send video: {e}")))?
+    macro_rules! send {
+        ($send:ident, $method:literal, $field:literal, $label:literal) => {{
+            if crate::event::global_bus::delivery_requires_source() {
+                return guarded_media(bot, (chat_id, thread_id), ($method, $field), &[attachment])
+                    .await
+                    .ok_or(ChannelError::DeliveryIndeterminate);
+            }
+            let input = attachment_to_input_file(attachment)?;
+            with_thread!(bot.$send(chat_id, input), thread_id)
+                .await
+                .map_err(|e| ChannelError::SendFailed(format!("Failed to send {}: {e}", $label)))?
+        }};
+    }
+    let mime = attachment.mime_type.as_str();
+    let sent = match mime {
+        "image/webp" | "application/x-tgsticker" | "video/webm" => {
+            send!(send_sticker, "sendSticker", "sticker", "sticker")
         }
-    } else if attachment.is_voice_note {
-        // Voice-note hint on a non-audio MIME (e.g. MP4 audio track). Honour
-        // the caller's intent — some TTS pipelines emit a video/* container
-        // and want it rendered as the round bubble anyway.
-        let req = with_thread!(bot.send_voice(chat_id, input_file), thread_id);
-        req.await
-            .map_err(|e| ChannelError::SendFailed(format!("Failed to send voice: {e}")))?
-    } else {
-        let req = with_thread!(bot.send_document(chat_id, input_file), thread_id);
-        req.await
-            .map_err(|e| ChannelError::SendFailed(format!("Failed to send document: {e}")))?
+        _ if mime.starts_with("image/") => send!(send_photo, "sendPhoto", "photo", "photo"),
+        _ if mime.starts_with("video/") && attachment.is_video_note => {
+            send!(send_video_note, "sendVideoNote", "video_note", "video note")
+        }
+        _ if mime.starts_with("video/") => send!(send_video, "sendVideo", "video", "video"),
+        _ if mime.starts_with("audio/") || attachment.is_voice_note => {
+            send!(send_voice, "sendVoice", "voice", "voice")
+        }
+        _ => send!(send_document, "sendDocument", "document", "document"),
     };
 
     Ok(sent.id.0.into())
@@ -1049,6 +1035,28 @@ pub async fn send_attachment(
 // Edit message
 // ---------------------------------------------------------------------------
 
+async fn update_keyboard(
+    bot: &Bot,
+    (chat, thread_id): (ChatId, Option<i32>),
+    id: teloxide::types::MessageId,
+    markup: Option<InlineKeyboardMarkup>,
+) -> ChannelResult<()> {
+    let mut request = bot.edit_message_reply_markup(chat, id);
+    if let Some(markup) = markup {
+        request = request.reply_markup(markup);
+    }
+    if crate::event::global_bus::delivery_requires_source() {
+        return guarded_message(bot, request, (chat, thread_id), Some(id))
+            .await
+            .map(|_| ())
+            .ok_or(ChannelError::DeliveryIndeterminate);
+    }
+    request
+        .await
+        .map(|_| ())
+        .map_err(|e| ChannelError::SendFailed(e.to_string()))
+}
+
 /// Edit a message's text and/or inline keyboard.
 pub(crate) async fn edit_message(
     bot: &Bot,
@@ -1057,7 +1065,7 @@ pub(crate) async fn edit_message(
     new_text: Option<&str>,
     keyboard: Option<&InlineKeyboard>,
 ) -> ChannelResult<()> {
-    let (chat, _thread_id) = parse_conversation_id(conversation_id)?;
+    let (chat, thread_id) = parse_conversation_id(conversation_id)?;
 
     let msg_id = teloxide::types::MessageId(
         message_id
@@ -1095,6 +1103,12 @@ pub(crate) async fn edit_message(
             request = request.reply_markup(InlineKeyboardMarkup::default());
         }
 
+        if crate::event::global_bus::delivery_requires_source() {
+            return guarded_message(bot, request, (chat, thread_id), Some(msg_id))
+                .await
+                .map(|_| ())
+                .ok_or(ChannelError::DeliveryIndeterminate);
+        }
         match request.await {
             Ok(_) => {}
             Err(ref e) if is_benign_edit_error(e) => {
@@ -1117,15 +1131,9 @@ pub(crate) async fn edit_message(
                 .collect::<Vec<_>>(),
         );
 
-        bot.edit_message_reply_markup(chat, msg_id)
-            .reply_markup(markup)
-            .await
-            .map_err(|e| ChannelError::SendFailed(e.to_string()))?;
+        return update_keyboard(bot, (chat, thread_id), msg_id, Some(markup)).await;
     } else {
-        // Remove keyboard only
-        bot.edit_message_reply_markup(chat, msg_id)
-            .await
-            .map_err(|e| ChannelError::SendFailed(e.to_string()))?;
+        return update_keyboard(bot, (chat, thread_id), msg_id, None).await;
     }
 
     Ok(())
@@ -1180,6 +1188,12 @@ impl TelegramDelivery {
         if let Some(opts) = link_preview_options(self.config.link_preview) {
             req = req.link_preview_options(opts);
         }
+        if crate::event::global_bus::delivery_requires_source() {
+            return guarded_message(&self.bot, req, (chat_id, thread_id), None)
+                .await
+                .map(|msg| i64::from(msg.id.0))
+                .ok_or(ChannelError::DeliveryIndeterminate);
+        }
         match req.await {
             Ok(msg) => Ok(i64::from(msg.id.0)),
             Err(e) => {
@@ -1196,8 +1210,11 @@ impl TelegramDelivery {
     /// Formats the body the same way [`Self::send_text_message`] does, so the
     /// `streaming.preserve_formatting` setting applies to edits too.
     pub async fn edit_text_message(&self, message_id: i64, text: &str) -> ChannelResult<()> {
-        let (chat_id, _thread_id) = parse_conversation_id(&self.conversation_id)?;
-        let msg_id = teloxide::types::MessageId(message_id as i32);
+        let (chat_id, thread_id) = parse_conversation_id(&self.conversation_id)?;
+        let msg_id = teloxide::types::MessageId(
+            i32::try_from(message_id)
+                .map_err(|_| ChannelError::SendFailed("Invalid message ID".into()))?,
+        );
         let preserve = self.config.streaming.preserve_formatting;
         let body = if preserve {
             MessageFormatter::format(text, MarkupFormat::TelegramHtml)
@@ -1210,6 +1227,12 @@ impl TelegramDelivery {
         }
         if let Some(opts) = link_preview_options(self.config.link_preview) {
             request = request.link_preview_options(opts);
+        }
+        if crate::event::global_bus::delivery_requires_source() {
+            return guarded_message(&self.bot, request, (chat_id, thread_id), Some(msg_id))
+                .await
+                .map(|_| ())
+                .ok_or(ChannelError::DeliveryIndeterminate);
         }
         match request.await {
             Ok(_) => Ok(()),
@@ -1267,6 +1290,219 @@ impl TelegramDelivery {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn guarded_media_requires_complete_matching_receipts() {
+        use crate::event::global_bus::{DeliveryGuard, LiveDelivery};
+        use std::sync::Arc;
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+        struct Active;
+        impl DeliveryGuard for Active {
+            fn submit(&self, send: Box<dyn FnOnce() + '_>) {
+                send();
+            }
+        }
+        let image = Attachment {
+            id: "test".into(),
+            mime_type: "image/png".into(),
+            filename: None,
+            size: None,
+            url: None,
+            path: None,
+            data: Some(vec![1, 2, 3]),
+            is_voice_note: false,
+            is_video_note: false,
+        };
+        let message = |id: i32, topic: i32| {
+            serde_json::json!({
+                "message_id":id, "message_thread_id":topic, "date":1700000000,
+                "photo":[{"file_id":"img", "file_unique_id":"abc", "width":2,"height":2}],
+                "media_group_id":"album",
+                "chat":{"id":123,"type":"private"}
+            })
+        };
+        let album =
+            |ids: &[i32]| serde_json::Value::Array(ids.iter().map(|&id| message(id, 32)).collect());
+        let mut text = message(42, 32);
+        text.as_object_mut().unwrap().remove("photo");
+        text["text"] = "unexpected".into();
+        let mut mixed = album(&[42, 43]);
+        mixed[1].as_object_mut().unwrap().remove("photo");
+        mixed[1]["document"] = serde_json::json!({"file_id":"file", "file_unique_id":"xyz"});
+        let mut ambiguous = message(42, 32);
+        ambiguous["document"] = mixed[1]["document"].clone();
+        let mut caption_as_text = message(42, 32);
+        caption_as_text["text"] = "unexpected".into();
+        let mut ambiguous_album = album(&[42, 43]);
+        ambiguous_album[0] = caption_as_text.clone();
+        let mut split = album(&[42, 43]);
+        split[1]["media_group_id"] = "other".into();
+        for (status, count, receipt, valid) in [
+            (200, 1, text, false),
+            (200, 2, mixed, false),
+            (200, 1, ambiguous, false),
+            (200, 1, caption_as_text, false),
+            (200, 2, ambiguous_album, false),
+            (200, 2, split, false),
+            (200, 1, message(42, 32), true),
+            (200, 1, message(42, 33), false),
+            (307, 1, message(42, 32), false),
+            (200, 2, album(&[42, 43]), true),
+            (200, 2, album(&[42]), false),
+            (200, 2, album(&[42, 42]), false),
+            (
+                200,
+                2,
+                serde_json::json!([message(42, 32), message(43, 33)]),
+                false,
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(
+                    ResponseTemplate::new(status)
+                        .set_body_json(serde_json::json!({"ok":true,"result":receipt})),
+                )
+                .mount(&server)
+                .await;
+            let bot = Bot::new("123:test").set_api_url(server.uri().parse().unwrap());
+            let images = vec![image.clone(); count];
+            let result = LiveDelivery::new(Arc::new(Active))
+                .run(send_attachments(&bot, ChatId(123), Some(32), &images))
+                .await
+                .unwrap();
+            let requests = server.received_requests().await.unwrap();
+            assert_eq!(requests.len(), 1);
+            let (method, field) = if count == 1 {
+                ("sendPhoto", "photo")
+            } else {
+                ("sendMediaGroup", "media")
+            };
+            assert!(requests[0].url.path().ends_with(method));
+            let body = String::from_utf8_lossy(&requests[0].body);
+            assert!(body.contains(&format!("name=\"{field}\"")));
+            assert!(body.contains("name=\"message_thread_id\"\r\n\r\n32\r\n"));
+            assert_eq!(body.matches("\x01\x02\x03").count(), count);
+            assert_eq!(result.is_ok(), valid, "status {status}, receipt {receipt}");
+            if !valid {
+                assert!(matches!(result, Err(ChannelError::DeliveryIndeterminate)));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn shell_delivery_stops_on_partial_text_or_attachment_failure() {
+        use super::super::{ConfigResolver, TelegramConfigV2};
+        use crate::event::global_bus::{DeliveryGuard, LiveDelivery};
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+        struct Active;
+        impl DeliveryGuard for Active {
+            fn submit(&self, send: Box<dyn FnOnce() + '_>) {
+                send();
+            }
+        }
+        let config: TelegramConfigV2 = serde_json::from_value(serde_json::json!({
+            "accounts": [{"id":"a", "bot_token":"123:test", "send_typing":false}]
+        }))
+        .unwrap();
+        let resolver = ConfigResolver::from_v2(&config);
+        let resolved = resolver.resolve("a", 0, None).unwrap().clone();
+        let attachment = Attachment {
+            id: "one".into(),
+            mime_type: "image/png".into(),
+            filename: None,
+            size: None,
+            url: None,
+            path: None,
+            data: Some(vec![1, 2, 3]),
+            is_voice_note: false,
+            is_video_note: false,
+        };
+        let mut images = OutboundMessage::text("123", "");
+        images.attachments = vec![attachment; 3];
+        let photo = serde_json::json!([{
+            "file_id":"img", "file_unique_id":"abc", "width":2, "height":2
+        }]);
+        for (message, field, value, method_name, expected) in [
+            (
+                OutboundMessage::text("123", "a".repeat(10000)),
+                "text",
+                "a".repeat(4000).into(),
+                <teloxide::payloads::SendMessage as teloxide::requests::Payload>::NAME,
+                2,
+            ),
+            (images.clone(), "photo", photo, "sendPhoto", 2),
+            (images, "text", "wrong kind".into(), "sendPhoto", 1),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "ok":true, "result":{"message_id":42,"date":1700000000,
+                        "chat":{"id":123,"type":"private"}, (field):value}
+                })))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                    "ok":false, "error_code":400, "description":"Bad Request: message is too long"
+                })))
+                .mount(&server)
+                .await;
+            let bot = Bot::new("123:test").set_api_url(server.uri().parse().unwrap());
+            let result = LiveDelivery::new(Arc::new(Active))
+                .run(send_message(
+                    &bot,
+                    &resolved,
+                    &message,
+                    &ErrorCooldown::new(),
+                ))
+                .await
+                .unwrap();
+            let requests = server.received_requests().await.unwrap();
+            assert_eq!(
+                requests.len(),
+                expected,
+                "{field} receipt for {method_name}"
+            );
+            assert!(requests
+                .iter()
+                .all(|req| req.url.path().ends_with(method_name)));
+            assert!(matches!(result, Err(ChannelError::DeliveryIndeterminate)));
+        }
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "ok":true, "result":{"message_id":42,"message_thread_id":33,"date":1700000000,
+                    "chat":{"id":123,"type":"private"}}
+            })))
+            .mount(&server)
+            .await;
+        let bot = Bot::new("123:test").set_api_url(server.uri().parse().unwrap());
+        let preview = TelegramDelivery::new(
+            bot,
+            resolved,
+            Arc::new(ErrorCooldown::new()),
+            "123:topic:32",
+        );
+        LiveDelivery::new(Arc::new(Active))
+            .run(async {
+                assert!(matches!(
+                    preview.send_text_message("preview").await,
+                    Err(ChannelError::DeliveryIndeterminate)
+                ));
+                assert!(matches!(
+                    preview.edit_text_message(42, "final").await,
+                    Err(ChannelError::DeliveryIndeterminate)
+                ));
+            })
+            .await
+            .unwrap();
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
 
     #[test]
     fn test_link_preview_enabled_leaves_request_untouched() {

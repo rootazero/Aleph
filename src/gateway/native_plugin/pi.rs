@@ -39,7 +39,7 @@ impl PiMount {
         let NativeDeclaration::Pi { commands, .. } = launch.declaration else {
             bail!("native declaration is not for Pi");
         };
-        let launch_dir = tempfile::Builder::new().prefix("aleph-pi-").tempdir()?;
+        let launch_dir = super::process::private_launch_dir("aleph-pi-")?;
         let state = launch_dir.path().canonicalize()?;
         let resolver = state.join("resolve.mjs");
         std::fs::write(&resolver, include_str!("resolve.mjs"))?;

@@ -28,11 +28,47 @@ use tokio_util::sync::CancellationToken;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod wire;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-pub(crate) use wire::admit_local_enrollment;
+pub use wire::admit_local_enrollment;
 
 struct EnrollmentGeneration {
-    call: ComputerUseCall,
+    call: EnrollmentCall,
     retired: CancellationToken,
+}
+
+enum EnrollmentCall {
+    Ready(ComputerUseCall),
+    #[cfg(target_os = "macos")]
+    Management(crate::gateway::desktop_capability::provider::ColdManagement),
+}
+
+impl EnrollmentCall {
+    fn generation(&self) -> u64 {
+        match self {
+            Self::Ready(call) => call.generation(),
+            #[cfg(target_os = "macos")]
+            Self::Management(call) => call.generation,
+        }
+    }
+    fn try_claim_native(&self, commit: &mut dyn FnMut() -> bool) -> bool {
+        match self {
+            Self::Ready(call) => call.try_claim_native(commit),
+            #[cfg(target_os = "macos")]
+            Self::Management(call) => call.claim(commit),
+        }
+    }
+    async fn isolate(
+        &self,
+    ) -> Result<aleph_desktop::platform::ShellConsentIsolation, BindingError> {
+        match self {
+            Self::Ready(call) => call
+                .runtime()
+                .isolate_shell_consent()
+                .await
+                .map_err(|_| BindingError::Stale),
+            #[cfg(target_os = "macos")]
+            Self::Management(call) => Ok(Arc::new(call.automation.clone().write_owned().await)),
+        }
+    }
 }
 
 impl EnrollmentGeneration {
@@ -41,7 +77,10 @@ impl EnrollmentGeneration {
         let retired = provider
             .native_retirement(call.generation())
             .ok_or(BindingError::Stale)?;
-        Ok(Self { call, retired })
+        Ok(Self {
+            call: EnrollmentCall::Ready(call),
+            retired,
+        })
     }
 }
 
@@ -50,10 +89,58 @@ pub(crate) struct EnrollmentLink {
     retired: CancellationToken,
 }
 
+#[derive(Default)]
+pub struct EnrollmentLifetime {
+    commit: std::sync::Mutex<()>,
+    retired: CancellationToken,
+}
+
+impl EnrollmentLifetime {
+    pub fn child_token(&self) -> CancellationToken {
+        self.retired.child_token()
+    }
+
+    pub fn retire(&self) {
+        let _guard = self
+            .commit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.retired.cancel();
+    }
+
+    fn commit<T>(
+        &self,
+        write: impl FnOnce() -> Result<T, BindingError>,
+    ) -> Result<T, BindingError> {
+        let _guard = self.commit.lock().map_err(|_| BindingError::Stale)?;
+        if self.retired.is_cancelled() {
+            return Err(BindingError::Stale);
+        }
+        write()
+    }
+}
+
+struct SelectedOperator {
+    lifetime: Arc<EnrollmentLifetime>,
+    authority: SelectionAuthority,
+}
+
+enum SelectionAuthority {
+    Catalog {
+        issuer: Arc<dyn aleph_desktop::platform::ShellAuthCapability>,
+        session: aleph_desktop::shell_auth::OperatorSession,
+        requester: String,
+        enrollment_target: Option<aleph_desktop::shell_auth::NativeRequest>,
+    },
+    #[cfg(target_os = "macos")]
+    ExistingInstallation([u8; 32]),
+}
+
 enum PeerSource {
     Live {
         host: Arc<VerifiedLocalPeer>,
         generation: EnrollmentGeneration,
+        selected: Option<Box<SelectedOperator>>,
     },
     #[cfg(test)]
     Fixture(Option<EnrollmentGeneration>),
@@ -76,6 +163,21 @@ impl EnrollmentLink {
         }
     }
 
+    pub(crate) fn commit(
+        &self,
+        write: impl FnOnce() -> Result<(), BindingError>,
+    ) -> Result<(), BindingError> {
+        match &self.source {
+            PeerSource::Live {
+                selected: Some(operator),
+                ..
+            } => operator.lifetime.commit(write),
+            PeerSource::Live { selected: None, .. } => Err(BindingError::Stale),
+            #[cfg(test)]
+            PeerSource::Fixture(_) => write(),
+        }
+    }
+
     pub(crate) fn is_retired(&self) -> bool {
         self.retired.is_cancelled()
             || self
@@ -95,7 +197,7 @@ impl EnrollmentLink {
             biased;
             _ = self.cancelled() => return Err(BindingError::Stale),
             _ = tokio::time::sleep_until(deadline.into()) => return Err(BindingError::Stale),
-            result = generation.call.runtime().isolate_shell_consent() => result.map_err(|_| BindingError::Stale)?,
+            result = generation.call.isolate() => result?,
         };
         if Instant::now() >= deadline || self.is_retired() {
             return Err(BindingError::Stale);
@@ -121,6 +223,26 @@ impl EnrollmentLink {
             }
             match &self.source {
                 PeerSource::Live { host, .. } if host.revalidate().is_err() => false,
+                PeerSource::Live {
+                    selected: Some(selected),
+                    ..
+                } => match &selected.authority {
+                    SelectionAuthority::Catalog {
+                        issuer,
+                        session,
+                        requester,
+                        enrollment_target,
+                    } => match enrollment_target {
+                        Some(operation) => {
+                            issuer.try_with_operator(session, requester, operation, effect)
+                        }
+                        None => issuer.try_with_management_session(session, effect),
+                    },
+                    // The private peer was just revalidated. Only management of the
+                    // original key may use this path, even when a catalog returns.
+                    #[cfg(target_os = "macos")]
+                    SelectionAuthority::ExistingInstallation(_) => effect(),
+                },
                 _ => effect(),
             }
         };
@@ -174,7 +296,11 @@ fn admit_verified_enrollment(
         .enrollment_lifetime()
         .map_err(|_| BindingError::Unauthorized)?;
     let link = EnrollmentLink {
-        source: PeerSource::Live { host, generation },
+        source: PeerSource::Live {
+            host,
+            generation,
+            selected: None,
+        },
         retired,
     };
     let (device, operator) = store.authenticate_enrollment_device(credential)?;
@@ -223,10 +349,29 @@ impl LocalEnrollmentSession {
             },
         };
         let (host, generation) = match &self.link.source {
-            PeerSource::Live { host, generation } => (host, generation),
+            PeerSource::Live {
+                host,
+                generation,
+                selected: Some(_),
+            } => (host, generation),
+            PeerSource::Live { selected: None, .. } => return Err(BindingError::Unauthorized),
             #[cfg(test)]
             PeerSource::Fixture(_) => return Err(BindingError::Unauthorized),
         };
+        #[cfg(target_os = "macos")]
+        if let PeerSource::Live {
+            selected: Some(selected),
+            ..
+        } = &self.link.source
+        {
+            if let SelectionAuthority::ExistingInstallation(expected) = &selected.authority {
+                if operation == BindingAction::Enroll
+                    || digest::digest(&digest::SHA256, &public_key).as_ref() != expected
+                {
+                    return Err(BindingError::Unauthorized);
+                }
+            }
+        }
         let exact_generation = generation.call.generation();
         let peer = VerifiedPeer {
             public_key,
@@ -262,6 +407,11 @@ struct PendingEnrollment {
     epoch: [u8; 32],
 }
 
+fn within_window(start: Instant, now: Instant) -> bool {
+    now.checked_duration_since(start)
+        .is_some_and(|age| age < ENROLLMENT_TIMEOUT)
+}
+
 impl PendingEnrollment {
     #[cfg(test)]
     fn issue(
@@ -280,6 +430,9 @@ impl PendingEnrollment {
         operation: BindingAction,
         now: Instant,
     ) -> Result<Self, BindingError> {
+        if !within_window(now, Instant::now()) {
+            return Err(BindingError::Stale);
+        }
         if key.installation != peer.installation() || !peer.link.try_with_current(&mut || true) {
             return Err(BindingError::Unauthorized);
         }
@@ -298,7 +451,7 @@ impl PendingEnrollment {
             operation,
             &peer.os_account,
         )?;
-        if !peer.link.try_with_current(&mut || true) {
+        if !peer.link.try_with_current(&mut || true) || !within_window(now, Instant::now()) {
             return Err(BindingError::Stale);
         }
         let purpose = match key.purpose {
@@ -346,11 +499,7 @@ impl PendingEnrollment {
         proof: HostProof,
         now: Instant,
     ) -> Result<VerifiedEnrollment, BindingError> {
-        if !now
-            .checked_duration_since(self.issued)
-            .is_some_and(|age| age < ENROLLMENT_TIMEOUT)
-            || self.peer.link.is_retired()
-        {
+        if !within_window(self.issued, now) || self.peer.link.is_retired() {
             return Err(BindingError::Stale);
         }
         let challenge = self.challenge;
@@ -508,6 +657,50 @@ mod tests {
                 signature: signature.as_ref().to_owned(),
             },
         ))
+    }
+
+    #[test]
+    fn shell_operator_shutdown_and_binding_commit_share_one_boundary() {
+        let lifetime = EnrollmentLifetime::default();
+        let child = lifetime.child_token();
+        lifetime
+            .commit(|| {
+                assert!(lifetime.commit.try_lock().is_err());
+                assert!(!child.is_cancelled());
+                Ok(())
+            })
+            .unwrap();
+        lifetime.retire();
+        assert!(child.is_cancelled());
+        assert!(matches!(
+            lifetime.commit::<()>(|| panic!("retired write")),
+            Err(BindingError::Stale)
+        ));
+    }
+
+    #[test]
+    fn shell_operator_never_issues_a_challenge_after_the_launch_deadline() {
+        let pending = fixture(Instant::now()).0;
+        let store = SecurityStore::in_memory().unwrap();
+        use crate::gateway::security::store::UserRole;
+        store
+            .create_user("alice", "Alice", UserRole::Admin)
+            .unwrap();
+        store.create_user("bob", "Bob", UserRole::Member).unwrap();
+        let key = BindingKey {
+            installation: pending.peer.installation(),
+            requester: "bob".into(),
+            purpose: Purpose::Install,
+        };
+        assert!(matches!(
+            PendingEnrollment::issue(
+                &store,
+                key,
+                pending.peer,
+                Instant::now() - ENROLLMENT_TIMEOUT
+            ),
+            Err(BindingError::Stale)
+        ));
     }
 
     #[test]
