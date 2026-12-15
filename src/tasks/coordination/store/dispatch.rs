@@ -33,6 +33,16 @@ pub(super) fn has_reservation(conn: &Connection, task: &CoordTask) -> Result<boo
         .map_err(db_err)
 }
 
+pub(super) fn forget_unstarted(conn: &Connection, dispatch: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM workflow_archive_dispatches WHERE dispatch=?1 AND NOT EXISTS
+         (SELECT 1 FROM workflow_archive_children WHERE dispatch=?1)",
+        [dispatch],
+    )
+    .map_err(db_err)?;
+    Ok(())
+}
+
 impl SqliteCoordTaskStore {
     /// Coalesce committed changes. The startup/periodic scan also covers other
     /// connections, notifications racing startup and process loss after commit.
@@ -194,12 +204,7 @@ impl SqliteCoordTaskStore {
             )
             .map_err(db_err)?;
         if updated == 1 && phase == "refused" {
-            tx.execute(
-                "DELETE FROM workflow_archive_dispatches WHERE dispatch=?1 AND NOT EXISTS
-                (SELECT 1 FROM workflow_archive_children WHERE dispatch=?1)",
-                [&dispatch.dispatch_id],
-            )
-            .map_err(db_err)?;
+            forget_unstarted(&tx, &dispatch.dispatch_id)?;
         }
         tx.commit().map_err(db_err)
     }

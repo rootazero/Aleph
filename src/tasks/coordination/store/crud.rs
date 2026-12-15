@@ -547,6 +547,17 @@ pub(super) async fn update_task(
             if !record.close(&tx, claim, false)? {
                 return Ok(None);
             }
+            // A confirmed pre-start failure has no child transcript. Drop its
+            // placeholder atomically with settlement, including queue timeouts.
+            if workflow
+                && record.status != super::super::TaskRunStatus::Completed
+                && !update
+                    .metadata
+                    .as_ref()
+                    .is_some_and(|patch| !patch.0[UNKNOWN].is_null())
+            {
+                super::dispatch::forget_unstarted(&tx, claim.claim_id().as_str())?;
+            }
             // The claim snapshot can predate either Pause or Resume. Persist the
             // actual failure and its backoff, but park any retry while paused.
             if workflow

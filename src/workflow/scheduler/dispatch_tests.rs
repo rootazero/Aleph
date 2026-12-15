@@ -153,6 +153,55 @@ async fn fixture(dir: &std::path::Path) -> (WorkflowScheduler, DispatchGuard, Co
 }
 
 #[tokio::test]
+async fn unsent_attempts_leave_no_pending_archive_or_unknown_marker() {
+    use crate::workflow::control::{apply_step, WorkflowAction, UNKNOWN};
+    USERS
+        .scope(users(), async {
+            for pause in [true, false] {
+                let dir = tempfile::tempdir().unwrap();
+                let (scheduler, guard, task) = fixture(dir.path()).await;
+                let store = scheduler.store.as_ref();
+                if pause {
+                    assert!(apply_step(store, &task, WorkflowAction::Pause)
+                        .await
+                        .unwrap());
+                    assert!(guard
+                        .check_start(&CancellationToken::new(), 60)
+                        .await
+                        .is_err());
+                    let current = store.get_task(&task.id).await.unwrap().unwrap();
+                    assert_eq!(current.status, Status::Paused);
+                    assert!(current.metadata[UNKNOWN].is_null());
+                } else {
+                    let claim = SqliteCoordTaskStore::workflow_claim(task).unwrap();
+                    WorkflowScheduler::finish(
+                        store,
+                        0,
+                        &claim,
+                        &guard.dispatch,
+                        false,
+                        Outcome::TimedOut,
+                    )
+                    .await
+                    .unwrap();
+                }
+                let pending: i64 = store
+                    .connection_handle()
+                    .lock()
+                    .await
+                    .query_row(
+                        "SELECT COUNT(*) FROM workflow_archive_dispatches WHERE dispatch=?1",
+                        [&guard.dispatch.dispatch_id],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(pending, 0);
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn queued_workflow_checks_live_authority_and_claim_before_first_send() {
     for change in ["none", "revoke", "cancel", "token", "expire", "late_revoke"] {
         USERS

@@ -120,18 +120,38 @@ impl DispatchGuard {
             )
             .await
             .map_err(|e| ProviderFault::EffectOutcomeUnknown(e.to_string()))?;
-        let start = tasks
-            .iter()
+        let task = tasks
+            .into_iter()
             .find(|task| {
                 task.claim_id
                     .as_ref()
                     .is_some_and(|id| id.as_str() == self.dispatch.dispatch_id)
-                    && paused_from(&task.metadata) != Some(PAUSED_FROM_IN_PROGRESS)
             })
-            .and_then(|task| task.started_at)
-            .ok_or_else(|| {
-                ProviderFault::EffectOutcomeUnknown("Workflow claim unavailable or paused".into())
-            })?;
+            .ok_or_else(|| ProviderFault::Denied("Workflow claim unavailable".into()))?;
+        if paused_from(&task.metadata) == Some(PAUSED_FROM_IN_PROGRESS) {
+            use crate::tasks::coordination::{ScheduledRunOutcome, TaskRunStatus};
+            let claim =
+                SqliteCoordTaskStore::workflow_claim(task).ok_or(ProviderFault::Cancelled)?;
+            // StartChild is still local. Return the claim without consuming a retry.
+            // The transaction parks Pending if the pause is still in effect.
+            self.store
+                .settle_scheduled_run(
+                    &claim,
+                    ScheduledRunOutcome {
+                        status: TaskRunStatus::Abandoned,
+                        error: Some("Workflow paused before send".into()),
+                        summary: None,
+                        update: CoordTaskUpdate {
+                            status: Some(Status::Pending),
+                            ..Default::default()
+                        },
+                    },
+                )
+                .await
+                .map_err(|e| ProviderFault::EffectOutcomeUnknown(e.to_string()))?;
+            return Err(ProviderFault::Cancelled);
+        }
+        let start = task.started_at.ok_or(ProviderFault::Cancelled)?;
         self.check()
             .await
             .map_err(ProviderFault::EffectOutcomeUnknown)?;
