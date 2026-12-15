@@ -33,7 +33,8 @@ SET = 'capabilities.settings.set'
 def fixture_env(home):
     env = {key: value for key, value in desktop_env(home).items()
            if not key.startswith('ALEPH_') and not key.lower().endswith('_proxy')}
-    env.update(ALEPH_HOME=str(home), NO_PROXY='localhost,127.0.0.1,::1',
+    # Probing cargo --version in a disposable HOME must not install a toolchain.
+    env.update(ALEPH_HOME=str(home), RUSTUP_AUTO_INSTALL='0', NO_PROXY='localhost,127.0.0.1,::1',
                RUST_LOG='aleph_server=info,alephcore=info')
     if sys.platform == 'win32':
         roaming, local = home / 'AppData' / 'Roaming', home / 'AppData' / 'Local'

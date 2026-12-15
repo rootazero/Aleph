@@ -23,11 +23,14 @@ class DesktopTests(unittest.TestCase):
     def test_profile_isolated(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
             'ALEPH_HOME': 'outside', 'ALEPH_API_KEY': 'secret', 'RUST_LOG': 'off',
+            'RUSTUP_AUTO_INSTALL': '1',
         }):
             home = Path(folder)
             env = fixture_env(home)
             self.assertEqual(env['ALEPH_HOME'], str(home))
             self.assertFalse('ALEPH_API_KEY' in env)
+            self.assertEqual(env['RUSTUP_AUTO_INSTALL'], '0')
+            self.assertEqual(os.environ['RUSTUP_AUTO_INSTALL'], '1')
             self.assertNotEqual(env.get('RUST_LOG'), 'off')
             self.assertEqual(os.environ['ALEPH_HOME'], 'outside')
             if sys.platform == 'win32':
