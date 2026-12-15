@@ -130,3 +130,17 @@ Keyboard decisions followed a missing-file check. Early writes and writes after 
 当前代码相对 `9fdc9c0fec` 的生产行数按前一阶段 changes.py 统计为 +4799/-914，净增 3885。未达减半。见上一阶段 `58688b65e3` 的同机 release 5 对预热和 30 对交替原始测量。整段短命令的首输出 p50/p95 从 134.110/232.777 ms 到 129.036/176.239 ms，增量读取从 7.723/18.630 到 8.967/12.565 ms。没有全局百倍收益。 / Production grew by 3,885 lines at 8984f3c37c. The previous release comparison used five warm-up and thirty alternating pairs. First output improved for short whole-output commands, while median incremental reads regressed. No overall 100x gain or halving was established. These are prior measurements, not a benchmark of the final tree.
 
 正式安装、系统密钥、GitHub 网页授权在 macOS、Debian、Windows 上均未完成签署验收，仍为 0/9。不得据此打开生产入口。Windows 受控 Git 继续禁用。 / All nine signed combinations remain unverified and hidden. Windows controlled Git remains disabled.
+
+## 12 月 16 日集成复验 / December 16 integration checks
+
+Debian 13 x86_64 原生构建 `4dd52a296f`，Skills `eaf2d59234`、Plugins `b35ad47fe8`。Core 测试程序 SHA-256 为 `2a832688262bbcb3c1f31528545627468319246cf6a92f53c2c94eb6b6b747f5`。先列出 22,218 项，46 项忽略。49 个逐名门禁无忽略，全部通过。Shell 与通道 1,406 通过，4 忽略。配对 JSONL 通过 1 项。 / Native Debian build with pinned submodules. The test inventory contained 22,218 tests, including 46 ignored. All 49 named gates ran and passed. Shell and channel filters passed 1,406 with four ignored. Paired JSONL passed once.
+
+| 同一二进制 / Same binary | 通过 / Passed | 失败 / Failed | 忽略 / Ignored | 秒 / Seconds |
+|---|---:|---:|---:|---:|
+| 归档缺 Git，PATH 缺录屏工具 / Archive without Git metadata or media tools | 22,160 | 12 | 46 | 511.62 |
+| 补齐后定向 / Recording and worktrees | 30 | 0 | 0 | 8.91 |
+| 补齐后全量 / Full rerun | 22,172 | 0 | 46 | 520.01 |
+
+8 项录屏和 4 项 Git 夹具失败。将 Debian 软件包中的 FFmpeg、ffprobe 7.1.6 及依赖解包到隔离目录，恢复同提交浅克隆的 Git 元数据，核对源码差异和二进制摘要。全量使用独立网络命名空间、原用户、4 线程、PROPTEST_CASES=1024。69 项适用回归通过。收集的 33 个文件逐项通过 SHA-256 复算。 / Eight media cases and four Git fixtures failed initially. Extract Debian FFmpeg and ffprobe 7.1.6 with dependencies privately, restore shallow Git metadata at the same revision and verify the source and binary. Run with the original user in a separate network namespace, four test threads and 1,024 property cases. All 69 applicable regressions passed. All 33 collected file digests matched.
+
+九组本地日志回放共 115 项、230 个删除或忽略负对照。仅 Linux Core 49 项使用本次全量日志，另 66 项来自前述各阶段，未运行托管 CI。独立复审再次核对 Telegram 动画兼容修复与四份 Web 资源清单，未发现新增阻塞。清单均含 109 项，摘要 `8f144618735ef01317c0d823d47c9a53ad8b887f88def05d7f721d285fb8be2f`。 / Local gate replay across nine groups passed 115 checks and rejected 230 controls. Only the 49 Linux Core checks used this rerun. The other 66 came from earlier stages. Hosted CI was not run. Independent read-only review found no new blocker in the animation fix or four matching 109-entry Web manifests. Neither real Telegram delivery nor Web build provenance was verified.
