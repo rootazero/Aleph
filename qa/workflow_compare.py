@@ -2,18 +2,17 @@
 """Compare common workflow operations on paired loopback WebSockets on two IPC-booted Cores."""
 import argparse
 import asyncio
-from contextlib import AsyncExitStack
 import hashlib
 import json
+from contextlib import AsyncExitStack
 from math import ceil
 from pathlib import Path
 from statistics import median
 from time import perf_counter_ns
 
-from workflow_dual import Audit, core, invocation, panel, Script, LEGACY, TEMPLATE
 from gateway_network_access import SET, assert_state, edit
 from gateway_network_live import wait_state
-
+from workflow_dual import LEGACY, TEMPLATE, Audit, Script, core, invocation, panel
 
 SIDES = ('baseline', 'candidate')
 
@@ -25,13 +24,15 @@ def comparable(pair):
 
 
 def summarize(samples):
-    return dict(n=len(samples), median_ns=median(samples),
-                p95_ns=sorted(samples)[ceil(.95 * len(samples)) - 1],
-                ops_s=1e9 * len(samples) / sum(samples))
+    return {
+        'n': len(samples), 'median_ns': median(samples),
+        'p95_ns': sorted(samples)[ceil(.95 * len(samples)) - 1],
+        'ops_s': 1e9 * len(samples) / sum(samples),
+    }
 
 
 async def measure(rpc, side, case, sample):
-    row = dict(side=side, case=case, sample=sample)
+    row = {'side': side, 'case': case, 'sample': sample}
     args = invocation(case, TEMPLATE)
     if case == 'list':
         del args['arguments']['name']
@@ -48,7 +49,7 @@ async def measure(rpc, side, case, sample):
             definition = result['definition']
             assert definition['name'] == TEMPLATE and definition['steps'][0]['agent'] == 'explore'
             row['result'] = definition
-    except Exception as error:
+    except (AssertionError, KeyError, IndexError, TypeError, ValueError, OSError, RuntimeError) as error:
         row['error'] = repr(error)
     return row
 

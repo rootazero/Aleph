@@ -1,10 +1,11 @@
 import unittest
+
 from workflow_compare import comparable, summarize
 
 
 class Comparison(unittest.TestCase):
     def test_unmatched_samples(self):
-        a = dict(side='baseline', case='describe', sample=0, result={'template': 't'}, ns=8)
+        a = {'side': 'baseline', 'case': 'describe', 'sample': 0, 'result': {'template': 't'}, 'ns': 8}
         b = dict(a, side='candidate', ns=4)
         self.assertTrue(comparable([a, b]))
         for patch in ({'side': 'baseline'}, {'result': {}}, {'sample': 1}, {'case': 'list'},

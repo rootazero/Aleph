@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Benchmark dispatch candidate selection only. Does not time a workflow or Rust."""
 import json
-from pathlib import Path
 import re
 import sqlite3
+from pathlib import Path
 from statistics import median
 from time import perf_counter_ns
-
 
 STORE = Path(__file__).resolve().parents[1] / 'src/tasks/coordination/store'
 BASE = """SELECT root, run_id, principal, scope, snapshot
@@ -59,8 +58,8 @@ def measure(db, runs, active, width):
             assert sorted(result) == expected, (key, runs, active, width)
             if rep >= 4:
                 timings[key].append(duration)
-    return dict(sqlite=sqlite3.sqlite_version, runs=runs, active=active, width=width, ns=timings,
-                median_p95_ns={k: [median(v), sorted(v)[28]] for k, v in timings.items()})
+    return {'sqlite': sqlite3.sqlite_version, 'runs': runs, 'active': active, 'width': width, 'ns': timings,
+                'median_p95_ns': {k: [median(v), sorted(v)[28]] for k, v in timings.items()}}
 
 
 if __name__ == '__main__':
