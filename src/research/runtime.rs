@@ -36,6 +36,35 @@ impl Binding {
     }
 }
 
+pub(crate) fn queue_query(provider: &str, terms: &str) -> Result<(), String> {
+    let key = CURRENT
+        .try_with(Arc::clone)
+        .map_err(|_| "missing research binding")?;
+    key.change(|s| {
+        key.lease.validate().map_err(|_| "capability revoked")?;
+        if s.run_id != key.run
+            || s.generation != key.generation
+            || !matches!(s.state, State::Running | State::AwaitingApproval)
+        {
+            return Err("study changed".into());
+        }
+        s.request("query", provider, terms);
+        Ok(())
+    })?;
+    Ok(())
+}
+
+pub(super) fn validate_outbound() -> bool {
+    CURRENT
+        .try_with(|key| {
+            Store::open(&super::path()?)?
+                .get::<Study>(&key.session, &key.study)
+                .and_then(|s| key.validate(&s))
+        })
+        .unwrap_or(Ok(()))
+        .is_ok()
+}
+
 pub(crate) fn contribute(op: Contribution) -> Result<Value, String> {
     let key = CURRENT
         .try_with(Arc::clone)

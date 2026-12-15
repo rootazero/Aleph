@@ -15,6 +15,9 @@ pub async fn with_policy<F: Future>(approved: Vec<(String, String)>, scope: F) -
 pub(crate) fn authorize(provider: &str, terms: &str) -> Result<(), &'static str> {
     APPROVED
         .try_with(|approved| {
+            if !super::runtime::validate_outbound() {
+                return Err("Research scope changed");
+            }
             if approved
                 .iter()
                 .any(|(name, query)| name == provider && query == terms)
