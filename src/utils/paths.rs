@@ -671,8 +671,8 @@ pub(crate) fn collect_project_skills_dirs(
             }
         }
 
-        // Stop at git root or if we've reached filesystem root
-        if stop_at.is_some_and(|stop| current == stop) {
+        // find_git_root canonicalizes its result (including the Windows verbatim prefix).
+        if stop_at.is_some_and(|stop| current == stop || equivalent(&current, stop)) {
             break;
         }
 
@@ -2255,6 +2255,24 @@ mod tests {
         // convention's canonical copy.
         let pos = |d: &PathBuf| dirs.iter().position(|x| x == d).unwrap();
         assert!(pos(&global_agents) < pos(&global_claude));
+    }
+
+    #[test]
+    fn project_skills_dirs_stop_at_canonical_git_root() {
+        let temp = TempDir::new().unwrap();
+        let project = temp.path().join("project");
+        let child = project.join("child");
+        let skills = project.join(".aleph/skills");
+        std::fs::create_dir_all(temp.path().join(".agents/skills")).unwrap();
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        std::fs::create_dir_all(&skills).unwrap();
+        std::fs::create_dir_all(&child).unwrap();
+
+        let root = find_git_root(&child).unwrap();
+        assert_eq!(
+            collect_project_skills_dirs(&child, Some(&root)),
+            vec![skills]
+        );
     }
 
     /// The user's canonical dedup scenario at project level: `.agents/skills`
