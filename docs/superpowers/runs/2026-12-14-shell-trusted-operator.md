@@ -311,3 +311,39 @@ Only tests and CI replay changed in `21002489cb`. Both private reopen cases pass
 在基线 `9fdc9c0fec` 与任务树分别运行默认配置的 `cargo clippy --locked -p aleph-nsh-shell --all-targets -- -D warnings`，两者都在 `shared/protocol/src/loop_wakeups.rs:174` 报 `large_enum_variant`。加 `--no-deps` 后，对比去除编译失败汇总的错误标题，基线 23 条、当前 20 条，当前标题均在基线中出现。默认测试构建中未使用的 Panel 和本地重启代码仍会阻断严格检查。候选本包默认库与二进制、打包配置全目标均通过。未降低 CI 要求。
 
 The same strict default all-target check on baseline and candidate stopped at the same protocol enum. With dependencies excluded, the logs contained 23 and 20 diagnostic headings respectively, excluding compilation summaries. Every remaining heading also appeared in the baseline log. Unused panel and local restart code in the default test configuration still blocks strict linting. Package-only default library and binaries and all packaged targets passed. CI requirements remain unchanged.
+
+<a id="macos-admission"></a>
+## macOS 本机接线续验 / macOS local authorization follow-up
+
+2026-12-15 · `98045d5cbc..677b8251c9` · [签署、打包和读回 / Signing, packaging and readback](../../reference/RELEASE.md)
+
+**首次登记仍被拒绝，正式验收仍为 0/9。** 当前启动器创建 `ComputerUseProvider::bundled`，没有生产 `ShellAuthCapability`。空安装既没有本人的绑定，也没有可签发的用途。现有 Core 凭据名称不证明受保护消费者已就绪。不可通过配置、模拟操作员或测试签名填补这一条件。
+
+**First enrollment remains unavailable. Signed acceptance is 0/9.** The startup path uses `ComputerUseProvider::bundled` without a production `ShellAuthCapability`. A fresh installation has neither an owned binding nor an eligible purpose. A configured credential name does not establish an authenticated consumer. Configuration, test operators and development signatures cannot supply the missing proof.
+
+| 项目 / Work | 本轮接线及限制 / Implementation and limits |
+|---|---|
+| #41A / #39 | 自有 macOS 启动在已有本人绑定时，可在目录下线后走独立管理分支。校验本机已配对管理员、当前系统账户、原安装公钥及绑定代次。冷态管理不启动自动化助手，不创建密钥。 / Owned macOS launches can manage existing bindings after catalog removal. Core checks local paired admin, OS account, existing installation key and binding generation. Cold management neither starts automation nor creates keys. |
+| #29 | 首次提供给模型的选项与原始发布者、代次及绑定一起保留。审批登记前再次核对。实际消费和结果发布仍须有受信执行器。 / The first model offer retains the original publisher, generation and binding. Approval registration checks them again. Execution and publication still require an authenticated executor. |
+| #30 / #31 | 新安装器只处理 Aleph 自身。其他软件的 `signed_installer()` 仍返回 `Unavailable`。缺少指定密钥消费者、GitHub 正式登录和独立在线核验。 / This package installs Aleph only. The controlled software installer still returns `Unavailable`. The protected key consumer, production GitHub login and online confirmation remain absent. |
+| #41B / #43 / #26 | 仅核清签署条件。Windows 固定 SSH 连接重置，未取得 RDP 或 Git 终态。没有新增第三方送达证明。 / Only the signing prerequisites were checked. Pinned Windows SSH reset without an RDP or Git receipt. No new third-party delivery proof. |
+
+### 真实系统与复审 / Native checks and review
+
+- 本机图形会话与审计会话一致。系统返回 `kCGSessionLoginDoneKey`，未返回 `kCGSSessionLoginDoneKey`。已安装的开发副本为 ad hoc，无固定目录收据，未找到 Developer ID Application 或 Installer 身份。没有实际签名、用户确认或密钥生成。 / The graphics and audit sessions matched. The OS supplied the login key with one S after CG. The ad hoc copy lacks the fixed-location receipt. No Developer ID Application or Installer identity was available. No production signing, user consent or key creation occurred.
+- 实际 `LAContext` 无交互验证了挑战对应的动作说明和取消失效。独立复审指出隐藏窗口、代次变化、断线和身份拒绝的区别。重开只发起新尝试。关闭时不重新提交旧操作。 / A real noninteractive LAContext verified the action text and cancellation. Review distinguished hiding, retirement, disconnect and identity refusal. Reopening starts a new attempt and never resubmits the old action.
+- macOS 真实套接字在对端完全关闭时，读写超时设置均返回 22，写入返回 32。先前写入错误会吞掉手动重开。修复后仅在确认挂断时改用非阻塞 I/O，读取完已有帧。空帧头前的 EOF、残帧和身份拒绝分别处理。回归连续 30 次通过。 / After full peer close, Darwin returned 22 on timeout setup and 32 on write. Manual reopen was lost. A confirmed hangup now allows nonblocking drain. Clean EOF, truncation and identity refusal stay distinct. The socket regression passed 30 consecutive runs.
+- 复审后明确禁止重定位，核验四个角色的 Hardened Runtime 和签名，嵌套角色不得获得宿主权限。实际未签布局包的 14 个 BOM 成员符合所属者及权限要求。仅检查包名与版本会漏掉错误卷、位置和四处程序替换。安装读回逐个拒绝这六种差异。真实首次安装、移动副本升级、较新版本保留及正式登录仍未验。 / The package disables relocation and checks Hardened Runtime and role signatures, with no host grants on nested roles. An unsigned layout probe verified 14 BOM entries. The inventory check rejected a wrong volume, wrong location and four replaced executables missed by receipt-only matching. Signed fresh installation, moved-copy upgrades, retained newer versions and live sign-in remain unverified.
+
+### #32 复跑 / Verification
+
+| 产物 / Artifact | 结果 / Result |
+|---|---|
+| macOS `677b8251c9` | Desktop 385/0/1，packaged NSH 133/0/0。日志回放 34 项和 68 个缺失或忽略负对照。 / Desktop and packaged NSH counts are passed/failed/ignored. Local replay checked 34 names and rejected 68 missing or ignored variants. |
+| macOS 包 / Package | 早期完整套件 31/0/2，含替身程序。后续 `DeveloperIdPackaging` 9/0/0，实际读回因固定位置缺失拒绝。 / Earlier packaging suite with stand-ins 31/0/2. Later DeveloperIdPackaging 9/0/0. The real readback rejected a missing installation. |
+| Debian 13 `30f7ea8aed` | Core 22165/0/46，480.60 s，原 69 项通过。Shell 1399/0/4。原生配对 jq 1/0/0，1.08 s。 / Core and Shell passed, including 69 original checks and a native paired jq run. |
+| Debian `eb21fd1026` | Desktop 382/0/1。回放 Core 41 和 Desktop 17，拒绝 116 个负对照。后续 Darwin 断线改动未在此构建中。 / Desktop 382/0/1. Replay checked 41 Core and 17 Desktop names and rejected 116 controls. This build predates the last transport change. |
+
+Debian 初跑 22153/12/46。8 项缺 ffmpeg/ffprobe，4 项归档缺 Git 元数据。补齐经核对的工具及同版本浅克隆后，沿用测试二进制 SHA-256 `320c065865dd7b0a32a18956562483e3c86173f2b928c77d346929011d5f635c` 全量通过。核对 41 个收集文件，释放两份临时交换并移除任务目录。 / The first Debian run failed eight media cases and four worktree cases. Restoring the media tools and matching shallow Git metadata made the same binary pass. All 41 collected files were verified, both temporary swaps were disabled and staging was removed.
+
+按现有 `changes.py` 分类，从 `98045d5cbc` 到 `677b8251c9` 生产代码增加 984 行、删除 213 行，净增 771 行。相对 main 净增 2269 行，未达到减半目标。 / Under the existing classifier, production changes added 984 lines and removed 213 since the previous report. Net growth is 771 for this follow-up and 2269 against main. The reduction target was missed.
