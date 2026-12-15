@@ -883,6 +883,7 @@ impl SessionStore for FileSessionStore {
                     SessionStoreError::DatabaseError(format!("Failed to unbind scratchpad: {e}"))
                 })?;
         let mut permit = self.metadata_locks.acquire_for_removal(&key_str).await;
+        thinking::before_revision_change(&self.config.base_dir, &self.thinking, &key_str)?;
         self.transcript_indexes.invalidate(&key_str);
         let dir = self.session_dir(&key_str);
         if !dir.exists() {
@@ -1671,6 +1672,7 @@ impl SessionStore for FileSessionStore {
                 && meta.created_at < expiry_threshold
             {
                 let _permit = self.metadata_locks.acquire_for_removal(&meta.key).await;
+                thinking::before_revision_change(&self.config.base_dir, &self.thinking, &meta.key)?;
                 self.transcript_indexes.invalidate(&meta.key);
                 let dir = self.session_dir(&meta.key);
                 if tokio::fs::remove_dir_all(&dir).await.is_ok() {
@@ -1713,6 +1715,7 @@ impl SessionStore for FileSessionStore {
             // in `cron_job_runs` is reaped on the same horizon, keeping audit
             // state and transcripts consistent.
             let _permit = self.metadata_locks.acquire_for_removal(&meta.key).await;
+            thinking::before_revision_change(&self.config.base_dir, &self.thinking, &meta.key)?;
             self.transcript_indexes.invalidate(&meta.key);
             let dir = self.session_dir(&meta.key);
             if tokio::fs::remove_dir_all(&dir).await.is_ok() {
@@ -1742,6 +1745,13 @@ impl SessionStore for FileSessionStore {
         }
 
         let mut guard = self.lock_metadata(&key_str).await?;
+        if patch.metadata.as_ref().is_some_and(|m| {
+            m.get(crate::agents::thinking::THINK_LEVEL_SESSION_KEY)
+                .is_some()
+                || m.get(thinking::REVISION).is_some()
+        }) {
+            thinking::before_revision_change(&self.config.base_dir, &self.thinking, &key_str)?;
+        }
         match guard.existing_mut() {
             Some(meta) => {
                 if let Some(label) = &patch.label {

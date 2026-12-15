@@ -160,11 +160,36 @@ impl SessionIdentityMeta {
         }
     }
 
+    /// Legacy metadata was a flat object without identity fields. Never
+    /// reinterpret a damaged modern identity as an owner with custom fields.
+    pub(crate) fn from_legacy_object(value: &serde_json::Value) -> Option<Self> {
+        let object = value.as_object()?;
+        if !object.contains_key(crate::agents::thinking::THINK_LEVEL_SESSION_KEY)
+            && !object.contains_key(super::session_store::thinking::REVISION)
+        {
+            return None;
+        }
+        if ["role", "identity_id", "scope", "source_channel"]
+            .iter()
+            .any(|key| object.contains_key(*key))
+        {
+            return None;
+        }
+        Some(Self {
+            custom: object.clone().into_iter().collect(),
+            ..Default::default()
+        })
+    }
+
     /// Parse from JSON string (with fallback to default)
     #[must_use]
     pub fn from_json_str(json: Option<&str>) -> Self {
-        json.and_then(|s| serde_json::from_str(s).ok())
-            .unwrap_or_default()
+        json.and_then(|s| {
+            serde_json::from_str(s)
+                .ok()
+                .or_else(|| Self::from_legacy_object(&serde_json::from_str(s).ok()?))
+        })
+        .unwrap_or_default()
     }
 
     /// Serialize to JSON string

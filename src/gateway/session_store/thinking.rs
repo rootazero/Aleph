@@ -50,6 +50,10 @@ pub(crate) struct Preference {
 type Defaults = HashMap<String, Preference>;
 #[derive(Clone, Default)]
 pub(crate) struct Cache(Arc<RwLock<Defaults>>);
+#[cfg(test)]
+thread_local! {
+    static BEFORE_DEFAULT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
 impl Cache {
     fn get(&self, subject: &str) -> Option<Preference> {
         self.0
@@ -67,6 +71,10 @@ impl Cache {
         subject: &str,
         model: &str,
     ) -> ThinkingSnapshot {
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_DEFAULT.take() {
+            hook();
+        }
         snapshot(meta, subject, model, self.get(subject))
     }
 }
@@ -198,11 +206,11 @@ pub(super) fn save_sqlite(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db)?;
     let key = change.session.to_key_string();
-    let mut meta = tx
+    let (mut meta, metadata) = tx
         .query_row(
             &format!("SELECT {SESSION_COLUMNS} FROM sessions WHERE key=?"),
             [&key],
-            map_session_metadata,
+            |row| Ok((map_session_metadata(row)?, row.get::<_, Option<String>>(8)?)),
         )
         .optional()
         .map_err(db)?
@@ -220,7 +228,38 @@ pub(super) fn save_sqlite(
         .map(serde_json::from_str)
         .transpose()
         .map_err(db)?;
+    let metadata_was_present = metadata.is_some();
+    // The identity projection is intentionally lossy. Patch only our three
+    // flat keys in the actual row, preserving legacy and unknown fields.
+    let mut raw = match metadata {
+        Some(raw) => serde_json::from_str::<Value>(&raw).map_err(db)?,
+        // A new row has no object to preserve. Keep the modern identity
+        // shape required by strict readers such as model-pin updates.
+        None => serde_json::to_value(SessionIdentityMeta::default()).map_err(db)?,
+    };
+    let object = raw
+        .as_object_mut()
+        .ok_or_else(|| db("expected a session metadata object"))?;
+    if meta.identity_meta.is_none()
+        && metadata_was_present
+        && ["role", "identity_id", "scope", "source_channel"]
+            .iter()
+            .any(|k| object.contains_key(*k))
+    {
+        return Err(db("invalid session identity metadata"));
+    }
     let (result, next) = apply(&mut meta, &change, pref)?;
+    let identity = meta
+        .identity_meta
+        .as_ref()
+        .ok_or_else(|| db("missing thinking revision"))?;
+    for field in [REVISION, LEVEL, FORMAT] {
+        if let Some(value) = identity.custom.get(field) {
+            object.insert(field.into(), value.clone());
+        } else {
+            object.remove(field);
+        }
+    }
     if let (ThinkingAction::SaveDefault(_), Some(value)) = (change.action, next) {
         tx.execute(
             "INSERT OR REPLACE INTO thinking_preferences(subject,preference) VALUES (?,?)",
@@ -230,7 +269,7 @@ pub(super) fn save_sqlite(
     }
     tx.execute(
         "UPDATE sessions SET metadata=? WHERE key=?",
-        params![serde_json::to_string(&meta.identity_meta).map_err(db)?, key],
+        params![serde_json::to_string(&object).map_err(db)?, key],
     )
     .map_err(db)?;
     let mut defaults = cache.0.write().unwrap_or_else(|e| e.into_inner());
@@ -266,9 +305,21 @@ fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, Error>
     }
 }
 
-pub(super) fn load_file(base: &Path) -> Result<Cache, Error> {
+fn remove_journal(path: &Path) -> Result<(), Error> {
+    #[cfg(test)]
+    if super::file_backend::meta::failpoint::take(&path.with_extension("remove")) {
+        return Err(db("injected journal cleanup failure"));
+    }
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+
+fn recover_file(base: &Path, locked_key: Option<&str>) -> Result<(), Error> {
     let journal = base.join(JOURNAL);
     if let Some(undo) = read::<Undo>(&journal)? {
+        if locked_key.is_some_and(|key| key != undo.key) {
+            return Ok(());
+        }
         let path = super::file_backend::session_dir_for(base, &undo.key).join("metadata.json");
         let meta = read::<SessionMetadata>(&path)?;
         let rev = meta
@@ -278,8 +329,21 @@ pub(super) fn load_file(base: &Path) -> Result<Cache, Error> {
         if rev != Some(&json!(undo.revision)) {
             write(&base.join(DEFAULTS), &undo.before)?;
         }
-        std::fs::remove_file(journal)?;
+        remove_journal(&journal)?;
     }
+    Ok(())
+}
+
+/// Called with the target session reserved, before losing the revision that
+/// proves commit. A live store already has the correct published cache in
+/// either outcome. The shared lock excludes saves on other sessions.
+pub(super) fn before_revision_change(base: &Path, cache: &Cache, key: &str) -> Result<(), Error> {
+    let _defaults = cache.0.write().unwrap_or_else(|e| e.into_inner());
+    recover_file(base, Some(key))
+}
+
+pub(super) fn load_file(base: &Path) -> Result<Cache, Error> {
+    recover_file(base, None)?;
     Ok(Cache(Arc::new(RwLock::new(
         read(&base.join(DEFAULTS))?.unwrap_or_default(),
     ))))
@@ -315,12 +379,16 @@ pub(super) fn save_file(
     write(&journal, &undo)?;
     let path = base.join(DEFAULTS);
     if let Err(e) = write(&path, &after).and_then(|()| guard.commit_thinking()) {
+        #[cfg(test)]
+        if super::file_backend::meta::failpoint::take(&path.with_extension("rollback")) {
+            return Err(db("injected rollback failure"));
+        }
         write(&path, &undo.before)?;
-        std::fs::remove_file(journal)?;
+        remove_journal(&journal)?;
         return Err(e);
     }
     *defaults = after;
-    if let Err(e) = std::fs::remove_file(journal) {
+    if let Err(e) = remove_journal(&journal) {
         tracing::warn!(error=%e,"Thinking journal cleanup deferred to restart");
     }
     Ok(result)
@@ -356,6 +424,294 @@ mod tests {
                 .unwrap(),
             )
         }
+    }
+
+    fn change(key: &SessionKey, snap: &ThinkingSnapshot, action: ThinkingAction) -> ThinkingChange {
+        ThinkingChange {
+            subject: "alice".into(),
+            session: key.clone(),
+            model: "model".into(),
+            expected_version: snap.version.clone(),
+            action,
+        }
+    }
+
+    #[tokio::test]
+    async fn thinking_file_cleanup_failure_before_patch_or_delete() {
+        use crate::gateway::session_store::file_backend::meta::failpoint;
+        for patch in [Some(json!("low")), Some(Value::Null), None] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path();
+            let key = SessionKey::main("cleanup");
+            let store = open(path, true);
+            store.get_or_create(&key).await.unwrap();
+            let snap = store
+                .thinking_snapshot("alice", &key, "model")
+                .await
+                .unwrap();
+            failpoint::fail_next_write(&path.join(JOURNAL).with_extension("remove"));
+            store
+                .save_thinking(change(&key, &snap, ThinkingAction::SaveDefault(High)))
+                .await
+                .unwrap();
+            assert!(path.join(JOURNAL).exists());
+            if let Some(ref level) = patch {
+                assert!(store
+                    .patch_session(
+                        &key,
+                        &SessionPatch {
+                            metadata: Some(json!({"think_level": level})),
+                            ..Default::default()
+                        }
+                    )
+                    .await
+                    .unwrap());
+            } else {
+                assert!(store.delete_session(&key).await.unwrap().deleted);
+            }
+            drop(store);
+            for _ in 0..2 {
+                let store = open(path, true);
+                assert_eq!(store.thinking_default("alice"), Some(High), "{patch:?}");
+                if let Some(ref level) = patch {
+                    assert_eq!(
+                        store
+                            .thinking_snapshot("alice", &key, "model")
+                            .await
+                            .unwrap()
+                            .session,
+                        (!level.is_null()).then_some(Low)
+                    );
+                } else {
+                    assert!(store.get_metadata(&key).await.unwrap().is_none());
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn thinking_file_failed_rollback_keeps_journal_until_restart() {
+        use crate::gateway::session_store::file_backend::{meta::failpoint, session_dir_for};
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path();
+        let key = SessionKey::main("rollback-failure");
+        let store = open(path, true);
+        store.get_or_create(&key).await.unwrap();
+        let snap = store
+            .thinking_snapshot("alice", &key, "model")
+            .await
+            .unwrap();
+        failpoint::fail_next_write(
+            &session_dir_for(path, &key.to_key_string()).join("metadata.json"),
+        );
+        failpoint::fail_next_write(&path.join(DEFAULTS).with_extension("rollback"));
+        assert!(store
+            .save_thinking(change(&key, &snap, ThinkingAction::SaveDefault(High)))
+            .await
+            .is_err());
+        assert!(path.join(JOURNAL).exists());
+        assert_eq!(
+            read::<Defaults>(&path.join(DEFAULTS)).unwrap().unwrap()["alice"].level,
+            High
+        );
+        assert_eq!(store.thinking_default("alice"), None);
+        drop(store);
+        for _ in 0..2 {
+            assert_eq!(
+                open(path, true)
+                    .thinking_snapshot("alice", &key, "model")
+                    .await
+                    .unwrap(),
+                snap
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn thinking_file_interrupted_recovery_retries_rollback() {
+        use crate::gateway::session_store::file_backend::meta::failpoint;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path();
+        let journal = path.join(JOURNAL);
+        let revision = Uuid::new_v4();
+        let old = Preference {
+            level: Low,
+            revision: Uuid::new_v4(),
+        };
+        write(
+            &journal,
+            &Undo {
+                key: SessionKey::main("unfinished").to_key_string(),
+                revision,
+                before: Defaults::from([("alice".into(), old)]),
+            },
+        )
+        .unwrap();
+        write(
+            &path.join(DEFAULTS),
+            &Defaults::from([(
+                "alice".into(),
+                Preference {
+                    level: High,
+                    revision,
+                },
+            )]),
+        )
+        .unwrap();
+        for (failure, expected) in [
+            (path.join(DEFAULTS), High),
+            (journal.with_extension("remove"), Low),
+        ] {
+            failpoint::fail_next_write(&failure);
+            assert!(FileSessionStore::new(FileSessionStoreConfig {
+                base_dir: path.into(),
+                ..Default::default()
+            })
+            .is_err());
+            assert!(journal.exists());
+            assert_eq!(
+                read::<Defaults>(&path.join(DEFAULTS)).unwrap().unwrap()["alice"].level,
+                expected
+            );
+        }
+        for _ in 0..2 {
+            assert_eq!(open(path, true).thinking_default("alice"), Some(Low));
+        }
+    }
+
+    #[tokio::test]
+    async fn thinking_sqlite_raw_legacy_row_survives_restarts() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path();
+        let key = SessionKey::main("legacy");
+        open(path, false).get_or_create(&key).await.unwrap();
+        let conn = rusqlite::Connection::open(path.join("sessions.db")).unwrap();
+        let legacy = json!({"topic":"旧标题","status":"open","think_level":"max","extra":{"untouched":true}});
+        conn.execute(
+            "UPDATE sessions SET metadata=? WHERE key=?",
+            rusqlite::params![legacy.to_string(), key.to_key_string()],
+        )
+        .unwrap();
+        let store = open(path, false);
+        let snap = store
+            .thinking_snapshot("alice", &key, "model")
+            .await
+            .unwrap();
+        assert_eq!(snap.session, Some(High));
+        assert_eq!(
+            session_level(&store.get_metadata(&key).await.unwrap().unwrap()),
+            Some(High)
+        );
+        let saved = store
+            .save_thinking(change(&key, &snap, ThinkingAction::SaveDefault(Low)))
+            .await
+            .unwrap();
+        assert_eq!(saved.session, Some(Low));
+        drop(store);
+        for _ in 0..2 {
+            let store = open(path, false);
+            assert_eq!(
+                store
+                    .thinking_snapshot("alice", &key, "model")
+                    .await
+                    .unwrap(),
+                saved
+            );
+            let raw: String = conn
+                .query_row(
+                    "SELECT metadata FROM sessions WHERE key=?",
+                    [key.to_key_string()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let mut actual: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(actual[LEVEL], "low");
+            assert_eq!(actual[FORMAT], 2);
+            let mut expected = legacy.clone();
+            expected[LEVEL] = json!("low");
+            actual.as_object_mut().unwrap().remove(REVISION);
+            actual.as_object_mut().unwrap().remove(FORMAT);
+            assert_eq!(actual, expected);
+        }
+        for bad in ["{", "[]", "42"] {
+            conn.execute(
+                "UPDATE sessions SET metadata=? WHERE key=?",
+                [bad, &key.to_key_string()],
+            )
+            .unwrap();
+            let store = open(path, false);
+            if let Ok(snap) = store.thinking_snapshot("alice", &key, "model").await {
+                assert!(store
+                    .save_thinking(change(&key, &snap, ThinkingAction::SaveDefault(High)))
+                    .await
+                    .is_err());
+            }
+            assert_eq!(
+                conn.query_row(
+                    "SELECT metadata FROM sessions WHERE key=?",
+                    [key.to_key_string()],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+                bad
+            );
+            assert_eq!(store.thinking_default("alice"), Some(Low));
+        }
+    }
+
+    #[tokio::test]
+    async fn thinking_sqlite_snapshot_serializes_concurrent_save() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SessionManager::new(SessionManagerConfig {
+            db_path: temp.path().join("sessions.db"),
+            ..Default::default()
+        })
+        .unwrap();
+        let key = SessionKey::main("serialize");
+        store.get_or_create(&key).await.unwrap();
+        let snap = store
+            .thinking_snapshot("alice", &key, "model")
+            .await
+            .unwrap();
+        let snap = store
+            .save_thinking(change(&key, &snap, ThinkingAction::SaveDefault(Medium)))
+            .await
+            .unwrap();
+        let before = store
+            .save_thinking(change(&key, &snap, ThinkingAction::SetSession(Some(Low))))
+            .await
+            .unwrap();
+        let conn = store.conn.clone();
+        let cache = store.thinking.clone();
+        let encoded: String = store
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT metadata FROM sessions WHERE key=?",
+                [key.to_key_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(serde_json::from_str::<SessionIdentityMeta>(&encoded).is_ok());
+        let concurrent = change(&key, &before, ThinkingAction::SaveDefault(High));
+        // Attempt the same writer exactly between the two snapshot reads.
+        BEFORE_DEFAULT.set(Some(Box::new(move || {
+            if let Ok(mut guard) = conn.try_lock() {
+                save_sqlite(&mut guard, &cache, concurrent).unwrap();
+            }
+        })));
+        let observed = store
+            .thinking_snapshot("alice", &key, "model")
+            .await
+            .unwrap();
+        assert!(BEFORE_DEFAULT.take().is_none());
+        assert_eq!(observed, before);
+        let after = store
+            .save_thinking(change(&key, &before, ThinkingAction::SaveDefault(High)))
+            .await
+            .unwrap();
+        assert_eq!((after.session, after.default), (Some(High), Some(High)));
     }
 
     #[tokio::test]
