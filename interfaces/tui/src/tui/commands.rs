@@ -2119,12 +2119,7 @@ async fn execute_retry(state: &mut AppState, client: &AlephClient) {
     // Core and never downgrade a missing receipt to a new launch on a
     // workflow-capable Gateway, including a freshly loaded session.
     let command = last_user.split_whitespace().next().unwrap_or_default();
-    let requires_receipt = state.gateway_issues_receipts.unwrap_or_else(|| {
-        state
-            .gateway_commands
-            .iter()
-            .any(|entry| entry.name.eq_ignore_ascii_case("workflow"))
-    });
+    let requires_receipt = state.gateway_issues_receipts != Some(false);
     if command.eq_ignore_ascii_case("/workflow") || (!command.starts_with('/') && requires_receipt)
     {
         state.add_system_message(
@@ -3800,6 +3795,10 @@ mod tests {
             .await;
             let mut state = AppState::new("s".into(), "m".into());
             state.add_user_message(" /WORKFLOW\nrun audit".into(), vec![]);
+            execute_retry(&mut state, &h.client).await;
+            assert!(notices(&state).join("\n").contains("receipt"));
+            state.switch_session("cold");
+            state.add_user_message("Run the audit workflow".into(), vec![]);
             execute_retry(&mut state, &h.client).await;
             assert!(notices(&state).join("\n").contains("receipt"));
             state.switch_session("other");
