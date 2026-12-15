@@ -253,25 +253,25 @@ Windows-test 于 12 月 15 日 01:48 CST 再次报告 SSH 255 连接重置。没
 
 ### 最终 release 对照 / Final release comparison
 
-同一台 Apple Silicon Mac、相同的 release 配置、Sandbox Provider 与工作负载。每组交替 5 对预热、30 对计入结果。13 项均收齐，没有丢弃失败的测量对。按最近秩列出 p50 / p95，单位毫秒。同期有另一工作树编译，单次冷启动及尾部数值仅代表本次运行。 / Same Apple Silicon Mac, release profile, Sandbox Provider and workload. Each mode alternated five warm-up and 30 measured pairs. All 13 metrics were complete with no failed pair discarded. Nearest-rank p50 / p95 in milliseconds. Another worktree was building, so single starts and tails represent this run only.
+同一台 Apple Silicon Mac、相同的 release 配置、Sandbox Provider 与工作负载。每组交替 5 对预热、30 对计入结果。13 项均收齐，没有丢弃失败的测量对。按最近秩列出 p50 / p95，单位毫秒。单次冷启动及尾部数值仅代表本次运行。 / Same Apple Silicon Mac, release profile, Sandbox Provider and workload. Each mode alternated five warm-up and 30 measured pairs. All 13 metrics were complete with no failed pair discarded. Nearest-rank p50 / p95 in milliseconds. Single starts and tails represent this run only.
 
-| 指标 / Metric | `9fdc9c0fec` | `3861a76d0e` |
+| 指标 / Metric | `9fdc9c0fec` | `58688b65e3` |
 |---|---:|---:|
-| `whole/short/launch_ack_ms` | 24.817 / 53.591 | 24.071 / 36.360 |
-| `whole/short/first_output_ms` | 163.362 / 244.924 | 161.417 / 218.207 |
-| `whole/short/incremental_read_ms` | 11.782 / 39.808 | 11.591 / 20.703 |
-| `whole/staged/launch_ack_ms` | 25.562 / 55.807 | 26.239 / 40.520 |
-| `whole/staged/first_output_ms` | 172.209 / 253.506 | 175.436 / 227.285 |
-| `whole/staged/incremental_read_ms` | 13.023 / 30.788 | 12.600 / 23.947 |
-| `streaming/short/launch_ack_ms` | 26.308 / 46.736 | 26.392 / 47.248 |
-| `streaming/short/first_output_ms` | 88.227 / 122.171 | 86.142 / 125.370 |
-| `streaming/short/incremental_read_ms` | 14.691 / 22.573 | 14.820 / 30.268 |
-| `streaming/staged/launch_ack_ms` | 25.197 / 60.565 | 26.597 / 39.042 |
-| `streaming/staged/first_output_ms` | 83.968 / 141.989 | 85.929 / 113.205 |
-| `streaming/staged/incremental_read_ms` | 13.627 / 23.940 | 12.303 / 22.625 |
-| `input/git/input_ms` | 26.431 / 74.124 | 25.093 / 93.159 |
+| `whole/short/launch_ack_ms` | 18.095 / 37.666 | 19.081 / 27.210 |
+| `whole/short/first_output_ms` | 134.110 / 232.777 | 129.036 / 176.239 |
+| `whole/short/incremental_read_ms` | 7.723 / 18.630 | 8.967 / 12.565 |
+| `whole/staged/launch_ack_ms` | 18.484 / 34.745 | 19.931 / 26.988 |
+| `whole/staged/first_output_ms` | 139.589 / 175.414 | 136.431 / 167.714 |
+| `whole/staged/incremental_read_ms` | 8.559 / 16.625 | 9.525 / 16.545 |
+| `streaming/short/launch_ack_ms` | 22.620 / 37.396 | 23.092 / 34.320 |
+| `streaming/short/first_output_ms` | 79.280 / 104.237 | 77.911 / 100.065 |
+| `streaming/short/incremental_read_ms` | 11.165 / 19.934 | 11.562 / 20.153 |
+| `streaming/staged/launch_ack_ms` | 23.133 / 34.036 | 23.239 / 42.040 |
+| `streaming/staged/first_output_ms` | 81.137 / 102.179 | 80.250 / 111.209 |
+| `streaming/staged/incremental_read_ms` | 11.718 / 19.589 | 12.251 / 17.932 |
+| `input/git/input_ms` | 18.122 / 21.323 | 17.851 / 23.951 |
 
-整段与流式 Gateway 的单次冷就绪分别为 1313.081 → 1216.174 ms、238.516 → 274.646 ms。整段、流式和输入三组的配对命令峰值常驻内存分别为 142426112、119128064、135200768 字节，不能拆分为各侧进程占用。Git 输入 p95 和短命令流式增量读取 p95 上升。没有百倍加速证据。 / Single cold readiness for whole and streaming went from 1313.081 to 1216.174 ms and 238.516 to 274.646 ms. Peak RSS for each paired command was 142426112, 119128064 and 135200768 bytes respectively, not a per-side attribution. Git input and short streaming incremental read p95 increased. No 100× speedup was established.
+整段和流式 Gateway 单次冷就绪为 1583.927 → 1321.722 ms、172.719 → 161.870 ms。整段、流式、输入三组配对命令的峰值常驻内存分别为 124452864、146096128、136626176 字节。短命令整段首输出 p95 降低，分阶段流式首输出与 Git 输入 p95 上升。没有百倍加速证据。 / Single cold readiness was 1583.927 to 1321.722 ms for whole and 172.719 to 161.870 ms for streaming. Peak RSS for the three paired commands was 124452864, 146096128 and 136626176 bytes respectively. Whole short first output p95 fell. Staged streaming first output and Git input p95 rose. No 100× speedup was established.
 
 [测量 / Runner](2026-12-14-shell-trusted-operator/release_pairs.sh) · [校验 / Validator](2026-12-14-shell-trusted-operator/release_summary.py) · [样本与构建摘要 / Samples and build hashes](2026-12-14-shell-trusted-operator/release-timings.json)
 
@@ -284,7 +284,9 @@ python3 -B "$run/release_summary.py" --check-report "$run.md"
 bash docs/superpowers/runs/2026-12-14-shell-authority-live/macos_optional.sh "$CORE_TEST" "$SERVER" "$PROVIDER" "$FEISHU_PROVIDER"
 ```
 
-使用本轮新编译的 release Gateway、两个 release Provider 和对应 Core 测试文件，三个全新临时目录均为 11/0/0，覆盖六项飞书、四项 Sandbox 和一项 Seatbelt。未放宽五秒控制时限。这不能消除早期开发构建首次预检失败的事实，也不构成正式签署安装证据。 / Three fresh staging directories using the new release server and providers and the corresponding Core test binary each passed 11/0/0, including six Feishu, four Sandbox and one Seatbelt case. The five-second deadline stayed in place. Earlier development first-launch failures remain on record. Release profile does not establish a signed installation.
+[前次样本 / Previous samples](2026-12-14-shell-trusted-operator/release-3861a76d0e.json) · `3861a76d0e`
+
+使用前次编译的 release Gateway、两个 release Provider 和对应 Core 测试文件，三个全新临时目录均为 11/0/0，覆盖六项飞书、四项 Sandbox 和一项 Seatbelt。未放宽五秒控制时限。这不能消除早期开发构建首次预检失败的事实，也不构成正式签署安装证据。 / Three fresh staging directories using the earlier release server and providers and the corresponding Core test binary each passed 11/0/0, including six Feishu, four Sandbox and one Seatbelt case. The five-second deadline stayed in place. Earlier development first-launch failures remain on record. Release profile does not establish a signed installation.
 
 ### 复核与代码量 / Review and size
 
@@ -347,3 +349,17 @@ The same strict default all-target check on baseline and candidate stopped at th
 Debian 初跑 22153/12/46。8 项缺 ffmpeg/ffprobe，4 项归档缺 Git 元数据。补齐经核对的工具及同版本浅克隆后，沿用测试二进制 SHA-256 `320c065865dd7b0a32a18956562483e3c86173f2b928c77d346929011d5f635c` 全量通过。核对 41 个收集文件，释放两份临时交换并移除任务目录。 / The first Debian run failed eight media cases and four worktree cases. Restoring the media tools and matching shallow Git metadata made the same binary pass. All 41 collected files were verified, both temporary swaps were disabled and staging was removed.
 
 按现有 `changes.py` 分类，从 `98045d5cbc` 到 `677b8251c9` 生产代码增加 984 行、删除 213 行，净增 771 行。相对 main 净增 2269 行，未达到减半目标。 / Under the existing classifier, production changes added 984 lines and removed 213 since the previous report. Net growth is 771 for this follow-up and 2269 against main. The reduction target was missed.
+
+macOS Core 测试构建从 `30f7ea8aed` 阶段启动，先列出用例及忽略项。定向 1695/0/3，全量 22129/0/45，973.18 s，原 70 项通过。该二进制早于后续 Desktop 修复。五组本地门禁合计 87 个通过记录和 174 个缺失或忽略负对照，未运行托管 CI。 / The macOS Core test build started at the `30f7ea8aed` stage. Listing tests and exclusions preceded 1695/0/3 targeted and 22129/0/45 full results in 973.18 seconds for the full suite. All 70 original checks passed. This binary predates later Desktop fixes. Five local gate groups accepted 87 passing entries and rejected 174 missing or ignored variants. Hosted CI was not run.
+
+~~~bash
+python3 -B qa/sandbox/replay_shell_gates.py --mac-core "$MAC_CORE_LOG" --mac-desktop "$MAC_DESKTOP_LOG" \
+  --desktop "$MAC_DESKTOP_LOG" --nsh "$PACKAGED_NSH_LOG" --core "$DEBIAN_GATE_LOG"
+PYTHONPATH="$PWD" python3 -B -m unittest scripts.tests.test_nsh_package.DeveloperIdPackaging
+~~~
+
+### macOS · `58688b65e3`
+
+release 编译 47 分 39 秒。新 Gateway 和 Provider 配合前述 Core 测试程序在全新目录跑通 11 项可选用例。NSH 开发宿主用私有 Unix 套接字读到真实 Gateway 健康状态，核对双方子进程 PID 及启动前的文件摘要。关闭后旧路径拒绝连接。独立复审以 Darwin 套接字复验 7 种关闭情形，未发现断线修复中的阻塞项。此结果不包含配对后用户实际授权。上方 13 项 release 表使用本次运行数据。
+
+Release compilation took 47 minutes 39 seconds. The new Gateway and providers passed 11 optional cases in a fresh directory with the earlier Core test binary. A development NSH host received real Gateway health via private UDS. Both child PIDs and prelaunch digests matched. The retired path refused connections. Independent review checked seven Darwin socket closure cases and found no remaining blocker in the disconnect fix. Paired user consent was not exercised. The 13 release metrics above use this run.
