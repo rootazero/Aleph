@@ -159,14 +159,14 @@ impl TerminalOutput<'_> {
 
     /// Call on exit with the already subscribed reader. Only validated EOF and
     /// an intact terminal receipt may return true. Reaping remains independent.
-    pub(crate) async fn drain(mut self, finish: impl AsyncFnOnce(&mut Self) -> bool) -> bool {
+    pub(crate) async fn drain(self, finish: impl std::future::Future<Output = bool>) -> bool {
         self.phase(TerminalPhase::Draining);
         let control = self.control.clone();
         let drained = tokio::select! {
             biased;
             _ = control.cancelled() => false,
             _ = tokio::time::sleep(Duration::from_secs(2)) => false,
-            complete = finish(&mut self) => complete,
+            complete = finish => complete,
         };
         self.phase(if drained {
             TerminalPhase::Drained
@@ -1504,9 +1504,10 @@ mod tests {
         assert_eq!(stdout.text, "ready\n");
         surfaces.push_str(&stdout.text);
         output.push(format!("1m{}", &token[..16]).as_bytes());
+        let tail = output.tail.clone();
         assert!(
             output
-                .drain(async |tail| {
+                .drain(async {
                     let ReadOutcome::View { status, stdout, .. } =
                         registry.read(id, &owner, Some(&next_cursor))
                     else {
@@ -1523,9 +1524,18 @@ mod tests {
                         panic!()
                     };
                     surfaces.push_str(&partial_output::durable_text(&snapshot).unwrap());
-                    tail.push(format!("{}\x1b[0m\n", &token[16..]).as_bytes());
-                    tail.push(&"界".as_bytes()[..1]);
-                    tail.push(&"界".as_bytes()[1..]);
+                    tail.push(
+                        crate::sandbox::live_tail::LiveStream::Stdout,
+                        format!("{}\x1b[0m\n", &token[16..]).as_bytes(),
+                    );
+                    tail.push(
+                        crate::sandbox::live_tail::LiveStream::Stdout,
+                        &"界".as_bytes()[..1],
+                    );
+                    tail.push(
+                        crate::sandbox::live_tail::LiveStream::Stdout,
+                        &"界".as_bytes()[1..],
+                    );
                     true
                 })
                 .await
@@ -1597,7 +1607,7 @@ mod tests {
         let registry = ProcessRegistry::new();
         let (id, owner, control, mut output) = terminal_job(&registry);
         output.push(b"safe\nCANARY");
-        assert!(output.drain(async |_| true).await);
+        assert!(output.drain(async { true }).await);
         control.reaped(false);
         let mut receipt = dummy_output(0, "ignored");
         receipt.truncated = Some(true);
@@ -1625,10 +1635,11 @@ mod tests {
             panic!()
         };
         output.push(&vec![b'x'; LIVE_TAIL_BYTES]);
+        let tail = output.tail.clone();
         assert!(
             output
-                .drain(async |tail| {
-                    tail.push(b"CANARY");
+                .drain(async {
+                    tail.push(crate::sandbox::live_tail::LiveStream::Stdout, b"CANARY");
                     true
                 })
                 .await
@@ -1657,7 +1668,7 @@ mod tests {
         output.push(b"safe\nCANARY");
         assert!(
             !output
-                .drain(async |_| {
+                .drain(async {
                     assert!(matches!(
                         registry.kill(id, Some(&encode_session_label(&owner))),
                         KillOutcome::Stopping
@@ -1683,7 +1694,7 @@ mod tests {
         let registry = ProcessRegistry::new();
         let (id, owner, control, mut output) = terminal_job(&registry);
         output.push(b"safe\nCANARY\xf0\x9f");
-        assert!(!output.drain(async |_| std::future::pending().await).await);
+        assert!(!output.drain(std::future::pending()).await);
         control.reaped(false);
         assert!(registry.complete(id, dummy_output(0, "ignored")));
         let ReadOutcome::View { status, stdout, .. } = registry.read(id, &owner, None) else {
