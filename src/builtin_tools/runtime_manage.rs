@@ -1450,9 +1450,16 @@ mod tests {
             .expect("chmod fake cli");
 
         let spawner = RegistrySpawner::with_cli_locator(Arc::new(FixedCliLocator(cli.clone())));
-        let job_id = spawner
-            .spawn(CHROMIUM)
-            .expect("the registry had a free slot");
+        let session = crate::routing::session_key::SessionKey::ephemeral("runtime-manage-tee");
+        let (job_id, caller) = crate::sandbox::context::SESSION_ID
+            .scope(session, async {
+                let id = spawner
+                    .spawn(CHROMIUM)
+                    .expect("the registry had a free slot");
+                (id, crate::builtin_tools::bash_exec::session_label())
+            })
+            .await;
+        let isolated = matches!(process_registry().poll(job_id, None), PollOutcome::NotFound);
 
         // Poll until the tee has pushed the marker into the STILL-RUNNING
         // job's live tail. `Done` is deliberately NOT accepted as proof here:
@@ -1462,7 +1469,7 @@ mod tests {
         // a satisfying answer would let a deleted tee still pass.
         let observation = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
-                match process_registry().poll(job_id, None) {
+                match process_registry().poll(job_id, caller.as_deref()) {
                     PollOutcome::Running {
                         partial: Some(p), ..
                     } => {
@@ -1488,7 +1495,10 @@ mod tests {
         // leave a running install in the process-global registry for later tests.
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
-                if matches!(process_registry().poll(job_id, None), PollOutcome::Done(_)) {
+                if matches!(
+                    process_registry().poll(job_id, caller.as_deref()),
+                    PollOutcome::Done(_)
+                ) {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -1496,6 +1506,7 @@ mod tests {
         })
         .await
         .expect("the fake install must finish");
+        assert!(isolated, "anonymous callers observed the test install");
         assert!(
             matches!(observation, Ok(true)),
             "poll must show the CLI's own marker while it is still running, before release: {observation:?}"
