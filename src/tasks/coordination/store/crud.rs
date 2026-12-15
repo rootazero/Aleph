@@ -425,6 +425,28 @@ pub(super) async fn update_task(
     mut update: CoordTaskUpdate,
     write: TaskWrite<'_>,
 ) -> Result<Option<CoordTask>> {
+    use crate::workflow::control::{authorize_step, require_direction, WorkflowAction, UNKNOWN};
+    if let TaskWrite::Retry(observed) = &write {
+        if let super::super::TaskScope::Workflow { run, .. } = &observed.scope {
+            authorize_step(store, observed).await?;
+            let unknown = !observed.metadata[UNKNOWN].is_null();
+            require_direction(run, WorkflowAction::Retry, unknown)?;
+            if unknown
+                && !observed.claim_id.as_ref().is_some_and(|claim| {
+                    observed.metadata[UNKNOWN].as_str() == Some(claim.as_str())
+                })
+            {
+                return Err(AlephError::invalid_input(
+                    "Workflow dispatch receipt does not match the paused attempt",
+                ));
+            }
+            if observed.status != CoordTaskStatus::Failed
+                && !(unknown && observed.status == CoordTaskStatus::Paused)
+            {
+                return Err(AlephError::invalid_input("Workflow step is not retryable"));
+            }
+        }
+    }
     let (previous, task) = {
         let mut conn = store.conn.lock().await;
         let tx = conn
@@ -442,6 +464,12 @@ pub(super) async fn update_task(
         };
         let retry = matches!(write, TaskWrite::Retry(_));
         let boundary = matches!(write, TaskWrite::Boundary);
+        let workflow = matches!(previous.scope, super::super::TaskScope::Workflow { .. });
+        if workflow && (boundary || matches!(write, TaskWrite::Internal)) {
+            return Err(AlephError::invalid_input(
+                "Use workflow controls for workflow steps",
+            ));
+        }
         let complete_claim = matches!(write, TaskWrite::CompleteClaim(_) | TaskWrite::Settle(..));
         let observed = match &write {
             TaskWrite::IfCurrent(task)
@@ -455,8 +483,13 @@ pub(super) async fn update_task(
             if previous.scope != observed.scope {
                 return Ok(None);
             }
-            let queue_status =
-                |status| matches!(status, CoordTaskStatus::Pending | CoordTaskStatus::Blocked);
+            // Cancelling an upstream changes Blocked to Unsatisfiable without
+            // changing the downstream row. Both still denote stored pending.
+            let queue_status = |status| {
+                matches!(status, CoordTaskStatus::Pending | CoordTaskStatus::Blocked)
+                    || (update.status == Some(CoordTaskStatus::Cancelled)
+                        && status == CoordTaskStatus::Unsatisfiable)
+            };
             let status_matches = previous.status == observed.status
                 || (!retry && queue_status(previous.status) && queue_status(observed.status));
             let lock_matches = previous.locked_by == observed.locked_by
@@ -472,7 +505,8 @@ pub(super) async fn update_task(
                     Some(CoordTaskStatus::Pending | CoordTaskStatus::Paused)
                 )
                 && previous.metadata.get(PAUSED_FROM_KEY) != observed.metadata.get(PAUSED_FROM_KEY);
-            let same_attempt = previous.team_id == observed.team_id
+            let same_attempt = previous.scope == observed.scope
+                && previous.team_id == observed.team_id
                 && previous.created_at == observed.created_at
                 && previous.owner == observed.owner
                 && previous.claim_id == observed.claim_id;
@@ -480,6 +514,10 @@ pub(super) async fn update_task(
                 || !status_matches
                 || !(lock_matches || expired_claim_lock)
                 || orphan_pause_changed
+                || (workflow
+                    && (previous.metadata[UNKNOWN] != observed.metadata[UNKNOWN]
+                        || previous.metadata["human_approval_required"]
+                            != observed.metadata["human_approval_required"]))
                 || previous.started_at != observed.started_at
                 || [
                     CLARIFY_META_KEY,
@@ -535,10 +573,15 @@ pub(super) async fn update_task(
         let metadata = if retry {
             update.status = Some(CoordTaskStatus::Pending);
             update.result = Some(String::new());
-            Some(super::super::retry::with_retry_budget_reset_at(
-                previous.metadata.clone(),
-                now,
-            ))
+            let mut metadata =
+                super::super::retry::with_retry_budget_reset_at(previous.metadata.clone(), now);
+            if workflow {
+                if let Some(map) = metadata.as_object_mut() {
+                    map.remove(UNKNOWN);
+                    map.remove(PAUSED_FROM_KEY);
+                }
+            }
+            Some(metadata)
         } else {
             update.metadata.take().map(|edit| {
                 if boundary {
@@ -681,6 +724,11 @@ pub(super) async fn control_task(
         let previous = load_task(&tx, id)
             .map_err(db_err)?
             .ok_or_else(|| not_found_err(&format!("task {id}")))?;
+        if matches!(previous.scope, super::super::TaskScope::Workflow { .. }) {
+            return Err(AlephError::invalid_input(
+                "Use workflow controls for workflow steps",
+            ));
+        }
         let target = match (control, previous.status) {
             (TaskControl::Pause, Paused) => return Ok(Paused),
             (TaskControl::Pause, status) if status == Pending || status.is_blocked_like() => Paused,

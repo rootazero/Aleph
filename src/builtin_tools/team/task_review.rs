@@ -231,6 +231,29 @@ impl AlephTool for TaskReviewTool {
         // both answers are still separable. Refusal reuses the not-found output
         // above verbatim: a task belonging to someone else and a task that does
         // not exist must read identically.
+        use crate::tasks::coordination::TaskScope;
+        if matches!(task.scope, TaskScope::Workflow { .. }) {
+            let approve = matches!(args.decision, ReviewDecision::Approve);
+            crate::workflow::control::review(
+                self.coord_store.as_ref(),
+                &task,
+                approve,
+                args.feedback.as_deref(),
+                args.grounding.as_ref(),
+            )
+            .await?;
+            return Ok(TaskReviewOutput {
+                task_id: args.task_id,
+                status: if approve { "completed" } else { "failed" }.into(),
+                newly_unblocked: Vec::new(),
+                message: if approve {
+                    "Workflow step approved"
+                } else {
+                    "Workflow step rejected. A retry requires user direction."
+                }
+                .into(),
+            });
+        }
         if !super::team_task_reachable(Some(&self.team_store), &task).await {
             return Ok(TaskReviewOutput {
                 task_id: args.task_id,

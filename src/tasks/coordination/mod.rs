@@ -803,6 +803,7 @@ pub enum ScheduledClaim {
 pub struct ReviewTarget {
     task: CoordTask,
     run_id: String,
+    pub(crate) workflow_permit: Option<crate::workflow::control::ReviewPermit>,
 }
 
 pub enum TaskReviewVerdict {
