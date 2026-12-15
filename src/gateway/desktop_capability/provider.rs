@@ -102,6 +102,21 @@ pub struct ComputerUseProvider {
 pub struct ComputerUseSessionHold {
     _pin: Arc<Pin>,
 }
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NativeAdmissionError {
+    Busy,
+    Stale,
+}
+
+impl<T> From<std::sync::TryLockError<T>> for NativeAdmissionError {
+    fn from(error: std::sync::TryLockError<T>) -> Self {
+        match error {
+            std::sync::TryLockError::WouldBlock => Self::Busy,
+            std::sync::TryLockError::Poisoned(_) => Self::Stale,
+        }
+    }
+}
+
 struct Pin {
     provider: Weak<ComputerUseProvider>,
     generation: u64,
@@ -112,15 +127,9 @@ impl GenerationPin for Pin {
         let Some(provider) = self.provider.upgrade() else {
             return false;
         };
-        let Ok(state) = provider.state.try_lock() else {
-            return false;
-        };
-        state.intent.enabled
-            && !state.startup_residual
-            && state.active.as_ref().is_some_and(|active| {
-                active.generation == self.generation && active.runtime.is_native_serving()
-            })
-            && release()
+        provider
+            .with_native_generation(self.generation, release)
+            .unwrap_or(false)
     }
 
     fn claim_submission(&self, commit: &mut dyn FnMut() -> bool) -> bool {
@@ -592,6 +601,24 @@ impl ComputerUseProvider {
             generation: s.next,
             retired,
         })
+    }
+
+    pub(super) fn with_native_generation<T>(
+        &self,
+        generation: u64,
+        publish: impl FnOnce() -> T,
+    ) -> Result<T, NativeAdmissionError> {
+        let state = self.state.try_lock()?;
+        if state.intent.enabled
+            && !state.startup_residual
+            && state.active.as_ref().is_some_and(|active| {
+                active.generation == generation && active.runtime.is_native_serving()
+            })
+        {
+            Ok(publish())
+        } else {
+            Err(NativeAdmissionError::Stale)
+        }
     }
 
     pub(super) fn native_retirement(&self, generation: u64) -> Option<CancellationToken> {
