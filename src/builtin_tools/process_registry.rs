@@ -657,6 +657,11 @@ impl ProcessRegistry {
         RegisterOutcome::Registered(id)
     }
 
+    #[cfg(test)]
+    pub(super) fn reserve_test_ids<const N: usize>(&self) -> [u64; N] {
+        std::array::from_fn(|_| self.next_id.fetch_add(1, Ordering::Relaxed))
+    }
+
     /// Raise the id allocator's floor so it never re-issues an id a previous
     /// daemon handed out. Monotonic — a lower floor is ignored.
     ///

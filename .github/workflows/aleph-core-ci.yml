@@ -315,6 +315,7 @@ jobs:
             done
           }
           require_shell_tests "$RUNNER_TEMP/core.log" \
+            builtin_tools::bash_exec::tests::every_process_action_face_reaches_the_journal_resolver \
             extension::manifest::inputs::tests::rejects_different_bytes_when_path_metadata_matches \
             secrets::ssh_config::unix::tests::pinned_files_reject_different_bytes_when_metadata_matches \
             gateway::interfaces::wechat::delivery_tests::guarded_send_stops_after_unreadable_receipt \

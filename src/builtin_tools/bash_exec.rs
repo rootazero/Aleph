@@ -2542,6 +2542,9 @@ mod tests {
         let _g = process_journal::test_gate();
         let tmp = tempfile::tempdir().unwrap();
         let session = crate::routing::session_key::SessionKey::ephemeral("bash-journal-faces");
+        // Reconciliation raises the live allocator's floor. Reserve even the later
+        // fixtures before the first reboot so concurrent jobs cannot claim them.
+        let [lost_id, foreign_id, running_id, settled_id] = process_registry().reserve_test_ids();
 
         SESSION_ID
             .scope(session, async {
@@ -2549,13 +2552,13 @@ mod tests {
 
                 // A job the previous daemon left running...
                 process_journal::enable_for_test(tmp.path().to_path_buf());
-                process_journal::record_spawn(4242, "cargo build --release", Some(&owner));
+                process_journal::record_spawn(lost_id, "cargo build --release", Some(&owner));
                 process_journal::disable_for_test();
                 // ...and a fresh daemon booting over the same directory.
                 process_journal::init_and_reconcile(tmp.path().to_path_buf());
 
                 for face in ["poll", "wait", "kill"] {
-                    let out = handle_process_action(face, Some(4242), Some(1)).await;
+                    let out = handle_process_action(face, Some(lost_id), Some(1)).await;
                     let v: serde_json::Value =
                         serde_json::from_str(&out.stdout).unwrap_or_else(|_| {
                             panic!("`{face}` did not answer with a payload: {out:?}")
@@ -2577,7 +2580,7 @@ mod tests {
                     );
                 }
                 // `kill` additionally has to admit it did not kill anything.
-                let killed = handle_process_action("kill", Some(4242), None).await;
+                let killed = handle_process_action("kill", Some(lost_id), None).await;
                 assert!(
                     killed.stdout.contains("kill was NOT attempted"),
                     "`kill` must state the skip, not imply success: {}",
@@ -2589,7 +2592,7 @@ mod tests {
                 assert!(
                     v["recovered"]
                         .as_array()
-                        .is_some_and(|rows| rows.iter().any(|r| r["process_id"] == 4242)),
+                        .is_some_and(|rows| rows.iter().any(|r| r["process_id"] == lost_id)),
                     "`list` never reached the journal resolver: {}",
                     listed.stdout
                 );
@@ -2597,8 +2600,8 @@ mod tests {
                 // Scoping still holds on the recovered path: an id that exists
                 // for somebody else is still an unknown id here.
                 process_journal::enable_for_test(tmp.path().to_path_buf());
-                process_journal::record_spawn(4243, "sleep 9", Some("another-session"));
-                let foreign = handle_process_action("poll", Some(4243), None).await;
+                process_journal::record_spawn(foreign_id, "sleep 9", Some("another-session"));
+                let foreign = handle_process_action("poll", Some(foreign_id), None).await;
                 assert!(
                     !foreign.success && foreign.stderr.contains("no background process"),
                     "another session's journaled job must stay invisible: {foreign:?}"
@@ -2609,16 +2612,18 @@ mod tests {
                 // says so, names the pid, and hands the model the stop
                 // command — and `kill` on it kills nothing (U5).
                 process_journal::enable_for_test(tmp.path().to_path_buf());
-                process_journal::record_spawn(4244, "sleep 300", Some(&owner));
-                process_journal::record_child(4244, std::process::id());
-                process_journal::record_partial(4244, "[stdout]\nbuilt 3 crates\n");
+                process_journal::record_spawn(running_id, "sleep 300", Some(&owner));
+                process_journal::record_child(running_id, std::process::id());
+                process_journal::record_partial(running_id, "[stdout]\nbuilt 3 crates\n");
                 process_journal::disable_for_test();
                 process_journal::init_and_reconcile_with_probe(
                     tmp.path().to_path_buf(),
                     &|_, _| process_journal::Liveness::StillRunning,
                 );
                 let v: serde_json::Value = serde_json::from_str(
-                    &handle_process_action("poll", Some(4244), None).await.stdout,
+                    &handle_process_action("poll", Some(running_id), None)
+                        .await
+                        .stdout,
                 )
                 .unwrap();
                 assert_eq!(
@@ -2645,7 +2650,9 @@ mod tests {
                     "{v}"
                 );
                 let k: serde_json::Value = serde_json::from_str(
-                    &handle_process_action("kill", Some(4244), None).await.stdout,
+                    &handle_process_action("kill", Some(running_id), None)
+                        .await
+                        .stdout,
                 )
                 .unwrap();
                 let note = k["skipped"].as_str().unwrap();
@@ -2656,15 +2663,13 @@ mod tests {
                 );
                 // A settled row stays byte-identical: no key, not `false`.
                 process_journal::enable_for_test(tmp.path().to_path_buf());
-                process_journal::record_spawn(4245, "echo", Some(&owner));
-                process_journal::record_settled(4245, Verdict::Completed, Some(0), "", "");
-                assert!(
-                    !handle_process_action("poll", Some(4245), None)
-                        .await
-                        .stdout
-                        .contains("lost_with_restart"),
-                    "a settled row gains no tombstone key"
-                );
+                process_journal::record_spawn(settled_id, "echo", Some(&owner));
+                process_journal::record_settled(settled_id, Verdict::Completed, Some(0), "", "");
+                let settled = handle_process_action("poll", Some(settled_id), None).await;
+                assert!(settled.success, "{settled:?}");
+                let row: serde_json::Value = serde_json::from_str(&settled.stdout).unwrap();
+                assert_eq!(row["status"], "completed", "{row}");
+                assert!(row.get("lost_with_restart").is_none(), "{row}");
                 process_journal::disable_for_test();
             })
             .await;
