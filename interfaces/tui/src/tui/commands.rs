@@ -98,7 +98,13 @@ pub(super) async fn submit_message(
     remember_user_receipt(state, receipt);
 }
 
-fn remember_user_receipt(state: &mut AppState, receipt: Option<String>) {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum RetryBinding {
+    Receipt(String),
+    Legacy,
+}
+
+fn remember_user_receipt(state: &mut AppState, receipt: Option<RetryBinding>) {
     state.user_receipt =
         receipt.and_then(|receipt| last_user_entry(state).map(|(id, _)| (id.to_owned(), receipt)));
 }
@@ -150,7 +156,7 @@ async fn send_turn(
     message: &str,
     err_label: &str,
     retry_message_id: Option<&str>,
-) -> Option<String> {
+) -> Option<RetryBinding> {
     let draft_mode = state.draft_mode.clone();
     let session_key_before_send = state.session_key.clone();
     let generation_before_send = state.transcript_generation;
@@ -191,14 +197,13 @@ async fn send_turn(
                 // the run that answers it, and this is the only place that id
                 // exists. A stale acceptance belongs to the prior view.
                 state.btw.claim_pending_run(accepted.run_id);
-                // Only an accepted turn can establish legacy behavior. A later
-                // omission cannot downgrade a Gateway that issued a receipt.
-                if state.gateway_issues_receipts != Some(true) {
-                    state.gateway_issues_receipts = Some(message_id.is_some());
-                }
-                // A successful replay can reuse its original receipt even if
-                // the reply omitted it. Never treat a failed RPC as accepted.
-                return message_id.or_else(|| retry_message_id.map(str::to_owned));
+                return Some(
+                    match message_id.or_else(|| retry_message_id.map(str::to_owned)) {
+                        Some(id) if !id.trim().is_empty() => RetryBinding::Receipt(id),
+                        Some(_) => return None,
+                        None => RetryBinding::Legacy,
+                    },
+                );
             }
         }
         Err(e)
@@ -2097,16 +2102,16 @@ async fn execute_retry(state: &mut AppState, client: &AlephClient) {
     let retry = state
         .user_receipt
         .as_ref()
-        .filter(|(id, receipt)| id == entry_id && !receipt.trim().is_empty())
+        .filter(|(id, _)| id == entry_id)
         .map(|(_, receipt)| receipt.clone());
     let last_user = last_user.to_owned();
 
-    if let Some(retry) = retry {
+    if let Some(RetryBinding::Receipt(retry)) = &retry {
         // Core validates the receipt in agent.run, including for free text.
         // Truncation cannot be rolled back on rejection, and after acceptance
         // it could remove the new turn. Echo the replay only once accepted.
         if let Some(receipt) =
-            send_turn(state, client, &last_user, "Retry send error", Some(&retry)).await
+            send_turn(state, client, &last_user, "Retry send error", Some(retry)).await
         {
             state.add_user_message(last_user.clone(), vec![]);
             state.push_send_history(last_user);
@@ -2119,9 +2124,7 @@ async fn execute_retry(state: &mut AppState, client: &AlephClient) {
     // Core and never downgrade a missing receipt to a new launch on a
     // workflow-capable Gateway, including a freshly loaded session.
     let command = last_user.split_whitespace().next().unwrap_or_default();
-    let requires_receipt = state.gateway_issues_receipts != Some(false);
-    if command.eq_ignore_ascii_case("/workflow") || (!command.starts_with('/') && requires_receipt)
-    {
+    if command.eq_ignore_ascii_case("/workflow") || !matches!(retry, Some(RetryBinding::Legacy)) {
         state.add_system_message(
             "Cannot retry without the original receipt. Check the existing run before sending a new request.".into(),
         );
@@ -3721,7 +3724,10 @@ mod tests {
             let (entry_id, _) = last_user_entry(&state).unwrap();
             assert_eq!(
                 state.user_receipt,
-                Some((entry_id.to_owned(), "opaque.receipt".into()))
+                Some((
+                    entry_id.to_owned(),
+                    RetryBinding::Receipt("opaque.receipt".into())
+                ))
             );
             dispatch_gateway_text(&mut state, &h.client, text, "Send error").await;
             let sends = rpcs(&h.log, "agent.run");
@@ -3877,6 +3883,12 @@ mod tests {
             assert_eq!(sends[1]["input"], text);
             assert!(sends[1].get("retry_message_id").is_none());
             assert_eq!(last_user_entry(&state).map(|(_, text)| text), Some(text));
+            state.switch_session("restored");
+            state.add_user_message("Run the audit workflow".into(), vec![]);
+            execute_retry(&mut state, &h.client).await;
+            assert_eq!(rpcs(&h.log, "session.truncate").len(), 1);
+            assert_eq!(rpcs(&h.log, "agent.run").len(), 2);
+            assert!(notices(&state).join("\n").contains("receipt"));
         }
 
         #[tokio::test]
