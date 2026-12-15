@@ -321,6 +321,7 @@ jobs:
             gateway::interfaces::wechat::delivery_tests::ordinary_send_retries_after_unreadable_receipt \
             gateway::interfaces::wechat::delivery_tests::guarded_send_continues_after_successful_receipt \
             gateway::interfaces::wechat::delivery_tests::guarded_send_stops_after_source_revoked_during_http_receipt \
+            gateway::interfaces::telegram::bot_instance::tests::guarded_send_refuses_redirects_while_ordinary_delivery_follows \
             gateway::interfaces::telegram::delivery::tests::shell_delivery_stops_on_partial_text_or_attachment_failure \
             gateway::interfaces::feishu::bound::tests::staged_image_waits_for_the_filesystem_before_publication \
             gateway::interfaces::feishu::bound::tests::feishu_adapter_stages_media_and_maps_rate_limit_and_stream_settlement \
