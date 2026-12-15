@@ -39,6 +39,54 @@ async fn call(p: Arc<ComputerUseProvider>) -> ComputerUseCall {
         .unwrap()
 }
 #[tokio::test]
+#[cfg(target_os = "macos")]
+async fn shell_operator_cold_management_never_launches_or_survives_a_provider_transition() {
+    struct Gated(Arc<tokio::sync::RwLock<()>>);
+    #[async_trait]
+    impl ComputerUseDriver for Gated {
+        fn automation_gate(&self) -> Option<Arc<tokio::sync::RwLock<()>>> {
+            Some(self.0.clone())
+        }
+        async fn start(
+            &self,
+            _: u64,
+            _: Option<&str>,
+            _: CancellationToken,
+        ) -> Result<Arc<dyn ComputerUseRuntime>, ComputerUseError> {
+            Ok(Arc::new(Runtime))
+        }
+    }
+    let gate = Arc::new(tokio::sync::RwLock::new(()));
+    let p = Arc::new(ComputerUseProvider::new(
+        Arc::new(Gated(gate.clone())),
+        ComputerUseIntent::default(),
+    ));
+    let first = p
+        .cold_management()
+        .expect("cold owner can manage existing bindings");
+    assert!(p.snapshot().generation.is_none());
+    assert!(p.cold_management().is_none());
+    let isolation = first.automation.clone().write_owned().await;
+    assert!(gate.try_read().is_err());
+    assert!(first.claim(&mut || true));
+    p.reconcile(ComputerUseIntent::default()).await.unwrap();
+    assert!(first.retired.is_cancelled());
+    assert!(!first.claim(&mut || panic!("retired management")));
+    let second = p.cold_management().unwrap();
+    drop(first);
+    assert!(second.claim(&mut || true));
+    let running = call(p.clone()).await;
+    assert_ne!(running.generation(), second.generation);
+    assert!(second.retired.is_cancelled());
+    assert!(!second.claim(&mut || panic!("old generation")));
+    assert!(gate.try_read().is_err());
+    drop(isolation);
+    assert!(gate.try_read().is_ok());
+    drop(running);
+    p.shutdown().await.unwrap();
+    assert!(p.cold_management().is_none());
+}
+#[tokio::test]
 async fn computer_use_lifecycle_concurrent_first_use() {
     let (p, d) = provider();
     let (a, b) = tokio::join!(call(p.clone()), call(p.clone()));

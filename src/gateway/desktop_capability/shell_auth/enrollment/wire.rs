@@ -164,35 +164,29 @@ fn run(
     }
     channel.peer().revalidate().map_err(transport_error)?;
     let provider = crate::config::live_apply::computer_use_provider().ok_or(BindingError::Stale)?;
-    let generation = match EnrollmentGeneration::acquire(&provider) {
-        Ok(generation) => generation,
-        #[cfg(target_os = "macos")]
-        Err(error) => {
-            let status = provider.snapshot();
-            if status.intent.enabled
-                && status.residual.is_none()
-                && provider.shell_host.is_none()
-                && store.has_local_bindings(channel.peer().account(), None)?
-            {
-                channel
-                    .defer_management(&|| lifetime.retired.is_cancelled())
-                    .map_err(transport_error)?;
-            }
-            return Err(error);
-        }
-        #[cfg(not(target_os = "macos"))]
-        Err(error) => return Err(error),
-    };
+    let issuer = provider.shell_host.as_ref();
+    #[cfg(target_os = "macos")]
+    if issuer.is_none() && !store.has_local_bindings(channel.peer().account(), None)? {
+        return Err(BindingError::Unauthorized);
+    }
+    let generation = EnrollmentGeneration::acquire(&provider);
+    #[cfg(target_os = "macos")]
+    let generation = generation.or_else(|error| {
+        let lease = provider.cold_management().ok_or(error)?;
+        Ok::<_, BindingError>(EnrollmentGeneration {
+            retired: lease.retired.clone(),
+            call: super::EnrollmentCall::Management(lease),
+        })
+    });
+    let generation = generation?;
     let revision_retired = generation.retired.clone();
     let is_retired = || revision_retired.is_cancelled();
-    let issuer = provider.shell_host.as_ref();
     let exact_generation = generation.call.generation();
     match issuer {
         Some(_) => channel.signal_local_ready(&is_retired),
         #[cfg(target_os = "macos")]
-        None if store.has_local_bindings(channel.peer().account(), None)? => {
-            channel.signal_management_ready(&is_retired)
-        }
+        None => channel.signal_management_ready(&is_retired),
+        #[cfg(not(target_os = "macos"))]
         None => return Err(BindingError::Unauthorized),
     }
     .map_err(transport_error)?;

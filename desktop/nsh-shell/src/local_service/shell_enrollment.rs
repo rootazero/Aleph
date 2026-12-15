@@ -83,16 +83,13 @@ impl EnrollmentLaunch {
             attempt.clone(),
             deadline,
         )?
-        .wait_for_menu_or_retry()?;
+        .wait_for_local_menu()?;
+        let settings = crate::shell_host::HostSettings::for_target(
+            aleph_client::ConnectionTarget::Local,
+            None,
+        )
+        .map_err(|_| IdentityError::AccountUnverified)?;
         let load_menu = || {
-            let Some(host) = host else {
-                return Ok(vec![NativeEnrollmentSelection::retry_only()]);
-            };
-            let settings = crate::shell_host::HostSettings::for_target(
-                aleph_client::ConnectionTarget::Local,
-                None,
-            )
-            .map_err(|_| IdentityError::AccountUnverified)?;
             NativeEnrollmentSelection::check_unlock(!attempt.is_cancelled(), deadline)?;
             let credential = aleph_client::DeviceCredentialStore::for_gateway(&settings.gateway)
                 .and_then(|store| store.load_for_connect())
