@@ -7,7 +7,7 @@ use crate::error::{AlephError, Result};
 use crate::tasks::coordination::{CoordTask, CoordTaskFilter, CoordTaskStatus, TaskRunStatus};
 use crate::workflow::clarify::{ClarifyContext, CLARIFY_DELIVERED_AT_KEY, CLARIFY_OWNER};
 use crate::workflow::compile::WORKFLOW_RUN_ID_KEY;
-use crate::workflow::{launch, WorkflowDef, WorkflowManifest};
+use crate::workflow::{admission, launch, RunInputs, WorkflowDef, WorkflowManifest};
 
 use super::task_events::TaskEvents;
 use super::wakeups::WakeReason;
@@ -70,7 +70,7 @@ impl WorkflowWatch {
                 ));
             }
             WorkflowSelection::Registered { name, input } => {
-                (crate::workflow::store::load(&name)?, input)
+                (admission::load_template(&name)?, input)
             }
             WorkflowSelection::Stages { objective, stages } => {
                 if objective.trim().is_empty() || !(1..=32).contains(&stages.len()) {
@@ -86,7 +86,23 @@ impl WorkflowWatch {
                     serde_json::json!({ "name": "ordered-loop", "steps": steps }),
                 )
                 .map_err(|error| AlephError::invalid_input(error.to_string()))?;
-                (WorkflowManifest::from_def(&definition), objective)
+                // Generated stages are inline even though compilation uses a manifest.
+                definition.validate()?;
+                let manifest = WorkflowManifest::from_def(&definition);
+                let plan = admission::LaunchPlan::inline(
+                    definition,
+                    RunInputs::from_input(objective),
+                    true,
+                )?;
+                let run = launch::launch(
+                    manifest,
+                    plan,
+                    clarification,
+                    source.tasks.as_ref(),
+                    |_, _| std::future::ready(None),
+                )
+                .await?;
+                return Ok(Self::new(run.run_id, None, true));
             }
         };
         if manifest.to_def().steps.iter().any(|step| step.is_clarify()) && clarification.is_none() {

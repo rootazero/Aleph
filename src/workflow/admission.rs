@@ -3,10 +3,11 @@
 use crate::error::{AlephError, Result};
 use crate::gateway::security::{hmac_sign, hmac_verify};
 use crate::providers::{adapter::RequestPayload, message::UnifiedMessage, AiProvider, StopReason};
-use crate::workflow::{store, RunInputs, WorkflowDef};
+use crate::sync_primitives::Arc;
+use crate::workflow::{store, RunInputs, WorkflowDef, WorkflowManifest};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum WorkflowCommand {
@@ -19,6 +20,7 @@ const USAGE: &str = "Use /workflow, /workflow run <name> [input], or /workflow <
 const CLARIFY: &str =
     "Workflow launch is uncertain. Please clarify the workflow, objective and inputs.";
 const CHANGED: &str = "Workflow plan differs from the request. Please confirm a new request.";
+const TEMPLATE_UNAVAILABLE: &str = "Workflow template is unavailable or invalid.";
 const TEAM: &str = "Workflow no longer accepts team_id. Use /workflow run <name> [input] or manage Team tasks separately.";
 const RESERVED: &[&str] = &[
     "save",
@@ -77,26 +79,23 @@ pub(crate) fn parse_command(text: &str) -> Result<Option<WorkflowCommand>> {
             {
                 return Err(AlephError::invalid_input(USAGE));
             }
-            if raw.split_whitespace().any(|s| {
-                matches!(
-                    s.split('=').next(),
-                    Some("--team" | "--team_id" | "--team-id" | "team_id")
-                )
-            }) {
-                return Err(AlephError::invalid_input(TEAM));
-            }
             let inputs = if raw.starts_with('{') {
-                if serde_json::from_str::<serde_json::Value>(raw)
-                    .is_ok_and(|v| v.get("team_id").is_some())
-                {
-                    return Err(AlephError::invalid_input(TEAM));
-                }
-                let command: CommandInputs =
-                    serde_json::from_str(raw).map_err(|_| AlephError::invalid_input(USAGE))?;
+                // Keep typed parsing (including duplicate-field checks) on the success path.
+                let command: CommandInputs = serde_json::from_str(raw).map_err(|_| {
+                    let legacy = serde_json::from_str::<serde_json::Value>(raw)
+                        .is_ok_and(|v| v.get("team_id").is_some());
+                    AlephError::invalid_input(if legacy { TEAM } else { USAGE })
+                })?;
                 RunInputs {
                     input: command.input,
                     args: command.args,
                 }
+            } else if matches!(
+                split_word(raw).0.split('=').next(),
+                Some("--team" | "--team_id" | "--team-id")
+            ) || raw.starts_with("team_id=")
+            {
+                return Err(AlephError::invalid_input(TEAM));
             } else if raw.starts_with("--") {
                 return Err(AlephError::invalid_input(USAGE));
             } else {
@@ -134,6 +133,37 @@ fn hash(value: &impl serde::Serialize) -> Result<String> {
     Ok(hex::encode(Sha256::digest(canonical(value)?.as_bytes())))
 }
 
+/// Store errors can contain absolute paths. Never forward them to a caller.
+pub(crate) fn load_template(name: &str) -> Result<WorkflowManifest> {
+    let manifest =
+        store::load(name).map_err(|_| AlephError::invalid_input(TEMPLATE_UNAVAILABLE))?;
+    if manifest.name != name {
+        return Err(AlephError::invalid_input(CHANGED));
+    }
+    Ok(manifest)
+}
+
+/// The model identifies a template only on demand. Pin the available revisions
+/// before queueing, without sending the catalog to the model or guessing intent.
+fn template_revisions() -> BTreeMap<String, String> {
+    let dir = store::workflow_dir();
+    let mut revisions = BTreeMap::new();
+    let result = store::visit_at(&dir, |path, _, manifest| {
+        let Ok(manifest) = manifest else { return };
+        if path == store::resolve_path_at(&dir, &manifest.name).as_path() {
+            if let Ok(revision) = hash(&manifest) {
+                revisions.insert(manifest.name, revision);
+            }
+        }
+    });
+    // Unreadable templates grant no authority. Ordinary chat must still work.
+    if result.is_err() {
+        tracing::warn!("Workflow template catalog unavailable at admission");
+        revisions.clear();
+    }
+    revisions
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LaunchPlan {
     pub definition: WorkflowDef,
@@ -143,19 +173,16 @@ pub(crate) struct LaunchPlan {
 }
 impl LaunchPlan {
     pub(crate) fn named(name: &str, inputs: RunInputs, ordered: bool) -> Result<Self> {
-        let manifest = store::load(name)?;
-        let plan = Self::from_manifest(&manifest, inputs, ordered)?;
-        if name != plan.definition.name {
-            return Err(AlephError::invalid_input(CHANGED));
-        }
-        Ok(plan)
+        Self::from_manifest(&load_template(name)?, inputs, ordered)
     }
     pub(crate) fn from_manifest(
-        manifest: &crate::workflow::WorkflowManifest,
+        manifest: &WorkflowManifest,
         inputs: RunInputs,
         ordered: bool,
     ) -> Result<Self> {
-        manifest.validate()?;
+        manifest
+            .validate()
+            .map_err(|_| AlephError::invalid_input(TEMPLATE_UNAVAILABLE))?;
         Ok(Self {
             definition: manifest.to_def(),
             revision: hash(manifest)?,
@@ -187,7 +214,7 @@ impl LaunchPlan {
 enum Binding {
     Ineligible,
     Named(Box<LaunchPlan>),
-    FreeText,
+    FreeText(Arc<BTreeMap<String, String>>),
 }
 
 // No wire representation or Debug implementation: original text is private.
@@ -267,11 +294,12 @@ impl UserTurn {
             None if text.trim_start().starts_with('/') || text.trim().is_empty() => {
                 Binding::Ineligible
             }
-            _ => Binding::FreeText,
+            _ => Binding::FreeText(Arc::new(template_revisions())),
         };
         let revision = match &binding {
-            Binding::Named(plan) => plan.revision.as_str(),
-            _ => "",
+            Binding::Named(plan) => plan.revision.clone(),
+            Binding::FreeText(revisions) => hash(revisions.as_ref())?,
+            Binding::Ineligible => String::new(),
         };
         let nonce = match retry {
             None => uuid::Uuid::new_v4().to_string(),
@@ -399,7 +427,7 @@ pub(crate) async fn admit(
             }
             "explicit-template-command"
         }
-        Binding::FreeText => {
+        Binding::FreeText(revisions) => {
             let provider = provider.ok_or_else(|| AlephError::invalid_input(CLARIFY))?;
             let intent = decide(provider, INTENT, &turn.original).await?;
             let (template, input, args) = match intent {
@@ -420,9 +448,12 @@ pub(crate) async fn admit(
             {
                 return Err(AlephError::invalid_input(CHANGED));
             }
-            if let Some(name) = template {
-                if name != proposal.definition.name
-                    || LaunchPlan::named(&name, proposal.inputs.clone(), proposal.ordered)?
+            // A model omitting the template cannot turn a stored plan into an inline one.
+            if template.is_some() || !proposal.revision.starts_with("inline:") {
+                let name = &proposal.definition.name;
+                if template.as_ref().is_some_and(|requested| requested != name)
+                    || revisions.get(name) != Some(&proposal.revision)
+                    || LaunchPlan::named(name, proposal.inputs.clone(), proposal.ordered)?
                         != *proposal
                 {
                     return Err(AlephError::invalid_input(CHANGED));
@@ -450,6 +481,7 @@ pub(crate) async fn admit(
 mod tests {
     use super::*;
     use crate::providers::ProviderResponse;
+    use crate::utils::paths::IsolatedAlephHome;
     use std::{collections::VecDeque, future::Future, pin::Pin, sync::Mutex};
 
     const LAUNCH: &str = r#"{"decision":"launch","template":null,"input":null,"args":{}}"#;
@@ -509,6 +541,7 @@ mod tests {
 
     #[tokio::test]
     async fn admission_denials() {
+        let _home = IsolatedAlephHome::new();
         let mut launch_count = 0;
         let planner = Planner::default();
         for malformed in [
@@ -584,9 +617,19 @@ mod tests {
 
     #[tokio::test]
     async fn admission_first_plan() {
-        let plan = proposal();
-        let mut named = turn("/workflow");
-        named.binding = Binding::Named(Box::new(plan.clone()));
+        let _home = IsolatedAlephHome::new();
+        store::save(&WorkflowManifest::from_def(&proposal().definition)).unwrap();
+        let named = turn("/workflow run audit lib");
+        let plan = LaunchPlan::named("audit", RunInputs::from_input("lib"), false).unwrap();
+        let inline =
+            LaunchPlan::inline(proposal().definition, RunInputs::from_input("lib"), true).unwrap();
+        assert!(admit(
+            &turn("Use a workflow to inspect lib in order"),
+            &inline,
+            Some(&Planner::script(&[LAUNCH, FIT]))
+        )
+        .await
+        .is_ok());
         let mut launch_count = 0;
         let planner = Planner::default();
         for change in 0..6 {
@@ -633,8 +676,165 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn admission_template_replacement_and_retry() {
+        let _home = IsolatedAlephHome::new();
+        const TEXT: &str = "用 audit 工作流检查 lib";
+        const NAMED: &str = r#"{"decision":"launch","template":"audit","input":"lib","args":{}}"#;
+        let retry = |turn: &UserTurn| {
+            UserTurn::issue(
+                "alice",
+                "root",
+                "personal:alice",
+                "retry",
+                turn.text(),
+                Some(turn.message_id()),
+                &[3; 32],
+            )
+        };
+        let load = || LaunchPlan::named("audit", RunInputs::from_input("lib"), false).unwrap();
+        let before_save = turn(TEXT);
+        let mut manifest = WorkflowManifest::from_def(&proposal().definition);
+        manifest.name = "other".into();
+        store::save(&manifest).unwrap();
+        let other = LaunchPlan::named("other", RunInputs::from_input("lib"), false).unwrap();
+        manifest.name = "audit".into();
+        let path = store::save(&manifest).unwrap();
+        let command = turn("/workflow run audit lib");
+        let request = turn(TEXT);
+        let old = load();
+        // Reformatting the same manifest must not invalidate a receipt.
+        std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let replay = retry(&request).unwrap();
+        assert_eq!(replay.message_id(), request.message_id());
+        assert!(admit(&retry(&command).unwrap(), &old, None).await.is_ok());
+        assert!(admit(&replay, &old, Some(&Planner::script(&[NAMED, FIT])))
+            .await
+            .is_ok());
+        assert!(
+            admit(&before_save, &old, Some(&Planner::script(&[NAMED, FIT])))
+                .await
+                .is_err()
+        );
+        let mut changed_input = old.clone();
+        changed_input.inputs.input.push('!');
+        assert!(admit(
+            &request,
+            &changed_input,
+            Some(&Planner::script(&[NAMED, FIT]))
+        )
+        .await
+        .is_err());
+        for substitute in [other, proposal()] {
+            assert!(
+                admit(&request, &substitute, Some(&Planner::script(&[NAMED, FIT])))
+                    .await
+                    .is_err()
+            );
+        }
+
+        // Changing a pin leaves the projected WorkflowDef identical.
+        manifest.steps[0].model = Some("other-model".into());
+        store::save(&manifest).unwrap();
+        let new = load();
+        assert_eq!(old.definition, new.definition);
+        assert_ne!(old.revision, new.revision);
+        assert!(admit(&command, &new, None).await.is_err());
+        assert!(admit(&request, &old, Some(&Planner::script(&[NAMED, FIT])))
+            .await
+            .is_err());
+        for turn in [&request, &replay] {
+            for intent in [NAMED, LAUNCH] {
+                let provider = Planner::script(&[intent, FIT]);
+                assert!(admit(turn, &new, Some(&provider)).await.is_err());
+                assert_eq!(provider.seen.lock().unwrap().len(), 1);
+            }
+        }
+        assert!(retry(&command).is_err());
+        assert!(retry(&request).is_err());
+        assert!(
+            admit(&turn(TEXT), &new, Some(&Planner::script(&[NAMED, FIT])))
+                .await
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn admission_template_errors_are_public_and_constant() {
+        let _home = IsolatedAlephHome::new();
+        let issue = || {
+            UserTurn::issue(
+                "alice",
+                "root",
+                "personal:alice",
+                "turn",
+                "/workflow run audit lib",
+                None,
+                &[3; 32],
+            )
+        };
+        let public =
+            AlephError::invalid_input("Workflow template is unavailable or invalid.").to_string();
+        assert_eq!(issue().err().unwrap().to_string(), public);
+        let mut manifest = WorkflowManifest::from_def(&proposal().definition);
+        let path = store::save(&manifest).unwrap();
+        std::fs::write(&path, "{invalid").unwrap();
+        assert_eq!(issue().err().unwrap().to_string(), public);
+        manifest.steps[0].id = "private-step".into();
+        manifest.steps[0].effort = Some("private-setting".into());
+        std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        assert_eq!(issue().err().unwrap().to_string(), public);
+        assert_eq!(
+            LaunchPlan::from_manifest(&manifest, RunInputs::from_input("lib"), false)
+                .unwrap_err()
+                .to_string(),
+            public
+        );
+        let _ordinary = turn("Hello");
+    }
+
+    #[test]
+    fn admission_team_options_are_not_input_text() {
+        assert!(parse_command(r#"/workflow run audit {"input":"a","input":"b"}"#).is_err());
+        for raw in [r#"{"input":"explain --team flag"}"#, "explain --team flag"] {
+            assert_eq!(
+                parse_command(&format!("/workflow run audit {raw}")).unwrap(),
+                Some(WorkflowCommand::Run {
+                    name: "audit".into(),
+                    inputs: RunInputs::from_input("explain --team flag"),
+                })
+            );
+        }
+        assert_eq!(
+            parse_command(r#"/workflow run audit {"args":{"team_id":"explain --team_id here"}}"#)
+                .unwrap(),
+            Some(WorkflowCommand::Run {
+                name: "audit".into(),
+                inputs: RunInputs {
+                    input: String::new(),
+                    args: [("team_id".into(), "explain --team_id here".into())].into()
+                },
+            })
+        );
+        for option in [
+            "--team old",
+            "--team-id=old",
+            "--team_id old",
+            "team_id=old",
+            r#"{"team_id":null}"#,
+        ] {
+            assert_eq!(
+                parse_command(&format!("/workflow run audit {option}"))
+                    .unwrap_err()
+                    .to_string(),
+                AlephError::invalid_input(TEAM).to_string()
+            );
+        }
+    }
+
     #[test]
     fn admission_receipt_is_bound_and_replayable() {
+        let _home = IsolatedAlephHome::new();
         let original = turn("Use a workflow");
         let retry = |who: &str, root: &str, scope: &str, text: &str, id: &str| {
             UserTurn::issue(who, root, scope, "new-turn", text, Some(id), &[3; 32])

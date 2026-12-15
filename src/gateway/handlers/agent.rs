@@ -326,6 +326,7 @@ mod admission_tests {
 
     #[tokio::test]
     async fn admission_requires_verified_root_message() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
         let mut request = RunRequest {
             run_id: uuid::Uuid::new_v4().to_string(),
             session_key: SessionKey::main("alice"),
@@ -368,6 +369,11 @@ mod admission_tests {
             None,
             Some("alice".into()),
             async {
+                let mut missing = request.clone();
+                missing.input = "/workflow run missing-template".into();
+                let error = accept(&missing, &session, None).err().unwrap();
+                assert!(error.contains("Workflow template is unavailable or invalid."));
+                assert!(!error.contains("missing-template"));
                 let accepted = accept(&request, &session, None).unwrap();
                 let id = accepted.message_id().unwrap();
                 assert_eq!(id.len(), 101);
