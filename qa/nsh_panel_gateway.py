@@ -135,6 +135,8 @@ async def shell_policy_turn(call, model, root, origin, tier, denied_by, *, appro
             raise RuntimeError('shell_policy_launch_failed')
     elif block is not None:
         reason = str(block.get('content', '')).lower()
+        if denied_by == 'restored' and 'shell authority is unavailable or changed (policy)' not in reason:
+            raise RuntimeError('shell_policy_stale_approval_reason')
         if (not block.get('is_error') or not any(word in reason for word in
                 ('denied', 'policy', 'plan mode', 'planning', 'rejected', 'not allowed', 'refused'))):
             raise RuntimeError('shell_policy_missing_refusal')

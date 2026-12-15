@@ -604,6 +604,7 @@ class ModelFixtureTests(unittest.IsolatedAsyncioTestCase):
         state = {'desktop_ipc': 'allow', 'gateway_panel': 'deny'}
         events = []
         command_prefix = 'bash: '
+        refusal = 'permission denied for tool bash: Shell authority is unavailable or changed (policy).'
 
         async def call(method, params):
             if method == 'chat.send':
@@ -616,7 +617,7 @@ class ModelFixtureTests(unittest.IsolatedAsyncioTestCase):
                 }}]}
             if method == 'exec.approval.resolve':
                 events.append(params['decision'])
-                model.future.set_result({'is_error': True, 'content': 'permission denied for tool bash'})
+                model.future.set_result({'is_error': True, 'content': refusal})
                 return {'ok': True}
             if method == 'chat.history':
                 return {'active_run': False, 'messages': [{'role': 'assistant', 'run_id': 'r'}]}
@@ -635,6 +636,10 @@ class ModelFixtureTests(unittest.IsolatedAsyncioTestCase):
                                           approve_fixture=True)
             self.assertEqual(events, ['deny', 'allow', 'allow-once'])
             self.assertEqual((row['prompts'], row['effects']), (1, 0))
+            refusal = 'not authorized: nobody was asked (Unavailable). Do not retry: refused.'
+            with self.assertRaisesRegex(RuntimeError, 'stale_approval_reason'):
+                await shell_policy_turn(call, model, Path(tmp), 'desktop_ipc', 'ask', 'restored',
+                                        approve_fixture=True)
             command_prefix = 'different: '
             events.clear()
             with self.assertRaisesRegex(RuntimeError, 'unexpected_approval'):

@@ -250,6 +250,44 @@ struct ConfirmDenial {
 }
 
 impl ConfirmDenial {
+    fn into_error(self, action: &ApprovalAction) -> ToolError {
+        use super::gate_chain::GateRule;
+        let name = &action.tool_name;
+        if matches!(self.outcome, ApprovalOutcome::Timeout) {
+            return ToolError::ApprovalExpired {
+                name: name.clone(),
+                waited_ms: self.waited_ms,
+            };
+        }
+        let said = self.user_reason_clause();
+        if action.rule_id == Some(GateRule::OperatorRequired.id()) {
+            let lead = self.lead(&format!("the config change via `{name}`"));
+            return ToolError::PermissionDenied {
+                name: name.clone(),
+                reason: format!(
+                    "{lead} It changes Aleph's own configuration, which needs the \
+                    server operator's authorization.{said} Do not retry until authorized."
+                ),
+            };
+        }
+        let hint = self.hint.map(|h| format!(" {h}")).unwrap_or_default();
+        let lead = self.lead(&format!("running `{name}`"));
+        let reason = if action.rule_id == Some(GateRule::HookRequested.id()) {
+            format!("A BeforeToolCall hook required confirmation. {lead}{said}{hint}")
+        } else {
+            format!(
+                "{lead}{said} Do not retry this call, do not rewrite it, and do \
+                not attempt to achieve the same result by other means.{hint} Ask \
+                the user what they would like to do instead."
+            )
+        };
+        ToolError::Refused {
+            name: name.clone(),
+            by: self.refused_by(),
+            reason,
+        }
+    }
+
     /// ` The user said: "<reason>".` when the human attached one, else empty.
     fn user_reason_clause(&self) -> String {
         self.user_reason
@@ -869,10 +907,16 @@ impl ScopedToolService {
         }
     }
 
-    /// Every gate, then the call — the body [`Self::execute_inner`] wraps.
-    fn check_shell_ingress(&self, shell: bool) -> Result<(), ToolError> {
+    async fn check_shell_ingress(&self, name: &str, shell: bool) -> Result<(), ToolError> {
         if shell {
+            if let (None, Some(panel)) = (&self.shell_ingress, &self.panel_submission) {
+                return panel
+                    .preflight()
+                    .await
+                    .map_err(|stage| Self::authority_error(name, stage));
+            }
             Self::admit_shell(
+                name,
                 self.shell_ingress.as_deref(),
                 self.panel_submission.as_deref(),
                 (),
@@ -882,6 +926,7 @@ impl ScopedToolService {
     }
 
     fn admit_shell<T>(
+        name: &str,
         ingress: Option<&crate::gateway::execution_engine::shell_authority::ShellIngress>,
         panel: Option<&crate::gateway::execution_engine::shell_authority::PanelShellSubmission>,
         value: T,
@@ -892,10 +937,14 @@ impl ScopedToolService {
             (None, None) => Ok(value),
             (Some(_), Some(_)) => Err("ambiguous origin"),
         }
-        .map_err(|stage| ToolError::PermissionDenied {
-            name: "bash".into(),
+        .map_err(|stage| Self::authority_error(name, stage))
+    }
+
+    fn authority_error(name: &str, stage: &'static str) -> ToolError {
+        ToolError::PermissionDenied {
+            name: name.into(),
             reason: format!("Shell authority is unavailable or changed ({stage}). Do not replay a submitted command."),
-        })
+        }
     }
 
     async fn execute_gated(
@@ -1081,7 +1130,8 @@ impl ScopedToolService {
             .await?;
         }
 
-        self.check_shell_ingress(is_shell_invocation(name, &input))?;
+        self.check_shell_ingress(name, is_shell_invocation(name, &input))
+            .await?;
         // Config-tier authorization gate — suspended for live operator approval.
         let mut approved_by_operator_gate = self.check_operator_gate(name, &input).await?;
 
@@ -1509,24 +1559,7 @@ impl ScopedToolService {
                 let rule = super::gate_chain::GateRule::OperatorRequired;
                 let action = ApprovalAction::for_tool_call(name, input, rule.reason(name))
                     .gated_by(rule.id());
-                if let Err(denial) = self.confirm_with_memory(&req, &action, input).await {
-                    if matches!(denial.outcome, ApprovalOutcome::Timeout) {
-                        return Err(ToolError::ApprovalExpired {
-                            name: name.to_string(),
-                            waited_ms: denial.waited_ms,
-                        });
-                    }
-                    let said = denial.user_reason_clause();
-                    let lead = denial.lead(&format!("the config change via `{name}`"));
-                    return Err(ToolError::PermissionDenied {
-                        name: name.to_string(),
-                        reason: format!(
-                            "{lead} It changes Aleph's own configuration, which needs the \
-                             server operator's authorization.{said} Do not retry until \
-                             authorized."
-                        ),
-                    });
-                }
+                self.confirm_with_memory(&req, &action, input).await?;
                 Ok(true)
             }
             // Fail closed *and* on the record. This branch refuses without ever
@@ -1601,7 +1634,8 @@ impl ScopedToolService {
         approved_by_operator_gate: bool,
         descriptor: Option<&ToolCapabilityDescriptor>,
     ) -> Result<bool, ToolError> {
-        self.check_shell_ingress(is_shell_invocation(name, input))?;
+        self.check_shell_ingress(name, is_shell_invocation(name, input))
+            .await?;
         if approved_by_operator_gate {
             return Ok(true);
         }
@@ -1624,26 +1658,7 @@ impl ScopedToolService {
                 let action = ApprovalAction::for_tool_call(name, input, rule.reason(name))
                     .offering(offered)
                     .gated_by(rule.id());
-                if let Err(denial) = self.confirm_with_memory(requester, &action, input).await {
-                    if matches!(denial.outcome, ApprovalOutcome::Timeout) {
-                        return Err(ToolError::ApprovalExpired {
-                            name: name.to_string(),
-                            waited_ms: denial.waited_ms,
-                        });
-                    }
-                    let hint = denial.hint.map(|h| format!(" {h}")).unwrap_or_default();
-                    let said = denial.user_reason_clause();
-                    let lead = denial.lead(&format!("running `{name}`"));
-                    return Err(ToolError::Refused {
-                        name: name.to_string(),
-                        by: denial.refused_by(),
-                        reason: format!(
-                            "{lead}{said} Do not retry this call, do not rewrite it, and do \
-                             not attempt to achieve the same result by other means.{hint} Ask \
-                             the user what they would like to do instead."
-                        ),
-                    });
-                }
+                self.confirm_with_memory(requester, &action, input).await?;
                 Ok(true)
             }
             // The confirm-gate twin of the branch above: refused without asking
@@ -2220,10 +2235,10 @@ impl ScopedToolService {
                                 Self::validate_entry_after_journal(
                                     registry.as_deref(), &lease, &facade, &backend_lease, &entry_cancel,
                                 )?;
-                                Self::admit_shell(shell_ingress.as_deref(), panel_submission.as_deref(), ())?;
+                                Self::admit_shell(&entry.descriptor.name, shell_ingress.as_deref(), panel_submission.as_deref(), ())?;
                                 if let Some(source) = shell_ingress.as_ref() {
                                     source.bind_replies().ok_or_else(|| ToolError::PermissionDenied {
-                                        name: "bash".into(),
+                                        name: entry.descriptor.name.clone(),
                                         reason: "The reply already belongs to another Shell scope.".into(),
                                     })?;
                                 }
@@ -2235,7 +2250,7 @@ impl ScopedToolService {
                             registry.as_deref(), &lease, &facade, &backend_lease, false,
                         );
                         let output = Self::release_tool_output(result, release, &entry.descriptor.name, journaled)?;
-                        Self::admit_shell(shell_ingress.as_deref(), panel_submission.as_deref(), output).map_err(|e| {
+                        Self::admit_shell(&entry.descriptor.name, shell_ingress.as_deref(), panel_submission.as_deref(), output).map_err(|e| {
                             if journaled {
                                 ToolError::OutputWithheld { name: entry.descriptor.name.clone() }
                             } else {
@@ -2541,11 +2556,8 @@ impl ScopedToolService {
     /// Route a confirmation prompt for `action` through `requester`, consulting
     /// and updating the session approval memory.
     ///
-    /// Mirrors codex's `with_cached_approval`: a prior "approve for session"
-    /// short-circuits the prompt for the rest of the session. Returns `Ok(())`
-    /// when the call may proceed, or `Err(outcome)` carrying the blocking
-    /// outcome (`Denied` / `Timeout`) so each caller can build its own error
-    /// text.
+    /// Cached grants apply only to reusable approvals. Loss of authority is
+    /// reported separately from the answer to the prompt.
     ///
     /// Both the grant and the denial are keyed on
     /// [`grant_fingerprint`](crate::sandbox::exec_approval::grant_fingerprint)
@@ -2564,7 +2576,7 @@ impl ScopedToolService {
         requester: &Arc<dyn ApprovalRequester>,
         action: &ApprovalAction,
         input: &Value,
-    ) -> Result<(), ConfirmDenial> {
+    ) -> Result<(), ToolError> {
         let name = action.tool_name.as_str();
         let once = self.shell_requires_once(name, input);
         let restricted = once.then(|| {
@@ -2640,7 +2652,8 @@ impl ScopedToolService {
                 ),
                 user_reason: None,
                 waited_ms: 0,
-            });
+            }
+            .into_error(action));
         }
 
         // Standing-grant short-circuit: a prior grant of THIS ACTION — taken
@@ -2719,7 +2732,8 @@ impl ScopedToolService {
                     hint: Some(reason_kind.agent_hint()),
                     user_reason: None,
                     waited_ms: 0,
-                });
+                }
+                .into_error(action));
             }
         }
 
@@ -2775,34 +2789,40 @@ impl ScopedToolService {
         // dispatch (see above) — no per-call wrapper needed here. The response
         // carries the outcome plus the human's optional free-text deny reason.
         // The park write and the approval wait both yield to authority changes.
-        let response = if self.check_shell_ingress(shell).is_ok() {
-            let request = requester.request_approval(action);
-            let response = match channel_approval {
-                Some(ingress) => {
-                    crate::sandbox::context::SHELL_SUBMISSION
-                        .scope(Some(ingress.clone()), request)
-                        .await
-                }
-                None if shell && self.panel_submission.is_some() => {
-                    crate::sandbox::context::SHELL_SUBMISSION
-                        .scope(
-                            self.panel_submission.clone().map(|source| {
-                                source as Arc<dyn crate::sandbox::context::ShellSubmission>
-                            }),
-                            request,
-                        )
-                        .await
-                }
-                None => request.await,
-            };
-            if self.check_shell_ingress(shell).is_ok() {
-                response
-            } else {
-                ApprovalOutcome::Unavailable.into()
+        let recheck = async || {
+            if let Err(error) = self.check_shell_ingress(name, shell).await {
+                self.record_approval_decision(
+                    name,
+                    &fingerprint,
+                    action.rule_id,
+                    ApprovalRecord::Denied("Shell authority unavailable during confirmation"),
+                )
+                .await;
+                return Err(error);
             }
-        } else {
-            ApprovalOutcome::Unavailable.into()
+            Ok(())
         };
+        recheck().await?;
+        let request = requester.request_approval(action);
+        let response = match channel_approval {
+            Some(ingress) => {
+                crate::sandbox::context::SHELL_SUBMISSION
+                    .scope(Some(ingress.clone()), request)
+                    .await
+            }
+            None if shell && self.panel_submission.is_some() => {
+                crate::sandbox::context::SHELL_SUBMISSION
+                    .scope(
+                        self.panel_submission.clone().map(|source| {
+                            source as Arc<dyn crate::sandbox::context::ShellSubmission>
+                        }),
+                        request,
+                    )
+                    .await
+            }
+            None => request.await,
+        };
+        recheck().await?;
         let outcome = if once && response.outcome.grant_scope().is_some() {
             ApprovalOutcome::Unavailable
         } else {
@@ -2862,7 +2882,8 @@ impl ScopedToolService {
                 hint: Some(reason_kind.agent_hint()),
                 user_reason: response.deny_reason,
                 waited_ms,
-            });
+            }
+            .into_error(action));
         }
 
         // Record the standing grant the human's answer created, so subsequent
@@ -3166,31 +3187,8 @@ impl ScopedToolService {
                     // appears for a tool their configuration allows.
                     let action = ApprovalAction::for_tool_call(name, &effective_input, reason)
                         .gated_by(super::gate_chain::GateRule::HookRequested.id());
-                    if let Err(denial) = self
-                        .confirm_with_memory(requester, &action, &effective_input)
-                        .await
-                    {
-                        // An expired card is not a refusal — mirror the confirm
-                        // gate and return the retryable ApprovalExpired rather
-                        // than a non-retryable refusal the harness bans.
-                        if matches!(denial.outcome, ApprovalOutcome::Timeout) {
-                            return Err(ToolError::ApprovalExpired {
-                                name: name.to_string(),
-                                waited_ms: denial.waited_ms,
-                            });
-                        }
-                        let hint = denial.hint.map(|h| format!(" {h}")).unwrap_or_default();
-                        let said = denial.user_reason_clause();
-                        let lead = denial.lead(&format!("running `{name}`"));
-                        return Err(ToolError::Refused {
-                            name: name.to_string(),
-                            by: denial.refused_by(),
-                            reason: format!(
-                                "A BeforeToolCall hook required confirmation. \
-                                 {lead}{said}{hint}"
-                            ),
-                        });
-                    }
+                    self.confirm_with_memory(requester, &action, &effective_input)
+                        .await?;
                     hook_authorized = true;
                 }
                 // Third of three "refused without asking anyone" arms in this
@@ -3825,6 +3823,11 @@ mod tests {
             ("automation", json!({"action":"list"}), false),
         ] {
             assert_eq!(is_shell_invocation(tool, &args), guarded);
+            if guarded {
+                let error = ScopedToolService::authority_error(tool, "policy");
+                assert!(matches!(error, ToolError::PermissionDenied { name, reason }
+                    if name == tool && reason.contains("(policy)")));
+            }
         }
     }
 
