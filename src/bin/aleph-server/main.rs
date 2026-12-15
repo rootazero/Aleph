@@ -190,6 +190,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+        #[cfg(all(target_os = "macos", feature = "local-shell-auth"))]
+        Some(Command::LocalShellAuth { .. }) => {
+            use alephcore::utils::instance_lock::{try_acquire, AcquireOutcome};
+            let dir = alephcore::utils::paths::get_data_dir()?;
+            let AcquireOutcome::Acquired(lock) = try_acquire(&dir)? else {
+                return Err("Stop the active Gateway before local authorization".into());
+            };
+            Some(lock)
+        }
         _ => None,
     };
 
@@ -349,6 +358,12 @@ fn worker_stack_size() -> usize {
 async fn async_main(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     // Handle async subcommands
     match args.command {
+        #[cfg(all(target_os = "macos", feature = "local-shell-auth"))]
+        Some(Command::LocalShellAuth { authorize_once }) => {
+            alephcore::gateway::desktop_capability::local_key_check(authorize_once).await?;
+            println!("Local key use verified and retired");
+            return Ok(());
+        }
         Some(Command::Plugins { action }) => {
             return match action {
                 PluginsAction::List => commands::handle_plugins_list().await,

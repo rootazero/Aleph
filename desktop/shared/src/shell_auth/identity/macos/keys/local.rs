@@ -11,7 +11,7 @@ use crate::shell_auth::{
 use ring::rand::{SecureRandom, SystemRandom};
 use std::time::Instant;
 use tokio::sync::oneshot;
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 const PURPOSE: &str = "aleph.local-key-proof";
 
@@ -82,20 +82,21 @@ impl LocalKeyConsent {
         interactive: bool,
         isolation: ShellConsentIsolation,
         retired: CancellationToken,
+        workers: &TaskTracker,
     ) -> Result<Self, IdentityError> {
         let deadline = Instant::now() + ENROLLMENT_TIMEOUT;
         let (publish, bound) = oneshot::channel();
         let retired = retired.child_token();
         let guard = retired.clone().drop_guard();
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| INVALID)?;
-        let worker = runtime.clone().spawn_blocking(move || {
+        let worker = workers.spawn_blocking(move || {
             let init = || {
                 if retired.is_cancelled() || Instant::now() >= deadline {
                     return Err(IdentityError::Retired);
                 }
                 let (account, session) = console()?;
                 let auth = Authentication::local(interactive)?;
-                let key = ephemeral(&auth)?;
+                let key = auth.watch(deadline, || !retired.is_cancelled(), ephemeral)?;
                 let public = public_key(&key)?;
                 let installation = sha256(&public);
                 let binding = HostBinding::new("localhost", &account)
@@ -351,6 +352,35 @@ fn ephemeral(context: &Authentication) -> Result<Owned, IdentityError> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn cancelled_enrollment_drains_the_worker_before_provider_shutdown() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (unblock, paused) = std::sync::mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || paused.recv());
+            let gate = std::sync::Arc::new(tokio::sync::RwLock::new(()));
+            let surface = std::sync::Arc::new(gate.clone().write_owned().await);
+            let workers = TaskTracker::new();
+            let retired = CancellationToken::new();
+            tokio::select! {
+                biased;
+                _ = LocalKeyConsent::enroll(false, surface, retired.clone(), &workers) => panic!("worker was queued"),
+                _ = std::future::ready(()) => {}
+            }
+            retired.cancel();
+            workers.close();
+            assert!(!workers.is_empty(), "queued key owner escaped cancellation drain");
+            unblock.send(()).unwrap();
+            blocker.await.unwrap().unwrap();
+            workers.wait().await;
+            assert!(gate.try_read().is_ok());
+        });
+    }
+
     #[tokio::test]
     async fn retired_enrollment_never_opens_a_key_or_holds_the_surface() {
         let gate = std::sync::Arc::new(tokio::sync::RwLock::new(()));
@@ -358,7 +388,7 @@ mod tests {
         let retired = CancellationToken::new();
         retired.cancel();
         assert!(matches!(
-            LocalKeyConsent::enroll(false, surface, retired).await,
+            LocalKeyConsent::enroll(false, surface, retired, &TaskTracker::new()).await,
             Err(IdentityError::Retired)
         ));
         let _reader = gate

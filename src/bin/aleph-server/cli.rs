@@ -101,6 +101,13 @@ pub struct Args {
 /// Gateway subcommands
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Check one ephemeral Secure Enclave key on this console. No Gateway is started.
+    #[cfg(all(target_os = "macos", feature = "local-shell-auth"))]
+    LocalShellAuth {
+        /// Allow native enrollment and a second OS confirmation after release.
+        #[arg(long)]
+        authorize_once: bool,
+    },
     /// Start the gateway (default)
     Start,
     /// Stop a running daemon
