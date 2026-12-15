@@ -486,7 +486,7 @@ pub async fn send_message(
             for chunk in &reasoning_chunks {
                 let req = build_request(Some(ParseMode::Html), chunk, None, None);
                 if guarded {
-                    guarded_message(bot, req, chat_id, None)
+                    guarded_message(bot, req, (chat_id, thread_id), None)
                         .await
                         .ok_or(ChannelError::DeliveryIndeterminate)?;
                 } else if let Err(e) = req.await {
@@ -521,7 +521,7 @@ pub async fn send_message(
         let sent = loop {
             let req = build_request(Some(ParseMode::Html), chunk, reply_to_ref, keyboard_ref);
             if guarded {
-                break guarded_message(bot, req, chat_id, None)
+                break guarded_message(bot, req, (chat_id, thread_id), None)
                     .await
                     .ok_or(ChannelError::DeliveryIndeterminate)?;
             }
@@ -1063,7 +1063,7 @@ pub async fn send_attachment(
 
 async fn update_keyboard(
     bot: &Bot,
-    chat: ChatId,
+    (chat, thread_id): (ChatId, Option<i32>),
     id: teloxide::types::MessageId,
     markup: Option<InlineKeyboardMarkup>,
 ) -> ChannelResult<()> {
@@ -1072,7 +1072,7 @@ async fn update_keyboard(
         request = request.reply_markup(markup);
     }
     if crate::event::global_bus::delivery_requires_source() {
-        return guarded_message(bot, request, chat, Some(id))
+        return guarded_message(bot, request, (chat, thread_id), Some(id))
             .await
             .map(|_| ())
             .ok_or(ChannelError::DeliveryIndeterminate);
@@ -1091,7 +1091,7 @@ pub(crate) async fn edit_message(
     new_text: Option<&str>,
     keyboard: Option<&InlineKeyboard>,
 ) -> ChannelResult<()> {
-    let (chat, _thread_id) = parse_conversation_id(conversation_id)?;
+    let (chat, thread_id) = parse_conversation_id(conversation_id)?;
 
     let msg_id = teloxide::types::MessageId(
         message_id
@@ -1130,7 +1130,7 @@ pub(crate) async fn edit_message(
         }
 
         if crate::event::global_bus::delivery_requires_source() {
-            return guarded_message(bot, request, chat, Some(msg_id))
+            return guarded_message(bot, request, (chat, thread_id), Some(msg_id))
                 .await
                 .map(|_| ())
                 .ok_or(ChannelError::DeliveryIndeterminate);
@@ -1157,9 +1157,9 @@ pub(crate) async fn edit_message(
                 .collect::<Vec<_>>(),
         );
 
-        return update_keyboard(bot, chat, msg_id, Some(markup)).await;
+        return update_keyboard(bot, (chat, thread_id), msg_id, Some(markup)).await;
     } else {
-        return update_keyboard(bot, chat, msg_id, None).await;
+        return update_keyboard(bot, (chat, thread_id), msg_id, None).await;
     }
 
     Ok(())
@@ -1214,6 +1214,12 @@ impl TelegramDelivery {
         if let Some(opts) = link_preview_options(self.config.link_preview) {
             req = req.link_preview_options(opts);
         }
+        if crate::event::global_bus::delivery_requires_source() {
+            return guarded_message(&self.bot, req, (chat_id, thread_id), None)
+                .await
+                .map(|msg| i64::from(msg.id.0))
+                .ok_or(ChannelError::DeliveryIndeterminate);
+        }
         match req.await {
             Ok(msg) => Ok(i64::from(msg.id.0)),
             Err(e) => {
@@ -1230,8 +1236,11 @@ impl TelegramDelivery {
     /// Formats the body the same way [`Self::send_text_message`] does, so the
     /// `streaming.preserve_formatting` setting applies to edits too.
     pub async fn edit_text_message(&self, message_id: i64, text: &str) -> ChannelResult<()> {
-        let (chat_id, _thread_id) = parse_conversation_id(&self.conversation_id)?;
-        let msg_id = teloxide::types::MessageId(message_id as i32);
+        let (chat_id, thread_id) = parse_conversation_id(&self.conversation_id)?;
+        let msg_id = teloxide::types::MessageId(
+            i32::try_from(message_id)
+                .map_err(|_| ChannelError::SendFailed("Invalid message ID".into()))?,
+        );
         let preserve = self.config.streaming.preserve_formatting;
         let body = if preserve {
             MessageFormatter::format(text, MarkupFormat::TelegramHtml)
@@ -1244,6 +1253,12 @@ impl TelegramDelivery {
         }
         if let Some(opts) = link_preview_options(self.config.link_preview) {
             request = request.link_preview_options(opts);
+        }
+        if crate::event::global_bus::delivery_requires_source() {
+            return guarded_message(&self.bot, request, (chat_id, thread_id), Some(msg_id))
+                .await
+                .map(|_| ())
+                .ok_or(ChannelError::DeliveryIndeterminate);
         }
         match request.await {
             Ok(_) => Ok(()),
@@ -1362,6 +1377,36 @@ mod tests {
             assert_eq!(server.received_requests().await.unwrap().len(), 2);
             assert!(matches!(result, Err(ChannelError::DeliveryIndeterminate)));
         }
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "ok":true, "result":{"message_id":42,"message_thread_id":33,"date":1700000000,
+                    "chat":{"id":123,"type":"private"}}
+            })))
+            .mount(&server)
+            .await;
+        let bot = Bot::new("123:test").set_api_url(server.uri().parse().unwrap());
+        let preview = TelegramDelivery::new(
+            bot,
+            resolved,
+            Arc::new(ErrorCooldown::new()),
+            "123:topic:32",
+        );
+        LiveDelivery::new(Arc::new(Active))
+            .run(async {
+                assert!(matches!(
+                    preview.send_text_message("preview").await,
+                    Err(ChannelError::DeliveryIndeterminate)
+                ));
+                assert!(matches!(
+                    preview.edit_text_message(42, "final").await,
+                    Err(ChannelError::DeliveryIndeterminate)
+                ));
+            })
+            .await
+            .unwrap();
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
     }
 
     #[test]
