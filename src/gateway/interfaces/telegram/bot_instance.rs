@@ -45,7 +45,17 @@ where
 {
     use teloxide::requests::Payload;
     let post = guarded_post(bot, R::Payload::NAME)?;
-    let result = receipt::<teloxide::types::Message>(post.json(request.payload_ref())).await?;
+    let raw = receipt::<serde_json::Value>(post.json(request.payload_ref())).await?;
+    let result = if R::Payload::NAME == teloxide::payloads::EditMessageReplyMarkup::NAME {
+        // Markup can be edited on a media message without a text body.
+        serde_json::from_value(raw).ok()?
+    } else {
+        let message = content_receipt(raw, "text")?;
+        if message.text()?.is_empty() {
+            return None;
+        }
+        message
+    };
     (matches_route(&result, chat, topic) && edit.is_none_or(|id| result.id == id)).then_some(result)
 }
 
@@ -85,7 +95,7 @@ fn matches_route(
     result.chat.id == chat && returned_topic.unwrap_or(1) == topic.unwrap_or(1) && result.id.0 > 0
 }
 
-fn media_receipt(value: serde_json::Value, expected: &str) -> Option<teloxide::types::Message> {
+fn content_receipt(value: serde_json::Value, expected: &str) -> Option<teloxide::types::Message> {
     // The SDK's untagged enum accepts the first matching variant and drops conflicting fields.
     const CONTENT: &[&str] = &[
         "animation",
@@ -162,7 +172,7 @@ pub(super) async fn guarded_media(
         }
     }
     if !album {
-        let result = media_receipt(receipt(post.multipart(form)).await?, field)?;
+        let result = content_receipt(receipt(post.multipart(form)).await?, field)?;
         let matches_kind = match field {
             "photo" => result.photo().is_some_and(|sizes| !sizes.is_empty()),
             "sticker" => result.sticker().is_some(),
@@ -178,7 +188,7 @@ pub(super) async fn guarded_media(
     let results = receipt::<Vec<serde_json::Value>>(post.multipart(form))
         .await?
         .into_iter()
-        .map(|value| media_receipt(value, "photo"))
+        .map(|value| content_receipt(value, "photo"))
         .collect::<Option<Vec<_>>>()?;
     let group = results.first()?.media_group_id()?;
     if group.0.is_empty() {
@@ -252,7 +262,7 @@ mod tests {
             }
         }
         let receipt = serde_json::json!({"ok":true, "result":{
-            "message_id":42, "date":1700000000, "chat":{"id":123,"type":"private"}
+            "message_id":42, "date":1700000000, "chat":{"id":123,"type":"private"}, "text":"message"
         }});
         let server = MockServer::start().await;
         let bot = super::create_bot_with_proxy("123:test", None)
@@ -356,6 +366,43 @@ mod tests {
             .path()
             .to_ascii_lowercase()
             .ends_with("/editmessagereplymarkup"));
+        server.reset().await;
+        let mut photo = receipt.clone();
+        photo["result"]["photo"] = serde_json::json!([{
+            "file_id":"img", "file_unique_id":"image", "width":2, "height":2
+        }]);
+        let mut only_photo = photo.clone();
+        only_photo["result"].as_object_mut().unwrap().remove("text");
+        let mut empty = receipt.clone();
+        empty["result"]["text"] = "".into();
+        let mut missing = receipt.clone();
+        missing["result"].as_object_mut().unwrap().remove("text");
+        for invalid in [missing, only_photo, photo, empty] {
+            server.reset().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(&invalid))
+                .mount(&server)
+                .await;
+            let send = bot.send_message(chat, "message");
+            let edit = bot.edit_message_text(chat, id, "edited");
+            assert!(
+                delivery
+                    .run(super::guarded_message(&bot, send, (chat, None), None))
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "send {invalid}"
+            );
+            assert!(
+                delivery
+                    .run(super::guarded_message(&bot, edit, (chat, None), Some(id)))
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "edit {invalid}"
+            );
+            assert_eq!(server.received_requests().await.unwrap().len(), 2);
+        }
         server.reset().await;
         let mut wrong_topic = receipt.clone();
         wrong_topic["result"]["message_thread_id"] = serde_json::json!(33);
