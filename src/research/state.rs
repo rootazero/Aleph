@@ -85,6 +85,7 @@ pub struct Decision {
 }
 #[derive(Serialize, Deserialize)]
 pub struct Study {
+    pub owner: String,
     pub session_key: String,
     pub study_id: String,
     pub run_id: String,
@@ -148,6 +149,7 @@ pub enum Contribution {
 impl Study {
     pub fn new(session: &str, run: &str, brief: &str, cwd: &str, private: bool) -> Self {
         Self {
+            owner: String::new(),
             session_key: session.into(),
             study_id: id(),
             run_id: run.into(),

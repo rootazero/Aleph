@@ -1,3 +1,5 @@
+mod control;
+pub(crate) use control::rpc;
 mod evidence;
 mod experiment;
 mod report;
