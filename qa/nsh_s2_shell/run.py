@@ -702,6 +702,18 @@ def receipt(args):
         'web_index_sha256': sha256(args.web / 'index.html'),
         'web_assets': 'embedded' if args.embedded_web else 'directory',
     }
+    if args.approval_only:
+        # Identify the harness separately from the prebuilt gateway and web assets.
+        directory = Path(__file__).resolve().parent
+        try:
+            revision = subprocess.check_output(
+                ['git', 'rev-parse', '--verify', 'HEAD'], cwd=directory,
+                stderr=subprocess.DEVNULL, text=True, timeout=5,
+            ).strip()
+        except (OSError, subprocess.SubprocessError):
+            revision = None
+        report['qa_revision'] = revision
+        report['qa_sha256'] = {name: sha256(directory / name) for name in ('run.py', 'web-panel.cjs')}
     if args.web_source_sha:
         manifest = out / 'web-assets.json'
         manifest.write_text(json.dumps({
