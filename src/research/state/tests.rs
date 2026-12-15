@@ -37,6 +37,38 @@ fn observations_are_versioned_and_exclusion_survives_refetch() {
     assert!(s.sources.iter().all(|source| source.excluded));
 }
 #[test]
+fn changed_document_invalidates_only_dependent_findings_and_cannot_be_recited() {
+    let mut s = study();
+    let read = |s: &mut Study, path: &str, text: &str| {
+        s.observe(
+            "file_read",
+            "call",
+            &json!({"success":true,"path":path,"content":text}),
+        )
+    };
+    let q = s.questions[0].id.clone();
+    let claim = |key: String| Contribution::Finding {
+        question_id: q.clone(),
+        text: "claim".into(),
+        dependencies: vec![key],
+        counterevidence: vec![],
+        classification: Kind::Direct,
+    };
+    for path in ["/one", "/two"] {
+        read(&mut s, path, "first");
+        s.contribute(claim(s.sources.last().unwrap().id.clone()))
+            .unwrap();
+    }
+    let old = s.sources[0].id.clone();
+    read(&mut s, "/one", "second");
+    assert!(s.findings[0].stale);
+    assert!(!s.findings[1].stale);
+    assert!(s.contribute(claim(old)).is_err());
+    read(&mut s, "/one", "first");
+    assert_eq!(s.sources.len(), 4);
+    s.contribute(claim(s.sources[3].id.clone())).unwrap();
+}
+#[test]
 fn egress_decisions_expire_on_edit_and_denials_are_not_requeued() {
     let mut s = study();
     s.request("query", "primary", "text");
