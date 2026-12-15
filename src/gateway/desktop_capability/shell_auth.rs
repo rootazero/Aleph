@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 use crate::capability::computer_use::ComputerUseCall;
 
-use super::provider::ComputerUseProvider;
+use super::provider::{ComputerUseProvider, NativeAdmissionError};
 
 const MAX_HANDOFFS: usize = 64;
 
@@ -303,7 +303,10 @@ pub(crate) struct NativePublication {
 }
 
 impl ReadyShellHost {
-    pub(crate) fn publish_approval<T>(&self, publish: impl FnOnce() -> T) -> Option<T> {
+    pub(crate) fn publish_approval<T>(
+        &self,
+        publish: impl FnOnce() -> T,
+    ) -> Result<T, NativeAdmissionError> {
         crate::config::live_apply::with_current_computer_use(|current| {
             self.publish_from(current, publish)
         })
@@ -313,20 +316,11 @@ impl ReadyShellHost {
         &self,
         current: &Arc<ComputerUseProvider>,
         publish: impl FnOnce() -> T,
-    ) -> Option<T> {
+    ) -> Result<T, NativeAdmissionError> {
         if !Arc::ptr_eq(&self.provider, current) {
-            return None;
+            return Err(NativeAdmissionError::Stale);
         }
-        let mut publish = Some(publish);
-        let mut result = None;
-        self.call.try_claim_native(&mut || {
-            let Some(publish) = publish.take() else {
-                return false;
-            };
-            result = Some(publish());
-            true
-        });
-        result
+        current.with_native_generation(self.call.generation(), publish)
     }
 
     pub(crate) fn publication(&self) -> NativePublication {

@@ -335,14 +335,20 @@ async fn native_offer_cannot_publish_an_approval_after_replacement_or_retirement
     let ready = ReadyShellHost::capture(&first).unwrap();
     let mut published = 0;
     let mut publish = || published += 1;
-    assert!(ready.publish_from(&first, &mut publish).is_some());
-    assert!(ready.publish_from(&replacement, &mut publish).is_none());
+    assert!(ready.publish_from(&first, &mut publish).is_ok());
+    assert_eq!(
+        ready.publish_from(&replacement, &mut publish),
+        Err(NativeAdmissionError::Stale)
+    );
     let shutdown = tokio::spawn({
         let first = first.clone();
         async move { first.shutdown().await }
     });
     wait_for(|| !first.snapshot().intent.enabled).await;
-    assert!(ready.publish_from(&first, &mut publish).is_none());
+    assert_eq!(
+        ready.publish_from(&first, &mut publish),
+        Err(NativeAdmissionError::Stale)
+    );
     assert_eq!(published, 1);
     drop(ready);
     shutdown.await.unwrap().unwrap();

@@ -35,6 +35,7 @@ def gates():
     output['mac_core.log'] = [
         'gateway::desktop_capability::provider::tests::shell_operator_cold_management_never_launches_or_survives_a_provider_transition',
         'gateway::desktop_capability::shell_auth::tests::native_handoff_never_starts_a_cold_helper',
+        'gateway::desktop_capability::provider::tests::native_offer_busy_before_publication_is_retryable',
         'gateway::desktop_capability::shell_auth::tests::native_offer_rejects_a_replacement_with_the_same_selector',
         'gateway::desktop_capability::shell_auth::tests::native_offer_cannot_publish_an_approval_after_replacement_or_retirement',
     ]

@@ -87,6 +87,20 @@ async fn shell_operator_cold_management_never_launches_or_survives_a_provider_tr
     assert!(p.cold_management().is_none());
 }
 #[tokio::test]
+async fn native_offer_busy_before_publication_is_retryable() {
+    let (provider, _) = provider();
+    let guard = provider.state.lock().unwrap();
+    assert_eq!(
+        provider.with_native_generation(1, || panic!("unexpected publication")),
+        Err::<(), _>(NativeAdmissionError::Busy)
+    );
+    drop(guard);
+    assert_eq!(
+        provider.with_native_generation(1, || panic!("cold provider")),
+        Err::<(), _>(NativeAdmissionError::Stale)
+    );
+}
+#[tokio::test]
 async fn computer_use_lifecycle_concurrent_first_use() {
     let (p, d) = provider();
     let (a, b) = tokio::join!(call(p.clone()), call(p.clone()));

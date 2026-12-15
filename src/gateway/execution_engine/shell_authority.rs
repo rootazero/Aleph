@@ -502,12 +502,16 @@ impl ShellAuthority {
                         .map(Some)
                         .map_err(|_| ShellEffectDenied::ApprovalRequired)
                 };
-                Ok(match native {
-                    Some((_, host)) => host
-                        .publish_approval(publish)
-                        .unwrap_or(Err(ShellEffectDenied::Stale)),
-                    None => publish(),
-                })
+                use crate::gateway::desktop_capability::provider::NativeAdmissionError;
+                match native {
+                    Some((_, host)) => {
+                        host.publish_approval(publish).map_err(|error| match error {
+                            NativeAdmissionError::Busy => ShellEffectDenied::Busy,
+                            NativeAdmissionError::Stale => ShellEffectDenied::Stale,
+                        })
+                    }
+                    None => Ok(publish()),
+                }
             })
         })
         .await?;

@@ -816,6 +816,16 @@ impl ToolService for ScopedToolService {
     }
 
     fn metadata_schema(&self) -> Arc<[crate::tool_metadata::ToolDefinition]> {
+        self.schema(false)
+    }
+
+    fn inference_schema(&self) -> Arc<[crate::tool_metadata::ToolDefinition]> {
+        self.schema(true)
+    }
+}
+
+impl ScopedToolService {
+    fn schema(&self, publish_native: bool) -> Arc<[crate::tool_metadata::ToolDefinition]> {
         use std::sync::atomic::Ordering;
 
         // Bump generation if the health cache rotated (a probe flipped
@@ -860,9 +870,8 @@ impl ToolService for ScopedToolService {
         // refreshing probes), then convert to the metadata form.
         let health_snap = self.health.as_ref().map(|h| h.snapshot());
         let mut defs = self.gated_definitions(health_snap.as_ref());
-        // Name repair and describe() may run after inference. Only the model schema
-        // can originate an offer for the current paired turn.
-        if self.paired_shell.is_some()
+        if publish_native
+            && self.paired_shell.is_some()
             && self.turn_context.is_some()
             && matches!(
                 self.config_approval_requester,

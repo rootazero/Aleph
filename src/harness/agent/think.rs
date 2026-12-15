@@ -666,7 +666,7 @@ impl AgentHarness {
         // Fetch the cached metadata-form tool schema once (O(1) `Arc::clone` on
         // the steady-state path) and estimate its token cost once — the preflight
         // pressure gate (2a) and the budget check (2b) consume the same value.
-        let metadata_tools = self.deps.tools.metadata_schema();
+        let metadata_tools = self.deps.tools.inference_schema();
         let system_prompt = self.deps.system_prompt.as_deref().unwrap_or("");
         let budget_tool_tokens = if let Some(budget) = self.deps.context_budget.as_ref() {
             let ratio = budget.lock().await.token_estimate_ratio();
