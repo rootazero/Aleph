@@ -193,7 +193,7 @@ fn execute(scope: &Scope, start: Start, key: &Owned, public: &[u8; 65]) -> Optio
     if !current() {
         return None;
     }
-    let (release, wait) = scope
+    let (mut release, mut wait) = scope
         .target
         .protected_rendezvous(
             &scope.operator,
@@ -202,6 +202,8 @@ fn execute(scope: &Scope, start: Start, key: &Owned, public: &[u8; 65]) -> Optio
             start.retired.clone(),
         )
         .ok()?;
+    let console = scope.clone();
+    wait.bind_console(&mut release, move || console.current());
     start.response.send(release).ok()?;
     let released = wait.wait()?;
     if !current() {
@@ -210,20 +212,16 @@ fn execute(scope: &Scope, start: Start, key: &Owned, public: &[u8; 65]) -> Optio
     let NativeRequest::Unlock { purpose } = &scope.target.operation else {
         return None;
     };
-    let challenge = nonce().ok()?;
-    let message = super::super::fingerprint(
-        PURPOSE,
-        &[&challenge, public, scope.operator.session().as_bytes()],
-    );
-    let signature = sign_message(key, &message).ok()?;
-    verify_enrollment_signature(&message, public, &signature).ok()?;
     let auth = ProtectedKeyAuthentication {
         operator: &scope.operator,
         purpose,
-        reauthenticated_at: Instant::now(),
+        reauthenticated_at: Authentication::reauthenticate(scope.deadline, current, true).ok()?,
     };
     let receipt = std::cell::OnceCell::new();
-    let payload = super::super::fingerprint("aleph.local-key-receipt", &[&message, &signature]);
+    let payload = super::super::fingerprint(
+        PURPOSE,
+        &[&nonce().ok()?, public, scope.operator.session().as_bytes()],
+    );
     released.use_protected_key(
         &auth,
         |consume| current() && consume(),
@@ -372,6 +370,13 @@ mod tests {
         let _reader = tokio::time::timeout(std::time::Duration::from_secs(1), gate.read())
             .await
             .expect("surface closed");
+    }
+
+    #[test]
+    #[ignore = "requires macOS LocalAuthentication"]
+    fn post_release_authentication_cannot_be_silent() {
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        assert!(Authentication::reauthenticate(deadline, || true, false).is_err());
     }
 
     #[test]

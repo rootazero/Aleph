@@ -69,6 +69,27 @@ impl Authentication {
         }
     }
 
+    #[cfg(feature = "local-shell-auth")]
+    pub(super) fn reauthenticate(
+        deadline: Instant,
+        current: impl Fn() -> bool + Sync,
+        interactive: bool,
+    ) -> Result<Instant, IdentityError> {
+        use objc2::runtime::Bool;
+        use objc2_foundation::NSError;
+        let context = Self::local(interactive)?;
+        context.watch(deadline, current, |auth| {
+            let (done, result)=std::sync::mpsc::channel();
+            let reply=block2::RcBlock::new(move |success:Bool,_error:*mut NSError| {
+                let _=done.send(success.as_bool().then(Instant::now));
+            });
+            let reason=NSString::from_str("Aleph 本机开发验证 · 确认使用临时密钥签署本次回执");
+            // LAPolicyDeviceOwnerAuthentication. Always use a new context after release.
+            unsafe {let _: ()=msg_send![&*auth.0, evaluatePolicy:2isize, localizedReason:&*reason, reply:&*reply];}
+            result.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok().flatten().ok_or(INVALID)
+        })
+    }
+
     fn invalidate(&self) {
         unsafe {
             let _: () = msg_send![&*self.0, invalidate];
