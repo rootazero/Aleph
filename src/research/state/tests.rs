@@ -69,6 +69,26 @@ fn changed_document_invalidates_only_dependent_findings_and_cannot_be_recited() 
     s.contribute(claim(s.sources[3].id.clone())).unwrap();
 }
 #[test]
+fn batch_consent_binds_all_terms_and_never_approves_an_experiment() {
+    let mut s = study();
+    s.request("query", "first", "a");
+    s.request("query", "second", "b");
+    s.request("experiment", "bash", "plan");
+    let decide = |ids| {
+        serde_json::from_value::<Action>(
+            json!({"kind":"decide_queries", "ids":ids, "approve":true}),
+        )
+        .unwrap()
+    };
+    let ids: Vec<_> = s.decisions.iter().map(|d| d.id.clone()).collect();
+    assert!(s.control(decide(ids.clone())).is_err());
+    assert!(s.approved_queries().is_empty());
+    s.control(decide(ids[..2].to_vec())).unwrap();
+    assert_eq!(s.approved_queries().len(), 2);
+    assert_eq!(s.decisions[2].status, "pending");
+    assert_eq!(s.state, State::AwaitingApproval);
+}
+#[test]
 fn egress_decisions_expire_on_edit_and_denials_are_not_requeued() {
     let mut s = study();
     s.request("query", "primary", "text");

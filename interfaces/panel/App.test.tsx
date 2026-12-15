@@ -12015,6 +12015,24 @@ test("Research opens cited findings and keeps closed studies and stale reports r
   expect(rpcParams(app, "research.update")).toHaveLength(0);
 });
 
+test("Research batch consent includes only pending queries and blocks unsaved edits", async () => {
+  const initial = researchSnapshot();
+  const app = await openChat(researchGateway("research", {
+    "research.get": () => ({ ...initial, decisions: [...initial.decisions, { ...initial.decisions[0], id: "d3", detail: "second" }] }),
+    "research.update": () => ({ ...initial, revision: "2" }),
+  }));
+  await app.waitFor("Approve all queries");
+  await app.clear("label:Edit query >> nth=0");
+  expect(app.shows("Approve all queries")).toBe(false);
+  await app.type("label:Edit query >> nth=0", "runtime stats");
+  await app.waitFor("Approve all queries");
+  await app.press("Approve all queries");
+  await app.waitFor("Revision 2");
+  expect(rpcParams(app, "research.update").map(p => p.action)).toEqual([
+    { kind: "decide_queries", ids: ["d1", "d3"], approve: true },
+  ]);
+});
+
 test("Research sends scope separately and requires confirmation after editing an outbound query", async () => {
   const initial = researchSnapshot();
   let revision = 1;
