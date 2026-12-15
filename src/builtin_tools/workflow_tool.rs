@@ -28,6 +28,7 @@ use crate::workflow::{
 };
 
 use self::workflow_sub::phase_tally::PhaseTally;
+use crate::workflow::control::{self, WorkflowAction, WorkflowActor};
 
 // Internal submodule — wire DTOs and the per-phase tally.
 pub mod workflow_sub;
@@ -245,6 +246,55 @@ impl WorkflowTool {
             def.name,
             missing.join(", "),
         )))
+    }
+
+    async fn manage_run(
+        &self,
+        run: &str,
+        tasks: &[CoordTask],
+        action: WorkflowAction,
+    ) -> Result<Option<WorkflowToolOutput>> {
+        use crate::tasks::coordination::TaskScope;
+        if tasks
+            .iter()
+            .all(|task| matches!(task.scope, TaskScope::Team { .. }))
+        {
+            if matches!(action, WorkflowAction::Resume | WorkflowAction::Retry) {
+                control::require_direction(run, action, false)?;
+            }
+            return Ok(None);
+        }
+        if !tasks
+            .iter()
+            .all(|task| matches!(task.scope, TaskScope::Workflow { .. }))
+        {
+            return Err(AlephError::invalid_input("Workflow run is unavailable"));
+        }
+        let changed = control::control(
+            &WorkflowActor::current()?,
+            run,
+            action,
+            self.coord_store.as_ref(),
+        )
+        .await?;
+        if let Some(signal) = &self.dispatch_signal {
+            signal.notify_one();
+        }
+        let verb = match action {
+            WorkflowAction::Pause => "pause",
+            WorkflowAction::Cancel => "cancel",
+            WorkflowAction::Resume => "resume",
+            WorkflowAction::Retry => "rerun_failed",
+        };
+        let message = format!(
+            "Workflow {run} {verb} changed {} step(s)",
+            changed.task_ids.len()
+        );
+        Ok(Some(WorkflowToolOutput {
+            task_ids: Some(changed.task_ids),
+            run_id: Some(changed.run_id),
+            ..WorkflowToolOutput::msg(verb, message)
+        }))
     }
 
     /// Re-read `task` immediately before writing to it, degrading to the
@@ -1009,6 +1059,12 @@ impl AlephTool for WorkflowTool {
             } => {
                 debug!(name = %name, team_id = %team_id, "workflow: cancel");
                 let (run_id, tasks) = self.run_tasks(&name, &team_id, run_id.as_deref()).await?;
+                if let Some(output) = self
+                    .manage_run(&run_id, &tasks, WorkflowAction::Cancel)
+                    .await?
+                {
+                    return Ok(output);
+                }
                 // Mark-then-cancel: the cancelling user already knows this
                 // run's fate, so stamp the durable notified marker BEFORE any
                 // Cancelled write. The status writes below wake the
@@ -1055,23 +1111,15 @@ impl AlephTool for WorkflowTool {
                     // this iteration must not be clobbered Completed →
                     // Cancelled (mirror of the dispatcher's terminal-sticky
                     // guard). See `live_or_snapshot` for the degradation rule.
-                    let live_status = self.live_or_snapshot(task).await.status;
-                    match live_status {
+                    let live = self.live_or_snapshot(task).await;
+                    match live.status {
                         // Terminal — already settled, leave untouched.
                         s if s.is_terminal() => finished += 1,
                         status => {
                             if status == CoordTaskStatus::InProgress {
                                 in_flight += 1;
                             }
-                            self.coord_store
-                                .update_task(
-                                    &task.id,
-                                    CoordTaskUpdate {
-                                        status: Some(CoordTaskStatus::Cancelled),
-                                        ..Default::default()
-                                    },
-                                )
-                                .await?;
+                            control::cancel_step(self.coord_store.as_ref(), &live).await?;
                             cancelled.push(task.id.clone());
                         }
                     }
@@ -1099,6 +1147,12 @@ impl AlephTool for WorkflowTool {
             } => {
                 debug!(name = %name, team_id = %team_id, "workflow: pause");
                 let (run_id, tasks) = self.run_tasks(&name, &team_id, run_id.as_deref()).await?;
+                if let Some(output) = self
+                    .manage_run(&run_id, &tasks, WorkflowAction::Pause)
+                    .await?
+                {
+                    return Ok(output);
+                }
                 let mut paused: Vec<String> = Vec::new();
                 let mut in_flight = 0usize;
                 for task in &tasks {
@@ -1128,15 +1182,18 @@ impl AlephTool for WorkflowTool {
                                     serde_json::Value::Null,
                             });
                             self.coord_store
-                                .update_task(
-                                    &task.id,
+                                .update_task_if_current(
+                                    &live,
                                     CoordTaskUpdate {
                                         status: Some(CoordTaskStatus::Paused),
                                         metadata: Some(TaskMetadataUpdate(patch)),
                                         ..Default::default()
                                     },
                                 )
-                                .await?;
+                                .await?
+                                .ok_or_else(|| {
+                                    AlephError::invalid_input("Step changed before pause")
+                                })?;
                             paused.push(task.id.clone());
                         }
                         // Already ran, awaiting the lead's verdict — park it
@@ -1153,15 +1210,18 @@ impl AlephTool for WorkflowTool {
                                     crate::tasks::coordination::PAUSED_FROM_WAITING_REVIEW,
                             });
                             self.coord_store
-                                .update_task(
-                                    &task.id,
+                                .update_task_if_current(
+                                    &live,
                                     CoordTaskUpdate {
                                         status: Some(CoordTaskStatus::Paused),
                                         metadata: Some(TaskMetadataUpdate(patch)),
                                         ..Default::default()
                                     },
                                 )
-                                .await?;
+                                .await?
+                                .ok_or_else(|| {
+                                    AlephError::invalid_input("Step changed before pause")
+                                })?;
                             paused.push(task.id.clone());
                         }
                         // Running right now. The status is deliberately NOT
@@ -1182,14 +1242,17 @@ impl AlephTool for WorkflowTool {
                                     crate::tasks::coordination::PAUSED_FROM_IN_PROGRESS,
                             });
                             self.coord_store
-                                .update_task(
-                                    &task.id,
+                                .update_task_if_current(
+                                    &live,
                                     CoordTaskUpdate {
                                         metadata: Some(TaskMetadataUpdate(patch)),
                                         ..Default::default()
                                     },
                                 )
-                                .await?;
+                                .await?
+                                .ok_or_else(|| {
+                                    AlephError::invalid_input("Step changed before pause")
+                                })?;
                         }
                         _ => {}
                     }
@@ -1219,6 +1282,12 @@ impl AlephTool for WorkflowTool {
             } => {
                 debug!(name = %name, team_id = %team_id, "workflow: resume");
                 let (run_id, tasks) = self.run_tasks(&name, &team_id, run_id.as_deref()).await?;
+                if let Some(output) = self
+                    .manage_run(&run_id, &tasks, WorkflowAction::Resume)
+                    .await?
+                {
+                    return Ok(output);
+                }
                 let mut resumed: Vec<String> = Vec::new();
                 let mut awaiting_reply = 0usize;
                 for task in &tasks {
@@ -1292,15 +1361,16 @@ impl AlephTool for WorkflowTool {
                         crate::tasks::coordination::PAUSED_FROM_KEY: serde_json::Value::Null,
                     });
                     self.coord_store
-                        .update_task(
-                            &task.id,
+                        .update_task_if_current(
+                            &live,
                             CoordTaskUpdate {
                                 status: Some(restore),
                                 metadata: Some(TaskMetadataUpdate(patch)),
                                 ..Default::default()
                             },
                         )
-                        .await?;
+                        .await?
+                        .ok_or_else(|| AlephError::invalid_input("Step changed before resume"))?;
                     resumed.push(task.id.clone());
                 }
                 if let Some(signal) = &self.dispatch_signal {
@@ -1378,6 +1448,12 @@ impl AlephTool for WorkflowTool {
             } => {
                 debug!(name = %name, team_id = %team_id, "workflow: rerun_failed");
                 let (run_id, tasks) = self.run_tasks(&name, &team_id, run_id.as_deref()).await?;
+                if let Some(output) = self
+                    .manage_run(&run_id, &tasks, WorkflowAction::Retry)
+                    .await?
+                {
+                    return Ok(output);
+                }
                 let mut rearmed: Vec<String> = Vec::new();
                 // Decide the SET from the one snapshot, before any write.
                 //
@@ -2242,12 +2318,15 @@ mod tests {
             Some(crate::tasks::coordination::PAUSED_FROM_WAITING_REVIEW)
         );
 
-        let out = t
-            .call(WorkflowArgs::Resume {
-                name: "pipeline".into(),
-                team_id: "team-9".into(),
-                run_id: Some(run_id),
-            })
+        let out = control::LEGACY_TEST_TEXT
+            .scope(
+                format!("resume {run_id}"),
+                t.call(WorkflowArgs::Resume {
+                    name: "pipeline".into(),
+                    team_id: "team-9".into(),
+                    run_id: Some(run_id),
+                }),
+            )
             .await
             .expect("resume");
         assert!(out.task_ids.as_ref().unwrap().contains(&ids[0]));
@@ -2338,13 +2417,17 @@ mod tests {
         // Resume: back to Pending AND the stamp gone. Without the clear, this
         // row could be parked Paused again by any later crash while no janitor
         // can see it.
-        t.call(WorkflowArgs::Resume {
-            name: "pipeline".into(),
-            team_id: "team-9".into(),
-            run_id: Some(run_id),
-        })
-        .await
-        .expect("resume");
+        control::LEGACY_TEST_TEXT
+            .scope(
+                format!("resume {run_id}"),
+                t.call(WorkflowArgs::Resume {
+                    name: "pipeline".into(),
+                    team_id: "team-9".into(),
+                    run_id: Some(run_id),
+                }),
+            )
+            .await
+            .expect("resume");
         let root = t.coord_store.get_task(&ids[0]).await.unwrap().unwrap();
         assert_eq!(root.status, CoordTaskStatus::Pending);
         assert_eq!(
@@ -2402,13 +2485,17 @@ mod tests {
         assert_eq!(paused_from(&root.metadata), Some(PAUSED_FROM_IN_PROGRESS));
 
         // No crash: the step is still running when the user changes their mind.
-        t.call(WorkflowArgs::Resume {
-            name: "pipeline".into(),
-            team_id: "team-9".into(),
-            run_id: Some(run_id),
-        })
-        .await
-        .expect("resume");
+        control::LEGACY_TEST_TEXT
+            .scope(
+                format!("resume {run_id}"),
+                t.call(WorkflowArgs::Resume {
+                    name: "pipeline".into(),
+                    team_id: "team-9".into(),
+                    run_id: Some(run_id),
+                }),
+            )
+            .await
+            .expect("resume");
 
         let root = t.coord_store.get_task(&ids[0]).await.unwrap().unwrap();
         assert_eq!(
@@ -2496,13 +2583,17 @@ mod tests {
         .expect("pause the retried (pending) step");
         // 6. Resume must restore Pending — NOT the stale WaitingReview, whose
         //    run result was cleared by the retry.
-        t.call(WorkflowArgs::Resume {
-            name: "pipeline".into(),
-            team_id: "team-9".into(),
-            run_id: Some(run_id),
-        })
-        .await
-        .expect("resume");
+        control::LEGACY_TEST_TEXT
+            .scope(
+                format!("resume {run_id}"),
+                t.call(WorkflowArgs::Resume {
+                    name: "pipeline".into(),
+                    team_id: "team-9".into(),
+                    run_id: Some(run_id),
+                }),
+            )
+            .await
+            .expect("resume");
         let root = t.coord_store.get_task(&ids[0]).await.unwrap().unwrap();
         assert_eq!(
             root.status,
@@ -4221,12 +4312,15 @@ mod tests {
             status.message
         );
 
-        let rerun = t
-            .call(WorkflowArgs::RerunFailed {
-                name: "pipeline".into(),
-                team_id: "team-tolerant".into(),
-                run_id: Some(run_id),
-            })
+        let rerun = control::LEGACY_TEST_TEXT
+            .scope(
+                format!("retry {run_id}"),
+                t.call(WorkflowArgs::RerunFailed {
+                    name: "pipeline".into(),
+                    team_id: "team-tolerant".into(),
+                    run_id: Some(run_id),
+                }),
+            )
             .await
             .expect("rerun_failed");
         let rearmed = rerun.task_ids.as_ref().expect("ids");
@@ -4289,12 +4383,15 @@ mod tests {
         let polish = t.coord_store.get_task(&ids[2]).await.unwrap().unwrap();
         assert_eq!(polish.status, CoordTaskStatus::Unsatisfiable);
 
-        let out = t
-            .call(WorkflowArgs::RerunFailed {
-                name: "pipeline".into(),
-                team_id: "team-rerun".into(),
-                run_id: Some(run_id.clone()),
-            })
+        let out = control::LEGACY_TEST_TEXT
+            .scope(
+                format!("retry {run_id}"),
+                t.call(WorkflowArgs::RerunFailed {
+                    name: "pipeline".into(),
+                    team_id: "team-rerun".into(),
+                    run_id: Some(run_id.clone()),
+                }),
+            )
             .await
             .expect("rerun_failed");
         let rearmed = out.task_ids.as_ref().expect("ids");
@@ -4328,12 +4425,15 @@ mod tests {
         );
 
         // Nothing failed any more → an honest message, not an error.
-        let again = t
-            .call(WorkflowArgs::RerunFailed {
-                name: "pipeline".into(),
-                team_id: "team-rerun".into(),
-                run_id: Some(run_id),
-            })
+        let again = control::LEGACY_TEST_TEXT
+            .scope(
+                format!("retry {run_id}"),
+                t.call(WorkflowArgs::RerunFailed {
+                    name: "pipeline".into(),
+                    team_id: "team-rerun".into(),
+                    run_id: Some(run_id),
+                }),
+            )
             .await
             .expect("a run with nothing to rerun is not an error");
         assert!(again.task_ids.as_ref().is_some_and(Vec::is_empty));

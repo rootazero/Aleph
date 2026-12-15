@@ -4,9 +4,7 @@ use aleph_protocol::loop_wakeups::WorkflowSelection;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AlephError, Result};
-use crate::tasks::coordination::{
-    CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskUpdate, TaskRunStatus,
-};
+use crate::tasks::coordination::{CoordTask, CoordTaskFilter, CoordTaskStatus, TaskRunStatus};
 use crate::workflow::clarify::{ClarifyContext, CLARIFY_DELIVERED_AT_KEY, CLARIFY_OWNER};
 use crate::workflow::compile::WORKFLOW_RUN_ID_KEY;
 use crate::workflow::{launch, WorkflowDef, WorkflowManifest};
@@ -174,20 +172,12 @@ impl WorkflowWatch {
         if !self.owned_pending() {
             return Ok(None);
         }
+        if let Some(team) = &self.team_id {source.require_team(team).await?;}
         let tasks = self.read_tasks(source, session).await?;
         let mut has_live_run = false;
         for task in tasks {
             if !task.status.is_terminal() {
-                source
-                    .tasks
-                    .update_task(
-                        &task.id,
-                        CoordTaskUpdate {
-                            status: Some(CoordTaskStatus::Cancelled),
-                            ..Default::default()
-                        },
-                    )
-                    .await?;
+                crate::workflow::control::cancel_step(source.tasks.as_ref(), &task).await?;
             }
             has_live_run |= source
                 .tasks
