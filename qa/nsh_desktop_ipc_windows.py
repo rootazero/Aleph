@@ -258,6 +258,8 @@ def pipe_connection(pipe, timeout=5, *, child=None, expected=None):
             handle = open_pipe(pipe)
             break
         except OSError as error:
+            if child is not None and child.poll() is not None:
+                raise RuntimeError('desktop_startup_failed') from error
             if error.winerror not in (FILE_NOT_FOUND, PIPE_BUSY) or time.monotonic() >= deadline:
                 raise
             time.sleep(.01)

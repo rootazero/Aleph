@@ -29,22 +29,30 @@ def desktop_network_listeners(pid):
 
 
 @contextmanager
-def shell_policy_desktop(server, root, config, env):
+def shell_policy_desktop(server, root, config, env, *, expected):
     from nsh_s2_shell.desktop_ipc import desktop_rpc
     endpoint = rf'\\.\pipe\aleph-shell-{uuid.uuid4()}' if os.name == 'nt' else root / 'gw.sock'
     argv = [str(server), '--config', str(config), '--bundled-content-only', '--desktop-ipc',
             str(endpoint), '--desktop-ipc-only', '--desktop-shutdown-stdin', 'start']
-    with subprocess.Popen(argv, cwd=root, env=env, stdin=subprocess.PIPE,
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as child:
+    with tempfile.TemporaryFile() as errors, subprocess.Popen(
+            argv, cwd=root, env=env, stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL, stderr=errors) as child:
         try:
             deadline = time.monotonic() + 75
             while child.poll() is None and time.monotonic() < deadline:
                 if os.name == 'nt' or endpoint.exists():
                     break
                 time.sleep(.05)
-            require(child.poll() is None, 'desktop_startup_failed')
-            with desktop_rpc(endpoint, name='shell-policy-qa') as call:
-                yield call, child
+            try:
+                require(child.poll() is None, 'desktop_startup_failed')
+                with desktop_rpc(endpoint, name='shell-policy-qa', child=child, expected=expected) as call:
+                    yield call, child
+            except (OSError, RuntimeError) as error:
+                if child.poll() is not None:
+                    errors.seek(0)
+                    if b'Desktop IPC is unavailable on this platform' in errors.read(4096):
+                        raise RuntimeError('desktop_ipc_unavailable') from error
+                raise
             child.stdin.write(b'\n')
             child.stdin.flush()
             require(child.wait(timeout=15) == 0, 'desktop_shutdown_failed')
