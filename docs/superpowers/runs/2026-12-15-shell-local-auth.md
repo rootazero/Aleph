@@ -125,7 +125,7 @@ Keyboard decisions followed a missing-file check. Early writes and writes after 
 | macOS | 47428f0be8 | 22134 | 2 | 45 | Core, Telegram fixture and journal failure. Gate rejected / 门禁拒绝 |
 | Debian 13 | 6f7ad97d35 | 22171 | 0 | 46 | Core + 69 applicable checks |
 | Debian 13 | 157658bfa2 | 388 | 0 | 4 | Desktop. Separate live logind cancellation x3 / 另跑真实会话取消三次 |
-| Windows x64 | 96234bc23f | 6 | 0 | — | Separate branch receipt, MSVC Session 0 unit tests only / 独立分支记录，仅单测 |
+| Windows x64 | ea958497e0 | 6 | 0 | — | Receipt 96234bc23f, MSVC Session 0 unit tests only / 独立分支收据 96234bc23f，仅单测 |
 
 当前代码相对 `9fdc9c0fec` 的生产行数按前一阶段 changes.py 统计为 +4799/-914，净增 3885。未达减半。见上一阶段 `58688b65e3` 的同机 release 5 对预热和 30 对交替原始测量。整段短命令的首输出 p50/p95 从 134.110/232.777 ms 到 129.036/176.239 ms，增量读取从 7.723/18.630 到 8.967/12.565 ms。没有全局百倍收益。 / Production grew by 3,885 lines at 8984f3c37c. The previous release comparison used five warm-up and thirty alternating pairs. First output improved for short whole-output commands, while median incremental reads regressed. No overall 100x gain or halving was established. These are prior measurements, not a benchmark of the final tree.
 
@@ -174,3 +174,5 @@ Debian 13 x86_64 原生构建 `4dd52a296f`，Skills `eaf2d59234`、Plugins `b35a
 [1 more lines in file. Use offset=14 to continue.]
 
 单次冷就绪整段 1278.737 → 1206.441 ms，流式 225.099 → 274.390 ms。整段、流式、输入峰值常驻内存分别为 122880000、138280960、123256832 字节。四组首输出 p95 均上升，Git 输入 p95 增加，三组增量读取 p95 降低。无法证明全局加速。未分离正式身份、授权、原生创建与回收耗时。 / Single cold readiness improved for whole output and worsened for streaming. Peak resident bytes above apply to whole, streaming and input runs respectively. All four first-output p95 values and Git input p95 increased. Three read p95 values fell. No overall speedup was established. Signed identity, consent, native creation and cleanup remain unmeasured separately.
+
+Debian 核对 33 份文件后已移除两处临时测试目录、关闭并移除 16 GiB 与 12 GiB 交换文件、移除本轮远端构建目录。经独立 SSH 再查，路径及交换条目均不存在。Windows 仅见控制台，未再打开 RDP，未验证前台和 Git 终态。 / After verifying 33 files, both short test directories, both swap files and the disposable Debian build root were removed. A fresh SSH check confirmed their absence and no matching swap entries. Windows exposed only the console. RDP was not reopened, and foreground ownership and Git settlement remain unverified.
