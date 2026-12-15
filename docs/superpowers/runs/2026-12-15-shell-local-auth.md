@@ -144,3 +144,33 @@ Debian 13 x86_64 原生构建 `4dd52a296f`，Skills `eaf2d59234`、Plugins `b35a
 8 项录屏和 4 项 Git 夹具失败。将 Debian 软件包中的 FFmpeg、ffprobe 7.1.6 及依赖解包到隔离目录，恢复同提交浅克隆的 Git 元数据，核对源码差异和二进制摘要。全量使用独立网络命名空间、原用户、4 线程、PROPTEST_CASES=1024。69 项适用回归通过。收集的 33 个文件逐项通过 SHA-256 复算。 / Eight media cases and four Git fixtures failed initially. Extract Debian FFmpeg and ffprobe 7.1.6 with dependencies privately, restore shallow Git metadata at the same revision and verify the source and binary. Run with the original user in a separate network namespace, four test threads and 1,024 property cases. All 69 applicable regressions passed. All 33 collected file digests matched.
 
 九组本地日志回放共 115 项、230 个删除或忽略负对照。仅 Linux Core 49 项使用本次全量日志，另 66 项来自前述各阶段，未运行托管 CI。独立复审再次核对 Telegram 动画兼容修复与四份 Web 资源清单，未发现新增阻塞。清单均含 109 项，摘要 `8f144618735ef01317c0d823d47c9a53ad8b887f88def05d7f721d285fb8be2f`。 / Local gate replay across nine groups passed 115 checks and rejected 230 controls. Only the 49 Linux Core checks used this rerun. The other 66 came from earlier stages. Hosted CI was not run. Independent read-only review found no new blocker in the animation fix or four matching 109-entry Web manifests. Neither real Telegram delivery nor Web build provenance was verified.
+
+## macOS 集成与 release / macOS integration and release
+
+`4dd52a296f` 的本地授权特性 Core 程序 SHA-256 为 `c65e859b75e47130ebb08900df21da65a0da030d72b4572c5f3260a0d6feb0dd`。全量 22,136 通过、0 失败、45 忽略，937.71 秒。原 70 项通过。按共享分配器占号后，日志并发七项共跑 12 轮，84 次通过。媒体 189 通过。Shell 与通道 1,702 通过、3 忽略。用本轮日志替代上节 macOS Core 五项后，回放仍为 115 通过、230 负对照被拒。 / Core with local consent passed 22,136 with 45 ignored, all 70 regressions, 12 rounds of seven journal cases, 189 media cases and 1,702 Shell and channel cases with three skipped. Replacing the previous five macOS Core results preserved the 115/230 replay counts.
+
+`57665ff4b4` 仅增文档。release Gateway SHA-256 为 `161067d1762f1685d6574eeacdd6d88c41cab78302061ca31d72918ffa95b461`。可选测试 11 项通过。NSH 私有套接字双方 PID、摘要、健康检查及停机后拒绝通过。390 和 1100 像素网页各通过允许和拒绝，提前写入与拒绝后写入均被捕获。资源清单与上节一致，仍无法归属 Web 构建提交。 / This documentation-only revision supplied the release Gateway. Eleven optional tests passed, as did NSH peer identity, health and shutdown checks. Both paired Web widths passed allow and deny, and both injected writes failed as expected. Web assets matched the earlier manifest, with build revision unknown.
+
+[原始样本 / Samples](2026-12-14-shell-trusted-operator/release-57665ff4b4.json) · [校验 / Validator](2026-12-14-shell-trusted-operator/release_summary.py) · [复跑 / Runner](2026-12-14-shell-trusted-operator/release_pairs.sh)
+
+同机同 release 配置与 Sandbox Provider，每组 5 对预热后交替 30 对，13 项样本齐全。毫秒，p50 / p95。 / Same host, release profile and Sandbox Provider. All 13 metrics had five warm-up and thirty alternating measured pairs. Milliseconds, p50 / p95.
+
+| 指标 / Metric | 9fdc9c0fec | 57665ff4b4 |
+|---|---:|---:|
+| `whole/short/launch_ack_ms` | 22.787 / 51.183 | 23.242 / 35.638 |
+| `whole/short/first_output_ms` | 152.944 / 222.759 | 153.780 / 252.022 |
+| `whole/short/incremental_read_ms` | 11.468 / 21.913 | 10.875 / 19.680 |
+| `whole/staged/launch_ack_ms` | 22.770 / 54.754 | 23.410 / 30.792 |
+| `whole/staged/first_output_ms` | 149.610 / 209.092 | 155.754 / 221.772 |
+| `whole/staged/incremental_read_ms` | 11.799 / 32.723 | 11.025 / 23.009 |
+| `streaming/short/launch_ack_ms` | 23.448 / 46.519 | 24.819 / 59.132 |
+| `streaming/short/first_output_ms` | 79.245 / 126.673 | 81.347 / 152.178 |
+| `streaming/short/incremental_read_ms` | 11.034 / 23.081 | 12.781 / 35.058 |
+| `streaming/staged/launch_ack_ms` | 23.798 / 49.986 | 24.353 / 54.998 |
+| `streaming/staged/first_output_ms` | 77.495 / 143.798 | 82.003 / 156.845 |
+| `streaming/staged/incremental_read_ms` | 11.967 / 31.278 | 11.849 / 19.988 |
+| `input/git/input_ms` | 24.538 / 77.186 | 23.259 / 121.106 |
+
+[1 more lines in file. Use offset=14 to continue.]
+
+单次冷就绪整段 1278.737 → 1206.441 ms，流式 225.099 → 274.390 ms。整段、流式、输入峰值常驻内存分别为 122880000、138280960、123256832 字节。四组首输出 p95 均上升，Git 输入 p95 增加，三组增量读取 p95 降低。无法证明全局加速。未分离正式身份、授权、原生创建与回收耗时。 / Single cold readiness improved for whole output and worsened for streaming. Peak resident bytes above apply to whole, streaming and input runs respectively. All four first-output p95 values and Git input p95 increased. Three read p95 values fell. No overall speedup was established. Signed identity, consent, native creation and cleanup remain unmeasured separately.
