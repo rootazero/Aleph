@@ -28,6 +28,7 @@
 //!
 //! [`purge_all`]: ToolResultStore::purge_all
 
+pub use aleph_slot_api::tool::RawRef;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -191,6 +192,7 @@ const INDEX_DB_NAME: &str = "index.db";
 /// opened FTS5 index that lives inside it. Held behind an `Arc` so a
 /// session-scoped handle costs a pointer clone, not a second `index.db`.
 struct StoreInner {
+    raw_root: Option<PathBuf>,
     base_dir: PathBuf,
     /// Lazily-opened retrieval index. `None` inside the `OnceLock` means an
     /// open attempt failed once and indexing/search degrade to no-ops.
@@ -255,14 +257,19 @@ impl ToolResultStore {
     /// `tool_results/` tree and the isolation knob silently did not cover the
     /// one artifact on this path that outlives the run.
     pub fn new(root: &str) -> std::io::Result<Self> {
-        let base_dir = crate::utils::paths::get_data_dir()
-            .unwrap_or_else(|_| PathBuf::from("/tmp").join(".aleph").join("data"))
+        let data = crate::utils::paths::get_data_dir().ok();
+        let base_dir = data
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("/tmp").join(".aleph").join("data"))
             .join("tool_results")
             .join(root);
 
         create_private_dir(&base_dir)?;
         Ok(Self {
             inner: Arc::new(StoreInner {
+                raw_root: data
+                    .and_then(|dir| dir.canonicalize().ok())
+                    .map(|dir| dir.join("tool_sources")),
                 base_dir,
                 index: OnceLock::new(),
             }),
@@ -296,11 +303,143 @@ impl ToolResultStore {
     pub fn with_dir_for_tests(base_dir: PathBuf) -> Self {
         Self {
             inner: Arc::new(StoreInner {
+                raw_root: Some(base_dir.with_extension("tool_sources")),
                 base_dir,
                 index: OnceLock::new(),
             }),
             session: String::new(),
         }
+    }
+
+    pub(crate) fn matches_session(&self, session: &str) -> bool {
+        !session.is_empty() && self.session == session
+    }
+
+    fn raw_dir(&self) -> std::io::Result<PathBuf> {
+        use sha2::{Digest, Sha256};
+        if self.session.trim().is_empty() {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        let root = self
+            .inner
+            .raw_root
+            .as_ref()
+            .ok_or(std::io::ErrorKind::NotFound)?;
+        Ok(root.join(hex::encode(Sha256::digest(self.session.as_bytes()))))
+    }
+
+    fn raw_path(&self, source: &RawRef) -> std::io::Result<PathBuf> {
+        if source.digest.len() != 64 || !source.digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        Ok(self.raw_dir()?.join(&source.digest))
+    }
+
+    // The digest binds the exact session (including epoch), call and tool. Never use
+    // lossy cache filenames, earlier epochs or the legacy root as raw authority.
+    pub(crate) fn raw_digest(&self, call_id: &str, tool: &str, body: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        for part in [&self.session[..], call_id, tool, body] {
+            hash.update((part.len() as u64).to_be_bytes());
+            hash.update(part.as_bytes());
+        }
+        hex::encode(hash.finalize())
+    }
+
+    fn protected_body(body: &str) -> bool {
+        // Cover structured credentials and private reasoning blocks even when
+        // a provider supplies no recognizable vendor prefix on the value.
+        static PRIVATE_FIELDS: OnceLock<regex::Regex> = OnceLock::new();
+        let fields = PRIVATE_FIELDS.get_or_init(|| {
+            regex::Regex::new(r#"(?i)"(?:token|access_token|refresh_token|authorization|cookie|passphrase|reasoning|thinking|redacted_thinking)"\s*:|"type"\s*:\s*"(?:thinking|redacted_thinking|reasoning)""#)
+                .expect("literal privacy pattern")
+        });
+        fields.is_match(body)
+            || crate::diagnostics::redact_secrets(body) != body
+            || crate::pii::PiiEngine::global().is_some_and(|engine| {
+                let result = engine
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .filter(body);
+                result.blocked_count != 0 || result.skipped_count != 0
+            })
+    }
+
+    /// Archive the permitted original independently of cache eviction and StoreInner::drop.
+    pub fn archive_raw(&self, call_id: &str, tool: &str, body: &str) -> std::io::Result<RawRef> {
+        use std::io::Write;
+        if [call_id, tool].into_iter().any(|part| {
+            part.trim().is_empty() || matches!(part, "." | "..") || part.contains(['/', '\\', '\0'])
+        }) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        if Self::protected_body(body) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        let dir = self.raw_dir()?;
+        for path in [dir.parent().ok_or(std::io::ErrorKind::InvalidInput)?, &dir] {
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            if let Err(err) = builder.create(path) {
+                if err.kind() != std::io::ErrorKind::AlreadyExists
+                    || !std::fs::symlink_metadata(path)?.is_dir()
+                {
+                    return Err(err);
+                }
+            }
+        }
+        let source = RawRef {
+            call_id: call_id.into(),
+            tool: tool.into(),
+            digest: self.raw_digest(call_id, tool, body),
+            bytes: body.len() as u64,
+        };
+        let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
+        tmp.write_all(body.as_bytes())?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(self.raw_path(&source)?).map_err(|e| e.error)?;
+        #[cfg(unix)]
+        std::fs::File::open(dir)?.sync_all()?;
+        Ok(source)
+    }
+
+    /// Callers must already hold the live session event and its read grant.
+    pub fn read_raw(&self, source: &RawRef) -> std::io::Result<String> {
+        if crate::sandbox::exec_approval::denial_ledger::global().is_paused(&self.session) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        let path = self.raw_path(source)?;
+        let meta = std::fs::symlink_metadata(&path)?;
+        if !meta.is_file() || meta.len() != source.bytes || path.canonicalize()? != path {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        let body = std::fs::read_to_string(path)?;
+        if body.len() as u64 != source.bytes
+            || self.raw_digest(&source.call_id, &source.tool, &body) != source.digest
+        {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        if Self::protected_body(&body) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(body)
+    }
+
+    /// Exact-session deletion only. Cache purges and denial pauses must never erase L0.
+    pub fn delete_session_raw(&self) -> std::io::Result<()> {
+        let dir = self.raw_dir()?;
+        if dir.try_exists()? {
+            if dir.canonicalize()? != dir {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            std::fs::remove_dir_all(dir)?;
+        }
+        Ok(())
     }
 
     /// Directory this handle's blobs live in: the root for the unscoped scope,
@@ -372,6 +511,7 @@ impl ToolResultStore {
             return None;
         }
 
+        crate::tools::result_processing::record_call_blob(self, tool_call_id, tool_name, content);
         Some(Self::marker(&path, tokens, tool_name))
     }
 
@@ -1320,6 +1460,234 @@ mod tests {
         std::fs::create_dir_all(&base).unwrap();
         let store = ToolResultStore::with_dir_for_tests(base.clone());
         (scratch, store, base)
+    }
+
+    #[test]
+    fn raw_archive_roundtrip() {
+        let (_guard, store, cache) = test_store("raw");
+        let root = Arc::new(store);
+        let a = ToolResultStore::for_session(&root, "agent:main:a");
+        let b = ToolResultStore::for_session(&root, "agent_main_a");
+        let original = "原文🙂 café\n".repeat(8000);
+        let source = a.archive_raw("same", "file_read", &original).unwrap();
+        let other = b.archive_raw("same", "file_read", &original).unwrap();
+        assert_eq!(source.bytes, original.len() as u64);
+        assert_ne!(source.digest, other.digest);
+        let foreign_read = b.read_raw(&source);
+        assert!(foreign_read.is_err());
+        assert!(root.read_raw(&source).is_err());
+        assert!(a
+            .read_call_blob(&a.raw_path(&source).unwrap(), "same")
+            .is_err());
+        assert!(a.search("café", 10).is_empty());
+        a.index_output("same", "file_read", "searchable cache")
+            .unwrap();
+        assert!(a.indexed_sections() > 0);
+        a.purge_all_sync();
+        assert_eq!(a.indexed_sections(), 0);
+        drop((root, a, b));
+        let root = Arc::new(ToolResultStore::with_dir_for_tests(cache));
+        let a = ToolResultStore::for_session(&root, "agent:main:a");
+        let read_back = a.read_raw(&source).unwrap();
+        assert_eq!(read_back, original);
+        for bad in ["", ".", "..", "../other", "a\\b", "a\0b"] {
+            assert!(a.archive_raw(bad, "file_read", &original).is_err());
+            assert!(a.archive_raw("same", bad, &original).is_err());
+            assert!(a
+                .read_raw(&RawRef {
+                    digest: bad.into(),
+                    ..source.clone()
+                })
+                .is_err());
+        }
+        assert!(a
+            .read_raw(&RawRef {
+                bytes: 7,
+                ..source.clone()
+            })
+            .is_err());
+        assert!(a
+            .read_raw(&RawRef {
+                tool: "other".into(),
+                ..source.clone()
+            })
+            .is_err());
+        let path = a.raw_path(&source).unwrap();
+        let interrupted = tempfile::NamedTempFile::new_in(path.parent().unwrap()).unwrap();
+        std::fs::write(interrupted.path(), "partial").unwrap();
+        assert_eq!(a.read_raw(&source).unwrap(), original);
+        assert!(a
+            .archive_raw("redacted", "bash", "password=never-persist")
+            .is_err());
+        for hidden in [
+            r#"{"token":"private"}"#,
+            r#"{"type":"thinking","text":"private"}"#,
+        ] {
+            assert!(a.archive_raw("redacted", "bash", hidden).is_err());
+        }
+        std::fs::write(path, vec![b'x'; original.len()]).unwrap();
+        let tampered_read = a.read_raw(&source);
+        assert!(tampered_read.is_err());
+        drop(interrupted);
+        a.delete_session_raw().unwrap();
+        assert!(!a.raw_path(&source).unwrap().exists());
+        let b = ToolResultStore::for_session(&root, "agent_main_a");
+        assert_eq!(b.read_raw(&other).unwrap(), original);
+    }
+
+    #[test]
+    fn raw_archive_roundtrip_denied_file_scope_and_pause() {
+        use crate::builtin_tools::file_ops::{get_denied_paths, path_is_denied};
+        use crate::sandbox::exec_approval::denial_ledger::{global, DenialReason};
+        let _home = crate::utils::paths::IsolatedDiscoveryHome::new();
+        let session = format!("agent:main:{}", uuid::Uuid::new_v4());
+        let root = Arc::new(ToolResultStore::new("global").unwrap());
+        let handle = ToolResultStore::for_session(&root, &session);
+        let source = handle.archive_raw("call", "bash", "controlled").unwrap();
+        let path = handle.raw_path(&source).unwrap().canonicalize().unwrap();
+        assert!(path_is_denied(&path, &get_denied_paths()));
+        for intent in ["one", "two", "three"] {
+            global().record_denial(&session, intent, DenialReason::UserRejected);
+        }
+        assert!(handle.read_raw(&source).is_err());
+        global().record_approval(&session);
+        assert_eq!(handle.read_raw(&source).unwrap(), "controlled");
+    }
+
+    #[tokio::test]
+    async fn raw_archive_roundtrip_only_trusts_blobs_written_by_this_invocation() {
+        use crate::session::events::{ToolOutput, ToolResultSource};
+        use crate::tools::result_processing::{carry_result_capture, with_result_source};
+        let (_guard, store, _) = test_store("preoffloaded");
+        let store = ToolResultStore::for_session(&Arc::new(store), "session");
+        let writer = store.clone();
+        let (first, _) =
+            with_result_source(Some(store.clone()), "session", "call", "web_fetch", async {
+                let marker = tokio::spawn(carry_result_capture(async move {
+                    writer
+                        .persist("call", "web_fetch", "permitted page 原文")
+                        .unwrap()
+                }))
+                .await
+                .unwrap();
+                (
+                    Ok(ToolOutput {
+                        value: marker.into(),
+                        metadata: Default::default(),
+                    }),
+                    None,
+                )
+            })
+            .await;
+        let first = first.unwrap();
+        let Some(ToolResultSource::Archived(source)) = &first.metadata.source else {
+            panic!("missing page")
+        };
+        assert_eq!(store.read_raw(source).unwrap(), "permitted page 原文");
+        let (stale, _) =
+            with_result_source(Some(store.clone()), "session", "call", "web_fetch", async {
+                (Ok(first.clone()), None)
+            })
+            .await;
+        assert!(matches!(
+            stale.unwrap().metadata.source,
+            Some(ToolResultSource::Gap(_))
+        ));
+        let (changed, _) =
+            with_result_source(Some(store.clone()), "session", "call", "web_fetch", async {
+                store.persist("call", "web_fetch", "new page").unwrap();
+                std::fs::write(store.blob_path("call", "web_fetch"), "other").unwrap();
+                (Ok(first), None)
+            })
+            .await;
+        assert!(matches!(
+            changed.unwrap().metadata.source,
+            Some(ToolResultSource::Gap(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn raw_archive_roundtrip_pre_admission_and_failed_receipt() {
+        use crate::session::events::{ToolOutput, ToolResultSource};
+        use crate::tools::result_processing::{capture_scoped_source, with_result_source};
+        let (_guard, store, _) = test_store("receipts");
+        let handle = ToolResultStore::for_session(&Arc::new(store), "session");
+        let forged = handle.archive_raw("different", "bash", "forged").unwrap();
+        let mut output: ToolOutput =
+            serde_json::from_value(serde_json::json!({"value":"excerpt"})).unwrap();
+        assert!(serde_json::to_value(&output).unwrap()["metadata"]
+            .get("source")
+            .is_none());
+        output.metadata.source = Some(ToolResultSource::Archived(forged));
+        let original = serde_json::json!({"output":"原文🙂", "attachment":"asset-42"});
+        let (result, _) =
+            with_result_source(Some(handle.clone()), "session", "call", "bash", async {
+                capture_scoped_source("call", "bash", &original);
+                (Ok(output.clone()), None)
+            })
+            .await;
+        let result = result.unwrap();
+        assert_eq!(result.value, "excerpt");
+        let Some(ToolResultSource::Archived(source)) = result.metadata.source else {
+            panic!("missing raw source")
+        };
+        assert_eq!(handle.read_raw(&source).unwrap(), original.to_string());
+        let (direct, _) =
+            with_result_source(Some(handle.clone()), "session", "direct", "bash", async {
+                (Ok(output.clone()), None)
+            })
+            .await;
+        let Some(ToolResultSource::Archived(direct)) = direct.unwrap().metadata.source else {
+            panic!("missing direct result")
+        };
+        assert_eq!(direct.call_id, "direct");
+        assert_eq!(handle.read_raw(&direct).unwrap(), "excerpt");
+        let (replaced, _) =
+            with_result_source(Some(handle.clone()), "session", "private", "bash", async {
+                capture_scoped_source("private", "bash", &original);
+                crate::tools::result_processing::discard_replaced_source();
+                (Ok(output.clone()), None)
+            })
+            .await;
+        assert!(matches!(
+            replaced.unwrap().metadata.source,
+            Some(ToolResultSource::Gap(
+                crate::session::events::ToolSourceGap::Protected
+            ))
+        ));
+        let (unbound, _) =
+            with_result_source(Some(handle.clone()), "other", "other", "bash", async {
+                (Ok(output.clone()), None)
+            })
+            .await;
+        assert!(matches!(
+            unbound.unwrap().metadata.source,
+            Some(ToolResultSource::Gap(
+                crate::session::events::ToolSourceGap::Unbound
+            ))
+        ));
+        assert_eq!(
+            std::fs::read_dir(handle.raw_dir().unwrap())
+                .unwrap()
+                .count(),
+            3
+        );
+        handle.delete_session_raw().unwrap();
+        std::fs::write(handle.raw_dir().unwrap(), "blocked").unwrap();
+        let mut effect_calls = 0;
+        let (receipt, _) = with_result_source(Some(handle), "session", "failure", "bash", async {
+            effect_calls += 1;
+            capture_scoped_source("failure", "bash", &original);
+            (Ok(output), None)
+        })
+        .await;
+        let receipt = receipt.unwrap();
+        assert_eq!(effect_calls, 1);
+        assert_eq!(receipt.value, "excerpt");
+        assert!(matches!(
+            receipt.metadata.source,
+            Some(ToolResultSource::Gap(_))
+        ));
     }
 
     /// Drive an async front door to completion on a REAL Tokio runtime.

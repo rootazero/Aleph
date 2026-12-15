@@ -371,7 +371,9 @@ impl SessionEvent {
 // `crate::session::events::ToolImage` path keeps compiling
 // unchanged.
 // =============================================================================
-pub use aleph_slot_api::tool::{ToolImage, ToolOutput, ToolOutputMetadata};
+pub use aleph_slot_api::tool::{
+    ToolImage, ToolOutput, ToolOutputMetadata, ToolResultSource, ToolSourceGap,
+};
 
 /// Terminal disposition of a harness run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

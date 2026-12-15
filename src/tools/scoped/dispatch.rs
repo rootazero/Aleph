@@ -1890,7 +1890,7 @@ impl ScopedToolService {
                     let _ = sender.send(result);
                 });
                 operation
-                    .spawn(owned)
+                    .spawn(crate::tools::result_processing::carry_result_capture(owned))
                     .map_err(|error| ToolError::Execution {
                         name: name.clone(),
                         cause: error.to_string(),
@@ -2216,7 +2216,7 @@ impl ScopedToolService {
             }));
             // Dropping the waiter's JoinHandle never aborts this effect owner.
             // Policy's retained reservation is the shutdown drain authority.
-            let _owner = tokio::spawn(owned);
+            let _owner = tokio::spawn(crate::tools::result_processing::carry_result_capture(owned));
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Err(if journaled { ToolError::OutcomeUnknown { name } } else { ToolError::Cancelled { name } }),
@@ -3217,6 +3217,7 @@ impl ScopedToolService {
                 if let Ok((_ctx, hr)) = executor.execute_phase(HookEvent::AfterToolCall, ctx).await
                 {
                     if let Some(text) = hr.updated_output {
+                        crate::tools::result_processing::discard_replaced_source();
                         output.value = Value::String(text);
                     }
                     all_contexts.extend(hr.additional_contexts);
@@ -3309,6 +3310,7 @@ impl ScopedToolService {
         deadline: std::time::Instant,
         explicit: Option<usize>,
     ) -> ToolOutput {
+        out.metadata.source = None;
         // Rescue any inline image payload (e.g. a `desktop` screenshot) into the
         // out-of-band metadata channel BEFORE the structured value is flattened
         // to text and truncated below. Otherwise the base64 is destroyed by the
@@ -3397,6 +3399,7 @@ impl ScopedToolService {
             .map_or(self.recovery_tools(), |outer| {
                 outer.intersect(self.recovery_tools())
             });
+        crate::tools::result_processing::capture_scoped_source(&call_id, name, &out.value);
         let admitted = crate::context::fabric::tool_admission::admit_scoped_tool_output(
             name,
             &call_id,
@@ -4015,6 +4018,50 @@ mod tests {
 
     fn soon() -> std::time::Instant {
         std::time::Instant::now() + std::time::Duration::from_secs(5)
+    }
+
+    #[tokio::test]
+    async fn raw_archive_roundtrip_captures_real_scoped_output_before_admission() {
+        use crate::session::events::ToolResultSource;
+        use crate::tools::result_store::ToolResultStore;
+        let (_guard, base) = crate::utils::scratch::scratch_root();
+        let root = Arc::new(ToolResultStore::with_dir_for_tests(base));
+        let store = ToolResultStore::for_session(&root, "test-session");
+        let svc = bare_service().with_result_store(store.clone());
+        let identity = crate::approval::CallIdentity {
+            turn_id: uuid::Uuid::new_v4(),
+            call_id: "actual-call".into(),
+        };
+        let mut original = long_listing();
+        original.metadata.source = Some(ToolResultSource::Archived(
+            store.archive_raw("forged", "bash", "short").unwrap(),
+        ));
+        let (result, _) = crate::tools::result_processing::with_result_source(
+            Some(store.clone()),
+            "test-session",
+            "actual-call",
+            "bash",
+            async {
+                let admitted = crate::approval::with_call_identity(
+                    Some(identity),
+                    svc.apply_layer_two_with_budget("bash", original.clone(), soon(), Some(256)),
+                )
+                .await;
+                assert!(admitted.metadata.source.is_none());
+                (Ok(admitted), None)
+            },
+        )
+        .await;
+        let output = result.unwrap();
+        assert_ne!(output.value, original.value);
+        let Some(ToolResultSource::Archived(source)) = output.metadata.source else {
+            panic!("missing source")
+        };
+        assert_eq!(source.call_id, "actual-call");
+        assert_eq!(
+            store.read_raw(&source).unwrap(),
+            original.value.as_str().unwrap()
+        );
     }
 
     /// `ProcessedResult::tokens_in_context` reaches the session's tally: one

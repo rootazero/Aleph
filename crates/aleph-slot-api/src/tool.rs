@@ -399,10 +399,38 @@ pub struct ToolOutput {
     pub metadata: ToolOutputMetadata,
 }
 
+/// Core verifies this reference in the authorized session before reading it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RawRef {
+    pub call_id: String,
+    pub tool: String,
+    pub digest: String,
+    pub bytes: u64,
+}
+
+/// Only Core may issue these facts when recording a tool result.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolResultSource {
+    Archived(RawRef),
+    Gap(ToolSourceGap),
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolSourceGap {
+    Protected,
+    Unbound,
+    Unavailable,
+    Duplicate,
+}
+
 /// Per-call side-channel: latency, cost, attached images, and the optional
 /// [`Presentation`] the panel reads to render the result.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ToolOutputMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ToolResultSource>,
     #[serde(default)]
     pub latency_ms: u64,
     /// Cost in 1/100 cents. `None` when the provider does not surface a cost
