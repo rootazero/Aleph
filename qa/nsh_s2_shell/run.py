@@ -714,7 +714,7 @@ def receipt(args):
             revision = None
         report['qa_revision'] = revision
         report['qa_sha256'] = {name: sha256(directory / name) for name in ('run.py', 'web-panel.cjs')}
-    if args.web_source_sha:
+    if args.web_source_sha or args.approval_only:
         manifest = out / 'web-assets.json'
         manifest.write_text(json.dumps({
             'source_sha': args.web_source_sha,
