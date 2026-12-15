@@ -56,6 +56,11 @@ impl CompanionDriver {
 
 #[async_trait]
 impl ComputerUseDriver for CompanionDriver {
+    #[cfg(target_os = "macos")]
+    fn automation_gate(&self) -> Option<Arc<RwLock<()>>> {
+        Some(self.automation.clone())
+    }
+
     async fn start(
         &self,
         generation: u64,

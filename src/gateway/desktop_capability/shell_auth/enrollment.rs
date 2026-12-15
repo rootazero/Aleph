@@ -31,8 +31,44 @@ mod wire;
 pub use wire::admit_local_enrollment;
 
 struct EnrollmentGeneration {
-    call: ComputerUseCall,
+    call: EnrollmentCall,
     retired: CancellationToken,
+}
+
+enum EnrollmentCall {
+    Ready(ComputerUseCall),
+    #[cfg(target_os = "macos")]
+    Management(crate::gateway::desktop_capability::provider::ColdManagement),
+}
+
+impl EnrollmentCall {
+    fn generation(&self) -> u64 {
+        match self {
+            Self::Ready(call) => call.generation(),
+            #[cfg(target_os = "macos")]
+            Self::Management(call) => call.generation,
+        }
+    }
+    fn try_claim_native(&self, commit: &mut dyn FnMut() -> bool) -> bool {
+        match self {
+            Self::Ready(call) => call.try_claim_native(commit),
+            #[cfg(target_os = "macos")]
+            Self::Management(call) => call.claim(commit),
+        }
+    }
+    async fn isolate(
+        &self,
+    ) -> Result<aleph_desktop::platform::ShellConsentIsolation, BindingError> {
+        match self {
+            Self::Ready(call) => call
+                .runtime()
+                .isolate_shell_consent()
+                .await
+                .map_err(|_| BindingError::Stale),
+            #[cfg(target_os = "macos")]
+            Self::Management(call) => Ok(Arc::new(call.automation.clone().write_owned().await)),
+        }
+    }
 }
 
 impl EnrollmentGeneration {
@@ -41,7 +77,10 @@ impl EnrollmentGeneration {
         let retired = provider
             .native_retirement(call.generation())
             .ok_or(BindingError::Stale)?;
-        Ok(Self { call, retired })
+        Ok(Self {
+            call: EnrollmentCall::Ready(call),
+            retired,
+        })
     }
 }
 
@@ -158,7 +197,7 @@ impl EnrollmentLink {
             biased;
             _ = self.cancelled() => return Err(BindingError::Stale),
             _ = tokio::time::sleep_until(deadline.into()) => return Err(BindingError::Stale),
-            result = generation.call.runtime().isolate_shell_consent() => result.map_err(|_| BindingError::Stale)?,
+            result = generation.call.isolate() => result?,
         };
         if Instant::now() >= deadline || self.is_retired() {
             return Err(BindingError::Stale);
