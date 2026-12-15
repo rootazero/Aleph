@@ -1266,7 +1266,45 @@ fn invalidate_summaries(
         conn: tx,
         session_key: key,
     };
-    for record in snapshot.fold_records_after(seq)? {
+    let mut corrupt = Vec::new();
+    let records = snapshot.fold_records(Some(&mut corrupt))?;
+    // An undecodable checkpoint never grants access. Only isolate its
+    // marked summary when the exact atomic batch layout proves provenance.
+    // A readable companion takes precedence and is handled by reference below.
+    for (checkpoint, created_at) in corrupt {
+        if checkpoint < seq || checkpoint < 2 {
+            continue;
+        }
+        let candidate = checkpoint - 1;
+        let payload: Option<String> = tx
+            .query_row(
+                "SELECT payload_json FROM session_events WHERE session_id=?1 AND seq=?2
+             AND event_type='system_message' AND created_at=?3",
+                params![key, candidate, created_at],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(recovery_sql_error)?;
+        let Some(payload) = payload else { continue };
+        if let DecodedRow::Event(SessionEventRecord {
+            event: SessionEvent::SystemMessage {
+                turn_id, content, ..
+            },
+            ..
+        }) = decode_row(candidate, created_at, &payload)
+        {
+            let reference = turn_id.to_string();
+            let companion = records.iter().any(|r| {
+                r.seq == checkpoint + 1 && r.created_at_ms == created_at
+                    && checkpoint_span(r).is_some()
+                    && matches!(&r.event, SessionEvent::FoldRecorded { summary_ref, .. } if summary_ref == &reference)
+            });
+            if !companion && crate::context::compact::is_summary_text(&content) {
+                erased.insert(candidate);
+            }
+        }
+    }
+    for record in records {
         let (SessionEvent::CompactionPerformed {
             from_seq,
             to_seq,
@@ -1296,18 +1334,20 @@ fn invalidate_summaries(
             .map_err(recovery_sql_error)?;
         if let Some(summary) = summary {
             erased.insert(summary);
-            tx.execute(
-                "UPDATE session_events SET retired_at=?3
-                 WHERE session_id=?1 AND seq=?2 AND retired_at IS NULL",
-                params![key, summary, at],
-            )
-            .map_err(recovery_sql_error)?;
-            tx.execute(
-                "DELETE FROM session_events_fts WHERE session_id=?1 AND seq=?2",
-                params![key, summary],
-            )
-            .map_err(recovery_sql_error)?;
         }
+    }
+    for summary in erased.into_iter().filter(|s| *s != seq) {
+        tx.execute(
+            "UPDATE session_events SET retired_at=?3
+                 WHERE session_id=?1 AND seq=?2 AND retired_at IS NULL",
+            params![key, summary, at],
+        )
+        .map_err(recovery_sql_error)?;
+        tx.execute(
+            "DELETE FROM session_events_fts WHERE session_id=?1 AND seq=?2",
+            params![key, summary],
+        )
+        .map_err(recovery_sql_error)?;
     }
     Ok(())
 }
@@ -1319,10 +1359,20 @@ fn clean_retired_sources(conn: &Connection, id: &SessionId, key: &str, from: u64
         return;
     };
     let result = (|| -> Result<(), SessionError> {
+        let snapshot = SqliteFoldRecovery {
+            conn,
+            session_key: key,
+        };
+        let spans: Vec<_> = snapshot
+            .fold_records(Some(&mut Vec::new()))?
+            .iter()
+            .filter_map(checkpoint_span)
+            .collect();
         let mut stmt = conn
             .prepare(
-                "SELECT seq,created_at,payload_json,retired_at IS NOT NULL FROM session_events
-             WHERE session_id=?1 AND event_type='tool_result'",
+                "SELECT seq,created_at,payload_json,retired_at IS NOT NULL,
+                    seq IN (SELECT seq FROM session_events_fts WHERE session_id=?1)
+                 FROM session_events WHERE session_id=?1 AND event_type='tool_result'",
             )
             .map_err(recovery_sql_error)?;
         let mut rows = stmt.query([key]).map_err(recovery_sql_error)?;
@@ -1332,10 +1382,20 @@ fn clean_retired_sources(conn: &Connection, id: &SessionId, key: &str, from: u64
         let mut clear = from <= 1 && to == u64::MAX;
         while let Some(row) = rows.next().map_err(recovery_sql_error)? {
             let seq: u64 = row.get(0).map_err(recovery_sql_error)?;
-            let remove =
-                (from..=to).contains(&seq) && row.get::<_, bool>(3).map_err(recovery_sql_error)?;
+            let retired: bool = row.get(3).map_err(recovery_sql_error)?;
+            let remove = (from..=to).contains(&seq) && retired;
             affected |= remove;
             clear &= remove;
+            // A previous genuine deletion can no longer pin a shared digest.
+            if retired
+                && !remove
+                && !(row.get::<_, bool>(4).map_err(recovery_sql_error)?
+                    && spans
+                        .iter()
+                        .any(|&(start, end)| (start..=end).contains(&seq)))
+            {
+                continue;
+            }
             let Ok(Some(record)) = recovery_record(row) else {
                 continue;
             };
@@ -2962,6 +3022,19 @@ struct SqliteFoldRecovery<'a> {
     session_key: &'a str,
 }
 
+fn checkpoint_span(record: &SessionEventRecord) -> Option<(u64, u64)> {
+    let (SessionEvent::CompactionPerformed {
+        from_seq, to_seq, ..
+    }
+    | SessionEvent::FoldRecorded {
+        from_seq, to_seq, ..
+    }) = &record.event
+    else {
+        return None;
+    };
+    (*from_seq <= *to_seq && *to_seq < record.seq).then_some((*from_seq, *to_seq))
+}
+
 impl FoldRecoverySnapshot for SqliteFoldRecovery<'_> {
     fn raw_snapshot(&self) -> Result<super::RawSnapshot, SessionError> {
         let id: SessionId = serde_json::from_str(self.session_key)
@@ -2974,20 +3047,10 @@ impl FoldRecoverySnapshot for SqliteFoldRecovery<'_> {
         // Like session_decompress, use Core evidence for both legacy and
         // producer-owned folds. No producer receives a grant from this read.
         let checkpoints: Vec<_> = self
-            .fold_records_after(0)?
+            .fold_records(None)?
             .into_iter()
-            .filter_map(|row| {
-                let (SessionEvent::CompactionPerformed {
-                    from_seq, to_seq, ..
-                }
-                | SessionEvent::FoldRecorded {
-                    from_seq, to_seq, ..
-                }) = &row.event
-                else {
-                    return None;
-                };
-                (*from_seq <= *to_seq && *to_seq < row.seq).then_some(row.event)
-            })
+            .filter(|row| checkpoint_span(row).is_some())
+            .map(|row| row.event)
             .collect();
         let folds = crate::context::compact::folds::list_folds(&revision.branch, &checkpoints);
         let summaries = folds
@@ -3064,7 +3127,7 @@ impl FoldRecoverySnapshot for SqliteFoldRecovery<'_> {
 
     fn fold_events(&self) -> Result<Vec<SessionEvent>, SessionError> {
         Ok(self
-            .fold_records_after(0)?
+            .fold_records(None)?
             .into_iter()
             .map(|row| row.event)
             .collect())
@@ -3102,23 +3165,42 @@ impl FoldRecoverySnapshot for SqliteFoldRecovery<'_> {
 }
 
 impl SqliteFoldRecovery<'_> {
-    fn fold_records_after(&self, after: u64) -> Result<Vec<SessionEventRecord>, SessionError> {
+    // Normal reads fail on live corruption. Diagnostic repair and cleanup
+    // can skip it, but cannot use a damaged row as a recovery witness.
+    fn fold_records(
+        &self,
+        mut repair: Option<&mut Vec<(u64, i64)>>,
+    ) -> Result<Vec<SessionEventRecord>, SessionError> {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT seq, created_at, payload_json FROM session_events
+                "SELECT seq, created_at, payload_json, retired_at IS NOT NULL, event_type FROM session_events
              INDEXED BY idx_session_events_session_type
              WHERE session_id = ?1 AND event_type IN ('fold_recorded', 'compaction_performed')
-               AND seq > ?2 ORDER BY seq",
+             ORDER BY seq",
             )
             .map_err(recovery_sql_error)?;
-        let mut rows = stmt
-            .query(params![self.session_key, after])
-            .map_err(recovery_sql_error)?;
+        let mut rows = stmt.query([self.session_key]).map_err(recovery_sql_error)?;
         let mut events = Vec::new();
         while let Some(row) = rows.next().map_err(recovery_sql_error)? {
-            if let Some(record) = recovery_record(row)? {
-                events.push(record);
+            match recovery_record(row) {
+                Ok(Some(record)) => events.push(record),
+                Ok(None) => {}
+                Err(error @ SessionError::UndecodableRecord(_)) => {
+                    if let Some(corrupt) = repair.as_deref_mut() {
+                        if row.get::<_, String>(4).map_err(recovery_sql_error)?
+                            == "compaction_performed"
+                        {
+                            corrupt.push((
+                                row.get(0).map_err(recovery_sql_error)?,
+                                row.get(1).map_err(recovery_sql_error)?,
+                            ));
+                        }
+                    } else if !row.get::<_, bool>(3).map_err(recovery_sql_error)? {
+                        return Err(error);
+                    }
+                }
+                Err(error) => return Err(error),
             }
         }
         Ok(events)
@@ -5001,6 +5083,87 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(rows, 2, "soft delete must not drop rows");
+    }
+
+    #[tokio::test]
+    async fn raw_view_corrupt_fold_recovery_allows_diagnostic_repair_and_rollback() {
+        for checkpoint_first in [true, false] {
+            let store = make_store();
+            let id = sample_session_id();
+            store
+                .insert_raw_row_for_test(&id, 1, "user_message", "{")
+                .await;
+            let system = |text: &str| SessionEvent::SystemMessage {
+                turn_id: uuid::Uuid::new_v4(),
+                content: text.into(),
+                at: 7,
+            };
+            store
+                .append_batch(
+                    &id,
+                    2,
+                    &[
+                        (system("unrelated"), 1),
+                        (system("[Context Summary]\nremoved"), 1),
+                    ],
+                    None,
+                    Durability::Normal,
+                )
+                .await
+                .unwrap();
+            store
+                .insert_raw_row_for_test(&id, 4, "compaction_performed", "{")
+                .await;
+            store
+                .insert_raw_row_for_test(&id, 5, "fold_recorded", "{")
+                .await;
+            store
+                .append_batch(&id, 6, &[(system("retained"), 1)], None, Durability::Normal)
+                .await
+                .unwrap();
+            store
+                .insert_raw_row_for_test(&id, 7, "compaction_performed", "{")
+                .await;
+            assert!(crate::session::raw_view::load(&store, &id).await.is_err());
+            store
+                .conn
+                .lock()
+                .await
+                .execute_batch(
+                    "CREATE TRIGGER reject_repair BEFORE INSERT ON session_retire_generations
+                 BEGIN SELECT RAISE(ABORT,'rollback'); END;",
+                )
+                .unwrap();
+            assert!(store.retire_record(&id, 1).await.is_err());
+            assert!(!store.is_retired(&id, 1).await.unwrap());
+            assert!(!store.is_retired(&id, 3).await.unwrap());
+            store
+                .conn
+                .lock()
+                .await
+                .execute_batch("DROP TRIGGER reject_repair")
+                .unwrap();
+            let order = if checkpoint_first {
+                [7, 5, 4, 1]
+            } else {
+                [1, 4, 5, 7]
+            };
+            for seq in order {
+                assert!(store.retire_record(&id, seq).await.unwrap());
+            }
+            assert!(store.is_retired(&id, 3).await.unwrap());
+            let view = crate::session::raw_view::load(&store, &id).await.unwrap();
+            assert_eq!(
+                view.events.iter().map(|r| r.seq).collect::<Vec<_>>(),
+                vec![2, 6]
+            );
+            assert!(store
+                .load_events_range(&id, None, None)
+                .await
+                .unwrap()
+                .iter()
+                .all(|r| r.seq == 2 || r.seq == 6));
+        }
     }
 
     #[tokio::test]

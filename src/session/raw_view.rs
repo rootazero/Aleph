@@ -295,6 +295,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn raw_view_successive_deletions_keep_only_live_or_witnessed_sources() {
+        let (store, svc, id) = fixture();
+        let blobs =
+            ToolResultStore::for_session(&install_test_tool_result_store(), id.to_key_string());
+        let first = pair(&blobs);
+        let SessionEvent::ToolResult { output, .. } = &first[1] else {
+            panic!()
+        };
+        let Some(ToolResultSource::Archived(primary)) = &output.metadata.source else {
+            panic!()
+        };
+        let verify = |present: bool| {
+            for source in std::iter::once(primary).chain(&output.metadata.linked_sources) {
+                assert_eq!(blobs.read_raw(source).is_ok(), present);
+            }
+        };
+        svc.emit_batch(&id, first.to_vec(), None).await.unwrap();
+        svc.emit_batch(&id, pair(&blobs).to_vec(), None)
+            .await
+            .unwrap();
+        assert!(store.retire_record(&id, 2).await.unwrap());
+        verify(true);
+        svc.emit_batch(
+            &id,
+            vec![SessionEvent::CompactionPerformed {
+                from_seq: 3,
+                to_seq: 4,
+                summary_ref: uuid::Uuid::new_v4().to_string(),
+                at: 5,
+            }],
+            Some(Retire::Through {
+                through: 4,
+                live: 3,
+            }),
+        )
+        .await
+        .unwrap();
+        svc.emit_batch(&id, pair(&blobs).to_vec(), None)
+            .await
+            .unwrap();
+        assert!(store.retire_record(&id, 7).await.unwrap());
+        verify(true);
+        assert!(!store.retire_record(&id, 4).await.unwrap());
+        verify(false);
+        // Reusing the same digest after a deletion must not let the old rows
+        // pin the file after the last live result is removed.
+        for _ in 0..2 {
+            svc.emit_batch(&id, pair(&blobs).to_vec(), None)
+                .await
+                .unwrap();
+        }
+        assert!(store.retire_record(&id, 9).await.unwrap());
+        verify(true);
+        assert!(store.retire_record(&id, 11).await.unwrap());
+        verify(false);
+    }
+
+    #[tokio::test]
     async fn raw_view_legacy_and_edit() {
         let (store, svc, id) = fixture();
         let key = id.to_key_string();
