@@ -223,7 +223,10 @@ async fn publish_document(
             html.as_bytes(),
         )
         .await
-        .map_err(|e| AlephError::tool(format!("failed to publish the deliverable: {e}")))?;
+        .map_err(|e| {
+            crate::research::runtime::record_publication_rollback();
+            AlephError::tool(format!("failed to publish the deliverable: {e}"))
+        })?;
 
     // Content-free invalidation ping: the pane re-reads the authoritative
     // list. See `gateway::event_emitter::artifact_ping` for why the frame

@@ -2107,7 +2107,7 @@ mod tests {
         registry.add_provider("first".into(), first.clone());
         registry.web_fetch_fallback = Some(fallback.clone());
         let options = SearchOptions::default();
-        let mut approved = vec![("first".into(), "private".into())];
+        let mut approved = vec![("search:first".into(), "private".into())];
         let answer = with_policy(approved.clone(), registry.search("private", &options))
             .await
             .unwrap();
@@ -2116,7 +2116,10 @@ mod tests {
         assert!(answer.results.is_empty());
         assert!(!registry.health.is_degraded(WEB_FETCH_FALLBACK_NAME));
 
-        approved.push((WEB_FETCH_FALLBACK_NAME.into(), "private".into()));
+        approved.push((
+            format!("search:{WEB_FETCH_FALLBACK_NAME}"),
+            "private".into(),
+        ));
         with_policy(approved, registry.search("private", &options))
             .await
             .unwrap();
@@ -2135,7 +2138,10 @@ mod tests {
         let mut options = SearchOptions::default();
         for providers in [vec![], vec![WEB_FETCH_FALLBACK_NAME.into()]] {
             options.providers = providers;
-            let approved = vec![(WEB_FETCH_FALLBACK_NAME.into(), "private".into())];
+            let approved = vec![(
+                format!("search:{WEB_FETCH_FALLBACK_NAME}"),
+                "private".into(),
+            )];
             let err = with_policy(approved, registry.search("private", &options))
                 .await
                 .unwrap_err();

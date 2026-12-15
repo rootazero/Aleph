@@ -417,6 +417,8 @@ impl AlephTool for FileReadTool {
         // the whole read.
         let text = String::from_utf8_lossy(&bytes);
 
+        crate::research::runtime::record_file_version(&bytes);
+
         // Cross-turn unchanged-read guard: a cheap stat keyed against the last
         // read of this exact window. If the file is byte-for-byte unchanged,
         // skip re-rendering the (potentially large) numbered content and return

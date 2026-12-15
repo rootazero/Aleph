@@ -10,6 +10,25 @@ use std::sync::Arc;
 
 tokio::task_local! { static CURRENT: Arc<Binding>; }
 
+// Facts from the exact admitted handler, never from model-supplied arguments.
+#[derive(Default)]
+struct Observations {
+    file_version: Option<String>,
+    rolled_back: bool,
+}
+tokio::task_local! { static OBSERVED: std::cell::RefCell<Observations>; }
+
+pub(crate) fn record_file_version(bytes: &[u8]) {
+    let _ = OBSERVED.try_with(|slot| {
+        use sha2::Digest;
+        slot.borrow_mut().file_version = Some(hex::encode(sha2::Sha256::digest(bytes)));
+    });
+}
+
+pub(crate) fn record_publication_rollback() {
+    let _ = OBSERVED.try_with(|slot| slot.borrow_mut().rolled_back = true);
+}
+
 struct Binding {
     session: String,
     study: String,
@@ -81,6 +100,16 @@ pub(crate) fn contribute(op: Contribution) -> Result<Value, String> {
         let s = Store::open(&super::path()?)?.get::<Study>(&key.session, &key.study)?;
         key.validate(&s)?;
         s
+    } else if let Contribution::Reference { study_id, revision } = op {
+        let db = Store::open(&super::path()?)?;
+        key.change(|s| {
+            key.validate(s)?;
+            let prior = db.get::<Study>(&key.session, &study_id)?;
+            if prior.revision != revision {
+                return Err("study reference changed".into());
+            }
+            s.follow_up(prior)
+        })?
     } else {
         key.change(|s| {
             key.validate(s)?;
@@ -174,6 +203,9 @@ impl Run {
                 has_history || !request.attachments.is_empty() || !previous.is_empty(),
             );
             s.owner = owner.into();
+            if let Some(prior) = previous.first().filter(|_| request.attachments.is_empty()) {
+                s.offer_reference(prior);
+            }
             for a in &request.attachments {
                 if let Ok(data) = serde_json::to_value(a) {
                     s.observe("attachment", run, &data);
@@ -286,7 +318,16 @@ impl Attempt {
                 s.reserve(&id, &tool, &input)
             })
             .map_err(deny)?;
-        let mut result = if study.private
+        let mut facts = Observations::default();
+        let mut result = if matches!(tool.as_str(), "file_read" | "artifact_publish") {
+            OBSERVED
+                .scope(Default::default(), async {
+                    let output = handler.await;
+                    facts = OBSERVED.with(std::cell::RefCell::take);
+                    output
+                })
+                .await
+        } else if study.private
             || (tool == "web_fetch"
                 && (study.source_scope.restricted() || study.sources.iter().any(|s| s.excluded)))
         {
@@ -294,7 +335,7 @@ impl Attempt {
                 study.approved_queries()
             } else {
                 vec![(
-                    tool.clone(),
+                    super::state::Destination::Fetch.key(),
                     input["url"].as_str().unwrap_or_default().into(),
                 )]
             };
@@ -309,8 +350,16 @@ impl Attempt {
                 study.filter_search(&mut output.value);
             }
         }
+        if let (Some(version), Ok(output)) = (facts.file_version, &mut result) {
+            if let Some(object) = output.value.as_object_mut() {
+                object.insert("file_version".into(), Value::String(version));
+            }
+        }
         let valid = key.lease.validate().is_ok();
         let updated = key.change(|s| {
+            if tool == "artifact_publish" && facts.rolled_back && result.is_err() {
+                s.publication_rolled_back(&id);
+            }
             s.finish_call(
                 key.generation,
                 &id,

@@ -43,6 +43,8 @@ pub struct Source {
     pub title: String,
     pub excerpt: String,
     pub digest: String,
+    #[serde(default)]
+    pub file_version: Option<String>,
     pub lead_only: bool,
     pub private: bool,
     pub excluded: bool,
@@ -85,6 +87,18 @@ pub struct Decision {
     pub destination: String,
     pub status: String,
     pub scope: u64,
+}
+pub(crate) enum Destination<'a> {
+    Search(&'a str),
+    Fetch,
+}
+impl Destination<'_> {
+    pub fn key(self) -> String {
+        match self {
+            Self::Search(name) => format!("search:{name}"),
+            Self::Fetch => "fetch:web_fetch".into(),
+        }
+    }
 }
 #[derive(Default, Serialize, Deserialize)]
 pub struct SourceScope {
@@ -140,7 +154,15 @@ impl SourceScope {
     }
 }
 #[derive(Serialize, Deserialize)]
+pub struct Reference {
+    pub study_id: String,
+    pub revision: String,
+    pub linked: bool,
+}
+#[derive(Serialize, Deserialize)]
 pub struct Study {
+    #[serde(default)]
+    pub reference: Option<Reference>,
     #[serde(default)]
     pub source_scope: SourceScope,
     pub owner: String,
@@ -160,6 +182,8 @@ pub struct Study {
     pub reports: Vec<Report>,
     #[serde(default)]
     pub publication_attempt: Option<String>,
+    #[serde(default)]
+    pub publication_call: Option<String>,
     pub decisions: Vec<Decision>,
     pub budget: Budget,
     pub reason: Option<String>,
@@ -224,6 +248,10 @@ pub enum Action {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Contribution {
     Inspect,
+    Reference {
+        study_id: String,
+        revision: String,
+    },
     Question {
         text: String,
     },
@@ -295,6 +323,8 @@ impl Study {
         {
             return Err("resume no longer available in this workspace".into());
         }
+        // Continuations load the current transcript, including intervening turns.
+        self.private = true;
         self.resume_nonce = None;
         self.run_id = run.into();
         self.process = process_id().into();
@@ -302,6 +332,7 @@ impl Study {
     }
     pub fn new(session: &str, run: &str, brief: &str, cwd: &str, private: bool) -> Self {
         Self {
+            reference: None,
             source_scope: SourceScope::default(),
             owner: String::new(),
             session_key: session.into(),
@@ -322,6 +353,7 @@ impl Study {
             findings: vec![],
             reports: vec![],
             publication_attempt: None,
+            publication_call: None,
             decisions: vec![],
             budget: Budget::default(),
             reason: None,
@@ -334,17 +366,69 @@ impl Study {
             process: process_id().into(),
         }
     }
+    fn accepts_reference(&self, prior: &Self) -> bool {
+        self.session_key == prior.session_key
+            && self.owner == prior.owner
+            && self.cwd == prior.cwd
+            && prior.study_id != self.study_id
+            && matches!(prior.state, State::Complete | State::Partial)
+            && prior.budget.in_flight == 0
+            && prior.questions.len() < 64
+    }
+    pub fn offer_reference(&mut self, prior: &Self) {
+        if self.accepts_reference(prior) {
+            self.reference = Some(Reference {
+                study_id: prior.study_id.clone(),
+                revision: prior.revision.clone(),
+                linked: false,
+            });
+        }
+    }
+    pub fn follow_up(&mut self, prior: Self) -> Result<()> {
+        if self.state != State::Running
+            || !self.accepts_reference(&prior)
+            || self.generation != 1
+            || !self.calls.is_empty()
+            || !self.decisions.is_empty()
+            || !self.findings.is_empty()
+            || self.questions.len() != 1
+            || !self.sources.is_empty()
+        {
+            return Err("reference must be the first contribution to a new study".into());
+        }
+        let reference = self
+            .reference
+            .as_mut()
+            .filter(|r| !r.linked && r.study_id == prior.study_id && r.revision == prior.revision)
+            .ok_or("study reference unavailable or changed")?;
+        reference.linked = true;
+        self.private = true;
+        self.source_scope = prior.source_scope;
+        self.questions.extend(prior.questions);
+        // Retain exclusions, but never transfer approvals, results or executable plans.
+        self.sources = prior
+            .sources
+            .into_iter()
+            .filter(|s| !s.locator.starts_with("experiment:///"))
+            .collect();
+        Ok(())
+    }
     pub fn observe(&mut self, tool: &str, call_id: &str, value: &serde_json::Value) {
         for item in super::capture::capture(tool, value) {
             if !item.private && !self.permits_locator(&item.locator) {
                 continue;
             }
             self.private |= item.private;
+            let version = (tool == "file_read")
+                .then(|| value["file_version"].as_str())
+                .flatten();
             if self.sources.iter().any(|s| {
                 s.locator == item.locator
                     && (s.excluded
                         || (!s.superseded
-                            && ((s.digest == item.digest && s.lead_only == item.lead_only)
+                            && ((s.digest == item.digest
+                                && s.file_version.as_deref() == version
+                                && s.lead_only == item.lead_only)
                                 || (!s.lead_only && item.lead_only))))
             }) {
                 continue;
@@ -353,7 +437,11 @@ impl Study {
                 let previous: Vec<_> = self
                     .sources
                     .iter_mut()
-                    .filter(|s| !s.superseded && s.locator == item.locator)
+                    .filter(|s| {
+                        !s.superseded
+                            && s.locator == item.locator
+                            && (version.is_none() || s.file_version.as_deref() != version)
+                    })
                     .filter_map(|s| {
                         s.superseded = true;
                         (!s.lead_only).then(|| s.id.clone())
@@ -373,6 +461,7 @@ impl Study {
                 title: item.title,
                 excerpt: item.excerpt,
                 digest: item.digest,
+                file_version: version.map(String::from),
                 lead_only: item.lead_only,
                 private: item.private,
                 excluded: false,
@@ -528,6 +617,7 @@ impl Study {
                     title: locator,
                     excerpt: String::new(),
                     digest: String::new(),
+                    file_version: None,
                     lead_only: true,
                     private: false,
                     excluded: false,
@@ -682,6 +772,7 @@ impl Study {
         }
         match op {
             Contribution::Inspect => {}
+            Contribution::Reference { .. } => return Err("reference requires Core lookup".into()),
             Contribution::Question { text } => {
                 self.add_question(text)?;
             }
@@ -696,10 +787,33 @@ impl Study {
                 {
                     return Err("experiment plan or workspace conflict".into());
                 }
+                let versions = plan
+                    .inputs
+                    .iter()
+                    .map(|input| {
+                        self.sources
+                            .iter()
+                            .find(|s| {
+                                s.private && !s.excluded && !s.superseded && s.locator == *input
+                            })
+                            .and_then(|s| s.file_version.clone())
+                            .ok_or("read each input file before proposing the experiment")
+                    })
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                let mut receipt = Receipt::new(plan)?;
+                receipt.versions = versions;
+                if !receipt.matches_inputs() {
+                    return Err("experiment inputs changed".into());
+                }
+                if let Some(prior) = &self.receipt {
+                    if prior.detail() != receipt.detail() {
+                        return Err("conditions changed, start a new comparison".into());
+                    }
+                }
                 self.private = true;
-                self.request("experiment", "bash", &plan.detail());
+                self.request("experiment", "bash", &receipt.detail());
                 if self.receipt.is_none() {
-                    self.receipt = Some(Receipt::new(plan)?);
+                    self.receipt = Some(receipt);
                 }
             }
             Contribution::Finding {

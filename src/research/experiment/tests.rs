@@ -37,7 +37,7 @@ fn confirmation_covers_all_plan_fields_and_defaults_to_one_pair() {
         changed[key] = value;
         let invalid: ExperimentPlan = serde_json::from_value(changed).unwrap();
         assert!(invalid.validate().is_err(), "{key}");
-        assert_ne!(default.detail(), invalid.detail());
+        assert_ne!(default.detail(&[], "test"), invalid.detail(&[], "test"));
     }
     raw["arbitrary"] = json!(true);
     assert!(serde_json::from_value::<ExperimentPlan>(raw).is_err());
@@ -189,8 +189,8 @@ fn sample(plan: &ExperimentPlan, command: &str, value: f64) -> Sample {
     Sample {
         command: command.to_owned(),
         cwd: plan.cwd.clone(),
-        inputs: plan.inputs.clone(),
-        environment: "test-host".into(),
+        inputs: vec!["observed-digest".into()],
+        environment: environment(),
         elapsed_ms: 1,
         exit_code: Some(0),
         failure: None,
@@ -203,6 +203,7 @@ fn sample(plan: &ExperimentPlan, command: &str, value: f64) -> Sample {
 fn receipt() -> Receipt {
     let p = plan();
     let mut receipt = Receipt::new(p.clone()).unwrap();
+    receipt.versions = vec!["observed-digest".into()];
     for (command, value) in p.commands().zip([1., 0., 1., 3.]) {
         receipt.samples.push(sample(&p, command, value));
     }
@@ -258,6 +259,7 @@ fn incomplete_simulated_changed_or_failed_runs_never_win() {
 fn local_json_experiment_preserves_raw_output_and_exit_status() {
     let p = plan();
     let mut receipt = Receipt::new(p.clone()).unwrap();
+    receipt.versions = vec!["observed-digest".into()];
     for command in p.commands() {
         let started = std::time::Instant::now();
         let output = std::process::Command::new("/bin/sh")
@@ -277,6 +279,7 @@ fn local_json_experiment_preserves_raw_output_and_exit_status() {
             std::env::consts::OS,
             std::env::consts::ARCH
         );
+        receipt.environment = measurement.environment.clone();
         measurement.exit_code = output.status.code();
         measurement.log_ref = format!(
             "data:application/json,{}",

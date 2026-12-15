@@ -1,5 +1,6 @@
 //! Per-call search consent, supplied by the research run after checking its revision.
 
+use super::state::Destination;
 use std::future::Future;
 
 tokio::task_local! {
@@ -13,11 +14,20 @@ pub async fn with_policy<F: Future>(approved: Vec<(String, String)>, scope: F) -
 
 /// Missing task-local state is an ordinary search. A queue failure must still block egress.
 pub(crate) fn authorize(provider: &str, terms: &str) -> Result<(), &'static str> {
+    authorize_target(Destination::Search(provider), terms)
+}
+
+pub(crate) fn authorize_fetch(url: &str) -> Result<(), &'static str> {
+    authorize_target(Destination::Fetch, url)
+}
+
+fn authorize_target(target: Destination<'_>, terms: &str) -> Result<(), &'static str> {
     APPROVED
         .try_with(|approved| {
+            let provider = target.key();
             if approved
                 .iter()
-                .any(|(name, query)| name == provider && query == terms)
+                .any(|(name, query)| name == &provider && query == terms)
             {
                 return super::runtime::validate_outbound()
                     .then_some(())
@@ -25,7 +35,7 @@ pub(crate) fn authorize(provider: &str, terms: &str) -> Result<(), &'static str>
             }
             // Collect sibling requests even after the first one paused dispatch.
             // queue_query rechecks the run, scope generation and lease itself.
-            super::queue_query(provider, terms)
+            super::queue_query(&provider, terms)
                 .map_err(|_| "Could not request research search approval")?;
             Err("Research search requires approval for this provider and query")
         })
@@ -102,13 +112,13 @@ mod tests {
         registry.add_provider("fallback".into(), fallback.clone());
         registry.set_fallback_providers(vec!["fallback".into()]);
         let options = SearchOptions::default();
-        let mut approved = vec![("primary".into(), "private".into())];
+        let mut approved = vec![("search:primary".into(), "private".into())];
         let result = with_policy(approved.clone(), registry.search("private", &options)).await;
         assert_eq!(primary.received_queries(), ["private"]);
         assert_eq!(fallback.received_queries(), Vec::<String>::new());
         assert!(matches!(result, Err(AlephError::PermissionDenied { .. })));
 
-        approved.push(("fallback".into(), "private".into()));
+        approved.push(("search:fallback".into(), "private".into()));
         with_policy(approved, registry.search("private", &options))
             .await
             .unwrap();
@@ -128,8 +138,8 @@ mod tests {
         };
         let queries = [" alpha ".into(), "beta".into(), "Alpha".into()];
         let approved = vec![
-            ("first".into(), "alpha".into()),
-            ("second".into(), "beta".into()),
+            ("search:first".into(), "alpha".into()),
+            ("search:second".into(), "beta".into()),
         ];
         with_policy(approved, registry.search_multi(&queries, &options))
             .await

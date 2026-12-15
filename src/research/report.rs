@@ -54,6 +54,7 @@ impl Study {
         }
         let mut body = format!("# {title}\n\n{}\n", self.brief);
         let mut partial = false;
+        let mut cited_experiment = false;
         for q in &self.questions {
             let _ = writeln!(body, "\n## {}", q.text);
             let mut found = false;
@@ -75,6 +76,8 @@ impl Study {
                             .iter()
                             .find(|s| s.id == *key && !s.excluded && !s.lead_only && !s.superseded)
                         {
+                            cited_experiment |=
+                                s.locator == format!("experiment:///{}", self.study_id);
                             let _ = writeln!(
                                 body,
                                 "- {label} [{}] {} · {} · SHA256 {}\n  > {}",
@@ -97,9 +100,10 @@ impl Study {
                 partial = true
             }
         }
-        if let Some(receipt) = &self.receipt {
+        if let Some(receipt) = self.receipt.as_ref().filter(|_| cited_experiment) {
             let result = receipt.compare();
-            partial |= result.is_err();
+            partial |=
+                result.is_err() || matches!(result, Ok(super::experiment::Comparison::Unverified));
             let _ = writeln!(
                 body,
                 "\n## Experiment\n{result:?}\n{}",

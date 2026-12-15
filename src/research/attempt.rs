@@ -36,11 +36,16 @@ impl Study {
                     d.kind == "experiment"
                         && d.scope == self.scope
                         && d.status == "approved"
-                        && d.detail == receipt.plan.detail()
+                        && d.detail == receipt.detail()
                 }) || self.commands.len() != receipt.samples.len()
                     || self.budget.in_flight != 0
                 {
                     return Err("confirm this plan and settle previous attempts first".into());
+                }
+                if !receipt.matches_inputs() {
+                    return Err(
+                        "experiment inputs or environment changed, start a new comparison".into(),
+                    );
                 }
                 let cwd = args["working_dir"].as_str().unwrap_or(&self.cwd);
                 if !std::path::Path::new(cwd).is_dir() {
@@ -95,10 +100,19 @@ impl Study {
         }
         if publish {
             self.publication_attempt = self.reports.last().map(|r| r.id.clone());
+            self.publication_call = Some(id.into());
         } else {
             self.private |= !matches!(tool, "search" | "web_fetch" | "session_set_mode");
         }
         Ok(())
+    }
+    // Only the store's explicit rollback can release an attempt. A lost reply
+    // or a late error for an older call does not establish non-publication.
+    pub fn publication_rolled_back(&mut self, id: &str) {
+        if self.publication_call.as_deref() == Some(id) {
+            self.publication_attempt = None;
+            self.publication_call = None;
+        }
     }
     pub fn finish_call(&mut self, generation: u64, id: &str, tool: &str, output: Option<&Value>) {
         let current = self.settle(generation);
@@ -118,7 +132,11 @@ impl Study {
                     .ok()
                     .and_then(|v| v.as_f64().or_else(|| v[name].as_f64())),
             };
+            let versions = super::experiment::input_versions(&r.plan);
+            let environment = super::experiment::environment();
             let valid = current
+                && environment == r.environment
+                && versions.as_ref() == Ok(&r.versions)
                 && raw["success"] == true
                 && raw["truncated"] != true
                 && raw["stdout"].is_string()
@@ -127,8 +145,8 @@ impl Study {
             r.samples.push(Sample {
                 command: cmd.clone(),
                 cwd: self.cwd.clone(),
-                inputs: r.plan.inputs.clone(),
-                environment: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+                inputs: versions.unwrap_or_default(),
+                environment,
                 elapsed_ms: raw["duration_ms"].as_u64().unwrap_or_default(),
                 exit_code: raw["exit_code"]
                     .as_i64()

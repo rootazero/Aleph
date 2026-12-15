@@ -108,6 +108,38 @@ def fixture(binary, out, model):
             server.shutdown()
 
 
+def resume_after_history(binary, out):
+    class LateQuery(Model):
+        resume = False
+        private = True
+
+        def reply(self, body):
+            if self.resume:
+                return super().reply(body)
+            self.request.step = None
+            return 'No conclusion yet.'
+
+    model = LateQuery({})
+    with fixture(binary, out, model) as (rpc, seen):
+        sent = rpc('chat.send', dict(message=dual.BRIEF, mode='research', stream=True))
+        session = {'session_key': sent['session_key']}
+        wait(rpc, session)
+        [study] = rpc('research.list', session)['items']
+        assert study['state'] == 'partial' and not seen
+        rpc('chat.send', dict(session, message='Private note ' + model.original, mode='chat', stream=True))
+        wait(rpc, session)
+        model.resume = True
+        rpc('research.update', dual.command(study, 'continue', kind='resume'))
+        wait(rpc, session)
+        result = rpc('research.get', dual.target(study))
+        (out / 'receipt.json').write_text(json.dumps(dict(study=result, received=seen,
+                                                         server_sha256=dual.sha256(binary)), indent=2) + '\n')
+        assert not seen and result['state'] == 'awaiting_approval', (seen, result)
+        [decision] = result['decisions']
+        assert decision['destination'] == 'search:alpha' and decision['detail'] == model.original
+        assert decision['status'] == 'pending' and len(model.steps) == 1
+
+
 def run(binary, out, publication, deny=False):
     model = Model({})
     model.private = not publication
@@ -131,7 +163,7 @@ def run(binary, out, publication, deny=False):
             [attachment] = study['sources']
             assert attachment['private'] and attachment['locator'].startswith('attachment:///')
             [decision] = study['decisions']
-            assert decision['destination'] == 'alpha' and decision['detail'] == model.original
+            assert decision['destination'] == 'search:alpha' and decision['detail'] == model.original
             if deny:
                 model.edited = model.original
             actions = [] if deny else [('edit_query', dict(terms=model.edited))]
@@ -164,5 +196,9 @@ if __name__ == '__main__':
     cases = parser.add_mutually_exclusive_group()
     cases.add_argument('--publication', action='store_true')
     cases.add_argument('--deny', action='store_true')
+    cases.add_argument('--resume-history', action='store_true')
     args = parser.parse_args()
-    run(args.binary.resolve(), args.output.resolve(), args.publication, args.deny)
+    if args.resume_history:
+        resume_after_history(args.binary.resolve(), args.output.resolve())
+    else:
+        run(args.binary.resolve(), args.output.resolve(), args.publication, args.deny)

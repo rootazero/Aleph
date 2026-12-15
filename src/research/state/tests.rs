@@ -146,6 +146,10 @@ fn only_the_authorized_resume_claims_a_new_run_once() {
     assert!(s.resume_into("new", "/tmp", "other", &token).is_err());
     s.resume_into("new", "/tmp", "owner", &token).unwrap();
     assert_eq!(s.run_id, "new");
+    assert!(
+        s.private,
+        "continuations use the current session transcript"
+    );
     assert!(s.resume_into("again", "/tmp", "owner", &token).is_err());
 }
 #[test]
@@ -278,6 +282,77 @@ fn edited_query_requires_new_confirmation_and_never_approves_original() {
         vec![("service".into(), "public".into())]
     );
 }
+#[test]
+fn search_and_fetch_are_separate_even_when_their_names_match() {
+    let mut s = study();
+    let url = "https://example.org";
+    s.request("query", &Destination::Search("web_fetch").key(), url);
+    s.request("query", &Destination::Fetch.key(), url);
+    assert_eq!(s.decisions.len(), 2);
+    s.control(Action::DecideQuery {
+        id: s.decisions[0].id.clone(),
+        approve: true,
+    })
+    .unwrap();
+    assert_eq!(
+        s.approved_queries(),
+        [(Destination::Search("web_fetch").key(), url.into())]
+    );
+    assert_ne!(s.approved_queries()[0].0, Destination::Fetch.key());
+}
+#[test]
+fn windows_of_one_file_version_remain_citable_together() {
+    let mut s = study();
+    for (call, text, version) in [
+        ("1", "1 first", "one"),
+        ("2", "2 last", "one"),
+        ("3", "2 last", "two"),
+    ] {
+        s.observe(
+            "file_read",
+            call,
+            &json!({"success":true,"path":"/tmp/example","content":text,"file_version":version}),
+        );
+        if call == "2" {
+            assert!(s.sources.iter().all(|x| !x.superseded));
+        }
+    }
+    assert_eq!(s.sources.len(), 3);
+    assert!(s.sources[0].superseded && s.sources[1].superseded && !s.sources[2].superseded);
+}
+
+#[test]
+fn follow_up_requires_the_exact_finished_study_without_reusing_consent() {
+    let mut old = study();
+    old.observe(
+        "web_fetch",
+        "call",
+        &json!({"success":true,"url":"https://example.org","content":"body"}),
+    );
+    old.request("query", "search:test", "private");
+    old.control(Action::DecideQuery {
+        id: old.decisions[0].id.clone(),
+        approve: true,
+    })
+    .unwrap();
+    let mut next = Study::new("session", "new", "check again", "/tmp", true);
+    next.offer_reference(&old);
+    assert!(next.reference.is_none());
+    old.state = State::Partial;
+    next.offer_reference(&old);
+    let snapshot = || serde_json::from_value::<Study>(serde_json::to_value(&old).unwrap()).unwrap();
+    let mut stale = snapshot();
+    stale.revision = "7".into();
+    assert!(next.follow_up(stale).is_err());
+    let mut other = snapshot();
+    other.session_key = "other".into();
+    assert!(next.follow_up(other).is_err());
+    next.follow_up(snapshot()).unwrap();
+    assert_eq!(next.questions[1].id, old.questions[0].id);
+    assert!(next.decisions.is_empty() && next.private);
+    assert!(next.follow_up(old).is_err());
+}
+
 fn study() -> Study {
     Study::new("session", "run", "brief", "/tmp", false)
 }
