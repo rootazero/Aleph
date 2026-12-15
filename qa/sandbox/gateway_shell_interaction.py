@@ -134,7 +134,7 @@ async def paired(rpc, **credential):
     return result
 
 
-async def approve_once(rpc, session, command, future):
+async def approve_once(rpc, session, command, future, *, legacy=False):
     while not future.done():
         pending = (await rpc.result("exec.approvals.pending"))["pending"]
         matching = [item["record"] for item in pending if item["record"].get("session_key") == session
@@ -146,12 +146,14 @@ async def approve_once(rpc, session, command, future):
             require(set(record.get("allowed_decisions", [])) == {"allow-once", "deny"}, "approval_not_once_only")
             result = await rpc.result("exec.approval.resolve", {"id": record["id"], "decision": "allow-once"})
             require(result.get("ok") is True, "approval_rejected")
-            return
+            return True
         await asyncio.sleep(0.05)
+    if legacy:
+        return False
     raise GatewayProbeError("approval_missing")
 
 
-async def turn(rpc, model, arguments=None, *, session=None, approval=None):
+async def turn(rpc, model, arguments=None, *, session=None, approval=None, legacy=False):
     message, future = model.arm(arguments)
     params = {"message": message, "mode": "code"}
     if session is not None:
@@ -164,7 +166,7 @@ async def turn(rpc, model, arguments=None, *, session=None, approval=None):
             require(session is None or sent["session_key"] == session, "chat_session_changed")
             if approval is not None:
                 stage = "approval"
-                await approve_once(approval[0], sent["session_key"], approval[1], future)
+                model.approved = await approve_once(approval[0], sent["session_key"], approval[1], future, legacy=legacy)
             stage = "result"
             result = await future
             stage = "history"
@@ -217,6 +219,13 @@ def check_prompt(value, process_id, expected, seen):
 def answer(process_id, prompt_id, object_id):
     return {"process_action": "write_stdin", "process_id": process_id,
             "prompt_id": prompt_id, "answer": {"line": object_id}}
+
+
+async def submit_answer(panel, operator, model, session, process, prompt, object_id, *, legacy=False):
+    command = f"Query one object type in Git job {process}"
+    _, reply = await turn(panel, model, answer(process, prompt, object_id), session=session,
+                          approval=(operator, command), legacy=legacy)
+    return reply
 
 
 def check_refusal(block, phase, *reasons):
@@ -328,7 +337,7 @@ async def check_connection_boundary(rpc, operator, model, session, old_input, ob
     check_refusal(denied, f"{phase}_eof", stale, "fixed JSONL effect refused (Stale)",
                   "fixed JSONL input requires an eligible paired Bash call")
 
-    _, reply = await turn(rpc, model, answer(process_id, prompt, object_id), session=session)
+    reply = await submit_answer(rpc, operator, model, session, process_id, prompt, object_id)
     check_prompt(tool_value(reply, f"{phase}_answer"), process_id, "blob", seen)
     await close_git(rpc, operator, model, session, process_id)
     return process_id
@@ -389,8 +398,8 @@ async def capture_gateway(server, work, evidence):
 
 
 @asynccontextmanager
-async def input_gateway(server, work):
-    """One live paired Git job per build, with setup and approval outside input timing."""
+async def input_gateway(server, work, evidence, *, legacy=False):
+    """Include the operator RPC in round trips that require one-shot approval."""
     async with (
         git_fixture(work) as (config, port, env, model, objects),
         start_gateway(server, work, config, port, env) as (operator, pid),
@@ -408,7 +417,8 @@ async def input_gateway(server, work):
 
         async def submit(name):
             nonlocal prompt
-            _, reply = await turn(panel, model, answer(process, prompt, objects[name]), session=session)
+            reply = await submit_answer(panel, operator, model, session, process, prompt, objects[name], legacy=legacy)
+            evidence.setdefault('input_approvals', []).append(model.approved)
             prompt = check_prompt(tool_value(reply, 'measured_answer'), process, name, seen)
             require(model.roundtrip_ns and model.roundtrip_ns > 0, 'missing_timer')
             return model.roundtrip_ns
@@ -489,7 +499,7 @@ async def exercise_gateway(server, work, config, port, env, model, objects, evid
             cursor = await check_read(panel, model, session, process_id, "running")
             verified = []
             for name in ("commit", "tree", "blob", "tag", "missing"):
-                _, reply = await turn(panel, model, answer(process_id, prompt, objects[name]), session=session)
+                reply = await submit_answer(panel, operator, model, session, process_id, prompt, objects[name])
                 prompt = check_prompt(tool_value(reply, name), process_id, name, seen)
                 cursor = await check_read(panel, model, session, process_id, "running", cursor)
                 if native_pids is not None:
@@ -504,7 +514,7 @@ async def exercise_gateway(server, work, config, port, env, model, objects, evid
                 evidence["phase"] = "input_latency"
                 samples = []
                 for name in ("commit", "tree", "blob", "tag", "missing") * 6:
-                    _, reply = await turn(panel, model, answer(process_id, prompt, objects[name]), session=session)
+                    reply = await submit_answer(panel, operator, model, session, process_id, prompt, objects[name])
                     prompt = check_prompt(tool_value(reply, "measured_answer"), process_id, name, seen)
                     require(model.roundtrip_ns and model.roundtrip_ns > 0, "missing_timer")
                     samples.append(model.roundtrip_ns)
@@ -524,7 +534,7 @@ async def exercise_gateway(server, work, config, port, env, model, objects, evid
             _, invalid = await turn(panel, model, answer(process_id, prompt, CANARY), session=session)
             check_refusal(invalid, "invalid_line", "Protected Shell action refused (NotWritable)", "invalid protected Bash request")
             evidence["phase"] = "current_prompt"
-            _, reply = await turn(panel, model, answer(process_id, prompt, objects["tree"]), session=session)
+            reply = await submit_answer(panel, operator, model, session, process_id, prompt, objects["tree"])
             prompt = check_prompt(tool_value(reply, "current_prompt"), process_id, "tree", seen)
             evidence["superseded_prompt_and_invalid_line_refused"] = True
 
