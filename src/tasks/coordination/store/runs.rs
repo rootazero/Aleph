@@ -105,6 +105,38 @@ pub(super) async fn finish_task_run(
     Ok(())
 }
 
+/// Close only the current attempt, leaving settled history and receipts intact.
+pub(super) fn abandon_current(
+    tx: &Connection,
+    task: &CoordTask,
+    reason: &str,
+) -> crate::error::Result<()> {
+    if let Some(claim) = &task.claim_id {
+        tx.execute(
+            "UPDATE coord_task_runs SET status = 'abandoned', ended_at = ?1, error = ?2
+             WHERE id = ?3 AND task_id = ?4 AND status = 'running'",
+            params![now_epoch(), reason, claim.as_str(), task.id],
+        )
+        .map_err(db_err)?;
+    }
+    Ok(())
+}
+
+/// Older cancellations left a running attempt with no scheduler left to settle it.
+/// Match both IDs so neither team history nor superseded claims are swept up.
+pub(super) fn repair_cancelled_workflow_runs(conn: &Connection) -> crate::error::Result<()> {
+    conn.execute(
+        "UPDATE coord_task_runs AS r SET status = 'abandoned', ended_at = ?1,
+             error = COALESCE(r.error, 'Workflow step cancelled')
+         FROM coord_tasks AS t WHERE t.scope_run IS NOT NULL AND t.team_id IS NULL
+         AND t.status = 'cancelled' AND r.id = t.claim_id AND r.task_id = t.id
+         AND r.status = 'running'",
+        [now_epoch()],
+    )
+    .map_err(db_err)?;
+    Ok(())
+}
+
 pub(super) async fn abandon_orphaned_runs(
     store: &SqliteCoordTaskStore,
     live_run_ids: &[String],

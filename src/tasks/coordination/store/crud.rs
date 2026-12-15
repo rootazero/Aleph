@@ -16,8 +16,8 @@ use crate::tasks::coordination::{
     task_execution_mode, ClaimId, ClaimedTask, CoordTask, CoordTaskFilter, CoordTaskStatus,
     CoordTaskUpdate, NewCoordTask, ReviewDisposition, ReviewTarget, ReviewVerdict, ScheduledClaim,
     ScheduledRunOutcome, SettlementDisposition, TaskControl, TaskMetadataUpdate,
-    TaskReviewDecision, TaskReviewVerdict, TaskScope, EXECUTION_MODE_KEY, PAUSED_FROM_KEY,
-    PAUSED_FROM_WAITING_REVIEW,
+    TaskReviewDecision, TaskReviewVerdict, TaskScope, EXECUTION_MODE_KEY, PAUSED_FROM_IN_PROGRESS,
+    PAUSED_FROM_KEY, PAUSED_FROM_WAITING_REVIEW,
 };
 use crate::workflow::clarify::{
     CLARIFY_DELIVERED_AT_KEY, CLARIFY_DELIVERY_PENDING_KEY, CLARIFY_META_KEY, CLARIFY_OWNER,
@@ -547,6 +547,34 @@ pub(super) async fn update_task(
             if !record.close(&tx, claim, false)? {
                 return Ok(None);
             }
+            // The claim snapshot can predate either Pause or Resume. Persist the
+            // actual failure and its backoff, but park any retry while paused.
+            if workflow
+                && update.status == Some(CoordTaskStatus::Pending)
+                && paused_from(&previous.metadata) == Some(PAUSED_FROM_IN_PROGRESS)
+            {
+                update.status = Some(CoordTaskStatus::Paused);
+            }
+        }
+        if workflow && matches!(write, TaskWrite::IfCurrent(_)) {
+            match update.status {
+                Some(CoordTaskStatus::Cancelled) => {
+                    super::runs::abandon_current(&tx, &previous, "Workflow step cancelled")?;
+                }
+                Some(CoordTaskStatus::Paused) if previous.status == CoordTaskStatus::InProgress => {
+                    if super::dispatch::has_reservation(&tx, &previous)? {
+                        // Keep the current claim eligible for reconciliation and settlement.
+                        update.status = None;
+                    } else {
+                        super::runs::abandon_current(
+                            &tx,
+                            &previous,
+                            "Workflow paused before dispatch",
+                        )?;
+                    }
+                }
+                _ => {}
+            }
         }
 
         if let TaskWrite::Review(target, verdict, kind, reviewer_id) = &write {
@@ -800,6 +828,10 @@ pub(super) async fn claim_scoped_at(
             return Ok(None);
         }
         if let TaskScope::Workflow { root, run, .. } = scope {
+            // Earlier builds could leave the pause stamp on a pending retry.
+            if paused_from(&previous.metadata).is_some() {
+                return Ok(None);
+            }
             let waiting = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM coord_workflow_runs WHERE root=?1 AND run_id=?2 AND awaiting_loop=1)",
                 params![root, run], |row| row.get::<_, bool>(0),

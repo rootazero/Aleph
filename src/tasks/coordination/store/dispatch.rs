@@ -18,7 +18,19 @@ pub(crate) struct WorkflowRun {
 }
 
 pub(super) fn migrate(conn: &Connection) -> Result<()> {
-    ledger::migrate(conn).map_err(db_err)
+    ledger::migrate(conn).map_err(db_err)?;
+    super::runs::repair_cancelled_workflow_runs(conn)
+}
+
+/// A reservation may already have produced external effects, even if the
+/// provider has not reported a child yet. Check it in the control transaction.
+pub(super) fn has_reservation(conn: &Connection, task: &CoordTask) -> Result<bool> {
+    let Some(claim) = &task.claim_id else {
+        return Ok(false);
+    };
+    ledger::lookup(conn, claim.as_str())
+        .map(|row| row.is_some())
+        .map_err(db_err)
 }
 
 impl SqliteCoordTaskStore {
