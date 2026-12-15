@@ -47,8 +47,13 @@ use rusqlite::{params, Connection, OptionalExtension};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+use crate::context::compact::{
+    commit::{rejected, CommittedFolds, FoldAccess, FoldReceipt, FoldWrite},
+    view::{HydratedSnapshot, ViewFold},
+};
 use crate::context::fabric::{AuthenticatedCaller, ContextMode, SessionContextPolicy};
 use crate::error::AlephError;
+use crate::extension::registry::PluginRegistry;
 use crate::session::events::{
     durability_of, Durability, EventSeq, Retire, SessionEvent, SessionEventRecord, Timestamp,
     TurnId,
@@ -109,6 +114,9 @@ pub struct SubagentRelation {
 
 #[async_trait]
 pub trait SessionEventStore: Send + Sync + 'static {
+    async fn committed_folds(&self, _access: &FoldAccess) -> Result<CommittedFolds, SessionError> {
+        Err(rejected())
+    }
     /// The store invalidates the token before committing a mode or epoch change.
     async fn context_policy_lease(
         &self,
@@ -178,6 +186,7 @@ pub trait SessionEventStore: Send + Sync + 'static {
         durability: Durability,
     ) -> Result<(), SessionError> {
         let retire = match effect {
+            Some(BatchEffect::CommitFolds(_)) => return Err(rejected()),
             Some(BatchEffect::SplitClose) => {
                 return Err(SessionError::Storage(
                     "atomic split close unavailable".into(),
@@ -805,6 +814,12 @@ pub fn migrate_add_session_events(conn: &Connection) -> Result<(), AlephError> {
     let result = conn
         .execute_batch(
             r#"
+        CREATE TABLE IF NOT EXISTS session_view_folds (
+            session_id TEXT NOT NULL, epoch INTEGER NOT NULL, request_id TEXT NOT NULL,
+            input_digest TEXT NOT NULL, seq INTEGER NOT NULL, reference TEXT NOT NULL,
+            policy_key TEXT NOT NULL, payload TEXT,
+            PRIMARY KEY (session_id,epoch,request_id), UNIQUE(session_id,seq)
+        );
         CREATE TABLE IF NOT EXISTS session_context_policy (
             session_id TEXT PRIMARY KEY NOT NULL,
             mode TEXT NOT NULL,
@@ -844,6 +859,10 @@ pub fn migrate_add_session_events(conn: &Connection) -> Result<(), AlephError> {
             PRIMARY KEY (session_id, call_id)
         );
 
+        CREATE TRIGGER IF NOT EXISTS session_view_folds_delete AFTER DELETE ON session_events
+        BEGIN
+            DELETE FROM session_view_folds WHERE session_id=OLD.session_id;
+        END;
         CREATE TABLE IF NOT EXISTS session_retire_generations (
             session_id TEXT    NOT NULL,
             generation INTEGER NOT NULL,
@@ -1022,8 +1041,9 @@ pub struct SqliteEventStore {
         std::sync::Mutex<Option<(usize, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone)]
 pub enum BatchEffect {
+    CommitFolds(Arc<FoldWrite>),
     Retire(Retire),
     SplitClose,
 }
@@ -1690,6 +1710,11 @@ fn bump_retire_generation(
          ON CONFLICT(session_id) DO UPDATE SET generation = generation + 1",
         params![session_key],
     )?;
+    // Retain only a request tombstone, never a stale summary after an edit.
+    tx.execute(
+        "UPDATE session_view_folds SET payload=NULL WHERE session_id=?1 AND payload IS NOT NULL",
+        [session_key],
+    )?;
     activity::retire(tx, session_key)
 }
 
@@ -2059,8 +2084,148 @@ fn write_context_policy(
     Ok(())
 }
 
+/// The joined marker must still be live at the original physical position.
+/// Neither copying its reference nor replaying a marker grants access.
+fn load_view_folds(
+    conn: &Connection,
+    key: &str,
+    access: &FoldAccess,
+    registry: &PluginRegistry,
+    write: Option<&FoldWrite>,
+) -> Result<(CommittedFolds, bool), SessionError> {
+    let policy_key = access.policy_key();
+    let mut result = CommittedFolds::default();
+    let mut replay = false;
+    let mut stmt = conn.prepare(
+        "SELECT f.request_id,f.input_digest,f.seq,f.payload,f.policy_key,e.seq
+        FROM session_view_folds f LEFT JOIN session_events e ON e.session_id=f.session_id AND e.seq=f.seq
+        AND e.retired_at IS NULL AND e.event_type='view_folds_v1'
+        AND json_extract(e.payload_json,'$.type')='view_folds_committed'
+        AND json_extract(e.payload_json,'$.reference')=f.reference
+        WHERE f.session_id=?1 AND f.epoch=?2 ORDER BY f.seq",
+    ).map_err(recovery_sql_error)?;
+    let mut rows = stmt
+        .query(params![key, access.policy.session_epoch])
+        .map_err(recovery_sql_error)?;
+    while let Some(row) = rows.next().map_err(recovery_sql_error)? {
+        let request: String = row.get(0).map_err(recovery_sql_error)?;
+        let retry = write.filter(|w| w.proposal.request_id == request);
+        let policy: String = row.get(4).map_err(recovery_sql_error)?;
+        let payload: Option<String> = row.get(3).map_err(recovery_sql_error)?;
+        if policy != policy_key || payload.is_none() {
+            if retry.is_some() {
+                return Err(rejected());
+            }
+            continue;
+        }
+        let seq: u64 = row.get(2).map_err(recovery_sql_error)?;
+        if row.get::<_, Option<u64>>(5).map_err(recovery_sql_error)? != Some(seq) {
+            return Err(rejected());
+        }
+        let (folds, receipt): (Vec<ViewFold>, FoldReceipt) =
+            serde_json::from_str(&payload.ok_or_else(rejected)?).map_err(|_| rejected())?;
+        if receipt.version != seq || receipt.request_id != request || folds.is_empty() {
+            return Err(rejected());
+        }
+        if let Some(w) = retry {
+            if w.input_digest != row.get::<_, String>(1).map_err(recovery_sql_error)?
+                || w.receipt != receipt
+            {
+                return Err(rejected());
+            }
+            replay = true;
+        }
+        for fold in &folds {
+            access.check_owner(registry, fold)?;
+        }
+        result.folds.extend(folds);
+        result.receipts.push(receipt);
+    }
+    Ok((result, replay))
+}
+
+fn validate_view_sources(
+    conn: &Connection,
+    key: &str,
+    access: &FoldAccess,
+    committed: &CommittedFolds,
+    write: Option<&FoldWrite>,
+    replay: bool,
+) -> Result<(), SessionError> {
+    let raw = SqliteFoldRecovery {
+        conn,
+        session_key: key,
+    }
+    .raw_snapshot()?;
+    if raw.revision.generation != access.revision.generation
+        || raw.revision.branch != access.revision.branch
+        || (!replay && raw.revision != access.revision)
+    {
+        return Err(rejected());
+    }
+    let live = fold_strict(query_rows(conn, key, 0, i64::MAX)?)
+        .map_err(SessionError::UndecodableRecord)?;
+    let pinned = write.map(|w| w.proposal.pinned.clone()).unwrap_or_default();
+    HydratedSnapshot::validate_committed(raw, &live, &committed.folds, pinned)
+}
+
+fn write_view_folds(
+    conn: &mut Connection,
+    key: &str,
+    write: &FoldWrite,
+    registry: &PluginRegistry,
+    row: &EncodedRow,
+) -> Result<bool, SessionError> {
+    let p = &write.proposal;
+    let access = &p.access;
+    let tx = begin_event_write(conn)?;
+    let settings = context_policy_in_txn(&tx, access.caller.session_id())?;
+    let check = || {
+        if p.cancel.is_cancelled() {
+            return Err(rejected());
+        }
+        access.check(registry, settings)
+    };
+    check()?;
+    let (mut committed, replay) = load_view_folds(&tx, key, access, registry, Some(write))?;
+    if !replay {
+        for fold in &p.folds {
+            access.check_owner(registry, fold)?;
+        }
+        committed.folds.extend_from_slice(&p.folds);
+    }
+    validate_view_sources(&tx, key, access, &committed, Some(write), replay)?;
+    if !replay {
+        insert_event_rows(&tx, key, std::slice::from_ref(row))?;
+        tx.execute(
+            "INSERT INTO session_view_folds(session_id,epoch,request_id,input_digest,seq,reference,policy_key,payload)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![key, settings.session_epoch, p.request_id, write.input_digest, row.seq, write.reference, access.policy_key(), write.payload],
+        ).map_err(recovery_sql_error)?;
+    }
+    // A read guard freezes registration, not the grant's wall-clock expiry.
+    check()?;
+    commit_event_write(tx)?;
+    Ok(replay)
+}
+
 #[async_trait]
 impl SessionEventStore for SqliteEventStore {
+    async fn committed_folds(&self, access: &FoldAccess) -> Result<CommittedFolds, SessionError> {
+        access.verify_sources(self).await?;
+        let key = session_id_to_string(&access.id)?;
+        let registry = access.registry.read().await;
+        let mut conn = self.conn.lock().await;
+        let tx = conn.transaction().map_err(recovery_sql_error)?;
+        let settings = context_policy_in_txn(&tx, access.caller.session_id())?;
+        access.check(&registry, settings)?;
+        let (committed, _) = load_view_folds(&tx, &key, access, &registry, None)?;
+        validate_view_sources(&tx, &key, access, &committed, None, false)?;
+        access.check(&registry, settings)?;
+        tx.commit().map_err(recovery_sql_error)?;
+        Ok(committed)
+    }
+
     async fn context_policy_lease(
         &self,
         caller: &AuthenticatedCaller,
@@ -2152,6 +2317,35 @@ impl SessionEventStore for SqliteEventStore {
                 "append_batch: empty batch with nothing to retire".into(),
             ));
         }
+        if let Some(BatchEffect::CommitFolds(write)) = &effect {
+            let [(SessionEvent::ViewFoldsCommitted { reference }, at)] = events else {
+                return Err(rejected());
+            };
+            let access = &write.proposal.access;
+            if reference != &write.reference
+                || session_id != &access.id
+                || first_seq != write.receipt.version
+                || write.replayed.get().is_some()
+            {
+                return Err(rejected());
+            }
+            access.verify_sources(self).await?;
+            let row = encode_event_row(first_seq, &events[0].0, *at)?;
+            let key = session_id_to_string(session_id)?;
+            let registry = access.registry.read().await;
+            let mut conn = self.conn.lock().await;
+            let replay = with_synchronous_full(&mut conn, |c| {
+                write_view_folds(c, &key, write, &registry, &row)
+            })??;
+            write.replayed.set(replay).map_err(|_| rejected())?;
+            return Ok(());
+        }
+        if events
+            .iter()
+            .any(|(e, _)| matches!(e, SessionEvent::ViewFoldsCommitted { .. }))
+        {
+            return Err(rejected());
+        }
         let tracked = tool_execution::validate_batch(events)?;
         let session_key = session_id_to_string(session_id)?;
         let mut rows = Vec::with_capacity(events.len());
@@ -2167,10 +2361,10 @@ impl SessionEventStore for SqliteEventStore {
         // Direct store callers must also persist the tracking fence at FULL.
         if durability == Durability::Barrier || !tracked.is_empty() {
             with_synchronous_full(&mut conn, |c| {
-                write_batch(c, &session_key, &rows, effect, at, &tracked)
+                write_batch(c, &session_key, &rows, effect.clone(), at, &tracked)
             })??;
         } else {
-            write_batch(&mut conn, &session_key, &rows, effect, at, &tracked)?;
+            write_batch(&mut conn, &session_key, &rows, effect.clone(), at, &tracked)?;
         }
 
         index_event_rows(&conn, &session_key, &rows);
@@ -3503,6 +3697,7 @@ const fn extract_turn_id(event: &SessionEvent) -> Option<uuid::Uuid> {
         // treat it as one of the turn's events).
         | SessionEvent::SeedProvenance { .. }
         | SessionEvent::CompactionPerformed { .. }
+        | SessionEvent::ViewFoldsCommitted { .. }
         | SessionEvent::FoldRecorded { .. }
         | SessionEvent::EffectClaimPrepared { .. }
         | SessionEvent::EffectClaimClaimed { .. }
@@ -3558,6 +3753,7 @@ pub(crate) const fn event_type_tag(event: &SessionEvent) -> &'static str {
         SessionEvent::SubagentSpawned { .. } => "subagent_spawned",
         SessionEvent::SubagentReturned { .. } => "subagent_returned",
         SessionEvent::CompactionPerformed { .. } => "compaction_performed",
+        SessionEvent::ViewFoldsCommitted { .. } => "view_folds_v1",
         SessionEvent::FoldRecorded { .. } => "fold_recorded",
         SessionEvent::SessionForked { .. } => "session_forked",
         SessionEvent::Error { .. } => "error",

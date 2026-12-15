@@ -247,6 +247,7 @@ pub(crate) fn is_prompt_bearing(event: &SessionEvent) -> bool {
         | SessionEvent::SubagentSpawned { .. }
         | SessionEvent::SubagentReturned { .. }
         | SessionEvent::CompactionPerformed { .. }
+        | SessionEvent::ViewFoldsCommitted { .. }
         | SessionEvent::FoldRecorded { .. }
         | SessionEvent::SessionForked { .. }
         | SessionEvent::Error { .. }

@@ -145,10 +145,17 @@ impl SessionActor {
         effect: Option<BatchEffect>,
     ) -> Result<EventSeq, SessionError> {
         let durability = batch_durability(events.iter().map(|(e, _)| e));
+        if let Some(BatchEffect::CommitFolds(write)) = &effect {
+            let first = write.receipt.version;
+            self.store
+                .append_batch_with_effect(&self.id, first, events, effect, durability)
+                .await?;
+            return Ok(first);
+        }
         let mut first = self.head_seq + 1;
         let mut result = self
             .store
-            .append_batch_with_effect(&self.id, first, events, effect, durability)
+            .append_batch_with_effect(&self.id, first, events, effect.clone(), durability)
             .await;
         if matches!(&result, Err(SessionError::AppendOutcomeUnknown(_))) {
             return result.map(|()| first);
@@ -188,8 +195,14 @@ impl SessionActor {
         }
         let at = now_ms();
         let pairs: Vec<(SessionEvent, i64)> = events.into_iter().map(|e| (e, at)).collect();
-        match self.write_batch(&pairs, effect).await {
+        match self.write_batch(&pairs, effect.clone()).await {
             Ok(first) => {
+                if let Some(BatchEffect::CommitFolds(write)) = effect {
+                    if write.replayed.get() == Some(&true) {
+                        let _ = reply.send(Ok(vec![first]));
+                        return false;
+                    }
+                }
                 // Derive each row's seq ONCE; the reply and the per-row
                 // finish read the same list (criterion #12).
                 let seqs: Vec<EventSeq> = (0..pairs.len() as u64).map(|i| first + i).collect();

@@ -874,6 +874,11 @@ pub enum SessionEvent {
         at: Timestamp,
     },
 
+    /// Opaque witness only. Private payloads require a live, authorized join.
+    ViewFoldsCommitted {
+        reference: String,
+    },
+
     /// The fold-registry record for one compaction (Context Fabric, spec
     /// 2026-10-01 §3.1a): the retired span made addressable. Emitted in the
     /// SAME `emit_batch` as the `CompactionPerformed` it annotates — both land
@@ -1034,6 +1039,7 @@ pub const fn durability_of(event: &SessionEvent) -> Durability {
         | SessionEvent::ToolError { .. }
         | SessionEvent::RunStarted { .. }
         | SessionEvent::ResumeAttempted { .. }
+        | SessionEvent::ViewFoldsCommitted { .. }
         | SessionEvent::UserMessage { .. } => Durability::Barrier,
         SessionEvent::SessionWoken { .. }
         | SessionEvent::RunFinished { .. }
@@ -1354,6 +1360,12 @@ pub(crate) mod fixtures {
                     to_seq: 1,
                     summary_ref: "s".into(),
                     at: 0,
+                },
+            ),
+            (
+                "ViewFoldsCommitted",
+                SessionEvent::ViewFoldsCommitted {
+                    reference: "opaque".into(),
                 },
             ),
             (
@@ -2350,7 +2362,8 @@ mod tests {
                 "ToolExecutionSettled",
                 "ToolExecutionTracked",
                 "ToolResult",
-                "UserMessage"
+                "UserMessage",
+                "ViewFoldsCommitted"
             ]
         );
         assert!(

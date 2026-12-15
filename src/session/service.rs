@@ -69,6 +69,16 @@ pub trait SessionService: Send + Sync + 'static {
 
     async fn attach(&self, id: SessionId) -> Result<SessionHandle, SessionError>;
 
+    /// Commit a prepared Core proposal without retiring source events.
+    async fn commit_folds(
+        &self,
+        _proposal: crate::context::compact::commit::FoldProposal,
+    ) -> Result<crate::context::compact::commit::FoldReceipt, SessionError> {
+        Err(SessionError::Storage(
+            "atomic fold commit unavailable".into(),
+        ))
+    }
+
     /// Trusted Core primitive. Adapters must use the authenticated raw view.
     async fn raw_snapshot(&self, _id: &SessionId) -> Result<super::RawSnapshot, SessionError> {
         Err(SessionError::Storage("raw replay unavailable".into()))

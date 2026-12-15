@@ -26,7 +26,7 @@ fn unavailable() -> SessionError {
     SessionError::Storage("raw source unavailable".into())
 }
 
-fn authorize(caller: &AuthenticatedCaller, id: &SessionId) -> Result<(), SessionError> {
+pub(crate) fn authorize(caller: &AuthenticatedCaller, id: &SessionId) -> Result<(), SessionError> {
     if caller.session_id() != id.to_key_string()
         || crate::sandbox::exec_approval::denial_ledger::global().is_paused(caller.session_id())
     {
@@ -49,7 +49,7 @@ pub(crate) async fn authorized_snapshot(
     Ok(view)
 }
 
-pub(super) async fn load(
+pub(crate) async fn load(
     store: &dyn SessionEventStore,
     id: &SessionId,
 ) -> Result<RawSnapshot, SessionError> {
@@ -194,54 +194,64 @@ pub(crate) async fn read_bodies(
             if &view.revision != revision || revision.branch != caller.session_id() {
                 return Err(unavailable());
             }
-            let mut requests = std::collections::HashMap::new();
-            let mut blobs = None;
-            for row in &mut view.events {
-                match &row.event {
-                    SessionEvent::ToolCallRequested {
-                        turn_id,
-                        call_id,
-                        name,
-                        ..
-                    } => {
-                        requests.insert((*turn_id, call_id.clone()), name.clone());
-                    }
-                    SessionEvent::ToolResult {
-                        turn_id, call_id, ..
-                    } => {
-                        let tool = requests.remove(&(*turn_id, call_id.clone()));
-                        if only.is_some_and(|seq| row.seq != seq) {
-                            continue;
-                        }
-                        let end = view.gaps.partition_point(|&(a, _)| a <= row.seq);
-                        if end > 0 && view.gaps[end - 1].1 >= row.seq {
-                            bind(row, None)?;
-                            continue;
-                        }
-                        authorize(caller, id)?;
-                        let group = sources(&row.event, &tool.ok_or_else(unavailable)?)
-                            .ok_or_else(unavailable)?;
-                        let store = blobs
-                            .get_or_insert_with(|| scoped_store(caller.session_id()))
-                            .as_ref()
-                            .ok_or_else(unavailable)?;
-                        let primary = store.read_raw(group.primary).map_err(|_| unavailable())?;
-                        let mut linked = Vec::new();
-                        for (ordinal, link) in group.linked {
-                            linked
-                                .push((ordinal, store.read_raw(link).map_err(|_| unavailable())?));
-                        }
-                        bind(row, Some(RawBody { primary, linked }))?;
-                    }
-                    _ => {}
-                }
-            }
+            verify_bodies(&mut view, caller, id, only, &mut bind)?;
             result = Some(view);
             Ok(())
         })
         .await?;
     authorize(caller, id)?;
     result.ok_or_else(unavailable)
+}
+
+pub(crate) fn verify_bodies(
+    view: &mut RawSnapshot,
+    caller: &AuthenticatedCaller,
+    id: &SessionId,
+    only: Option<u64>,
+    mut bind: impl FnMut(&mut SessionEventRecord, Option<RawBody>) -> Result<(), SessionError>,
+) -> Result<(), SessionError> {
+    let mut requests = std::collections::HashMap::new();
+    let mut blobs = None;
+    for row in &mut view.events {
+        match &row.event {
+            SessionEvent::ToolCallRequested {
+                turn_id,
+                call_id,
+                name,
+                ..
+            } => {
+                requests.insert((*turn_id, call_id.clone()), name.clone());
+            }
+            SessionEvent::ToolResult {
+                turn_id, call_id, ..
+            } => {
+                let tool = requests.remove(&(*turn_id, call_id.clone()));
+                if only.is_some_and(|seq| row.seq != seq) {
+                    continue;
+                }
+                let end = view.gaps.partition_point(|&(a, _)| a <= row.seq);
+                if end > 0 && view.gaps[end - 1].1 >= row.seq {
+                    bind(row, None)?;
+                    continue;
+                }
+                authorize(caller, id)?;
+                let group =
+                    sources(&row.event, &tool.ok_or_else(unavailable)?).ok_or_else(unavailable)?;
+                let store = blobs
+                    .get_or_insert_with(|| scoped_store(caller.session_id()))
+                    .as_ref()
+                    .ok_or_else(unavailable)?;
+                let primary = store.read_raw(group.primary).map_err(|_| unavailable())?;
+                let mut linked = Vec::new();
+                for (ordinal, link) in group.linked {
+                    linked.push((ordinal, store.read_raw(link).map_err(|_| unavailable())?));
+                }
+                bind(row, Some(RawBody { primary, linked }))?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -86,6 +86,29 @@ impl HydratedSnapshot {
     pub(crate) fn revision(&self) -> &RawRevision {
         &self.raw.revision
     }
+    /// Validate durable rows without rendering or retaining any archived body.
+    pub(crate) fn validate_committed(
+        raw: RawSnapshot,
+        live_events: &[SessionEventRecord],
+        folds: &[ViewFold],
+        pinned: BTreeSet<u64>,
+    ) -> Result<(), SessionError> {
+        let snapshot = Self {
+            raw,
+            result_hashes: BTreeMap::new(),
+            withheld: BTreeSet::new(),
+        };
+        let budget = ViewBudget {
+            available: u64::MAX,
+            pinned,
+            live_events,
+            cost: &|_| 0,
+        };
+        exchanges(&snapshot.raw, &budget)
+            .and_then(|groups| apply_folds(&snapshot, groups, folds))
+            .map(|_| ())
+            .map_err(|_| SessionError::Other("stale or invalid fold range".into()))
+    }
     fn originals(&self) -> &[SessionEventRecord] {
         &self.raw.events
     }
@@ -123,7 +146,7 @@ impl HydratedSnapshot {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ViewFold {
     pub record: FoldRecord,
     pub branch: String,
@@ -377,6 +400,36 @@ fn exchanges<'a>(raw: &'a RawSnapshot, budget: &ViewBudget) -> Result<Vec<Group<
         groups[idx].foldable = false;
     }
     Ok(groups)
+}
+
+/// Choose a contiguous run of eligible originals. A prior root or hidden
+/// boundary ends this run even when projected rows look adjacent.
+pub(super) fn manual_span(
+    raw: &HydratedSnapshot,
+    folds: &[ViewFold],
+    budget: &ViewBudget,
+    through: u64,
+    mut remaining: u64,
+) -> Result<Option<Span>, ViewError> {
+    let groups = apply_folds(raw, exchanges(&raw.raw, budget)?, folds)?;
+    let mut span = None;
+    for group in groups {
+        if group.span.1 > through {
+            break;
+        }
+        if span.is_some() && (group.break_before || !group.foldable || group.folded) {
+            break;
+        }
+        if group.foldable && !group.folded {
+            let cost = (budget.cost)(&group.rows);
+            if cost > remaining {
+                break;
+            }
+            remaining -= cost;
+            span.get_or_insert(group.span).1 = group.span.1;
+        }
+    }
+    Ok(span)
 }
 
 /// Preorder makes the nearest enclosing interval the only possible parent.

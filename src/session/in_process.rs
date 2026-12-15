@@ -327,6 +327,26 @@ impl SessionService for InProcessActorSessionService {
         Ok(SessionHandle { id, head_seq: head })
     }
 
+    async fn commit_folds(
+        &self,
+        proposal: crate::context::compact::commit::FoldProposal,
+    ) -> Result<crate::context::compact::commit::FoldReceipt, SessionError> {
+        let mut proposal = proposal;
+        proposal.cancel = proposal.cancel.child_token();
+        let write = proposal.prepare()?;
+        let cancel = write.proposal.cancel.clone().drop_guard();
+        let marker = SessionEvent::ViewFoldsCommitted {
+            reference: write.reference.clone(),
+        };
+        self.emit_batch_with_effect(
+            &write.proposal.access.id,
+            vec![marker],
+            Some(BatchEffect::CommitFolds(write.clone())),
+        )
+        .await?;
+        cancel.disarm();
+        Ok(write.receipt.clone())
+    }
     async fn raw_snapshot(&self, id: &SessionId) -> Result<super::RawSnapshot, SessionError> {
         let Some(sender) = self.sender_for(id).await else {
             return super::raw_view::load(self.store.as_ref(), id).await;
