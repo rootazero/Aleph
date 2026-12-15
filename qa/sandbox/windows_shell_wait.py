@@ -4,6 +4,7 @@ import asyncio
 import json
 from contextlib import AsyncExitStack
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 import sys
 
@@ -21,15 +22,19 @@ WORKSPACE = ("if ($PWD.ProviderPath -cne [Environment]::CurrentDirectory) { "
              "-ErrorAction Stop; Set-Location -LiteralPath 'QA:/' -ErrorAction Stop }; ")
 
 
-def stream_job(work):
+def stream_job(work, *, read_ms=None):
     job = qa.measure_job(work)
     request, retry = next(job)
     diagnostics = []
     while True:
         if 'cmd' in request:
             request = request | {'cmd': WORKSPACE + request['cmd']}
-        receipt = yield request, retry
         action = request.get('process_action', 'start' if request.get('background') else 'release')
+        if action == 'read' and read_ms is not None:
+            request = request | {'yield_ms': read_ms}
+        elif action in ('release', 'kill', 'wait'):
+            read_ms = None
+        receipt = yield request, retry
         output = receipt.output
         if action == 'read':
             view = qa.tool_object(receipt, 'read')
@@ -81,7 +86,9 @@ async def capture(args, result):
             for side, work in qa.paired_order(30, 5, True):
                 work = replace(work, retry_interval_s=STREAM_RETRY_MS / 1000)
                 result['order'].append([side, work.token])
-                await qa.measure_turn(*gateways[side], work, 5, result[side], job=stream_job)
+                window = args.candidate_read_ms if side == 'candidate' else None
+                await qa.measure_turn(*gateways[side], work, 5, result[side],
+                                      job=partial(stream_job, read_ms=window))
             for side in gateways:
                 item = result[side]
                 item['distributions'] = qa.distributions(item['samples'])
@@ -106,12 +113,17 @@ def main():
     for key in ('base', 'candidate', 'out'):
         parser.add_argument('--' + key, type=Path, required=True)
     parser.add_argument('--streaming', action='store_true', help='Measure cursor reads and cancellation with drive diagnostics counted separately')
+    parser.add_argument('--candidate-read-ms', type=int,
+                        help='Request a bounded wait for first output on the candidate only')
     args = parser.parse_args()
+    if args.candidate_read_ms is not None and (not args.streaming or not 1 <= args.candidate_read_ms <= 10000):
+        parser.error('--candidate-read-ms requires --streaming and a value from 1 to 10000')
     if sys.platform != 'win32' or args.out.exists():
         parser.error('requires Windows and a new output file')
     result = {'status': 'failed', 'order': [], 'warmups': 5, 'count': 30}
     if args.streaming:
-        result.update(mode='windows_stream_diagnostic', retry_interval_ms=STREAM_RETRY_MS, strict=False)
+        result.update(mode='windows_stream_diagnostic', retry_interval_ms=STREAM_RETRY_MS,
+                      candidate_read_ms=args.candidate_read_ms, strict=False)
     try:
         asyncio.run(capture(args, result))
         result['status'] = 'complete'
