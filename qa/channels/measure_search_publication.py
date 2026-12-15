@@ -92,7 +92,7 @@ async def exercise(clients, rounds):
              lower=lower, upper=upper, covered=[events[k] for k in indexes])
 
 
-async def run(binary, rounds):
+async def run(binary: Path, rounds: int, exercise_fn=exercise):
     with tempfile.TemporaryDirectory(prefix="aleph-search-") as temporary:
         root = Path(temporary)
         port = socket_port()
@@ -114,7 +114,7 @@ async def run(binary, rounds):
                         rpc = Rpc(await stack.enter_async_context(await connect(proc, port)))
                         await rpc.result("connect", {"client": "channel-discovery-bench", "version": "1"})
                         clients.append(rpc)
-                    await exercise(clients, rounds)
+                    await exercise_fn(clients, rounds)
             finally:
                 if proc.returncode is None:
                     proc.terminate()

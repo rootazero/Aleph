@@ -246,7 +246,6 @@ async fn sync_server(
         }
         return;
     };
-    let tools = binding.list_tools();
     let timeout_seconds = Some(binding.timeout_seconds());
     if binding.is_retired() {
         return;
@@ -259,12 +258,13 @@ async fn sync_server(
         dispose_server_scope(previous, server_id).await;
     }
     let mut scope = ToolRegistrationScope::new(format!("mcp:server:{server_id}"));
+    let catalog = crate::mcp::manager::McpToolCatalog::from(binding.clone());
     let registered = register_mcp_binding_tools(
         registry,
         tool_catalog,
-        binding.clone(),
+        catalog.clone(),
         server_id,
-        &tools,
+        catalog.tools(),
         timeout_seconds,
         &mut scope,
     )

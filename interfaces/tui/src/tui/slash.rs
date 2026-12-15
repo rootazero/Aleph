@@ -50,6 +50,8 @@ impl ToolProgressMode {
 pub enum LocalCommand {
     /// Clear the chat screen without replacing the server session.
     Clear,
+    /// Inspect or change the Core session's working directory.
+    Cwd(String),
     /// Close the current session with an optional topic and start a new epoch.
     New {
         topic: Option<String>,
@@ -128,6 +130,8 @@ pub enum LocalCommand {
     /// Show the measured layout of the last prompt this session sent
     /// (`context.breakdown`, reconciled against the live gauge).
     Context,
+    /// Original single-line input for the shared appearance parser.
+    Config(String),
     /// Switch the colour preset. `None` prints the current one plus the
     /// choices — the `/tools` convention, and the reason an unknown name is
     /// carried through as `Some` rather than silently becoming the default:
@@ -239,6 +243,10 @@ const LOCAL_COMMAND_CATALOG: &[(&str, &str)] = &[
         "Start a new session (/new [closing topic]; --help for usage)",
     ),
     ("/detail", "Step detail level: brief|full"),
+    (
+        "/cwd",
+        "Core directory / 工作目录 · [path | --reset | --create | --cancel]",
+    ),
     ("/diff", "Diff layout: auto|unified|split"),
     ("/verbose", "Toggle verbose/debug output"),
     (
@@ -292,6 +300,7 @@ const LOCAL_COMMAND_CATALOG: &[(&str, &str)] = &[
         "/tool-output",
         "Inspect tool output (/tool-output <tool_call_id>)",
     ),
+    ("/config", "Show or change local font and theme settings"),
     (
         "/theme",
         "Themes: amber|tide|jade|iris|paper; list, reload, or a community name",
@@ -338,10 +347,18 @@ pub fn parse_input(input: &str) -> ParsedInput {
         None => (trimmed, ""),
     };
 
+    // Match the shared parser's exact word before case folding. Check the
+    // original text so a leading or trailing line break cannot turn a paste
+    // into a settings change.
+    if cmd == "/config" && !input.contains(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}']) {
+        return ParsedInput::Local(LocalCommand::Config(input.to_owned()));
+    }
+
     // Normalize command to lowercase
     let cmd_lower = cmd.to_lowercase();
 
     match cmd_lower.as_str() {
+        "/cwd" => ParsedInput::Local(LocalCommand::Cwd(args.to_owned())),
         "/clear" => ParsedInput::Local(LocalCommand::Clear),
         "/new" if matches!(args, "--help" | "-h") => ParsedInput::Local(LocalCommand::NewHelp),
         "/new" => ParsedInput::Local(LocalCommand::New {
@@ -459,6 +476,52 @@ pub fn local_commands() -> &'static [(&'static str, &'static str)] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appearance_config_only_matches_the_complete_single_line_word() {
+        for input in ["/config", "  /config bogus  ", "/config\tfont tui"] {
+            assert_eq!(
+                parse_input(input),
+                ParsedInput::Local(LocalCommand::Config(input.into()))
+            );
+        }
+        for input in [
+            "/configuration",
+            "/config-ops",
+            "/CONFIG",
+            "explain /config",
+            "```\n/config\n```",
+            "\r/config",
+            "/config\n",
+            "/config theme tui\njade",
+            "/config\u{85}font tui",
+            "/config\u{2028}font tui",
+            "/config\u{2029}font tui",
+        ] {
+            assert!(
+                !matches!(parse_input(input), ParsedInput::Local(_)),
+                "{input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn cwd_command_never_falls_through_to_chat() {
+        for input in [
+            "/cwd",
+            "/CWD --reset",
+            "/cwd \"/work/中文 A\"",
+            "/cwd --create",
+            "/cwd relative",
+        ] {
+            assert!(
+                matches!(parse_input(input), ParsedInput::Local(_)),
+                "{input}"
+            );
+        }
+        assert!(matches!(parse_input("/cwd-extra"), ParsedInput::Gateway(_)));
+        assert_eq!(parse_input("explain /cwd"), ParsedInput::NotSlashCommand);
+    }
 
     #[test]
     fn diff_mode_is_a_local_command() {

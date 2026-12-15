@@ -26,13 +26,14 @@ import { GatewaySkills } from "./GatewaySkills";
 import { GatewayMemory } from "./GatewayMemory";
 import { SessionArchive } from "./SessionArchive";
 import { GatewayProviders } from "./GatewayProviders";
-import { GatewayEmbeddingProviders } from "./GatewayEmbeddingProviders";
+import { GatewayEmbeddingProviders, type EmbeddingDraftRecovery } from "./GatewayEmbeddingProviders";
 import { LayoutEditor } from "./LayoutEditor";
 import { PanelAction, PanelHeading, PanelScroll, PanelSection, PanelSlider } from "../ui";
 import type { ReembedJob } from "./reembedJob";
 import type { ConnectionState, PanelSdk } from "./sdk";
 import { type Binding, DENSITY_CLASSES, type DiffViewMode, type Prefs } from "./prefs";
 import { SettingsAppearance } from "./SettingsAppearance";
+import type { FontStatusProps } from "./SettingsFonts";
 import type { LayoutSave, PanelView } from "./view";
 
 import { settingsPage, type SettingsSection } from "./settingsSections";
@@ -44,7 +45,7 @@ export type SettingsNavigationGuard = (action: () => void, stay?: () => void) =>
 
 const CAPABILITY_SECTIONS: readonly SettingsSection[] = ["browser", "execution", "memory", "commands", "capability-groups", "mcp", "acp", "channels", "plugins", "network"];
 
-export function Settings(props: {
+export function Settings(props: FontStatusProps & {
   section: () => SettingsSection;
   belowHeader: boolean;
   chinese: () => boolean;
@@ -53,7 +54,6 @@ export function Settings(props: {
   openSection: (section: SettingsSection) => void;
   guardNavigation: (guard: SettingsNavigationGuard) => () => void;
   prefs: () => Prefs;
-  fontScaleSupported: () => boolean;
   saveFailed: () => boolean;
   onAppearance: (axis: string, value: string) => void;
   resetAppearance: () => void;
@@ -74,6 +74,7 @@ export function Settings(props: {
   gatewaySdk: () => PanelSdk | null;
   gatewayConnection: () => ConnectionState;
   workspaceEditor: ReturnType<typeof createWorkspaceEditor>;
+  embeddingRecovery: EmbeddingDraftRecovery;
   generationRecovery: GenerationDraftRecovery;
   onReconnect: () => void;
   gatewayGeneral: GatewayGeneralState;
@@ -103,14 +104,14 @@ export function Settings(props: {
     const presentation = { sdk, chinese: props.chinese, wide: modelWide };
     return <View class="min-h-0 flex-1" onLayout={({ bounds }) => modelWidth.set(bounds.size.width)}>
       <If when={!props.sidebarVisible()}>
-        <BackToSettings class="ml-6 mt-3" chinese={props.chinese()} onPress={() => props.openSection("all")} />
+        <BackToSettings class="ml-6 mt-3" chinese={props.chinese} onPress={() => props.openSection("all")} />
       </If>
       {section === "search" ? <GatewaySearch {...presentation} />
         : section === "acp" ? <GatewayAcp {...presentation} capabilitySettings={capabilities} />
         : section === "providers" ? <GatewayProviders {...presentation} />
         : section === "generation-providers" ? <GatewayGeneration {...presentation} recovery={props.generationRecovery} />
         : section === "reranking-providers" ? <GatewayReranking {...presentation} />
-        : <GatewayEmbeddingProviders {...presentation} reembed={props.reembed} guardNavigation={props.guardNavigation} />}
+        : <GatewayEmbeddingProviders {...presentation} recovery={props.embeddingRecovery} reembed={props.reembed} guardNavigation={props.guardNavigation} />}
     </View>;
   }
   return (
@@ -124,7 +125,7 @@ export function Settings(props: {
           </If>
         </If>
         <If when={directPage && !props.sidebarVisible()}>
-          <BackToSettings chinese={props.chinese()} onPress={() => props.openSection("all")} />
+          <BackToSettings chinese={props.chinese} onPress={() => props.openSection("all")} />
         </If>
         <If when={page && !(sdk && (showsChannels() || shows("skills")))}>
           <PanelHeading level={1}>{page?.[props.chinese() ? 2 : 1] ?? ""}</PanelHeading>
@@ -183,7 +184,8 @@ export function Settings(props: {
         </If>
         <If when={shows("appearance")}>
           {() => <SettingsAppearance prefs={props.prefs} chinese={props.chinese}
-            fontScaleSupported={props.fontScaleSupported} change={props.onAppearance}
+            fontScaleSupported={props.fontScaleSupported} fontFamilyStatus={props.fontFamilyStatus}
+            fontSizeStatus={props.fontSizeStatus} change={props.onAppearance}
             reset={props.resetAppearance} changeDiff={props.onDiffViewMode} />}
         </If>
 
@@ -230,9 +232,9 @@ export function Settings(props: {
 }
 
 /** Back from a settings page to the list, where the list is not beside it. */
-function BackToSettings(props: { chinese: boolean; class?: string; onPress: () => void }) {
-  const label = props.chinese ? "返回设置" : "Back to Settings";
-  return <PanelAction tone="quiet" accessibilityLabel={label} onPress={props.onPress} class={`-ml-2 self-start gap-1 ${props.class ?? ""}`}>
-    <Text class="text-sm text-muted-foreground">{`‹ ${label}`}</Text>
+function BackToSettings(props: { chinese: () => boolean; class?: string; onPress: () => void }) {
+  const label = () => props.chinese() ? "返回设置" : "Back to Settings";
+  return <PanelAction tone="quiet" accessibilityLabel={label()} onPress={props.onPress} class={`-ml-2 self-start gap-1 ${props.class ?? ""}`}>
+    <Text class="text-sm text-muted-foreground">{`‹ ${label()}`}</Text>
   </PanelAction>;
 }

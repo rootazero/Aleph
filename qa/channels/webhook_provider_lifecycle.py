@@ -115,7 +115,9 @@ class Fixtures:
                         self.respond(writer, error, "application/json", "400 Bad Request")
                         return await writer.drain()
                     latest = request["messages"][-1]["content"]
-                    if isinstance(latest, str) and latest.startswith("Generate a concise topic title"):
+                    if isinstance(latest, str) and latest.startswith("Select the mode for the primary requested outcome."):
+                        text = "chat"
+                    elif isinstance(latest, str) and latest.startswith("Generate a concise topic title"):
                         text = "Webhook QA"
                     else:
                         self.turns.append(request)
@@ -295,13 +297,33 @@ async def discover(rpc, *, permitted=True):
         assert set(schema["operations"]) == {
             "channels.list", "channels.status", "channel.start", "channel.stop", "channel.send",
         }, schema
-        legacy = await rpc.result("capabilities.describe", {"namespace": CHANNEL_SERVICE})
-        assert legacy["capabilities"] == [], legacy
+        instances = await rpc.result("capabilities.describe", {"namespace": CHANNEL_SERVICE})
+        validate_instances(instances["capabilities"], await channel_ids(rpc))
     return entries
 
 
+def validate_instances(rows, names):
+    found = set()
+    for row in rows:
+        descriptor = row["descriptor"]
+        name = descriptor["provider_status"]["channel_id"]
+        fingerprint = hashlib.sha256(f"{CHANNEL_SERVICE}\0{name}".encode()).hexdigest()
+        if (name in found or descriptor["id"] != f"{CHANNEL_SERVICE}/{fingerprint}"
+                or descriptor["kind"] != "Resource" or type(descriptor["revision"]) is not int
+                or descriptor["revision"] <= 0
+                or row["schema"]["contract"] != "ChannelInstance"):
+            raise ValueError(f"invalid or duplicate channel instance {name}")
+        found.add(name)
+    if found != names:
+        raise ValueError(f"channel inventory mismatch {found ^ names}")
+
+
 async def channel_ids(rpc):
-    return {row["id"] for row in (await rpc.result("channels.list"))["channels"]}
+    rows = (await rpc.result("channels.list"))["channels"]
+    names = {row["id"] for row in rows}
+    if len(names) != len(rows):
+        raise ValueError("duplicate channels.list ID")
+    return names
 
 
 async def exercise_bound(owner, port, fixture_port, fixtures):

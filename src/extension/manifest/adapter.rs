@@ -179,6 +179,19 @@ impl AdapterRegistry {
             .any(|adapter| adapter.has_candidate_marker(dir))
     }
 
+    pub(crate) fn project_markers_confined(&self, dir: &Path) -> bool {
+        let Ok(root) = dir.canonicalize() else {
+            return false;
+        };
+        // Check every adapter. A second marker can select another parser.
+        let (_, inputs) = super::inputs::capture(|| {
+            for adapter in &self.adapters {
+                adapter.has_candidate_marker(dir);
+            }
+        });
+        inputs.confined_to(&root)
+    }
+
     /// Read a package for a consumer that displays its contribution bodies.
     pub fn parse_dir(&self, dir: &Path) -> Result<AdapterOutput> {
         let mut output = self.parse_declarations(dir)?;
@@ -201,6 +214,31 @@ impl AdapterRegistry {
                 .map(|package| package.output.clone());
         }
         self.parse_dir_fresh(dir)
+    }
+
+    pub(crate) fn parse_project_declarations(&self, dir: &Path) -> Result<AdapterOutput> {
+        let root = dir.canonicalize()?;
+        let cache = super::global_manifest_cache();
+        if self.shared_cache {
+            if let Some(package) = cache.get_package_under(dir, Some(&root)) {
+                anyhow::ensure!(
+                    package.inputs.confined_to(&root),
+                    "Project package input escapes its root"
+                );
+                return Ok(package.output.clone());
+            }
+        }
+        let (result, inputs) = super::inputs::capture_under(Some(&root), || self.read_package(dir));
+        let output = result?;
+        inputs.verify_under(Some(&root))?;
+        anyhow::ensure!(
+            inputs.confined_to(&root),
+            "Project package input escapes its root"
+        );
+        if self.shared_cache {
+            cache.put_package(dir, output.clone(), inputs);
+        }
+        Ok(output)
     }
 
     pub(super) fn read_runtime_manifest(

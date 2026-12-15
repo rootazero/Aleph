@@ -5,8 +5,9 @@ import {
   type SegmentChoice,
 } from "../ui";
 import { ALTITUDE_CHINESE, type Altitude, DENSITY_CLASSES, type DiffViewMode, type Prefs, SCHEMES, TRANSLUCENCIES } from "./prefs";
+import { SettingsFonts, type FontStatusProps } from "./SettingsFonts";
 
-type AxisKey = keyof Prefs["appearance"];
+type AxisKey = "translucency" | "roundness" | "density" | "pixelCompanion";
 
 // The ten altitude gradients, light first; the table lives in Rust.
 const ALTITUDES = PanelModel.altitudes() as Altitude[];
@@ -22,13 +23,6 @@ const DARK_CARDS = altitudeCards("dark");
 // The remaining axes, each a few named values shown side by side.
 const AXES: readonly { key: AxisKey; title: string; chinese: string; choices: readonly SegmentChoice[] }[] = [
   { key: "translucency", title: "Translucency", chinese: "透明度", choices: TRANSLUCENCIES },
-  { key: "fontScale", title: "Text size", chinese: "文字大小", choices: [
-    { value: "compact", label: "Small", chinese: "小" },
-    { value: "default", label: "Default", chinese: "默认" },
-    { value: "cozy", label: "Medium", chinese: "中" },
-    { value: "large", label: "Large", chinese: "大" },
-    { value: "largest", label: "Largest", chinese: "特大" },
-  ] },
   { key: "roundness", title: "Corners", chinese: "圆角", choices: [
     { value: "sharp", label: "Sharp", chinese: "直角" },
     { value: "slight", label: "Slight", chinese: "微圆" },
@@ -53,10 +47,9 @@ const DIFF_CHOICES = [
   { value: "split", label: "Split", chinese: "并排" },
 ] as const;
 
-export function SettingsAppearance(props: {
+export function SettingsAppearance(props: FontStatusProps & {
   prefs: () => Prefs;
   chinese: () => boolean;
-  fontScaleSupported: () => boolean;
   change: (axis: string, value: string) => void;
   reset: () => void;
   changeDiff: (mode: DiffViewMode) => void;
@@ -84,11 +77,14 @@ export function SettingsAppearance(props: {
         <PanelCardChoice label="Dark theme" chineseLabel="深色主题" chinese={props.chinese()} choices={DARK_CARDS}
           selected={appearance().dark} change={(value) => props.change("dark", value)} />
       </PanelSection>
+      <PanelSection title={t("Typography", "字体与字号")} gap={gap()}>
+        <SettingsFonts appearance={appearance} chinese={props.chinese} change={props.change}
+          fontScaleSupported={props.fontScaleSupported} fontFamilyStatus={props.fontFamilyStatus} fontSizeStatus={props.fontSizeStatus} />
+      </PanelSection>
       <PanelSection title={t("Interface", "界面")} gap={gap()}>
         <Each of={AXES} key={(axis) => axis.key}>
           {(axis) => (
-            <PanelField label={t(axis().title, axis().chinese)}
-              help={axis().key === "fontScale" && !props.fontScaleSupported() ? t("Not supported here", "此平台不支持调整字号") : undefined}>
+            <PanelField label={t(axis().title, axis().chinese)}>
               <PanelSegmented label={axis().title} chineseLabel={axis().chinese} chinese={props.chinese()} choices={axis().choices}
                 selected={appearance()[axis().key] ?? "default"} change={(value) => props.change(axis().key, value)} />
             </PanelField>

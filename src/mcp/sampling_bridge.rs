@@ -11,7 +11,7 @@ use crate::mcp::jsonrpc::mcp::{
 };
 use crate::providers::adapter::RequestPayload;
 use crate::providers::message::UnifiedMessage;
-use crate::providers::AiProvider;
+use crate::providers::{AiProvider, DefaultProviderHandle, StaticDefault};
 
 /// Ceiling on a single sampling completion.
 ///
@@ -20,7 +20,7 @@ use crate::providers::AiProvider;
 const MAX_SAMPLING_TOKENS: u32 = 4096;
 
 /// A callback fails closed when no sampling LLM has been registered.
-static SAMPLING_LLM: CapabilitySlot<Arc<dyn AiProvider>> =
+static SAMPLING_LLM: CapabilitySlot<Arc<dyn DefaultProviderHandle>> =
     CapabilitySlot::new("mcp/sampling-llm", MissingSemantics::FailsClosed);
 
 /// The handle above, type-erased for the roster — see
@@ -32,15 +32,18 @@ pub(crate) const fn sampling_llm_slot() -> &'static dyn SlotStatus {
 /// Register the provider that answers MCP sampling requests.
 /// Idempotent; the first call wins.
 pub fn register_sampling_llm(provider: Arc<dyn AiProvider>) {
-    let _ = SAMPLING_LLM.install(provider);
+    register_sampling_resolver(Arc::new(StaticDefault::new(provider)));
+}
+
+/// Use the current default for each new request. The first registration wins.
+pub fn register_sampling_resolver(resolver: Arc<dyn DefaultProviderHandle>) {
+    let _ = SAMPLING_LLM.install(resolver);
 }
 
 /// Record that boot reached this slot and had nothing to install.
 ///
-/// The `else` half of [`register_sampling_llm`]. The MCP manager declares the
-/// sampling capability at boot regardless; this is the one place that can say
-/// the declaration was never made true, and why. `because` is quoted verbatim
-/// to an operator.
+/// The manager can advertise its callback before the model is available.
+/// Operators see the supplied reason when startup has no model to install.
 pub fn decline_sampling_llm(because: &'static str) {
     SAMPLING_LLM.decline(because);
 }
@@ -65,7 +68,7 @@ pub fn decline_sampling_llm(because: &'static str) {
 /// boundary and decides how to handle the server's prompt; Aleph neither
 /// silently trusts it nor silently drops it.
 pub async fn serve_sampling(request: SamplingRequest) -> Result<SamplingResponse> {
-    let provider = SAMPLING_LLM.get().ok_or_else(|| {
+    let resolver = SAMPLING_LLM.get().ok_or_else(|| {
         AlephError::IoError(
             "MCP sampling requested but no LLM provider is registered on this host".to_string(),
         )
@@ -92,6 +95,7 @@ pub async fn serve_sampling(request: SamplingRequest) -> Result<SamplingResponse
         .with_system(system_prompt.as_deref())
         .with_max_tokens(Some(max_tokens));
 
+    let provider = resolver.current();
     let response = provider.process(payload).await?;
 
     Ok(SamplingResponse {
@@ -176,6 +180,194 @@ mod tests {
             role,
             content: SamplingContent::Text { text: text.into() },
         }
+    }
+
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    struct CountedReply {
+        text: &'static str,
+        calls: AtomicUsize,
+        pause: bool,
+    }
+
+    impl AiProvider for CountedReply {
+        fn process(
+            &self,
+            _: RequestPayload<'_>,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<crate::providers::adapter::ProviderResponse>,
+                    > + Send
+                    + '_,
+            >,
+        > {
+            Box::pin(async {
+                self.calls.fetch_add(1, SeqCst);
+                if self.pause {
+                    tokio::task::yield_now().await;
+                }
+                Ok(crate::providers::adapter::ProviderResponse::text_only(
+                    self.text.into(),
+                ))
+            })
+        }
+
+        fn name(&self) -> &str {
+            "local"
+        }
+        fn color(&self) -> &str {
+            "#000"
+        }
+    }
+
+    fn sample() -> SamplingRequest {
+        SamplingRequest {
+            messages: vec![text_msg(PromptRole::User, "hello")],
+            model_preferences: None,
+            system_prompt: None,
+            include_context: None,
+            max_tokens: None,
+        }
+    }
+
+    #[test]
+    fn server_boot_installs_the_live_sampling_resolver() {
+        let startup = include_str!("../bin/aleph-server/commands/start/mod.rs");
+        let init = include_str!("../bin/aleph-server/commands/start/builder/agent_init/mod.rs");
+        let code = |source: &str| {
+            source
+                .lines()
+                .filter_map(|line| line.split("//").next())
+                .flat_map(str::split_whitespace)
+                .collect::<String>()
+        };
+        assert!(code(startup)
+            .contains(".set_sampling_callback(alephcore::mcp::sampling_bridge::serve_sampling)"));
+        let init = code(init);
+        assert!(init.contains("register_sampling_resolver(provider_registry.clone())"));
+        assert!(!init.contains("register_sampling_llm("));
+        assert!(init.contains("decline_sampling_llm("));
+    }
+
+    #[tokio::test]
+    async fn sampling_follows_fresh_default_without_rebinding_old_calls() {
+        use crate::thinker::{MultiProviderRegistry, ProviderRegistry};
+        const CASE: &str = "ALEPH_TEST_SAMPLING_CASE";
+        let Ok(case) = std::env::var(CASE) else {
+            let name = std::thread::current().name().unwrap().to_owned();
+            for scenario in [
+                "missing", "decline", "static", "replace", "switch", "admitted", "withdraw",
+                "stale",
+            ] {
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", &name, "--nocapture"])
+                    .env(CASE, scenario)
+                    .output()
+                    .unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                assert!(
+                    output.status.success() && stdout.contains("1 passed"),
+                    "{scenario}: {stdout} {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        };
+        if case == "decline" {
+            decline_sampling_llm("no engine");
+        }
+        if matches!(case.as_str(), "missing" | "decline") {
+            assert!(serve_sampling(sample()).await.is_err());
+            return;
+        }
+        let counted = |text, pause| {
+            Arc::new(CountedReply {
+                text,
+                calls: AtomicUsize::new(0),
+                pause,
+            })
+        };
+        let a = counted("A", case == "admitted");
+        let b = counted("B", false);
+        let registry = Arc::new(MultiProviderRegistry::new("alpha".into(), a.clone()));
+        if case == "stale" {
+            struct Rotated {
+                first: Arc<dyn AiProvider>,
+                next: Arc<dyn AiProvider>,
+                reads: AtomicUsize,
+            }
+            impl DefaultProviderHandle for Rotated {
+                fn current(&self) -> Arc<dyn AiProvider> {
+                    if self.reads.fetch_add(1, SeqCst) == 0 {
+                        self.first.clone()
+                    } else {
+                        self.next.clone()
+                    }
+                }
+            }
+            let first = registry.default_provider();
+            registry.register("alpha".into(), b.clone());
+            let resolver = Arc::new(Rotated {
+                first,
+                next: registry.default_provider(),
+                reads: AtomicUsize::new(0),
+            });
+            register_sampling_resolver(resolver.clone());
+            assert!(matches!(
+                serve_sampling(sample()).await,
+                Err(AlephError::PermissionDenied { .. })
+            ));
+            assert_eq!(resolver.reads.load(SeqCst), 1);
+            assert_eq!(a.calls.load(SeqCst), 0);
+            assert_eq!(b.calls.load(SeqCst), 0);
+            serve_sampling(sample()).await.unwrap();
+            assert_eq!(resolver.reads.load(SeqCst), 2);
+            assert_eq!(b.calls.load(SeqCst), 1);
+            return;
+        }
+        if case == "static" {
+            register_sampling_llm(a.clone());
+            register_sampling_llm(b.clone());
+        } else {
+            register_sampling_resolver(registry.clone());
+        }
+        let counts = || (a.calls.load(SeqCst), b.calls.load(SeqCst));
+        let mut first = std::pin::pin!(serve_sampling(sample()));
+        if case == "admitted" {
+            assert!(futures::poll!(&mut first).is_pending());
+            assert_eq!(counts(), (1, 0));
+            registry.register("alpha".into(), b.clone());
+        }
+        let first = first.await.unwrap();
+        assert!(matches!(first.content, SamplingContent::Text { ref text } if text == "A"));
+        assert_eq!(counts(), (1, 0));
+        match case.as_str() {
+            "static" => return,
+            "admitted" => {}
+            "withdraw" => {
+                let binding = registry.provider_binding("alpha").unwrap();
+                registry.revoke("alpha", binding.revision);
+                assert!(serve_sampling(sample()).await.is_err());
+                assert_eq!(counts(), (1, 0));
+                registry.register("alpha".into(), b.clone());
+            }
+            "replace" => {
+                let old = registry.default_provider();
+                let pending = old.process(RequestPayload::new(&[]));
+                registry.register("alpha".into(), b.clone());
+                assert!(pending.await.is_err());
+                assert_eq!(counts(), (1, 0));
+            }
+            "switch" => {
+                registry.register("beta".into(), b.clone());
+                registry.set_default("beta").unwrap();
+            }
+            _ => panic!("unknown sampling case"),
+        }
+        let reply = serve_sampling(sample()).await.unwrap();
+        assert!(matches!(reply.content, SamplingContent::Text { ref text } if text == "B"));
+        assert_eq!(counts(), (1, 1));
     }
 
     #[test]

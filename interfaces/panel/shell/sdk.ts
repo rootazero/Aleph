@@ -106,17 +106,11 @@ const TEAMS_TAB = "aleph:teams";
 
 export type ObservationPosition = { target: string; cursor: string };
 
-export type ChatWorkingDirectory = { projectId: string; name: string; path: string };
-
-/**
- * The composer a Chat mount leaves behind for the next mount of the same live
- * connection and session, including the draft and turn working directory.
- */
+/** Draft state retained across Chat mounts of the same live connection. */
 export type ChatComposerState = {
   text: string;
   files: unknown[];
-  workingDirectory?: ChatWorkingDirectory;
-  firstTurn?: { agent: string | null; mode: string | null; tier: string | null };
+  firstTurn?: { agent: string | null; mode: string | null; tier: string | null; directory?: string | null };
   revision?: number;
   transferred?: boolean;
   transferFiles?: (files: unknown[]) => void;
@@ -184,6 +178,7 @@ export type ShellAccess = {
   rpc(method: string, params: Record<string, unknown>, voiceBinding?: string): Promise<unknown>;
   generation(): number;
   chatForeground?(): boolean;
+  runAppearanceCommand?(input: string): Promise<string>;
   connection(): ConnectionState;
   navigate(key: string, intent?: Intent, fromWebRoute?: boolean): boolean;
   /** `from` is the module key that asked; an in-place Overview action queues no landing intent. */
@@ -288,6 +283,8 @@ export type PanelSdk = {
   readonly key: string;
   readonly generation: number;
   chatForeground(): boolean;
+  /** Local notice for a directly submitted /config command. */
+  runAppearanceCommand?(input: string): Promise<string>;
   active(): boolean;
   invoke(method: string, params?: Record<string, unknown>): Promise<unknown>;
   /** Stable identity for the live shell connection generation, shared across module remounts. */
@@ -298,7 +295,7 @@ export type PanelSdk = {
   designPreviewCloser(sessionKey: string): (viewerId: string) => Promise<void>;
   voiceActive(): boolean;
   invokeVoice<M extends keyof VoiceRpcParams>(method: M, params: VoiceRpcParams[M]): Promise<unknown>;
-  sendOwnedChat(params: Record<string, unknown>): OwnedChatSend;
+  sendOwnedChat(params: Record<string, unknown>, canDispatch?: () => boolean): OwnedChatSend;
   /** One-shot: on voice connection loss or just before this SDK is disposed. */
   onInvalidate(listener: () => void): () => void;
   subscribe(listener: (state: ConnectionState) => void): () => void;
@@ -360,6 +357,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     return shell.rpc(method, params, voiceBinding);
   };
   const ownsChat = () => key === CHAT_TAB && current();
+  const runAppearanceCommand = shell.runAppearanceCommand;
   const ownsChatSession = (sessionKey: string | null) => ownsChat() && (!room || sessionKey === room.session_key);
   const ownsObservation = () => current() && (key === CHAT_TAB || key === TEAMS_TAB);
   // A listener registration the SDK releases on `dispose()`.
@@ -377,6 +375,10 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     generation,
     active: current,
     chatForeground: () => current() && (shell.chatForeground?.() ?? false),
+    runAppearanceCommand: key === CHAT_TAB && runAppearanceCommand ? async (input) => {
+      if (!ownsChat()) throw new Error("disposed");
+      return runAppearanceCommand(input);
+    } : undefined,
     connectionScope: () => scopeForConnection(shell, generation),
     async invoke(method, params = {}) {
       if (!current()) throw new Error("disposed");
@@ -415,7 +417,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
         if (!voiceActive()) throw new Error("Voice connection unavailable");
       }
     },
-    sendOwnedChat(params) {
+    sendOwnedChat(params, canDispatch) {
       if (voiceBinding === undefined || !voiceActive() || disposing) throw new Error("Voice connection unavailable");
       if (room && (params.session_key !== room.session_key || params.project_id !== room.room_project_id)) {
         throw new Error("Voice send does not match the selected project room");
@@ -517,6 +519,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
         }
         let unknown = true;
         try {
+          if (canDispatch && !canDispatch()) throw new Error("Voice Chat submission expired");
           dispatched = true;
           const sending = dispatchVoice("chat.send", sendParams!);
           sendParams = undefined;
@@ -538,6 +541,12 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
           if (voiceActive()) resolve({ ...received });
           else reject(new Error("disposed"));
         } catch (error) {
+          if (!dispatched) {
+            unknown = false;
+            reject(error);
+            release();
+            return;
+          }
           // A failed send may already have reached Core. Without its receipt only retirement is safe.
           if (error instanceof RpcError && error.code !== HOST_UNAVAILABLE) unknown = false;
           if (lane.owner === job) lane.owner = "unknown-run";

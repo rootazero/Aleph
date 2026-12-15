@@ -3,6 +3,7 @@
 // already connected.
 import { expect, open, type OpenOptions, test } from "nsh/test";
 import { createAgentSettingsState } from "./modules/AgentSettings";
+import { dispatchAppearanceCommand } from "./modules/chat/appearanceCommand";
 import { DEVICE_TOKEN_KEY, GATEWAY_TOKEN_KEY } from "./shell/auth";
 import { formatMemoryValue, matchesMemoryValues, memoryPatch, memorySections, readMemoryValues } from "./shell/memorySettings";
 import { bandLayout } from "./ui";
@@ -69,6 +70,7 @@ async function openModuleTab(app: Awaited<ReturnType<typeof openPanel>>, tab: st
     await app.press(row);
   } else {
     await app.press(app.shows(switcher) ? switcher : more);
+    await app.waitFor(`label:More: ${tab}`);
     await app.press(`label:More: ${tab}`);
   }
 }
@@ -98,6 +100,7 @@ function gateway(answers: Answers = {}) {
   const methods: Answers = {
     health: () => ({ status: "healthy" }),
     "general_config.get": () => ({ language: null }),
+    "sessions.directory": () => ({ state: "default", revision: 0 }),
     "sessions.list": () => ({ sessions: [{ key: "s-1", label: "Release notes", message_count: 3 }], count: 1 }),
     "teams.list": () => ({ teams: [] }),
     "agents.list": () => ({ agents: [{ id: "main", name: "Main Agent" }], default_id: "main" }),
@@ -273,6 +276,282 @@ test("Dashboard disconnect uses the current Host and can reconnect", async () =>
   expect(app.host.calls().filter((call) => call.name === "aleph.connect").length).toBe(1);
   await app.host.send("aleph.connection", { ...CONNECTED, can_disconnect: true });
   await app.waitFor("Gateway: healthy");
+});
+
+const desktopOffer = { state: "available", revision: 7, version: "2.0.0" };
+
+const desktopEmbeddingProvider = { id: "ollama", name: "Ollama", preset: "ollama", models: ["saved"],
+  api_base: "http://localhost:11434/v1", dimensions: 3, enabled: true, is_active: true };
+
+test("desktop update confirms once, returns focus and preserves a settings draft on failure", async () => {
+  const app = await openPanel({ width: 1320, host: { handlers: {
+    ...gateway({ "embedding_providers.list": () => [desktopEmbeddingProvider] }),
+    "aleph.updateStatus": () => ({ state: "idle", revision: 0 }),
+    "aleph.updateInstall": () => ({ ...desktopOffer, state: "installing", revision: 8 }),
+  } } });
+  const installs = () => app.host.calls().filter(call => call.name === "aleph.updateInstall").map(call => call.data);
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Embedding");
+  const field = "label:Embedding provider models";
+  await app.type(field, ", draft");
+  expect(app.shows("label:Update")).toBe(false);
+  await app.host.send("aleph.update.changed", desktopOffer);
+  expect(app.layout("id:desktop-chat-sidebar >> label:Update")!.width).toBeGreaterThan(48);
+  await app.press("id:desktop-chat-sidebar >> label:Update");
+  await app.waitFor("Update to Aleph 2.0.0?");
+  expect(app.shows("Aleph will install the verified update and restart. You may lose unsaved changes.")).toBe(true);
+  expect(app.shows("Discard unsaved changes?")).toBe(false);
+  await app.press("Cancel");
+  expect(app.value(field)).toBe("saved, draft");
+  await app.keyboard.press("enter");
+  await app.waitFor("Update and restart");
+  await app.keyboard.press("escape");
+  expect(app.shows("Update and restart")).toBe(false);
+  expect(installs()).toEqual([]);
+  await app.keyboard.press("enter");
+  await app.press("Update and restart");
+  await app.keyboard.press("enter");
+  expect(app.enabled("label:Updating…")).toBe(false);
+  expect(installs()).toEqual([{ revision: 7 }]);
+  await app.host.send("aleph.update.changed", { ...desktopOffer, state: "failed", revision: 9 });
+  await app.waitFor("Update failed.");
+  expect(app.value(field)).toBe("saved, draft");
+  await app.press("label:Retry");
+  await app.waitFor("Update to Aleph 2.0.0?");
+  expect(installs()).toEqual([{ revision: 7 }]);
+  await app.press("Update and restart");
+  expect(installs()).toEqual([{ revision: 7 }, { revision: 9 }]);
+});
+
+for (const scenario of ["disconnect first", "failure first", "withdrawn", "replaced", "different endpoint", "different subject", "discard", "no install"]) {
+  test(`desktop update protects the embedding draft on reconnect: ${scenario}`, async () => {
+    const provider = { ...desktopEmbeddingProvider };
+    const app = await openPanel({ width: 1320, host: { handlers: {
+      ...gateway({ "embedding_providers.list": () => [provider] }),
+      "aleph.updateStatus": () => desktopOffer,
+    } } });
+    const field = "label:Embedding provider models";
+    const openEmbedding = async () => {
+      await app.press("label:Settings");
+      await app.press("label:Settings page: Embedding");
+      await app.waitFor(field);
+    };
+    const reconnect = async (target = CONNECTED) => {
+      await app.host.send("aleph.connection", target);
+      await app.waitFor("Connected");
+      await openEmbedding();
+    };
+    const disconnect = () => app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+    await openEmbedding();
+    await app.type(field, ", draft");
+    await app.type("label:Embedding API key", "unsaved-key");
+    const fail = () => app.host.send("aleph.update.changed", { ...desktopOffer, state: "failed", revision: 9 });
+    const endedFirst = scenario === "failure first" || scenario === "withdrawn" || scenario === "replaced";
+    if (scenario === "no install") {
+      await app.host.send("aleph.update.changed", { ...desktopOffer, state: "failed", revision: 6 });
+    } else {
+      await app.host.send("aleph.update.changed", { ...desktopOffer, state: "installing", revision: 8 });
+      if (scenario === "failure first") await fail();
+      if (scenario === "withdrawn") await app.host.send("aleph.update.changed", { state: "idle", revision: 9 });
+      if (scenario === "replaced") await app.host.send("aleph.update.changed", { ...desktopOffer, version: "2.1.0", revision: 9 });
+      if (scenario === "discard") {
+        await app.press("label:Settings page: Model providers");
+        await app.press("Discard changes");
+      }
+    }
+    await disconnect();
+    expect(app.shows(field)).toBe(false);
+    if (scenario !== "no install" && !endedFirst) await fail();
+    provider.name = "Updated elsewhere";
+    const target = scenario === "different endpoint" ? { ...CONNECTED, endpoint: "https://second.test" }
+      : scenario === "different subject" ? { ...CONNECTED, subject: "another-member" } : CONNECTED;
+    await reconnect(target);
+    const recover = scenario === "disconnect first" || endedFirst;
+    expect(app.value(field)).toBe(recover ? "saved, draft" : "saved");
+    expect(app.value("label:Embedding API key")).toBe("");
+    expect(app.value("label:Embedding provider name")).toBe("Updated elsewhere");
+    expect(app.enabled("Save embedding provider")).toBe(recover);
+    if (target !== CONNECTED) {
+      await reconnect();
+      expect(app.value(field)).toBe("saved");
+    }
+    if (scenario === "disconnect first") {
+      await app.host.send("aleph.update.changed", { ...desktopOffer, state: "installing", revision: 10 });
+      await disconnect();
+      await app.host.send("aleph.update.changed", { ...desktopOffer, state: "failed", revision: 11 });
+      await reconnect();
+      expect(app.value(field)).toBe("saved, draft");
+    }
+    if (recover) {
+      await app.press("label:Settings page: Model providers");
+      await app.press("Discard changes");
+      await app.press("label:Settings page: Embedding");
+      await app.waitFor(field);
+      expect(app.value(field)).toBe("saved");
+      await app.type(field, ", unrelated");
+      await disconnect();
+      await reconnect();
+      expect(app.value(field)).toBe("saved");
+    }
+  });
+}
+
+test("desktop update ignores invalid and stale statuses and invalidates an open confirmation", async () => {
+  const app = await openPanel({ host: { handlers: { ...gateway(), "aleph.updateStatus": () => desktopOffer } } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Update");
+  for (const revision of [-1, 6, 8.5, 4294967296]) {
+    await app.host.send("aleph.update.changed", { state: "idle", revision });
+  }
+  await app.host.send("aleph.update.changed", { state: "available", revision: 8, version: "" });
+  expect(app.shows("Update to Aleph 2.0.0?")).toBe(true);
+  await app.host.send("aleph.update.changed", { ...desktopOffer, revision: 8 });
+  expect(app.shows("Update and restart")).toBe(false);
+  await app.keyboard.press("enter");
+  expect(app.shows("Update and restart")).toBe(true);
+  await app.host.send("aleph.update.changed", { state: "idle", revision: 9 });
+  await app.host.send("aleph.update.changed", desktopOffer);
+  expect(app.shows("Update and restart")).toBe(false);
+  expect(app.shows("label:Update")).toBe(false);
+  expect(app.host.calls().filter(call => call.name === "aleph.updateInstall")).toHaveLength(0);
+});
+
+test("desktop update follows the Panel language and remains reachable on compact, offline and remounted sidebars", async () => {
+  const app = await openPanel({ locale: "en-US", host: { handlers: {
+    ...gateway({ "general_config.get": () => ({ language: "zh-CN" }) }),
+    "aleph.updateStatus": () => desktopOffer,
+  } } });
+  await app.waitFor("label:外观与设置");
+  await app.press("label:更新");
+  await app.waitFor("更新到 Aleph 2.0.0？");
+  expect(app.shows("校验通过后将安装并重启 Aleph。未保存的更改可能会丢失。")).toBe(true);
+  expect(app.shows("更新并重启")).toBe(true);
+  await app.press("取消");
+  await app.setViewport(390, 844);
+  expect(app.shows("text:更新")).toBe(true);
+  expect(app.layout("label:更新")!.width).toBeLessThanOrEqual(48);
+  await app.press("label:更新");
+  await app.press("取消");
+  await app.host.send("aleph.update.changed", { ...desktopOffer, state: "failed", revision: 8 });
+  expect(app.shows("text:重试")).toBe(true);
+  expect(app.layout("label:重试")!.width).toBeLessThanOrEqual(48);
+  await app.press("label:重试");
+  await app.press("取消");
+  await app.host.send("aleph.update.changed", { ...desktopOffer, revision: 9 });
+  await app.setViewport(1024, 768);
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.waitFor("Disconnected from Aleph");
+  await app.press("label:Update");
+  await app.press("Cancel");
+  await app.press("label:Hide sidebar");
+  await app.host.send("aleph.update.changed", { ...desktopOffer, version: "2.1.0", revision: 10 });
+  expect(app.shows("label:Update")).toBe(false);
+  await app.press("label:Show sidebar");
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("label:外观与设置");
+  await app.press("label:更新");
+  await app.waitFor("更新到 Aleph 2.1.0？");
+  expect(app.host.calls().filter(call => call.name === "aleph.updateStatus")).toHaveLength(1);
+});
+
+test("desktop update keeps the newer event when a status read arrives late", async () => {
+  const held = deferredReply<void>();
+  let reads = 0;
+  const app = await openPanel({ host: { handlers: {
+    ...gateway(),
+    "aleph.updateStatus": async () => {
+      if (++reads === 1) return desktopOffer;
+      await held.wait();
+      return { state: "idle", revision: 8 };
+    },
+    "aleph.updateInstall": () => { throw new Error("The update offer is no longer available"); },
+  } } });
+  await app.press("label:Update");
+  const confirm = app.press("Update and restart");
+  await held.started;
+  const changed = app.host.send("aleph.update.changed", { ...desktopOffer, revision: 9, version: "2.1.0" });
+  try {
+    await waitForView("the replacement offer before the late read", () => app.shows("label:Update"));
+  } finally {
+    held.resolve();
+    await Promise.all([changed, confirm]);
+  }
+  await app.press("label:Update");
+  await app.waitFor("Update to Aleph 2.1.0?");
+});
+
+test("desktop update refreshes a rejected confirmation and avoids resubmitting it", async () => {
+  let current = desktopOffer;
+  const app = await openPanel({ host: { handlers: {
+    ...gateway(),
+    "aleph.updateStatus": () => current,
+    "aleph.updateInstall": () => {
+      current = { ...desktopOffer, revision: 8, version: "2.1.0" };
+      throw new Error("The update offer is no longer available");
+    },
+  } } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Update");
+  await app.press("Update and restart");
+  await app.press("label:Update");
+  await app.waitFor("Update to Aleph 2.1.0?");
+  expect(app.host.calls().filter(call => call.name === "aleph.updateInstall")).toHaveLength(1);
+});
+
+test("desktop update translates an open confirmation when General finishes refreshing", async () => {
+  const held = deferredReply<void>();
+  let reads = 0;
+  const app = await openPanel({ host: { handlers: {
+    ...gateway({ "general_config.get": async () => {
+      if (++reads === 1) return { language: "en" };
+      await held.wait();
+      return { language: "zh" };
+    } }),
+    "aleph.updateStatus": () => desktopOffer,
+  } } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: General");
+  const refresh = app.press("Refresh general settings");
+  await held.started;
+  const dialog = app.press("label:Update");
+  try {
+    await waitForView("the English confirmation before language change", () => app.shows("Update to Aleph 2.0.0?"));
+  } finally {
+    held.resolve();
+    await Promise.all([dialog, refresh]);
+  }
+  await app.waitFor("更新到 Aleph 2.0.0？");
+  expect(app.shows("label:更新并重启")).toBe(true);
+  await app.press("取消");
+  expect(app.shows("label:更新")).toBe(true);
+});
+
+test("desktop update offers a labelled compact retry after a host refusal", async () => {
+  const app = await openPanel({ width: 390, host: { handlers: {
+    ...gateway(),
+    "aleph.updateStatus": () => desktopOffer,
+    "aleph.updateInstall": () => { throw new Error("The desktop updater is unavailable or busy"); },
+  } } });
+  expect(app.shows("label:Update >> text:↑")).toBe(true);
+  expect(app.layout("label:Update")!.width).toBeLessThanOrEqual(48);
+  await app.press("label:Update");
+  await app.press("Update and restart");
+  expect(app.shows("label:Retry >> text:↻")).toBe(true);
+  await app.press("label:Retry");
+  await app.waitFor("Update to Aleph 2.0.0?");
+  await app.press("Cancel");
+  expect(app.host.calls().filter(call => call.name === "aleph.updateInstall")).toHaveLength(1);
+});
+
+test("desktop update stays hidden on unsupported hosts and ignores Web offers", async () => {
+  const native = await openPanel({ host: { handlers: gateway() } });
+  await native.waitFor("Gateway: healthy");
+  expect(native.shows("label:Update")).toBe(false);
+  const web = await openPanel({ platform: "web", host: { handlers: { ...gateway(), "aleph.updateStatus": () => desktopOffer } } });
+  await web.waitFor("Gateway: healthy");
+  await web.host.send("aleph.update.changed", desktopOffer);
+  expect(web.shows("label:Update")).toBe(false);
+  expect(web.host.calls().filter(call => call.name === "aleph.updateStatus")).toHaveLength(0);
 });
 
 test("Gateway restart uses confirmation and retains status through disconnect", async () => {
@@ -14373,6 +14652,192 @@ test("execution tier selector and command read back session updates and reconnec
   expect(rpcCalls(app, "chat.send")).toBe(0);
 });
 
+test("appearance_config imports once, sends only the edited field and observes the other window", async () => {
+  let version = 1;
+  let points = 17;
+  let imports = 0;
+  const edits: unknown[] = [];
+  const { handlers } = chatGateway();
+  const host = {
+    ...handlers,
+    "aleph.fontScale": (request: { points: number }) => ({ factor: request.points / 15, family: "inherited", size: "applied" }),
+    "aleph.appearance": (request: { op: string; target?: string; edit?: unknown }) => {
+      if (request.op === "import") imports++;
+      if (request.op === "edit") edits.push(request);
+      const tui = request.target === "tui";
+      return { target: tui ? "tui" : "desktop", revision: version, canEditTui: true, watching: true,
+        appearance: tui ? null : { scheme: "dark", fontSize: points }, theme: tui ? "jade" : null };
+    },
+  };
+  const app = await openChat(host);
+  const font = () => app.host.calls().filter(c => c.name === "aleph.fontScale").at(-1)?.data;
+  expect(font()).toMatchObject({ points: 17, factor: null });
+  await app.type("label:Message", "/config theme tui jade");
+  await app.submit("label:Message");
+  await app.waitUntil(() => edits.length > 0);
+  expect(edits[0]).toMatchObject({ op: "edit", target: "tui", edit: { kind: "tuiTheme", value: "jade" } });
+  points = 21;
+  version++;
+  await app.host.send("aleph.appearance.changed", { target: "desktop" });
+  await app.waitUntil(() => (font() as { points?: number })?.points === 21);
+  expect(imports).toBe(1);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("appearance_config keeps a usable compact input with enlarged text", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat({ ...handlers, ...{ "aleph.fontScale": () => ({ factor: 1.5, family: "inherited", size: "applied" }) } },
+    { platform: "web" });
+  await app.setViewport(360, 850);
+  await app.waitFor("label:Message");
+  expect(app.layout("label:Message")!.width).toBeGreaterThan(160);
+  const toggle = app.layout("id:panel-workspace-toggle")!;
+  expect(toggle.width).toBeLessThanOrEqual(64);
+  expect(toggle.x + toggle.width).toBeLessThanOrEqual(360);
+  expect(app.layout("id:chat-conversation-title")!.width).toBeGreaterThan(60);
+});
+
+test("appearance_config keeps the theme alias and interactive choices local", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers, { platform: "web" });
+  await app.type("label:Message", "\uFEFF/theme dark\uFEFF");
+  await app.submit("label:Message");
+  await app.waitUntil(() => app.value("label:Message") === "");
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.scheme).toBe("dark");
+  await app.type("label:Message", "/config");
+  await app.submit("label:Message");
+  await app.waitFor("label:Configure font");
+  await app.press("label:Configure font");
+  await app.press("label:Configure Desktop");
+  await app.press("label:Font size");
+  expect(app.value("label:Message")).toBe("/config font desktop size ");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("appearance_config keeps Web edits local and never dispatches TUI operations", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers, { platform: "web" });
+  await app.type("label:Message", "/config fond panel size 19");
+  await app.submit("label:Message");
+  await app.waitUntil(() => app.value("label:Message") === "");
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.fontSize).toBe(19);
+  await app.type("label:Message", "/config theme tui jade");
+  await app.submit("label:Message");
+  await app.waitUntil(() => app.value("label:Message") === "");
+  expect(app.host.calls().some(c => c.name === "aleph.appearance")).toBe(false);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("appearance_config forwards raw queries and local errors only for complete single-line commands", async () => {
+  const calls: string[] = [];
+  const sdk = { runAppearanceCommand: async (input: string) => {
+    calls.push(input);
+    return input.includes("73") ? "Invalid size" : "Desktop font";
+  } };
+  for (const ordinary of ["/configuration", "/config/theme", "explain /config", "`/config`", "\r/config", "/config\n",
+    "/config\u0085font", "/config\u2028font", "/config\u2029font", "/themes", "/theme\ndark", "/theme\n"]) {
+    expect(dispatchAppearanceCommand(sdk, ordinary, false)).toBe(null);
+  }
+  const query = "  /config font desktop  ";
+  const invalid = "/config font desktop size 73";
+  expect(await dispatchAppearanceCommand(sdk, query, false)).toBe("Desktop font");
+  expect(await dispatchAppearanceCommand(sdk, invalid, false)).toBe("Invalid size");
+  expect(calls).toEqual([query, invalid]);
+  expect(await dispatchAppearanceCommand({}, "/config", false)).toBe("Appearance commands are unavailable.");
+});
+
+test("appearance_config queries stay out of team messages", async () => {
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.waitFor("label:Release team");
+  await app.press("label:Release team");
+  await app.type("label:Message team", " /config font desktop  ");
+  await app.submit("label:Message team");
+  await app.waitUntil(() => app.value("label:Message team") === "");
+  expect(rpcCalls(app, "teams.chat.send")).toBe(0);
+});
+
+test("appearance_config handles direct questionnaire text without staging it as an answer", async () => {
+  const { handlers } = chatGateway({
+    "clarification.pending": () => ({ pending: [pendingQuestionnaire()] }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Select deployment?");
+  await app.press("label:Beta");
+  await app.press("Continue");
+  await app.waitFor("Type the reply");
+  await app.press("Enter your own answer");
+  await app.type("label:Your answer", "/config theme desktop dark");
+  await app.press("Continue");
+  await app.waitUntil(() => app.value("label:Your answer") === "");
+  expect(app.shows("Type the reply")).toBe(true);
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.scheme).toBe("dark");
+  expect(questionnaireWrites(app)).toEqual([]);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("appearance_config preserves an unreadable native record instead of falling back to legacy writes", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat({ ...handlers, ...{ "aleph.appearance": () => { throw new Error("unknown field future"); } } });
+  await app.type("label:Message", "/config theme desktop dark");
+  await app.submit("label:Message");
+  await app.waitUntil(() => app.value("label:Message") === "");
+  expect((await app.storage())[PREFS_KEY]).toBe(undefined);
+});
+
+test("appearance_config query keeps the pending questionnaire open and its answer intact", async () => {
+  const { handlers } = chatGateway({
+    "clarification.pending": () => ({ pending: [pendingQuestionnaire()] }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Select deployment?");
+  await app.press("label:Beta");
+  await app.type("label:Message", "/config");
+  const before = new Set(app.texts());
+  await app.press("label:Send");
+  await app.waitUntil(() => app.value("label:Message") === "");
+  expect(app.texts().some(text => text.trim() && !before.has(text))).toBe(true);
+  expect(app.shows("Select deployment?")).toBe(true);
+  await app.press("Continue");
+  await app.waitFor("Type the reply");
+  expect(questionnaireWrites(app)).toEqual([]);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+for (const action of ["Queue follow-up", "Force insert"]) test(`appearance_config rejects an invalid size before ${action} and retains the file`, async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", queue_controls: true, active_run: "observed",
+      pending: [{ run_id: "waiting", ahead: 0, owned: true, message: "Existing follow-up" }],
+      messages: [{ role: "assistant", content: "Earlier answer" }] }),
+  });
+  const app = await openChat(handlers);
+  app.onPick(() => [{ name: "keep.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+  await app.press("label:Attach files");
+  await app.waitFor("keep.txt");
+  await app.type("label:Message", "/config font desktop size 73");
+  const before = new Set(app.texts());
+  await app.press(`label:${action}`);
+  await app.waitUntil(() => app.value("label:Message") === "");
+  expect(app.texts().some(text => text.trim() && !before.has(text))).toBe(true);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  expect(rpcCalls(app, "chat.abort")).toBe(0);
+  expect(app.shows("Existing follow-up")).toBe(true);
+  expect(app.shows("keep.txt")).toBe(true);
+});
+
+for (const input of ["/configuration", "/config/theme", "/config\n", "\n/config theme desktop dark", "/config\nfont desktop", "```\n/config\n```"])
+  test(`appearance_config leaves ${JSON.stringify(input)} in ordinary chat`, async () => {
+    const { handlers } = chatGateway({ "commands.list": () => ({ commands: [] }) });
+    const app = await openChat(handlers);
+    await app.type("label:Message", input);
+    await app.submit("label:Message");
+    await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
+    expect(rpcParams(app, "chat.send")[0].message).toBe(input.trim());
+  });
+
 test("execution tier commands stay local while a turn and its follow-up are queued", async () => {
   const { handlers } = chatGateway({
     "chat.history": () => ({ session_key: "s-1", queue_controls: true, active_run: "observed",
@@ -14396,6 +14861,16 @@ test("execution tier commands stay local while a turn and its follow-up are queu
   expect(app.shows("Execution permissions · Ask")).toBe(true);
   expect(rpcCalls(app, "sessions.patch")).toBe(0);
   expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("desktop composer requests project commands for the attached session", async () => {
+  const { handlers } = chatGateway({
+    "commands.list": () => ({ commands: [{ name: "notes", hint: "Project notes" }] }),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "/no");
+  await app.waitFor("label:/notes");
+  expect(rpcParams(app, "commands.list").at(-1)).toEqual({ interface: "panel", session_key: "s-1" });
 });
 
 test("desktop Chat switches the mode with the /mode command without starting a turn", async () => {
@@ -14801,7 +15276,7 @@ test("desktop Chat creates a roster team from the sidebar and reuses the key aft
 test("desktop composer force insert keeps the draft on a stale target", async () => {
   const { handlers } = chatGateway({
     "chat.history": () => ({ session_key: "s-1", queue_controls: true, active_run: "observed",
-      pending: [{ run_id: "waiting", ahead: 0, owned: true, message: "Existing follow-up" }],
+      pending: [{ run_id: "waiting", ahead: 0, owned: true, message: "Existing follow-up", directory: { state: "selected", cwd: "/work/queued-A", revision: 3 } }],
       messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
     "chat.send": () => new FixtureRefusal("The run has changed. Try again.", -32004),
   });
@@ -14811,6 +15286,7 @@ test("desktop composer force insert keeps the draft on a stale target", async ()
   await app.waitFor("The run has changed. Try again.");
   expect(app.value("label:Message")).toBe("Retain my draft");
   expect(app.shows("Existing follow-up")).toBe(true);
+  expect(app.shows("Queued in /work/queued-A")).toBe(true);
   expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-1", message: "Retain my draft",
     queue_mode: "force_insert", interrupt_run_id: "observed" });
   expect(rpcParams(app, "chat.abort")).toEqual([]);
@@ -15012,6 +15488,18 @@ test("desktop composer opens existing voice controls without taking the chat dra
 
 const chatDirectoryProject = { id: "composer-fixture", name: "Composer fixture", workspace_path: "/fixture/composer" };
 
+function directoryFixture() {
+  const sessions = new Map<string, { revision: number; state: string; cwd?: string }>();
+  return (params: unknown) => {
+    const { session_key, action, path } = params as { session_key: string; action: string; path?: string };
+    const previous = sessions.get(session_key) ?? { revision: 0, state: "default" };
+    if (action === "inspect") return previous;
+    const current = { revision: previous.revision + 1, state: path ? "selected" : "default", cwd: path };
+    sessions.set(session_key, current);
+    return current;
+  };
+}
+
 for (const activation of ["existing", "new", "hold"]) test(`desktop composer dictation uses ${activation === "new" ? "the Core-assigned session" : activation === "hold" ? "hold and release in the selected session" : "the selected session"}`, async () => {
   let captureId = "";
   let captureCount = 0;
@@ -15026,6 +15514,8 @@ for (const activation of ["existing", "new", "hold"]) test(`desktop composer dic
     "voice.turn.capture_ready": () => ({ ready: true }),
     "voice.turn.capture_finish": () => ({ finished: true }),
     "voice.turn.transcribe": () => ({ text: "A voice message" }),
+    "sessions.directory": activation === "new"
+      ? () => ({ revision: 1, state: "selected", cwd: chatDirectoryProject.workspace_path }) : directoryFixture(),
     "projects.list": () => ({ projects: [chatDirectoryProject] }),
   });
   const voiceHandlers = { ...handlers,
@@ -15049,14 +15539,16 @@ for (const activation of ["existing", "new", "hold"]) test(`desktop composer dic
   await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
   const request = rpcParams(app, "chat.send")[0];
   expect(request).toMatchObject({ message: "A voice message", voice_input: true, run_only: true,
-    idempotency_key: captureId, project_root: chatDirectoryProject.workspace_path });
+    idempotency_key: captureId });
+  expect(request.initial_directory).toBe(activation === "new" ? chatDirectoryProject.workspace_path : undefined);
+  expect(request.project_root).toBe(undefined);
   expect(request.project_id).toBe(undefined);
   expect(request.session_key).toBe(activation === "new" ? undefined : "s-1");
   await app.waitFor("A voice message");
   expect(app.value("label:Message")).toBe("Keep this draft");
   if (activation === "new") {
     await app.keyboard.press("escape");
-    await app.waitFor("Composer fixture");
+    await app.waitFor(chatDirectoryProject.workspace_path);
   }
   if (activation === "hold") {
     await app.press("label:Stop voice conversation");
@@ -15066,6 +15558,38 @@ for (const activation of ["existing", "new", "hold"]) test(`desktop composer dic
     expect(rpcCalls(app, "voice.turn.capture_finish")).toBe(finishes);
     await app.keyboard.press("escape");
   }
+});
+
+test("desktop composer directory does not send a dictation recorded for an earlier folder", async () => {
+  const transcription = deferredReply<{ text: string }>();
+  let revision = 1;
+  const { handlers } = chatGateway({
+    "panel.capabilities.snapshot": () => ({ ...nebulaSnapshot([]), voice_available: true }),
+    "voice.status": () => ({ enabled: true, state: "Ready" }),
+    "voice.turn.capture": params => ({ capture_id: (params as { capture_id: string }).capture_id, limit_reached: false }),
+    "voice.turn.capture_ready": () => ({ ready: true }),
+    "voice.turn.transcribe": () => transcription.wait(),
+    "sessions.directory": () => ({ revision, state: "selected", cwd: `/work/${revision}` }),
+  });
+  const voiceHandlers = { ...handlers,
+    "aleph.connection": () => ({ ...CONNECTED, voice_binding: "fixture-voice" }),
+    "aleph.voice.availability": () => ({ capture: true, playback: true, capture_transport: "desktop" }),
+  };
+  const app = await openChat(voiceHandlers);
+  await app.waitFor("/work/1");
+  await app.press("label:Voice conversation");
+  const recording = app.press("Record voice message");
+  try {
+    await transcription.started;
+    revision = 2;
+    await app.host.send("aleph.event", { topic: "sessions.directory.changed", data: { session_key: "s-1", revision } });
+    await app.waitFor("/work/2");
+  } finally {
+    transcription.resolve({ text: "Run the checks" });
+    await recording;
+  }
+  await app.waitUntil(() => rpcCalls(app, "chat.send") > 0 || app.shows("Could not send voice turn"));
+  expect(rpcCalls(app, "chat.send")).toBe(0);
 });
 
 test("desktop composer exports and confirms clearing history without losing its draft", async () => {
@@ -15126,8 +15650,391 @@ test("desktop composer opens projects from the single working-directory control"
   expect(rpcParams(app, "projects.get")).toEqual([{ id: project.id }]);
 });
 
+test("desktop composer directory handles quoted paths, inspection and reset without sending a turn", async () => {
+  let current = { revision: 3, state: "default", cwd: "/agent/home" };
+  const { handlers } = chatGateway({
+    "sessions.directory": params => {
+      const { action } = params as { action: string };
+      if (action === "switch") current = { revision: 4, state: "selected", cwd: "/work/中文 A" };
+      if (action === "reset") current = { revision: 5, state: "default", cwd: "/agent/home" };
+      return current;
+    },
+    "commands.list": () => ({ commands: [] }),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", '/cwd "/work/中文 A"');
+  await app.press("Send");
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+  expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({
+    session_key: "s-1", action: "switch", expected_revision: 3, path: "/work/中文 A",
+  });
+  await app.waitFor("/work/中文 A");
+  expect(app.value("label:Message")).toBe("");
+  await app.type("label:Message", "/cwd");
+  await app.keyboard.press("enter");
+  expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({ session_key: "s-1", action: "inspect" });
+  await app.type("label:Message", "/cwd --reset");
+  await app.press("Send");
+  expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({ session_key: "s-1", action: "reset", expected_revision: 4 });
+  await app.waitFor("/agent/home");
+  expect(app.shows("/work/中文 A")).toBe(false);
+  expect(app.shows("Earlier answer")).toBe(true);
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+});
+
+test("desktop composer directory keeps bad commands out of chat and preserves rejected drafts", async () => {
+  const { handlers } = chatGateway({
+    "sessions.directory": (params) => (params as { action: string }).action === "inspect"
+      ? { revision: 6, state: "selected", cwd: "/old" }
+      : new FixtureRefusal("Permission denied", -32008),
+    "commands.list": () => ({ commands: [] }),
+  });
+  const app = await openChat(handlers);
+  for (const text of ["/cwd ../relative", '/cwd "/unclosed', "/cwd /bad\npath", "/cwd $HOME", "/cwd ''"]) {
+    await app.clear("label:Message");
+    await app.type("label:Message", text);
+    await app.press("Send");
+    expect(app.value("label:Message")).toBe(text);
+  }
+  expect(rpcParams(app, "sessions.directory")).toHaveLength(1);
+  await app.clear("label:Message");
+  await app.type("label:Message", "/cwd C:\\Work Folder\\中文");
+  await app.press("Send");
+  expect(rpcParams(app, "sessions.directory").at(-1)?.path).toBe("C:\\Work Folder\\中文");
+  expect(app.value("label:Message")).toBe("/cwd C:\\Work Folder\\中文");
+  expect(app.shows("/old")).toBe(true);
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+});
+
+test("desktop composer directory shows Core corrections and creates only after explicit confirmation", async () => {
+  const path = "/work/new folder";
+  const current = { revision: 7, state: "selected", cwd: "/work/old" };
+  const { handlers } = chatGateway({
+    "sessions.directory": params => {
+      const { action } = params as { action: string };
+      if (action === "inspect") return current;
+      if (action === "create") return { revision: 8, state: "selected", cwd: path };
+      return { ...current, error: "Folder missing", suggestions: ["/work/near", "/b", "/c", "/d", "/e", "/f"], confirmation: "create-7" };
+    },
+  });
+  const app = await openChat(handlers, { width: 390, platform: "web" });
+  await app.type("label:Message", `/cwd ${path}`);
+  await app.press("Send");
+  expect(rpcParams(app, "sessions.directory").map(row => row.action)).toEqual(["inspect", "switch"]);
+  await app.waitFor("Folder missing");
+  expect(app.shows("/work/near")).toBe(true);
+  expect(app.shows("/f")).toBe(false);
+  expect(app.shows("/work/old")).toBe(true);
+  expect(app.value("label:Message")).toBe(`/cwd ${path}`);
+  await app.press("Confirm create folder");
+  expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({
+    session_key: "s-1", action: "create", expected_revision: 7, path, confirmation: "create-7",
+  });
+  await app.waitFor(path);
+  expect(app.value("label:Message")).toBe("");
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+});
+
+test("desktop composer directory applies a suggestion without deleting newer input and discards obsolete confirmations", async () => {
+  const { handlers } = chatGateway({
+    "sessions.directory": params => {
+      const { action, path } = params as { action: string; path?: string };
+      if (action === "inspect") return { revision: 1, state: "default" };
+      if (path === "/work/near") return { revision: 2, state: "selected", cwd: path };
+      return { revision: 1, state: "default", error: "Folder missing", suggestions: ["/work/near"], confirmation: "ticket" };
+    },
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "/cwd /work/new");
+  await app.press("Send");
+  await app.waitFor("Confirm create folder");
+  await app.clear("label:Message");
+  await app.type("label:Message", "A newer draft");
+  await app.press("/work/near");
+  expect(app.shows("Confirm create folder")).toBe(false);
+  expect(app.value("label:Message")).toBe("A newer draft");
+  expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({ session_key: "s-1", action: "switch", path: "/work/near", expected_revision: 1 });
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+});
+
+test("desktop composer directory shows the authoritative selection after a conflict without retrying", async () => {
+  const { handlers } = chatGateway({
+    "sessions.directory": params => (params as { action: string }).action === "inspect"
+      ? { revision: 1, state: "selected", cwd: "/work/old" }
+      : { revision: 2, state: "selected", cwd: "/work/other", error: "conflict" },
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "/cwd /work/new");
+  await app.press("Send");
+  await app.waitFor("The working directory changed. Check the current folder and try again.");
+  expect(app.shows("/work/other")).toBe(true);
+  expect(app.value("label:Message")).toBe("/cwd /work/new");
+  expect(rpcParams(app, "sessions.directory")).toHaveLength(2);
+});
+
+test("desktop composer directory ignores late inspections and refreshes only the selected session", async () => {
+  const held = deferredReply<unknown>();
+  let reads = 0;
+  const { handlers } = chatGateway({
+    "sessions.directory": () => ++reads === 2 ? held.wait() : ({ state: "selected", cwd: `/work/${reads}`, revision: reads }),
+  });
+  const app = await openChat(handlers);
+  const changed = (session_key: string, revision: number) => app.host.send("aleph.event", {
+    topic: "sessions.directory.changed", data: { session_key, revision },
+  });
+  await changed("s-2", 20);
+  await changed("s-1", 1);
+  expect(reads).toBe(1);
+  const late = changed("s-1", 2);
+  try {
+    await held.started;
+    await changed("s-1", 3);
+    await app.waitFor("/work/3");
+    await app.type("label:Message", "Use the latest folder");
+    expect(app.enabled("Send")).toBe(true);
+  } finally {
+    held.resolve({ state: "selected", cwd: "/work/2", revision: 2 });
+    await late;
+  }
+  expect(app.shows("/work/3")).toBe(true);
+  expect(app.shows("/work/2")).toBe(false);
+  const failedRegistration = (revision: number) => app.host.send("aleph.event", {
+    topic: "sessions.directory.changed", data: { session_key: "s-1", revision, recents_failed: true },
+  });
+  const warning = "Folder switched. Could not save it to recent projects.";
+  await failedRegistration(2);
+  expect(app.shows(warning)).toBe(false);
+  await failedRegistration(3);
+  expect(app.shows(warning)).toBe(true);
+  expect(app.shows("/work/3")).toBe(true);
+  expect(reads).toBe(3);
+});
+
+test("desktop composer directory hides the old path and holds the draft until the latest refresh", async () => {
+  const pending = deferredReply<unknown>();
+  let reads = 0;
+  const { handlers } = chatGateway({
+    "sessions.directory": () => ++reads === 1 ? { revision: 1, state: "selected", cwd: "/work/old" } : pending.wait(),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("/work/old");
+  await app.type("label:Message", "Run the checks");
+  const refresh = app.host.send("aleph.event", { topic: "sessions.directory.changed", data: { session_key: "s-1", revision: 2 } });
+  try {
+    await pending.started;
+    await app.keyboard.press("enter");
+    expect(rpcCalls(app, "chat.send")).toBe(0);
+    expect(app.shows("/work/old")).toBe(false);
+    expect(app.shows("Refreshing working directory…")).toBe(true);
+    expect(app.value("label:Message")).toBe("Run the checks");
+  } finally {
+    pending.resolve({ revision: 2, state: "selected", cwd: "/work/new" });
+    await refresh;
+  }
+  await app.waitFor("/work/new");
+  expect(app.shows("Refreshing working directory…")).toBe(false);
+  await app.press("Send");
+  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-1", message: "Run the checks" });
+});
+
+test("desktop composer directory never silently overwrites a newer selection while its inspection is pending", async () => {
+  const held = deferredReply<unknown>();
+  let reads = 0;
+  const { handlers } = chatGateway({
+    "sessions.directory": () => ++reads === 1 ? { revision: 1, state: "selected", cwd: "/work/old" }
+      : reads === 2 ? held.wait() : { revision: 2, state: "selected", cwd: "/work/other" },
+  });
+  const app = await openChat(handlers);
+  const refresh = app.host.send("aleph.event", { topic: "sessions.directory.changed", data: { session_key: "s-1", revision: 2 } });
+  try {
+    await held.started;
+    await app.type("label:Message", "/cwd /work/new");
+    expect(app.enabled("Send")).toBe(false);
+    await app.keyboard.press("enter");
+  } finally {
+    held.resolve({ revision: 2, state: "selected", cwd: "/work/other" });
+    await refresh;
+  }
+  await app.waitFor("/work/other");
+  expect(app.value("label:Message")).toBe("/cwd /work/new");
+  expect(rpcParams(app, "sessions.directory").filter(request => request.action === "switch")).toHaveLength(0);
+});
+
+test("desktop composer directory distinguishes unavailable selections from the agent default and supports reset", async () => {
+  const { handlers } = chatGateway({
+    "sessions.directory": params => (params as { action: string }).action === "reset"
+      ? { state: "default", revision: 5, cwd: "/agent" }
+      : { state: "unavailable", revision: 4, cwd: "/missing" },
+    "projects.list": () => ({ projects: [] }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Directory unavailable. Choose another folder or reset.");
+  await app.press("label:Choose working directory");
+  expect(app.accessibility("label:Agent default directory")?.selected).toBe(false);
+  await app.press("Agent default directory");
+  expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({ session_key: "s-1", action: "reset", expected_revision: 4 });
+  await app.waitFor("/agent");
+  expect(app.shows("/missing")).toBe(false);
+});
+
+test("desktop composer directory reports a failed first inspection and recovers on explicit inspection", async () => {
+  let reads = 0;
+  const { handlers } = chatGateway({
+    "sessions.directory": () => ++reads === 1 ? new FixtureRefusal("Could not load directory")
+      : { state: "selected", revision: 4, cwd: "/restored" },
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Could not load directory");
+  await app.type("label:Message", "/cwd");
+  await app.press("Send");
+  await app.waitFor("/restored");
+  expect(app.shows("Could not load directory")).toBe(false);
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+});
+
+test("desktop composer directory marks access loss and clears paths without resending overrides", async () => {
+  let status = { revision: 1, state: "selected", cwd: "/core/private" };
+  const { handlers } = chatGateway({ "sessions.directory": () => status });
+  const app = await openChat(handlers);
+  await app.waitFor("/core/private");
+  await app.type("label:Message", "Keep this draft");
+  status = { revision: 2, state: "restricted", cwd: "" };
+  await app.host.send("aleph.event", { topic: "sessions.directory.changed", data: { session_key: "s-1", revision: 2 } });
+  await app.waitFor("Directory access restricted");
+  expect(app.shows("/core/private")).toBe(false);
+  expect(app.value("label:Message")).toBe("Keep this draft");
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+});
+
+test("desktop composer directory binds only the first successful send and retains a refused draft", async () => {
+  const path = "/Volumes/Project X";
+  const { handlers } = chatGateway({ "chat.send": () => new FixtureRefusal("Directory unavailable") });
+  const app = await openChat(handlers);
+  await app.press("label:Start new conversation");
+  await app.type("label:Message", `/cwd '${path}'`);
+  await app.press("Send");
+  await app.waitFor(path);
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+  await app.type("label:Message", "Do the work");
+  await app.press("Send");
+  await app.waitFor("Directory unavailable");
+  expect(app.value("label:Message")).toBe("Do the work");
+  expect(rpcParams(app, "chat.send")[0].initial_directory).toBe(path);
+  await app.press("label:Choose working directory");
+  await app.press("Agent default directory");
+  await app.press("Send");
+  expect(rpcParams(app, "chat.send")[1].initial_directory).toBe(undefined);
+});
+
+test("desktop composer directory allows a manual switch during a run without adding it to the queue", async () => {
+  const { handlers } = chatGateway({
+    "sessions.directory": directoryFixture(),
+    "chat.history": () => ({ session_key: "s-1", queue_controls: true, active_run: "observed",
+      messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
+    "chat.send": () => new FixtureRefusal("The run has changed. Try again.", -32004),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "/cwd /work/new");
+  await app.press("label:Queue follow-up");
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+  await app.waitFor("/work/new");
+  await app.type("label:Message", "Keep this draft");
+  await app.press("label:Force insert");
+  expect(rpcParams(app, "chat.send")[0].initial_directory).toBe(undefined);
+  expect(rpcParams(app, "chat.send")[0].project_root).toBe(undefined);
+  expect(app.value("label:Message")).toBe("Keep this draft");
+});
+
+test("desktop composer directory switches a browsed folder without registering a project or clearing text", async () => {
+  const { handlers } = chatGateway({
+    "sessions.directory": directoryFixture(),
+    "projects.list": () => ({ projects: [] }),
+    "fs.allowed_roots": () => ({ roots: [{ label: "Workspace", path: "/work" }] }),
+    "fs.list_dir": () => ({ path: "/work", parent: null, entries: [] }),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Keep this draft");
+  await app.press("label:Choose working directory");
+  await app.press("Use an existing folder");
+  await app.press("Use this folder");
+  expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({
+    session_key: "s-1", action: "switch", path: "/work", expected_revision: 0,
+  });
+  expect(rpcParams(app, "projects.add")).toHaveLength(0);
+  expect(app.value("label:Message")).toBe("Keep this draft");
+  expect(app.shows("Earlier answer")).toBe(true);
+});
+
+test("desktop composer directory keeps the current folder when a new blank name already exists", async () => {
+  const current = { revision: 3, state: "selected", cwd: "/work/current" };
+  const { handlers } = chatGateway({
+    "sessions.directory": params => {
+      const { action, path } = params as { action: string; path?: string };
+      if (action === "check_create") return { ...current, error: "already_exists" };
+      if (action === "switch") return { revision: 4, state: "selected", cwd: path };
+      return current;
+    },
+    "projects.list": () => ({ projects: [] }),
+    "fs.allowed_roots": () => ({ roots: [{ label: "Workspace", path: "/work" }] }),
+    "fs.list_dir": () => ({ path: "/work", parent: null, entries: [] }),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Keep this draft");
+  await app.press("label:Choose working directory");
+  await app.press("New blank");
+  await app.type("label:Folder name", "existing");
+  await app.press("Check folder");
+  expect(rpcParams(app, "sessions.directory").map(row => row.action)).toEqual(["inspect", "check_create"]);
+  await app.waitFor("This name is already in use. Check the path and try again.");
+  expect(app.shows("/work/current")).toBe(true);
+  expect(app.shows("Confirm create folder")).toBe(false);
+  expect(app.value("label:Message")).toBe("Keep this draft");
+});
+
+test("desktop composer directory asks Core to confirm a new folder from the session menu", async () => {
+  const { handlers } = chatGateway({
+    "sessions.directory": params => {
+      const { action, path } = params as { action: string; path?: string };
+      if (action === "check_create") return { revision: 3, state: "default", error: "not_found", confirmation: "grant" };
+      return action === "create" ? { revision: 4, state: "selected", cwd: path } : { revision: 3, state: "default" };
+    },
+    "projects.list": () => ({ projects: [] }),
+    "fs.allowed_roots": () => ({ roots: [{ label: "Workspace", path: "C:\\work" }] }),
+    "fs.list_dir": () => ({ path: "C:\\work", parent: null, entries: [] }),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Keep this draft");
+  await app.press("label:Choose working directory");
+  await app.press("New blank");
+  await app.type("label:Folder name", "New folder");
+  await app.press("Check folder");
+  expect(rpcParams(app, "projects.create_blank")).toHaveLength(0);
+  const target = { session_key: "s-1", path: "C:\\work\\New folder", expected_revision: 3 };
+  expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({ ...target, action: "check_create" });
+  expect(app.shows("Create this folder on the Core host?")).toBe(true);
+  expect(app.shows("Folder not found. Check the path on the Core host.")).toBe(false);
+  await app.press("Confirm create folder");
+  expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({ ...target, action: "create", confirmation: "grant" });
+  expect(app.value("label:Message")).toBe("Keep this draft");
+});
+
+test("desktop composer directory refuses project-room commands without sending them", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", session: { project_id: "fixed" },
+      messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
+  });
+  const app = await openChat(handlers);
+  expect(app.shows("label:Choose working directory")).toBe(false);
+  await app.type("label:Message", "/cwd /unexpected");
+  await app.press("Send");
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+  expect(rpcParams(app, "sessions.directory")).toHaveLength(0);
+  expect(app.value("label:Message")).toBe("/cwd /unexpected");
+});
+
 test("desktop composer restores a working directory only for the conversation that selected it", async () => {
   const { handlers } = chatGateway({
+    "sessions.directory": directoryFixture(),
     "projects.list": () => ({ projects: [chatDirectoryProject, { id: "no-folder", name: "Unbound project", workspace_path: null }] }),
     "sessions.list": () => ({ sessions: [
       { key: "s-1", label: "Release notes", message_count: 1 },
@@ -15143,27 +16050,33 @@ test("desktop composer restores a working directory only for the conversation th
   await app.waitFor("label:Use working directory Composer fixture");
   expect(app.shows("Unbound project")).toBe(false);
   await app.press("label:Use working directory Composer fixture");
-  await app.waitFor("Composer fixture");
+  await app.waitFor(chatDirectoryProject.workspace_path);
   expect(app.shows("Earlier answer")).toBe(true);
   await app.press("label:Open chat Beta notes");
   await app.waitFor("Beta answer");
-  expect(app.shows("Composer fixture")).toBe(false);
+  expect(app.shows(chatDirectoryProject.workspace_path)).toBe(false);
   await app.press("label:Open chat Release notes");
-  await app.waitFor("Composer fixture");
+  await app.waitFor(chatDirectoryProject.workspace_path);
   await app.press("label:Settings");
   await app.press("label:Settings");
-  await app.waitFor("Composer fixture");
+  await app.waitFor(chatDirectoryProject.workspace_path);
   await app.type("label:Message", "Use this directory");
   await app.press("Send");
-  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-1", project_root: chatDirectoryProject.workspace_path });
-  expect(rpcParams(app, "chat.send")[0].project_id).toBe(undefined);
+  const sent = rpcParams(app, "chat.send")[0];
+  expect(sent.session_key).toBe("s-1");
+  expect(sent.project_root).toBe(undefined);
+  expect(sent.initial_directory).toBe(undefined);
+  expect(sent.project_id).toBe(undefined);
+  const before = rpcCalls(app, "sessions.directory");
   await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
   await app.host.send("aleph.connection", CONNECTED);
   await app.waitFor("label:Choose working directory");
-  expect(app.shows("Composer fixture")).toBe(false);
+  if (!app.shows("Earlier answer")) await app.press("label:Open chat Release notes");
+  await app.waitFor(chatDirectoryProject.workspace_path);
+  expect(rpcCalls(app, "sessions.directory") > before).toBe(true);
 });
 
-test("desktop composer registers an existing folder and creates a blank folder without changing the draft", async () => {
+test("desktop composer registers a draft folder and creates a blank folder without changing the draft", async () => {
   const root = "/workspace";
   const existing = { id: "existing", name: "Registered folder", workspace_path: `${root}/existing` };
   const blank = { id: "blank", name: "Blank folder", workspace_path: `${root}/existing/Blank folder` };
@@ -15180,6 +16093,7 @@ test("desktop composer registers an existing folder and creates a blank folder w
     "projects.create_blank": () => ({ project: blank }),
   });
   const app = await openChat(handlers);
+  await app.press("label:Start new conversation");
   await app.type("label:Message", "Keep this working draft");
   await app.press("label:Choose working directory");
   expect(rpcParams(app, "fs.allowed_roots")).toHaveLength(0);
@@ -15190,8 +16104,7 @@ test("desktop composer registers an existing folder and creates a blank folder w
   await app.press("label:Open folder existing");
   await app.waitFor("Parent folder");
   await app.press("Use this folder");
-  await app.waitFor(existing.name);
-  expect(rpcParams(app, "projects.add")).toEqual([{ path: existing.workspace_path }]);
+  await app.waitFor(existing.workspace_path);
 
   await app.press("label:Choose working directory");
   await app.press("New blank");
@@ -15199,17 +16112,17 @@ test("desktop composer registers an existing folder and creates a blank folder w
   await app.press("label:Open folder existing");
   await app.type("label:Folder name", "Blank folder");
   await app.press("Create folder");
-  await app.waitFor(blank.name);
+  await app.waitFor(blank.workspace_path);
   expect(rpcParams(app, "projects.create_blank")).toEqual([{
     parent: existing.workspace_path, name: "Blank folder", require_allowed_root: true,
   }]);
   expect(rpcParams(app, "fs.create_dir")).toHaveLength(0);
   expect(rpcParams(app, "fs.home_dir")).toHaveLength(0);
   expect(app.value("label:Message")).toBe("Keep this working draft");
-  expect(app.shows("Earlier answer")).toBe(true);
+  expect(rpcParams(app, "projects.add")).toEqual([{ path: existing.workspace_path }]);
   await app.press("Send");
   expect(rpcParams(app, "chat.send")[0]).toMatchObject({
-    session_key: "s-1", project_root: blank.workspace_path, message: "Keep this working draft",
+    initial_directory: blank.workspace_path, message: "Keep this working draft",
   });
 });
 
@@ -15224,6 +16137,7 @@ test("desktop composer preserves the selected directory and draft when Core refu
     "projects.create_blank": denial,
   });
   const app = await openChat(handlers);
+  await app.press("label:Start new conversation");
   await app.press("label:Choose working directory");
   await app.press("label:Use working directory Composer fixture");
   await app.type("label:Message", "Retain this draft");
@@ -15246,13 +16160,16 @@ test("desktop composer preserves the selected directory and draft when Core refu
   expect(app.shows(chatDirectoryProject.name)).toBe(true);
   await app.press("label:Choose working directory");
   await app.press("Send");
-  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ project_root: chatDirectoryProject.workspace_path });
+  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ initial_directory: chatDirectoryProject.workspace_path });
 });
 
 test("desktop composer transfers a new conversation's working directory and can reset it after a refusal", async () => {
   const refusal = "Choosing a working directory requires config-tier authorization";
   let sends = 0;
+  const directory = directoryFixture();
+  directory({ session_key: "s-assigned", action: "switch", path: chatDirectoryProject.workspace_path });
   const { handlers } = chatGateway({
+    "sessions.directory": directory,
     "projects.list": () => ({ projects: [chatDirectoryProject] }),
     "chat.history": (params) => ({
       session_key: (params as { session_key: string }).session_key,
@@ -15268,7 +16185,7 @@ test("desktop composer transfers a new conversation's working directory and can 
   await app.press("Send");
   await app.waitFor("Stop");
   await app.host.send("aleph.event", { topic: "stream.run_complete", data: { type: "run_complete", run_id: "r-1" } });
-  await app.waitFor("Composer fixture");
+  await app.waitFor(chatDirectoryProject.workspace_path);
   await app.type("label:Message", "Retain this draft when refused");
   await app.press("Send");
   await app.waitFor(refusal);
@@ -15277,8 +16194,9 @@ test("desktop composer transfers a new conversation's working directory and can 
   await app.press("label:Choose working directory");
   await app.press("Agent default directory");
   await app.press("Send");
-  expect(rpcParams(app, "chat.send").map(({ session_key, project_root }) => [session_key, project_root])).toEqual([
-    [undefined, chatDirectoryProject.workspace_path], ["s-assigned", chatDirectoryProject.workspace_path], ["s-assigned", undefined],
+  expect(rpcParams(app, "sessions.directory").at(-1)).toEqual({ session_key: "s-assigned", action: "reset", expected_revision: 1 });
+  expect(rpcParams(app, "chat.send").map(({ session_key, initial_directory, project_root }) => [session_key, initial_directory, project_root])).toEqual([
+    [undefined, chatDirectoryProject.workspace_path, undefined], ["s-assigned", undefined, undefined], ["s-assigned", undefined, undefined],
   ]);
 });
 

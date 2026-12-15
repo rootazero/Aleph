@@ -1,6 +1,7 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { type ChatWorkingDirectory, type PanelSdk, RpcError } from "../../shell/sdk";
+import { type PanelSdk, RpcError } from "../../shell/sdk";
 import { PanelAction, PanelInput, PanelStatus } from "../../ui";
+import type { DirectoryChoice } from "./directory";
 import { ComposerChoice } from "./ComposerPopover";
 
 type Root = { label: string; path: string };
@@ -16,7 +17,8 @@ export function ComposerDirectoryBrowser(props: {
   mode: "existing" | "new";
   disabled: boolean;
   back: () => void;
-  select: (directory: ChatWorkingDirectory) => void;
+  draft: boolean;
+  select: (choice: DirectoryChoice) => void;
 }) {
   const label = (zh: string, en: string) => props.chinese ? zh : en;
   const roots = signal<Root[] | null>(null);
@@ -75,6 +77,15 @@ export function ComposerDirectoryBrowser(props: {
     const folderName = name().trim();
     const create = props.mode === "new";
     if (disabled() || !path || (create && !folderName)) return;
+    if (!props.draft) {
+      if (!create) return props.select({ action: "switch", path });
+      if (/[/\\\x00-\x1f\x7f-\x9f]/.test(folderName) || folderName === "." || folderName === "..") {
+        error.set(label("请输入单个目录名。", "Enter a single folder name."));
+        return;
+      }
+      const separator = path.startsWith("/") || path.includes("/") ? "/" : "\\";
+      return props.select({ action: "check_create", path: `${path.endsWith(separator) ? path : path + separator}${folderName}` });
+    }
     void run(async () => {
       const result = (create
         ? await props.sdk.invoke("projects.create_blank", { parent: path, name: folderName, require_allowed_root: true })
@@ -84,7 +95,7 @@ export function ComposerDirectoryBrowser(props: {
       if (!active()) return;
       const project = result?.project;
       if (!project?.id || !project.name || !project.workspace_path) throw new Error("Invalid registered project");
-      props.select({ projectId: project.id, name: project.name, path: project.workspace_path });
+      props.select({ action: "switch", path: project.workspace_path });
     }, create
       ? label("无法创建目录。请确认名称有效且未被使用。", "Could not create the folder. Check that the name is valid and unused.")
       : label("无法登记目录。", "Could not register the folder."));
@@ -140,7 +151,8 @@ export function ComposerDirectoryBrowser(props: {
           disabled={disabled()} value={name()} onChange={({ value }) => name.set(value)} />
       </If>
       <PanelAction tone="primary" class="self-start" disabled={disabled() || (props.mode === "new" && !name().trim())} onPress={confirm}
-        label={props.mode === "new" ? label("创建目录", "Create folder") : label("使用此目录", "Use this folder")} />
+        label={props.mode !== "new" ? label("使用此目录", "Use this folder")
+          : props.draft ? label("创建目录", "Create folder") : label("检查目录", "Check folder")} />
     </View>}</If>
     <If when={busy()}><PanelStatus message={label("处理中…", "Working…")} /></If>
     <If when={error()}><PanelStatus error message={error()} /></If>

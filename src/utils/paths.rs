@@ -619,6 +619,57 @@ pub fn find_git_root(start: &std::path::Path) -> Option<PathBuf> {
     }
 }
 
+/// Authorized project directories, ordered from the run's root to its CWD.
+/// The caller supplies the root chosen at admission. Never widen it by
+/// rediscovering Git metadata during a run.
+#[must_use]
+pub(crate) fn project_layers(root: &Path, cwd: &Path) -> Vec<PathBuf> {
+    let (Ok(root), Ok(cwd)) = (root.canonicalize(), cwd.canonicalize()) else {
+        return Vec::new();
+    };
+    if !cwd.is_dir() || !cwd.starts_with(&root) {
+        return Vec::new();
+    }
+    let mut layers: Vec<_> = cwd
+        .ancestors()
+        .take_while(|dir| *dir != root)
+        .map(Path::to_owned)
+        .collect();
+    layers.push(root);
+    layers.reverse();
+    layers
+}
+
+/// Compatibility callers have only the workspace. Prefer the matching run
+/// snapshot when available and never infer a parent outside a repository.
+pub(crate) fn project_resource_root(workspace: &Path) -> PathBuf {
+    if let Some(run) = crate::projects::current_directory() {
+        if run.selection.cwd == workspace {
+            return run.selection.project_root;
+        }
+    }
+    find_git_root(workspace).unwrap_or_else(|| workspace.to_path_buf())
+}
+
+pub(crate) const PROJECT_RESOURCE_DIRS: &[&str] =
+    &[".aleph", ".agents", ".agent", ".claude", ".Claude"];
+
+/// Permit equivalent aliases such as `.agents/skills -> .claude/skills`
+/// at this level, but never use a linked sibling as a project resource.
+pub(crate) fn resolve_project_resource_dir(layer: &Path, dir: &Path) -> Option<PathBuf> {
+    let resolved = dir.canonicalize().ok()?;
+    let parent = resolved.parent()?;
+    let within_layer = if dir.ends_with("plugins.local") {
+        parent == layer.join(".aleph")
+    } else {
+        PROJECT_RESOURCE_DIRS
+            .iter()
+            .any(|name| parent == layer.join(name))
+    };
+    (within_layer && resolved.file_name() == dir.file_name() && resolved.is_dir())
+        .then_some(resolved)
+}
+
 /// Get all skills directories in priority order
 ///
 /// Implements multi-location skill discovery following `OpenCode`'s pattern,
@@ -658,26 +709,18 @@ pub(crate) fn collect_project_skills_dirs(
     stop_at: Option<&std::path::Path>,
 ) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    let mut current = start_dir.to_path_buf();
-    loop {
-        // Per level, in first-occurrence-win order: native .aleph, then the
-        // shared convention's canonical .agents, then the .claude compat
-        // copy (usually a symlink or duplicate of the .agents one).
-        for flavor in [".aleph", ".agents", ".claude"] {
+    for current in project_layers(stop_at.unwrap_or(start_dir), start_dir)
+        .into_iter()
+        .rev()
+    {
+        for flavor in PROJECT_RESOURCE_DIRS {
             let skills = current.join(flavor).join("skills");
-            if skills.is_dir() && !contains_equivalent(&dirs, &skills) {
+            if resolve_project_resource_dir(&current, &skills).is_some()
+                && !contains_equivalent(&dirs, &skills)
+            {
                 info!(path = %skills.display(), "Found project-level {flavor}/skills");
                 dirs.push(skills);
             }
-        }
-
-        // Stop at git root or if we've reached filesystem root
-        if stop_at.is_some_and(|stop| current == stop) {
-            break;
-        }
-
-        if !current.pop() {
-            break;
         }
     }
     dirs
@@ -1099,11 +1142,9 @@ pub fn get_all_skills_dirs(project_dir: Option<&std::path::Path>) -> Result<Vec<
         "get_all_skills_dirs: Starting discovery"
     );
 
-    let git_root = find_git_root(&start_dir);
-    let stop_at = git_root.as_deref();
-
-    // 1. Project level: traverse up from start to git root
-    dirs.extend(collect_project_skills_dirs(&start_dir, stop_at));
+    // 1. Project level: nearest authorized layer first.
+    let root = project_resource_root(&start_dir);
+    dirs.extend(collect_project_skills_dirs(&start_dir, Some(&root)));
 
     // 2. User level: global directories
     user_skills_dirs(&mut dirs)?;
@@ -1389,11 +1430,6 @@ mod tests {
              created here and the one baked into the plist both have to be the \
              one that daemon will actually resolve. The other `.aleph` matches \
              are the `ai.aleph.server` service label, not a path",
-        ),
-        (
-            "src/thinker/project_instructions.rs",
-            "home_dir is the upward-walk boundary (real home); its `.aleph/…` \
-             strings are *project*-relative directory names, not home-rooted",
         ),
     ];
 
@@ -2135,7 +2171,7 @@ mod tests {
     #[test]
     fn test_get_all_skills_dirs() {
         let temp_dir = TempDir::new().unwrap();
-        let project = temp_dir.path().join("project");
+        let project = temp_dir.path().canonicalize().unwrap().join("project");
         std::fs::create_dir_all(&project).unwrap();
 
         // Create .git
@@ -2257,6 +2293,60 @@ mod tests {
         assert!(pos(&global_agents) < pos(&global_claude));
     }
 
+    #[test]
+    fn directory_layers_order_and_non_git_root() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let child = root.join("child");
+        std::fs::create_dir(&child).unwrap();
+        assert_eq!(project_layers(&root, &child), [root.clone(), child.clone()]);
+        assert_eq!(project_layers(&child, &child), [child.clone()]);
+        assert!(project_layers(&child, &root).is_empty());
+    }
+
+    #[test]
+    fn directory_layers_skills_obey_boundary_and_nearest_first() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let child = root.join("child");
+        let parent_skill = root.join(".aleph/skills");
+        let nearby = child.join(".agent/skills");
+        let compat = child.join(".Claude/skills");
+        for dir in [&parent_skill, &nearby, &compat] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        // On case-insensitive volumes both spellings resolve to the same
+        // directory. Discovery keeps the first matching spelling only.
+        let lowercase = child.join(".claude/skills");
+        let compat = if lowercase.is_dir() {
+            lowercase
+        } else {
+            compat
+        };
+        assert_eq!(
+            collect_project_skills_dirs(&child, None),
+            [nearby.clone(), compat.clone()]
+        );
+        assert_eq!(
+            collect_project_skills_dirs(&child, Some(&root)),
+            [nearby, compat, parent_skill]
+        );
+        assert!(collect_project_skills_dirs(&child, Some(&root.join("other"))).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_layers_ignore_skill_links_to_siblings() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let child = root.join("child");
+        let sibling = root.join("other");
+        std::fs::create_dir_all(child.join(".aleph")).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        std::os::unix::fs::symlink(sibling, child.join(".aleph/skills")).unwrap();
+        assert!(collect_project_skills_dirs(&child, Some(root)).is_empty());
+    }
+
     /// The user's canonical dedup scenario at project level: `.agents/skills`
     /// is a symlink to the real `.claude/skills` (or vice versa). Canonical
     /// identity must keep the physical directory in the list exactly once.
@@ -2360,7 +2450,7 @@ mod tests {
     #[test]
     fn test_get_all_skills_dirs_subdir() {
         let temp_dir = TempDir::new().unwrap();
-        let project = temp_dir.path().join("project");
+        let project = temp_dir.path().canonicalize().unwrap().join("project");
         let subdir = project.join("src").join("lib");
         std::fs::create_dir_all(&subdir).unwrap();
 
@@ -2476,7 +2566,7 @@ mod tests {
         use crate::extension::visibility::ScopeKey;
         let _home = IsolatedAlephHome::new();
         let temp_dir = TempDir::new().unwrap();
-        let project = temp_dir.path().join("project");
+        let project = temp_dir.path().canonicalize().unwrap().join("project");
         std::fs::create_dir_all(&project).unwrap();
         std::fs::create_dir(project.join(".git")).unwrap();
         let aleph_skills = project.join(".aleph").join("skills");

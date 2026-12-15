@@ -917,8 +917,9 @@ impl ScopedToolService {
                 if resolved.is_some_and(|tool| !tool.admits_canonical_entry(&entry)) {
                     return Err(ToolError::PermissionDenied {
                         name: name.into(),
-                        reason: "plugin Tool generation changed; rebuild the request projection"
-                            .into(),
+                        reason:
+                            "tool contract or generation changed; rebuild the request projection"
+                                .into(),
                     });
                 }
                 if let Some(visible) = &self.visible_mcp_servers {
@@ -1557,6 +1558,18 @@ impl ScopedToolService {
         let Some(rule) = self.confirmation_rule_for_descriptor(name, input, descriptor) else {
             return Ok(false);
         };
+        // The built-in switch asks once for the resolved target at commit.
+        // A generic prompt here would show the unresolved path and allow grants.
+        if crate::tools::directory_transition::is_switch(name, input)
+            && descriptor
+                .is_some_and(|d| matches!(d.source, crate::tools::service::ToolSource::Builtin))
+            && crate::approval::current_call_identity()
+                .as_ref()
+                .and_then(crate::tools::directory_transition::for_call)
+                .is_some()
+        {
+            return Ok(false);
+        }
         match &self.approval_requester {
             Some(requester) => {
                 // Which decision tiers this card may offer is derived HERE,
@@ -2030,7 +2043,8 @@ impl ScopedToolService {
                         ExecWorkspace::UnverifiedDirectory(_) | ExecWorkspace::OwnedWorktree(_),
                     ) => WorkspaceEvidence::Unverified,
                     _ => WorkspaceEvidence::capture(project_root.as_deref()),
-                };
+                }
+                .with_session_directory(crate::projects::current_binding().as_ref());
                 journal.with_replay_attestation(
                     crate::session::tool_execution::ReplayAttestation::V2 {
                         fingerprint,

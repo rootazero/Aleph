@@ -23,7 +23,7 @@ jobs:
           python3 -B "$run/release_summary.py" --samples "$run/release-57665ff4b4.json" \
             --check-report docs/superpowers/runs/2026-12-15-shell-local-auth.md
       - run: python3 scripts/test_agent_text_ablation.py
-      - run: python3 -m unittest discover -s scripts -p 'test_measure_resource_discovery*.py'
+      - run: python3 -m unittest discover -s scripts -p 'test_measure_*.py'
       - run: python3 qa/test_zahir_provider_dual.py
       - run: python3 scripts/capability_wiring_audit.py
       - name: Check Harness inventory, line budget and dependencies

@@ -8,7 +8,7 @@
 use crate::extension::effects::async_disposer;
 use crate::sync_primitives::Arc;
 
-use crate::mcp::{manager::McpBinding, McpTool};
+use crate::mcp::{manager::McpToolCatalog, McpTool};
 use crate::tool_metadata::ToolCatalog;
 use crate::tools::descriptor::ToolCapabilityDescriptor;
 use crate::tools::handlers::mcp::McpHandler;
@@ -75,12 +75,14 @@ fn unusable_tool_schema_reason(schema: &Value) -> Option<&'static str> {
 pub(crate) async fn register_mcp_binding_tools(
     registry: &ToolHandlerRegistry,
     tool_catalog: Option<&Arc<ToolCatalog>>,
-    binding: McpBinding,
+    binding: impl Into<McpToolCatalog>,
     server_id: &str,
     tools: &[McpTool],
     timeout_seconds: Option<u64>,
     scope: &mut ToolRegistrationScope,
 ) -> Vec<String> {
+    let catalog = binding.into();
+    let binding = &catalog.binding;
     let mut registered = Vec::with_capacity(tools.len());
     // Catalog identities and registry generations created by this call. The
     // disposer compares generations before removing each projection.
@@ -107,7 +109,7 @@ pub(crate) async fn register_mcp_binding_tools(
             continue;
         }
         let mcp_handler = McpHandler::from_binding(
-            binding.clone(),
+            catalog.clone(),
             server_id.to_string(),
             tool.name.clone(),
             tool.description.clone(),

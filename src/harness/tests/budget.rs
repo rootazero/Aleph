@@ -807,7 +807,8 @@ const BUDGETED: [&str; 15] = [
 /// With prompt measurement reused across Think phases, the combined surface is 5077 lines.
 /// 2026-12-11 — Include the local and companion control adapters. Move inline
 /// tests to `tests/` so the line and backend checks read complete source files.
-const CEILING: usize = 5784;
+/// 2026-12-14 — Think shares tool schema accounting with the context budget.
+const CEILING: usize = 5766;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

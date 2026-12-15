@@ -385,6 +385,13 @@ impl PluginsConfig {
         }
     }
 
+    /// Opening a checkout is not an installation. Only a vouch made for
+    /// this exact package can authorize a newly discovered project plugin.
+    pub(super) fn directory_approved(&self, instance: &PluginInstanceKey) -> bool {
+        matches!(instance.scope, ScopeKey::Project(_))
+            && self.entry(instance).and_then(|entry| entry.trusted) == Some(true)
+    }
+
     pub(super) fn set_native_approval(
         &mut self,
         instance: &PluginInstanceKey,
@@ -616,6 +623,23 @@ pub async fn forget_plugin_sidecars(plugin_id: &str) {
 mod tests {
     use super::*;
     use crate::extension::types::PluginOrigin;
+
+    #[test]
+    fn directory_layers_require_explicit_instance_trust_even_when_legacy_policy_is_permissive() {
+        let package =
+            |root: &str| PluginInstanceKey::new(ScopeKey::Project(root.into()), "shared".into());
+        let outer = package("/outer");
+        let inner = package("/outer/inner");
+        let mut config = PluginsConfig::default();
+        config.set_trusted("shared", true);
+        config.set_enabled_for(&inner, true);
+        assert!(!config.directory_approved(&inner));
+        config.set_trusted_for(&outer, true);
+        assert!(config.directory_approved(&outer));
+        assert!(!config.directory_approved(&inner));
+        config.set_trusted_for(&outer, false);
+        assert!(!config.directory_approved(&outer));
+    }
 
     #[test]
     fn scoped_policy_preserves_legacy_denial_without_inheriting_allowance_or_settings() {

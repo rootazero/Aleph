@@ -1,0 +1,227 @@
+diff --git a/src/context/budget/mod.rs b/src/context/budget/mod.rs
+index deb6d5af9f..cea74412cc 100644
+--- a/src/context/budget/mod.rs
++++ b/src/context/budget/mod.rs
+@@ -342,6 +342,7 @@ pub struct ContextBudget {
+     /// told it ([`Self::publish_message_tokens_as`]). Each measured prompt's
+     /// message split is then recorded on that turn's prompt-size record.
+     breakdown_turn: Option<(String, u64)>,
++    pub(crate) schema_charge: Option<pressure::SchemaCharge>,
+     #[cfg(test)]
+     measurement_count: std::sync::atomic::AtomicUsize,
+ }
+@@ -392,6 +393,7 @@ impl ContextBudget {
+             reasoning_replay: ReasoningReplay::default(),
+             server_clears_tool_results: false,
+             breakdown_turn: None,
++            schema_charge: None,
+             #[cfg(test)]
+             measurement_count: std::sync::atomic::AtomicUsize::new(0),
+         }
+diff --git a/src/context/budget/pressure.rs b/src/context/budget/pressure.rs
+index 538dbf614c..fba665abdc 100644
+--- a/src/context/budget/pressure.rs
++++ b/src/context/budget/pressure.rs
+@@ -253,19 +253,65 @@ pub fn estimate_tokens_aware(content: &str, prose_ratio: f64) -> usize {
+     ((chars as f64) / ratio).ceil() as usize
+ }
+
++use crate::sync_primitives::{Arc, Weak};
++use crate::tool_metadata::ToolDefinition;
++
++fn field_tokens(t: &ToolDefinition, params: &str, ratio: f64) -> usize {
++    estimate_tokens_aware(&t.name, ratio)
++        + estimate_tokens_aware(&t.description, ratio)
++        + estimate_tokens_aware(params, ratio)
++}
++
+ /// Charge each exposed field separately, including JSON escaping and per-field rounding.
+ #[must_use]
+-pub fn tool_schema_tokens(tools: &[crate::tool_metadata::ToolDefinition], ratio: f64) -> usize {
++pub fn tool_schema_tokens(tools: &[ToolDefinition], ratio: f64) -> usize {
+     tools
+         .iter()
+-        .map(|t| {
+-            estimate_tokens_aware(&t.name, ratio)
+-                + estimate_tokens_aware(&t.description, ratio)
+-                + estimate_tokens_aware(&t.parameters.to_string(), ratio)
+-        })
++        .map(|t| field_tokens(t, &t.parameters.to_string(), ratio))
+         .sum()
+ }
+
++/// One turn's numeric estimate. Never keep a scoped tool surface alive.
++#[derive(Debug)]
++pub(crate) struct SchemaCharge {
++    view: Weak<[ToolDefinition]>,
++    ratio: f64,
++    tokens: usize,
++}
++
++impl SchemaCharge {
++    pub(crate) fn measure(
++        view: &Arc<[ToolDefinition]>,
++        ratio: Option<f64>,
++    ) -> (Vec<(String, u64, u64)>, Option<Self>) {
++        let mut charge = ratio.map(|ratio| Self {
++            view: Arc::downgrade(view),
++            ratio,
++            tokens: 0,
++        });
++        let sizes = view
++            .iter()
++            .map(|tool| {
++                let params = tool.parameters.to_string();
++                if let Some(c) = &mut charge {
++                    c.tokens += field_tokens(tool, &params, c.ratio);
++                }
++                (
++                    tool.name.clone(),
++                    params.len() as u64,
++                    tool.description.len() as u64,
++                )
++            })
++            .collect();
++        (sizes, charge)
++    }
++
++    pub(crate) fn for_view(&self, view: &Arc<[ToolDefinition]>, ratio: f64) -> Option<usize> {
++        (self.ratio.to_bits() == ratio.to_bits() && Arc::ptr_eq(&self.view.upgrade()?, view))
++            .then_some(self.tokens)
++    }
++}
++
+ /// Estimated provider-side token cost of a single inline image block.
+ ///
+ /// Matches Anthropic's tile-based image pricing and the Hermes constant. This
+@@ -455,6 +501,40 @@ mod tests {
+     use super::*;
+     use crate::providers::message::ContentBlock;
+
++    #[test]
++    fn schema_charge_requires_the_same_live_view_and_ratio() {
++        use crate::tool_metadata::{ToolCategory, ToolDefinition};
++        let tool = ToolDefinition::new(
++            "a",
++            "读 file.rs",
++            serde_json::json!({"key":"\"\n路径\\"}),
++            ToolCategory::Builtin,
++        );
++        let view: Arc<[_]> = vec![tool.clone()].into();
++        let (sizes, charge) = SchemaCharge::measure(&view, Some(1.3));
++        let charge = charge.unwrap();
++        assert_eq!(
++            sizes,
++            vec![(
++                tool.name.clone(),
++                tool.parameters.to_string().len() as u64,
++                tool.description.len() as u64
++            )]
++        );
++        assert_eq!(
++            charge.for_view(&view.clone(), 1.3),
++            Some(tool_schema_tokens(&view, 1.3))
++        );
++        assert_eq!(charge.for_view(&view, 1.4), None);
++        let other: Arc<[_]> = vec![tool].into();
++        assert_eq!(charge.for_view(&other, 1.3), None);
++        let weak = Arc::downgrade(&view);
++        drop(view);
++        assert!(weak.upgrade().is_none());
++        assert_eq!(charge.for_view(&other, 1.3), None);
++        assert!(SchemaCharge::measure(&other, None).1.is_none());
++    }
++
+     #[test]
+     fn detect_ratio_pure_english() {
+         let ratio = detect_content_ratio("Hello world, this is a test message.");
+diff --git a/src/harness/agent/think.rs b/src/harness/agent/think.rs
+index c35c77e0aa..c7aa88bcd5 100644
+--- a/src/harness/agent/think.rs
++++ b/src/harness/agent/think.rs
+@@ -651,8 +651,13 @@ impl AgentHarness {
+         let metadata_tools = self.deps.tools.metadata_schema();
+         let system_prompt = self.deps.system_prompt.as_deref().unwrap_or("");
+         let budget_tool_tokens = if let Some(budget) = self.deps.context_budget.as_ref() {
+-            let ratio = budget.lock().await.token_estimate_ratio();
+-            tool_schema_tokens(&metadata_tools, ratio)
++            let mut guard = budget.lock().await;
++            let ratio = guard.token_estimate_ratio();
++            let charge = guard.schema_charge.take();
++            drop(guard);
++            charge
++                .and_then(|c| c.for_view(&metadata_tools, ratio))
++                .unwrap_or_else(|| tool_schema_tokens(&metadata_tools, ratio))
+         } else {
+             0
+         };
+diff --git a/src/orchestrator/harness_bridge/runner_impl.rs b/src/orchestrator/harness_bridge/runner_impl.rs
+index 90cb291e27..aab549ea4e 100644
+--- a/src/orchestrator/harness_bridge/runner_impl.rs
++++ b/src/orchestrator/harness_bridge/runner_impl.rs
+@@ -355,22 +355,22 @@ impl HarnessRunner for AgentHarnessRunner {
+         // one producer, read twice, not a second derivation. (The assembly
+         // itself happens inside `src/harness/`, which R10 locks; asking the
+         // service here is how the bridge observes it without reaching in.)
+-        // The trait contract says implementations cache and return an `Arc`
+-        // for O(1) per-turn cloning, so the extra call is a clone.
++        // Reuse only the byte pass over this exact immutable view. The harness
++        // still requests live metadata, including services that bypass caching.
+         let session_key_str = session_id.to_key_string();
++        let budget_config = self
++            .context_budget_config
++            .as_ref()
++            .map(|cfg| refined_context_budget.as_ref().unwrap_or(cfg));
++        let mut schema_charge = None;
+         if let Some(reg) = crate::thinker::prompt_size_registry::global_prompt_size_registry() {
+-            let tool_sizes = tools
+-                .metadata_schema()
+-                .iter()
+-                .map(|t| {
+-                    (
+-                        t.name.clone(),
+-                        serde_json::to_string(&t.parameters).map_or(0, |s| s.len() as u64),
+-                        t.description.len() as u64,
+-                    )
+-                })
+-                .collect();
+-            reg.record_turn(&session_key_str, prompt_layout, tool_sizes);
++            let ratio = budget_config.map(|cfg| cfg.token_estimate_ratio);
++            let (sizes, charge) = crate::context::budget::pressure::SchemaCharge::measure(
++                &tools.metadata_schema(),
++                ratio,
++            );
++            reg.record_turn(&session_key_str, prompt_layout, sizes);
++            schema_charge = charge;
+         }
+         // Wire the platform-specific power capability so the harness can
+         // inhibit idle sleep for the duration of each Think→Act turn.
+@@ -382,24 +382,12 @@ impl HarnessRunner for AgentHarnessRunner {
+         // sessions. The compactor reuses this run's SIDE-CHANNEL provider for
+         // summarization (deterministic-truncation fallback on provider error) —
+         // `side_channel_llm`, not `llm`: see its construction above.
+-        let (context_budget, context_compactor, context_fabric) = match self
+-            .context_budget_config
+-            .as_ref()
+-        {
++        let (context_budget, context_compactor, context_fabric) = match budget_config {
+             Some(cfg) => {
+-                // Per-run serving-model refinement (§2.2): the startup config
+-                // is sized for the chain-MINIMUM window (failover-safe floor),
+-                // but this run's serving model (`gauge_model`, folding the
+-                // session select_model pick / brain pin)
+-                // may be a model that derivation never saw. Re-key budget,
+-                // per-model thresholds, and fresh-tail onto it — min-floored
+-                // by the chain-minimum, so refinement can only compact
+-                // earlier, never later. `refined` owns the per-run config;
+-                // everything below (budget, compactor tail, preflight
+-                // preventive band) reads the same refined value, keeping the
+-                // three consumers consistent by construction.
+-                let cfg = refined_context_budget.as_ref().unwrap_or(cfg);
++                // Use the serving-model refinement for schema costs, pressure,
++                // compactor tail and preflight thresholds together.
+                 let mut budget_inner = ContextBudget::new(cfg);
++                budget_inner.schema_charge = schema_charge;
+                 // Count reasoning as this run's provider will send it.
+                 budget_inner.set_reasoning_replay(llm.reasoning_replay(None));
+                 budget_inner.set_server_clears_tool_results(llm.clears_tool_results_server_side());

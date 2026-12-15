@@ -544,8 +544,17 @@ impl AgentHarnessRunner {
                 // looking for `CLAUDE.md` / `AGENTS.md` with blocking `std::fs`
                 // calls — blocking pool, for the same reason as above.
                 let ws = ws.to_path_buf();
+                let directory =
+                    crate::projects::current_directory().filter(|run| run.selection.cwd == ws);
                 match tokio::task::spawn_blocking(move || {
-                    crate::thinker::project_instructions::load_project_instructions(&ws)
+                    use crate::thinker::project_instructions;
+                    match directory {
+                        Some(run) => project_instructions::load_directory_instructions(
+                            &run.selection.project_root,
+                            &ws,
+                        ),
+                        None => project_instructions::load_project_instructions(&ws),
+                    }
                 })
                 .await
                 {

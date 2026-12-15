@@ -602,6 +602,43 @@ pub struct SessionPatch {
     pub metadata: Option<Value>,
 }
 
+impl SessionPatch {
+    /// Identity fields share the flattened JSON object with custom fields.
+    /// Duplicating one would make the entire identity (including the binding) unreadable.
+    pub(crate) fn touches_identity_or_directory(&self) -> bool {
+        self.metadata
+            .as_ref()
+            .and_then(Value::as_object)
+            .is_some_and(|metadata| {
+                [
+                    "role",
+                    "identity_id",
+                    "source_channel",
+                    "scope",
+                    "project_root",
+                    crate::projects::DIRECTORY_KEY,
+                ]
+                .iter()
+                .any(|key| metadata.contains_key(*key))
+            })
+    }
+
+    pub(crate) fn touches_model_pin(&self) -> bool {
+        self.metadata
+            .as_ref()
+            .and_then(Value::as_object)
+            .is_some_and(|metadata| {
+                [
+                    crate::providers::session_model_handle::MODEL_PIN_SESSION_KEY,
+                    crate::providers::session_model_handle::MODEL_PIN_PROVIDER_SESSION_KEY,
+                    crate::providers::session_model_handle::MODEL_PIN_GENERATION_SESSION_KEY,
+                ]
+                .iter()
+                .any(|key| metadata.contains_key(*key))
+            })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionPreview {
     #[serde(skip_serializing_if = "Option::is_none")]

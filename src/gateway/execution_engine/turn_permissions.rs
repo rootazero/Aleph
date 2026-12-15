@@ -458,11 +458,8 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             }
             None => Default::default(),
         };
-        let requested = request
-            .metadata
-            .get(crate::config::types::policies::EXEC_TIER_SESSION_KEY)
-            .map(String::as_str)
-            .and_then(ExecTier::from_id);
+        use crate::config::types::policies::EXEC_TIER_SESSION_KEY;
+
         // Read the tier and capture its mutation source together. Never attach
         // a newer session to an older turn after permission resolution.
         let captured = match (
@@ -476,17 +473,35 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             }
             _ => None,
         };
-        let (stored, channel_session) = match captured {
-            Some((meta, session)) if meta.agent_id == agent.id() => match stored_exec_tier(&meta) {
-                Ok(tier) => (tier, Some(session)),
-                Err(_) => (None, None),
-            },
-            _ => (self.session_exec_tier(&request.session_key).await, None),
+        let (requested, stored, channel_session) = match captured {
+            Some((meta, session)) if meta.agent_id == agent.id() => {
+                let (stored, session) = match stored_exec_tier(&meta) {
+                    Ok(tier) => (tier, Some(session)),
+                    Err(_) => (None, None),
+                };
+                let (requested, stored) = self
+                    .session_preference_from_snapshot(
+                        request,
+                        EXEC_TIER_SESSION_KEY,
+                        stored,
+                        ExecTier::from_id,
+                        ExecTier::id,
+                    )
+                    .await;
+                (requested, stored, session)
+            }
+            _ => {
+                let (requested, stored) = self
+                    .session_preference(
+                        request,
+                        EXEC_TIER_SESSION_KEY,
+                        ExecTier::from_id,
+                        ExecTier::id,
+                    )
+                    .await;
+                (requested, stored, None)
+            }
         };
-        if let Some(t) = super::knob_to_stamp(requested, stored, request.is_resume()) {
-            self.persist_session_exec_tier(&request.session_key, t)
-                .await;
-        }
         let resume_ceiling = request
             .metadata
             .get(super::RESUME_TIER_CEILING_KEY)
@@ -631,64 +646,30 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             side_question,
         }
     }
-
-    /// Per-session execution tier, carried in the session's identity metadata
-    /// under `custom["exec_tier"]` (same carrier as `custom["project_root"]`,
-    /// written through the existing `sessions.patch` RPC).
-    ///
-    /// A malformed or unknown value is ignored — the turn falls back to the
-    /// global tier rather than failing.
-    async fn session_exec_tier(
-        &self,
-        session_key: &crate::gateway::router::SessionKey,
-    ) -> Option<ExecTier> {
-        let store = self.session_manager.as_ref()?;
-        let meta = match store.get_metadata(session_key).await {
-            Ok(meta) => meta?,
-            Err(e) => {
-                warn!(error = %e, "Failed to read session metadata — session exec tier skipped");
-                return None;
-            }
-        };
-        match stored_exec_tier(&meta) {
-            Ok(tier) => tier,
-            Err(raw) => {
-                if let Some(value) = raw.as_str() {
-                    warn!(%value, "Unknown session exec_tier — falling back to the global tier");
-                }
-                None
-            }
-        }
-    }
-
-    /// Stamp a request-carried tier onto the session, so the choice outlives
-    /// the turn that carried it (later turns send nothing; a page reload reads
-    /// the session back). Best-effort: a store failure must not fail the run —
-    /// the tier for THIS turn is already resolved and enforced either way.
-    async fn persist_session_exec_tier(
-        &self,
-        session_key: &crate::gateway::router::SessionKey,
-        tier: ExecTier,
-    ) {
-        use crate::config::types::policies::EXEC_TIER_SESSION_KEY;
-        use crate::gateway::session_store::types::SessionPatch;
-
-        let Some(store) = self.session_manager.as_ref() else {
-            return;
-        };
-        let patch = SessionPatch {
-            metadata: Some(serde_json::json!({ EXEC_TIER_SESSION_KEY: tier.id() })),
-            ..Default::default()
-        };
-        if let Err(e) = store.patch_session(session_key, &patch).await {
-            warn!(error = %e, tier = tier.id(), "Failed to persist session exec tier");
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{plan_restore_tier, resolve_exec_tier, resolve_exec_tier_with_ceiling};
+
+    #[test]
+    fn malformed_authority_is_distinct_from_absent_tier() {
+        use crate::config::types::policies::EXEC_TIER_SESSION_KEY;
+        use crate::gateway::session_store::types::SessionMetadata;
+        let mut meta = SessionMetadata::default();
+        assert_eq!(super::stored_exec_tier(&meta), Ok(None));
+        for raw in [
+            serde_json::json!(true),
+            serde_json::json!("unknown"),
+            serde_json::Value::Null,
+        ] {
+            meta.identity_meta
+                .get_or_insert_default()
+                .custom
+                .insert(EXEC_TIER_SESSION_KEY.to_string(), raw.clone());
+            assert_eq!(super::stored_exec_tier(&meta), Err(&raw));
+        }
+    }
     use crate::config::types::policies::ExecTier;
 
     // -------------------------------------------------------------------
