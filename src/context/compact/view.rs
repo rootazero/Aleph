@@ -110,6 +110,24 @@ impl HydratedSnapshot {
             })
             .collect()
     }
+    /// Validate the entire pre-pin tree before deciding whether its attachment
+    /// coverage makes it obsolete. A malformed source or tree remains an error.
+    pub(crate) fn legacy_attachment_conflict(
+        raw: RawSnapshot,
+        live_events: &[SessionEventRecord],
+        folds: &[ViewFold],
+    ) -> Result<bool, SessionError> {
+        let snapshot = Self::durable(raw);
+        snapshot.validate_tree(live_events, folds, BTreeSet::new())?;
+        let pins = snapshot.manual_pins();
+        Ok(folds.iter().any(|fold| {
+            fold.record.strategy == super::folds::FoldStrategy::Manual
+                && pins
+                    .range(fold.record.from_seq..=fold.record.to_seq)
+                    .next()
+                    .is_some()
+        }))
+    }
     /// Validate durable rows without rendering or retaining any archived body.
     pub(crate) fn validate_committed(
         raw: RawSnapshot,
@@ -125,14 +143,22 @@ impl HydratedSnapshot {
         {
             pinned.extend(snapshot.manual_pins());
         }
+        snapshot.validate_tree(live_events, folds, pinned)
+    }
+    fn validate_tree(
+        &self,
+        live_events: &[SessionEventRecord],
+        folds: &[ViewFold],
+        pinned: BTreeSet<u64>,
+    ) -> Result<(), SessionError> {
         let budget = ViewBudget {
             available: u64::MAX,
             pinned,
             live_events,
             cost: &|_| 0,
         };
-        exchanges(&snapshot.raw, &budget)
-            .and_then(|groups| apply_folds(&snapshot, groups, folds))
+        exchanges(&self.raw, &budget)
+            .and_then(|groups| apply_folds(self, groups, folds))
             .map(|_| ())
             .map_err(|_| SessionError::Other("stale or invalid fold range".into()))
     }
