@@ -19,6 +19,9 @@ type ExecOutcome = Result<ToolOutput, crate::tools::service::ToolError>;
 type JournaledOutcome =
     Result<(ExecOutcome, Option<serde_json::Value>), crate::session::SessionError>;
 
+/// A memo hit needs the executing call's ID to verify its archive receipt.
+type BatchMemo = HashMap<(String, String), (String, ToolOutput)>;
+
 /// A committed call's failure-memo transition (`true` clears the memo,
 /// `false` records the call) and, on success, the output the model reads.
 struct Committed {
@@ -410,7 +413,7 @@ impl AgentHarness {
         // cross-turn repeat (e.g. `read_file` after `write_file`, or any
         // time-varying tool such as `get_current_time`) always re-executes
         // against fresh state instead of replaying a stale result.
-        let mut tool_call_cache: HashMap<(String, String), ToolOutput> = HashMap::new();
+        let mut tool_call_cache = BatchMemo::new();
 
         let mut remaining = tool_calls.into_iter();
         while let Some((call, private_input)) = remaining.next() {
@@ -476,7 +479,7 @@ impl AgentHarness {
                 None => {}
             }
             if let (Some(key), Some(output)) = (cache_key, committed.output) {
-                tool_call_cache.insert(key, output);
+                tool_call_cache.insert(key, (admitted.call.id, output));
             }
 
             // Record activity after each tool execution completes so the stall
@@ -496,7 +499,7 @@ impl AgentHarness {
         turn_id: TurnId,
         mut call: NativeToolCall,
         private_input: Option<serde_json::Value>,
-        memo: &HashMap<(String, String), ToolOutput>,
+        memo: &BatchMemo,
         callback: &mut dyn HarnessCallback,
         iteration: usize,
     ) -> Result<Admission, HarnessError> {
@@ -604,7 +607,7 @@ impl AgentHarness {
         // inside this single tool batch return the first result without
         // re-executing. The parallel path passes an empty memo because a
         // batch with duplicates never reaches it.
-        if let Some(cached) = cache_key.as_ref().and_then(|key| memo.get(key)) {
+        if let Some((source, cached)) = cache_key.as_ref().and_then(|key| memo.get(key)) {
             tracing::warn!(
                 tool = %call.name,
                 call_id = %call.id,
@@ -612,41 +615,18 @@ impl AgentHarness {
             );
             let mut output = cached.clone();
             output.metadata.latency_ms = 0;
-            // Only the execution owns the receipt. Keep the memo hit's live completion.
-            output.metadata.workflow_result = None;
-            self.deps
-                .session
-                .emit_event(
-                    session_id,
-                    SessionEvent::ToolResult {
-                        turn_id,
-                        call_id: call.id.clone(),
-                        output: output.clone(),
-                        at: now_ms(),
-                    },
-                )
+            output.metadata.workflow_result = crate::workflow::archive::original::rebind(
+                self.deps.session.as_ref(),
+                session_id,
+                turn_id,
+                source,
+                &call.id,
+                cached.metadata.workflow_result.as_deref(),
+            )
+            .await;
+            self.persist_tool_success(session_id, turn_id, &call, output.clone(), 0, iteration)
                 .await?;
             callback.on_tool_call_done(&call.id, Some(&output), None, 0);
-            let memo_value = self.deps.trace_sink.as_ref().map(|_| output.value.clone());
-            self.emit(
-                || crate::harness::trace::LoopTraceEvent::ToolCallCompleted {
-                    iteration,
-                    call: crate::harness::trace::ToolCallEndEvent {
-                        tool_id: call.id.clone(),
-                        tool_name: call.name.clone(),
-                        input: call.arguments.clone(),
-                        duration_ms: 0,
-                        scratchpad_completion_seq: None,
-                    },
-                    result: crate::tools::runtime::ToolResult::Success {
-                        output: memo_value.unwrap_or_default(),
-                    },
-                },
-            );
-            // Memo-hit invocations cost 0 ms; record them anyway so the
-            // tool count on the timeline matches what the agent actually
-            // observed (the model saw a result come back).
-            self.push_tool_invocation(call.id.clone(), call.name.clone(), 0, true, None);
             self.record_activity().await;
             return Ok(Admission::Settled {
                 executed: true,
