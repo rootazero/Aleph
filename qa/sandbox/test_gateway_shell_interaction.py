@@ -51,6 +51,17 @@ class GatewayGitFixtureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[3].args[2]['input'] + calls[5].args[2]['input'], 'e' * 40 + '\n')
         self.assertEqual(calls[-1].args[2], {'process_id': 9, 'process_action': 'interrupt'})
 
+    async def test_terminal_discovery_uses_the_live_offer_after_a_cold_start(self):
+        model = SimpleNamespace(schema={}, bash_description="bash")
+
+        async def discover(panel, active, *, session):
+            self.assertEqual(session, "paired")
+            active.schema = {"command": {"enum": [probe.GIT_TERMINAL]}}
+
+        with patch.object(probe, "turn", new=discover), patch.object(probe, "check_git_schema") as check:
+            self.assertTrue(await probe.discover_terminal(None, model, "paired"))
+            check.assert_called_once_with(model.schema, "bash")
+
     async def test_terminal_poll_cannot_rotate_input_id(self):
         def ready(key):
             return ('s', result(process_id=9, status='awaiting_input', supports_eof=False,
