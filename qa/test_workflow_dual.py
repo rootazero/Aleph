@@ -289,6 +289,17 @@ wait
             self.assertEqual(model.tool_turn([turns[first], turns[second]], {'workflow'})[0], 'run_' + second)
             self.assertIsNone(model.tool_turn([turns[first], turns[second]], {'workflow'}))
 
+    def test_join_requires_both_results_and_parallel_arrival(self):
+        from workflow_dual import ParallelScript
+        model = ParallelScript()
+        model.respond({'messages': [message('QA_JOIN QA_RESULT_LEFT')]})
+        with self.assertRaises(AssertionError):
+            model.verify()
+        model = ParallelScript()
+        model.respond({'messages': [message('QA_JOIN QA_RESULT_LEFT QA_RESULT_RIGHT')]})
+        with self.assertRaises(AssertionError):
+            model.verify()
+
     def test_member_transcript_must_belong_to_registered_member(self):
         from workflow_dual import MEMBER, TEAM_MARKER, TEAM_REPLY, check_member_memory
         session = f'agent:{MEMBER}:team_chat:team'
