@@ -13,6 +13,8 @@ description = "Aleph Gateway client library — WebSocket JSON-RPC 2.0"
 # service instead of the production one (see `credential_store`). Never enabled
 # by default or by any production build.
 qa-service = []
+# Opt-in named-pipe acceptance builds only. Release builds stay gated.
+qa-windows-desktop-ipc = []
 
 [dependencies]
 aleph-protocol = { path = "../protocol" }

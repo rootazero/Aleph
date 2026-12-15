@@ -24,7 +24,9 @@ The provider starts cold. Set `[policies.computer_use] enabled = false` to retir
 
 ### Shell 本机授权 / Native Shell authorization
 
-[本机 IPC 开关](../../shared/client/src/local_ipc.rs)目前仅在 Unix 启用。[服务启动](../../src/bin/aleph-server/main.rs)在 Windows 拒绝 Desktop IPC 参数。Windows 的配对 Web 测试使用 `qa/sandbox/shell_interaction.py policy --gateway-only`，只覆盖 Gateway。 / Local IPC is currently enabled on Unix only. Windows rejects Desktop IPC at startup. The paired Web probe covers Gateway alone and cannot establish desktop isolation.
+[本机 IPC 开关](../../shared/client/src/local_ipc.rs)在 Unix 默认启用。Windows 默认构建和关闭调试断言的构建在[启动时](../../src/bin/aleph-server/main.rs)拒绝 Desktop IPC。Windows 专项验收使用开发构建选项 `--features aleph-client/qa-windows-desktop-ipc`，通过 `qa/sandbox/shell_interaction.py policy` 核对命名管道服务进程及配对 Web。`--gateway-only` 只覆盖 Gateway。 / Unix enables local IPC by default. Windows requires both debug assertions and the explicit QA feature. The policy probe checks the named-pipe server and paired Web in parallel. Gateway-only results cannot establish desktop isolation.
+
+[宿主启动](../../desktop/nsh-shell/src/local_service.rs)和 [Core 登记](../../src/bin/aleph-server/commands/start/mod.rs)目前只为 macOS、Linux 编译私有登记启动路径。Windows 的[登记传输](../../desktop/shared/src/shell_auth/enrollment/wire/windows.rs)需要独立的专用管道和受信进程句柄。启用桌面测试不会提供这些条件或签名发行证明。 / The bundled private enrollment launch currently compiles on macOS and Linux. Windows enrollment requires a separate private pipe, trusted process handles and a verified release. The desktop QA feature supplies none of them.
 
 `ShellAuthCapability` 由可信桌面宿主提供。Core 对照请求人的已验证入口身份、目标机器、操作员登录会话和当前代次。只有发起请求的账户能在 Panel 查看状态、重试查找桌面或取消。重试不会批准操作。授权期间暂停同一路径的桌面采集和输入。默认打包的 Provider 未注册此执行器，普通桌面权限无法启用安装、密钥解锁或浏览器授权。
 

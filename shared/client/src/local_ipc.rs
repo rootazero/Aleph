@@ -15,8 +15,11 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 #[cfg(windows)]
 pub mod windows;
 
-// Do not expose the Windows endpoint until its native security gates pass.
-pub const AVAILABLE: bool = cfg!(unix);
+// The Windows release gate requires independent cross-account evidence.
+pub const AVAILABLE: bool = cfg!(any(
+    unix,
+    all(windows, debug_assertions, feature = "qa-windows-desktop-ipc")
+));
 
 pub const MAX_FRAME_BYTES: u32 = DEFAULT_MAX_PAYLOAD_BYTES;
 pub const MAX_INFLIGHT: u32 = 8;
