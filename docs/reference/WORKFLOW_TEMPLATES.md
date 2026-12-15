@@ -55,6 +55,10 @@ A failed or cancelled dependency normally blocks its consumers. Tolerance applie
 
 Use `runs` and `status` in the originating session. Supply `run_id` when several runs match. Historical team runs retain `team_id` for inspection and controls. Pause preserves finished results. Late success cannot revive cancellation. Confirmed failures follow retry limits and budgets.
 
+升级会保留旧任务。旧版的 `origin_session` 可修改，单凭它无法确认归属。缺少可信归属的任务不参与自动调度。有本地协调数据库读取权限的维护者可执行 `SELECT * FROM coord_scope_diagnostics`，查看未归属任务数和隔离依赖边数。
+
+Upgrades preserve existing tasks. Editable legacy `origin_session` metadata cannot prove ownership. Tasks without verified ownership stay out of automatic scheduling. Operators with read access to the local coordination database can run `SELECT * FROM coord_scope_diagnostics` for counts of unattributed tasks and quarantined edges.
+
 [恢复授权](../../src/workflow/control.rs)要求用户在主会话单独发送 `resume <run_id>` 或 `retry <run_id>`。结果未知时，先按子运行核实。无法确认时可取消，或由用户发送 `retry <run_id> accept-duplicate-risk` 明确承担重复执行风险。
 
 For manual recovery send the exact plain-text request above in the parent conversation. Reconcile unknown delivery by child identity first. An unresolved attempt requires cancellation or explicit user acceptance of the risk of duplicate execution.

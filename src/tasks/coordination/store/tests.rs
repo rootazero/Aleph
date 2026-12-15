@@ -197,6 +197,17 @@ async fn scope_migration_twice() {
         let old = store.get_task("original").await.unwrap().unwrap();
         assert_eq!(old.id, "original");
         assert_eq!(old.scope, TaskScope::Unattributed);
+        let diagnostic = store
+            .conn
+            .lock()
+            .await
+            .query_row(
+                "SELECT unattributed_tasks, quarantined_edges FROM coord_scope_diagnostics",
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .unwrap();
+        assert_eq!(diagnostic, (1, 0));
         let unattributed_claims = usize::from(
             store
                 .claim_scoped(&old.scope, &old, ScheduledClaim::Run)
