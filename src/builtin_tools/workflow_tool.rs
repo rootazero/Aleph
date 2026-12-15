@@ -821,9 +821,7 @@ impl AlephTool for WorkflowTool {
                         LaunchPlan::inline(def, inputs, false)?,
                     ),
                     (false, None) => {
-                        let manifest = workflow::store::load(&name).map_err(|_| {
-                            AlephError::invalid_input("Workflow template unavailable")
-                        })?;
+                        let manifest = workflow::admission::load_template(&name)?;
                         let plan = LaunchPlan::from_manifest(&manifest, inputs, false)?;
                         (manifest, plan)
                     }

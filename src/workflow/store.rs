@@ -226,28 +226,10 @@ pub fn load(name: &str) -> Result<WorkflowManifest> {
 /// corrupt template is indistinguishable from a template that was never saved,
 /// on every surface at once.
 pub fn list_at(dir: &Path) -> Result<WorkflowListing> {
-    if !dir.exists() {
-        return Ok(WorkflowListing::default());
-    }
-    let entries = fs::read_dir(dir).map_err(|e| {
-        AlephError::config(format!("workflow listing {} failed: {e}", dir.display()))
-    })?;
-
     let mut listing = WorkflowListing::default();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) != Some(WORKFLOW_EXT) {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
+    visit_at(dir, |path, stem, manifest| {
         let name = stem.to_string();
-        match fs::read_to_string(&path)
-            .map_err(|e| e.to_string())
-            .and_then(|body| {
-                serde_json::from_str::<WorkflowManifest>(&body).map_err(|e| e.to_string())
-            }) {
+        match manifest {
             Ok(manifest) => listing.entries.push(WorkflowMeta {
                 name,
                 description: manifest.description,
@@ -269,10 +251,44 @@ pub fn list_at(dir: &Path) -> Result<WorkflowListing> {
                 });
             }
         }
-    }
+    })?;
     listing.entries.sort_by(|a, b| a.name.cmp(&b.name));
     listing.problems.sort();
     Ok(listing)
+}
+
+/// Share one pass over the files. Admission needs the full manifest, while
+/// listing keeps only its public metadata and per-file diagnostics.
+pub(super) fn visit_at(
+    dir: &Path,
+    mut visit: impl FnMut(&Path, &str, std::result::Result<WorkflowManifest, String>),
+) -> Result<()> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    let entries = fs::read_dir(dir).map_err(|e| {
+        AlephError::config(format!("workflow listing {} failed: {e}", dir.display()))
+    })?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some(WORKFLOW_EXT) {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        // This walk also runs during chat admission. Opening a FIFO here
+        // could otherwise block unrelated messages waiting for a writer.
+        let manifest = if path.is_file() {
+            fs::read_to_string(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|body| serde_json::from_str(&body).map_err(|e| e.to_string()))
+        } else {
+            Err("not a readable regular file".into())
+        };
+        visit(&path, stem, manifest);
+    }
+    Ok(())
 }
 
 /// Convenience: [`list_at`] anchored to [`workflow_dir`].
