@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -67,8 +68,23 @@ def verify(root, files):
     state = run('/usr/bin/dpkg-query', f'--admindir={root}/var/lib/dpkg', '-W',
                 '-f=${Status} ${Version}', NAME).decode()
     require(state == f'install ok installed {VERSION}', 'package not installed')
-    actual = {p.relative_to(root): digest(p.read_bytes()) for p in (root / 'usr').rglob('*')
-              if p.is_file() and not p.is_symlink()}
+    db = Path('var/lib/dpkg')
+    directories = {d for p in files for d in p.parents} | set(db.parents) | {db}
+    actual = {}
+    pending = [Path('.')]
+    while pending:
+        for path in (root / pending.pop()).iterdir():
+            rel = path.relative_to(root)
+            info = path.lstat()
+            require(info.st_uid == os.getuid(), 'changed payload')
+            if rel in directories:
+                require(stat.S_ISDIR(info.st_mode), 'changed payload')
+                if rel != db:
+                    pending.append(rel)
+            else:
+                require(rel in files and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                        and stat.S_IMODE(info.st_mode) == 0o644, 'changed payload')
+                actual[rel] = digest(path.read_bytes())
     require(actual == files, 'changed payload')
 
 
@@ -86,17 +102,35 @@ def main():
         installed = time.monotonic_ns()
         verify(root, files)
         checked = time.monotonic_ns()
-        (root / next(iter(files))).write_bytes(b'negative control')
-        try:
-            verify(root, files)
-        except ValueError as error:
-            require(str(error) == 'changed payload', 'unexpected rejection')
-        else:
-            raise AssertionError('accepted modified payload')
+
+        def expect_rejected(reason):
+            try:
+                verify(root, files)
+            except ValueError as error:
+                require(str(error) == 'changed payload', 'unexpected rejection')
+            else:
+                raise AssertionError(f'accepted {reason}')
+
+        extra = root / 'usr/share/extra'
+        extra.symlink_to('missing')
+        expect_rejected('unexpected symlink')
+        extra.unlink()
+        os.mkfifo(extra)
+        expect_rejected('unexpected FIFO')
+        extra.unlink()
+        (root / 'etc').mkdir()
+        expect_rejected('unexpected directory outside usr')
+        (root / 'etc').rmdir()
+        first = root / next(iter(files))
+        first.chmod(0o755)
+        expect_rejected('executable payload')
+        first.chmod(0o644)
+        first.write_bytes(b'negative control')
+        expect_rejected('modified payload')
     require(not work.exists(), 'temporary root retained')
     print(json.dumps(dict(package=PACKAGE, sha256=DIGEST, uid=os.getuid(), files=len(files),
                           install_ns=installed-start, verify_ns=checked-installed,
-                          mutation_rejected=True, cleaned=True)))
+                          mutation_rejected=True, negative_controls=5, cleaned=True)))
 
 
 if __name__ == '__main__':
