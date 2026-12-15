@@ -92,6 +92,19 @@ class ShellMeasurementTests(unittest.TestCase):
                 job.send(ToolReceipt(read_output('b', work.second, status='done'), 8, 9))
             self.assertEqual(done.exception.value['drive_diagnostics'], ['read', 'release', 'wait'])
 
+    def test_strict_bounded_read_rejects_startup_stderr(self):
+        work = Workload('short', 'qa-unit', 'powershell')
+        job = probe.measure_job(work, read_ms=3500)
+        next(job)
+        ack = tool_output(json.dumps({'process_id': 7, 'status': 'starting'}))
+        first, _ = job.send(ToolReceipt(ack, 0, 1))
+        self.assertEqual(first['yield_ms'], 3500)
+        view = read_output('a', work.first)
+        row = json.loads(view['stdout'])
+        row['stderr']['text'] = 'unexpected startup message'
+        with self.assertRaisesRegex(MeasurementError, 'first_read_stderr'):
+            job.send(ToolReceipt(tool_output(json.dumps(row)), 2, 3))
+
     def test_windows_wait_comparison_uses_bounded_reads_only_before_release(self):
         from windows_shell_wait import stream_job
         work = Workload('short', 'qa-unit', 'powershell')

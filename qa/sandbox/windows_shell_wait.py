@@ -23,17 +23,13 @@ WORKSPACE = ("if ($PWD.ProviderPath -cne [Environment]::CurrentDirectory) { "
 
 
 def stream_job(work, *, read_ms=None):
-    job = qa.measure_job(work)
+    job = qa.measure_job(work, read_ms=read_ms)
     request, retry = next(job)
     diagnostics = []
     while True:
         if 'cmd' in request:
             request = request | {'cmd': WORKSPACE + request['cmd']}
         action = request.get('process_action', 'start' if request.get('background') else 'release')
-        if action == 'read' and read_ms is not None:
-            request = request | {'yield_ms': read_ms}
-        elif action in ('release', 'kill', 'wait'):
-            read_ms = None
         receipt = yield request, retry
         output = receipt.output
         if action == 'read':

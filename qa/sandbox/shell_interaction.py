@@ -4,6 +4,7 @@ import argparse
 import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass
+from functools import partial
 import json
 import math
 import os
@@ -152,7 +153,7 @@ def read_result(receipt, stage, process_id, *, allow_pending=False):
     return result.get("status"), cursor, result["stdout"]["text"].replace("\r\n", "\n"), result["stdout"]["pending"]
 
 
-def measure_job(workload):
+def measure_job(workload, *, read_ms=None):
     start, release = workload.commands()
     launch = yield {"cmd": start, "background": True, "timeout": JOB_TIMEOUT_S}, False
     reservation = tool_object(launch, "launch_ack")
@@ -162,7 +163,10 @@ def measure_job(workload):
 
     read = {"process_action": "read", "process_id": process_id}
     for attempt in range(1, READ_ATTEMPTS + 1):
-        first = yield read.copy(), attempt > 1
+        request = read.copy()
+        if read_ms is not None:
+            request["yield_ms"] = read_ms
+        first = yield request, attempt > 1
         status, cursor, output, pending = read_result(first, "first_read", process_id, allow_pending=workload.whole_output)
         if status not in ("starting", "running"):
             raise MeasurementError("first_output_missing")
@@ -429,7 +433,9 @@ async def capture_pair(args, evidence):
             return await measure_inputs(gateways, args.count, args.warmups, evidence)
         for side, workload in paired_order(args.count, args.warmups, args.streaming):
             evidence["order"].append([side, workload.token])
-            await measure_turn(*gateways[side], workload, args.warmups, evidence[side])
+            window = getattr(args, 'candidate_read_ms', None) if side == 'candidate' else None
+            await measure_turn(*gateways[side], workload, args.warmups, evidence[side],
+                               job=partial(measure_job, read_ms=window))
         for side in gateways:
             item = evidence[side]
             item["distributions"] = distributions(item["samples"])
@@ -490,6 +496,7 @@ def compare(args):
     if receipt.exists():
         raise FileExistsError(receipt)
     result = {"status": "failed", "order": [], "streaming": args.streaming, "host": platform.platform(),
+              "candidate_read_ms": getattr(args, 'candidate_read_ms', None),
               "count": args.count, "warmups": args.warmups, "runner_sha256": sha256(Path(__file__)),
               "measure_input": args.measure_input, "failure_count": 0,
               "timing": {"completion_ms": METRICS["completion_ms"],
@@ -708,6 +715,8 @@ def main():
     paired = modes.add_parser("compare", help="alternate isolated Gateway jobs in matched pairs")
     paired.add_argument('--measure-input', action='store_true',
                         help='alternate verified Git input round trips on macOS or Linux')
+    paired.add_argument('--candidate-read-ms', type=int,
+                        help='bound initial candidate reads without changing strict stream validation')
     paired.add_argument("--base", type=Path, required=True)
     paired.add_argument("--candidate", type=Path, required=True)
     for mode in (command, paired):
@@ -728,6 +737,9 @@ def main():
                                  help="time 30 validated input round trips after the first five")
     gateway_command.add_argument("--out", type=Path, required=True, help="directory for gateway.json")
     args = parser.parse_args()
+    if args.mode == 'compare' and args.candidate_read_ms is not None and (
+            not args.streaming or not 1 <= args.candidate_read_ms <= 10000):
+        parser.error('--candidate-read-ms requires --streaming and a value from 1 to 10000')
     if args.mode == 'compare' and args.measure_input and (sys.platform not in ('darwin', 'linux') or args.streaming):
         parser.error('input comparison requires macOS or Linux and cannot use --streaming')
     if args.mode in ("baseline", "compare") and (args.count < 1 or args.warmups < 0):
