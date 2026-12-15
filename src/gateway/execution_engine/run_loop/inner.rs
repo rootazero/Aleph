@@ -89,12 +89,23 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 } else {
                     (false, false)
                 };
-                let target =
-                    super::super::helpers::CompactionTarget::capture(agent.id(), project_scoped);
+                let Ok(directory) = crate::gateway::busy_queue::validated_directory(request) else {
+                    return;
+                };
+                let selected = directory.as_ref().and_then(|d| d.selection.as_ref());
+                let Some(partition) = crate::workflow::launch::archive_partition(
+                    agent.id(),
+                    turn.scope(),
+                    project_scoped,
+                    request.workspace_path(),
+                    selected.map(|s| s.project_root.as_path()),
+                ) else {
+                    return;
+                };
                 let _ = turn
                     .launch_context
                     .set(crate::workflow::launch::LaunchContext {
-                        archive: (target.partition, enabled),
+                        archive: (partition, enabled),
                         agents,
                         sessions,
                         project: request.workspace_path().map(ToOwned::to_owned),

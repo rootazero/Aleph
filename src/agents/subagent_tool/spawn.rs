@@ -437,7 +437,13 @@ impl SubagentTool {
             &agent_def.id,
             &request_id,
         );
-        let deleg_registry = self.memory.capture_registry.clone();
+        let workflow_owned = crate::gateway::subagents::is_workflow_dispatch(&request_id)
+            || archive.as_ref().is_some_and(|a| a.caller().is_some());
+        let deleg_registry = self
+            .memory
+            .capture_registry
+            .clone()
+            .filter(|_| !workflow_owned);
         let deleg_memory_runtime = self.memory.memory_runtime.clone();
         // Shared source for the delegation-ctx (`_deleg_*`) and announce
         // (`announce_*`) bindings — one clone per field instead of two.

@@ -82,6 +82,36 @@ async fn scheduler_confirmed_failure_limits_and_backoff() {
     }
 }
 
+#[tokio::test]
+async fn refused_dispatch_without_child_does_not_block_later_archive() {
+    use super::archive::{run_state, ArchiveState};
+    let store = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
+    store.migrate().await.unwrap();
+    let run = store.commit_launch(&diamond()).await.unwrap();
+    let task = store.get_task(&run.task_ids[0]).await.unwrap().unwrap();
+    let claim = store
+        .claim_scoped(&task.scope, &task, ScheduledClaim::Run)
+        .await
+        .unwrap()
+        .unwrap();
+    let dispatch = store.dispatch_ref(&claim).await.unwrap();
+    assert!(store
+        .reserve_workflow_dispatch(&dispatch, &task.id, "child")
+        .await
+        .unwrap());
+    let state = async || run_state(&*store.conn.lock().await, &run.run_id).unwrap();
+    store.dispatch_phase(&dispatch, "unknown").await.unwrap();
+    assert_eq!(state().await, ArchiveState::Pending);
+    store.dispatch_phase(&dispatch, "refused").await.unwrap();
+    let db = store.conn.lock().await;
+    let id = uuid::Uuid::new_v4().to_string();
+    super::archive::bind_dispatch(&db, &run.run_id, "first", 2, &id).unwrap();
+    super::archive::register(&db, "root", Some(&id), None, "second", "turn").unwrap();
+    super::archive::checkpoint(&db, "second", 2, ArchiveState::Saved).unwrap();
+    drop(db);
+    assert_eq!(state().await, ArchiveState::Saved);
+}
+
 async fn counts(store: &SqliteCoordTaskStore) -> (usize, usize, usize) {
     store.conn.lock().await.query_row("SELECT (SELECT count(*) FROM coord_workflow_runs), (SELECT count(*) FROM coord_tasks), (SELECT count(*) FROM coord_task_dependencies)", [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap()
 }
