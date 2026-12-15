@@ -2113,6 +2113,46 @@ fn fold_receipt(
     })
 }
 
+/// Old manual writes covered a contiguous prefix of the journal. Validate the
+/// whole dependency tree before retiring a projection, never individual nodes.
+fn finish_legacy_projection(
+    conn: &Connection,
+    key: &str,
+    result: &mut CommittedFolds,
+) -> Result<(), SessionError> {
+    if result.folds.is_empty() {
+        return Ok(());
+    }
+    let raw = SqliteFoldRecovery {
+        conn,
+        session_key: key,
+    }
+    .raw_snapshot()?;
+    let live = fold_strict(query_rows(conn, key, 0, i64::MAX)?)
+        .map_err(SessionError::UndecodableRecord)?;
+    if HydratedSnapshot::legacy_attachment_conflict(raw, &live, &result.folds)? {
+        *result = CommittedFolds::default();
+        return Ok(());
+    }
+    // Preserve the incremental accounting invariant for any retained tree.
+    let mut offset = 0;
+    for receipt in &result.receipts {
+        let end = offset + receipt.ranges.len();
+        if *receipt
+            != fold_receipt(
+                &result.folds[..offset],
+                &result.folds[offset..end],
+                receipt.request_id.clone(),
+                receipt.version,
+            )?
+        {
+            return Err(rejected());
+        }
+        offset = end;
+    }
+    Ok(())
+}
+
 /// The joined marker must still be live at the original physical position.
 /// Neither copying its reference nor replaying a marker grants access.
 fn load_view_folds(
@@ -2125,6 +2165,8 @@ fn load_view_folds(
     let policy_key = access.policy_key();
     let mut result = CommittedFolds::default();
     let mut replay = None;
+    let mut pending_legacy = false;
+    let mut seen_sealed = false;
     let mut stmt = conn.prepare(
         "SELECT f.request_id,f.input_digest,f.seq,f.payload,f.policy_key,e.seq,f.reference
         FROM session_view_folds f LEFT JOIN session_events e ON e.session_id=f.session_id AND e.seq=f.seq
@@ -2172,10 +2214,14 @@ fn load_view_folds(
             return Err(rejected());
         }
         if seal.is_some() {
+            seen_sealed = true;
             if access.storage_key(owner, version, &reference, &digest, &payload) != policy {
                 return Err(rejected());
             }
         } else {
+            if seen_sealed {
+                return Err(rejected());
+            }
             // Before producer namespaces the sole writer was manual compaction
             // with no explicit pins. Check that original fingerprint as well.
             let head = seq.checked_sub(1).ok_or_else(rejected)?;
@@ -2183,18 +2229,36 @@ fn load_view_folds(
                 return Err(rejected());
             }
         }
-        // A producer switch starts a new projection. Do not merge unrelated
-        // trees or allow a retry to revive an obsolete producer's receipt.
+        if seal.is_none() {
+            // The original unsealed format recorded full-span savings, even
+            // for parents. Verify that exact historical accounting convention.
+            let (before, after) = crate::context::compact::fold_ledger::proposal_totals(&folds)
+                .ok_or_else(rejected)?;
+            if receipt.ranges != folds.iter().map(|f| f.record.span()).collect::<Vec<_>>()
+                || receipt.saved != before - after
+            {
+                return Err(rejected());
+            }
+        }
+        // A producer transition is a journal boundary even when the incoming
+        // implementation has expired. Never join the two sides of A -> B -> A.
+        let switched = !result.folds.is_empty() && producer(&result.folds)? != (owner, version);
+        if pending_legacy && (switched || seal.is_some()) {
+            finish_legacy_projection(conn, key, &mut result)?;
+            pending_legacy = false;
+        }
+        if switched {
+            result = CommittedFolds::default();
+        }
         if !access.current_owner(registry, &folds[0])? {
             if retry.is_some() {
                 return Err(rejected());
             }
             continue;
         }
-        if !result.folds.is_empty() && producer(&result.folds)? != (owner, version) {
-            result = CommittedFolds::default();
-        }
-        if receipt != fold_receipt(&result.folds, &folds, request, seq)? {
+        if seal.is_none() {
+            pending_legacy = true;
+        } else if receipt != fold_receipt(&result.folds, &folds, request, seq)? {
             return Err(rejected());
         }
         if let Some(w) = retry {
@@ -2205,6 +2269,9 @@ fn load_view_folds(
         }
         result.folds.extend(folds);
         result.receipts.push(receipt);
+    }
+    if pending_legacy {
+        finish_legacy_projection(conn, key, &mut result)?;
     }
     if let Some(w) = write {
         let proposed = producer(&w.proposal.folds)?;

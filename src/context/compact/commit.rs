@@ -716,4 +716,188 @@ mod tests {
                 .is_err()
         );
     }
+    #[tokio::test]
+    async fn view_commit_atomic_restart_preserves_obsolete_producer_boundaries() {
+        use crate::context::fabric::runtime_task3_tests::{descriptor, registry_for};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        let (store, service, base) = open(&path);
+        let mut a = seed(&service, &base).await;
+        let caller = a.access.caller.clone();
+        let id = a.access.id.clone();
+        let registry = registry_for(
+            &caller,
+            vec![(
+                "p",
+                descriptor(
+                    "replace",
+                    ContextPhase::Compaction,
+                    ContextCapabilityMode::Replace,
+                ),
+            )],
+        );
+        let fabric = ContextFabric::builder(registry.clone())
+            .policy_store(store)
+            .build();
+        let policy = fabric.policy_for(&caller).await.unwrap();
+        a.access = FoldAccess::new(
+            &fabric,
+            &caller,
+            &id,
+            policy.clone(),
+            a.access.revision.clone(),
+        )
+        .unwrap();
+        a.folds[0].record.owner = Some("p:replace".into());
+        a.folds[0].producer_version = "1.0.0".into();
+        service.commit_folds(a.clone()).await.unwrap();
+        let mut b = next_fold(&service, &a, "builtin", (1, 1), 100, 8, &[]).await;
+        b.folds[0].record.owner = Some(BUILTIN_FOLD_OWNER.into());
+        b.folds[0].producer_version = BUILTIN_VERSION.into();
+        service.commit_folds(b.clone()).await.unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let (payload,reference,digest,key):(String,String,String,String)=db.query_row("SELECT payload,reference,input_digest,policy_key FROM session_view_folds WHERE request_id='builtin'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+        let old = payload.replace(BUILTIN_VERSION, "obsolete");
+        let old_key =
+            b.access
+                .storage_key(BUILTIN_FOLD_OWNER, "obsolete", &reference, &digest, &old);
+        let replace = |payload: &str, key: &str| {
+            db.execute(
+                "UPDATE session_view_folds SET payload=?1,policy_key=?2 WHERE request_id='builtin'",
+                [payload, key],
+            )
+            .unwrap();
+        };
+        replace(&old, &old_key);
+        let (store, restart, _) = open(&path);
+        let again = ContextFabric::builder(registry.clone())
+            .policy_store(store)
+            .build();
+        let revision = restart.raw_snapshot(&id).await.unwrap().revision;
+        assert!(read_folds(&again, &caller, &id, &policy, &revision)
+            .await
+            .unwrap()
+            .folds
+            .is_empty());
+        assert!(restart.commit_folds(a.clone()).await.is_err());
+        replace(&payload, &key);
+        let latest = next_fold(&restart, &a, "latest", (1, 1), 100, 7, &[]).await;
+        let expected = restart.commit_folds(latest.clone()).await.unwrap();
+        replace(&old, &old_key);
+        let (store, reopen, _) = open(&path);
+        let after = ContextFabric::builder(registry).policy_store(store).build();
+        let revision = reopen.raw_snapshot(&id).await.unwrap().revision;
+        let active = read_folds(&after, &caller, &id, &policy, &revision)
+            .await
+            .unwrap();
+        assert_eq!(active.receipts, vec![expected.clone()]);
+        assert_eq!(reopen.commit_folds(latest).await.unwrap(), expected);
+        let more = next_fold(&reopen, &a, "more", (2, 2), 50, 7, &[]).await;
+        reopen.commit_folds(more).await.unwrap();
+        replace("corrupt", &old_key);
+        let revision = reopen.raw_snapshot(&id).await.unwrap().revision;
+        assert!(read_folds(&after, &caller, &id, &policy, &revision)
+            .await
+            .is_err());
+    }
+
+    fn install_legacy(db: &rusqlite::Connection, p: &FoldProposal) {
+        let head = p.access.revision.head;
+        let seq = head + 1;
+        let reference = uuid::Uuid::new_v4().to_string();
+        let marker = crate::session::store::encode_row(&SessionEvent::ViewFoldsCommitted {
+            reference: reference.clone(),
+        })
+        .unwrap();
+        let digest = p
+            .access
+            .input_digest(head, &p.request_id, &p.folds, &Default::default())
+            .unwrap();
+        let receipt = FoldReceipt {
+            version: seq,
+            request_id: p.request_id.clone(),
+            ranges: vec![p.folds[0].record.span()],
+            saved: p.before - p.after,
+        };
+        let payload = serde_json::to_string(&(&p.folds, receipt)).unwrap();
+        let key: String = db
+            .query_row("SELECT session_id FROM session_events LIMIT 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        db.execute("INSERT INTO session_events(session_id,seq,event_type,payload_json,created_at) VALUES (?1,?2,'view_folds_v1',?3,1)",rusqlite::params![key,seq,marker]).unwrap();
+        db.execute("INSERT INTO session_view_folds(session_id,epoch,request_id,input_digest,seq,reference,policy_key,payload) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",rusqlite::params![key,p.access.policy.session_epoch,p.request_id,digest,seq,reference,p.access.policy_key(),payload]).unwrap();
+    }
+    #[tokio::test]
+    async fn view_commit_atomic_restart_invalidates_legacy_attachment_tree_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        let (_, service, fabric) = open(&path);
+        let p = seed(&service, &fabric).await;
+        let id = &p.access.id;
+        for rich in [false, true, false] {
+            let mut content = crate::session::events::MessageContent {
+                text: "user".into(),
+                blocks: vec![],
+                thinking: None,
+                thinking_signature: None,
+            };
+            if rich {
+                content.blocks.push(serde_json::json!({"type":"image"}));
+            }
+            service
+                .emit_event(
+                    id,
+                    SessionEvent::UserMessage {
+                        turn_id: uuid::Uuid::new_v4(),
+                        content,
+                        synthetic: false,
+                        author_user_id: None,
+                        at: 1,
+                    },
+                )
+                .await
+                .unwrap();
+            if rich {
+                service
+                    .emit_event(id, message("also folded"))
+                    .await
+                    .unwrap();
+            }
+        }
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let child = next_fold(&service, &p, "attachment", (5, 5), 100, 10, &[]).await;
+        install_legacy(&db, &child);
+        let parent = next_fold(&service, &p, "parent", (5, 6), 120, 5, &["attachment"]).await;
+        install_legacy(&db, &parent);
+        let (_, restart, again) = open(&path);
+        let revision = restart.raw_snapshot(id).await.unwrap().revision;
+        let read = read_folds(&again, &p.access.caller, id, &p.access.policy, &revision)
+            .await
+            .unwrap();
+        assert!(read.folds.is_empty() && read.receipts.is_empty());
+        assert!(restart.commit_folds(child.clone()).await.is_err());
+        assert!(restart.commit_folds(parent).await.is_err());
+        let reused = next_fold(&restart, &p, "attachment", (1, 1), 80, 4, &[]).await;
+        assert!(restart.commit_folds(reused).await.is_err());
+        let fresh = next_fold(&restart, &p, "fresh", (6, 6), 20, 5, &[]).await;
+        let receipt = restart.commit_folds(fresh.clone()).await.unwrap();
+        let (_, reopen, after) = open(&path);
+        let revision = reopen.raw_snapshot(id).await.unwrap().revision;
+        let read = read_folds(&after, &p.access.caller, id, &p.access.policy, &revision)
+            .await
+            .unwrap();
+        assert_eq!(read.receipts, vec![receipt.clone()]);
+        assert_eq!(reopen.commit_folds(fresh).await.unwrap(), receipt);
+        db.execute(
+            "UPDATE session_view_folds SET input_digest='corrupt' WHERE request_id='parent'",
+            [],
+        )
+        .unwrap();
+        assert!(
+            read_folds(&after, &p.access.caller, id, &p.access.policy, &revision)
+                .await
+                .is_err()
+        );
+    }
 }
