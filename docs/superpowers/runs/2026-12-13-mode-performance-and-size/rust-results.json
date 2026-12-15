@@ -1,0 +1,939 @@
+{
+  "debian": {
+    "coredoctests": {
+      "exit": 0,
+      "failed": 0,
+      "failures": [],
+      "ignored": 72,
+      "passed": 30,
+      "sha256": "8712e9cbccc9465ffbb3150ac91ed7fdd4b2f32c757e64cc0a9d8c2bc67031fc",
+      "suites": 1
+    },
+    "intdefault0": {
+      "exit": 0,
+      "failed": 0,
+      "failures": [],
+      "ignored": 1,
+      "passed": 65,
+      "sha256": "0cd4eb492de50f31014ac9a06061899542653f81ac871c9890dc6f9bd42daf80",
+      "suites": 16
+    },
+    "intdefault1": {
+      "exit": 0,
+      "failed": 0,
+      "failures": [],
+      "ignored": 0,
+      "passed": 51,
+      "sha256": "22ef6f0d414de6d3cb07d6284e4fd69571e256d81431f283b448e5d9566e63f0",
+      "suites": 16
+    },
+    "intdefault2": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "ready_returns_503_before_flag_flip_then_200_after"
+      ],
+      "ignored": 0,
+      "passed": 35,
+      "sha256": "b64326c65b3ea3e29e5515dcbbdb8ab0e83db3e3dc29505f4b069d2905ef883e",
+      "suites": 16
+    },
+    "intdefault3": {
+      "exit": 0,
+      "failed": 0,
+      "failures": [],
+      "ignored": 0,
+      "passed": 147,
+      "sha256": "8835e3ef8b29b56ba38c151073ed0afd10ace4bb6854fda0ed2b414e0c1b74d1",
+      "suites": 16
+    },
+    "intdefault4": {
+      "exit": 0,
+      "failed": 0,
+      "failures": [],
+      "ignored": 7,
+      "passed": 103,
+      "sha256": "c34433d4743838d616aad62aac8bae0162e61127da4f7c31ad42ad0072bd5897",
+      "suites": 16
+    },
+    "intdefault5": {
+      "exit": 101,
+      "failed": 5,
+      "failures": [
+        "manifest_and_resolved_package_ids_have_only_approved_normal_edges",
+        "test_nostr_test_mode_refuses_dm",
+        "test_nostr_protocol_refuses_dm",
+        "authenticated_canonical_publication_through_the_production_router",
+        "authenticated_project_selection_controls_real_rpc_discovery"
+      ],
+      "ignored": 0,
+      "passed": 97,
+      "sha256": "cc17f2aa92bfba693d66e8116f0db43e6991384ab2542dc71f6227b54f0b7ff6",
+      "suites": 16
+    },
+    "intdefault6": {
+      "exit": 101,
+      "failed": 2,
+      "failures": [
+        "every_qa_fixture_is_named_in_the_readme",
+        "no_qa_fixture_hand_rolls_the_scratch_home"
+      ],
+      "ignored": 0,
+      "passed": 69,
+      "sha256": "b72cbf78a0ec9c3308b594f27cc3e9542c8ae9fba526a82f1a36aa94a30ddff1",
+      "suites": 16
+    },
+    "intdefault7": {
+      "exit": 0,
+      "failed": 0,
+      "failures": [],
+      "ignored": 0,
+      "passed": 96,
+      "sha256": "935bb8feda2f04aa4b53cdd4803a0b5b8bf7d55c3ddfae1a2acceba73ca7b0be",
+      "suites": 16
+    },
+    "intdefault8": {
+      "exit": 101,
+      "failed": 2,
+      "failures": [
+        "sqlite_opens_go_through_the_safe_helper",
+        "the_singleton_lock_has_exactly_one_owner"
+      ],
+      "ignored": 0,
+      "passed": 82,
+      "sha256": "821c1bb74d0789a67de83cb2f54ce247ef6db811a4d627dc8c2d415d552a6aab",
+      "suites": 16
+    },
+    "intdefault9": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "scenario_inbound_message_propagates_to_channel"
+      ],
+      "ignored": 0,
+      "passed": 65,
+      "sha256": "439e124fc25e08604feafa540edea685b14ca973760a4ba049d207c0977da8e5",
+      "suites": 16
+    },
+    "inthelpers0": {
+      "exit": 0,
+      "failed": 0,
+      "failures": [],
+      "ignored": 10,
+      "passed": 114,
+      "sha256": "07e6b0eb9f15bdd79d64408987aeb4948016edd3d86376e8114c1b29341b5d1a",
+      "suites": 9
+    },
+    "oldfailures": {
+      "exit": 101,
+      "failed": 9,
+      "failures": [
+        "ready_returns_503_before_flag_flip_then_200_after",
+        "test_nostr_test_mode_refuses_dm",
+        "test_nostr_protocol_refuses_dm",
+        "authenticated_canonical_publication_through_the_production_router",
+        "authenticated_project_selection_controls_real_rpc_discovery",
+        "every_qa_fixture_is_named_in_the_readme",
+        "no_qa_fixture_hand_rolls_the_scratch_home",
+        "sqlite_opens_go_through_the_safe_helper",
+        "the_singleton_lock_has_exactly_one_owner"
+      ],
+      "ignored": 0,
+      "passed": 12,
+      "sha256": "dee0f6811486b0c316746b9d4311a878eef859d78fed659550e663ed8c3b97ca",
+      "suites": 7
+    },
+    "oldpanel-agent": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "bf52108b544ca8fe5296569ff7d503d598715a4ba0efd7ab70c710cdf7a8eac8",
+      "suites": 1
+    },
+    "oldpanel-agent-replace": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "a9e23ff6c652abcb5ddd30314d1fa48ab125cfb4382e6c5d7db96ec8aba48b9a",
+      "suites": 1
+    },
+    "oldpanel-archive": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "c8a3cd6cd547ecca44b9aa43e5f1f5d0287eb45f7c8ba3c7942e5c28de974153",
+      "suites": 1
+    },
+    "oldpanel-busy": {
+      "exit": 0,
+      "failed": 0,
+      "failures": [],
+      "ignored": 0,
+      "passed": 1,
+      "sha256": "0b783bd70a4914eede640e030667d16b4604d9caf3bf317271416c54e121bf35",
+      "suites": 1
+    },
+    "oldpanel-cancelled": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "9d13d7434488976a917a832eda6668167e26da436d10f88f1e4b4c2e3fac2dd4",
+      "suites": 1
+    },
+    "oldpanel-capability": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "a14c32f9c8375147681f6d4356d4e41166ec7c193f92d95d129c46facd1ecca5",
+      "suites": 1
+    },
+    "oldpanel-child-exit": {
+      "exit": 0,
+      "failed": 0,
+      "failures": [],
+      "ignored": 0,
+      "passed": 1,
+      "sha256": "4a72f9a8d714c1a69b3c47be8d0e8635a1830d6dd822a584b0da0e9a47f8d44f",
+      "suites": 1
+    },
+    "oldpanel-demote": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "426ba5caefc269689b03ff5aba293c6608170bd7b85ea4f4f557531ace8fde82",
+      "suites": 1
+    },
+    "oldpanel-device": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "a8259c4bbc3bd96b4a1717da24c4eb6a4d1153877b3c26efa2846266b6c77225",
+      "suites": 1
+    },
+    "oldpanel-disconnect": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "fe5bc1bb514fe06ce2f7bf18b357f2964727fc7083fa179879c4a647a4ea4a65",
+      "suites": 1
+    },
+    "oldpanel-normal": {
+      "exit": 0,
+      "failed": 0,
+      "failures": [],
+      "ignored": 0,
+      "passed": 1,
+      "sha256": "46dcf35b965f064442ba97a3e258783d6eccc30a5c10845ac2a286af3adc0b9f",
+      "suites": 1
+    },
+    "oldpanel-permission": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "1806bd09901eda4be87297a8b7dd19a94f2a14c98917e6afa8577c256e9c2ed5",
+      "suites": 1
+    },
+    "oldpanel-policy-reload": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "2a0f33dc4ab6a3c67a15d6faaa6aac414b1a7e3c49f54d7e5677a80235d2bb37",
+      "suites": 1
+    },
+    "oldpanel-session-tier": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "c4c855c41bce30ed57ef8bae2f40abea9b41bbbcac1a393b9afa26486337e3fb",
+      "suites": 1
+    },
+    "oldpanel-stop": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "50547339620537841f1d7c2c6db8abc17ac889cada299f48f8df9ae414c33bda",
+      "suites": 1
+    },
+    "oldpanel-workspace": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "b784b47ea20f1e323031aec5c628680561a6965675349dd5239e11e8b7ccbda9",
+      "suites": 1
+    },
+    "oldwa": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "scenario_inbound_message_propagates_to_channel"
+      ],
+      "ignored": 0,
+      "passed": 3,
+      "sha256": "291c64f75c195aaf6593000a9c6405d01f0587a7740a3e1e040b059cde5b256b",
+      "suites": 1
+    },
+    "others": {
+      "exit": 101,
+      "failed": 10,
+      "failures": [
+        "browser::cdp_backend::recording::tests::a_destroyed_event_for_another_tab_leaves_the_recording_running",
+        "browser::cdp_backend::recording::tests::a_second_start_on_the_same_tab_is_refused_with_the_existing_id",
+        "browser::cdp_backend::recording::tests::a_target_destroyed_event_finalizes_the_recording_while_the_engine_lives",
+        "browser::cdp_backend::recording::tests::resolve_ffmpeg_finds_the_one_on_this_machines_path",
+        "browser::cdp_backend::recording::tests::start_on_an_unwritable_path_fails_fast_without_residue",
+        "browser::cdp_backend::recording::tests::start_then_frames_then_stop_produces_a_playable_file_and_an_honest_receipt",
+        "browser::cdp_backend::recording::tests::start_without_extension_is_refused_before_any_engine_call",
+        "browser::cdp_backend::recording::tests::tab_death_mid_recording_auto_finalizes_a_truncated_receipt",
+        "connection::local_ipc_tests::local_panel_voice_abort_uses_exact_wire_lane_and_timeout_retires_socket",
+        "help_returns_before_the_native_event_loop"
+      ],
+      "ignored": 34,
+      "passed": 5274,
+      "sha256": "a1cf7a7e97ea945fcc201c4f017fbc1d98918e4d707f6cc10472ff334b5f8fda",
+      "suites": 137
+    },
+    "paired10": {
+      "exit": 0,
+      "failed": 0,
+      "failures": [],
+      "ignored": 0,
+      "passed": 1,
+      "sha256": "a7cc1d3a615e06fdb2e6ab7e3cae2e7a85df236456419b2f487425ae5a34db61",
+      "suites": 1
+    },
+    "paired11": {
+      "exit": 0,
+      "failed": 0,
+      "failures": [],
+      "ignored": 0,
+      "passed": 1,
+      "sha256": "adbdd2dcab2ce7d2728d5d530eb67b27eeff7731cd35a6a1f300ca3bd0cbd55e",
+      "suites": 1
+    },
+    "paired9": {
+      "exit": 0,
+      "failed": 0,
+      "failures": [],
+      "ignored": 0,
+      "passed": 1,
+      "sha256": "85a7504ee6c0a4da7dde0a49c24296945304117ef85d834a1221eb7c6d1de6ff",
+      "suites": 1
+    },
+    "panel2-agent": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "aa7801c37dd6a5cbea315c797dab24859bd5aaa06156eac556862f1afac4854a",
+      "suites": 1
+    },
+    "panel2-agent-replace": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "4f16cf6122ed312fc1af5cfdbd5fec694d614dc09cddd50bb9a56ca6140f2afd",
+      "suites": 1
+    },
+    "panel2-archive": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "30454cdb71ac54214d6bfa5913f723c27622cccb151275392ca579f6f6f3c7eb",
+      "suites": 1
+    },
+    "panel2-busy": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "12688d93a051975ffd4bdaf62fc7d4617048a23d959a89f89e0a379fe2ddf766",
+      "suites": 1
+    },
+    "panel2-cancelled": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "c0ab6e6f1e3b43cc440df08f5e13053ebf297027f0f73e240bc0ddfee7816c95",
+      "suites": 1
+    },
+    "panel2-capability": {
+      "exit": 0,
+      "failed": 0,
+      "failures": [],
+      "ignored": 0,
+      "passed": 1,
+      "sha256": "ef103b5a1ad4eb268e45ce72ec7c2e5f95de7888d8e80ace472d60df423b2817",
+      "suites": 1
+    },
+    "panel2-child-exit": {
+      "exit": 0,
+      "failed": 0,
+      "failures": [],
+      "ignored": 0,
+      "passed": 1,
+      "sha256": "466ae49f3150d5b52334cd7cc4d22de7dec1f30eb21fe5e776f776f145d59698",
+      "suites": 1
+    },
+    "panel2-demote": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "ca95ca50a29e5caba4e768c46c61865bea34020cab5d0f7da3e156f53536a442",
+      "suites": 1
+    },
+    "panel2-device": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "8e973cba51f8d29aa11973934e0196ab0e472ac557e0c7a42ea0acaa757edcad",
+      "suites": 1
+    },
+    "panel2-disconnect": {
+      "exit": 0,
+      "failed": 0,
+      "failures": [],
+      "ignored": 0,
+      "passed": 1,
+      "sha256": "03fea7fa40b7cb30034d0bd240411bf1e16f94a241d0eb46260cb70d0d51a16b",
+      "suites": 1
+    },
+    "panel2-normal": {
+      "exit": 0,
+      "failed": 0,
+      "failures": [],
+      "ignored": 0,
+      "passed": 1,
+      "sha256": "5cb14b3cb0d44776ec05968e3f7932ba23b00a5a0ebf283465659e61f543e4cf",
+      "suites": 1
+    },
+    "panel2-permission": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "0e1819907580458703c62a2ce532bd8d53b54eaa71b7114c59b51c1a9e41a4cc",
+      "suites": 1
+    },
+    "panel2-policy-reload": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "cbbb08cbe840d7feb93a76494e68a85cfe010e784d697dc73e9225e30e63fa11",
+      "suites": 1
+    },
+    "panel2-session-tier": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "893a0013b8a4c037c3ed9b0de4fa317ad15ac432d4ecf60b448170153b545c20",
+      "suites": 1
+    },
+    "panel2-stop": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "f8f6b16898149e5bf4c72cbf99835e44cddb1ef721f12f16ec0fbec68dd2d817",
+      "suites": 1
+    },
+    "panel2-workspace": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "e8cb325b06fbd7a3b606f12a896294ba7ba23478e70a8cf4a8be0d781aa0c1ee",
+      "suites": 1
+    },
+    "rep-qcheck-1-busy": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "82067479e62f23c24bf5500912328a5fda1f9501a21172149de2cc1465010220",
+      "suites": 1
+    },
+    "rep-qcheck-1-capability": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "29b0998d56cf2216e43b2da772dabc40790e917a458c2f7f6fb5cf4094470b16",
+      "suites": 1
+    },
+    "rep-qcheck-1-disconnect": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "b215743149aa2a569c1f1804cd4ad8e1dd1e16360d16525a3b827251a8f621f1",
+      "suites": 1
+    },
+    "rep-qcheck-2-busy": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "f383bea73d8470cf4c6c4eddfd8fbec84e2faca6673f6e765bb2d10906583241",
+      "suites": 1
+    },
+    "rep-qcheck-2-capability": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "39f7be05d67f739d4978ea97bfed5fb1fcc7d32c07d5d308a0c7711c0064fe12",
+      "suites": 1
+    },
+    "rep-qcheck-2-disconnect": {
+      "exit": 0,
+      "failed": 0,
+      "failures": [],
+      "ignored": 0,
+      "passed": 1,
+      "sha256": "018eabe11d8f657d96999893aaae5d90d270f5925a758b594cc4ec70dda20b4b",
+      "suites": 1
+    },
+    "rep-qcheck-3-busy": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "7f638e7992d1e20fd08834328db12b7b021974df64633e9aab7b2c4378f0504e",
+      "suites": 1
+    },
+    "rep-qcheck-3-capability": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "85054143d022da1cc5366a9ba13a23064c49cfda640a232526b2d6d90a8d6758",
+      "suites": 1
+    },
+    "rep-qcheck-3-disconnect": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "c72a5bd0c62911c33a4e1751563de7743ee04960a32ba10bfcb117fc25ae16ad",
+      "suites": 1
+    },
+    "rep-qold-1-busy": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "8474c1abe571890f1c7040c0ea5e0c746c7f223857cb266adf8547ef99ea9b63",
+      "suites": 1
+    },
+    "rep-qold-1-capability": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "e6f3c488d255f759e1f869032a7fa3a0f407af116cda64432303099067f3440c",
+      "suites": 1
+    },
+    "rep-qold-1-disconnect": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "934a7b30b9de89047fb2614b00701d629fcf81ab8f55f253dea1876a1f014a00",
+      "suites": 1
+    },
+    "rep-qold-2-busy": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "047615011aa295042fea3dee68f2798604195b02109a9e2b469167388bc0fff8",
+      "suites": 1
+    },
+    "rep-qold-2-capability": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "8a4d49293ae4199b8c4c4c198a1be62e95de7e34b8abfdf9c8726a74cdea6a79",
+      "suites": 1
+    },
+    "rep-qold-2-disconnect": {
+      "exit": 0,
+      "failed": 0,
+      "failures": [],
+      "ignored": 0,
+      "passed": 1,
+      "sha256": "d228c4f267d0b2076f094b4642bc1654661dc8cda080fcdd6654ebd740189a67",
+      "suites": 1
+    },
+    "rep-qold-3-busy": {
+      "exit": 0,
+      "failed": 0,
+      "failures": [],
+      "ignored": 0,
+      "passed": 1,
+      "sha256": "35e9f2e437aa67e0fbcd9fd1ba8fca0e0dba53d404eae3d822a72df7b69fb5c9",
+      "suites": 1
+    },
+    "rep-qold-3-capability": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "9e231466a9342cea518217bc58eab83e373d83b47df3fee419cc24ba65c1f9aa",
+      "suites": 1
+    },
+    "rep-qold-3-disconnect": {
+      "exit": 101,
+      "failed": 1,
+      "failures": [
+        "paired_panel_queue_reaches_fixed_jq_after_once_approval"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "0e535cb61b297f031cb9c9d6ab9adf737d432cf8e17f29b7130b807239b5dbfa",
+      "suites": 1
+    }
+  },
+  "windows": {
+    "alone0": {
+      "exit": 101,
+      "failed": 27,
+      "failures": [
+        "browser::page_state::build::tests::the_thirteen_node_fixture_renders_the_golden_tree",
+        "builtin_tools::file_ops::path_utils::tests::a_home_entry_compiled_under_one_home_is_not_served_under_another",
+        "builtin_tools::file_ops::path_utils::tests::a_home_with_glob_metacharacters_is_still_a_literal_location",
+        "builtin_tools::file_ops::path_utils::tests::code_built_entries_are_literal_locations_under_any_home",
+        "extension::mcp_config::tests::bare_and_absolute_commands_are_kept_as_written",
+        "extension::runtime::wasm::host_functions::tests::workspace_reads_reject_non_files_oversize_and_invalid_utf8",
+        "gateway::handlers::runtimes::tests::test_install_failed_event_carries_stderr_field",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_caps_unauthenticated_pipes_and_recovers_after_disconnect",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_cleans_up_when_server_future_is_cancelled",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_design_preview_dispatches_to_the_installed_runtime",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_design_preview_reports_disabled_provider_as_unavailable",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_design_preview_reports_unavailable_runtime_for_owned_sessions",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_drops_transcript_read_completed_after_owner_revocation",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_exit_withdraws_startup_while_serving_is_unpolled",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_mounts_addressed_transcript_reads_but_not_raw_trace",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_mounts_chat_and_caches_sends_by_idempotency_key",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_pushes_admitted_events_only_after_negotiation",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_uses_gateway_and_releases_its_connection",
+        "gateway::server::connection::local_ipc::tests::voice_capture_ipc_control_bypasses_full_wire_budget_and_query_lane",
+        "gateway::server::connection::local_ipc::tests::voice_capture_ipc_disconnect_keeps_device_until_adapter_release",
+        "gateway::server::connection::local_ipc::tests::voice_capture_ipc_seals_before_reply_and_consumes_one_private_clip",
+        "gateway::server::connection::local_ipc::tests::voice_snapshot_ipc_requires_negotiated_live_events",
+        "gateway::server::connection::local_ipc::tests::voice_turn_control_bypasses_full_ipc_wire_budget_inflight_and_query_lane",
+        "gateway::server::connection::local_ipc::tests::voice_turn_ipc_adapter_retains_slot_and_clip_until_release_during_shutdown",
+        "gateway::server::connection::local_ipc::tests::voice_turn_ipc_disconnect_drops_active_provider_waits",
+        "gateway::server::connection::local_ipc::tests::voice_turn_ipc_ordinary_wire_budget_overflow_closes_peer",
+        "gateway::server::connection::local_ipc::tests::voice_turn_v1_ingress_is_server_derived"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "629f0222d08dd4d0d0e8ce32683e5719f078c44c83687205f57c19744fed088f",
+      "suites": 1
+    },
+    "alone2": {
+      "exit": 101,
+      "failed": 4,
+      "failures": [
+        "extension::watcher::tests::raw_transcripts_and_hook_consents_do_not_trigger_extension_reload",
+        "gateway::execution_engine::run_loop::tests::project_skill_block_none_when_no_project_skills",
+        "gateway::execution_engine::run_loop::tests::project_skill_block_none_when_only_global_skills",
+        "gateway::server::tests::serving_failures_and_early_shutdown_never_report_ready"
+      ],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "0bba0b032234b35952630bb4dcf635f54d9194ebef8ab8b33abe6140173e7e84",
+      "suites": 1
+    },
+    "buildpart1": {
+      "build_error": "rustc-LLVM ERROR: out of memory",
+      "exit": 101,
+      "failed": 0,
+      "failures": [],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "e3f1f953553325206baefe7ead022ba4b8c7311aa4bf05fdb10f2c55dfe66b7e",
+      "suites": 0
+    },
+    "coreagain": {
+      "build_error": "rustc-LLVM ERROR: out of memory",
+      "exit": 101,
+      "failed": 0,
+      "failures": [],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "06d37eef9842bf721eae8838fc57044765d78c98044c861afa155c81758fdebd",
+      "suites": 0
+    },
+    "corefull": {
+      "exit": 101,
+      "failed": 51,
+      "failures": [
+        "browser::page_state::build::tests::the_thirteen_node_fixture_renders_the_golden_tree",
+        "builtin_tools::file_ops::path_utils::tests::a_home_entry_compiled_under_one_home_is_not_served_under_another",
+        "builtin_tools::file_ops::path_utils::tests::a_home_with_glob_metacharacters_is_still_a_literal_location",
+        "builtin_tools::file_ops::path_utils::tests::code_built_entries_are_literal_locations_under_any_home",
+        "config::tests::skill_doc_drift::no_bundled_snippet_hardcodes_the_aleph_config_path",
+        "config::tests::skill_doc_drift::the_bundled_self_skill_names_no_phantom_config_keys",
+        "extension::mcp_config::tests::bare_and_absolute_commands_are_kept_as_written",
+        "extension::runtime::wasm::host_functions::tests::workspace_reads_reject_non_files_oversize_and_invalid_utf8",
+        "extension::watcher::tests::raw_transcripts_and_hook_consents_do_not_trigger_extension_reload",
+        "gateway::execution_engine::btw_wire_tests::no_shipped_command_word_resolves_as_a_side_question",
+        "gateway::execution_engine::btw_wire_tests::the_seed_failure_guard_rejects_wrong_session_and_missing_receipt",
+        "gateway::execution_engine::run_loop::tests::project_skill_block_none_when_no_project_skills",
+        "gateway::execution_engine::run_loop::tests::project_skill_block_none_when_only_global_skills",
+        "gateway::handlers::config::terminal_tests::terminal_idle_timeout_patches_leave_pending_revision_for_an_intent_retry",
+        "gateway::handlers::config::terminal_tests::terminal_reload_releases_config_guard_before_the_lifecycle_receipt",
+        "gateway::handlers::runtimes::tests::test_install_failed_event_carries_stderr_field",
+        "gateway::pty::provider_install::tests::sandbox_provider_install_resolves_default_and_explicit_revision",
+        "gateway::pty::provider_install::tests::skills_provider_install_binds_the_skills_path_protocol_and_digest",
+        "gateway::pty::provider_install::tests::terminal_provider_install_interrupted_staging_keeps_the_selected_revision",
+        "gateway::pty::provider_install::tests::terminal_provider_install_rejects_invalid_revision_and_metadata",
+        "gateway::pty::provider_install::tests::terminal_provider_install_rejects_untrusted_windows_permissions",
+        "gateway::pty::provider_install::tests::terminal_provider_install_rejects_windows_junction_to_trusted_revision",
+        "gateway::pty::provider_install::tests::terminal_provider_install_resolves_default_and_explicit_revision",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_caps_unauthenticated_pipes_and_recovers_after_disconnect",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_cleans_up_when_server_future_is_cancelled",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_design_preview_dispatches_to_the_installed_runtime",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_design_preview_reports_disabled_provider_as_unavailable",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_design_preview_reports_unavailable_runtime_for_owned_sessions",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_drops_transcript_read_completed_after_owner_revocation",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_exit_withdraws_startup_while_serving_is_unpolled",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_mounts_addressed_transcript_reads_but_not_raw_trace",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_mounts_chat_and_caches_sends_by_idempotency_key",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_pushes_admitted_events_only_after_negotiation",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_uses_gateway_and_releases_its_connection",
+        "gateway::server::connection::local_ipc::tests::voice_capture_ipc_control_bypasses_full_wire_budget_and_query_lane",
+        "gateway::server::connection::local_ipc::tests::voice_capture_ipc_disconnect_keeps_device_until_adapter_release",
+        "gateway::server::connection::local_ipc::tests::voice_capture_ipc_seals_before_reply_and_consumes_one_private_clip",
+        "gateway::server::connection::local_ipc::tests::voice_snapshot_ipc_requires_negotiated_live_events",
+        "gateway::server::connection::local_ipc::tests::voice_turn_control_bypasses_full_ipc_wire_budget_inflight_and_query_lane",
+        "gateway::server::connection::local_ipc::tests::voice_turn_ipc_adapter_retains_slot_and_clip_until_release_during_shutdown",
+        "gateway::server::connection::local_ipc::tests::voice_turn_ipc_disconnect_drops_active_provider_waits",
+        "gateway::server::connection::local_ipc::tests::voice_turn_ipc_ordinary_wire_budget_overflow_closes_peer",
+        "gateway::server::connection::local_ipc::tests::voice_turn_v1_ingress_is_server_derived",
+        "gateway::server::tests::serving_failures_and_early_shutdown_never_report_ready",
+        "harness::tests::budget::the_harness_line_budget_does_not_grow",
+        "sandbox::worktree::tests::cleanup_removes_worktree_dir",
+        "sandbox::worktree::tests::create_succeeds_in_a_git_repo",
+        "sandbox::worktree::tests::drop_without_cleanup_logs_and_removes_dir",
+        "sandbox::worktree::tests::owned_worktree_survives_owner_timeout_until_harness_drops_binding",
+        "teams::dispatcher::runner::tests::team_worktree_distinguishes_absence_from_setup_failure",
+        "utils::paths::tests::test_find_git_root"
+      ],
+      "ignored": 41,
+      "passed": 21537,
+      "sha256": "d7a27e3b67b9337940e8797406fe95acd75417207cbe6675cda7a10bb10ddb93",
+      "suites": 1
+    },
+    "coreunits": {
+      "build_error": "rustc-LLVM ERROR: out of memory",
+      "exit": 101,
+      "failed": 0,
+      "failures": [],
+      "ignored": 0,
+      "passed": 0,
+      "sha256": "fd0ff09e8a1fee61631e3919e6550d7bea1eacd6ede5912914d69b5a11785285",
+      "suites": 0
+    },
+    "runpart0": {
+      "exit": 101,
+      "failed": 27,
+      "failures": [
+        "browser::page_state::build::tests::the_thirteen_node_fixture_renders_the_golden_tree",
+        "builtin_tools::file_ops::path_utils::tests::a_home_entry_compiled_under_one_home_is_not_served_under_another",
+        "builtin_tools::file_ops::path_utils::tests::a_home_with_glob_metacharacters_is_still_a_literal_location",
+        "builtin_tools::file_ops::path_utils::tests::code_built_entries_are_literal_locations_under_any_home",
+        "extension::mcp_config::tests::bare_and_absolute_commands_are_kept_as_written",
+        "extension::runtime::wasm::host_functions::tests::workspace_reads_reject_non_files_oversize_and_invalid_utf8",
+        "gateway::handlers::runtimes::tests::test_install_failed_event_carries_stderr_field",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_caps_unauthenticated_pipes_and_recovers_after_disconnect",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_cleans_up_when_server_future_is_cancelled",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_design_preview_dispatches_to_the_installed_runtime",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_design_preview_reports_disabled_provider_as_unavailable",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_design_preview_reports_unavailable_runtime_for_owned_sessions",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_drops_transcript_read_completed_after_owner_revocation",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_exit_withdraws_startup_while_serving_is_unpolled",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_mounts_addressed_transcript_reads_but_not_raw_trace",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_mounts_chat_and_caches_sends_by_idempotency_key",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_pushes_admitted_events_only_after_negotiation",
+        "gateway::server::connection::local_ipc::tests::desktop_ipc_uses_gateway_and_releases_its_connection",
+        "gateway::server::connection::local_ipc::tests::voice_capture_ipc_control_bypasses_full_wire_budget_and_query_lane",
+        "gateway::server::connection::local_ipc::tests::voice_capture_ipc_disconnect_keeps_device_until_adapter_release",
+        "gateway::server::connection::local_ipc::tests::voice_capture_ipc_seals_before_reply_and_consumes_one_private_clip",
+        "gateway::server::connection::local_ipc::tests::voice_snapshot_ipc_requires_negotiated_live_events",
+        "gateway::server::connection::local_ipc::tests::voice_turn_control_bypasses_full_ipc_wire_budget_inflight_and_query_lane",
+        "gateway::server::connection::local_ipc::tests::voice_turn_ipc_adapter_retains_slot_and_clip_until_release_during_shutdown",
+        "gateway::server::connection::local_ipc::tests::voice_turn_ipc_disconnect_drops_active_provider_waits",
+        "gateway::server::connection::local_ipc::tests::voice_turn_ipc_ordinary_wire_budget_overflow_closes_peer",
+        "gateway::server::connection::local_ipc::tests::voice_turn_v1_ingress_is_server_derived"
+      ],
+      "ignored": 17,
+      "passed": 10366,
+      "sha256": "2677a2cd1fa68a74f393adfb98f72f884bf6a3e2a22bdc9df225bb29fc9eb359",
+      "suites": 1
+    },
+    "runpart1": {
+      "exit": 0,
+      "failed": 0,
+      "failures": [],
+      "ignored": 11,
+      "passed": 5930,
+      "sha256": "6d0cfde0370857b0b204cbc494c977ba2f810618a23b54b7358ed83bbc13dda2",
+      "suites": 1
+    },
+    "runpart2": {
+      "exit": 101,
+      "failed": 4,
+      "failures": [
+        "extension::watcher::tests::raw_transcripts_and_hook_consents_do_not_trigger_extension_reload",
+        "gateway::execution_engine::run_loop::tests::project_skill_block_none_when_no_project_skills",
+        "gateway::execution_engine::run_loop::tests::project_skill_block_none_when_only_global_skills",
+        "gateway::server::tests::serving_failures_and_early_shutdown_never_report_ready"
+      ],
+      "ignored": 13,
+      "passed": 5261,
+      "sha256": "36b9c7805e66a76a1522ecd0ab43feef9c6c3ad6b2c468ad0797df9e0e400534",
+      "suites": 1
+    }
+  }
+}

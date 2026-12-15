@@ -1,0 +1,164 @@
+diff --git b/src/gateway/execution_engine/execute.rs a/src/gateway/execution_engine/execute.rs
+index 92fa65b291..a55eea7241 100644
+--- b/src/gateway/execution_engine/execute.rs
++++ a/src/gateway/execution_engine/execute.rs
+@@ -129,11 +129,15 @@ where
+         // Fire-exactly-once: only when the slot is provably empty. `matches!`,
+         // NOT `==` (anyhow::Result<Option<_>> is not Eq); a transient Err skips
+         // so a read failure never risks a double-write (P7).
++        crate::round2::point("strategy_store");
+         if !matches!(store.get(&key), Ok(None)) {
+             return None;
+         }
++        crate::round2::point("objective");
+         let objective = bounded_objective(&request.input);
++        crate::round2::point("scheduling");
+         let handle = tokio::spawn(async move {
++            crate::round2::point("scheduled");
+             let ctx = crate::strategy::planner::PlannerContext {
+                 tool_descriptions: Vec::new(),
+                 env_summary: crate::strategy::planner::env_summary(),
+@@ -411,6 +415,7 @@ where
+         if let Some(cancellation) = chat_cancellation {
+             cancellation.check()?;
+         }
++        crate::round2::id(&request.run_id);
+         crate::round2::point("execute");
+         let run_id = request.run_id.clone();
+         let owned_worktree = request.owns_worktree();
+@@ -790,6 +795,7 @@ where
+         // Panel starts an assistant bubble on this frame, so a duplicate leaves
+         // an empty one behind. Same reasoning as the republish below — one row,
+         // two things that could not resolve without it.
++        crate::round2::point("accepted");
+         if let Err(e) = emitter
+             .emit(StreamEvent::RunAccepted {
+                 run_id: run_id.clone(),
+@@ -816,15 +822,18 @@ where
+         // only later frame is the release at run end, which excludes the key
+         // too. See `SessionRunRegistry::republish_running_set` for why it must
+         // carry a higher seq.
++        crate::round2::point("republish");
+         self.session_run_registry.republish_running_set();
+
+         // Check if this is the first real user message (for auto-topic generation).
+         // Slash commands routed via fast-path don't count — they bypass
+         // add_message entirely, so history stays empty for the next real message.
++        crate::round2::point("first_history");
+         let history_empty = agent
+             .get_history(&request.session_key, Some(1))
+             .await
+             .is_empty();
++        crate::round2::point("first_history_end");
+         let is_slash = request.metadata.contains_key(SLASH_COMMAND_MODE_KEY);
+         let is_first_message = history_empty && !is_slash;
+
+@@ -897,6 +906,7 @@ where
+         // flag — not a message-content heuristic — keeps this R7-clean.
+         // Awaited + stored just before harness dispatch so StrategyLayer welds
+         // it on turn 1. A no-op otherwise.
++        crate::round2::point("pre_planner");
+         let naked_loop_planner = if request.metadata.contains_key(SLASH_COMMAND_MODE_KEY)
+             || (chat_cancellation.is_some() && cancel_token.is_cancelled())
+         {
+diff --git b/src/harness/agent/think.rs a/src/harness/agent/think.rs
+index de4339e87c..f9a7620ec4 100644
+--- b/src/harness/agent/think.rs
++++ a/src/harness/agent/think.rs
+@@ -658,7 +658,13 @@ impl AgentHarness {
+         let system_prompt = self.deps.system_prompt.as_deref().unwrap_or("");
+         let budget_tool_tokens = if let Some(budget) = self.deps.context_budget.as_ref() {
+             let ratio = budget.lock().await.token_estimate_ratio();
+-            tool_schema_tokens(&metadata_tools, ratio)
++            if let Some(data) = crate::round2::read(&metadata_tools) {
++                assert_eq!(data.len(), metadata_tools.len());
++                metadata_tools.iter().zip(data).map(|(t,p)| {
++                    estimate_tokens_aware(&t.name, ratio) + estimate_tokens_aware(&t.description, ratio)
++                        + estimate_tokens_aware(&p, ratio)
++                }).sum::<usize>()
++            } else { tool_schema_tokens(&metadata_tools, ratio) }
+         } else {
+             0
+         };
+diff --git b/src/lib.rs a/src/lib.rs
+index f70e5af0c0..ec6576c5ac 100644
+--- b/src/lib.rs
++++ a/src/lib.rs
+@@ -57,7 +57,19 @@
+ // Single outstanding synthetic request only. Record no message content.
+ pub(crate) mod round2 {
+     use std::{sync::{Mutex, OnceLock}, time::Instant};
+-    struct Sample { run: String, start: Instant, points: Vec<(&'static str,u64)> }
++    type View = [crate::tool_metadata::ToolDefinition];
++    struct Sample { run: String, start: Instant, points: Vec<(&'static str,u64)>, view: Option<(std::sync::Weak<View>, Option<Vec<String>>)> }
++    pub fn save(view: &std::sync::Arc<View>, serialized: Option<Vec<String>>) {
++        if let Some(s) = CURRENT.lock().unwrap().as_mut() {
++            s.view = Some((std::sync::Arc::downgrade(view), serialized));
++        }
++    }
++    pub fn read(view: &std::sync::Arc<View>) -> Option<Vec<String>> {
++        let (old, data) = CURRENT.lock().unwrap().as_mut()?.view.take()?;
++        if !std::sync::Arc::ptr_eq(&old.upgrade()?, view) { return None; }
++        point("same_view");
++        data
++    }
+     static CURRENT: Mutex<Option<Sample>> = Mutex::new(None);
+     pub fn enabled() -> bool {
+         static ENABLE: OnceLock<bool> = OnceLock::new();
+@@ -67,7 +79,7 @@ pub(crate) mod round2 {
+         if !enabled() {return;}
+         let mut lock = CURRENT.lock().unwrap();
+         assert!(lock.is_none());
+-        *lock = Some(Sample {run: String::new(),start:Instant::now(),points:Vec::with_capacity(160)});
++        *lock = Some(Sample {run: String::new(),start:Instant::now(),points:Vec::with_capacity(160),view:None});
+     }
+     pub fn id(run: &str) {
+         if !enabled() {return;}
+diff --git b/src/orchestrator/harness_bridge/runner_impl.rs a/src/orchestrator/harness_bridge/runner_impl.rs
+index 0229ea695a..c7aa7c9129 100644
+--- b/src/orchestrator/harness_bridge/runner_impl.rs
++++ a/src/orchestrator/harness_bridge/runner_impl.rs
+@@ -363,17 +363,22 @@ impl HarnessRunner for AgentHarnessRunner {
+         crate::round2::point("sizes");
+         let session_key_str = session_id.to_key_string();
+         if let Some(reg) = crate::thinker::prompt_size_registry::global_prompt_size_registry() {
+-            let tool_sizes = tools
+-                .metadata_schema()
+-                .iter()
++            let view = tools.metadata_schema();
++            let mut params = std::env::var_os("ALEPH_ROUND2_REUSE").map(|_| Vec::with_capacity(view.len()));
++            let tool_sizes = view.iter()
+                 .map(|t| {
+                     (
+                         t.name.clone(),
+-                        serde_json::to_string(&t.parameters).map_or(0, |s| s.len() as u64),
++                        serde_json::to_string(&t.parameters).map_or(0, |s| {
++                            let n = s.len() as u64;
++                            if let Some(p) = &mut params { p.push(s); }
++                            n
++                        }),
+                         t.description.len() as u64,
+                     )
+                 })
+                 .collect();
++            crate::round2::save(&view, params);
+             crate::round2::point("record");
+             reg.record_turn(&session_key_str, prompt_layout, tool_sizes);
+         }
+diff --git b/src/strategy/planner.rs a/src/strategy/planner.rs
+index 14fbad5809..f99f75fb7c 100644
+--- b/src/strategy/planner.rs
++++ a/src/strategy/planner.rs
+@@ -69,10 +69,12 @@ pub async fn plan_strategy(
+     ctx: &PlannerContext,
+     goal_id: Option<String>,
+ ) -> Option<Strategy> {
++    crate::round2::point("plan_prompt");
+     let prompt = build_planner_prompt(objective, ctx);
+     let msgs = [UnifiedMessage::user(&prompt)];
+     let payload = RequestPayload::new(&msgs).with_system(Some(PLANNER_SYSTEM));
+
++    crate::round2::point("plan_provider");
+     let response = match provider.process(payload).await {
+         Ok(r) => r,
+         Err(e) => {

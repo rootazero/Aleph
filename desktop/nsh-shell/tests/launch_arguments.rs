@@ -74,7 +74,9 @@ fn help_returns_before_the_native_event_loop() {
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("--connect <origin>"));
-    assert!(text.contains("does not start, stop or reconfigure a service"));
+    assert!(text.contains("start or reuse Core over Desktop IPC"));
+    assert!(text.contains("--connect opens an existing Gateway for this launch"));
+    assert!(text.contains("The override is not saved"));
     assert!(output.stderr.is_empty());
 }
 

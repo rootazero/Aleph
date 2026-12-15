@@ -9,45 +9,37 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use alephcore::gateway::server::GatewayConfig;
+use alephcore::gateway::server::{
+    GatewayConfig, GatewayListeners, GatewayRunControl, GatewayShutdown,
+};
 use alephcore::gateway::GatewayServer;
 use reqwest::StatusCode;
 
-/// Spawn a `GatewayServer` on `port`. Returns the shared ready-flag and
-/// an `Arc` guard that keeps the server alive for the test's duration.
-/// Polls `/health` until the server answers so the test does not race
-/// the TCP bind.
-async fn spawn(port: u16) -> (Arc<AtomicBool>, Arc<GatewayServer>) {
-    let addr = format!("127.0.0.1:{port}").parse().unwrap();
-    let server = Arc::new(GatewayServer::with_config(addr, GatewayConfig::default()));
+async fn spawn() -> (String, Arc<AtomicBool>, GatewayShutdown) {
+    let addr = "127.0.0.1:0".parse().unwrap();
+    let server = GatewayServer::with_config(addr, GatewayConfig::default());
     let ready = server.ready.clone();
-
-    let run_handle = server.clone();
+    let (shutdown, control, receipt) = GatewayRunControl::channel();
     tokio::spawn(async move {
-        let _ = run_handle.run().await;
-    });
-
-    let client = reqwest::Client::new();
-    for _ in 0..60 {
-        if client
-            .get(format!("http://127.0.0.1:{port}/health"))
-            .send()
+        server
+            .serve_listeners(control, GatewayListeners::Network)
             .await
-            .is_ok()
-        {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-
-    (ready, server)
+            .unwrap();
+    });
+    let started = tokio::time::timeout(Duration::from_secs(5), receipt)
+        .await
+        .expect("Gateway startup timed out")
+        .expect("Gateway stopped before readiness");
+    assert!(ready.load(Ordering::Acquire));
+    let bound = started.network_addr().expect("network listener");
+    (format!("http://{bound}"), ready, shutdown)
 }
 
 #[tokio::test]
 async fn health_returns_200_with_identity_fields() {
-    let (_ready, _guard) = spawn(18831).await;
+    let (origin, _ready, _guard) = spawn().await;
 
-    let resp = reqwest::get("http://127.0.0.1:18831/health")
+    let resp = reqwest::get(format!("{origin}/health"))
         .await
         .expect("GET /health");
     assert_eq!(resp.status(), StatusCode::OK);
@@ -61,11 +53,12 @@ async fn health_returns_200_with_identity_fields() {
 }
 
 #[tokio::test]
-async fn ready_returns_503_before_flag_flip_then_200_after() {
-    let (ready, _guard) = spawn(18832).await;
+async fn ready_reflects_the_flag_on_a_running_gateway() {
+    let (origin, ready, _guard) = spawn().await;
 
-    // Before the flip: 503 SERVICE_UNAVAILABLE.
-    let resp = reqwest::get("http://127.0.0.1:18832/ready")
+    // The listener has already committed readiness. Exercise both probe states.
+    ready.store(false, Ordering::Release);
+    let resp = reqwest::get(format!("{origin}/ready"))
         .await
         .expect("GET /ready (booting)");
     assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -73,11 +66,8 @@ async fn ready_returns_503_before_flag_flip_then_200_after() {
     assert_eq!(body["ready"], false);
     assert_eq!(body["phase"], "booting");
 
-    // Simulate boot phase-2 completion.
     ready.store(true, Ordering::Release);
-
-    // After the flip: 200 OK.
-    let resp = reqwest::get("http://127.0.0.1:18832/ready")
+    let resp = reqwest::get(format!("{origin}/ready"))
         .await
         .expect("GET /ready (complete)");
     assert_eq!(resp.status(), StatusCode::OK);

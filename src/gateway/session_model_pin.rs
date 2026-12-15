@@ -112,7 +112,7 @@ impl SessionPinSink for StoreBackedPinSink {
         let store = Arc::clone(&self.store);
 
         // The caller is a synchronous fn on a path where a store failure must
-        // not fail the turn (same posture as `persist_session_think_level`).
+        // not fail the turn (as with other session preferences).
         // Outside a runtime — unit tests, embedded uses — there is nothing to
         // spawn onto and the pin stays in memory, which is exactly what it did
         // before this sink existed.

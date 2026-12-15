@@ -190,7 +190,8 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
                         'type': 'text_delta', 'text': ('\n\n' if burst != MOTION_BURSTS[0] else '') + burst,
                     })
             else:
-                event('content_block_delta', index=index, delta={'type': 'text_delta', 'text': text})
+                for delta in (text,) if isinstance(text, str) else text:
+                    event('content_block_delta', index=index, delta={'type': 'text_delta', 'text': delta})
             event('content_block_stop', index=index)
             if step:
                 index += 1

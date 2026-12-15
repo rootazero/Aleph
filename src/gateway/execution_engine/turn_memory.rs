@@ -38,8 +38,6 @@
 //! memory is DECLARED by a human (or by the model's own R8 tool call); no code
 //! infers it from what is being discussed.
 
-use tracing::warn;
-
 use super::engine::ExecutionEngine;
 use super::RunRequest;
 use crate::executor::ToolRegistry;
@@ -60,67 +58,14 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             // asked for the knob at all.
             None => true,
         };
-        let requested = request
-            .metadata
-            .get(MEMORY_MODE_SESSION_KEY)
-            .map(String::as_str)
-            .and_then(MemoryMode::from_id);
-        let stored = self.session_memory_mode(&request.session_key).await;
-
-        if let Some(mode) = super::knob_to_stamp(requested, stored, request.is_resume()) {
-            self.persist_session_memory_mode(&request.session_key, mode)
-                .await;
-        }
+        let (requested, stored) = self
+            .session_preference(
+                request,
+                MEMORY_MODE_SESSION_KEY,
+                MemoryMode::from_id,
+                MemoryMode::id,
+            )
+            .await;
         resolve_memory_mode(global_enabled, requested, stored)
-    }
-
-    /// Read the mode previously stamped on the session. A malformed value is
-    /// ignored (the turn falls back to the global default) rather than failing
-    /// the run — the same posture as its four siblings.
-    async fn session_memory_mode(
-        &self,
-        session_key: &crate::gateway::router::SessionKey,
-    ) -> Option<MemoryMode> {
-        let store = self.session_manager.as_ref()?;
-        let meta = match store.get_metadata(session_key).await {
-            Ok(meta) => meta?,
-            Err(e) => {
-                warn!(error = %e, "Failed to read session metadata — session memory mode skipped");
-                return None;
-            }
-        };
-        let raw = crate::gateway::session_snapshot::custom_str(&meta, MEMORY_MODE_SESSION_KEY)?;
-        match MemoryMode::from_id(&raw) {
-            Some(mode) => Some(mode),
-            None => {
-                warn!(
-                    value = %raw,
-                    "Unknown session memory_mode — turn falls back to the global default"
-                );
-                None
-            }
-        }
-    }
-
-    /// Stamp a request-carried mode onto the session. Best-effort: a store
-    /// failure must not fail the run — the mode for THIS turn is already
-    /// resolved and governs the prompt either way.
-    async fn persist_session_memory_mode(
-        &self,
-        session_key: &crate::gateway::router::SessionKey,
-        mode: MemoryMode,
-    ) {
-        use crate::gateway::session_store::types::SessionPatch;
-
-        let Some(store) = self.session_manager.as_ref() else {
-            return;
-        };
-        let patch = SessionPatch {
-            metadata: Some(serde_json::json!({ MEMORY_MODE_SESSION_KEY: mode.id() })),
-            ..Default::default()
-        };
-        if let Err(e) = store.patch_session(session_key, &patch).await {
-            warn!(error = %e, mode = mode.id(), "Failed to persist session memory mode");
-        }
     }
 }
