@@ -29,6 +29,16 @@ class EnvironmentTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 create_run(root, name, self.sha)
 
+    @unittest.skipIf(os.name == 'nt', 'POSIX virtual environment links')
+    def test_venv_entrypoint(self):
+        import venv
+        base = self.root / 'venv'
+        venv.EnvBuilder(symlinks=True).create(base)
+        out = create_run(self.root, 'venv-run', self.sha)
+        env = dict(os.environ, PATH=str(base / 'bin'))
+        self.assertEqual(record(out, ['python3', '-c', 'import sys; print(sys.prefix)'], env, self.root), 0)
+        self.assertEqual(Path((out / 'stdout').read_text().strip()), base)
+
     def test_exit_preserved(self):
         out = create_run(self.root, 'fail', self.sha)
         args = [sys.executable, '-c', 'import sys; print(1); print(2,file=sys.stderr); sys.exit(7)']
