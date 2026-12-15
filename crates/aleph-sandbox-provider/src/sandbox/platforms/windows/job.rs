@@ -162,8 +162,21 @@ impl SandboxJob {
         Ok(result != 0)
     }
 
+    pub(in crate::sandbox::platforms) async fn wait_empty(
+        &self,
+        limit: std::time::Duration,
+    ) -> Result<(), String> {
+        tokio::time::timeout(limit, async {
+            while self.active_process_count()? != 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| "Windows job still active after termination".to_owned())?
+    }
+
     /// Kernel readback of `ActiveProcesses` for this job.
-    #[allow(dead_code)]
     pub(crate) fn active_process_count(&self) -> Result<u32, String> {
         // SAFETY: zeroed POD out-struct, correctly sized.
         let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
@@ -189,7 +202,6 @@ impl SandboxJob {
 
     /// Terminate every process in the job. Success only means the request was
     /// accepted; callers must still wait and read [`Self::active_process_count`].
-    #[allow(dead_code)]
     pub(crate) fn terminate(&self, exit_code: u32) -> Result<(), String> {
         // SAFETY: `self.handle` is a valid job handle owned by `self`.
         if unsafe { TerminateJobObject(self.handle, exit_code) } == 0 {

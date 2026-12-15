@@ -1439,10 +1439,17 @@ fn assert_windows_process_exited(process: &std::os::windows::io::OwnedHandle) {
 async fn windows_native_cancel_reaps_a_live_child_with_output_credit_withheld() {
     let (mut provider, id, _root, process) =
         windows_live_child_with_output_credit_withheld(Provider::start().await).await;
+    let start = std::time::Instant::now();
     provider.send(SandboxRequest::Cancel { id }).await;
     for process in &process {
         assert_windows_process_exited(process);
     }
+    let elapsed = start.elapsed();
+    eprintln!("cancel to native tree exit: {elapsed:?}");
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "tree exit waited for the pipe drain deadline"
+    );
     for stream in [OutputStream::Stdout, OutputStream::Stderr] {
         provider
             .send(SandboxRequest::OutputCredit { id, stream })

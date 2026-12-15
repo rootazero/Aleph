@@ -413,6 +413,7 @@ fn fixed_jsonl_result(bytes: &[u8]) -> Option<String> {
 /// Retain captured bytes even if an inherited descriptor prevents EOF.
 /// The optional live tail remains pre-scrub and must be gated by its readers.
 /// Only the direct child is reaped here; this is not a process-tree guarantee.
+#[cfg(any(not(windows), test))]
 pub async fn run_child_with_drain(
     child: Child,
     stdin_data: Option<&[u8]>,
@@ -450,13 +451,15 @@ pub(super) async fn run_strict_shell_child(
     .await
 }
 
-enum ChildTeardown {
+pub(super) enum ChildTeardown {
     Direct,
+    #[cfg(windows)]
+    WindowsJob(super::windows::SandboxJob),
     #[cfg(target_os = "linux")]
     StrictShell(crate::sandbox::cgroup_v2::StrictShellCgroup),
 }
 
-async fn run_child(
+pub(super) async fn run_child(
     mut child: Child,
     stdin_data: Option<&[u8]>,
     timeout: Duration,
@@ -569,6 +572,18 @@ async fn run_child(
                 ChildTeardown::Direct => {
                     if forced {
                         kill_and_reap(&mut child).await?;
+                    }
+                }
+                #[cfg(windows)]
+                ChildTeardown::WindowsJob(ref job) => {
+                    if forced {
+                        // Descendants inherit the pipes. Stop them before waiting for EOF.
+                        let signal = job.terminate(1);
+                        kill_and_reap(&mut child).await?;
+                        signal.map_err(SandboxError::ExecutionFailed)?;
+                        job.wait_empty(REAP_TIMEOUT)
+                            .await
+                            .map_err(SandboxError::ExecutionFailed)?;
                     }
                 }
                 #[cfg(target_os = "linux")]

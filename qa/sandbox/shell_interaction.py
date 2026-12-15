@@ -348,12 +348,12 @@ def pair_sides(index, warmups):
     return ('base', 'candidate') if (index - warmups) % 2 == 0 else ('candidate', 'base')
 
 
-def paired_order(count, warmups, streaming=False):
+def paired_order(count, warmups, streaming=False, *, loads=LOADS):
     shell = "powershell" if os.name == "nt" else "posix"
     order = []
     for index in range(warmups + count):
         sides = pair_sides(index, warmups)
-        for name in LOADS:
+        for name in loads:
             work = Workload(name, f"shell-qa-{index:04d}-{name}", shell, whole_output=not streaming)
             order.extend((side, work) for side in sides)
     return order

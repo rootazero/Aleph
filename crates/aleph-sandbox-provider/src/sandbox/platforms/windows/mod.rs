@@ -30,6 +30,7 @@
 
 pub mod driver;
 mod job;
+pub(super) use job::SandboxJob;
 // Strict managed-service launch contract (#53/#48) and its production pieces:
 // the parent-side suspended AppContainer launcher and the per-run WFP backend.
 // The driver still refuses managed spawns until the confinement capabilities

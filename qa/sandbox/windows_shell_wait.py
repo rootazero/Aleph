@@ -79,15 +79,16 @@ async def capture(args, result):
             home = Path(stack.enter_context(qa.fixture_directory(prefix='shell-wait-'))).resolve()
             gateways[side] = await stack.enter_async_context(qa.running_gateway(server, home, args.streaming, item))
         if args.streaming:
-            for side, work in qa.paired_order(30, 5, True):
+            loads = ('cancel',) if args.cancel_only else qa.LOADS
+            for side, work in qa.paired_order(30, 5, True, loads=loads):
                 work = replace(work, retry_interval_s=STREAM_RETRY_MS / 1000)
                 result['order'].append([side, work.token])
                 window = args.candidate_read_ms if side == 'candidate' else None
-                await qa.measure_turn(*gateways[side], work, 5, result[side],
+                await qa.measure_turn(*gateways[side], work, 5, result[side], loads,
                                       job=partial(stream_job, read_ms=window))
             for side in gateways:
                 item = result[side]
-                item['distributions'] = qa.distributions(item['samples'])
+                item['distributions'] = qa.distributions(item['samples'], loads)
                 if any(d['count'] != 30 for group in item['distributions'].values() for d in group.values()):
                     raise qa.MeasurementError('incomplete_pair')
             return
@@ -111,14 +112,17 @@ def main():
     parser.add_argument('--streaming', action='store_true', help='Measure cursor reads and cancellation with drive diagnostics counted separately')
     parser.add_argument('--candidate-read-ms', type=int,
                         help='Request a bounded wait for first output on the candidate only')
+    parser.add_argument('--cancel-only', action='store_true', help='Measure only kill to confirmed cleanup')
     args = parser.parse_args()
+    if args.cancel_only and not args.streaming:
+        parser.error('--cancel-only requires --streaming')
     if args.candidate_read_ms is not None and (not args.streaming or not 1 <= args.candidate_read_ms <= 10000):
         parser.error('--candidate-read-ms requires --streaming and a value from 1 to 10000')
     if sys.platform != 'win32' or args.out.exists():
         parser.error('requires Windows and a new output file')
     result = {'status': 'failed', 'order': [], 'warmups': 5, 'count': 30}
     if args.streaming:
-        result.update(mode='windows_stream_diagnostic', retry_interval_ms=STREAM_RETRY_MS,
+        result.update(mode='windows_stream_diagnostic', cancel_only=args.cancel_only, retry_interval_ms=STREAM_RETRY_MS,
                       candidate_read_ms=args.candidate_read_ms, strict=False)
     try:
         asyncio.run(capture(args, result))
