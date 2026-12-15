@@ -89,9 +89,7 @@ impl TeamTaskControlTool {
             .ok_or_else(not_found)?;
         // Same error a genuinely absent task produces — a foreign task must
         // not be distinguishable from one that never existed.
-        if !crate::teams::task_team_reachable(self.team_store.as_ref(), task.team_id.as_deref())
-            .await
-        {
+        if !super::team_task_reachable(self.team_store.as_ref(), &task).await {
             return Err(not_found());
         }
         Ok(task)
@@ -266,7 +264,7 @@ mod tests {
     async fn make_task(store: &Arc<dyn CoordTaskStore>, id: &str) -> String {
         let task = store
             .create_task(NewCoordTask {
-                team_id: None,
+                team_id: Some("team".into()),
                 subject: id.to_string(),
                 description: String::new(),
                 owner: Some("agent-1".to_string()),

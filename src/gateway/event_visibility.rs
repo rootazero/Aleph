@@ -449,6 +449,13 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
     // can catch a suffix added later. Everything under a non-empty team id is
     // that team's. The directory update carries its id in the payload.
     if let Some(team_id) = team_topic_id(topic) {
+        // A payload must never retarget a task to a different team's audience.
+        if data
+            .and_then(|data| data.get("team_id"))
+            .is_some_and(|id| id.as_str() != Some(team_id))
+        {
+            return Some(SessionIdentity::Withheld);
+        }
         return Some(SessionIdentity::ByTeamId(team_id.to_string()));
     }
     Some(match topic {
@@ -2531,6 +2538,17 @@ mod tests {
     }
 
     // ── the `team.<id>.*` plane ─────────────────────────────────────────
+
+    #[test]
+    fn scope_mismatched_task_topic_is_withheld() {
+        assert!(matches!(
+            classify(
+                "team.a.task.created",
+                Some(&serde_json::json!({"team_id":"b"}))
+            ),
+            Some(SessionIdentity::Withheld)
+        ));
+    }
 
     async fn team_store() -> Arc<dyn TeamStore> {
         let s = crate::teams::SqliteTeamStore::new(rusqlite::Connection::open_in_memory().unwrap());

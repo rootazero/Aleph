@@ -540,8 +540,8 @@ pub async fn build_handoff_context(
     let mut unreadable = String::new();
     for dep_id in &task.dependencies {
         match coord_store.get_task(dep_id).await {
-            Ok(Some(dep)) => fetched.push(dep),
-            Ok(None) => {
+            Ok(Some(dep)) if dep.scope == task.scope => fetched.push(dep),
+            Ok(Some(_)) | Ok(None) => {
                 tracing::warn!(task_id = %task.id, dep_id = %dep_id, "Handoff: dependency task not found");
                 unreadable.push_str(&format!(
                     "### Dependency `{dep_id}`\n*(missing from store)*\n"
@@ -952,9 +952,15 @@ mod tests {
     async fn no_recovery_or_notes_on_first_attempt() {
         let cs = coord_store().await;
         let ts = team_store().await;
-        let task = cs.create_task(plain_task("Fresh task")).await.unwrap();
+        let task = cs
+            .create_task(NewCoordTask {
+                team_id: Some("team".into()),
+                ..plain_task("Fresh task")
+            })
+            .await
+            .unwrap();
         let claim = cs
-            .claim_scheduled_task(&task, ScheduledClaim::Run)
+            .claim_scoped(&task.scope, &task, ScheduledClaim::Run)
             .await
             .unwrap()
             .unwrap();
@@ -971,12 +977,15 @@ mod tests {
         let cs = coord_store().await;
         let ts = team_store().await;
         let task = cs
-            .create_task(plain_task("Migrate the parser"))
+            .create_task(NewCoordTask {
+                team_id: Some("team".into()),
+                ..plain_task("Migrate the parser")
+            })
             .await
             .unwrap();
 
         let first = cs
-            .claim_scheduled_task(&task, ScheduledClaim::Run)
+            .claim_scoped(&task.scope, &task, ScheduledClaim::Run)
             .await
             .unwrap()
             .unwrap();
@@ -1007,7 +1016,7 @@ mod tests {
 
         let pending = cs.get_task(&task.id).await.unwrap().unwrap();
         let second = cs
-            .claim_scheduled_task(&pending, ScheduledClaim::Run)
+            .claim_scoped(&pending.scope, &pending, ScheduledClaim::Run)
             .await
             .unwrap()
             .unwrap();

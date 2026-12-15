@@ -255,13 +255,7 @@ impl AlephTool for WorkflowStepReviewTool {
             };
             let reachable = match task_snapshot.as_ref() {
                 None => false,
-                Some(t) => {
-                    crate::teams::task_team_reachable(
-                        self.team_store.as_ref(),
-                        t.team_id.as_deref(),
-                    )
-                    .await
-                }
+                Some(t) => super::team_task_reachable(self.team_store.as_ref(), t).await,
             };
             if !reachable {
                 return Err(AlephError::invalid_input(format!(

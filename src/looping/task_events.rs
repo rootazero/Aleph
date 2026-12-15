@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::{AlephError, Result};
 use crate::sync_primitives::Arc;
 use crate::tasks::coordination::{
-    CoordTask, CoordTaskStatus, CoordTaskStore, TaskSettlementCut, TaskSettlementSnapshot,
+    CoordTask, CoordTaskStatus, CoordTaskStore, TaskScope, TaskSettlementCut,
+    TaskSettlementSnapshot,
 };
 use crate::teams::TeamStore;
 
@@ -67,23 +68,32 @@ impl TaskEvents {
         Err(AlephError::invalid_input("Workflow team is unavailable"))
     }
 
-    async fn read(&self, id: &str) -> Result<Option<(CoordTask, Option<TaskSettlementSnapshot>)>> {
+    async fn read(
+        &self,
+        root: &str,
+        id: &str,
+    ) -> Result<Option<(CoordTask, Option<TaskSettlementSnapshot>)>> {
         let Some((task, evidence)) = self.tasks.read_task_settlement(id).await? else {
             return Ok(None);
         };
-        if task.team_id.is_some() && self.teams.is_none() {
-            return Ok(None);
-        }
-        Ok(
-            crate::teams::task_team_reachable(self.teams.as_ref(), task.team_id.as_deref())
-                .await
-                .then_some((task, evidence)),
-        )
+        let visible = match &task.scope {
+            TaskScope::Session { root: owner } => owner == root,
+            TaskScope::Team { team } => {
+                self.teams.is_some()
+                    && crate::teams::task_team_reachable(self.teams.as_ref(), Some(team)).await
+            }
+            TaskScope::Unattributed | TaskScope::Workflow { .. } => false,
+        };
+        Ok(visible.then_some((task, evidence)))
     }
 
-    pub(crate) async fn subscribe(&self, selector: TaskSettlementSelector) -> Result<TaskWatch> {
+    pub(crate) async fn subscribe(
+        &self,
+        root: &str,
+        selector: TaskSettlementSelector,
+    ) -> Result<TaskWatch> {
         let (task, evidence) = self
-            .read(&selector.id)
+            .read(root, &selector.id)
             .await?
             .ok_or_else(|| AlephError::invalid_input("Task is unavailable for a session wakeup"))?;
         let settled = task.status.is_terminal();
@@ -104,14 +114,18 @@ impl TaskEvents {
         })
     }
 
-    pub(super) async fn observe(&self, watch: &TaskWatch) -> Result<Option<TaskWatchObservation>> {
+    pub(super) async fn observe(
+        &self,
+        root: &str,
+        watch: &TaskWatch,
+    ) -> Result<Option<TaskWatchObservation>> {
         let Some(baseline) = watch
             .settlement_cut
             .filter(|cut| !watch.settled && cut.revision >= 0)
         else {
             return Ok(None);
         };
-        let Some((task, Some(evidence))) = self.read(&watch.task_id).await? else {
+        let Some((task, Some(evidence))) = self.read(root, &watch.task_id).await? else {
             return Ok(None);
         };
         if task.team_id != watch.team_id
@@ -175,16 +189,25 @@ mod tests {
     }
 
     async fn create_task(store: &SqliteCoordTaskStore, team_id: Option<String>) -> CoordTask {
+        let scope = match &team_id {
+            Some(team) => TaskScope::Team { team: team.clone() },
+            None => TaskScope::Session {
+                root: "session".into(),
+            },
+        };
         store
-            .create_task(NewCoordTask {
-                team_id,
-                subject: "Observe settlement".into(),
-                description: String::new(),
-                owner: None,
-                priority: Priority::Normal,
-                blocked_by: Vec::new(),
-                metadata: Default::default(),
-            })
+            .create_scoped(
+                &scope,
+                NewCoordTask {
+                    team_id,
+                    subject: "Observe settlement".into(),
+                    description: String::new(),
+                    owner: None,
+                    priority: Priority::Normal,
+                    blocked_by: Vec::new(),
+                    metadata: Default::default(),
+                },
+            )
             .await
             .unwrap()
     }
@@ -220,14 +243,19 @@ mod tests {
         let selector = completed_selector(&task.id);
 
         update_status(&store, &task.id, CoordTaskStatus::Completed).await;
-        let terminal = source.subscribe(selector.clone()).await.unwrap();
+        assert!(source.subscribe("other", selector.clone()).await.is_err());
+        let terminal = source.subscribe("session", selector.clone()).await.unwrap();
         assert!(terminal.settled);
         assert_eq!(terminal.status, "completed");
-        assert!(source.observe(&terminal).await.unwrap().is_none());
+        assert!(source
+            .observe("session", &terminal)
+            .await
+            .unwrap()
+            .is_none());
         update_status(&store, &task.id, CoordTaskStatus::Pending).await;
 
-        let watch = source.subscribe(selector).await.unwrap();
-        assert!(source.observe(&watch).await.unwrap().is_none());
+        let watch = source.subscribe("session", selector).await.unwrap();
+        assert!(source.observe("session", &watch).await.unwrap().is_none());
         let registry = LoopRegistry::with_store(LoopStore::open(&loop_path).unwrap()).unwrap();
         let mut state = LoopState::new("session", "check", Cadence::Fixed { interval_ms: 10 }, 100);
         state.task_watch = Some(watch.clone());
@@ -239,7 +267,7 @@ mod tests {
         };
 
         update_status(&store, &task.id, CoordTaskStatus::Failed).await;
-        let nonmatching = source.observe(&watch).await.unwrap().unwrap();
+        let nonmatching = source.observe("session", &watch).await.unwrap().unwrap();
         assert_eq!(nonmatching.status, CoordTaskStatus::Failed);
         assert_eq!(nonmatching.outcome, None);
         registry.observe_task(&key, &watch, nonmatching).unwrap();
@@ -272,13 +300,14 @@ mod tests {
             .clock_due(&key.session_id, key.instance_id, 110)
             .unwrap()
             .unwrap();
-        let observation = source.observe(&watch).await.unwrap().unwrap();
+        assert!(source.observe("other", &watch).await.unwrap().is_none());
+        let observation = source.observe("session", &watch).await.unwrap().unwrap();
         assert_eq!(observation.outcome, Some(TaskOutcome::Completed));
         registry.observe_task(&key, &watch, observation).unwrap();
         let state = registry.get(&key.session_id).unwrap();
         assert!(state.task_watch.as_ref().unwrap().settled);
         assert!(source
-            .observe(state.task_watch.as_ref().unwrap())
+            .observe("session", state.task_watch.as_ref().unwrap())
             .await
             .unwrap()
             .is_none());
@@ -296,7 +325,7 @@ mod tests {
         );
 
         assert!(registry.admit_wakeup(&wake.origin, 111).unwrap());
-        let duplicate = source.observe(&watch).await.unwrap().unwrap();
+        let duplicate = source.observe("session", &watch).await.unwrap().unwrap();
         registry.observe_task(&key, &watch, duplicate).unwrap();
         assert!(registry
             .get(&key.session_id)
@@ -327,25 +356,27 @@ mod tests {
         let task = create_task(&store, Some(team.id.clone())).await;
         let source = TaskEvents::new(store.clone(), Some(Arc::new(teams)));
         let selector = completed_selector(&task.id);
-        assert!(with_scope(bob.clone(), source.subscribe(selector.clone()))
-            .await
-            .is_err());
-        let watch = with_scope(alice.clone(), source.subscribe(selector))
+        assert!(
+            with_scope(bob.clone(), source.subscribe("session", selector.clone()))
+                .await
+                .is_err()
+        );
+        let watch = with_scope(alice.clone(), source.subscribe("session", selector))
             .await
             .unwrap();
         update_status(&store, &task.id, CoordTaskStatus::Completed).await;
-        assert!(with_scope(bob, source.observe(&watch))
+        assert!(with_scope(bob, source.observe("session", &watch))
             .await
             .unwrap()
             .is_none());
-        assert!(with_scope(alice.clone(), source.observe(&watch))
+        assert!(with_scope(alice.clone(), source.observe("session", &watch))
             .await
             .unwrap()
             .is_some());
 
         let mut ahead = watch.clone();
         ahead.settlement_cut.as_mut().unwrap().revision = i64::MAX;
-        assert!(with_scope(alice.clone(), source.observe(&ahead))
+        assert!(with_scope(alice.clone(), source.observe("session", &ahead))
             .await
             .unwrap()
             .is_none());
@@ -356,26 +387,32 @@ mod tests {
             .unwrap()
             .remove("settlement_cut");
         let legacy_watch = serde_json::from_value(legacy_watch).unwrap();
-        assert!(with_scope(alice.clone(), source.observe(&legacy_watch))
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            with_scope(alice.clone(), source.observe("session", &legacy_watch))
+                .await
+                .unwrap()
+                .is_none()
+        );
 
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        conn.execute(
-            "UPDATE coord_tasks SET team_id = NULL WHERE id = ?1",
-            [&task.id],
-        )
-        .unwrap();
-        conn.execute(
-            "UPDATE coord_tasks SET team_id = ?1 WHERE id = ?2",
-            [&team.id, &task.id],
-        )
-        .unwrap();
+        assert!(conn
+            .execute(
+                "UPDATE coord_tasks SET team_id = NULL WHERE id = ?1",
+                [&task.id],
+            )
+            .is_err());
+        // Restore the original timestamp after simulating a new incarnation.
+        for delta in [1, -1] {
+            conn.execute(
+                "UPDATE coord_tasks SET created_at = created_at + ?1 WHERE id = ?2",
+                rusqlite::params![delta, task.id],
+            )
+            .unwrap();
+        }
         update_status(&store, &task.id, CoordTaskStatus::Pending).await;
         update_status(&store, &task.id, CoordTaskStatus::Completed).await;
-        assert!(with_scope(alice, source.observe(&watch))
+        assert!(with_scope(alice, source.observe("session", &watch))
             .await
             .unwrap()
             .is_none());

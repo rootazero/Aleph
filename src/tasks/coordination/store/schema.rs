@@ -201,6 +201,7 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
         add_column_if_missing(conn, "coord_workflow_runs", column, "TEXT")?;
     }
     conn.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS coord_launch_identity ON coord_workflow_runs(root, principal, scope, message_id) WHERE root IS NOT NULL;").map_err(db_err)?;
+    migrate_scope(conn)?;
 
     // --- Per-attempt run history (additive) ---
     // Captures each dispatcher claim so the panel drawer can show what
@@ -314,6 +315,58 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
     add_column_if_missing(conn, "coord_task_journals", "updated_at", "INTEGER")?;
 
     super::workflow_settlement::migrate(conn)
+}
+
+/// Legacy team IDs are authoritative. Historical metadata (including
+/// `origin_session`) was editable and cannot prove a session binding.
+fn migrate_scope(conn: &Connection) -> crate::error::Result<()> {
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
+    add_column_if_missing(&tx, "coord_tasks", "scope_root", "TEXT")?;
+    add_column_if_missing(&tx, "coord_tasks", "scope_run", "TEXT")?;
+    let installed: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('coord_tasks') WHERE name = 'scope_step')",
+        [], |row| row.get(0),
+    ).map_err(db_err)?;
+    if !installed {
+        tx.execute_batch(
+            "ALTER TABLE coord_tasks ADD COLUMN scope_step TEXT CHECK (
+                (scope_root IS NULL OR (team_id IS NULL AND length(trim(scope_root)) > 0)) AND
+                ((scope_run IS NULL AND scope_step IS NULL) OR
+                 (scope_root IS NOT NULL AND scope_run IS NOT NULL AND scope_step IS NOT NULL AND
+                  length(trim(scope_run)) > 0 AND length(trim(scope_step)) > 0))
+            );",
+        )
+        .map_err(db_err)?;
+    }
+    tx.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_coord_task_step
+            ON coord_tasks(scope_root, scope_run, scope_step) WHERE scope_run IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS idx_coord_task_session
+            ON coord_tasks(scope_root, scope_run, status) WHERE scope_root IS NOT NULL;
+         CREATE TRIGGER IF NOT EXISTS coord_task_scope_immutable
+            BEFORE UPDATE OF team_id, scope_root, scope_run, scope_step ON coord_tasks
+            WHEN OLD.team_id IS NOT NEW.team_id OR OLD.scope_root IS NOT NEW.scope_root
+              OR OLD.scope_run IS NOT NEW.scope_run OR OLD.scope_step IS NOT NEW.scope_step
+            BEGIN SELECT RAISE(ABORT, 'immutable task scope'); END;
+         CREATE TRIGGER IF NOT EXISTS coord_task_edge_scope
+            BEFORE INSERT ON coord_task_dependencies
+            WHEN NOT EXISTS (
+                SELECT 1 FROM coord_tasks c JOIN coord_tasks p ON p.id = NEW.depends_on
+                WHERE c.id = NEW.task_id AND c.team_id IS p.team_id
+                  AND c.scope_root IS p.scope_root AND c.scope_run IS p.scope_run
+            )
+            BEGIN SELECT RAISE(ABORT, 'dependency is unavailable'); END;
+         -- Keep historical cross-team edges on disk, but never reveal the foreign
+         -- ID or let such an edge unblock a task, even after the parent settles.
+         CREATE VIEW IF NOT EXISTS coord_scoped_edges AS
+            SELECT d.rowid AS edge_order, d.task_id,
+                   CASE WHEN c.team_id IS p.team_id AND c.scope_root IS p.scope_root
+                         AND c.scope_run IS p.scope_run THEN p.id END AS depends_on
+            FROM coord_task_dependencies d JOIN coord_tasks c ON c.id = d.task_id
+            LEFT JOIN coord_tasks p ON p.id = d.depends_on;",
+    )
+    .map_err(db_err)?;
+    tx.commit().map_err(db_err)
 }
 
 /// Idempotently add a column to an existing table.

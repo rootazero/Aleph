@@ -7,6 +7,30 @@ mod experiment;
 #[cfg(feature = "store-experiment")]
 pub use experiment::run;
 
+// The standalone probe has no capability registry. Treat the four built-in
+// concrete modes as installed, while keeping invalid declarations invalid.
+pub mod config {
+    pub mod types {
+        pub mod policies {
+            pub struct SessionMode;
+            impl SessionMode {
+                pub fn from_id(id: &str) -> Option<Self> {
+                    matches!(id, "chat" | "work" | "code" | "design").then_some(Self)
+                }
+            }
+        }
+    }
+}
+
+pub mod capability {
+    pub mod mode {
+        use crate::config::types::policies::SessionMode;
+        pub fn require_mode(mode: SessionMode) -> Result<SessionMode, String> {
+            Ok(mode)
+        }
+    }
+}
+
 pub mod sync_primitives {
     pub use std::sync::Arc;
 }

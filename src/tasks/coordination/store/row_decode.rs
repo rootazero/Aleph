@@ -6,7 +6,7 @@
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use super::super::{CoordTask, CoordTaskId, CoordTaskStatus, Priority};
+use super::super::{CoordTask, CoordTaskId, CoordTaskStatus, Priority, TaskScope};
 
 /// Read a task row from a rusqlite Row. Caller must ensure column order matches.
 pub(super) fn read_task_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CoordTask> {
@@ -36,9 +36,21 @@ pub(super) fn read_task_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CoordTa
         )
     })?;
 
+    let team_id: Option<String> = row.get(1)?;
+    let scope = match (
+        row.get("scope_root")?,
+        row.get("scope_run")?,
+        row.get("scope_step")?,
+    ) {
+        (Some(root), Some(run), Some(step)) => TaskScope::Workflow { root, run, step },
+        (Some(root), None, None) => TaskScope::Session { root },
+        (None, None, None) => TaskScope::legacy(team_id.as_deref()),
+        _ => return Err(rusqlite::Error::InvalidQuery),
+    };
     Ok(CoordTask {
         id: row.get(0)?,
-        team_id: row.get(1)?,
+        team_id,
+        scope,
         subject: row.get(2)?,
         description: row.get(3)?,
         status,
@@ -77,7 +89,7 @@ pub(super) fn load_dependencies(
     // ORDER BY d.rowid)` in `crud.rs`, so both paths agree AND both are the
     // declared order rather than uuid order.
     let mut stmt = conn.prepare_cached(
-        "SELECT depends_on FROM coord_task_dependencies WHERE task_id = ?1 ORDER BY rowid",
+        "SELECT depends_on FROM coord_scoped_edges WHERE task_id = ?1 AND depends_on IS NOT NULL ORDER BY edge_order",
     )?;
     let rows = stmt.query_map(params![task_id], |row| row.get(0))?;
     rows.collect()
@@ -93,9 +105,9 @@ pub(super) fn has_unresolved_deps(conn: &Connection, task_id: &str) -> rusqlite:
     let blocked: bool = conn.query_row(
         r#"
         SELECT EXISTS(
-            SELECT 1 FROM coord_task_dependencies d
-            JOIN coord_tasks dep ON dep.id = d.depends_on
-            WHERE d.task_id = ?1 AND dep.status NOT IN ('completed', 'skipped')
+            SELECT 1 FROM coord_scoped_edges d
+            LEFT JOIN coord_tasks dep ON dep.id = d.depends_on
+            WHERE d.task_id = ?1 AND (dep.id IS NULL OR dep.status NOT IN ('completed', 'skipped'))
         )
         "#,
         params![task_id],
@@ -112,7 +124,7 @@ pub(super) fn has_dead_deps(conn: &Connection, task_id: &str) -> rusqlite::Resul
     conn.query_row(
         r#"
         SELECT EXISTS(
-            SELECT 1 FROM coord_task_dependencies d
+            SELECT 1 FROM coord_scoped_edges d
             JOIN coord_tasks dep ON dep.id = d.depends_on
             WHERE d.task_id = ?1 AND dep.status IN ('failed', 'cancelled')
         )
@@ -137,11 +149,11 @@ pub(super) fn has_live_unresolved_deps(conn: &Connection, task_id: &str) -> rusq
     conn.query_row(
         r#"
         SELECT EXISTS(
-            SELECT 1 FROM coord_task_dependencies d
-            JOIN coord_tasks dep ON dep.id = d.depends_on
+            SELECT 1 FROM coord_scoped_edges d
+            LEFT JOIN coord_tasks dep ON dep.id = d.depends_on
             WHERE d.task_id = ?1
-              AND dep.status NOT IN ('completed', 'skipped')
-              AND dep.status NOT IN ('failed', 'cancelled')
+              AND (dep.id IS NULL OR (dep.status NOT IN ('completed', 'skipped')
+              AND dep.status NOT IN ('failed', 'cancelled')))
         )
         "#,
         params![task_id],
@@ -186,7 +198,7 @@ pub(super) fn derive_status(
 /// Fully load a task including dependencies and derived status.
 pub(super) fn load_task(conn: &Connection, task_id: &str) -> rusqlite::Result<Option<CoordTask>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, team_id, subject, description, status, owner, priority, result, metadata, created_at, started_at, completed_at, locked_by, locked_at, claim_id FROM coord_tasks WHERE id = ?1",
+        "SELECT id, team_id, subject, description, status, owner, priority, result, metadata, created_at, started_at, completed_at, locked_by, locked_at, claim_id, scope_root, scope_run, scope_step FROM coord_tasks WHERE id = ?1",
     )?;
     let task_opt: Option<CoordTask> = stmt.query_row(params![task_id], read_task_row).optional()?;
 

@@ -116,7 +116,7 @@ pub(super) async fn abandon_orphaned_runs(
     let sql = format!(
         "UPDATE coord_task_runs \
          SET status = 'abandoned', ended_at = ?1, error = ?2 \
-         WHERE status = 'running'{}",
+         WHERE status = 'running' AND task_id IN (SELECT id FROM coord_tasks WHERE team_id IS NOT NULL AND trim(team_id) <> ''){}",
         if live_run_ids.is_empty() {
             String::new()
         } else {

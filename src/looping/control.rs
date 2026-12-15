@@ -286,7 +286,7 @@ impl CapabilityHandler for TaskSettlementSource {
             .ok_or_else(|| execution("Task event source is unavailable"))?;
         let watch = tokio::select! {
             _ = cancel.cancelled() => return Err(CapabilityDispatchError::Cancelled),
-            watch = grant.carried().reestablish(async move { tasks.subscribe(request.selector).await }) => watch.map_err(execution)?,
+            watch = grant.carried().reestablish(async move { tasks.subscribe(&request.session, request.selector).await }) => watch.map_err(execution)?,
         };
         serde_json::to_value(watch).map_err(execution)
     }

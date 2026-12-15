@@ -45,7 +45,7 @@ use tokio::sync::Mutex;
 use super::{
     CoordTask, CoordTaskComment, CoordTaskFilter, CoordTaskId, CoordTaskRun, CoordTaskStore,
     CoordTaskUpdate, NewCoordTask, ScheduledClaim, TaskControl, TaskObservation,
-    TaskObservationCut, TaskSettlementSnapshot,
+    TaskObservationCut, TaskScope, TaskSettlementSnapshot,
 };
 
 use helpers::{now_epoch, summarize};
@@ -95,6 +95,9 @@ impl SqliteCoordTaskStore {
     ///
     /// No-op when the task has no `team_id` (`CoordTasks` can be orphan-scoped).
     async fn emit_task_topic(&self, task: &CoordTask, previous: Option<&CoordTask>, verb: &str) {
+        if !matches!(&task.scope, TaskScope::Team { team } if Some(team) == task.team_id.as_ref()) {
+            return;
+        }
         // --- 1. Gateway WS topic (existing path, fire-and-forget) ----------
         if let Some(bus) = &self.bus {
             if let Some(team_id) = task.team_id.as_deref() {
@@ -219,7 +222,49 @@ impl CoordTaskStore for SqliteCoordTaskStore {
     // --- Task CRUD ---
 
     async fn create_task(&self, input: NewCoordTask) -> crate::error::Result<CoordTask> {
-        crud::create_task(self, input).await
+        let scope = TaskScope::legacy(input.team_id.as_deref());
+        crud::create_task(self, &scope, input).await
+    }
+
+    async fn create_scoped(
+        &self,
+        scope: &TaskScope,
+        input: NewCoordTask,
+    ) -> crate::error::Result<CoordTask> {
+        if matches!(scope, TaskScope::Unattributed) {
+            return Err(crate::error::AlephError::invalid_input(
+                "Task scope required",
+            ));
+        }
+        crud::create_task(self, scope, input).await
+    }
+
+    async fn list_scoped(
+        &self,
+        scope: &TaskScope,
+        filter: CoordTaskFilter,
+    ) -> crate::error::Result<Vec<CoordTask>> {
+        crud::list_scoped(self, filter, crud::TaskListWindow::Exact(scope)).await
+    }
+
+    async fn list_team_tasks(
+        &self,
+        filter: CoordTaskFilter,
+    ) -> crate::error::Result<Vec<CoordTask>> {
+        crud::list_scoped(self, filter, crud::TaskListWindow::Teams).await
+    }
+
+    async fn list_workflow_tasks(
+        &self,
+        root: &str,
+        run: &str,
+    ) -> crate::error::Result<Vec<CoordTask>> {
+        crud::list_scoped(
+            self,
+            CoordTaskFilter::default(),
+            crud::TaskListWindow::Run(root, run),
+        )
+        .await
     }
 
     async fn create_workflow_tasks(
@@ -345,12 +390,13 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         crud::control_task(self, id, control).await
     }
 
-    async fn claim_scheduled_task(
+    async fn claim_scoped(
         &self,
+        scope: &TaskScope,
         selected: &CoordTask,
         claim: ScheduledClaim,
     ) -> crate::error::Result<Option<super::ClaimedTask>> {
-        crud::claim_scheduled_task(self, selected, claim).await
+        crud::claim_scoped_at(self, scope, selected, claim, now_epoch()).await
     }
 
     async fn settle_scheduled_run(
