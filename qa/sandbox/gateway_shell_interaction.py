@@ -443,6 +443,16 @@ async def check_unattended(operator, model):
     require(not (await operator.result("exec.approvals.pending"))["pending"], "unattended_requested_approval")
 
 
+def process_start(pid):
+    # A surviving child can be reparented before the post-interrupt scan.
+    rows = subprocess.check_output(["ps", "-axww", "-o", "pid=,lstart="], text=True, timeout=5)
+    for line in rows.splitlines():
+        current, started = line.split(maxsplit=1)
+        if int(current) == pid:
+            return started
+    return None
+
+
 def git_pids(core_pid):
     rows = subprocess.check_output(["ps", "-axww", "-o", "pid=,ppid=,command="], text=True, timeout=5)
     processes = {}
@@ -488,6 +498,8 @@ async def exercise_terminal(panel, operator, model, session, core_pid, object_id
     first = prompt(value)
     children = await asyncio.to_thread(git_pids, core_pid)
     require(len(children) == 1, "terminal_native_child")
+    started = await asyncio.to_thread(process_start, children[0])
+    require(started, "terminal_child_unobserved")
     require(prompt(await request(poll, "terminal_poll")) == first, "terminal_poll_rotated")
     approval = f"Write one input frame to Git terminal {job}"
     prefix = write | {"input_id": first, "input": object_id[:16]}
@@ -501,7 +513,8 @@ async def exercise_terminal(panel, operator, model, session, core_pid, object_id
     require(await asyncio.to_thread(git_pids, core_pid) == children, "terminal_child_changed")
     stopped = await request({"process_action": "interrupt", "process_id": job}, "terminal_interrupt")
     require(stopped == {"process_id": job, "status": "interrupted"}, "terminal_interrupt_receipt")
-    require(not await asyncio.to_thread(git_pids, core_pid), "terminal_child_survived")
+    require(not await asyncio.to_thread(git_pids, core_pid)
+            and await asyncio.to_thread(process_start, children[0]) != started, "terminal_child_survived")
 
 
 async def exercise_gateway(server, work, config, port, env, model, objects, evidence):
