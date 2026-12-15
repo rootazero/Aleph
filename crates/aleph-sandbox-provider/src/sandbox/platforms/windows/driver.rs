@@ -16,7 +16,7 @@ use tracing::debug;
 use crate::sandbox::capabilities::SandboxCapabilities;
 use crate::sandbox::command::{SandboxError, SandboxOutput};
 use crate::sandbox::driver::{OsSandboxDriverTrait, OsSandboxProfile};
-use crate::sandbox::platforms::common::run_child_with_drain;
+use crate::sandbox::platforms::common::{run_child, ChildTeardown};
 use crate::sandbox::policy::{FsPolicy, NetworkPolicy, SandboxPolicy};
 use crate::sandbox::windows_init::WindowsInitPolicy;
 
@@ -483,14 +483,11 @@ impl OsSandboxDriverTrait for WindowsSandboxDriver {
                 }
             }
 
-            // `_job` is kept alive across the await: its Drop closes the
-            // job-object handle (auto-killing any surviving children) only
-            // after the helper has reaped the main child process.
-            let _job = job;
+            let teardown = job.map_or(ChildTeardown::Direct, ChildTeardown::WindowsJob);
             if let Some(control) = lifecycle {
                 control.ready().await;
             }
-            run_child_with_drain(child, stdin, timeout, max_output_bytes, lifecycle).await
+            run_child(child, stdin, timeout, max_output_bytes, lifecycle, teardown).await
         }
 
         #[cfg(not(target_os = "windows"))]

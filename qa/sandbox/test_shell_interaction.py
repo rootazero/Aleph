@@ -45,6 +45,16 @@ class ShellMeasurementTests(unittest.TestCase):
     def setUp(self):
         self.workload = Workload("staged", "qa-unit", "posix")
 
+    def test_cancel_only_schedule_has_five_warmups_and_thirty_alternating_pairs(self):
+        order = probe.paired_order(30, 5, streaming=True, loads=('cancel',))
+        self.assertEqual(len(order), 70)
+        self.assertEqual({work.name for _, work in order}, {'cancel'})
+        for index in range(35):
+            pair = order[2 * index:2 * index + 2]
+            self.assertEqual(pair[0][1], pair[1][1])
+            self.assertEqual(pair[0][0], 'base' if index % 2 else 'candidate')
+            self.assertNotEqual(pair[0][0], pair[1][0])
+
     def test_windows_diagnostic_preserves_strict_checks_and_counts_warnings(self):
         from windows_shell_wait import wait_job
         work = Workload('short', 'qa-unit', 'powershell', True)

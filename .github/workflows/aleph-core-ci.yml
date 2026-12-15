@@ -332,13 +332,15 @@ jobs:
         shell: bash
         run: grep -Fx 'test utils::shell::tests::shell_policy_windows_uses_process_cwd_when_provider_location_drifted ... ok' "$RUNNER_TEMP/core.log"
 
-      - name: Verify Windows AppContainer input and EOF
+      - name: Verify Windows AppContainer input, EOF and process tree cancellation
         if: runner.os == 'Windows'
         shell: bash
         run: |
           set -euo pipefail
           cargo test --locked -p aleph-sandbox-provider --test windows_input | tee "$RUNNER_TEMP/windows-input.log"
           grep -Fx 'test app_container_filter_receives_lines_and_eof ... ok' "$RUNNER_TEMP/windows-input.log"
+          cargo test --locked -p aleph-sandbox-provider --test process windows_native_cancel | tee "$RUNNER_TEMP/windows-cancel.log"
+          grep -Fx 'test windows_native_cancel_reaps_a_live_child_with_output_credit_withheld ... ok' "$RUNNER_TEMP/windows-cancel.log"
 
       - name: Verify Windows Shell enrollment with a live child process
         if: runner.os == 'Windows'
