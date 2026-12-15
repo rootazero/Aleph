@@ -123,8 +123,8 @@ fn format_task_board(tasks: &[CoordTask]) -> String {
 impl AlephTool for TaskListTool {
     const NAME: &'static str = "task_list";
     const DESCRIPTION: &'static str =
-        "List coordination tasks with optional filters by team, status, or owner. \
-         Returns a formatted task board showing each task's status, owner, and dependencies.";
+        "List this session's tasks and accessible team tasks. Filter by status or team_id. \
+         The board shows each task's status, owner and dependencies.";
 
     type Args = TaskListArgs;
     type Output = TaskListOutput;

@@ -464,7 +464,7 @@ pub fn parse_input(input: &str) -> ParsedInput {
         }
         "/help" => ParsedInput::Local(LocalCommand::Help),
         "/quit" | "/q" | "/exit" => ParsedInput::Local(LocalCommand::Quit),
-        _ => ParsedInput::Gateway(trimmed.to_string()),
+        _ => ParsedInput::Gateway(input.to_owned()),
     }
 }
 
@@ -476,6 +476,29 @@ pub fn local_commands() -> &'static [(&'static str, &'static str)] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workflow_command_roundtrip() {
+        for text in [
+            "/workflow",
+            " /WoRkFloW\t run  MixedCase {\"input\":\"原文\"}\n  ",
+            "/workflow run",
+            "/workflow 分两组检查\n  保留输出  ",
+            "/workflow --bad",
+        ] {
+            assert_eq!(parse_input(text), ParsedInput::Gateway(text.to_owned()));
+        }
+        for text in [
+            "Track three tasks",
+            "Send three subagents in parallel",
+            "Explain /workflow",
+        ] {
+            assert_eq!(parse_input(text), ParsedInput::NotSlashCommand);
+        }
+        assert!(!local_commands()
+            .iter()
+            .any(|(name, _)| name.trim_start_matches('/') == "workflow"));
+    }
 
     #[test]
     fn appearance_config_only_matches_the_complete_single_line_word() {
