@@ -384,7 +384,7 @@ def check_archive(session, target, rows):
     return len(rows)
 
 
-async def archived(home, run, session):
+async def archived(home, run, session, count=1):
     coord = (home / 'data' / 'coord.db').as_uri() + '?mode=ro'
     async with asyncio.timeout(15):
         while True:
@@ -393,16 +393,19 @@ async def archived(home, run, session):
                     FROM workflow_archive_targets t JOIN workflow_archive_dispatches d USING(run)
                     JOIN workflow_archive_children c USING(dispatch) WHERE t.run=? AND c.direct=1''',
                                      (run,)).fetchall()
-            if targets and targets[0][3] == 'saved':
+            if len(targets) == count and all(t[3] == 'saved' for t in targets):
                 break
             await asyncio.sleep(.1)
-    target, = targets
+    target = targets[0]
+    assert len({t[2] for t in targets}) == count, targets
+    assert all((t[0], t[1], t[4]) == (target[0], target[1], target[4]) for t in targets), targets
     rows = []
     for path in home.rglob('metadata.db'):
         with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='raw_memory_index'").fetchone():
                 rows.extend(db.execute('SELECT agent_id,session_id FROM raw_memory_index WHERE id GLOB ?',
                                        (f'wf:{target[4]}:*',)))
+    assert len(rows) >= 2 * count, rows
     return check_archive(session, target, rows)
 
 
@@ -785,6 +788,60 @@ def verify_restart(home, rpc, prior, audit, row):
         assert (current['child'], current['turn']) == (old['child'], old['turn']), current
 
 
+class ParallelScript(Script):
+    """A serial executor cannot pass the two-way rendezvous."""
+    def __init__(self):
+        super().__init__()
+        self.arrivals = {}
+        self.both = Event()
+        self.joined = []
+
+    def respond(self, body):
+        history = json.dumps(body.get('messages', []))
+        if 'QA_JOIN' in history:
+            self.joined.append(all(f'QA_RESULT_{side}' in history for side in ('LEFT', 'RIGHT')))
+            return 'QA_MERGED'
+        for side in ('LEFT', 'RIGHT'):
+            if f'QA_START_{side}' in history:
+                with self.lock:
+                    self.arrivals.setdefault(side, []).append(time.perf_counter_ns())
+                    if len(self.arrivals) == 2:
+                        self.both.set()
+                if not self.both.wait(12):
+                    return 'QA_SERIAL'
+                return f'QA_RESULT_{side}'
+        return super().respond(body)
+
+    def verify(self):
+        assert self.joined == [True], self.joined
+        assert self.both.is_set() and all(len(times) == 1 for times in self.arrivals.values()), self.arrivals
+
+
+def exercise_parallel(binary, output, evidence):
+    model = ParallelScript()
+    steps = [{'id': side.lower(), 'agent': 'explore', 'prompt': f'QA_START_{side}'} for side in ('LEFT', 'RIGHT')]
+    steps.append({'id': 'join', 'agent': 'explore', 'prompt': 'QA_JOIN', 'dependsOn': ['left', 'right']})
+    with profile(output, model, memory=True, candidate=True) as (home, _), \
+            evidence.case('parallel_join', 'ipc') as row:
+        row.update(graph='fork_join', arrivals=model.arrivals, joined=model.joined)
+        (home / 'workflows' / 'qa-parallel.json').write_text(json.dumps({'name': 'qa-parallel', 'steps': steps}))
+        with start_desktop(binary, home, output, name='parallel') as (rpc, _):
+            sent = rpc('chat.send', {'message': '/workflow run qa-parallel graph', 'mode': 'work', 'stream': True})
+            deadline = time.monotonic() + 30
+            while True:
+                row['state'] = state = snapshot(home)
+                tasks = state['tasks']
+                if len(tasks) == 3 and all(t['status'] == 'completed' for t in tasks):
+                    break
+                assert time.monotonic() < deadline, state
+                time.sleep(.1)
+            assert {t['step'] for t in tasks} == {'left', 'right', 'join'}, tasks
+            assert all(t['team_id'] is None for t in tasks) and not state['members'], state
+            run, = {t['run_id'] for t in tasks}
+            model.verify()
+            row['archived'] = asyncio.run(archived(home, run, sent['session_key'], 3))
+
+
 def exercise_interruption(binary, output, model, evidence):
     value = INPUT + '-interrupted'
     with profile(output, model, memory=True, candidate=True) as (home, _), \
@@ -836,6 +893,7 @@ def run(binary, output, baseline):
                     start_desktop(binary, home, output, name='restarted') as (rpc, _):
                 verify_restart(home, rpc, prior, audit, row)
             exercise_interruption(binary, output, Script(), evidence)
+            exercise_parallel(binary, output, evidence)
     print(path)
 
 
