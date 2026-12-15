@@ -108,6 +108,45 @@ fn inventory(work: &Path) -> Result<InstalledInventory> {
     })
 }
 
+fn run_with_consent(
+    workers: &TaskTracker,
+    consent: impl std::future::Future<Output = Result<()>> + Send + 'static,
+    install: impl FnOnce() -> Result<()> + Send + 'static,
+) -> tokio::task::JoinHandle<Result<()>> {
+    workers.spawn(async move {
+        consent.await?;
+        tokio::task::spawn_blocking(install)
+            .await
+            .map_err(|_| NativeStatus::Unknown)?
+    })
+}
+
+#[test]
+fn cancellation_does_not_queue_behind_a_blocking_install() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (resume, blocked) = std::sync::mpsc::channel();
+        let occupied = tokio::task::spawn_blocking(move || blocked.recv());
+        let workers = TaskTracker::new();
+        let result = run_with_consent(&workers, async { Err(NativeStatus::Denied) }, || {
+            panic!("installed")
+        });
+        let settled = tokio::time::timeout(Duration::from_secs(1), result).await;
+        resume.send(()).unwrap();
+        occupied.await.unwrap().unwrap();
+        assert_eq!(
+            settled
+                .expect("cancellation stuck in the blocking pool")
+                .unwrap(),
+            Err(NativeStatus::Denied)
+        );
+    });
+}
+
 struct Session {
     operator: OperatorSession,
     subject: String,
@@ -298,18 +337,19 @@ impl ShellAuthCapability for LocalInstallConsent {
         if !protection.current() || !session.live() || consent.submit().is_err() {
             return Box::pin(async { Err(NativeStatus::Denied) });
         }
-        let runtime = tokio::runtime::Handle::current();
-        let handle = self.workers.spawn_blocking(move || {
+        let guard = protection.clone();
+        let revoked = session.cancel.clone();
+        let answer = consent.finish(async move {
+            tokio::select! {
+                _ = guard.cancelled.cancelled() => (),
+                _ = guard.retired.cancelled() => (),
+                _ = revoked.cancelled() => (),
+                _ = tokio::time::sleep_until(guard.deadline.into()) => (),
+            }
+        });
+        let handle = run_with_consent(&self.workers, answer, move || {
             let _surface = isolation;
             let current = || protection.current() && session.current();
-            runtime.block_on(consent.finish(async {
-                tokio::select! {
-                    _ = protection.cancelled.cancelled() => (),
-                    _ = protection.retired.cancelled() => (),
-                    _ = session.cancel.cancelled() => (),
-                    _ = tokio::time::sleep_until(session.deadline.into()) => (),
-                }
-            }))?;
             if !current() || !policy_current() {
                 return Err(NativeStatus::Denied);
             }
