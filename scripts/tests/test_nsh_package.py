@@ -57,6 +57,54 @@ class DeveloperIdPackaging(unittest.TestCase):
                 unpack_app(archive, root)
             self.assertFalse((app / 'Contents/escape').is_symlink())
 
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS Installer tools")
+    def test_check_installer_output_before_publication(self):
+        from scripts.nsh_macos_installer import LOCATION, verify_layout
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            root = work / "payload"
+            root.mkdir()
+            marker = root / "marker"
+            marker.write_bytes(b"layout only")
+            root.chmod(0o755)
+            for index, (location, mode) in enumerate([(LOCATION, 0o644), ("/Applications", 0o644),
+                                                       (LOCATION, 0o666)]):
+                marker.chmod(mode)
+                package = work / f"{index}.pkg"
+                subprocess.run(["/usr/bin/pkgbuild", "--root", root, "--identifier", "ai.aleph.layout",
+                                "--install-location", location, "--version", "1", package],
+                               check=True, capture_output=True)
+                if index == 0:
+                    verify_layout(package, root)
+                else:
+                    with self.assertRaises(ValueError):
+                        verify_layout(package, root)
+
+    def test_installer_never_follows_a_moved_copy_of_the_app(self):
+        from scripts.nsh_macos_installer import component_plist
+
+        with tempfile.TemporaryDirectory() as work:
+            path = component_plist(Path(work) / "components.plist")
+            app, = plistlib.loads(path.read_bytes())
+            self.assertEqual(app["RootRelativeBundlePath"], "Aleph.app")
+            self.assertIs(app.get("BundleIsRelocatable"), False)
+
+    def test_bridge_copies_must_match_before_installation(self):
+        from scripts.nsh_macos_installer import verify_bridge
+
+        with tempfile.TemporaryDirectory() as work:
+            contents = Path(work)
+            helper = contents / "MacOS/AlephBridge"
+            provider = contents / "Resources/aleph-providers/computer-use/1/AlephBridge"
+            for path in (helper, provider):
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b"first")
+            verify_bridge(contents, "1")
+            provider.write_bytes(b"other")
+            with self.assertRaises(ValueError):
+                verify_bridge(contents, "1")
+
     def test_profile_cannot_be_used_without_a_developer_identity(self):
         with tempfile.TemporaryDirectory() as work:
             out = Path(work) / "out"
@@ -845,6 +893,9 @@ class MacosPackage(unittest.TestCase):
             path = self.app / "Contents" / "MacOS" / helper
             self.assertTrue(path.is_file(), helper)
             self.assertTrue(os.access(path, os.X_OK), helper)
+
+        from scripts.nsh_macos_installer import verify_bridge
+        verify_bridge(self.app / "Contents", VERSION)
 
     def test_bundle_carries_the_signed_companions(self):
         with tarfile.open(self.archive()) as archive:
