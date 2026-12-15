@@ -35,7 +35,7 @@ mod settlement;
 mod workflow_settlement;
 
 #[cfg(test)]
-mod launch_tests;
+pub(crate) mod launch_tests;
 #[cfg(test)]
 mod tests;
 

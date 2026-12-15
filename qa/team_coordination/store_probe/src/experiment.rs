@@ -53,11 +53,11 @@ fn transition(status: Status) -> CoordTaskUpdate {
 }
 
 async fn claim(store: &SqliteCoordTaskStore, task: &CoordTask) -> (Claim, String) {
-    let claim = store
-        .claim_scoped(&task.scope, task, ScheduledClaim::Run)
-        .await
-        .unwrap()
-        .unwrap();
+    #[cfg(session_workflows)]
+    let claim = store.claim_scoped(&task.scope, task, ScheduledClaim::Run);
+    #[cfg(not(session_workflows))]
+    let claim = store.claim_scheduled_task(task, ScheduledClaim::Run);
+    let claim = claim.await.unwrap().unwrap();
     #[cfg(not(feature = "candidate"))]
     let run = store.start_task_run(&task.id, "worker").await.unwrap();
     #[cfg(feature = "candidate")]
