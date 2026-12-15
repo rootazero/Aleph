@@ -911,6 +911,11 @@ pub trait CoordTaskStore: Send + Sync {
         graph: &CompiledLaunch,
     ) -> crate::error::Result<MaterializedWorkflow>;
 
+    async fn archive_state(
+        &self,
+        run: &str,
+    ) -> crate::error::Result<crate::workflow::archive::ArchiveState>;
+
     async fn launch_history(
         &self,
         root: &str,

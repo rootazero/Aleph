@@ -895,8 +895,16 @@ mod tests {
         use crate::tasks::coordination::CompiledLaunch;
         let def = linear_def();
         let build = |ordered: bool| {
-            let mut graph =
-                CompiledLaunch::new("root", "actor", "scope", "message", "r1", json!({})).unwrap();
+            let mut graph = CompiledLaunch::new(
+                "root",
+                "actor",
+                "scope",
+                "message",
+                "r1",
+                ("agent", true),
+                json!({}),
+            )
+            .unwrap();
             lower_session(
                 &mut graph,
                 &crate::workflow::WorkflowManifest::from_def(&def),

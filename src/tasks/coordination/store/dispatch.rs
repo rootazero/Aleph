@@ -137,6 +137,15 @@ impl SqliteCoordTaskStore {
             return Ok(false);
         }
         let inserted = ledger::reserve(&tx, dispatch, task, child).map_err(db_err)?;
+        if inserted {
+            super::archive::bind_dispatch(
+                &tx,
+                &dispatch.run,
+                &dispatch.step,
+                dispatch.attempt,
+                &dispatch.dispatch_id,
+            )?;
+        }
         tx.commit().map_err(db_err)?;
         Ok(inserted)
     }

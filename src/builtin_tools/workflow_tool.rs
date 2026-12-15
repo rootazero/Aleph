@@ -676,7 +676,8 @@ impl AlephTool for WorkflowTool {
                     ),
                 ))
             }
-            WorkflowArgs::List {} => {
+            WorkflowArgs::List {} | WorkflowArgs::Help {} => {
+                let help = matches!(args, WorkflowArgs::Help {});
                 let listing = workflow::store::list()?;
                 let workflows: Vec<WorkflowListEntry> = listing
                     .entries
@@ -709,10 +710,46 @@ impl AlephTool for WorkflowTool {
                         listing.problems.len()
                     )
                 };
+                let (action, message) = if help {
+                    let turn =
+                        crate::tools::turn_context::current_user_turn().ok_or_else(|| {
+                            AlephError::invalid_input("Workflow help requires the current session")
+                        })?;
+                    let history = self
+                        .coord_store
+                        .launch_history(turn.root(), turn.principal(), turn.scope())
+                        .await?;
+                    let mut runs = std::collections::BTreeMap::new();
+                    for task in history {
+                        if let crate::tasks::coordination::TaskScope::Workflow { run, .. } =
+                            task.scope
+                        {
+                            runs.insert(
+                                run,
+                                task.metadata[WORKFLOW_NAME_KEY]
+                                    .as_str()
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                            );
+                        }
+                    }
+                    let names = workflows
+                        .iter()
+                        .map(|w| w.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let mut text = format!("/workflow run <name> [input]  ·  /workflow <request>\n{message} — {names}\n{} run(s) in this session", runs.len());
+                    for (id, name) in runs {
+                        text.push_str(&format!("\n{name}  {id}"));
+                    }
+                    ("help", text)
+                } else {
+                    ("list", message)
+                };
                 Ok(WorkflowToolOutput {
                     workflows: Some(workflows),
                     problems: (!listing.problems.is_empty()).then_some(listing.problems),
-                    ..WorkflowToolOutput::msg("list", message)
+                    ..WorkflowToolOutput::msg(action, message)
                 })
             }
             WorkflowArgs::Describe { name } => {
@@ -784,7 +821,9 @@ impl AlephTool for WorkflowTool {
                         LaunchPlan::inline(def, inputs, false)?,
                     ),
                     (false, None) => {
-                        let manifest = workflow::store::load(&name)?;
+                        let manifest = workflow::store::load(&name).map_err(|_| {
+                            AlephError::invalid_input("Workflow template unavailable")
+                        })?;
                         let plan = LaunchPlan::from_manifest(&manifest, inputs, false)?;
                         (manifest, plan)
                     }
@@ -854,7 +893,13 @@ impl AlephTool for WorkflowTool {
                         summarize_statuses(&tasks)
                     ),
                 };
+                let archive = if team_id.is_empty() {
+                    Some(self.coord_store.archive_state(&run_id).await?)
+                } else {
+                    None
+                };
                 Ok(WorkflowToolOutput {
+                    archive,
                     run_id: Some(run_id),
                     steps: Some(steps),
                     ..WorkflowToolOutput::msg("status", message)
@@ -1691,6 +1736,10 @@ mod tests {
         let args: WorkflowArgs =
             serde_json::from_value(serde_json::json!({"action":"list"})).expect("deserialise list");
         assert!(matches!(args, WorkflowArgs::List {}));
+        assert!(matches!(
+            serde_json::from_value::<WorkflowArgs>(serde_json::json!({"action":"help"})),
+            Ok(WorkflowArgs::Help {})
+        ));
     }
 
     #[test]

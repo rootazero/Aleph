@@ -3941,6 +3941,16 @@ async fn start_server_body(
         agent_result.execution_adapter.clone(),
         alephcore::session::service::global_session_service(),
     ) {
+        if let Some(store) = &agent_result.workflow_store {
+            alephcore::workflow::archive::WorkflowArchive::install(
+                &journal,
+                store.connection_handle(),
+                app_config.clone(),
+                agent_result.memory_ext_registry.clone(),
+                &memory_runtime,
+            )
+            .await?;
+        }
         let dispatch_config = full_config.team_dispatcher.as_ref();
         startup_resources.install_wakeup_runtime(
             alephcore::looping::runtime::WakeupRuntime::new(

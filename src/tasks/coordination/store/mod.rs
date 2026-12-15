@@ -306,6 +306,13 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         launch::commit(self, graph).await
     }
 
+    async fn archive_state(
+        &self,
+        run: &str,
+    ) -> crate::error::Result<crate::workflow::archive::ArchiveState> {
+        archive::run_state(&*self.conn.lock().await, run)
+    }
+
     async fn launch_history(
         &self,
         root: &str,

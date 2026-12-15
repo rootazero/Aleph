@@ -37,7 +37,7 @@ async fn archive_recovery_retries_storage_without_repeating_dispatch() {
         WorkflowArchive::start(
             &service,
             db.clone(),
-            Arc::new(|| true),
+            Arc::new(|| Box::pin(async { true })),
             registry.clone(),
             None,
         )
@@ -63,9 +63,15 @@ async fn archive_recovery_retries_storage_without_repeating_dispatch() {
     let service: Arc<dyn SessionService> =
         Arc::new(InProcessActorSessionService::new(events).with_raw_memory_writer(raw.clone()));
     let db = Arc::new(AsyncMutex::new(Connection::open(coord_path).unwrap()));
-    WorkflowArchive::start(&service, db.clone(), Arc::new(|| true), registry, None)
-        .await
-        .unwrap();
+    WorkflowArchive::start(
+        &service,
+        db.clone(),
+        Arc::new(|| Box::pin(async { true })),
+        registry,
+        None,
+    )
+    .await
+    .unwrap();
     let archive = WorkflowArchive::get(service.as_ref()).unwrap();
     assert!(archive.contains(&child));
     assert_eq!(archive.flush(&child).await.unwrap(), ArchiveState::Saved);
@@ -107,7 +113,7 @@ async fn archive_replays_persisted_visible_events_only() {
     WorkflowArchive::start(
         &service,
         db.clone(),
-        Arc::new(move || policy.load(Ordering::SeqCst)),
+        Arc::new(move || Box::pin(std::future::ready(policy.load(Ordering::SeqCst)))),
         Arc::new(MemoryExtensionRegistry::new()),
         None,
     )

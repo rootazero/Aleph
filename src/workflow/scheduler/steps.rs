@@ -179,6 +179,7 @@ impl WorkflowScheduler {
                 }
                 .stamp(&mut policy);
                 let mut text = prompt;
+                crate::teams::dispatcher::handoff::append_workflow_context(&mut text, task);
                 for (name, result) in step.depends_on.iter().zip(inputs) {
                     text.push_str(&format!(
                         "\n\nUpstream step {name} ({})\n{result}",
@@ -194,10 +195,14 @@ impl WorkflowScheduler {
                         .map(crate::sandbox::context::ExecWorkspace::Directory),
                     None,
                 );
-                let input = json!({"agent_type":step.agent,"task":text,"timeout_secs":timeout});
+                let mut input = json!({"agent_type":step.agent,"task":text,"timeout_secs":timeout});
+                if let Some(model) = task.metadata[crate::workflow::WORKFLOW_MODEL_KEY].as_str() {
+                    input["model"] = json!(model);
+                }
                 let guard = DispatchGuard {
                     dispatch: dispatch.clone(),
                     role: step.agent.clone(),
+                    effort: crate::workflow::workflow_effort_think_level(&task.metadata),
                     store: self.store.clone(),
                     sessions: self.sessions.clone(),
                     binding: binding.clone(),
@@ -286,6 +291,17 @@ impl WorkflowScheduler {
         step: &WorkflowStepDef,
         outcome: Outcome,
     ) -> Result<()> {
+        use crate::teams::dispatcher::output_contract::{validate_step_output, SchemaOutcome};
+        let outcome = match outcome {
+            Outcome::Success(text) => match validate_step_output(claim, &text) {
+                SchemaOutcome::InvalidJson { reason }
+                | SchemaOutcome::SchemaMismatch { reason } => {
+                    Outcome::Failed(format!("output does not match schema: {reason}"))
+                }
+                _ => Outcome::Success(text),
+            },
+            other => other,
+        };
         let (status, run_status, result) = match outcome {
             Outcome::Success(text) => (
                 if step.review {
