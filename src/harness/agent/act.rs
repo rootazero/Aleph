@@ -69,7 +69,9 @@ use super::{AgentHarness, ToolCallGuardOutcome};
 use crate::harness::callback::HarnessCallback;
 use crate::harness::trait_def::HarnessError;
 use crate::providers::adapter::NativeToolCall;
-use crate::session::events::{now_ms, SessionEvent, ToolOutput, TurnId};
+use crate::session::events::{
+    now_ms, SessionEvent, ToolOutput, ToolResultSource, ToolSourceGap, TurnId,
+};
 use crate::session::service::SessionId;
 use crate::session::tool_execution::{call_key, ToolExecutionKey};
 use crate::sync_primitives::{Arc, AtomicBool, Ordering};
@@ -600,10 +602,7 @@ impl AgentHarness {
             });
         }
 
-        // Within-batch dedup: identical (tool_name, canonical_args) pairs
-        // inside this single tool batch return the first result without
-        // re-executing. The parallel path passes an empty memo because a
-        // batch with duplicates never reaches it.
+        // Parallel groups exclude duplicates. A serial memo hit has no new source.
         if let Some(cached) = cache_key.as_ref().and_then(|key| memo.get(key)) {
             tracing::warn!(
                 tool = %call.name,
@@ -612,9 +611,7 @@ impl AgentHarness {
             );
             let mut output = cached.clone();
             output.metadata.latency_ms = 0;
-            // Live "done" event for the memo-hit (no re-execution but the
-            // model observed a result). Keeps the broadcast stream's
-            // ToolStart↔ToolEnd symmetry intact for deduplicated calls.
+            output.metadata.source = Some(ToolResultSource::Gap(ToolSourceGap::Duplicate));
             self.deps
                 .session
                 .emit_event(
@@ -627,6 +624,7 @@ impl AgentHarness {
                     },
                 )
                 .await?;
+            output.metadata.source = None;
             callback.on_tool_call_done(&call.id, Some(&output), None, 0);
             let memo_value = self.deps.trace_sink.as_ref().map(|_| output.value.clone());
             self.emit(
@@ -802,12 +800,8 @@ impl AgentHarness {
         aborted.map_or(Ok(executed_count), |(error, _)| Err(error))
     }
 
-    /// The execution future of one admitted call. It times itself from its
-    /// first poll and runs under the tool admission, the call identity (so
-    /// approval records stay exact even inside a parallel group) and the
-    /// execution journal; private input takes the protected JSONL route. The
-    /// tool layer owns the wall clock below approval. The guard keeps the call
-    /// cancellable by id (`tools.cancel_call`) until it is dropped.
+    /// Time from first poll. Each call owns its cancellation guard, journal,
+    /// approval identity and source slot. Private JSONL bypasses archival.
     fn execute_call(
         &self,
         session_id: &SessionId,
@@ -835,13 +829,14 @@ impl AgentHarness {
         };
         let fabric = self.deps.context_fabric.clone();
         let admission_session = session_id.to_key_string();
-        // Owned and boxed, which erases the task-local future's
-        // spawned-runtime HRTB and satisfies the `Send` boundary.
+        let result_store = self.deps.result_store.clone();
+        let call_id = call.id.clone();
+        // Box the owned task-local future to satisfy the spawned runtime's `Send` bound.
         let execution = async move {
             let started = Instant::now();
             let outcome = crate::context::fabric::tool_admission::with_tool_admission(
                 fabric,
-                admission_session,
+                admission_session.clone(),
                 cancel.clone(),
                 crate::approval::with_call_identity(
                     Some(identity),
@@ -852,9 +847,14 @@ impl AgentHarness {
                                 None,
                             ),
                             None => {
-                                tools
-                                    .execute_with_cancel_effective(&name, args, cancel)
-                                    .await
+                                crate::tools::result_processing::with_result_source(
+                                    result_store,
+                                    &admission_session,
+                                    &call_id,
+                                    &name,
+                                    tools.execute_with_cancel_effective(&name, args, cancel),
+                                )
+                                .await
                             }
                         }
                     }),
@@ -867,10 +867,7 @@ impl AgentHarness {
         (Box::pin(execution), guard)
     }
 
-    /// Commit one finished call, then publish it: the effective-input marker,
-    /// the Layer-3 budget (never for private input), the stored result, then
-    /// the live completion. Both paths commit here, so the callback always
-    /// carries the text the model will read.
+    /// Persist the effective input and budgeted output before publishing to callbacks.
     #[allow(clippy::too_many_arguments)]
     async fn commit_call(
         &self,
@@ -891,7 +888,9 @@ impl AgentHarness {
         }
         match exec {
             Ok(mut output) => {
-                if !private {
+                if private {
+                    output.metadata.source = Some(ToolResultSource::Gap(ToolSourceGap::Protected));
+                } else {
                     self.apply_turn_budget(budget_turn_id, call, &mut output);
                 }
                 self.persist_tool_success(
@@ -903,6 +902,7 @@ impl AgentHarness {
                     iteration,
                 )
                 .await?;
+                output.metadata.source = None;
                 callback.on_tool_call_done(&call.id, Some(&output), None, dur_ms);
                 Ok(Committed {
                     memo: Some(true),

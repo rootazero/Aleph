@@ -23,9 +23,143 @@ use std::path::PathBuf;
 use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
 use crate::context::budget::pressure::{chars_for_token_budget, estimate_tokens_smart};
 use crate::context::retrieval::IndexOutcome;
-use crate::session::events::ToolImage;
+use crate::session::events::{ToolImage, ToolOutput, ToolResultSource, ToolSourceGap};
 use crate::tool_output::render::Rendered;
 use crate::tools::result_store::{extract_persisted_path, ToolResultStore};
+
+// One task-local per invocation, including in parallel groups. Only Core can
+// fill this slot. A tool-supplied metadata field never establishes authority.
+#[derive(Clone)]
+struct ResultCapture {
+    preoffload_digest: crate::sync_primitives::Arc<std::sync::OnceLock<String>>,
+    call_id: String,
+    tool: String,
+    body: std::cell::RefCell<Option<Result<String, ToolSourceGap>>>,
+}
+
+tokio::task_local! {
+    static RESULT_CAPTURE: ResultCapture;
+}
+
+// Owned handlers can run in a separate task. Carry only invocation-local
+// state, never a session-wide table of previously written paths.
+pub(crate) fn carry_result_capture<F: std::future::Future>(
+    future: F,
+) -> impl std::future::Future<Output = F::Output> {
+    let capture = RESULT_CAPTURE.try_with(Clone::clone).ok();
+    async move {
+        match capture {
+            Some(frame) => RESULT_CAPTURE.scope(frame, future).await,
+            None => future.await,
+        }
+    }
+}
+
+pub(crate) fn record_call_blob(store: &ToolResultStore, call_id: &str, tool: &str, body: &str) {
+    let _ = RESULT_CAPTURE.try_with(|frame| {
+        if frame.call_id == call_id && frame.tool == tool && frame.body.borrow().is_none() {
+            frame
+                .preoffload_digest
+                .get_or_init(|| store.raw_digest(call_id, tool, body));
+        }
+    });
+}
+
+pub(crate) fn capture_scoped_source(call_id: &str, tool: &str, value: &serde_json::Value) {
+    let _ = RESULT_CAPTURE.try_with(|frame| {
+        let mut body = frame.body.borrow_mut();
+        *body = Some(
+            if frame.call_id == call_id && frame.tool == tool && body.is_none() {
+                Ok(crate::providers::message::value_as_model_text(value).into_owned())
+            } else {
+                Err(ToolSourceGap::Unbound)
+            },
+        );
+    });
+}
+
+// An interceptor may have removed privileged content. Discard the original
+// before writing anything to durable storage, even if the replacement is short.
+pub(crate) fn discard_replaced_source() {
+    let _ =
+        RESULT_CAPTURE.try_with(|frame| frame.body.replace(Some(Err(ToolSourceGap::Protected))));
+}
+
+type EffectiveResult = (
+    Result<ToolOutput, crate::tools::service::ToolError>,
+    Option<serde_json::Value>,
+);
+
+/// A non-scoped service returns its original directly. Capture it here before
+/// the shared turn budget. Never promote a scoped excerpt after a failed write.
+pub(crate) async fn with_result_source(
+    store: Option<crate::sync_primitives::Arc<ToolResultStore>>,
+    session: &str,
+    call_id: &str,
+    tool: &str,
+    invocation: impl std::future::Future<Output = EffectiveResult>,
+) -> EffectiveResult {
+    let preoffload_digest = crate::sync_primitives::Arc::new(std::sync::OnceLock::new());
+    let frame = ResultCapture {
+        preoffload_digest: preoffload_digest.clone(),
+        call_id: call_id.into(),
+        tool: tool.into(),
+        body: Default::default(),
+    };
+    let ((mut result, input), captured) = RESULT_CAPTURE
+        .scope(frame, async {
+            (
+                invocation.await,
+                RESULT_CAPTURE.with(|frame| frame.body.take()),
+            )
+        })
+        .await;
+    if let Ok(output) = &mut result {
+        let source = match (
+            store.filter(|store| store.matches_session(session)),
+            captured,
+        ) {
+            (_, Some(Err(gap))) => ToolResultSource::Gap(gap),
+            (None, _) => ToolResultSource::Gap(ToolSourceGap::Unbound),
+            (Some(store), body) => {
+                let body = body.and_then(Result::ok).unwrap_or_else(|| {
+                    crate::providers::message::value_as_model_text(&output.value).into_owned()
+                });
+                let call_id = call_id.to_owned();
+                let tool = tool.to_owned();
+                match tokio::task::spawn_blocking(move || {
+                    // Browser and web_fetch can offload inside the handler. A marker
+                    // alone is untrusted, including one copied from an older turn.
+                    if carries_own_persisted_marker(&body, &call_id, &tool) {
+                        let digest = preoffload_digest
+                            .get()
+                            .ok_or(std::io::ErrorKind::NotFound)?;
+                        let full =
+                            store.read_call_blob(&store.blob_path(&call_id, &tool), &call_id)?;
+                        if store.raw_digest(&call_id, &tool, &full) != *digest {
+                            return Err(std::io::ErrorKind::InvalidData.into());
+                        }
+                        return store.archive_raw(&call_id, &tool, &full);
+                    }
+                    store.archive_raw(&call_id, &tool, &body)
+                })
+                .await
+                {
+                    Ok(Ok(source)) => ToolResultSource::Archived(source),
+                    Ok(Err(err)) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                        ToolResultSource::Gap(ToolSourceGap::Protected)
+                    }
+                    _ => {
+                        tracing::warn!("tool source unavailable; preserving execution receipt");
+                        ToolResultSource::Gap(ToolSourceGap::Unavailable)
+                    }
+                }
+            }
+        };
+        output.metadata.source = Some(source);
+    }
+    (result, input)
+}
 
 const MAX_INLINE_IMAGE_BASE64_CHARS: usize = (20usize * 1024 * 1024).div_ceil(3) * 4;
 
