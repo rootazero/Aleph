@@ -68,7 +68,7 @@ struct Start {
 pub struct LocalKeyConsent {
     scope: Scope,
     start: Mutex<Option<oneshot::Sender<Start>>>,
-    result: Mutex<Option<oneshot::Receiver<NativeProof>>>,
+    result: Mutex<Option<tokio::task::JoinHandle<Option<NativeProof>>>>,
 }
 
 impl Drop for LocalKeyConsent {
@@ -88,101 +88,95 @@ impl LocalKeyConsent {
         let retired = retired.child_token();
         let guard = retired.clone().drop_guard();
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| INVALID)?;
-        std::thread::Builder::new()
-            .name("aleph-local-key".into())
-            .spawn(move || {
-                let init = || {
-                    if retired.is_cancelled() || Instant::now() >= deadline {
-                        return Err(IdentityError::Retired);
-                    }
-                    let (account, session) = console()?;
-                    let auth = Authentication::local(interactive)?;
-                    let key = ephemeral(&auth)?;
-                    let public = public_key(&key)?;
-                    let installation = sha256(&public);
-                    let binding = HostBinding::new("localhost", &account)
-                        .and_then(|b| b.with_identity(installation, &account))
-                        .ok_or(INVALID)?;
-                    let operator =
-                        OperatorSession::new(binding.clone(), &session).ok_or(INVALID)?;
-                    let target = NativeTarget {
-                        binding,
-                        operation: NativeRequest::Unlock {
-                            purpose: TargetLabel::new(PURPOSE).ok_or(INVALID)?,
-                        },
-                    };
-                    let scope = Scope {
-                        operator,
-                        target,
-                        deadline,
-                        retired,
-                    };
-                    let challenge = EnrollmentChallenge {
-                        operation: BindingAction::Enroll,
-                        nonce: nonce()?,
-                        installation,
-                        generation: 1,
-                        operator: account.clone(),
-                        requester: account.clone(),
-                        os_account: account,
-                        session,
-                        connection: format_label("local", nonce()?),
-                        purpose: EnrollmentPurpose::Unlock {
-                            purpose: PURPOSE.into(),
-                        },
-                    };
-                    let message = challenge.signing_bytes().ok_or(INVALID)?;
-                    let sig = auth.watch(
-                        deadline,
-                        || scope.current(),
-                        |ctx| {
-                            let sig = sign_message(&key, &message)?;
-                            ctx.suppress_ui();
-                            Ok(sig)
-                        },
-                    )?;
-                    verify_enrollment_signature(&message, &public, &sig)?;
-                    if !scope.current() {
-                        return Err(IdentityError::Retired);
-                    }
-                    Ok((scope, key, public, auth))
-                };
-                let (scope, key, public, _context) = match init() {
-                    Ok(value) => value,
-                    Err(error) => {
-                        let _ = publish.send(Err(error));
-                        return;
-                    }
-                };
-                drop(isolation);
-                let (start, request) = oneshot::channel::<Start>();
-                let (reply, result) = oneshot::channel();
-                if publish
-                    .send(Ok(Self {
-                        scope: scope.clone(),
-                        start: Mutex::new(Some(start)),
-                        result: Mutex::new(Some(result)),
-                    }))
-                    .is_err()
-                {
-                    return;
+        let worker = runtime.clone().spawn_blocking(move || {
+            let init = || {
+                if retired.is_cancelled() || Instant::now() >= deadline {
+                    return Err(IdentityError::Retired);
                 }
-                let start = runtime.block_on(async {
-                    tokio::select! {
-                        biased;
-                        _ = scope.retired.cancelled()=>None,
-                        _ = tokio::time::sleep_until(deadline.into())=>None,
-                        message=request=>message.ok(),
-                    }
-                });
-                if let Some(proof) = start.and_then(|start| execute(&scope, start, &key, &public)) {
-                    let _ = reply.send(proof);
+                let (account, session) = console()?;
+                let auth = Authentication::local(interactive)?;
+                let key = ephemeral(&auth)?;
+                let public = public_key(&key)?;
+                let installation = sha256(&public);
+                let binding = HostBinding::new("localhost", &account)
+                    .and_then(|b| b.with_identity(installation, &account))
+                    .ok_or(INVALID)?;
+                let operator = OperatorSession::new(binding.clone(), &session).ok_or(INVALID)?;
+                let target = NativeTarget {
+                    binding,
+                    operation: NativeRequest::Unlock {
+                        purpose: TargetLabel::new(PURPOSE).ok_or(INVALID)?,
+                    },
+                };
+                let scope = Scope {
+                    operator,
+                    target,
+                    deadline,
+                    retired,
+                };
+                let challenge = EnrollmentChallenge {
+                    operation: BindingAction::Enroll,
+                    nonce: nonce()?,
+                    installation,
+                    generation: 1,
+                    operator: account.clone(),
+                    requester: account.clone(),
+                    os_account: account,
+                    session,
+                    connection: format_label("local", nonce()?),
+                    purpose: EnrollmentPurpose::Unlock {
+                        purpose: PURPOSE.into(),
+                    },
+                };
+                let message = challenge.signing_bytes().ok_or(INVALID)?;
+                let sig = auth.watch(
+                    deadline,
+                    || scope.current(),
+                    |ctx| {
+                        let sig = sign_message(&key, &message)?;
+                        ctx.suppress_ui();
+                        Ok(sig)
+                    },
+                )?;
+                verify_enrollment_signature(&message, &public, &sig)?;
+                if !scope.current() {
+                    return Err(IdentityError::Retired);
                 }
-            })
-            .map_err(|_| INVALID)?;
-        let host = bound.await.map_err(|_| INVALID)??;
+                Ok((scope, key, public, auth))
+            };
+            let (scope, key, public, _context) = match init() {
+                Ok(value) => value,
+                Err(error) => {
+                    let _ = publish.send(Err(error));
+                    return None;
+                }
+            };
+            drop(isolation);
+            let (start, request) = oneshot::channel::<Start>();
+            publish.send(Ok((scope.clone(), start))).ok()?;
+            let start = runtime.block_on(async {
+                tokio::select! {
+                    biased;
+                    _ = scope.retired.cancelled()=>None,
+                    _ = tokio::time::sleep_until(deadline.into())=>None,
+                    message=request=>message.ok(),
+                }
+            });
+            execute(&scope, start?, &key, &public)
+        });
+        let (scope, start) = match bound.await.unwrap_or(Err(INVALID)) {
+            Ok(bound) => bound,
+            Err(error) => {
+                worker.await.map_err(|_| INVALID)?;
+                return Err(error);
+            }
+        };
         guard.disarm();
-        Ok(host)
+        Ok(Self {
+            scope,
+            start: Mutex::new(Some(start)),
+            result: Mutex::new(Some(worker)),
+        })
     }
 }
 
@@ -333,7 +327,7 @@ impl ShellAuthCapability for LocalKeyConsent {
             return Observation::Unknown;
         };
         match reply.await {
-            Ok(proof) if self.scope.current() && target.verifies(&proof) => {
+            Ok(Some(proof)) if self.scope.current() && target.verifies(&proof) => {
                 Observation::Present(proof)
             }
             _ => Observation::Unknown,
@@ -367,9 +361,9 @@ mod tests {
             LocalKeyConsent::enroll(false, surface, retired).await,
             Err(IdentityError::Retired)
         ));
-        let _reader = tokio::time::timeout(std::time::Duration::from_secs(1), gate.read())
-            .await
-            .expect("surface closed");
+        let _reader = gate
+            .try_read()
+            .expect("the worker must exit before rejection");
     }
 
     #[test]
