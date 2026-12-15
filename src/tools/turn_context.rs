@@ -226,6 +226,16 @@ pub fn current_turn_context() -> Option<TurnContext> {
 pub(crate) type UserGrant = std::sync::Weak<crate::workflow::admission::UserTurn>;
 tokio::task_local! { pub(crate) static USER_GRANT: Option<UserGrant>; }
 
+/// Preserve a live root grant across the owned tool task, never across a new agent.
+pub(crate) fn carry_tool_invocation<F>(future: F) -> futures::future::BoxFuture<'static, F::Output>
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let grant = current_user_turn().as_ref().map(std::sync::Arc::downgrade);
+    crate::memory::runtime::carry(USER_GRANT.scope(grant, future))
+}
+
 pub(crate) fn current_user_turn() -> Option<std::sync::Arc<crate::workflow::admission::UserTurn>> {
     let grant = USER_GRANT
         .try_with(Clone::clone)

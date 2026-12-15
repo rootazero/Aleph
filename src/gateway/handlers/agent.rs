@@ -427,9 +427,26 @@ mod admission_tests {
                                 assert_eq!(parent.message_id(), id);
                                 assert_eq!(parent.principal(), "alice");
                                 assert_eq!(parent.scope(), "personal:alice");
+                                let forwarded = tokio::spawn(
+                                    crate::tools::turn_context::carry_tool_invocation(async {
+                                        current_user_turn()
+                                    }),
+                                )
+                                .await
+                                .unwrap()
+                                .unwrap();
+                                assert!(Arc::ptr_eq(&forwarded, &parent));
                                 USER_GRANT
                                     .scope(None, async {
                                         assert!(current_user_turn().is_none());
+                                        let child = tokio::spawn(
+                                            crate::tools::turn_context::carry_tool_invocation(
+                                                async { current_user_turn() },
+                                            ),
+                                        )
+                                        .await
+                                        .unwrap();
+                                        assert!(child.is_none());
                                     })
                                     .await;
                                 let mut other = routing.clone();
