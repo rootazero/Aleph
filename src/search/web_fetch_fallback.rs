@@ -208,7 +208,7 @@ impl WebFetchSerpFallback {
                         "web-fetch fallback mirror={} kind={} {}",
                         mirror.name,
                         kind.as_str(),
-                        e,
+                        crate::research::egress::error_for_log(&e),
                     );
                 }
             }

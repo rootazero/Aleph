@@ -1,4 +1,5 @@
 use crate::error::{AlephError, Result};
+use crate::research::egress;
 use crate::search::error::SearchErrorKind;
 use crate::search::health::ProviderHealth;
 use crate::search::notes::{
@@ -616,6 +617,28 @@ impl SearchRegistry {
         Ok(resolved)
     }
 
+    /// Check the registered destination after routing. Different instances can
+    /// share a provider implementation and its `SearchProvider::name()`.
+    async fn dispatch(
+        &self,
+        name: &str,
+        provider: &dyn SearchProvider,
+        query: &str,
+        options: &SearchOptions,
+    ) -> Result<Vec<SearchResult>> {
+        if name == WEB_FETCH_FALLBACK_NAME
+            && self.web_fetch_fallback.is_some()
+            && self.providers.contains_key(name)
+            && egress::is_restricted()
+        {
+            return Err(super::capability::permission_denied(
+                "Research search destination 'web-fetch-fallback' is ambiguous: a configured provider shares the automatic fallback name",
+            ));
+        }
+        egress::authorize(name, query).map_err(super::capability::permission_denied)?;
+        provider.search(query, options).await
+    }
+
     /// Ask every named backend at once and merge what comes back.
     ///
     /// Concurrent because the alternative is paying each backend's latency in
@@ -634,7 +657,7 @@ impl SearchRegistry {
         let outcomes = futures::future::join_all(named.iter().map(|(name, p)| async move {
             let result = tokio::time::timeout(
                 std::time::Duration::from_secs(options.validated_timeout()),
-                p.search(query, options),
+                self.dispatch(name, p.as_ref(), query, options),
             )
             .await
             .unwrap_or_else(|_| {
@@ -667,7 +690,12 @@ impl SearchRegistry {
                     // otherwise never learn about a backend that is only ever
                     // reached by name.
                     self.health.note_failure(&name, &e);
-                    log::warn!(target: "search", "provider={name} kind={} {e}", kind.as_str());
+                    log::warn!(
+                        target: "search",
+                        "provider={name} kind={} {}",
+                        kind.as_str(),
+                        egress::error_for_log(&e)
+                    );
                     errors.push(failure_line(&name, kind, &e));
                 }
             }
@@ -955,7 +983,7 @@ impl SearchRegistry {
             }
             match tokio::time::timeout(
                 std::time::Duration::from_secs(options.validated_timeout()),
-                provider.search(query, options),
+                self.dispatch(&provider_name, provider.as_ref(), query, options),
             )
             .await
             {
@@ -1001,8 +1029,9 @@ impl SearchRegistry {
                     self.health.note_failure(&provider_name, &e);
                     log::warn!(
                         target: "search",
-                        "provider={provider_name} kind={} {e}",
-                        kind.as_str()
+                        "provider={provider_name} kind={} {}",
+                        kind.as_str(),
+                        egress::error_for_log(&e)
                     );
                     errors.push(failure_line(&provider_name, kind, &e));
                 }
@@ -1048,7 +1077,7 @@ impl SearchRegistry {
             );
             match tokio::time::timeout(
                 std::time::Duration::from_secs(options.validated_timeout()),
-                fallback.search(query, options),
+                self.dispatch(WEB_FETCH_FALLBACK_NAME, fallback.as_ref(), query, options),
             )
             .await
             {
@@ -2066,6 +2095,56 @@ mod tests {
             3,
             "the chain must continue past a zero-result answer"
         );
+    }
+
+    #[tokio::test]
+    async fn private_empty_answer_does_not_authorize_serp_fallback() {
+        use crate::research::egress::with_policy;
+
+        let mut registry = SearchRegistry::new("first");
+        let first = Arc::new(MockProvider::new("first", false, 0));
+        let fallback = Arc::new(MockProvider::new("serp", false, 1));
+        registry.add_provider("first".into(), first.clone());
+        registry.web_fetch_fallback = Some(fallback.clone());
+        let options = SearchOptions::default();
+        let mut approved = vec![("first".into(), "private".into())];
+        let answer = with_policy(approved.clone(), registry.search("private", &options))
+            .await
+            .unwrap();
+        assert_eq!(first.asks(), 1);
+        assert_eq!(fallback.asks(), 0);
+        assert!(answer.results.is_empty());
+        assert!(!registry.health.is_degraded(WEB_FETCH_FALLBACK_NAME));
+
+        approved.push((WEB_FETCH_FALLBACK_NAME.into(), "private".into()));
+        with_policy(approved, registry.search("private", &options))
+            .await
+            .unwrap();
+        assert_eq!(fallback.asks(), 1);
+    }
+
+    #[tokio::test]
+    async fn private_search_rejects_ambiguous_automatic_fallback_name() {
+        use crate::research::egress::with_policy;
+
+        let mut registry = SearchRegistry::new("none");
+        let configured = Arc::new(MockProvider::new("configured", false, 1));
+        let automatic = Arc::new(MockProvider::new("serp", false, 1));
+        registry.add_provider(WEB_FETCH_FALLBACK_NAME.into(), configured.clone());
+        registry.web_fetch_fallback = Some(automatic.clone());
+        let mut options = SearchOptions::default();
+        for providers in [vec![], vec![WEB_FETCH_FALLBACK_NAME.into()]] {
+            options.providers = providers;
+            let approved = vec![(WEB_FETCH_FALLBACK_NAME.into(), "private".into())];
+            let err = with_policy(approved, registry.search("private", &options))
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("ambiguous"));
+            assert_eq!(configured.asks(), 0);
+            assert_eq!(automatic.asks(), 0);
+        }
+        registry.search("ordinary", &options).await.unwrap();
+        assert_eq!(configured.asks(), 1);
     }
 
     #[tokio::test]
