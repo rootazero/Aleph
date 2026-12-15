@@ -36,6 +36,7 @@ def gates():
         'gateway::desktop_capability::provider::tests::shell_operator_cold_management_never_launches_or_survives_a_provider_transition',
         'gateway::desktop_capability::shell_auth::tests::native_handoff_never_starts_a_cold_helper',
         'gateway::desktop_capability::shell_auth::tests::native_offer_rejects_a_replacement_with_the_same_selector',
+        'gateway::desktop_capability::shell_auth::tests::native_offer_cannot_publish_an_approval_after_replacement_or_retirement',
     ]
     output['mac_desktop.log'] = [
         'shell_auth::identity::macos::keys::authentication::tests::macos_cancellation_invalidates_the_active_authentication_context',
