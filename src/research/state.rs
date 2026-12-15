@@ -47,8 +47,9 @@ pub struct Source {
     pub private: bool,
     pub excluded: bool,
     pub call_id: String,
+    pub observed_ms: Option<i64>,
 }
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Direct,
@@ -124,7 +125,7 @@ pub enum Action {
     ConfirmExperiment { id: String, approve: bool },
     ExportReport { id: String },
 }
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Contribution {
     Inspect,
@@ -174,6 +175,29 @@ impl Study {
             commands: vec![],
             calls: BTreeSet::new(),
             stopping: false,
+        }
+    }
+    pub fn observe(&mut self, tool: &str, call_id: &str, value: &serde_json::Value) {
+        for item in super::capture::capture(tool, value) {
+            self.private |= item.private;
+            if self.sources.iter().any(|s| {
+                s.locator == item.locator
+                    && (s.excluded || (s.digest == item.digest && s.lead_only == item.lead_only))
+            }) {
+                continue;
+            }
+            self.sources.push(Source {
+                id: id(),
+                locator: item.locator,
+                title: item.title,
+                excerpt: item.excerpt,
+                digest: item.digest,
+                lead_only: item.lead_only,
+                private: item.private,
+                excluded: false,
+                call_id: call_id.into(),
+                observed_ms: Some(chrono::Utc::now().timestamp_millis()),
+            });
         }
     }
     fn invalidate(&mut self, changed: String) -> Result<()> {
@@ -288,6 +312,7 @@ impl Study {
                     private: false,
                     excluded: false,
                     call_id: String::new(),
+                    observed_ms: None,
                 });
                 key
             }

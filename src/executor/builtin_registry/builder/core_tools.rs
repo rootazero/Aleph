@@ -96,6 +96,13 @@ impl BuiltinToolRegistry {
         );
         reg(
             tools,
+            "research_contribute",
+            crate::builtin_tools::research::ResearchTool::DESCRIPTION,
+            crate::builtin_tools::research::ResearchTool::MAX_RESULT_TOKENS,
+            tool_schema::<crate::research::Contribution>("research_contribute"),
+        );
+        reg(
+            tools,
             "search",
             SearchTool::DESCRIPTION,
             <SearchTool as AlephTool>::MAX_RESULT_TOKENS,

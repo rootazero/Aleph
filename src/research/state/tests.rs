@@ -1,5 +1,41 @@
 use super::*;
 use serde_json::json;
+#[test]
+fn model_schema_cannot_issue_control_or_mint_evidence() {
+    let schema = serde_json::to_value(schemars::schema_for!(Contribution)).unwrap();
+    assert!(schema.to_string().contains("finding"));
+    for input in [
+        json!({"kind":"confirm_experiment","id":"a","approve":true}),
+        json!({"kind":"resume"}),
+        json!({"kind":"question","text":"x","excerpt":"made up"}),
+    ] {
+        assert!(serde_json::from_value::<Contribution>(input).is_err());
+    }
+}
+#[test]
+fn observations_are_versioned_and_exclusion_survives_refetch() {
+    let mut s = study();
+    let observe = |s: &mut Study, text: &str| {
+        s.observe(
+            "file_read",
+            "call",
+            &json!({"success":true,"path":"/tmp/local","content":text}),
+        )
+    };
+    observe(&mut s, "one");
+    observe(&mut s, "one");
+    observe(&mut s, "two");
+    assert!(s.private);
+    assert_eq!(s.sources.len(), 2);
+    assert_ne!(s.sources[0].digest, s.sources[1].digest);
+    s.control(Action::ExcludeSource {
+        id: s.sources[0].id.clone(),
+    })
+    .unwrap();
+    observe(&mut s, "three");
+    assert_eq!(s.sources.len(), 2);
+    assert!(s.sources.iter().all(|source| source.excluded));
+}
 fn study() -> Study {
     Study::new("session", "run", "brief", "/tmp", false)
 }

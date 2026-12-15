@@ -119,6 +119,7 @@ pub mod runtime_control;
 pub mod runtime_manage;
 pub mod scratchpad;
 pub mod scratchpad_registry;
+pub mod research;
 pub mod search;
 pub mod select_model;
 pub mod self_config;

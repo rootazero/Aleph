@@ -84,6 +84,10 @@ pub struct BuiltinToolDefinition {
 /// Both `BuiltinToolRegistry` and `AlephToolServer` use this list.
 pub const BUILTIN_TOOL_DEFINITIONS: &[BuiltinToolDefinition] = &[
     BuiltinToolDefinition {
+        name: "research_contribute",
+        description: <crate::builtin_tools::research::ResearchTool as crate::tools::AlephTool>::DESCRIPTION,
+    },
+    BuiltinToolDefinition {
         name: "search",
         description: <crate::builtin_tools::search::SearchTool as crate::tools::AlephTool>::DESCRIPTION,
     },
@@ -965,6 +969,7 @@ pub fn create_tool_boxed(
                     .cloned(),
             ),
         )),
+        "research_contribute" => Some(Box::new(crate::builtin_tools::research::ResearchTool)),
         "search" => {
             // A live handle wins: the tool then reads every `[search]`
             // hot-apply off the swap cell. Without one the "bare key, else

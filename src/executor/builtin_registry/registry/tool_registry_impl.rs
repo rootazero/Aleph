@@ -126,6 +126,9 @@ impl ToolRegistry for BuiltinToolRegistry {
                 })
             }
             // Core tools - use call_json directly via AlephTool trait
+            "research_contribute" => Box::pin(async move {
+                crate::builtin_tools::research::ResearchTool.call_json(arguments).await
+            }),
             "search" => Box::pin(async move { self.search_tool.call_json(arguments).await }),
             "web_fetch" => Box::pin(async move { self.web_fetch_tool.call_json(arguments).await }),
             "file_ops" => Box::pin(async move { self.file_ops_tool.call_json(arguments).await }),
