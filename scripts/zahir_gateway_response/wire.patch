@@ -1,0 +1,153 @@
+--- a/src/gateway/server/connection/dispatch.rs
++++ b/src/gateway/server/connection/dispatch.rs
+@@ -944,5 +944,11 @@
+     const TRACEPARENT_FIELD: &str = "traceparent";
+     let trace_header = trace.to_header();
++    #[cfg(test)]
++    let trace_header = if request.method == "z8.echo" {
++        "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01".to_string()
++    } else {
++        trace_header
++    };
+     if let Some(context) = voice_context.as_mut() {
+         // Appending one field to the existing object adds the serialized
+         // single-field object length minus its braces plus a comma.
+@@ -971,3 +973,120 @@
+     }
+     serde_json::to_string(&value).unwrap_or_default()
+ }
++
++#[cfg(test)]
++mod z8_wire {
++    use super::*;
++    use crate::gateway::{handlers::HandlerRegistry, rate_limiter::RateLimiter};
++    use serde_json::{json, Value};
++    use std::sync::Arc;
++
++    const HEADER: &str = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01";
++
++    fn original_bytes(response: &JsonRpcResponse, header: &str) -> String {
++        let trace_header = header.to_owned();
++        const TRACEPARENT_FIELD: &str = "traceparent";
++        let mut value = serde_json::to_value(&response).unwrap_or(serde_json::Value::Null);
++        if let Some(obj) = value.as_object_mut() {
++            obj.insert(
++                TRACEPARENT_FIELD.to_owned(),
++                serde_json::Value::String(trace_header),
++            );
++        }
++        serde_json::to_string(&value).unwrap_or_default()
++    }
++
++    #[tokio::test]
++    async fn z8_wire_capture() {
++        let mut handlers = HandlerRegistry::new();
++        handlers.register("z8.echo", |r| async move {
++            JsonRpcResponse::success(r.id, r.params.unwrap_or(Value::Null))
++        });
++        let chain = MiddlewareChain::new(
++            Arc::new(handlers),
++            Arc::new(RateLimiter::new(Default::default())),
++        );
++        let bad = process_request("{", &chain).await;
++        let denied = crate::gateway::caller_identity::CALLER_ROLE
++            .scope(
++                Some("member".into()),
++                process_request(
++                    r#"{"jsonrpc":"2.0","method":"config.patch","id":0}"#,
++                    &chain,
++                ),
++            )
++            .await;
++        assert_eq!(
++            serde_json::from_str::<Value>(&bad).unwrap()["error"]["code"],
++            PARSE_ERROR
++        );
++        assert_eq!(
++            denied,
++            serde_json::to_string(&JsonRpcResponse::error(
++                Some(json!(0)),
++                AUTH_REQUIRED,
++                ADMIN_REQUIRED_MESSAGE
++            ))
++            .unwrap()
++        );
++        println!("Z8DIRECT {}", json!([bad, denied]));
++        let ids = [
++            None,
++            Some(json!(null)),
++            Some(json!("")),
++            Some(json!(0)),
++            Some(json!(-7)),
++            Some(json!(0.125)),
++            Some(json!("中")),
++            Some(json!(true)),
++            Some(json!([1])),
++            Some(json!({"k":2})),
++        ];
++        let mut cases = Vec::new();
++        for id in ids {
++            for v in [
++                json!(null),
++                json!({}),
++                json!([]),
++                json!({"nested":[{},null,"中"]}),
++            ] {
++                cases.push(JsonRpcResponse::success(id.clone(), v));
++            }
++            cases.push(JsonRpcResponse::error_with_data(
++                id.clone(),
++                -32001,
++                "拒绝",
++                json!({"revision":2}),
++            ));
++            let mut both = JsonRpcResponse::error(id.clone(), -1, "bad");
++            both.result = Some(json!(null));
++            cases.push(both);
++            let mut neither = JsonRpcResponse::success(id, Value::Null);
++            neither.result = None;
++            cases.push(neither);
++        }
++        cases.push(JsonRpcResponse::success(
++            Some(json!(91)),
++            json!((0..1000)
++                .map(|i| json!({"row":i,"revision":21}))
++                .collect::<Vec<_>>()),
++        ));
++        for response in cases {
++            let raw = original_bytes(&response, HEADER);
++            println!("Z8CASE {}", json!([response, HEADER, raw.len(), raw]));
++        }
++        let ok = process_request(
++            r#"{"jsonrpc":"2.0","method":"z8.echo","params":{"a":1},"id":91}"#,
++            &chain,
++        )
++        .await;
++        assert_eq!(
++            ok,
++            original_bytes(
++                &JsonRpcResponse::success(Some(json!(91)), json!({"a":1})),
++                HEADER
++            )
++        );
++        println!("Z8ECHO {}", ok);
++    }
++}
+--- a/src/gateway/handlers/voice_turn.rs
++++ b/src/gateway/handlers/voice_turn.rs
+@@ -760,3 +760,15 @@
+         .checked_sub(extra_bytes)
+         .is_some_and(|remaining| serde_json::to_writer(Budget(remaining), response).is_ok())
+ }
++
++#[test]
++fn z8_wire_budget() {
++    let response = JsonRpcResponse::success(Some(json!(0)), json!({"text":"中"}));
++    let field = json!({"traceparent":"00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01"});
++    let reserve = field.to_string().len() - 1;
++    let bytes = serde_json::to_vec(&response).unwrap().len() + reserve;
++    assert!(!response_fits(&response, bytes - 1, reserve));
++    assert!(response_fits(&response, bytes, reserve));
++    assert!(response_fits(&response, bytes + 1, reserve));
++    println!("Z8BUDGET {bytes} {reserve}");
++}
