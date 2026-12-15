@@ -14,6 +14,19 @@ use std::{
 };
 use uuid::Uuid;
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static SAVE_BARRIER: Arc<tokio::sync::Barrier>;
+}
+
+#[cfg(test)]
+pub(super) async fn before_save() {
+    if let Ok(barrier) = SAVE_BARRIER.try_with(Arc::clone) {
+        barrier.wait().await;
+        barrier.wait().await;
+    }
+}
+
 pub(crate) const REVISION: &str = "think_level_revision";
 const DEFAULTS: &str = ".thinking-defaults.json";
 const JOURNAL: &str = ".thinking-undo.json";
@@ -26,12 +39,11 @@ pub enum ThinkingAction {
 
 /// Only constructed after the caller, both write grants and the current target
 /// have been resolved by Core. Never deserialize a subject from a wire request.
-#[derive(Debug)]
 pub struct ThinkingChange {
     pub subject: String,
     pub session: SessionKey,
     pub expected_version: String,
-    pub model: String,
+    pub(crate) model: crate::gateway::thinking::ThinkingRoute,
     pub action: ThinkingAction,
 }
 
@@ -141,12 +153,13 @@ fn snapshot(
 fn apply(
     meta: &mut SessionMetadata,
     change: &ThinkingChange,
+    model: &str,
     mut pref: Option<Preference>,
 ) -> Result<(ThinkingSnapshot, Option<Preference>), Error> {
     let subject = &change.subject;
-    let current = snapshot(meta, subject, &change.model, pref);
+    let current = snapshot(meta, subject, model, pref);
     if subject.trim().is_empty()
-        || change.model.trim().is_empty()
+        || model.trim().is_empty()
         || meta.key != change.session.to_key_string()
         || current.version != change.expected_version
     {
@@ -172,7 +185,7 @@ fn apply(
         custom.remove(LEVEL);
         custom.remove(FORMAT);
     }
-    Ok((snapshot(meta, subject, &change.model, pref), pref))
+    Ok((snapshot(meta, subject, model, pref), pref))
 }
 
 pub(crate) fn db(e: impl std::fmt::Display) -> Error {
@@ -248,7 +261,8 @@ pub(super) fn save_sqlite(
     {
         return Err(db("invalid session identity metadata"));
     }
-    let (result, next) = apply(&mut meta, &change, pref)?;
+    let route = change.model.lock(&meta)?;
+    let (result, next) = apply(&mut meta, &change, &route.key, pref)?;
     let identity = meta
         .identity_meta
         .as_ref()
@@ -360,7 +374,13 @@ pub(super) fn save_file(
         .ok_or_else(|| Error::NotFound(change.session.to_key_string()))?;
     // The shared write lock serializes account changes across session locks.
     let mut defaults = cache.0.write().unwrap_or_else(|e| e.into_inner());
-    let (result, next) = apply(meta, &change, defaults.get(&change.subject).copied())?;
+    let route = change.model.lock(meta)?;
+    let (result, next) = apply(
+        meta,
+        &change,
+        &route.key,
+        defaults.get(&change.subject).copied(),
+    )?;
     let journal = base.join(JOURNAL);
     if journal.try_exists()? {
         return Err(db("thinking recovery pending"));

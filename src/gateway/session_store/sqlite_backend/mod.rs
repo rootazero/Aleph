@@ -77,6 +77,8 @@ impl SessionStore for SessionManager {
         &self,
         change: ThinkingChange,
     ) -> Result<ThinkingSnapshot, SessionStoreError> {
+        #[cfg(test)]
+        thinking::before_save().await;
         let conn = self.conn.clone();
         let cache = self.thinking.clone();
         tokio::task::spawn_blocking(move || {

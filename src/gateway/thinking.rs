@@ -129,8 +129,74 @@ impl Context {
     }
 }
 
-fn session_pin(meta: &SessionMetadata) -> Option<SessionModelPref> {
-    let live = pins::get_session_model_snapshot(&meta.key);
+pub(crate) enum ThinkingRoute {
+    Live {
+        providers: Arc<dyn DefaultProviderHandle>,
+        catalog: pins::ModelCatalog,
+        selection: Option<Arc<ThinkingModel>>,
+    },
+    #[cfg(test)]
+    Fixed(String),
+}
+
+#[cfg(test)]
+impl From<&str> for ThinkingRoute {
+    fn from(key: &str) -> Self {
+        Self::Fixed(key.to_owned())
+    }
+}
+
+pub(crate) struct LockedRoute<'a> {
+    pub(crate) key: String,
+    _registry: Option<Box<dyn crate::providers::default_handle::RouteGuard + 'a>>,
+    _models: Option<pins::ModelRoutes<'a>>,
+}
+
+impl ThinkingRoute {
+    /// Storage has locked the durable metadata. Serialize route changes until
+    /// the same worker finishes the commit, with no await inside this scope.
+    pub(crate) fn lock(
+        &self,
+        meta: &SessionMetadata,
+    ) -> Result<LockedRoute<'_>, SessionStoreError> {
+        let (providers, catalog, selection) = match self {
+            Self::Live {
+                providers,
+                catalog,
+                selection,
+            } => (providers, catalog, selection),
+            #[cfg(test)]
+            Self::Fixed(key) => {
+                return Ok(LockedRoute {
+                    key: key.clone(),
+                    _registry: None,
+                    _models: None,
+                })
+            }
+        };
+        let registry = providers
+            .lock_routes()
+            .ok_or(SessionStoreError::ThinkingConflict)?;
+        let models = catalog.lock();
+        let target = ThinkingResource::target(
+            providers.as_ref(),
+            &models,
+            Some(meta),
+            selection.as_deref(),
+        )
+        .ok_or(SessionStoreError::ThinkingConflict)?;
+        Ok(LockedRoute {
+            key: target.key,
+            _registry: Some(registry),
+            _models: Some(models),
+        })
+    }
+}
+
+fn session_pin(
+    meta: &SessionMetadata,
+    live: pins::SessionModelSnapshot,
+) -> Option<SessionModelPref> {
     let generation = meta
         .identity_meta
         .as_ref()
@@ -167,19 +233,16 @@ impl ThinkingResource {
     }
 
     fn target(
-        &self,
+        providers: &dyn DefaultProviderHandle,
+        routes: &pins::ModelRoutes<'_>,
         meta: Option<&SessionMetadata>,
         selection: Option<&ThinkingModel>,
     ) -> Option<ThinkingTarget> {
         // A draft picker is a per-turn selection. Its opaque key carries only
         // the public selection and digest. Revalidate both on every write.
         if let Some(ThinkingModel::Qualified { provider, model }) = selection {
-            let binding = pins::selectable_models()?
-                .resolve(Some(provider), model)
-                .ok()?;
-            let transport = self
-                .providers
-                .provider_by_name(binding.provider.as_deref()?)?;
+            let binding = routes.catalog()?.resolve(Some(provider), model).ok()?;
+            let transport = providers.provider_by_name(binding.provider.as_deref()?)?;
             let mut target = transport.thinking_target(Some(&binding.model))?;
             target.key = serde_json::to_string(&(selection, target.key)).ok()?;
             return Some(target);
@@ -189,14 +252,21 @@ impl ThinkingResource {
             provider: Some(name),
             model,
         }) = meta
-            .and_then(session_pin)
-            .and_then(|pin| pins::validate_persisted_model(&pin).ok())
+            .and_then(|meta| session_pin(meta, routes.pin(&meta.key)))
+            .and_then(|pin| {
+                let catalog = routes.catalog()?;
+                match pin.provider.as_deref() {
+                    Some(provider) => catalog.resolve(Some(provider), &pin.model),
+                    None => catalog.resolve_raw(&pin.model),
+                }
+                .ok()
+            })
         {
-            if let Some(provider) = self.providers.provider_by_name(&name) {
+            if let Some(provider) = providers.provider_by_name(&name) {
                 return provider.thinking_target(Some(&model));
             }
         }
-        self.providers.current().thinking_target(None)
+        providers.current().thinking_target(None)
     }
 
     async fn context(
@@ -257,7 +327,13 @@ impl ThinkingResource {
         if !caller_identity::caller_may_act_as_agent(agent.config().allowed_users.as_deref()) {
             return Err(denied());
         }
-        let target = self.target(meta.as_ref(), selection).ok_or_else(|| {
+        let target = Self::target(
+            self.providers.as_ref(),
+            &pins::ModelCatalog::current().lock(),
+            meta.as_ref(),
+            selection,
+        )
+        .ok_or_else(|| {
             JsonRpcResponse::error(
                 id.clone(),
                 SERVICE_UNAVAILABLE,
@@ -313,7 +389,11 @@ impl ThinkingResource {
             }
             _ => return invalid(),
         };
-        let ctx = match self.context(&id, raw.as_deref(), selection.as_ref()).await {
+        let selection = selection.map(Arc::new);
+        let ctx = match self
+            .context(&id, raw.as_deref(), selection.as_deref())
+            .await
+        {
             Ok(ctx) => ctx,
             Err(error) => return error,
         };
@@ -376,13 +456,20 @@ impl ThinkingResource {
             subject: ctx.subject.clone(),
             session,
             expected_version: write.revision,
-            model: ctx.target.key.clone(),
+            model: ThinkingRoute::Live {
+                providers: self.providers.clone(),
+                catalog: pins::ModelCatalog::current(),
+                selection: selection.clone(),
+            },
             action,
         };
         match self.store.save_thinking(change).await {
             Ok(saved) => JsonRpcResponse::success(id, json!(ctx.snapshot(saved))),
             Err(SessionStoreError::ThinkingConflict) => {
-                let current = match self.context(&id, raw.as_deref(), selection.as_ref()).await {
+                let current = match self
+                    .context(&id, raw.as_deref(), selection.as_deref())
+                    .await
+                {
                     Ok(context) => context,
                     Err(error) => return error,
                 };
