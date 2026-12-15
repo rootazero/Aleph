@@ -2,16 +2,14 @@
 
 use aleph_protocol::loop_wakeups::WorkflowSelection;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
 use crate::error::{AlephError, Result};
 use crate::tasks::coordination::{
     CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskUpdate, TaskRunStatus,
 };
 use crate::workflow::clarify::{ClarifyContext, CLARIFY_DELIVERED_AT_KEY, CLARIFY_OWNER};
-use crate::workflow::compile::{materialize_ordered, OrderedWorkflowTarget, WORKFLOW_RUN_ID_KEY};
-use crate::workflow::{RunInputs, WorkflowDef, WorkflowManifest};
+use crate::workflow::compile::WORKFLOW_RUN_ID_KEY;
+use crate::workflow::{launch, WorkflowDef, WorkflowManifest};
 
 use super::task_events::TaskEvents;
 use super::wakeups::WakeReason;
@@ -26,40 +24,52 @@ struct WorkflowPlan {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct WorkflowWatch {
     pub(super) run_id: String,
-    pub(super) team_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) team_id: Option<String>,
     pub(super) status: String,
+    // Old watches kept the plan for the entire run. Never execute it on recovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     plan: Option<WorkflowPlan>,
+    #[serde(default)]
+    owns_run: bool,
     reported_gates: Vec<String>,
     terminal: bool,
 }
 
 impl WorkflowWatch {
-    pub(super) async fn prepare(
-        source: &TaskEvents,
-        team_id: String,
-        selection: WorkflowSelection,
-        delivery: Option<(String, String)>,
-    ) -> Result<Self> {
-        source.require_team(&team_id).await?;
-        let mut watch = Self {
-            run_id: Uuid::new_v4().to_string(),
+    fn new(run_id: String, team_id: Option<String>, owns_run: bool) -> Self {
+        Self {
+            run_id,
             team_id,
-            status: "pending".into(),
+            status: "running".into(),
             plan: None,
+            owns_run,
             reported_gates: Vec::new(),
             terminal: false,
-        };
+        }
+    }
+
+    pub(super) async fn prepare(
+        source: &TaskEvents,
+        session: &str,
+        team_id: Option<String>,
+        selection: WorkflowSelection,
+        clarification: Option<ClarifyContext>,
+    ) -> Result<Self> {
         let (manifest, input) = match selection {
             WorkflowSelection::Attach { run_id } => {
-                watch.run_id = run_id;
-                let tasks = watch.read_tasks(source).await?;
+                let mut watch = Self::new(run_id, team_id, false);
+                let tasks = watch.read_tasks(source, session).await?;
                 if tasks.is_empty() {
-                    return Err(AlephError::invalid_input(
-                        "Workflow run is unavailable on this team",
-                    ));
+                    return Err(AlephError::invalid_input("Workflow run is unavailable"));
                 }
                 watch.observe(&tasks);
                 return Ok(watch);
+            }
+            _ if team_id.is_some() => {
+                return Err(AlephError::invalid_input(
+                    "New workflows cannot target a team",
+                ));
             }
             WorkflowSelection::Registered { name, input } => {
                 (crate::workflow::store::load(&name)?, input)
@@ -81,22 +91,14 @@ impl WorkflowWatch {
                 (WorkflowManifest::from_def(&definition), objective)
             }
         };
-        let def = manifest.to_def();
-        def.validate_ordered()?;
-        if def.steps.iter().any(|step| step.is_clarify()) && delivery.is_none() {
+        if manifest.to_def().steps.iter().any(|step| step.is_clarify()) && clarification.is_none() {
             return Err(AlephError::invalid_input(
                 "Clarification stages require a routable originating conversation",
             ));
         }
-        source
-            .require_workflow_members(&watch.team_id, &def)
-            .await?;
-        watch.plan = Some(WorkflowPlan {
-            manifest,
-            input,
-            delivery,
-        });
-        Ok(watch)
+        let run =
+            launch::start(manifest, input, true, clarification, source.tasks.as_ref()).await?;
+        Ok(Self::new(run.run_id, None, true))
     }
 
     pub(crate) fn cadence(&self) -> super::Cadence {
@@ -107,18 +109,36 @@ impl WorkflowWatch {
     }
 
     pub(crate) fn owned_pending(&self) -> bool {
-        self.plan.is_some() && !self.terminal
+        (self.owns_run || self.plan.is_some()) && !self.terminal && !self.requires_confirmation()
+    }
+
+    pub(super) fn legacy_pending(&self) -> bool {
+        self.plan.is_some() && self.status == "pending"
+    }
+
+    pub(super) fn awaiting_confirmation(&self) -> Self {
+        let mut next = self.clone();
+        next.status = "awaiting_confirmation".into();
+        next
+    }
+
+    pub(super) fn requires_confirmation(&self) -> bool {
+        self.plan.is_some() && self.status == "awaiting_confirmation"
     }
 
     pub(super) fn terminal(&self) -> bool {
         self.terminal
     }
 
-    async fn read_tasks(&self, source: &TaskEvents) -> Result<Vec<CoordTask>> {
+    async fn read_tasks(&self, source: &TaskEvents, session: &str) -> Result<Vec<CoordTask>> {
+        let Some(team_id) = self.team_id.as_deref() else {
+            return launch::owned_tasks(source.tasks.as_ref(), session, &self.run_id).await;
+        };
+        source.require_team(team_id).await?;
         let tasks = source
             .tasks
             .list_tasks(CoordTaskFilter {
-                team_id: Some(self.team_id.clone()),
+                team_id: self.team_id.clone(),
                 status: None,
             })
             .await?;
@@ -132,57 +152,29 @@ impl WorkflowWatch {
         &self,
         source: &TaskEvents,
         session: &str,
-        may_start: bool,
     ) -> Result<(Self, Option<WakeReason>)> {
-        source.require_team(&self.team_id).await?;
-        let mut tasks = self.read_tasks(source).await?;
-        if tasks.is_empty() {
-            let Some(plan) = &self.plan else {
-                let mut next = self.clone();
-                let reason = next.finish("interrupted");
-                return Ok((next, Some(reason)));
-            };
-            if !may_start {
-                return Ok((self.clone(), None));
-            }
-            let def = plan.manifest.to_def();
-            source.require_workflow_members(&self.team_id, &def).await?;
-            let bytes = serde_json::to_vec(&plan.manifest)
-                .map_err(|error| AlephError::invalid_input(error.to_string()))?;
-            let revision = hex::encode(Sha256::digest(bytes));
-            let clarification =
-                plan.delivery
-                    .as_ref()
-                    .map(|(channel_id, conversation_id)| ClarifyContext {
-                        channel_id: channel_id.clone(),
-                        conversation_id: conversation_id.clone(),
-                        session_key: session.to_owned(),
-                    });
-            let pins = plan.manifest.step_pins();
-            materialize_ordered(
-                &def,
-                &RunInputs::from_input(&plan.input),
-                &OrderedWorkflowTarget {
-                    run_id: &self.run_id,
-                    definition_revision: &revision,
-                    team_id: &self.team_id,
-                    origin_session: session,
-                    clarify_ctx: clarification.as_ref(),
-                    pins: Some(&pins),
-                },
-                source.tasks.as_ref(),
-            )
-            .await?;
-            source.signal_dispatcher();
-            tasks = self.read_tasks(source).await?;
-        }
+        let tasks = match self.read_tasks(source, session).await {
+            Ok(tasks) => tasks,
+            Err(_) if self.legacy_pending() => return Ok((self.awaiting_confirmation(), None)),
+            Err(error) => return Err(error),
+        };
         let mut next = self.clone();
+        if tasks.is_empty() {
+            if self.plan.is_some() {
+                return Ok((self.awaiting_confirmation(), None));
+            }
+            let reason = next.finish("interrupted");
+            return Ok((next, Some(reason)));
+        }
         let reason = next.observe(&tasks);
         Ok((next, reason))
     }
 
-    pub(super) async fn cancel(&self, source: &TaskEvents) -> Result<Option<Self>> {
-        let tasks = self.read_tasks(source).await?;
+    pub(super) async fn cancel(&self, source: &TaskEvents, session: &str) -> Result<Option<Self>> {
+        if !self.owned_pending() {
+            return Ok(None);
+        }
+        let tasks = self.read_tasks(source, session).await?;
         let mut has_live_run = false;
         for task in tasks {
             if !task.status.is_terminal() {
@@ -204,7 +196,9 @@ impl WorkflowWatch {
                 .iter()
                 .any(|run| run.status == TaskRunStatus::Running);
         }
-        source.signal_dispatcher();
+        if self.team_id.is_some() {
+            source.signal_dispatcher();
+        }
         if has_live_run {
             return Ok(None);
         }
@@ -267,5 +261,185 @@ impl WorkflowWatch {
         }
         self.status = "running".into();
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scope::{with_scope, ScopeAttribution};
+    use crate::sync_primitives::Arc;
+    use crate::tasks::coordination::{
+        store::SqliteCoordTaskStore, CoordTaskStore, NewCoordTask, Priority,
+    };
+    use crate::teams::{NewTeam, SqliteTeamStore, TeamStore};
+    use aleph_protocol::loop_wakeups::{LoopKey, OrderedStage};
+    use rusqlite::Connection;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn launch_loop_equivalence_legacy_attach_only_observes_and_pending_plans_pause() {
+        let tasks = Arc::new(SqliteCoordTaskStore::new(
+            Connection::open_in_memory().unwrap(),
+        ));
+        tasks.migrate().await.unwrap();
+        let teams = Arc::new(SqliteTeamStore::new(Connection::open_in_memory().unwrap()));
+        teams.migrate().await.unwrap();
+        let source = TaskEvents::new(tasks.clone(), Some(teams.clone()));
+        with_scope(Some(ScopeAttribution::personal("alice")), async {
+            let team = teams
+                .create_team(NewTeam {
+                    name: "legacy".into(),
+                    description: String::new(),
+                    leader_id: "leader".into(),
+                })
+                .await
+                .unwrap();
+            let team_id = Some(team.id.clone());
+            let selection = WorkflowSelection::Stages {
+                objective: "goal".into(),
+                stages: vec![OrderedStage {
+                    agent: "writer".into(),
+                    prompt: "write".into(),
+                }],
+            };
+            assert!(
+                WorkflowWatch::prepare(&source, "root", team_id.clone(), selection, None)
+                    .await
+                    .is_err()
+            );
+            let task = tasks
+                .create_task(NewCoordTask {
+                    team_id: team_id.clone(),
+                    subject: "watch".into(),
+                    description: String::new(),
+                    owner: None,
+                    priority: Priority::Normal,
+                    blocked_by: vec![],
+                    metadata: json!({"workflow_run_id":"old"}),
+                })
+                .await
+                .unwrap();
+            let attach = WorkflowSelection::Attach {
+                run_id: "old".into(),
+            };
+            assert!(with_scope(
+                Some(ScopeAttribution::personal("bob")),
+                WorkflowWatch::prepare(&source, "other", team_id.clone(), attach.clone(), None)
+            )
+            .await
+            .is_err());
+            let watch = WorkflowWatch::prepare(&source, "root", team_id.clone(), attach, None)
+                .await
+                .unwrap();
+            assert!(!watch.owned_pending());
+            assert!(watch.cancel(&source, "root").await.unwrap().is_none());
+            assert_eq!(
+                tasks.get_task(&task.id).await.unwrap().unwrap().status,
+                task.status
+            );
+            let old: WorkflowWatch = serde_json::from_value(json!({
+                "team_id":team.id, "run_id":"never-started", "status":"pending",
+                "plan":{"manifest":WorkflowManifest::from_def(&serde_json::from_value(json!({
+                    "name":"legacy", "steps":[{"id":"one","agent":"writer","prompt":"write"}]
+                })).unwrap()), "input":"goal", "delivery":null},
+                "reported_gates":[], "terminal":false
+            }))
+            .unwrap();
+            let missing_team = TaskEvents::new(tasks.clone(), None);
+            let (held, wake) = old.advance(&missing_team, "root").await.unwrap();
+            assert!(held.requires_confirmation() && wake.is_none());
+            let mut dispatched = old.clone();
+            dispatched.run_id = "old".into();
+            let (observed, _) = dispatched.advance(&source, "root").await.unwrap();
+            assert!(observed.owned_pending() && !observed.requires_confirmation());
+            let registry = crate::looping::LoopRegistry::default();
+            let mut state = crate::looping::LoopState::new("root", "watch", old.cadence(), 0);
+            state.workflow_watch = Some(old.clone());
+            let row = registry.try_put(state, None).unwrap().unwrap();
+            let key = LoopKey {
+                session_id: "root".into(),
+                instance_id: row.state.instance,
+            };
+            let (next, reason) = old.advance(&source, "root").await.unwrap();
+            assert!(reason.is_none());
+            registry.commit_workflow(&key, &old, next, reason).unwrap();
+            let paused = registry.get("root").unwrap();
+            assert!(paused.is_paused());
+            assert!(!paused.cleanup_pending());
+            assert!(paused.wakeup.is_none());
+            assert_eq!(
+                tasks
+                    .list_tasks(CoordTaskFilter {
+                        team_id,
+                        status: None
+                    })
+                    .await
+                    .unwrap()
+                    .len(),
+                1
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn launch_loop_equivalence_attach_cannot_claim_a_run_by_metadata() {
+        let tasks = Arc::new(SqliteCoordTaskStore::new(
+            Connection::open_in_memory().unwrap(),
+        ));
+        tasks.migrate().await.unwrap();
+        let source = TaskEvents::new(tasks.clone(), None);
+        with_scope(Some(ScopeAttribution::personal("alice")), async {
+            let task = tasks
+                .create_task(NewCoordTask {
+                    team_id: None,
+                    subject: "watch".into(),
+                    description: String::new(),
+                    owner: None,
+                    priority: Priority::Normal,
+                    blocked_by: vec![],
+                    metadata: json!({"workflow_run_id":"fake", "root_session":"other"}),
+                })
+                .await
+                .unwrap();
+            for root in ["root", "other"] {
+                assert!(WorkflowWatch::prepare(
+                    &source,
+                    root,
+                    None,
+                    WorkflowSelection::Attach {
+                        run_id: "fake".into()
+                    },
+                    None,
+                )
+                .await
+                .is_err());
+            }
+            assert_eq!(
+                tasks.get_task(&task.id).await.unwrap().unwrap().status,
+                task.status
+            );
+        })
+        .await;
+    }
+
+    #[test]
+    fn launch_loop_equivalence_cadence_and_watch_omit_team_for_new_runs() {
+        let watch = WorkflowWatch::new("run".into(), None, true);
+        let serialized = serde_json::to_value(&watch).unwrap();
+        assert!(serialized.get("team_id").is_none());
+        let restored: WorkflowWatch = serde_json::from_value(serialized).unwrap();
+        assert!(restored.owned_pending());
+        assert_eq!(
+            serde_json::to_value(restored.cadence()).unwrap(),
+            json!({"workflow":{"run_id":"run"}})
+        );
+        let legacy: crate::looping::Cadence =
+            serde_json::from_value(json!({"workflow":{"run_id":"old", "team_id":"team"}})).unwrap();
+        assert_eq!(
+            serde_json::to_value(legacy.trigger()).unwrap(),
+            json!({"kind":"workflow", "team_id":"team", "selection":{"mode":"attach","run_id":"old"}})
+        );
     }
 }

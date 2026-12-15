@@ -38,7 +38,8 @@ pub enum Cadence {
         idle_ms: Option<u64>,
     },
     Workflow {
-        team_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team_id: Option<String>,
         run_id: String,
     },
     Batch {
@@ -276,6 +277,21 @@ impl LoopState {
                 self.workspace_evidence.as_ref(),
             )
         })
+    }
+
+    pub(crate) fn can_replace_trigger(&self) -> bool {
+        !self
+            .workflow_watch
+            .as_ref()
+            .is_some_and(super::workflow::WorkflowWatch::owned_pending)
+            && !self
+                .batch_watch
+                .as_ref()
+                .is_some_and(|watch| watch.unfinished())
+            && !self
+                .process_watch
+                .as_ref()
+                .is_some_and(|watch| watch.owned_pending())
     }
 
     pub(crate) fn cleanup_pending(&self) -> bool {

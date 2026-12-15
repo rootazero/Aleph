@@ -67,34 +67,6 @@ impl TaskEvents {
         Err(AlephError::invalid_input("Workflow team is unavailable"))
     }
 
-    pub(super) async fn require_workflow_members(
-        &self,
-        id: &str,
-        def: &crate::workflow::WorkflowDef,
-    ) -> Result<()> {
-        let Some(teams) = &self.teams else {
-            return Err(AlephError::invalid_input("Workflow teams are unavailable"));
-        };
-        if self.dispatcher.is_none() {
-            return Err(AlephError::invalid_input(
-                "Workflow dispatcher is unavailable",
-            ));
-        }
-        let members = teams.get_members(id).await?;
-        if let Some(step) = def
-            .steps
-            .iter()
-            .filter(|step| !step.is_clarify())
-            .find(|step| !members.iter().any(|member| member.agent_id == step.agent))
-        {
-            return Err(AlephError::invalid_input(format!(
-                "Workflow stage agent '{}' is not a member of the team",
-                step.agent
-            )));
-        }
-        Ok(())
-    }
-
     async fn read(&self, id: &str) -> Result<Option<(CoordTask, Option<TaskSettlementSnapshot>)>> {
         let Some((task, evidence)) = self.tasks.read_task_settlement(id).await? else {
             return Ok(None);

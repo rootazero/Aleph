@@ -131,6 +131,12 @@ fn reject_zero_budget(value: Option<u64>) -> std::result::Result<(), String> {
     Ok(())
 }
 
+fn validate_limits(args: &LoopArgs) -> std::result::Result<(), String> {
+    reject_zero_cap(args.max_iterations, "max_iterations")?;
+    reject_zero_cap(args.timeout_minutes, "timeout_minutes")?;
+    reject_zero_budget(args.token_budget)
+}
+
 #[derive(Clone)]
 pub struct LoopTool {
     registry: Arc<LoopRegistry>,
@@ -333,6 +339,62 @@ impl LoopTool {
         }
     }
 
+    // A graph commit cannot be undone by a rejected Loop registration. Check the
+    // same bounds and snapshot as start/update before calling the launch service.
+    pub(crate) fn validate_workflow_registration(
+        args: &LoopArgs,
+        previous: Option<&LoopState>,
+    ) -> std::result::Result<(), String> {
+        validate_limits(args)?;
+        if args.interval.is_some() || args.next_wake.is_some() {
+            return Err("Workflow triggers cannot use interval or next_wake".into());
+        }
+        if args.token_budget.is_none()
+            && previous.is_some_and(|state| state.token_budget_needs_confirmation)
+        {
+            return Err("Confirm a token budget before launching a workflow".into());
+        }
+        match args.action {
+            LoopAction::Start => {
+                if args
+                    .prompt
+                    .as_deref()
+                    .is_none_or(|prompt| prompt.trim().is_empty())
+                {
+                    return Err("start requires a non-empty prompt".into());
+                }
+                if previous.is_some_and(LoopState::cleanup_pending) {
+                    return Err(
+                        "Stop the previous loop and wait for cleanup before launching a workflow"
+                            .into(),
+                    );
+                }
+            }
+            LoopAction::Update => {
+                let state = previous
+                    .filter(|state| state.is_adjustable() && state.can_replace_trigger())
+                    .ok_or("Workflow requires an adjustable loop with a replaceable trigger")?;
+                if args
+                    .max_iterations
+                    .or(state.max_iterations)
+                    .is_some_and(|max| state.iterations_used >= max)
+                    || args
+                        .token_budget
+                        .or(state.token_budget)
+                        .is_some_and(|budget| state.settled_tokens > budget)
+                    || (args.timeout_minutes.is_none()
+                        && state
+                            .deadline_ms
+                            .is_some_and(|deadline| deadline <= now_ms()))
+                {
+                    return Err("Workflow exceeds the remaining loop limits".into());
+                }
+            }
+            _ => return Err("Expected start or update".into()),
+        }
+        Ok(())
+    }
+
     pub(crate) fn apply_authorized(
         &self,
         session: &str,
@@ -369,14 +431,11 @@ impl LoopTool {
             requested_cadence(&args, now, binding.as_ref())?.unwrap_or(Cadence::ModelPaced {
                 fallback_ms: MODEL_PACED_FALLBACK_MS,
             });
+        validate_limits(&args)?;
         let prompt = args
             .prompt
             .filter(|p| !p.trim().is_empty())
             .ok_or_else(|| "start requires a non-empty prompt".to_string())?;
-        // Reject "born dead" zero caps at the boundary before building state.
-        reject_zero_cap(args.max_iterations, "max_iterations")?;
-        reject_zero_cap(args.timeout_minutes, "timeout_minutes")?;
-        reject_zero_budget(args.token_budget)?;
         let deadline = args
             .timeout_minutes
             .map(|m| now.saturating_add(u64::from(m).saturating_mul(60_000)));
@@ -927,27 +986,11 @@ impl LoopTool {
             });
         }
         let paused = state.is_paused();
-        // Reject "born dead" zero caps at the boundary (same guard as `start`).
-        reject_zero_cap(args.max_iterations, "max_iterations")?;
-        reject_zero_cap(args.timeout_minutes, "timeout_minutes")?;
-        reject_zero_budget(args.token_budget)?;
+        validate_limits(&args)?;
         // Re-pace a Fixed loop (or convert model-paced → fixed) without a
         // stop/start cycle. `with_cadence` clears any stale next_wake.
         let cadence = requested_cadence(&args, now_ms(), binding)?;
-        if cadence.is_some()
-            && (state
-                .workflow_watch
-                .as_ref()
-                .is_some_and(|watch| watch.owned_pending())
-                || state
-                    .batch_watch
-                    .as_ref()
-                    .is_some_and(|watch| watch.unfinished())
-                || state
-                    .process_watch
-                    .as_ref()
-                    .is_some_and(|watch| watch.owned_pending()))
-        {
+        if cadence.is_some() && !state.can_replace_trigger() {
             return Err(
                 "Stop the owned workflow and wait for cleanup before replacing its trigger".into(),
             );
@@ -1215,6 +1258,45 @@ mod tests {
             next_wake: None,
             session: None,
         }
+    }
+
+    #[test]
+    fn launch_loop_equivalence_rejects_invalid_registration_before_launch() {
+        let mut args = start_args("watch");
+        args.trigger = Some(LoopTrigger::Workflow {
+            team_id: None,
+            selection: aleph_protocol::loop_wakeups::WorkflowSelection::Registered {
+                name: "pipeline".into(),
+                input: "goal".into(),
+            },
+        });
+        assert!(LoopTool::validate_workflow_registration(&args, None).is_err());
+        args.interval = None;
+        assert!(LoopTool::validate_workflow_registration(&args, None).is_ok());
+        args.prompt = Some("  ".into());
+        assert!(LoopTool::validate_workflow_registration(&args, None).is_err());
+        args.prompt = Some("watch".into());
+        args.next_wake = Some("10m".into());
+        assert!(LoopTool::validate_workflow_registration(&args, None).is_err());
+        args.next_wake = None;
+        args.timeout_minutes = Some(0);
+        assert!(LoopTool::validate_workflow_registration(&args, None).is_err());
+        args.timeout_minutes = None;
+        let mut state = LoopState::new("root", "watch", Cadence::Fixed { interval_ms: 1000 }, 0);
+        state.token_budget_needs_confirmation = true;
+        assert!(LoopTool::validate_workflow_registration(&args, Some(&state)).is_err());
+        args.token_budget = Some(10);
+        args.action = LoopAction::Update;
+        state.settled_tokens = 11;
+        assert!(LoopTool::validate_workflow_registration(&args, Some(&state)).is_err());
+        state.settled_tokens = 1;
+        state.iterations_used = 2;
+        args.max_iterations = Some(2);
+        assert!(LoopTool::validate_workflow_registration(&args, Some(&state)).is_err());
+        args.max_iterations = Some(3);
+        assert!(LoopTool::validate_workflow_registration(&args, Some(&state)).is_ok());
+        state.status = LoopStatus::Stopped;
+        assert!(LoopTool::validate_workflow_registration(&args, Some(&state)).is_err());
     }
 
     #[tokio::test]

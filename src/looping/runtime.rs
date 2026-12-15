@@ -370,66 +370,64 @@ impl WakeupRuntime {
         else {
             return;
         };
-        if watch.terminal() {
+        if watch.terminal() || (watch.requires_confirmation() && state.is_paused()) {
             return;
         }
         let key = LoopKey {
             session_id: state.session_id.clone(),
             instance_id: state.instance,
         };
-        let observation = if state.status == LoopStatus::Stopped {
-            if !watch.owned_pending() {
+        let stopping = state.status == LoopStatus::Stopped;
+        if stopping && !watch.owned_pending() {
+            return;
+        }
+        let Some(session) = SessionKey::from_key_string(&state.session_id) else {
+            return;
+        };
+        let observation = match authority(state, &session, self.sessions.as_ref()).await {
+            Ok(FireAuthority::Granted(grant)) => {
+                let (tasks, watch, session_id) =
+                    (tasks.clone(), watch.clone(), state.session_id.clone());
+                let registry = self.registry.clone();
+                let instance = state.instance;
+                grant
+                    .carried()
+                    .reestablish(async move {
+                        let current = registry.read(&session_id)?;
+                        if !current.is_some_and(|row| {
+                            row.state.instance == instance
+                                && (row.state.status == LoopStatus::Stopped) == stopping
+                                && row.state.workflow_watch.as_ref() == Some(&watch)
+                        }) {
+                            return Ok(None);
+                        }
+                        if stopping {
+                            return watch
+                                .cancel(&tasks, &session_id)
+                                .await
+                                .map(|next| next.map(|next| (next, None)));
+                        }
+                        watch.advance(&tasks, &session_id).await.map(Some)
+                    })
+                    .await
+            }
+            _ if watch.legacy_pending() && !stopping => {
+                Ok(Some((watch.awaiting_confirmation(), None)))
+            }
+            Ok(FireAuthority::Legacy | FireAuthority::Refused(_))
+            | Err(ExecutionError::Cancelled) => {
+                self.registry.transition_for(
+                    &state.session_id,
+                    state.instance,
+                    LoopStatus::Stopped,
+                    Some("Workflow creator authorization was revoked".into()),
+                );
                 return;
             }
-            watch
-                .cancel(tasks)
-                .await
-                .map(|next| next.map(|next| (next, None)))
-        } else {
-            let Some(session) = SessionKey::from_key_string(&state.session_id) else {
+            Ok(FireAuthority::Unknown(_)) => return,
+            Err(error) => {
+                tracing::warn!(%error, "Session wakeup workflow creator could not be verified");
                 return;
-            };
-            match authority(state, &session, self.sessions.as_ref()).await {
-                Ok(FireAuthority::Granted(grant)) => {
-                    let (tasks, watch, session_id) =
-                        (tasks.clone(), watch.clone(), state.session_id.clone());
-                    let registry = self.registry.clone();
-                    let instance = state.instance;
-                    grant
-                        .carried()
-                        .reestablish(async move {
-                            let Some(current) = registry.read(&session_id)?.filter(|row| {
-                                row.state.instance == instance
-                                    && row.state.is_adjustable()
-                                    && row.state.workflow_watch.as_ref() == Some(&watch)
-                            }) else {
-                                return Ok(None);
-                            };
-                            watch
-                                .advance(
-                                    &tasks,
-                                    &session_id,
-                                    current.state.status == LoopStatus::Active,
-                                )
-                                .await
-                                .map(Some)
-                        })
-                        .await
-                }
-                Ok(FireAuthority::Legacy | FireAuthority::Refused(_)) => {
-                    self.registry.transition_for(
-                        &state.session_id,
-                        state.instance,
-                        LoopStatus::Stopped,
-                        Some("Workflow creator authorization was revoked".into()),
-                    );
-                    return;
-                }
-                Ok(FireAuthority::Unknown(_)) => return,
-                Err(error) => {
-                    tracing::warn!(%error, "Session wakeup workflow creator could not be verified");
-                    return;
-                }
             }
         };
         let result = observation.and_then(|observed| match observed {
