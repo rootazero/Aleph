@@ -80,6 +80,12 @@ const PS_PROLOGUE: &str = concat!(
     // here has to be swallowed rather than propagated.
     "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\n",
     "try { $OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\n",
+    // AppContainer may allow the workspace but deny listing its ancestors.
+    // A process-local drive resolves relative paths from the inherited OS cwd.
+    "if ($env:ALEPH_SANDBOX -eq 'token' -and $PWD.ProviderPath -cne [Environment]::CurrentDirectory) {\n",
+    "  $null = New-PSDrive -Name Aleph -PSProvider FileSystem -Root ([Environment]::CurrentDirectory) -ErrorAction Stop\n",
+    "  Set-Location -LiteralPath 'Aleph:/' -ErrorAction Stop\n",
+    "}\n",
     // Not wrapped: assigning a global cannot throw, and a `try` around it
     // would only suggest to the next reader that it can.
     "$global:LASTEXITCODE=0",
@@ -622,6 +628,31 @@ mod tests {
             .parse()
             .unwrap();
         assert_eq!(major, 7);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shell_policy_windows_uses_process_cwd_when_provider_location_drifted() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("工作 [space]");
+        std::fs::create_dir(&cwd).unwrap();
+        let shell = pwsh().unwrap();
+        let (mut args, _) = shell.invocation(
+            "Set-Content -LiteralPath './marker' -Value 'written' -NoNewline -ErrorAction Stop",
+        );
+        args[3].insert_str(0, "Set-Location ..\n");
+        let output = std::process::Command::new(&shell.program)
+            .args(args)
+            .current_dir(&cwd)
+            .env("ALEPH_SANDBOX", "token")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        assert!(!root.path().join("marker").exists());
+        assert_eq!(
+            std::fs::read_to_string(cwd.join("marker")).unwrap(),
+            "written"
+        );
     }
 
     #[cfg(windows)]
