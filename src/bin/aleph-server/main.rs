@@ -190,7 +190,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
-        #[cfg(all(target_os = "macos", feature = "local-shell-auth"))]
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "local-shell-auth"))]
         Some(Command::LocalShellAuth { .. }) => {
             use alephcore::utils::instance_lock::{try_acquire, AcquireOutcome};
             let dir = alephcore::utils::paths::get_data_dir()?;
@@ -358,10 +358,13 @@ fn worker_stack_size() -> usize {
 async fn async_main(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     // Handle async subcommands
     match args.command {
-        #[cfg(all(target_os = "macos", feature = "local-shell-auth"))]
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "local-shell-auth"))]
         Some(Command::LocalShellAuth { authorize_once }) => {
-            alephcore::gateway::desktop_capability::local_key_check(authorize_once).await?;
+            alephcore::gateway::desktop_capability::local_consent_check(authorize_once).await?;
+            #[cfg(target_os = "macos")]
             println!("Local key use verified and retired");
+            #[cfg(target_os = "linux")]
+            println!("Disposable Debian installation verified and retired");
             return Ok(());
         }
         Some(Command::Plugins { action }) => {

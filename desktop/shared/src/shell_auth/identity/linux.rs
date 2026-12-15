@@ -241,6 +241,33 @@ fn system_bus_with_timeout(timeout: Duration) -> Result<Connection, IdentityErro
         .map_err(|_| invalid)
 }
 
+#[cfg(feature = "local-shell-auth")]
+pub(crate) fn local_operator() -> Result<(String, String, String), IdentityError> {
+    initial_namespaces()?;
+    let uid = unsafe { libc::getuid() };
+    let pid = std::process::id();
+    let invalid = IdentityError::DesktopUnavailable;
+    if uid == 0 || uid != unsafe { libc::geteuid() } {
+        return Err(invalid);
+    }
+    let session = desktop(pid, pid, uid)?;
+    let passwd = fs::read_to_string("/etc/passwd").map_err(|_| invalid)?;
+    let mut records = passwd
+        .lines()
+        .filter(|line| line.split(':').nth(2).and_then(|id| id.parse::<u32>().ok()) == Some(uid));
+    let record = records.next().ok_or(invalid)?;
+    if records.next().is_some() {
+        return Err(invalid);
+    }
+    let account = super::label("account", &[record.as_bytes()]);
+    let subject = format!("{pid},{},{uid}", process_id(pid)?);
+    Ok((
+        account,
+        super::label("session", &[session.as_str().as_bytes()]),
+        subject,
+    ))
+}
+
 fn desktop(local_pid: u32, remote_pid: u32, uid: u32) -> Result<OwnedObjectPath, IdentityError> {
     let invalid = IdentityError::DesktopUnavailable;
     let bus = system_bus()?;

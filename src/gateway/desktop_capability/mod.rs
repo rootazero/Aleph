@@ -5,8 +5,8 @@ pub mod provider;
 mod dispatch;
 mod session;
 mod shell_auth;
-#[cfg(all(target_os = "macos", feature = "local-shell-auth"))]
-pub use shell_auth::local::local_key_check;
+#[cfg(all(any(target_os = "macos", target_os = "linux"), feature = "local-shell-auth"))]
+pub use shell_auth::local::local_consent_check;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 pub use shell_auth::enrollment::admit_local_enrollment;
 pub use shell_auth::enrollment::EnrollmentLifetime;
