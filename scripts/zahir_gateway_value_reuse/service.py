@@ -124,6 +124,13 @@ async def dispatch(sockets, slots, frames, events, clock=now):
                 "rpc error or timeout",
             )
 
+    async def drain_idle_writer():
+        while True:
+            raw = await sockets[0].recv()
+            received = clock()
+            require("id" not in parse(raw), "unexpected idle writer reply")
+            events.append(dict(socket=0, raw=raw, received=received, end=clock()))
+
     async def watchdog():
         while (
             len(frames) < len(slots)
@@ -136,7 +143,13 @@ async def dispatch(sockets, slots, frames, events, clock=now):
                 "timeout",
             )
 
+        if idle is not None:
+            idle.cancel()
+
     async with asyncio.TaskGroup() as tasks:
+        idle = None
+        if not any(s["socket"] == 0 for s in slots):
+            idle = tasks.create_task(drain_idle_writer())
         for i, ws in enumerate(sockets):
             tasks.create_task(sender(i, ws))
             tasks.create_task(receiver(i, ws))

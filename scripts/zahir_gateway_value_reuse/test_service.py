@@ -60,6 +60,29 @@ class Service(unittest.IsolatedAsyncioTestCase):
             ws.done.set()
         await task
 
+    async def test_readonly_events(self):
+        sockets = [Fake() for _ in range(4)]
+        for ws in sockets:
+            ws.done.set()
+        for i in range(40):
+            sockets[0].q.put_nowait(json.dumps(dict(method="event", params=i)))
+        events, frames = [], {}
+        await dispatch(
+            sockets,
+            schedule(10**9, 1, 2, "readonly"),
+            frames,
+            events,
+            clock=lambda: 2 * 10**9,
+        )
+        self.assertEqual(len(frames), 6)
+        self.assertEqual(sockets[0].count, 0)
+        self.assertEqual(
+            [json.loads(e["raw"])["params"] for e in events], list(range(40))
+        )
+        sockets[0].q.put_nowait("next inventory response")
+        await asyncio.sleep(0)
+        self.assertEqual(sockets[0].q.get_nowait(), "next inventory response")
+
     async def test_reply_before_send_return(self):
         await self.drive()
 

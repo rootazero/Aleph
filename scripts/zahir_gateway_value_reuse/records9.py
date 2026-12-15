@@ -69,7 +69,7 @@ def check_frame(frame: dict, run: dict) -> None:
     slot = run["slots"].get(frame["id"])
     require(
         slot
-        and all(frame[k] == v and type(frame[k]) == type(v) for k, v in slot.items()),
+        and all(frame[k] == v and type(frame[k]) is type(v) for k, v in slot.items()),
         "schedule",
     )
     a, b, c, d, e = (
