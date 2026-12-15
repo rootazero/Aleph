@@ -129,6 +129,12 @@ pub struct WorkflowManifestStep {
     /// wire when false (byte-identical to legacy manifests).
     #[serde(default, skip_serializing_if = "is_false")]
     pub review: bool,
+    #[serde(
+        default,
+        alias = "human_approval_required",
+        skip_serializing_if = "is_false"
+    )]
+    pub human_approval_required: bool,
     /// Reviewer must attach measured evidence to approve (see
     /// `WorkflowStepDef::require_grounding`). Executable core; omitted on the
     /// wire when false. `require_grounding` is accepted as an alias so a
@@ -230,6 +236,7 @@ impl WorkflowManifest {
                     kind: s.kind,
                     choices: s.choices.clone(),
                     review: s.review,
+                    human_approval_required: s.human_approval_required,
                     require_grounding: s.require_grounding,
                     tolerate_failed_deps: s.tolerate_failed_deps,
                     timeout_secs: s.timeout_seconds,
@@ -430,6 +437,7 @@ impl WorkflowManifest {
                     kind: s.kind,
                     choices: s.choices.clone(),
                     review: s.review,
+                    human_approval_required: s.human_approval_required,
                     require_grounding: s.require_grounding,
                     tolerate_failed_deps: s.tolerate_failed_deps,
                     timeout_seconds: s.timeout_secs,
@@ -461,6 +469,7 @@ mod tests {
                     kind: WorkflowStepKind::Agent,
                     choices: vec![],
                     review: false,
+                    human_approval_required: false,
                     require_grounding: false,
                     tolerate_failed_deps: false,
                     timeout_seconds: None,
@@ -478,6 +487,7 @@ mod tests {
                     kind: WorkflowStepKind::Agent,
                     choices: vec![],
                     review: false,
+                    human_approval_required: false,
                     require_grounding: false,
                     tolerate_failed_deps: false,
                     timeout_seconds: None,
@@ -602,6 +612,7 @@ mod tests {
                 kind: WorkflowStepKind::Agent,
                 choices: vec![],
                 review: false,
+                human_approval_required: false,
                 require_grounding: false,
                 tolerate_failed_deps: false,
                 timeout_secs: None,
@@ -642,6 +653,7 @@ mod tests {
                 kind: WorkflowStepKind::Agent,
                 choices: vec![],
                 review: false,
+                human_approval_required: false,
                 require_grounding: false,
                 tolerate_failed_deps: false,
                 timeout_secs: None,
@@ -767,6 +779,7 @@ mod tests {
                 kind: WorkflowStepKind::Clarify,
                 choices: vec!["staging".into(), "prod".into()],
                 review: false,
+                human_approval_required: false,
                 require_grounding: false,
                 tolerate_failed_deps: false,
                 timeout_seconds: None,

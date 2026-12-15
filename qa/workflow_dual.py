@@ -788,6 +788,63 @@ def verify_restart(home, rpc, prior, audit, row):
         assert (current['child'], current['turn']) == (old['child'], old['turn']), current
 
 
+class ReviewScript(Script):
+    def tool_turn(self, messages, tools):
+        with self.lock:
+            if not self.actions:
+                return None
+            key, args = next(reversed(self.actions.items()))
+            for msg in messages:
+                for block in msg.get('content', []):
+                    if isinstance(block, dict) and block.get('tool_use_id') == key:
+                        self.results[key] = block
+            if key in self.sent:
+                return None
+            if 'workflow_step_review' in tools:
+                self.sent.add(key)
+                return key, 'workflow_step_review', args
+            if 'tool_search' in tools and 'search_' + key not in self.sent:
+                self.sent.add('search_' + key)
+                return 'search_' + key, 'tool_search', {'query': 'workflow_step_review'}
+        return None
+
+
+def exercise_review(binary, output, evidence):
+    model = ReviewScript()
+    with profile(output, model, memory=True, candidate=True) as (home, _), \
+            evidence.case('human_only_review', 'ipc') as row:
+        step = {'id': 'check', 'agent': 'explore', 'prompt': 'QA_REVIEW',
+                'review': True, 'humanApprovalRequired': True}
+        (home / 'workflows' / 'qa-review.json').write_text(json.dumps({'name': 'qa-review', 'steps': [step]}))
+        with start_desktop(binary, home, output, name='review') as (rpc, _):
+            async def call(method, params):
+                return await asyncio.to_thread(rpc, method, params)
+
+            def send(text, **params):
+                sent = rpc('chat.send', {'message': text, 'mode': 'work', 'stream': True, **params})
+                asyncio.run(finished(call, sent))
+                return sent['session_key']
+
+            session = send('/workflow run qa-review verify')
+            deadline = time.monotonic() + 25
+            while True:
+                row['state'] = state = snapshot(home)
+                if state['tasks'] and state['tasks'][0]['status'] == 'waiting_review':
+                    break
+                assert time.monotonic() < deadline, state
+                time.sleep(.1)
+            task, = state['tasks']
+            for key, text, expected in [('agent', 'Inspect the step for me.', 'waiting_review'),
+                                        ('user', f"approve {task['run_id']} {task['id']}", 'completed')]:
+                model.actions[key] = {'action': 'approve', 'task_id': task['id']}
+                send(text, session_key=session)
+                row[key] = model.results.get(key)
+                assert row[key] and bool(row[key].get('is_error')) == (key == 'agent'), row
+                if key == 'agent':
+                    assert 'requires user approval' in str(row[key]), row
+                assert snapshot(home)['tasks'][0]['status'] == expected, row
+
+
 class ParallelScript(Script):
     """A serial executor cannot pass the two-way rendezvous."""
     def __init__(self):
@@ -894,6 +951,7 @@ def run(binary, output, baseline):
                 verify_restart(home, rpc, prior, audit, row)
             exercise_interruption(binary, output, Script(), evidence)
             exercise_parallel(binary, output, evidence)
+            exercise_review(binary, output, evidence)
     print(path)
 
 
