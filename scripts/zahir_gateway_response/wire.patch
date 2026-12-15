@@ -12,7 +12,7 @@
      if let Some(context) = voice_context.as_mut() {
          // Appending one field to the existing object adds the serialized
          // single-field object length minus its braces plus a comma.
-@@ -971,3 +973,120 @@
+@@ -971,3 +977,120 @@
      }
      serde_json::to_string(&value).unwrap_or_default()
  }
