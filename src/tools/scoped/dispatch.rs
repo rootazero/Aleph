@@ -1274,6 +1274,9 @@ impl ScopedToolService {
             }
         }
         if self.session_mode == Some(crate::config::types::policies::SessionMode::Research)
+            && !(matches!(&routing, RoutingTarget::Inner)
+                && matches!(name, "tool_search" | "get_tool_schema")
+                && self.inner.is_request_local(name))
             && !matches!(&routing, RoutingTarget::Canonical(entry, ..)
                 if entry.descriptor.source == crate::tools::service::ToolSource::Builtin)
         {

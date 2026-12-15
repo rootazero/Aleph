@@ -97,7 +97,7 @@ pub(crate) fn resume_failed(snapshot: &Value) {
         snapshot["study_id"].as_str(),
         snapshot["run_id"].as_str(),
     ) {
-        if let Ok(db) = super::path().and_then(|p| Store::open(&p)) {
+        if let Ok(mut db) = super::path().and_then(|p| Store::open(&p)) {
             if let Ok(commit) = db.change::<Study>(session, id, None, |s| {
                 if s.run_id != run || s.resume_nonce.is_none() {
                     return Err("already claimed".into());

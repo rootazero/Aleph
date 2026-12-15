@@ -1252,8 +1252,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         let transient_context =
             (!transient_blocks.is_empty()).then(|| transient_blocks.join("\n\n"));
 
-        // Archive inbound artifacts independently of how the final binding
-        // renders them. The runner chooses the model-specific representation.
+        // Prepare media now. Archive only after the turn mode has been resolved.
         let pending_media = self
             .media_processor
             .as_ref()
@@ -1264,16 +1263,6 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     request.attachments.clone(),
                 ))
             });
-        if let Some(media) = &pending_media {
-            archive_inbound_attachments(
-                &request.attachments,
-                &request.session_key.to_key_string(),
-                media.cache_key(),
-                run_id,
-                self.event_bus.as_deref(),
-            )
-            .await;
-        }
         let attachment_markers: Vec<_> = inbound_attachment_markers(&request.attachments)
             .iter()
             .filter_map(|block| serde_json::to_value(block).ok())
@@ -1339,6 +1328,23 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 .map_err(ExecutionError::Failed)?,
             );
         }
+        // Keep study attachments out of generic artifact downloads and prevent
+        // unrelated private memory from entering a public research prompt.
+        let memory_mode = if session_mode == SessionMode::Research {
+            crate::memory::session_memory_mode::MemoryMode::Off
+        } else {
+            if let Some(media) = &pending_media {
+                archive_inbound_attachments(
+                    &request.attachments,
+                    &request.session_key.to_key_string(),
+                    media.cache_key(),
+                    run_id,
+                    self.event_bus.as_deref(),
+                )
+                .await;
+            }
+            memory_mode
+        };
         let mut mode_core_tools = decision
             .presentation
             .effective_core_tools(&self.config.core_tools);
