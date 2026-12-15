@@ -359,16 +359,17 @@ impl ToolResultStore {
                 Value::String(text) => protected_text(text, depth),
                 Value::Array(items) => items.iter().any(|item| protected_value(item, depth + 1)),
                 Value::Object(fields) => fields.iter().any(|(key, value)| {
-                    // Recheck escaped field names and discriminator values after decoding.
-                    private_fields().is_match(&format!("\"{key}\":"))
-                        || (key.eq_ignore_ascii_case("type")
-                            && value.as_str().is_some_and(|kind| {
-                                private_fields().is_match(&format!("\"type\":\"{kind}\""))
-                            }))
-                        || protected_value(value, depth + 1)
+                    protected_field(key, value.as_str()) || protected_value(value, depth + 1)
                 }),
                 _ => false,
             }
+        }
+        fn protected_field(key: &str, value: Option<&str>) -> bool {
+            private_fields().is_match(&format!("\"{key}\":"))
+                || (key.eq_ignore_ascii_case("type")
+                    && value.is_some_and(|kind| {
+                        private_fields().is_match(&format!("\"type\":\"{kind}\""))
+                    }))
         }
         fn private_fields() -> &'static regex::Regex {
             static FIELDS: OnceLock<regex::Regex> = OnceLock::new();
@@ -402,10 +403,29 @@ impl ToolResultStore {
             if !text.contains('\\') {
                 return false;
             }
+            // A malformed line must not consume the next line's opening quote.
+            // Keep the colon and optional discriminator attached to decoded keys.
+            static FIELD: OnceLock<regex::Regex> = OnceLock::new();
+            let fields = FIELD.get_or_init(|| {
+                regex::Regex::new(r#"("(?:[^"\\\r\n]|\\.)*")\s*:\s*("(?:[^"\\\r\n]|\\.)*")?"#)
+                    .expect("JSON field pattern")
+            });
+            if fields.captures_iter(text).any(|field| {
+                let Ok(key) = serde_json::from_str::<String>(&field[1]) else {
+                    return false;
+                };
+                let kind = field
+                    .get(2)
+                    .filter(|_| key.eq_ignore_ascii_case("type"))
+                    .and_then(|token| serde_json::from_str::<String>(token.as_str()).ok());
+                protected_field(&key, kind.as_deref())
+            }) {
+                return true;
+            }
             static STRING: OnceLock<regex::Regex> = OnceLock::new();
             STRING
                 .get_or_init(|| {
-                    regex::Regex::new(r#""(?:[^"\\]|\\.)*""#).expect("JSON string pattern")
+                    regex::Regex::new(r#""(?:[^"\\\r\n]|\\.)*""#).expect("JSON string pattern")
                 })
                 .find_iter(text)
                 .filter(|token| token.as_str().contains('\\'))
@@ -1647,6 +1667,10 @@ mod tests {
         let (_guard, store, _) = test_store("nested");
         let store = ToolResultStore::for_session(&Arc::new(store), "session");
         for value in [
+            serde_json::json!({"content":"1\t{\"\\u0074oken\":\"private\"}\n"}),
+            serde_json::json!({"content":" 8\t普通行🙂\n 9\t{\"reasoning_\\u0063ontent\" : \"hidden\"\n"}),
+            serde_json::json!({"content":"1\t{\"\\u0074ype\":\"th\\u0069nking\",\"text\":\"hidden\"}\n"}),
+            serde_json::json!({"content":"1\tbad \\q \"unterminated\n2\t{\"api_\\u006bey\":\"hidden\"}\n"}),
             serde_json::json!({"reasoning_content":"private"}),
             serde_json::json!({"parts":[{"thought":true, "text":"hidden"}]}),
             serde_json::json!({"content":r#"prefix {"content":"{\"token\":\"private\"}"} suffix"#}),
@@ -1682,15 +1706,34 @@ mod tests {
     }
 
     #[test]
+    fn raw_archive_roundtrip_preserves_ordinary_numbered_unicode_and_malformed_text() {
+        let (_guard, store, _) = test_store("numbered-public");
+        let store = ToolResultStore::for_session(&Arc::new(store), "session");
+        for content in [
+            " 1\t你好，世界🙂\n 2\t{\"\\u540d称\":\"张三\"}\n",
+            " 1\t{\"label\":\"\\u0074oken\", \"type\":\"text\"}\n",
+            " 1\tunfinished {\"ordinary\":\"\\u12Z\"\n 2\t\\\"partial",
+        ] {
+            let body = serde_json::json!({"content":content}).to_string();
+            let source = store.archive_raw("call", "file_read", &body).unwrap();
+            assert_eq!(store.read_raw(&source).unwrap(), body);
+        }
+    }
+
+    #[test]
     fn raw_archive_roundtrip_rechecks_legacy_bodies_on_read() {
         let (_guard, store, _) = test_store("legacy-private");
         let store = ToolResultStore::for_session(&Arc::new(store), "session");
-        let body = r#"{"content":"{\"reasoning_content\":\"private\"}"}"#;
-        let legacy = store.write_raw("call", "file_read", body).unwrap();
-        assert_eq!(
-            store.read_raw(&legacy).unwrap_err().kind(),
-            std::io::ErrorKind::PermissionDenied
-        );
+        for body in [
+            r#"{"content":"{\"reasoning_content\":\"private\"}"}"#,
+            r#"{"content":"1\t{\"\\u0074oken\":\"private\"}\n"}"#,
+        ] {
+            let legacy = store.write_raw("call", "file_read", body).unwrap();
+            assert_eq!(
+                store.read_raw(&legacy).unwrap_err().kind(),
+                std::io::ErrorKind::PermissionDenied
+            );
+        }
     }
 
     #[tokio::test]
