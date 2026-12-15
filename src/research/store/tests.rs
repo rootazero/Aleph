@@ -93,6 +93,24 @@ fn admit_restart_conflict_and_purge() {
         payload: "pause",
     };
     assert!(db.change::<Value>("s", "a", Some(cmd), |_| Ok(())).is_err());
+    db.change::<Value>(
+        "s",
+        "a",
+        Some(Command {
+            actor: "u",
+            id: "cmd",
+            revision: "1",
+            payload: "pause",
+        }),
+        |_| Ok(()),
+    )
+    .unwrap();
     db.purge("s").unwrap();
+    assert_eq!(
+        db.0.query_row("SELECT count(*) FROM research_commands", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
     assert!(db.list::<Value>("s").unwrap().is_empty());
 }
