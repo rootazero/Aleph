@@ -1,0 +1,535 @@
+diff --git a/src/capability/zahir_facade.rs b/src/capability/zahir_facade.rs
+index 3d9693d73b..438b763037 100644
+--- a/src/capability/zahir_facade.rs
++++ b/src/capability/zahir_facade.rs
+@@ -3942,3 +3942,5 @@ mod tests {
+         assert_eq!(snap.owner_generations, cloned.owner_generations);
+     }
+ }
++
++#[cfg(test)] impl ZahirFacade { pub(crate) fn r6_tree(&self)->&OwnershipTree{&self.tree} }
+diff --git a/src/gateway/handlers/capabilities.rs b/src/gateway/handlers/capabilities.rs
+index 74b42b526c..c18efe51b4 100644
+--- a/src/gateway/handlers/capabilities.rs
++++ b/src/gateway/handlers/capabilities.rs
+@@ -196,7 +196,7 @@ fn wire_descriptor(descriptor: CapabilityDescriptor) -> Value {
+ }
+
+ #[cfg(test)]
+-mod resource_probe;
++pub(crate) mod resource_probe;
+
+ #[cfg(test)]
+ mod discovery_tests {
+diff --git a/src/gateway/handlers/capabilities/resource_probe.rs b/src/gateway/handlers/capabilities/resource_probe.rs
+index 07110f1bfb..4d1dd3d71b 100644
+--- a/src/gateway/handlers/capabilities/resource_probe.rs
++++ b/src/gateway/handlers/capabilities/resource_probe.rs
+@@ -11,7 +11,7 @@ use std::time::Instant;
+ use crate::capability::owned_resource::{
+     OwnedDelta, OwnedResource, ResourceContract, ResourceOrder, ResourceSource,
+ };
+-mod discovery;
++pub(crate) mod discovery;
+ mod provider_delta;
+
+ fn static_resource(id: CapabilityId) -> OwnedResource {
+diff --git a/src/gateway/handlers/capabilities/resource_probe/discovery.rs b/src/gateway/handlers/capabilities/resource_probe/discovery.rs
+index c22733dd3a..931230f9b4 100644
+--- a/src/gateway/handlers/capabilities/resource_probe/discovery.rs
++++ b/src/gateway/handlers/capabilities/resource_probe/discovery.rs
+@@ -361,3 +361,5 @@ async fn measure_channels(tree: Arc<OwnershipTree>) {
+     }
+     host.close_and_await().await;
+ }
++
++pub(crate) mod round6;
+diff --git a/src/gateway/handlers/capabilities/resource_probe/discovery/round6.rs b/src/gateway/handlers/capabilities/resource_probe/discovery/round6.rs
+new file mode 100644
+index 0000000000..a46af96640
+--- /dev/null
++++ b/src/gateway/handlers/capabilities/resource_probe/discovery/round6.rs
+@@ -0,0 +1,404 @@
++use super::*;
++use crate::capability::facade::{Reference, Zahir};
++use crate::gateway::security::{SecurityStore, SharedTokenManager};
++use crate::search::{SearchHandle, SEARCH_PROVIDER_NAMESPACE as NS};
++use crate::Config;
++use sha2::{Digest, Sha256};
++use std::sync::Barrier;
++
++
++fn name(i: usize) -> String { format!("test-{i:04}") }
++fn reference(i:usize)->Reference { Reference{id:CapabilityId{namespace:NS.into(),name:name(i)},visibility:Default::default()} }
++fn config(size:usize) -> Config {
++    let mut cfg=Config::default();
++    cfg.ssrf.allow_private_network=false;
++    let search=cfg.search.get_or_insert_default();
++    search.enabled=true;
++    search.default_provider=name(0);
++    search.web_fetch_fallback=false;
++    search.backends.clear();
++    for i in 0..size {
++        search.backends.insert(name(i),serde_json::from_value(json!({"provider_type":"searxng","base_url":"https://search.invalid","min_request_interval_ms":10})).unwrap());
++    }
++    cfg
++}
++fn handle(cfg:&Config,host:&ProjectionHost,root:&std::path::Path)->SearchHandle{
++    let vault=Arc::new(SharedTokenManager::new(Arc::new(SecurityStore::in_memory().unwrap()),root.join("fixture.vault")));
++    vault.generate_token().unwrap();
++    SearchHandle::from_config(cfg,vault,host.facade()).unwrap()
++}
++async fn read_batch(host:&ProjectionHost,n:usize,reader:usize,i:usize)->Value {
++    let scope=Scope{namespace:Some(NS.into()),..Default::default()};
++    crate::r6::reset();
++    let cpu=crate::r6::cpu();let start=crate::r6::now();
++    let response=describe_mounted(None,scope,host).await;
++    let mapped=crate::r6::now();
++    let bytes=serde_json::to_vec(&response).unwrap().len();
++    let end=crate::r6::now();let cpu=crate::r6::cpu()-cpu;
++    let trace=crate::r6::take();
++    let mut data=response.result.unwrap();
++    let cursor=data["cursor"].as_u64().unwrap();
++    let rows=data["capabilities"].as_array_mut().unwrap();
++    assert_eq!(rows.len(),n);
++    let mut versions=Vec::with_capacity(n);
++    for (j,row) in rows.iter_mut().enumerate(){
++        let d=&mut row["descriptor"];
++        assert_eq!(d["id"],format!("{NS}/{}",name(j)));
++        assert!(d["schema"]["fingerprint"].is_string() && !d["provider_status"].is_null());
++        versions.push(d["revision"].take().as_u64().unwrap());
++    }
++    let digest=hex::encode(Sha256::digest(serde_json::to_vec(rows).unwrap()));
++    json!({"pid":std::process::id(),"cpu":cpu,"ids":rows.iter().map(|row|&row["descriptor"]["id"]).collect::<Vec<_>>(),"reader":reader,"seq":i,"start":start,"mapped":mapped,"end":end,"v":versions,"cursor":cursor,"rows":n,"bytes":bytes,"digest":digest,"trace":trace,"error":response.error.is_some(),"timeout":end-start>5_000_000_000})
++}
++fn update(handle:&SearchHandle,cfg:&Config,writer:usize)->Value{
++    crate::r6::reset();
++    let cpu=crate::r6::cpu();let start=crate::r6::now();
++    let ok=handle.apply_config(cfg);
++    let end=crate::r6::now();let cpu=crate::r6::cpu()-cpu;
++    let trace=crate::r6::take();
++    assert!(ok);
++    json!({"cpu":cpu,"writer":writer,"start":start,"end":end,"ok":ok,"trace":trace})
++}
++fn mutate(cfg:&mut Config,mode:&str,i:usize,writer:usize,n:usize){
++    let s=cfg.search.as_mut().unwrap();
++    match mode {
++        "noop"=>return,
++        "equiv"=>{for b in s.backends.values_mut(){b.verified=!b.verified;}return;},
++        "other"=>{cfg.gateway.network_enabled=Some(i%2==0);return;},
++        "route"=>{s.max_results=8+i%2;return;},
++        _=>{}
++    }
++    let idx=[0,n/2,n-1][i%3];
++    for (id,b) in &mut s.backends {
++        if mode!="single" || id==&name(idx) {b.min_request_interval_ms=Some((100+i*2+writer) as u64);}
++    }
++}
++pub(crate) async fn r6_patches(){
++    use crate::config::{backup::ConfigBackup,patcher::{ConfigPatcher,PatchRequest}};
++    let host=ProjectionHost::mount(Default::default(),Arc::new(OwnershipTree::new()));
++    let root=tempfile::tempdir().unwrap();
++    let cfg=config(1000);
++    let h=Arc::new(handle(&cfg,&host,root.path()));
++    assert!(crate::search::install_global_search_handle(h.clone()));
++    let path=root.path().join("config.toml");
++    cfg.save_to_file(&path).unwrap();
++    let arc=Arc::new(tokio::sync::RwLock::new(cfg));
++    let patcher=ConfigPatcher::new(arc.clone(),path.clone(),ConfigBackup::new(root.path().join("backup"),2));
++    let apply=|patch|patcher.apply(PatchRequest{path:"search".into(),patch,health_check:false,dry_run:false});
++    for mode in ["noop","route","single","all","bad"] {
++        let patch=match mode {
++            "noop"=>json!({"default_provider":name(0)}),
++            "route"=>json!({"max_results":17}),
++            "single"=>json!({"backends":{(name(1)):{"min_request_interval_ms":99}}}),
++            "all"=>json!({"backends":(0..1000).map(|i|(name(i),json!({"min_request_interval_ms":77}))).collect::<serde_json::Map<_,_>>()}),
++            _=>json!({"backends":{(name(3)):{"base_url":"invalid"},(name(4)):{"min_request_interval_ms":88}}}),
++        };
++        let before=std::fs::read(&path).unwrap();
++        let cut=read_batch(&host,1000,0,0).await;
++        crate::r6::reset();
++        let result=apply(patch).await;
++        let trace=crate::r6::take();
++        let after=read_batch(&host,1000,0,0).await;
++        println!("PATCH {}",json!({"mode":mode,"ok":result.is_ok(),"trace":trace,"changes":cut["v"].as_array().unwrap().iter().zip(after["v"].as_array().unwrap()).filter(|(a,b)|a!=b).count()}));
++        assert_eq!(result.is_err(),mode=="bad");
++        if mode=="bad" || mode=="noop" {assert_eq!(before,std::fs::read(&path).unwrap());assert_eq!(cut["v"],after["v"]);}
++    }
++    for (i,second) in [1,0,1].into_iter().enumerate(){
++        let patch=|j,v|json!({"backends":{(name(j)):{"min_request_interval_ms":v}}});
++        let a=100+2*i as u64;
++        let (x,y)=tokio::join!(apply(patch(0,a)),apply(patch(second,a+1)));
++        let records=arc.read().await;
++        let s=&records.search.as_ref().unwrap().backends;
++        let values=[s[&name(0)].min_request_interval_ms,s[&name(second)].min_request_interval_ms];
++        println!("PATCH_PAIR {}",json!({"i":i,"first":x.is_ok(),"second":y.is_ok(),"same":second==0,"values":values}));
++        if second!=0 && x.is_ok() && y.is_ok(){assert_eq!(values,[Some(a),Some(a+1)]);}
++        drop(records);
++        if x.is_err(){apply(patch(0,a)).await.unwrap();}
++        if y.is_err(){apply(patch(second,a+1)).await.unwrap();}
++    }
++    host.close_and_await().await;
++}
++
++pub(crate) async fn r6_phases(){
++    let host=ProjectionHost::mount(Default::default(),Arc::new(OwnershipTree::new()));
++    let root=tempfile::tempdir().unwrap();
++    let mut cfg=config(1000);
++    crate::r6::reset();
++    let h=Arc::new(handle(&cfg,&host,root.path()));
++    println!("PHASE startup {:?}",crate::r6::take());
++    assert!(crate::search::install_global_search_handle(h.clone()));
++    for mode in ["noop","equiv","route","single","all"]{
++        for i in 0..35 {
++            mutate(&mut cfg,mode,i,0,1000);
++            let raw=serde_json::to_vec(cfg.search.as_ref().unwrap()).unwrap();
++            let t=crate::r6::now();
++            cfg.search=Some(serde_json::from_slice(&raw).unwrap());
++            let parse=crate::r6::now()-t;
++            crate::r6::reset();
++            let t=crate::r6::now();
++            SearchHandle::preflight_patch(&cfg,None).unwrap();
++            let pre=crate::r6::now()-t;
++            let first=crate::r6::take();
++            let t=crate::r6::now();
++            assert!(h.apply_persisted(&cfg));
++            let apply=crate::r6::now()-t;
++            println!("PHASE {}",json!({"i":i,"mode":mode,"parse":parse,"pre":pre,"apply":apply,"first":first,"second":crate::r6::take()}));
++        }
++    }
++    for n in [1,100,1000] {
++        for keyed in [false,true] {
++            let mut input=config(n);
++            if keyed {for b in input.search.as_mut().unwrap().backends.values_mut(){b.api_key=Some("fixture-only".to_owned());}}
++            let tmp=ProjectionHost::mount(Default::default(),Arc::new(OwnershipTree::new()));
++            let local=handle(&input,&tmp,root.path());
++            let raw=serde_json::to_vec(input.search.as_ref().unwrap()).unwrap();
++            for i in 0..35 {
++                let t=crate::r6::now();
++                let parsed:crate::config::types::SearchConfigInternal=serde_json::from_slice(&raw).unwrap();
++                let parse=crate::r6::now()-t;
++                input.search=Some(parsed);
++                if keyed {for b in input.search.as_mut().unwrap().backends.values_mut(){b.api_key=Some("fixture-only".to_owned());}}
++                let update=update(&local,&input,0);
++                println!("INPUT {}",json!({"n":n,"keyed":keyed,"i":i,"parse":parse,"update":update}));
++            }
++            drop(local);
++            tmp.close_and_await().await;
++        }
++    }
++    for mode in ["private","remove","add","kind","key","bad","retry","disable","restore"]{
++        let before=h.snapshot();
++        let lease=host.facade().resolve(reference(0));
++        let s=cfg.search.as_mut().unwrap();
++        match mode {
++            "private"=>cfg.ssrf.allow_private_network=!cfg.ssrf.allow_private_network,
++            "remove"=>{s.backends.remove(&name(0));s.default_provider=name(1);},
++            "add"=>{s.backends.insert(name(0),s.backends[&name(1)].clone());},
++            "kind"=>{let b=s.backends.get_mut(&name(0)).unwrap();b.provider_type="tavily".into();b.api_key=Some("fictional-a".into());},
++            "key"=>s.backends.get_mut(&name(0)).unwrap().api_key=Some("fictional-b".into()),
++            "bad"=>s.backends.get_mut(&name(2)).unwrap().base_url=None,
++            "retry"=>s.backends.get_mut(&name(2)).unwrap().base_url=Some("https://retry.invalid".into()),
++            "disable"=>s.enabled=false,
++            _=>s.enabled=true,
++        }
++        crate::r6::reset();
++        let ok=h.apply_config(&cfg);
++        assert_eq!(ok,mode!="bad");
++        if !ok {assert!(Arc::ptr_eq(&before,&h.snapshot()));}
++        if let Ok(old)=lease {assert_eq!(host.facade().validate_lease(&old).is_ok(),matches!(mode,"bad"|"retry"));}
++        drop(before);
++        println!("EDGE {}",json!({"mode":mode,"ok":ok,"trace":crate::r6::take()}));
++    }
++    host.close_and_await().await;
++}
++
++pub(crate) async fn r6_matrix(){
++    let mounted=std::env::var("R6_MOUNT").unwrap()=="extra";
++    let runtime=tokio::runtime::Handle::current();
++    let reverse=std::env::var_os("R6_REVERSE").is_some();
++    let mut sizes=[1,100,1000];
++    if reverse {sizes.reverse();}
++    for n in sizes{
++        let extra=if mounted{Some(mounted::fixture().await)}else{None};
++        let host=extra.as_ref().map(|x|x.0.clone()).unwrap_or_else(||ProjectionHost::mount(Default::default(),Arc::new(OwnershipTree::new())));
++        let facade=host.facade();
++        let dir=tempfile::tempdir().unwrap();
++        let mut cfg=config(n);
++        let h=handle(&cfg,&host,dir.path());
++        let mut events=facade.r6_tree().subscribe_changes();
++        let mut modes=["noop","equiv","other","route","single","all","one","multi"];
++        if reverse {modes.reverse();}
++        for mode in modes{
++            for i in 0..35 {
++                let before=read_batch(&host,n,9,i).await;
++                let old=h.snapshot();
++                for j in 0..n {old.r6_degrade(&name(j));}
++                let weak:Vec<_>=(0..n).map(|j|Arc::downgrade(old.get_provider(&name(j)).unwrap())).collect();
++                drop(old);
++                let leases:Vec<_>=(0..n).map(|j|facade.resolve(reference(j)).unwrap()).collect();
++                let nr=if mode=="one"{1}else{3};
++                let nw=if mode=="multi"{2}else{1};
++                let configs:Vec<_>=(0..nw).map(|k|{let mut c=cfg.clone();mutate(&mut c,mode,i,k,n);c}).collect();
++                let gate=Barrier::new(nr+nw);
++                let (mut reads,writes)=std::thread::scope(|scope|{
++                    let readers:Vec<_>=(0..nr).map(|r|scope.spawn({let host=&host;let runtime=&runtime;let gate=&gate;move||{gate.wait();runtime.block_on(read_batch(host,n,r,i))}})).collect();
++                    let writers:Vec<_>=configs.iter().enumerate().map(|(k,c)|scope.spawn({let h=&h;let gate=&gate;move||{gate.wait();update(h,c,k)}})).collect();
++                    (readers.into_iter().map(|r|r.join().unwrap()).collect::<Vec<_>>(),writers.into_iter().map(|w|w.join().unwrap()).collect::<Vec<_>>())
++                });
++                cfg=configs.into_iter().next().unwrap();
++                let after=read_batch(&host,n,10,i).await;
++                let current=h.snapshot();
++                let (mut changed,mut leaked,mut stale_accepted)=(0,0,0);
++                for (j,(weak,lease)) in weak.iter().zip(leases).enumerate(){
++                    let same=weak.ptr_eq(&Arc::downgrade(current.get_provider(&name(j)).unwrap()));
++                    assert_eq!(same,current.r6_degraded(&name(j)));
++                    changed+=usize::from(!same);
++                    leaked+=usize::from(!same && weak.upgrade().is_some());
++                    let valid=facade.validate_lease(&lease).is_ok();
++                    stale_accepted+=usize::from(!same && valid);
++                    assert_eq!(same,valid);
++                    if same {assert_eq!(lease,facade.resolve(reference(j)).unwrap());}
++                }
++                let mut sent=0;
++                loop {match events.try_recv(){Ok(crate::capability::ownership::OwnershipChange::SourceBindingsChanged)=>sent+=1,Ok(_)=>{},Err(tokio::sync::broadcast::error::TryRecvError::Empty)=>break,Err(e)=>panic!("{e}")}}
++                for r in &mut reads {r["overlap"]=json!(writes.iter().any(|w|r["start"].as_u64().unwrap()<w["end"].as_u64().unwrap() && w["start"].as_u64().unwrap()<r["end"].as_u64().unwrap()));}
++                println!("R6 {}",json!({"schema":1,"reverse":reverse,"warm":i<5,"diag":writes[0]["trace"]["acquired"].is_number(),"pid":std::process::id(),"mount":mounted,"n":n,"mode":mode,"i":i,"reads":reads,"writes":writes,"before":before,"after":after,"events":sent,"changed":changed,"leaked":leaked,"stale_accepted":stale_accepted}));
++            }
++        }
++        drop(h);
++        if let Some((_,_,memory,_))=&extra{memory.stop().await.unwrap();}
++        host.close_and_await().await;
++    }
++}
++
++pub(crate) async fn r6_mixed() {
++    let dir=tempfile::tempdir().unwrap();
++    let runtime=tokio::runtime::Handle::current();
++    for mode in ["lease","same","disjoint","noop","full","remove","close"] {
++        for i in 0..35 {
++            let host=ProjectionHost::mount(Default::default(),Arc::new(OwnershipTree::new()));
++            let facade=host.facade();
++            let cfg=config(3);
++            let h=handle(&cfg,&host,dir.path());
++            let lease=facade.resolve(reference(0)).unwrap();
++            if mode=="lease" {
++                let other=ProjectionHost::mount(Default::default(),Arc::new(OwnershipTree::new()));
++                let other_h=handle(&cfg,&other,dir.path());
++                let foreign=other.facade().validate_lease(&lease).is_ok();
++                let mut change=cfg.clone();
++                mutate(&mut change,"all",0,0,3);
++                assert!(h.apply_config(&change));
++                assert!(facade.validate_lease(&lease).is_err());
++                let active=other.facade().resolve(reference(0)).unwrap();
++                drop(other_h);
++                assert!(other.facade().validate_lease(&active).is_err());
++                println!("LEASE {}",json!({"foreign":foreign,"i":i}));
++                other.close_and_await().await;
++            }else{
++                let mut a=cfg.clone();
++                let mut b=cfg.clone();
++                mutate(&mut a,"single",0,0,3);
++                match mode {
++                    "same"=>mutate(&mut b,"single",0,1,3),
++                    "disjoint"=>mutate(&mut b,"single",1,1,3),
++                    "full"=>mutate(&mut b,"all",0,1,3),
++                    "remove"=>{b.search.as_mut().unwrap().backends.remove(&name(2));},
++                    _=>{}
++                }
++                let snapshot=||{
++                    crate::r6::reset();
++                    let start=crate::r6::now();
++                    let rows=facade.describe_owned_resources(&Scope{namespace:Some(NS.into()),..Default::default()},crate::capability::owned_resource::ResourceAudience::Operator);
++                    let end=crate::r6::now();
++                    let versions=rows.into_iter().map(|r|(r.descriptor.id.name,r.descriptor.revision.0)).collect::<Vec<_>>();
++                    json!({"v":versions,"start":start,"end":end,"trace":crate::r6::take()})
++                };
++                let before=snapshot();
++                let gate=Barrier::new(5);
++                let run=|cfg:&Config|{
++                    gate.wait();
++                    crate::r6::reset();
++                    let start=crate::r6::now();
++                    let ok=h.apply_config(cfg);
++                    json!({"ok":ok,"start":start,"end":crate::r6::now(),"trace":crate::r6::take()})
++                };
++                let (x,y,reads)=std::thread::scope(|s|{
++                    let readers:Vec<_>=(0..3).map(|_|s.spawn(||{gate.wait();snapshot()})).collect();
++                    let x=s.spawn(||run(&a));
++                    let y=s.spawn(||if mode=="close" {
++                        gate.wait();
++                        let start=crate::r6::now();
++                        runtime.block_on(host.clone().close_and_await());
++                        json!({"start":start,"end":crate::r6::now()})
++                    } else {run(&b)});
++                    (x.join().unwrap(),y.join().unwrap(),readers.into_iter().map(|r|r.join().unwrap()).collect::<Vec<_>>())
++                });
++                let after=snapshot();
++                println!("MIX {}",json!({"i":i,"mode":mode,"before":before,"x":x,"y":y,"reads":reads,"after":after,"old_valid":facade.validate_lease(&lease).is_ok()}));
++            }
++            drop(h);
++            host.close_and_await().await;
++        }
++    }
++}
++
++
++pub(crate) async fn r7(){
++    let mounted=std::env::var("R6_MOUNT").unwrap()=="extra";
++    let runtime=tokio::runtime::Handle::current();
++    let reverse=std::env::var_os("R6_REVERSE").is_some();
++    let mut sizes=[1,100,1000];
++    if reverse {sizes.reverse();}
++    for n in [1000usize]{
++        let extra=if mounted{Some(mounted::fixture().await)}else{None};
++        let host=extra.as_ref().map(|x|x.0.clone()).unwrap_or_else(||ProjectionHost::mount(Default::default(),Arc::new(OwnershipTree::new())));
++        let facade=host.facade();
++        let dir=tempfile::tempdir().unwrap();
++        let mut cfg=config(n);
++        let h=handle(&cfg,&host,dir.path());
++        let mut events=facade.r6_tree().subscribe_changes();
++        let mode=std::env::var("R7_MODE").unwrap();let mode=mode.as_str();
++        let t:u64=std::env::var("R7_T").unwrap_or_default().parse().unwrap_or(0);
++        let rounds:usize=std::env::var("R7_COUNT").unwrap().parse().unwrap();
++        assert!(mode!="stagger" || t>0);
++        for phase in ["construct","request","acquired","tree_acquired","before_commit","released","cleanup"] {
++            if phase!="construct" && mode!="forced"{break;}
++            for i in 0..rounds+5 {
++                let before=read_batch(&host,n,9,i).await;
++                let old=h.snapshot();
++                for j in 0..n {old.r6_degrade(&name(j));}
++                let weak:Vec<_>=(0..n).map(|j|Arc::downgrade(old.get_provider(&name(j)).unwrap())).collect();
++                drop(old);
++                let leases:Vec<_>=(0..n).map(|j|facade.resolve(reference(j)).unwrap()).collect();
++                let nr=if mode=="pilot"{0}else{3};
++                let nw=usize::from(mode!="idle");
++                if nw==1 {mutate(&mut cfg,mode,i+rounds*phase.len(),0,n);}
++                let gate=Barrier::new(nr+nw+1);
++                let enter=Arc::new(Barrier::new(4));let leave=Arc::new(Barrier::new(4));
++                let epoch=std::sync::OnceLock::new();
++                let (mut reads,writes)=std::thread::scope(|scope|{
++                    let readers:Vec<_>=(0..nr).map(|r|scope.spawn({let host=&host;let runtime=&runtime;let gate=&gate;let enter=enter.clone();let leave=leave.clone();let epoch=&epoch;move||{
++                        gate.wait();let zero:u64=*epoch.get().unwrap();
++                        let slot=(3*i+r+20261214)%10;
++                        let offset=[-10i64,5,40,85,96,99,100,102,110,150][slot];
++                        let plan=if mode=="stagger"{zero.checked_add_signed((t as i64*offset).div_euclid(100)).unwrap()}else{zero};
++                        if mode=="forced"{enter.wait();if matches!(phase,"acquired"|"tree_acquired"|"before_commit"){crate::r6::LEAVE.with(|v|v.replace(Some(leave.clone())));}}
++                        crate::r6::until(plan);let launch=crate::r6::now();
++                        let mut read=runtime.block_on(read_batch(host,n,r,i));
++                        if mode=="forced" && !matches!(phase,"acquired"|"tree_acquired"|"before_commit"){leave.wait();}
++                        let lag=read["start"].as_u64().unwrap()-plan;
++                        read["plan"]=json!(plan);read["launch"]=json!(launch);read["lag"]=json!(lag);read["sent"]=json!(true);read["backlog"]=json!(lag>1_000_000);read["connection"]=json!(r);
++                        read
++                    }})).collect();
++                    let writers:Vec<_>=(0..nw).map(|k|scope.spawn({let h=&h;let c=&cfg;let gate=&gate;let enter=enter.clone();let leave=leave.clone();let epoch=&epoch;move||{
++                        if mode=="forced"{crate::r6::TRIGGER.with(|v|v.replace(Some((phase,enter,leave))));}
++                        gate.wait();let zero=*epoch.get().unwrap();crate::r6::until(zero);update(h,c,k)
++                    }})).collect();
++                    epoch.set(crate::r6::now()+if mode=="stagger"{t/10+1_000_000}else{0}).unwrap();gate.wait();
++                    (readers.into_iter().map(|r|r.join().unwrap()).collect::<Vec<_>>(),writers.into_iter().map(|w|w.join().unwrap()).collect::<Vec<_>>())
++                });
++                let epoch=*epoch.get().unwrap();
++                let after=read_batch(&host,n,10,i).await;
++                let current=h.snapshot();
++                let (mut changed,mut leaked,mut stale_accepted)=(0,0,0);
++                for (j,(weak,lease)) in weak.iter().zip(leases).enumerate(){
++                    let same=weak.ptr_eq(&Arc::downgrade(current.get_provider(&name(j)).unwrap()));
++                    assert_eq!(same,current.r6_degraded(&name(j)));
++                    changed+=usize::from(!same);
++                    leaked+=usize::from(!same && weak.upgrade().is_some());
++                    let valid=facade.validate_lease(&lease).is_ok();
++                    stale_accepted+=usize::from(!same && valid);
++                    assert_eq!(same,valid);
++                    if same {assert_eq!(lease,facade.resolve(reference(j)).unwrap());}
++                }
++                let mut sent=0;
++                loop {match events.try_recv(){Ok(crate::capability::ownership::OwnershipChange::SourceBindingsChanged)=>sent+=1,Ok(_)=>{},Err(tokio::sync::broadcast::error::TryRecvError::Empty)=>break,Err(e)=>panic!("{e}")}}
++                for r in &mut reads {r["overlap"]=json!(writes.iter().any(|w|r["start"].as_u64().unwrap()<w["end"].as_u64().unwrap() && w["start"].as_u64().unwrap()<r["end"].as_u64().unwrap()));}
++                println!("R7 {}",json!({"schema":7,"phase":phase,"epoch":epoch,"t":t,"reverse":reverse,"warm":i<5,"diag":false,"pid":std::process::id(),"mount":mounted,"n":n,"mode":mode,"i":i,"reads":reads,"writes":writes,"before":before,"after":after,"events":sent,"changed":changed,"leaked":leaked,"stale_accepted":stale_accepted}));
++            }
++        }
++        drop(h);
++        if let Some((_,_,memory,_))=&extra{memory.stop().await.unwrap();}
++        host.close_and_await().await;
++    }
++}
++
+diff --git a/src/lib.rs b/src/lib.rs
+index 54a8e2b5ea..f8f41b44d4 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -278,3 +278,18 @@ pub use crate::utils::paths::get_skills_dir;
+
+ // Event handler types (for backward compatibility)
+ pub use crate::event_handler::{ErrorType, McpServerError, McpStartupReport, ProcessingState};
++
++#[cfg(test)] pub(crate) mod r6;
++
++fn main() {
++ use crate::gateway::handlers::capabilities::resource_probe::discovery::round6;
++ tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap().block_on(async {
++ match std::env::args().nth(1).as_deref() {
++ Some("r7")=>round6::r7().await,
++ Some("mixed")=>round6::r6_mixed().await,
++ Some("patches")=>round6::r6_patches().await,
++ Some("phases")=>round6::r6_phases().await,
++ _=>round6::r6_matrix().await,
++ }
++ });
++}
+diff --git a/src/r6.rs b/src/r6.rs
+new file mode 100644
+index 0000000000..ecfea20061
+--- /dev/null
++++ b/src/r6.rs
+@@ -0,0 +1,37 @@
++use std::time::Instant;
++use std::sync::LazyLock;
++use std::collections::BTreeMap;
++use std::cell::RefCell;
++static ZERO:LazyLock<Instant>=LazyLock::new(Instant::now);
++pub fn now()->u64 {ZERO.elapsed().as_nanos() as u64}
++type Trace=BTreeMap<&'static str,u64>;
++thread_local!{static EVENTS:RefCell<Trace>=RefCell::new(Trace::new());}
++pub fn take()->Trace{ EVENTS.with(|t|t.take()) }
++pub fn reset(){drop(take());}
++pub fn add(key:&'static str,n:u64){EVENTS.with(|t|*t.borrow_mut().entry(key).or_default()+=n);}
++pub fn mark(key:&'static str){let t=now();EVENTS.with(|v|{v.borrow_mut().insert(key,t);});}
++
++pub fn cpu()->u64 {
++    let mut ts = libc::timespec {tv_sec:0,tv_nsec:0};
++    assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) },0);
++    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
++}
++pub fn until(plan:u64){
++    loop {
++        let left=plan.saturating_sub(now());
++        if left==0 {break;}
++        std::thread::sleep(std::time::Duration::from_nanos(left));
++    }
++}
++thread_local! {pub static TRIGGER:RefCell<Option<(&'static str, std::sync::Arc<std::sync::Barrier>,std::sync::Arc<std::sync::Barrier>)>>=const{RefCell::new(None)};}
++pub fn signal(key:&str){
++    TRIGGER.with(|it|{
++        let mut trigger=it.borrow_mut();
++        if trigger.as_ref().is_some_and(|t|t.0==key){
++            let (_,enter,leave)=trigger.take().unwrap();
++            enter.wait(); leave.wait();
++        }
++    });
++}
++thread_local! {pub static LEAVE:RefCell<Option<std::sync::Arc<std::sync::Barrier>>>=const{RefCell::new(None)};}
++pub fn reader_enter(){LEAVE.with(|it|{if let Some(b)=it.take(){b.wait();}});}
+diff --git a/src/search/registry.rs b/src/search/registry.rs
+index e40844a35c..557f913a76 100644
+--- a/src/search/registry.rs
++++ b/src/search/registry.rs
+@@ -3069,3 +3069,8 @@ mod tests {
+         assert!(multi.results.iter().all(|(q, _)| *q == 0));
+     }
+ }
++
++#[cfg(test)] impl SearchRegistry {
++    pub(crate) fn r6_degrade(&self,id:&str) {self.health.note_failure(id,&crate::error::AlephError::network("fixture"));}
++    pub(crate) fn r6_degraded(&self,id:&str)->bool {self.health.is_degraded(id)}
++}
