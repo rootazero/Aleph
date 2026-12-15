@@ -253,6 +253,43 @@ fn test_build_request_basic() {
 }
 
 #[test]
+fn thinking_wire_matrix_gemini_request_guards() {
+    let protocol = GeminiProtocol::new(Client::new());
+    let msgs = [UnifiedMessage::user("Hi")];
+    let payload = RequestPayload::new(&msgs).with_think_level(Some(ThinkLevel::Medium));
+    for model in [
+        "gemini-2.5-flash",
+        "gemini-30-flash",
+        "gemini-2.5-proxy",
+        "gemini-2.5-pro-preview-06-05",
+    ] {
+        let mut config = ProviderConfig::test_config(model);
+        if model == "gemini-2.5-flash" {
+            config.base_url = Some("https://gateway.invalid".into());
+            config.model_defs.push(
+                serde_json::from_value(
+                    serde_json::json!({"id":model,"thinking_level_map":{"medium":"invalid"}}),
+                )
+                .unwrap(),
+            );
+        }
+        let req = protocol
+            .build_request(&payload, &config)
+            .unwrap()
+            .build()
+            .unwrap();
+        let body: serde_json::Value =
+            serde_json::from_slice(req.body().unwrap().as_bytes().unwrap()).unwrap();
+        let generation = &body["generationConfig"];
+        if model == "gemini-2.5-pro-preview-06-05" {
+            assert_eq!(generation["thinkingConfig"]["thinkingBudget"], 8192);
+        } else {
+            assert!(generation.get("thinkingConfig").is_none(), "{model}");
+        }
+    }
+}
+
+#[test]
 fn thinking_wire_matrix_gemini_request() {
     let protocol = GeminiProtocol::new(Client::new());
     let mut config = ProviderConfig::test_config("gemini-2.5-flash");

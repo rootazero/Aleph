@@ -72,6 +72,113 @@ fn thinking_wire_matrix() {
 }
 
 #[test]
+fn thinking_wire_matrix_invalid_endpoint_maps() {
+    for (protocol, model) in [
+        ("gemini", "gemini-2.5-flash"),
+        ("gemini", "gemini-2.5-pro"),
+        ("gemini", "gemini-3-flash-preview"),
+        ("anthropic", "claude-3-7-sonnet"),
+    ] {
+        for map in [
+            serde_json::json!({}),
+            serde_json::json!({"medium":"invalid", "off":"8192", "low":"0"}),
+        ] {
+            let mut config = ProviderConfig::test_config(model);
+            config.base_url = Some("https://gateway.invalid".into());
+            config.model_defs.push(
+                serde_json::from_value(serde_json::json!({"id": model, "thinking_level_map": map}))
+                    .unwrap(),
+            );
+            let target = ThinkingProfile::for_protocol(protocol, model, &config);
+            assert!(target.choices(16384).is_empty(), "{model}");
+            for level in [Off, Medium] {
+                assert_eq!(
+                    target.resolve(level, 16384).unwrap().wire,
+                    ThinkingWire::Omit
+                );
+            }
+        }
+        let mut config = ProviderConfig::test_config(model);
+        config.base_url = Some("https://gateway.invalid".into());
+        let declared = if model == "gemini-3-flash-preview" {
+            "MEDIUM"
+        } else {
+            "4096"
+        };
+        config.model_defs.push(
+            serde_json::from_value(serde_json::json!({
+                "id":model,"thinking_level_map":{"medium":declared,"low":"invalid"}
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            ThinkingProfile::for_protocol(protocol, model, &config).choices(16384),
+            [Medium],
+            "{model}"
+        );
+    }
+}
+
+#[test]
+fn thinking_wire_matrix_claude_off() {
+    for model in ["claude-sonnet-5", "claude-opus-5", "claude-opus-5-20261201"] {
+        let target = profile("anthropic", model);
+        assert!(target.choices(16384).contains(&Off), "{model}");
+        assert_eq!(
+            target.resolve(Off, 16384).unwrap().wire,
+            ThinkingWire::ClaudeDisabled
+        );
+    }
+    for model in [
+        "claude-fable-5",
+        "claude-fable-5-1",
+        "claude-mythos-5",
+        "claude-mythos-5-1",
+        "claude-opus-5-5",
+    ] {
+        let target = profile("anthropic", model);
+        assert!(!target.choices(16384).contains(&Off), "{model}");
+        assert_eq!(
+            target.resolve(Off, 16384).unwrap().wire,
+            ThinkingWire::ClaudeAdaptive("low"),
+            "{model}"
+        );
+    }
+}
+
+#[test]
+fn thinking_wire_matrix_verified_models() {
+    for (protocol, model) in [
+        ("anthropic", "claude-unknown-9"),
+        ("anthropic", "claude-opus-9"),
+        ("anthropic", "claude-opus-4-7-fake"),
+        ("anthropic", "claude-haiku-5"),
+        ("gemini", "gemini-30-flash"),
+        ("gemini", "gemini-3.9-pro"),
+        ("gemini", "gemini-2.5-proxy"),
+        ("gemini", "gemini-2.5-flash-lite-fake"),
+    ] {
+        assert!(
+            profile(protocol, model).choices(16384).is_empty(),
+            "{model}"
+        );
+    }
+    for (protocol, model, base) in [
+        (
+            "anthropic",
+            "claude-sonnet-4-6-20251110",
+            "claude-sonnet-4-6",
+        ),
+        ("gemini", "gemini-2.5-pro-preview-06-05", "gemini-2.5-pro"),
+        ("gemini", "gemini-3.1-pro-preview", "gemini-3.1-pro"),
+    ] {
+        let menu = profile(protocol, model).choices(16384);
+        assert!(!menu.is_empty(), "{model}");
+        assert_eq!(menu, profile(protocol, base).choices(16384));
+    }
+}
+
+#[test]
 fn thinking_wire_matrix_endpoint_and_map() {
     let mut config = ProviderConfig::test_config("gpt-5.2");
     config.model_defs.push(

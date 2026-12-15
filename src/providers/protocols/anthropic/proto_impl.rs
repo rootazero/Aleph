@@ -494,12 +494,8 @@ impl AnthropicProtocol {
     /// non-Claude IDs routed through this protocol (e.g. `kimi-k2-0905`,
     /// `deepseek-v3-1`) from false-matching a modern Claude generation.
     ///
-    /// The previous substring enumeration (`contains("-4-6") || …`) had to be
-    /// re-edited for every model launch and silently mis-gated newer
-    /// generations: 4.8 / 5.x fell through to the legacy `budget_tokens` +
-    /// sampling-params path, both of which 400 on those models. A numeric
-    /// compare passes the future-proof test — a newer model ID gates
-    /// correctly with no code change.
+    /// Sampling restrictions use this numeric comparison independently of
+    /// the explicit model list used to advertise thinking levels.
     pub(crate) fn claude_version(model: &str) -> Option<(u32, u32)> {
         let is_version_seg = |seg: &str| seg.len() <= 2 && seg.parse::<u32>().is_ok();
         let mut numbers = model
@@ -511,36 +507,47 @@ impl AnthropicProtocol {
         Some((major, numbers.next().unwrap_or(0)))
     }
 
-    /// True for Claude 4.6+ models that support adaptive thinking
-    /// (`thinking: { "type": "adaptive" }` + `output_config.effort`).
-    ///
-    /// Manual `budget_tokens` is deprecated on 4.6 and **removed** (400) on
-    /// 4.7+ — Anthropic recommends adaptive so the model picks its own budget
-    /// per turn. Version compare handles date-stamped variants like
-    /// `claude-opus-4-6-20251110`, dot/hyphen normalization, and future
-    /// generations (4.8, fable-5) without per-launch edits.
+    /// Only verified models may advertise adaptive effort. Keep the numeric
+    /// version check for sampling restrictions independent of this allowlist.
     pub(crate) fn supports_adaptive_thinking(model: &str) -> bool {
-        Self::claude_version(model).is_some_and(|v| v >= (4, 6))
+        let id = crate::providers::model_catalog::canonicalize_model_id(model);
+        matches!(
+            id.as_str(),
+            "claude-sonnet-4-6"
+                | "claude-sonnet-4.6"
+                | "claude-opus-4-6"
+                | "claude-opus-4.6"
+                | "claude-opus-4-7"
+                | "claude-opus-4.7"
+                | "claude-opus-4-8"
+                | "claude-opus-4.8"
+                | "claude-sonnet-5"
+                | "claude-opus-5"
+        ) || Self::requires_thinking(&id)
     }
 
-    /// True for Claude models that have *any* extended-thinking mode (3.7+).
-    ///
-    /// Claude 3.7 introduced extended thinking; every later generation keeps it
-    /// (legacy `budget_tokens` on 3.7–4.5, adaptive on 4.6+). Below 3.7 —
-    /// Claude 3.5 and 3.0 — there is **no** thinking mode, and an `{type:
-    /// "enabled", budget_tokens}` block returns a 400. The old code emitted that
-    /// block for any non-adaptive model whenever a think level was set, so a
-    /// cheap non-reasoning model (Haiku 3/3.5) carrying a configured think level
-    /// hard-failed the request. This gates the legacy arm so the think level is
-    /// simply ignored there instead.
-    ///
-    /// A non-Claude model proxied through this protocol (version unknown) is
-    /// treated as thinking-capable — **fail-open**, to avoid regressing custom
-    /// reasoning endpoints; the OpenAI-compat `supports_reasoning_effort` strip
-    /// is the gate for those wires. Version compare keeps this future-proof: a
-    /// newer generation needs no edit here (same rationale as [`claude_version`]).
+    /// Non-Claude proxies also need an explicit declaration in ThinkingProfile.
     pub(crate) fn supports_extended_thinking(model: &str) -> bool {
-        Self::claude_version(model).is_none_or(|v| v >= (3, 7))
+        let id = crate::providers::model_catalog::canonicalize_model_id(model);
+        if !id.starts_with("claude-") {
+            return Self::claude_version(&id).is_none_or(|v| v >= (3, 7));
+        }
+        matches!(
+            id.as_str(),
+            "claude-3-7-sonnet"
+                | "claude-3.7-sonnet"
+                | "claude-3-7-sonnet-latest"
+                | "claude-sonnet-4"
+                | "claude-sonnet-4-5"
+                | "claude-sonnet-4.5"
+                | "claude-haiku-4-5"
+                | "claude-haiku-4.5"
+                | "claude-opus-4"
+                | "claude-opus-4-1"
+                | "claude-opus-4.1"
+                | "claude-opus-4-5"
+                | "claude-opus-4.5"
+        ) || Self::supports_adaptive_thinking(&id)
     }
 
     /// True for models that 400 on non-default `temperature/top_p/top_k` even
@@ -550,28 +557,26 @@ impl AnthropicProtocol {
         Self::claude_version(model).is_some_and(|v| v >= (4, 7))
     }
 
-    /// Claude 4.6 rejects `xhigh`.
+    /// Only verified adaptive models newer than 4.6 support xhigh.
     pub(crate) fn supports_xhigh_effort(model: &str) -> bool {
-        Self::claude_version(model).is_some_and(|v| v >= (4, 7))
+        Self::supports_adaptive_thinking(model)
+            && Self::claude_version(model).is_some_and(|v| v >= (4, 7))
     }
 
-    /// True for generation-5 models (`claude-*-5*`): a requested `Off` **omits**
-    /// the `thinking` field instead of sending `{type: "disabled"}`. On every
-    /// one of them omission runs the default adaptive thinking; whether an
-    /// explicit disabled block would have turned it off is per model:
-    ///
-    /// - Fable 5 / 5.1, Mythos 5 / 5.1, Opus 5.5 — no off switch (`disabled`
-    ///   is a 400), so omission is the only valid request.
-    /// - Opus 5 — `disabled` is accepted at effort `high` or lower (400 at
-    ///   `xhigh` / `max`).
-    /// - Sonnet 5 — `disabled` is accepted.
-    ///
-    /// So on Opus 5 and Sonnet 5 a requested `Off` still thinks (known gap,
-    /// kept: the vendor's guidance there is a lower effort rather than
-    /// disabling). 4.6–4.8 accept (and need) the explicit disabled block to
-    /// suppress their default thinking, so this gates only 5.x+.
-    pub(crate) fn omits_disabled_thinking(model: &str) -> bool {
-        Self::claude_version(model).is_some_and(|v| v >= (5, 0))
+    /// Forced models reject disabled, so inherited Off selects minimum effort.
+    /// Sonnet 5 and Opus 5 accept disabled without a high-effort override.
+    pub(crate) fn requires_thinking(id: &str) -> bool {
+        matches!(
+            id,
+            "claude-fable-5"
+                | "claude-fable-5-1"
+                | "claude-fable-5.1"
+                | "claude-mythos-5"
+                | "claude-mythos-5-1"
+                | "claude-mythos-5.1"
+                | "claude-opus-5-5"
+                | "claude-opus-5.5"
+        )
     }
 
     #[cfg(test)]
