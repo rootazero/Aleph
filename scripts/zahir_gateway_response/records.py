@@ -40,7 +40,7 @@ def schedule(epoch, t, rounds):
             for i in range(rounds) for r in range(4)]
 
 
-def inspect_frame(raw, request):
+def inspect_frame(raw, request, *, zero=()):
     obj = parse(raw)
     require(type(obj['id']) is int and obj['id'] == request, 'RPC id')
     require(list(obj) == ['id','jsonrpc','result','traceparent'] and obj['jsonrpc'] == '2.0', 'envelope')
@@ -53,7 +53,8 @@ def inspect_frame(raw, request):
     versions = [row['descriptor']['revision'] for row in rows]
     require(len(ids) == len(set(ids)), 'duplicate row')
     require(type(data['cursor']) is int and data['cursor'] >= 0, 'cursor')
-    require(all(type(v) is int and v > 0 for v in versions), 'revision')
+    require(all(type(v) is int and (v > 0 or (v == 0 and name in zero))
+                for name, v in zip(ids, versions)), 'revision')
     payload = json.dumps(data, separators=(',',':'), ensure_ascii=False).encode()
     return dict(vector=versions, ids=ids, count=len(rows), cursor=data['cursor'],
                 digest=sha256(payload).hexdigest(), length=len(raw.encode()),
