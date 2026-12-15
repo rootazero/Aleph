@@ -11,7 +11,7 @@ const MAX_FETCHES: u32 = 40;
 const MAX_IN_FLIGHT: u32 = 3;
 const MAX_DURATION_MS: i64 = 30 * 60 * 1000;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExperimentPlan {
     pub baseline: String,

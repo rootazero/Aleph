@@ -1,8 +1,12 @@
+mod capture;
 mod control;
 pub(crate) use control::rpc;
+pub use state::Contribution;
 mod evidence;
 mod experiment;
 mod report;
+mod runtime;
+pub(crate) use runtime::contribute;
 mod state;
 mod store;
 
