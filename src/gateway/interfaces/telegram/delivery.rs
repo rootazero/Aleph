@@ -1334,7 +1334,7 @@ mod tests {
         }))
         .unwrap();
         let resolver = ConfigResolver::from_v2(&config);
-        let resolved = resolver.resolve("a", 0, None).unwrap();
+        let resolved = resolver.resolve("a", 0, None).unwrap().clone();
         let attachment = Attachment {
             id: "one".into(),
             mime_type: "image/png".into(),
