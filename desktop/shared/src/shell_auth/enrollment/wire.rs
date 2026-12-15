@@ -376,7 +376,7 @@ impl HostEnrollment {
             return Err(IdentityError::InvalidProof);
         }
         channel.peer.revalidate()?;
-        let proof = key.sign_enrollment(&challenge)?;
+        let proof = key.sign_enrollment(&challenge, channel.deadline())?;
         channel.wire.send(&proof.signature, &current)?;
 
         channel.wire.receipt(challenge.operation)

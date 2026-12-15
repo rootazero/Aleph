@@ -279,10 +279,14 @@ impl InstallationKey<'_> {
     }
 
     /// Sign typed enrollment data through platform consent. The private caller keeps capture isolated.
-    pub fn sign_enrollment(
+    pub(super) fn sign_enrollment(
         &self,
         challenge: &EnrollmentChallenge,
+        deadline: std::time::Instant,
     ) -> Result<HostProof, IdentityError> {
+        if std::time::Instant::now() >= deadline {
+            return Err(IdentityError::Retired);
+        }
         self.peer.revalidate()?;
         let public = self.current_public_key()?;
         let message = self.peer.enrollment_message(challenge, &public)?;
@@ -293,7 +297,11 @@ impl InstallationKey<'_> {
             self.peer.endpoint.socket(),
             challenge,
         )?;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        let signature = self.key.sign(&message, deadline, || {
+            !self.peer.retired.is_cancelled() && self.peer.endpoint.connected()
+        })?;
+        #[cfg(target_os = "windows")]
         let signature = self.key.sign(&message)?;
         verify_enrollment_signature(&message, &public, &signature)?;
         if self.current_public_key()? != public {

@@ -53,6 +53,10 @@ impl Endpoint {
         ))
     }
 
+    pub(super) fn connected(&self) -> bool {
+        unix::check_socket(&self.0).is_ok()
+    }
+
     pub(super) fn observe(
         &self,
         release: &VerifiedRelease,
