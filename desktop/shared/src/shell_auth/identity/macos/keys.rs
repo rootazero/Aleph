@@ -1,4 +1,6 @@
 mod authentication;
+#[cfg(feature = "local-shell-auth")]
+pub(in crate::shell_auth::identity) mod local;
 
 use authentication::Authentication;
 use std::sync::Mutex;
@@ -52,22 +54,9 @@ impl Key {
     ) -> Result<Vec<u8>, IdentityError> {
         Authentication::run(challenge, deadline, current, |context| {
             let private = self.current(Some(context))?;
-            let message = CFData::from_buffer(message);
-            let signature = Owned::get(
-                unsafe {
-                    SecKeyCreateSignature(
-                        private.0,
-                        kSecKeyAlgorithmECDSASignatureMessageX962SHA256,
-                        message.as_CFTypeRef(),
-                        std::ptr::null_mut(),
-                    )
-                },
-                INVALID,
-            )?;
+            let signature = sign_message(&private, message)?;
             self.current(None)?;
-            data(signature.0)
-                .filter(|bytes| (8..=72).contains(&bytes.len()))
-                .ok_or(INVALID)
+            Ok(signature)
         })
     }
 
@@ -133,23 +122,33 @@ fn lookup(
 
 fn create(tag: &[u8; 32]) -> Result<Owned, IdentityError> {
     let tag = CFData::from_buffer(tag);
-    let size = CFNumber::from(256i32);
-    let access = enrollment_access()?;
-    let attributes = unsafe {
-        let private = dictionary(
+    unsafe {
+        generate(
             &[
                 (kSecAttrIsPermanent, kCFBooleanTrue.cast()),
                 (kSecAttrApplicationTag, tag.as_CFTypeRef()),
-                (kSecAttrAccessControl, access.0),
             ],
-            INVALID,
-        )?;
+            (kSecUseDataProtectionKeychain, kCFBooleanTrue.cast()),
+        )
+    }
+}
+
+fn generate(
+    extra: &[(CFTypeRef, CFTypeRef)],
+    option: (CFTypeRef, CFTypeRef),
+) -> Result<Owned, IdentityError> {
+    let size = CFNumber::from(256i32);
+    let access = enrollment_access()?;
+    let attributes = unsafe {
+        let mut fields = extra.to_vec();
+        fields.push((kSecAttrAccessControl, access.0));
+        let private = dictionary(&fields, INVALID)?;
         dictionary(
             &[
                 (kSecAttrKeyType, kSecAttrKeyTypeECSECPrimeRandom),
                 (kSecAttrKeySizeInBits, size.as_CFTypeRef()),
                 (kSecAttrTokenID, kSecAttrTokenIDSecureEnclave),
-                (kSecUseDataProtectionKeychain, kCFBooleanTrue.cast()),
+                option,
                 (kSecPrivateKeyAttrs, private.0),
             ],
             INVALID,
@@ -159,6 +158,24 @@ fn create(tag: &[u8; 32]) -> Result<Owned, IdentityError> {
         unsafe { SecKeyCreateRandomKey(attributes.0, std::ptr::null_mut()) },
         INVALID,
     )
+}
+
+fn sign_message(private: &Owned, message: &[u8]) -> Result<Vec<u8>, IdentityError> {
+    let message = CFData::from_buffer(message);
+    let signature = Owned::get(
+        unsafe {
+            SecKeyCreateSignature(
+                private.0,
+                kSecKeyAlgorithmECDSASignatureMessageX962SHA256,
+                message.as_CFTypeRef(),
+                std::ptr::null_mut(),
+            )
+        },
+        INVALID,
+    )?;
+    data(signature.0)
+        .filter(|bytes| (8..=72).contains(&bytes.len()))
+        .ok_or(INVALID)
 }
 
 fn enrollment_access() -> Result<Owned, IdentityError> {

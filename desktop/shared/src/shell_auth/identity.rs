@@ -22,6 +22,8 @@ use macos as platform;
 use windows as platform;
 
 pub use release::VerifiedRelease;
+#[cfg(all(target_os = "macos",feature="local-shell-auth"))]
+pub use macos::keys::local::LocalKeyConsent;
 
 use super::enrollment::{EnrollmentChallenge, HostProof};
 use std::path::PathBuf;

@@ -20,8 +20,6 @@ impl Authentication {
     }
 
     fn new(challenge: &EnrollmentChallenge) -> Result<Self, IdentityError> {
-        let object: Option<Retained<AnyObject>> = unsafe { msg_send![class!(LAContext), new] };
-        let context = Self(object.ok_or(INVALID)?);
         let action = match challenge.operation {
             BindingAction::Enroll => "enroll operator".to_owned(),
             BindingAction::Inspect => "inspect the binding of operator".to_owned(),
@@ -38,14 +36,37 @@ impl Authentication {
                 scopes,
             } => format!("{host}/{account} ({})", scopes.join(", ")),
         };
-        let reason = NSString::from_str(&format!(
+        Self::with_reason(&format!(
             "{action} {} for requester {} · {purpose}",
             challenge.operator, challenge.requester
-        ));
+        ))
+    }
+
+    fn with_reason(reason: &str) -> Result<Self, IdentityError> {
+        let object: Option<Retained<AnyObject>> = unsafe { msg_send![class!(LAContext), new] };
+        let context = Self(object.ok_or(INVALID)?);
+        let reason = NSString::from_str(reason);
         unsafe {
             let _: () = msg_send![&*context.0, setLocalizedReason: &*reason];
         }
         Ok(context)
+    }
+
+    #[cfg(feature = "local-shell-auth")]
+    pub(super) fn local(interactive: bool) -> Result<Self, IdentityError> {
+        let auth =
+            Self::with_reason("Aleph 本机开发验证 · 仅使用一次临时硬件密钥，不访问已有凭据")?;
+        if !interactive {
+            auth.suppress_ui();
+        }
+        Ok(auth)
+    }
+
+    #[cfg(feature = "local-shell-auth")]
+    pub(super) fn suppress_ui(&self) {
+        unsafe {
+            let _: () = msg_send![&*self.0, setInteractionNotAllowed: true];
+        }
     }
 
     fn invalidate(&self) {
@@ -60,13 +81,21 @@ impl Authentication {
         current: impl Fn() -> bool + Sync,
         sign: impl FnOnce(&Self) -> Result<T, IdentityError>,
     ) -> Result<T, IdentityError> {
-        let context = Self::new(challenge)?;
+        Self::new(challenge)?.watch(deadline, current, sign)
+    }
+
+    pub(super) fn watch<T>(
+        &self,
+        deadline: Instant,
+        current: impl Fn() -> bool + Sync,
+        sign: impl FnOnce(&Self) -> Result<T, IdentityError>,
+    ) -> Result<T, IdentityError> {
         if Instant::now() >= deadline || !current() {
             return Err(IdentityError::Retired);
         }
         std::thread::scope(|scope| {
             let (done, stop) = std::sync::mpsc::channel::<()>();
-            let auth = &context;
+            let auth = self;
             let current = &current;
             let watcher = std::thread::Builder::new()
                 .name("shell-auth-cancel".into())
