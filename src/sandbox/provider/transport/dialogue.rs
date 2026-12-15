@@ -457,6 +457,25 @@ impl GitJob {
 }
 
 impl Job {
+    // An interrupt consumes a writable prompt, so all authorized replies have
+    // already been published. JobRoute validates both EOFs before Finished.
+    async fn drain_interrupted_terminal(&mut self) -> bool {
+        while let Ok(frame) = self.next().await {
+            match frame.event {
+                SandboxEvent::OutputEof { .. } => continue,
+                SandboxEvent::Finished { completion, .. } => {
+                    self.finish();
+                    return completion.spawned
+                        && completion.reaped
+                        && completion.error.is_none()
+                        && !completion.drain_incomplete;
+                }
+                _ => break,
+            }
+        }
+        false
+    }
+
     async fn stop_dialogue(&mut self) -> bool {
         if self.finished {
             return true;
@@ -521,6 +540,10 @@ pub(crate) struct TerminalJob {
 }
 
 impl TerminalJob {
+    pub(crate) async fn drain_interrupt(&mut self) -> bool {
+        self.retired && self.job.drain_interrupted_terminal().await
+    }
+
     pub(crate) fn retirement(&self) -> CancellationToken {
         self.job.connection.closed.clone()
     }
@@ -681,6 +704,40 @@ impl TerminalJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn shell_policy_terminal_interrupt_requires_both_streams_and_complete_drain() {
+        use aleph_sandbox_provider_ipc::Completion;
+        for (stderr_eof, incomplete) in [(false, false), (true, true), (true, false)] {
+            let (mut job, _requests) = connected_test_job().await;
+            let id = job.id;
+            let connection = job.connection.clone();
+            connection.jobs.lock().unwrap().get_mut(&id).unwrap().mode =
+                ExecutionMode::GitObjectType;
+            for stream in [OutputStream::Stdout, OutputStream::Stderr] {
+                if stream == OutputStream::Stdout || stderr_eof {
+                    connection
+                        .receive_test_event(SandboxEvent::OutputEof { id, stream })
+                        .unwrap();
+                }
+            }
+            let receipt = connection.receive_test_event(SandboxEvent::Finished {
+                id,
+                completion: Completion {
+                    spawned: true,
+                    reaped: true,
+                    drain_incomplete: incomplete,
+                    ..Default::default()
+                },
+            });
+            assert_eq!(receipt.is_ok(), stderr_eof);
+            assert_eq!(
+                job.drain_interrupted_terminal().await,
+                stderr_eof && !incomplete
+            );
+            assert_eq!(job.finished, stderr_eof);
+        }
+    }
 
     #[tokio::test]
     async fn shell_policy_terminal_validate_frame_before_approval() {
