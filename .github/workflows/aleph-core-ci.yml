@@ -267,7 +267,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bash scripts/ci_run_with_resource_log.sh cargo test --locked -p alephcore --lib | tee "$RUNNER_TEMP/core.log"
+          test_args=()
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            export RUST_MIN_STACK=33554432
+            test_args+=(--features aleph-client/qa-windows-desktop-ipc)
+          fi
+          bash scripts/ci_run_with_resource_log.sh cargo test --locked -p alephcore --lib "${test_args[@]}" | tee "$RUNNER_TEMP/core.log"
           python scripts/check_core_regressions.py core "$RUNNER_TEMP/core.log"
           grep -Fq 'test browser::live::tests::releasing_the_last_viewer_keeps_the_target_mutable ... ok' "$RUNNER_TEMP/core.log"
         env:
@@ -314,6 +319,8 @@ jobs:
             gateway::execution_engine::shell_dialogue::tests::shell_policy_terminal_failed_admission_releases_reservation \
             projects::roster::shell_policy_project_membership_is_pinned_only_during_submission \
             tools::scoped::dispatch::tests::shell_policy_guard_follows_validated_shell_languages \
+            tools::scoped::tests::the_offered_decision_set_narrows_by_rule_and_by_tier \
+            tools::scoped::tests::explicit_override_wins_over_the_tier_rule \
             config::types::policies::tests::shell_policy_same_label_different_origin \
             config::types::policies::exec_tier::tests::shell_policy_approval_counts \
             config::types::policies::exec_tier::tests::shell_policy_denial_before_prompt \
@@ -327,10 +334,13 @@ jobs:
             grep -Fxq "test $name ... ok" "$RUNNER_TEMP/core.log" || { echo "Missing Shell pass $name" >&2; exit 1; }
           done
 
-      - name: Require Windows sandbox working-directory regression
+      - name: Require Windows sandbox working directory and Desktop IPC
         if: runner.os == 'Windows'
         shell: bash
-        run: grep -Fx 'test utils::shell::tests::shell_policy_windows_uses_process_cwd_when_provider_location_drifted ... ok' "$RUNNER_TEMP/core.log"
+        run: |
+          set -euo pipefail
+          grep -Fx 'test utils::shell::tests::shell_policy_windows_uses_process_cwd_when_provider_location_drifted ... ok' "$RUNNER_TEMP/core.log"
+          grep -Fx 'test gateway::server::connection::local_ipc::tests::desktop_ipc_uses_gateway_and_releases_its_connection ... ok' "$RUNNER_TEMP/core.log"
 
       - name: Verify Windows AppContainer input, EOF and process tree cancellation
         if: runner.os == 'Windows'
