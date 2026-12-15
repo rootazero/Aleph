@@ -65,11 +65,17 @@ def stage(work):
 
 
 def verify(root, files):
-    state = run('/usr/bin/dpkg-query', f'--admindir={root}/var/lib/dpkg', '-W',
-                '-f=${Status} ${Version}', NAME).decode()
-    require(state == f'install ok installed {VERSION}', 'package not installed')
     db = Path('var/lib/dpkg')
-    directories = {d for p in files for d in p.parents} | set(db.parents) | {db}
+    # Fixed Debian 13 inventory for this exact data package in a fresh root.
+    expected = {**files,
+                db / 'status': '84bbba014122b5aa6ed32ad194ed1afc5c86d14f4658faaf328e159451bc0ad9',
+                db / 'info/format': digest(b'1\n'),
+                db / f'info/{NAME}.list': '6d58efe23bfd77071e598aad88e14bd3b917094bc31e7946dc6f18add211cd19',
+                db / f'info/{NAME}.md5sums': '2d653dce2707d05ab0e4f4e04fcfc992a5465ce3a7845e5e4634ab23716b0161'}
+    for name in ('lock', 'lock-frontend', 'status-old', 'triggers/Lock', 'triggers/Unincorp'):
+        expected[db / name] = digest(b'')
+    modes = {db / 'lock': 0o640, db / 'lock-frontend': 0o640, db / 'triggers/Lock': 0o600}
+    directories = {d for p in expected for d in p.parents} | {db / 'updates'}
     actual = {}
     pending = [Path('.')]
     while pending:
@@ -78,18 +84,22 @@ def verify(root, files):
             info = path.lstat()
             require(info.st_uid == os.getuid(), 'changed payload')
             if rel in directories:
-                require(stat.S_ISDIR(info.st_mode), 'changed payload')
-                if rel != db:
-                    pending.append(rel)
+                require(stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o755,
+                        'changed payload')
+                pending.append(rel)
             else:
-                require(rel in files and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
-                        and stat.S_IMODE(info.st_mode) == 0o644, 'changed payload')
+                require(rel in expected and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                        and stat.S_IMODE(info.st_mode) == modes.get(rel, 0o644), 'changed payload')
                 actual[rel] = digest(path.read_bytes())
-    require(actual == files, 'changed payload')
+    require(actual == expected and (root / db / 'updates').is_dir(), 'changed payload')
+    state = run('/usr/bin/dpkg-query', f'--admindir={root / db}', '-W',
+                '-f=${Status} ${Version}', NAME).decode()
+    require(state == f'install ok installed {VERSION}', 'package not installed')
 
 
 def main():
     require(os.getuid() == os.geteuid() != 0, 'requires an unprivileged user')
+    os.umask(0o022)
     with tempfile.TemporaryDirectory(prefix='aleph-install-') as temp:
         work = Path(temp)
         package, files = stage(work)
@@ -111,6 +121,17 @@ def main():
             else:
                 raise AssertionError(f'accepted {reason}')
 
+        stray = db / 'unexpected'
+        stray.write_text('unexpected')
+        stray.chmod(0o755)
+        expect_rejected('unexpected executable in dpkg database')
+        stray.unlink()
+        listing = db / f'info/{NAME}.list'
+        original = listing.read_bytes()
+        listing.write_bytes(b'')
+        expect_rejected('modified dpkg inventory')
+        listing.write_bytes(original)
+        verify(root, files)
         extra = root / 'usr/share/extra'
         extra.symlink_to('missing')
         expect_rejected('unexpected symlink')
@@ -130,7 +151,7 @@ def main():
     require(not work.exists(), 'temporary root retained')
     print(json.dumps(dict(package=PACKAGE, sha256=DIGEST, uid=os.getuid(), files=len(files),
                           install_ns=installed-start, verify_ns=checked-installed,
-                          mutation_rejected=True, negative_controls=5, cleaned=True)))
+                          mutation_rejected=True, negative_controls=7, cleaned=True)))
 
 
 if __name__ == '__main__':
