@@ -327,7 +327,7 @@ mod tests {
         }))
         .unwrap();
         registry
-            .register_with_token(card, &peer.uri(), TrustLevel::Trusted, None)
+            .register_with_token(card.clone(), &peer.uri(), TrustLevel::Trusted, None)
             .await
             .unwrap();
         let tree = Arc::new(OwnershipTree::new());
@@ -366,7 +366,7 @@ mod tests {
         facade.validate_lease(&lease).unwrap();
 
         registry.unregister("peer").await.unwrap();
-        assert!(facade.resolve(reference).is_err());
+        assert!(facade.resolve(reference.clone()).is_err());
         assert!(facade.validate_lease(&lease).is_err());
         let result = invoke_remote_agent(
             &facade,
@@ -377,6 +377,45 @@ mod tests {
         )
         .await;
         assert!(result.is_err());
+
+        let successor = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/a2a"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "jsonrpc": "2.0", "id": 1, "result": task,
+            })))
+            .expect(1)
+            .mount(&successor)
+            .await;
+        registry
+            .register_with_token(card, &successor.uri(), TrustLevel::Trusted, None)
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while facade.resolve(reference.clone()).is_err() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(facade.validate_lease(&lease).is_err());
+        assert!(invoke_remote_agent(
+            &facade,
+            &registry,
+            &selected,
+            &SubAgentRequest::new("retired"),
+            CancellationToken::new(),
+        )
+        .await
+        .is_err());
+        assert!(
+            sub_agent
+                .execute_delegation("fresh", Some("Peer"), None, None)
+                .await
+                .unwrap()
+                .result
+                .success
+        );
         worker.abort();
         assert!(worker.await.unwrap_err().is_cancelled());
         host.close_and_await().await;

@@ -34,7 +34,7 @@ def production_lines(source):
 
 
 def sources(revision):
-    listing = subprocess.check_output(['git', 'ls-tree', '-r', revision, '--', 'src', 'shared/protocol/src'])
+    listing = subprocess.check_output(['git', 'ls-tree', '-r', '--full-tree', revision, '--', 'src', 'shared/protocol/src'])
     for entry in listing.decode().splitlines():
         header, name = entry.split('\t', 1)
         path = PurePosixPath(name)

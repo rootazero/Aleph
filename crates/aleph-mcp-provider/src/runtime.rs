@@ -340,9 +340,7 @@ impl Engine {
         let Ok(binding) = self.lookup(key) else {
             return false;
         };
-        self.spawn(id, move |cancel| async move {
-            binding.invoke(invocation, cancel).await
-        });
+        self.spawn(id, move |cancel| binding.invoke(invocation, cancel));
         true
     }
 
@@ -353,10 +351,11 @@ impl Engine {
     {
         let cancel = CancellationToken::new();
         self.active.insert(id, Some(cancel.clone()));
+        let task = work(cancel);
         self.operations.spawn(async move {
             Operation {
                 id,
-                result: work(cancel).await,
+                result: task.await,
                 binding: None,
             }
         });

@@ -314,6 +314,41 @@ mod tests {
     }
 
     #[test]
+    fn retired_binding_stays_dead_after_a_b_a() {
+        let facade = ZahirFacade::new(Default::default(), Arc::new(OwnershipTree::new()));
+        let set = ResourceSet::new(facade, "test/models", "Model");
+        let first = Uuid::from_u128(1);
+        let second = Uuid::from_u128(2);
+        let unchanged = Uuid::from_u128(3);
+        let publish = |revision| {
+            let entries = vec![
+                ResourceSpec::new("one", revision, json!({"state":"ready"})),
+                ResourceSpec::new("sibling", unchanged, json!({"state":"ready"})),
+            ];
+            let mut captured = None;
+            set.publish(entries, |map| {
+                captured = Some((map["one"].clone(), map["sibling"].clone()));
+            })
+            .unwrap();
+            captured.unwrap()
+        };
+
+        let (old_a, sibling) = publish(first);
+        assert!(old_a.begin().is_ok());
+        let (b, _) = publish(second);
+        assert!(old_a.admit().is_err());
+        assert!(b.begin().is_ok());
+        set.revoke("one");
+        assert!(b.admit().is_err());
+
+        let (fresh_a, _) = publish(first);
+        assert!(old_a.begin().is_err());
+        assert!(b.begin().is_err());
+        assert!(fresh_a.begin().is_ok());
+        assert!(sibling.begin().is_ok());
+    }
+
+    #[test]
     fn replay_retains_admission_and_recreation_fences_old_references() {
         let facade = ZahirFacade::new(Default::default(), Arc::new(OwnershipTree::new()));
         let set = ResourceSet::new(facade.clone(), "test/models", "Model");

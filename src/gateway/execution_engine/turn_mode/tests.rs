@@ -79,22 +79,104 @@ async fn required_profile_unavailable() {
     assert_eq!(model.1.load(Ordering::Relaxed), 0);
 }
 
-#[test]
-fn precedence_is_requested_then_stored_then_global() {
+#[tokio::test]
+async fn preference_precedence_and_best_effort_storage() {
+    use crate::gateway::session_store::file_backend::{
+        meta::failpoint, session_dir_for, FileSessionStore, FileSessionStoreConfig,
+    };
+    use crate::scope::{with_scope, ScopeAttribution};
+    use std::sync::Arc;
     use ModeChoice::{Auto, Fixed};
-    assert_eq!(resolve_session_mode(Auto, None, None), Auto);
-    assert_eq!(
-        resolve_session_mode(Auto, None, Some(Fixed(SessionMode::Work))),
-        Fixed(SessionMode::Work)
+
+    let temp = tempfile::tempdir().unwrap();
+    let store = Arc::new(
+        FileSessionStore::new(FileSessionStoreConfig {
+            base_dir: temp.path().to_owned(),
+            ..Default::default()
+        })
+        .unwrap(),
     );
-    assert_eq!(
-        resolve_session_mode(
-            Fixed(SessionMode::Chat),
-            Some(Auto),
-            Some(Fixed(SessionMode::Code))
-        ),
-        Auto
-    );
+    let mut engine = test_engine();
+    engine.session_manager = Some(store.clone());
+    let config = Arc::new(tokio::sync::RwLock::new(crate::Config::default()));
+    config.write().await.policies.mode = Fixed(SessionMode::Chat);
+    engine.app_config = Some(config.clone());
+    let request = human();
+    let key = request.session_key.clone();
+    with_scope(
+        Some(ScopeAttribution::personal("alice")),
+        store.get_or_create(&key),
+    )
+    .await
+    .unwrap();
+    let path = session_dir_for(temp.path(), &key.to_key_string()).join("metadata.json");
+    let pick = async |request: &RunRequest| {
+        let Selection::User(choice) = engine.resolve_turn_mode(request).await.unwrap() else {
+            panic!("expected a user preference")
+        };
+        choice
+    };
+    assert_eq!(pick(&request).await, Fixed(SessionMode::Chat));
+    let implicit = request;
+    let mut work = human();
+    work.metadata.insert(MODE_SESSION_KEY.into(), "work".into());
+    let mut auto = human();
+    auto.metadata.insert(MODE_SESSION_KEY.into(), "auto".into());
+    let lock = config.write().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        assert_eq!(pick(&work).await, Fixed(SessionMode::Work));
+        assert_eq!(pick(&implicit).await, Fixed(SessionMode::Work));
+        failpoint::fail_next_write(&path);
+        // Replaying an envelope or selecting the same value must leave the failure armed.
+        let mut replay = human();
+        replay.metadata.insert("resume".into(), "true".into());
+        replay
+            .metadata
+            .insert(MODE_SESSION_KEY.into(), "design".into());
+        assert!(matches!(
+            engine.resolve_turn_mode(&replay).await,
+            Ok(Selection::Resume(SessionMode::Design))
+        ));
+        assert_eq!(pick(&work).await, Fixed(SessionMode::Work));
+        assert_eq!(pick(&auto).await, Auto);
+        assert_eq!(pick(&implicit).await, Fixed(SessionMode::Work));
+        assert_eq!(pick(&auto).await, Auto);
+        assert_eq!(pick(&implicit).await, Auto);
+    })
+    .await
+    .expect("an explicit or stored choice does not wait for global settings");
+    drop(lock);
+    for bad in [serde_json::json!(false), serde_json::json!("unknown")] {
+        let patch = crate::gateway::session_store::types::SessionPatch {
+            metadata: Some(serde_json::json!({ MODE_SESSION_KEY: bad })),
+            ..Default::default()
+        };
+        assert!(store.patch_session(&key, &patch).await.unwrap());
+        assert_eq!(pick(&implicit).await, Fixed(SessionMode::Chat));
+    }
+    std::fs::write(path, b"{").unwrap();
+    assert!(store.get_metadata(&key).await.is_err());
+    assert_eq!(pick(&implicit).await, Fixed(SessionMode::Chat));
+    assert_eq!(pick(&auto).await, Auto);
+}
+
+#[tokio::test]
+async fn unattended_resume_keeps_code_without_widening_presentation() {
+    let mut request = human();
+    request.metadata.insert("resume".into(), "true".into());
+    request
+        .metadata
+        .insert(super::super::UNATTENDED_KEY.into(), "true".into());
+    request
+        .metadata
+        .insert(MODE_SESSION_KEY.into(), "code".into());
+    let model = Model("work", AtomicUsize::new(0));
+    let decision = run(&request, &model, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(decision.mode, SessionMode::Code);
+    assert_eq!(decision.presentation, ToolPresentation::PreserveConfigured);
+    assert_eq!(model.1.load(Ordering::Relaxed), 0);
 }
 
 #[tokio::test]

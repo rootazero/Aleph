@@ -31,6 +31,67 @@ pub struct McpBinding {
     pub(super) timeout: Duration,
 }
 
+/// The directory used to build a handler is also its dispatch authority.
+#[derive(Clone)]
+pub(crate) struct McpToolCatalog {
+    pub(crate) binding: McpBinding,
+    snapshot: Option<Arc<CatalogSnapshot>>,
+}
+
+impl From<McpBinding> for McpToolCatalog {
+    fn from(binding: McpBinding) -> Self {
+        let snapshot = binding.catalog.ready();
+        Self { binding, snapshot }
+    }
+}
+
+impl McpToolCatalog {
+    pub(crate) fn tools(&self) -> &[McpTool] {
+        self.snapshot
+            .as_ref()
+            .map_or(&[], |snapshot| &snapshot.tools)
+    }
+
+    pub(crate) async fn call_tool(
+        &self,
+        access: &PluginAccess,
+        name: &str,
+        arguments: Value,
+    ) -> Result<McpToolResult, WireFailure> {
+        let snapshot = self
+            .snapshot
+            .as_ref()
+            .filter(|_| self.binding.allows(access))
+            .ok_or(unavailable())?;
+        let tool = snapshot
+            .tools
+            .iter()
+            .find(|tool| tool.name == name)
+            .or_else(|| {
+                snapshot
+                    .tools
+                    .iter()
+                    .find(|tool| self.binding.without_server_prefix(&tool.name) == name)
+            })
+            .ok_or(unavailable())?;
+        match self
+            .binding
+            .request(
+                snapshot,
+                Request::CallTool {
+                    key: self.binding.key().clone(),
+                    name: tool.name.clone(),
+                    arguments,
+                },
+            )
+            .await?
+        {
+            Response::CallTool { content } => Ok(McpToolResult::success(content)),
+            _ => Err(unexpected_response()),
+        }
+    }
+}
+
 impl McpBinding {
     pub fn key(&self) -> &ConnectionKey {
         self.catalog.key()
@@ -82,30 +143,9 @@ impl McpBinding {
         name: &str,
         arguments: Value,
     ) -> Result<McpToolResult, WireFailure> {
-        let snapshot = self
-            .catalog
-            .ready()
-            .filter(|_| self.allows(access))
-            .ok_or(unavailable())?;
-        let tool = snapshot
-            .tools
-            .iter()
-            .find(|tool| tool.name == name || self.without_server_prefix(&tool.name) == name)
-            .ok_or(unavailable())?;
-        match self
-            .request(
-                &snapshot,
-                Request::CallTool {
-                    key: self.key().clone(),
-                    name: tool.name.clone(),
-                    arguments,
-                },
-            )
-            .await?
-        {
-            Response::CallTool { content } => Ok(McpToolResult::success(content)),
-            _ => Err(unexpected_response()),
-        }
+        McpToolCatalog::from(self.clone())
+            .call_tool(access, name, arguments)
+            .await
     }
 
     pub(crate) async fn read_resource(
@@ -225,21 +265,28 @@ impl McpBinding {
         expected: &Arc<CatalogSnapshot>,
         request: Request,
     ) -> Result<Response, WireFailure> {
-        // The transport owns the dispatch boundary. Once submission starts,
-        // cancelling on retirement cannot establish whether a tool executed.
-        if !self
-            .catalog
-            .ready()
-            .is_some_and(|snapshot| Arc::ptr_eq(&snapshot, expected))
+        // Snapshot exchanges and dispatch share a FIFO pipe. Release the read guard
+        // at submission so a slow call cannot delay the next catalog update.
+        let deadline = Instant::now() + self.timeout;
+        let allowed = tokio::time::timeout_at(deadline, self.catalog.dispatch_allowed.read())
+            .await
+            .map_err(|_| unavailable())?;
+        if !*allowed
+            || !self
+                .catalog
+                .ready()
+                .is_some_and(|snapshot| Arc::ptr_eq(&snapshot, expected))
         {
             return Err(unavailable());
         }
+        let reply = self.session.enqueue(request, deadline)?;
+        drop(allowed);
         tokio::select! {
             biased;
             () = self.catalog.retired() => Err(WireFailure::OutcomeUnknown {
                 diagnosis: Diagnosis::Cancelled,
             }),
-            reply = self.session.request(request, Instant::now() + self.timeout) => reply,
+            reply = reply => reply,
         }
     }
 }

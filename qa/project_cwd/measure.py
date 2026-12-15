@@ -153,7 +153,8 @@ def main():
     report = {'target_pairs': args.pairs, 'completed_pairs': 0, 'complete': False, 'runs': runs, 'metrics': {}}
     save(summary_path, report)
     report.update({
-        'host': platform.platform(), 'cpus': os.cpu_count(), 'load': os.getloadavg(),
+        'host': platform.platform(), 'cpus': os.cpu_count(),
+        'load': os.getloadavg() if hasattr(os, 'getloadavg') else None,
         'source': size(args.base_rev, args.candidate_rev),
         'build': {'expected': 'cargo build --release --bin aleph-server', 'verified': False,
                   'environment': {k: v for k, v in os.environ.items() if k.startswith('CARGO_PROFILE_RELEASE_')}},

@@ -1643,10 +1643,8 @@ mod arg_mapping_tests {
     /// call site named "the mode and think-level twins", which was true on the
     /// day it was written and stopped being true when a fourth twin landed.
     ///
-    /// So this derives the set from the modules that actually stamp — a
-    /// `turn_*.rs` sibling containing a `persist_session_*` function — rather
-    /// than from any list a person maintains. A fifth twin turns this red on
-    /// the commit that adds it, which is the only moment the omission is cheap.
+    /// Discover writers by their calls to the shared preference resolver or
+    /// direct session patches. A new preference must reach every turn surface.
     ///
     /// # And the surfaces are derived too
     ///
@@ -1687,7 +1685,10 @@ mod arg_mapping_tests {
                 continue;
             }
             let body = code_text(&std::fs::read_to_string(&path).expect("turn module"));
-            if !body.contains("async fn persist_session_") {
+            if !body.contains(".session_preference(")
+                && !body.contains(".session_preference_from_snapshot(")
+                && !body.contains(".patch_session(")
+            {
                 // Not a stamp-on-carry twin. `turn_model` is the standing
                 // example: the model pin's writer is the `select_model` tool,
                 // and its `turn_*` module only rehydrates an already-persisted

@@ -29,13 +29,19 @@ class MeasurementTests(unittest.TestCase):
                     receipt['samples']['start_ms'] = 200 if binary.name == 'test_measure.py' else 2
 
                 with (patch('sys.argv', argv), patch('measure.size', return_value={}),
-                      patch('dual.run', run), contextlib.redirect_stdout(io.StringIO())):
+                      patch('dual.run', run), patch('measure.os', wraps=measure.os) as host,
+                      contextlib.redirect_stdout(io.StringIO())):
+                    if completed == target:
+                        host.getloadavg = lambda: (1.0, 0.5, 0.25)
+                    else:
+                        del host.getloadavg
                     if completed < target:
                         with self.assertRaises(KeyboardInterrupt):
                             measure.main()
                     else:
                         self.assertEqual(measure.main(), 0)
                 report = json.loads((out / 'summary.json').read_text())
+                self.assertEqual(report['load'], [1.0, 0.5, 0.25] if completed == target else None)
                 metric = report['metrics']['start_ms']
                 self.assertEqual(metric['base']['count'], completed)
                 self.assertEqual(metric['speedup'], 100 if completed == target else None)

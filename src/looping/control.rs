@@ -855,6 +855,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn task_notification_rechecks_authority_after_observation() {
+        use crate::tasks::coordination::store::SqliteCoordTaskStore;
+
+        let temp = tempfile::tempdir().unwrap();
+        let tree = Arc::new(OwnershipTree::new());
+        let host = ProjectionHost::mount(ToolHandlerRegistry::new(), tree.clone());
+        assert!(host.wait_until_ready().await);
+        let sessions = FileSessionStore::new(FileSessionStoreConfig {
+            base_dir: temp.path().join("sessions"),
+            ..Default::default()
+        })
+        .unwrap();
+        let tasks = SqliteCoordTaskStore::new(rusqlite::Connection::open_in_memory().unwrap());
+        register(
+            &host,
+            Arc::new(LoopRegistry::default()),
+            Arc::new(sessions),
+            Some(super::super::task_events::TaskEvents::new(
+                Arc::new(tasks),
+                None,
+            )),
+        )
+        .unwrap();
+        let lease = TaskSettlementLease::resolve(host.facade()).unwrap();
+        lease.admit_notification().unwrap();
+        assert!(tree.revoke(&capability_id(TASK_SOURCE_NAME)));
+        assert!(lease.admit_notification().is_err());
+        assert!(TaskSettlementLease::resolve(host.facade()).is_err());
+        host.close_and_await().await;
+    }
+
+    #[tokio::test]
     async fn wakeup_mount_rolls_back_handlers_on_an_incompatible_source_binding() {
         use crate::capability::ownership::{LifetimeScope, TaskId};
         use crate::tasks::coordination::store::SqliteCoordTaskStore;

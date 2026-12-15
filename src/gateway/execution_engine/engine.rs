@@ -141,6 +141,68 @@ pub struct ExecutionEngine<P: ThinkerProviderRegistry + 'static, R: ToolRegistry
 }
 
 impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionEngine<P, R> {
+    /// Read just this preference. A write is best-effort and never stamps a replayed envelope.
+    pub(super) async fn session_preference<T: Copy + PartialEq>(
+        &self,
+        request: &super::RunRequest,
+        key: &'static str,
+        parse: fn(&str) -> Option<T>,
+        id: fn(T) -> &'static str,
+    ) -> (Option<T>, Option<T>) {
+        use crate::gateway::session_snapshot::custom_str;
+        use tracing::warn;
+
+        let stored = match &self.session_manager {
+            None => Ok(None),
+            Some(store) => store.get_metadata(&request.session_key).await,
+        };
+        let stored = match stored {
+            Ok(Some(meta)) => custom_str(&meta, key).and_then(|raw| {
+                let value = parse(&raw);
+                if value.is_none() {
+                    warn!(key, value = %raw, "Unknown session preference skipped");
+                }
+                value
+            }),
+            Ok(None) => None,
+            Err(e) => {
+                warn!(key, error = %e, "Failed to read session metadata");
+                None
+            }
+        };
+        self.session_preference_from_snapshot(request, key, stored, parse, id)
+            .await
+    }
+
+    /// Use the captured value without reading a newer session during authorization.
+    pub(super) async fn session_preference_from_snapshot<T: Copy + PartialEq>(
+        &self,
+        request: &super::RunRequest,
+        key: &'static str,
+        stored: Option<T>,
+        parse: fn(&str) -> Option<T>,
+        id: fn(T) -> &'static str,
+    ) -> (Option<T>, Option<T>) {
+        use crate::gateway::session_store::types::SessionPatch;
+        use tracing::warn;
+
+        let requested = request.metadata.get(key).and_then(|s| parse(s));
+        let Some(store) = &self.session_manager else {
+            return (requested, stored);
+        };
+        if let Some(choice) = super::knob_to_stamp(requested, stored, request.is_resume()) {
+            let value = id(choice);
+            let patch = SessionPatch {
+                metadata: Some(serde_json::json!({ (key): value })),
+                ..Default::default()
+            };
+            if let Err(e) = store.patch_session(&request.session_key, &patch).await {
+                warn!(key, value, error = %e, "Failed to persist session preference");
+            }
+        }
+        (requested, stored)
+    }
+
     /// Create a new execution engine
     pub fn new(
         config: ExecutionEngineConfig,

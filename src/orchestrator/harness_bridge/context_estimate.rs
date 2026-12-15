@@ -10,9 +10,7 @@ use std::sync::Mutex;
 
 use lru::LruCache;
 
-use crate::context::budget::pressure::{
-    estimate_message_tokens_aware, estimate_tokens_aware, DEFAULT_PROSE_RATIO,
-};
+use crate::context::budget::pressure::{estimate_message_tokens_aware, DEFAULT_PROSE_RATIO};
 use crate::providers::message::UnifiedMessage;
 
 /// Prose anchor for the estimate. CJK/code density overrides still apply inside
@@ -99,21 +97,7 @@ impl OverheadCache {
     }
 }
 
-/// Token cost of the tool schemas as sent on the wire (name + description +
-/// JSON params), content-aware. Mirrors the budget sensor's per-tool charge but
-/// reuses the `budget::pressure` estimator (kept here, not imported from
-/// `harness`, to avoid widening the harness boundary — R10).
-#[must_use]
-pub fn tool_schema_tokens(tools: &[crate::tool_metadata::ToolDefinition], ratio: f64) -> usize {
-    tools
-        .iter()
-        .map(|t| {
-            estimate_tokens_aware(&t.name, ratio)
-                + estimate_tokens_aware(&t.description, ratio)
-                + estimate_tokens_aware(&t.parameters.to_string(), ratio)
-        })
-        .sum()
-}
+pub use crate::context::budget::pressure::tool_schema_tokens;
 
 /// Compose the final estimate: static overhead + this session's history message
 /// tokens, against the resolved window. Pure → unit-testable without a runner.
@@ -178,6 +162,27 @@ mod tests {
             est.used_tokens > 10_000,
             "history tokens must add on top of overhead"
         );
+    }
+
+    #[test]
+    fn schema_cost_rounds_each_wire_field_independently() {
+        use crate::context::budget::pressure::estimate_tokens_aware as charge;
+        use crate::tool_metadata::{ToolCategory, ToolDefinition};
+        let tool = ToolDefinition::new(
+            "a",
+            "读文件 file.rs",
+            serde_json::json!({"x":"\"\n路径\\"}),
+            ToolCategory::Builtin,
+        );
+        for ratio in [0.0, 1.3, ESTIMATE_RATIO, 19.5] {
+            let expected = charge("a", ratio)
+                + charge("读文件 file.rs", ratio)
+                + charge(r#"{"x":"\"\n路径\\"}"#, ratio);
+            assert_eq!(
+                tool_schema_tokens(&[tool.clone(), tool.clone()], ratio),
+                2 * expected
+            );
+        }
     }
 
     #[test]

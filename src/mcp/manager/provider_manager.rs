@@ -301,7 +301,7 @@ impl ProviderManager {
         }
     }
 
-    async fn update_catalog(
+    pub(super) async fn update_catalog(
         &self,
         attempt: &Arc<Attempt>,
         config: &McpManagerConfig,
@@ -309,12 +309,14 @@ impl ProviderManager {
     ) -> Result<(), String> {
         let live = attempt.live.get().ok_or("MCP connection is unavailable")?;
         let key = live.binding.key();
-        let Response::Snapshot { mut snapshot } = live
+        let mut allowed = live.binding.catalog.dispatch_allowed.write().await;
+        let reply = live
             .binding
             .session
-            .request(Request::Snapshot { key: key.clone() }, deadline)
-            .await
-            .map_err(|err| err.to_string())?
+            .enqueue(Request::Snapshot { key: key.clone() }, deadline)
+            .map_err(|err| err.to_string())?;
+        *allowed = false;
+        let Response::Snapshot { mut snapshot } = reply.await.map_err(|err| err.to_string())?
         else {
             return Err("Unexpected MCP catalog response".into());
         };
@@ -335,6 +337,7 @@ impl ProviderManager {
         if !definitions.matches(&config.id, attempt) {
             return Err("MCP connection admission ended".into());
         }
+        let issued = snapshot.revision;
         let previous = live.binding.catalog.snapshot();
         if live.binding.catalog.commit(snapshot) {
             if is_ready
@@ -362,6 +365,11 @@ impl ProviderManager {
                 prompt_count,
             });
         }
+        *allowed = live
+            .binding
+            .catalog
+            .snapshot()
+            .is_some_and(|current| current.revision == issued);
         Ok(())
     }
 

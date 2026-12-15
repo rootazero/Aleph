@@ -167,6 +167,10 @@ impl LoopTool for McpRegistryTool {
 
     fn admits_canonical_entry(&self, entry: &crate::tools::registry::RegistryEntry) -> bool {
         match &self.plugin_projection {
+            None if matches!(self.descriptor.source, ToolSource::Mcp { .. }) => {
+                self.descriptor.schema_version == entry.descriptor.schema_version
+                    && self.descriptor.input_schema == entry.descriptor.input_schema
+            }
             None => true,
             Some(PluginProjection::Exact) => Arc::ptr_eq(&self.descriptor, &entry.descriptor),
             Some(PluginProjection::Cold(cold)) => {

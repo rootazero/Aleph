@@ -1,0 +1,953 @@
+diff --git a/src/capability/mode.rs b/src/capability/mode.rs
+index e2d94105b0..ba57dd61ca 100644
+--- a/src/capability/mode.rs
++++ b/src/capability/mode.rs
+@@ -328,8 +328,10 @@ impl ModeHost {
+         context: &str,
+         model: &dyn ModeModel,
+     ) -> Result<(SessionMode, Option<String>), RouteError> {
++        crate::round2::point("snapshot");
+         let leases = self.snapshot();
+         let router = leases.get(ROUTER).ok_or(RouteError::Unavailable)?;
++        crate::round2::point("declarations");
+         let mut modes = Vec::new();
+         let mut profiles = Vec::new();
+         for mode in SessionMode::ALL {
+@@ -342,6 +344,7 @@ impl ModeHost {
+         if modes.is_empty() {
+             return Err(RouteError::Unavailable);
+         }
++        crate::round2::point("declared");
+         let input = json!({"context": context, "modes": modes});
+         let (send, receive) = oneshot::channel();
+         let invocation = MODEL_REQUEST.scope(Cell::new(Some(send)), self.invoke(router, input));
+@@ -349,22 +352,27 @@ impl ModeHost {
+         let result = tokio::select! {
+             result = &mut invocation => result?,
+             Ok((prompt, reply)) = receive => {
++                crate::round2::point("model");
+                 let output = model.decide(&prompt).await.map_err(|_| RouteError::Model)?;
++                crate::round2::point("model_done");
+                 reply.send(output).map_err(|_| RouteError::Unavailable)?;
+                 invocation.await?
+             }
+         };
++        crate::round2::point("decision");
+         let mode = result
+             .as_str()
+             .and_then(SessionMode::from_id)
+             .ok_or(RouteError::InvalidOutput)?;
+         let selected = leases.get(mode.id()).ok_or(RouteError::InvalidOutput)?;
++        crate::round2::point("revalidate");
+         for lease in [router, selected] {
+             self.facade
+                 .validate_lease(lease)
+                 .map_err(|_| RouteError::Revoked)?;
+         }
+         // Use the validated generation even if the same ID is replaced immediately after selection.
++        crate::round2::point("revalidated");
+         let (_, profile) = profiles
+             .into_iter()
+             .find(|(id, _)| *id == mode)
+diff --git a/src/gateway/execution_engine/event_drain.rs b/src/gateway/execution_engine/event_drain.rs
+index 7e419a3324..32ad85cd45 100644
+--- a/src/gateway/execution_engine/event_drain.rs
++++ b/src/gateway/execution_engine/event_drain.rs
+@@ -64,6 +64,7 @@ pub(crate) async fn emit_flow_event(
+             // text (populates `full_text`), and stamps a monotonic chunk index.
+             // A partial tag at the chunk tail is held inside the assembler and
+             // surfaces on the next delta or the tool/run boundary flush.
++            crate::round2::point("drain");
+             let emitted = {
+                 let mut s = state.lock().await;
+                 let visible = s.assembler.push_text_delta(&text);
+@@ -76,6 +77,7 @@ pub(crate) async fn emit_flow_event(
+                 }
+             };
+             if let Some((visible, full_text, idx)) = emitted {
++                crate::round2::point("emit");
+                 let seq = emitter.next_seq();
+                 emitter
+                     .emit(StreamEvent::ResponseChunk {
+@@ -88,6 +90,7 @@ pub(crate) async fn emit_flow_event(
+                         is_intermediate: false,
+                     })
+                     .await?;
++            crate::round2::point("emitted");
+             }
+         }
+
+diff --git a/src/gateway/execution_engine/execute.rs b/src/gateway/execution_engine/execute.rs
+index e5298fdbca..92fa65b291 100644
+--- a/src/gateway/execution_engine/execute.rs
++++ b/src/gateway/execution_engine/execute.rs
+@@ -411,6 +411,7 @@ where
+         if let Some(cancellation) = chat_cancellation {
+             cancellation.check()?;
+         }
++        crate::round2::point("execute");
+         let run_id = request.run_id.clone();
+         let owned_worktree = request.owns_worktree();
+         // Only Team has an authoritative restart path for gateway-owned checkouts.
+@@ -571,6 +572,7 @@ where
+         } else {
+             super::slash_command_body::pin_model(&mut request).await;
+         }
++        crate::round2::point("admit");
+         let admission = self
+             .admit_run(
+                 &request,
+@@ -582,6 +584,7 @@ where
+                 chat_cancellation,
+             )
+             .await;
++        crate::round2::point("admitted");
+         let _run_slot = match admission {
+             Ok(GateOutcome::Admitted(slot)) => slot,
+             Err(error) => {
+@@ -642,6 +645,7 @@ where
+             }
+         };
+
++        crate::round2::point("persist");
+         let trace_task_persisted = self
+             .persist_run_task_started(&run_id, &request, &agent)
+             .await;
+@@ -658,7 +662,9 @@ where
+         // Scoped: the CREATE branch stamps `owner_user_id`/`scope_id` from the
+         // ambient scope, which no producer still has by here (they all spawn).
+         // See `run_loop::prepare_session_for_run`.
++        crate::round2::point("prepare_session");
+         let session_preparation = super::run_loop::prepare_session_for_run(&agent, &request).await;
++        crate::round2::point("session_prepared");
+         if let Err(error) = session_preparation {
+             let error =
+                 ExecutionError::Failed(format!("session metadata preparation failed: {error}"));
+diff --git a/src/gateway/execution_engine/run_loop/inner.rs b/src/gateway/execution_engine/run_loop/inner.rs
+index 807ac51dfa..4ca05908ab 100644
+--- a/src/gateway/execution_engine/run_loop/inner.rs
++++ b/src/gateway/execution_engine/run_loop/inner.rs
+@@ -61,6 +61,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+         require_host: bool,
+     ) -> Result<(Arc<LoopToolRegistry>, BTreeSet<String>, Arc<DeferredTools>), ExecutionError> {
+         // One immutable cut pairs each Tool with its handler and package placement.
++        crate::round2::point("registry");
+         let mut loop_registry_inner = LoopToolRegistry::new();
+
+         let mcp_tool_names = match super::super::tool_service_builder::mcp_tool_registry() {
+@@ -145,6 +146,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+         // is collapsed, so get_tool_schema has nothing to serve and must NOT
+         // appear — keeping the tool surface byte-identical to pre-feature
+         // (escape hatch) and preserving prompt-cache continuity.
++        crate::round2::point("visible");
+         if crate::tools::scoped::ProgressiveDisclosureRewriter::is_enabled(mode_core_tools) {
+             // Snapshot every tool's ORIGINAL full schema before progressive
+             // disclosure collapses them, then register the on-demand loader.
+@@ -171,6 +173,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+         // independent sets here would make deferred tools permanently
+         // uncallable, which is exactly the bug this replaced.
+         // Task profiles retain configured families and the shared browser deferrals.
++        crate::round2::point("lookup_done");
+         let mut deferred_names = if self.config.defer_mcp_tools {
+             mcp_tool_names
+         } else {
+@@ -188,6 +191,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+             DeferredTools::new(deferred_names)
+         };
+         if !deferred.is_empty() {
++            crate::round2::point("search");
+             let docs: Vec<crate::tools::tool_search::ToolDoc> = loop_registry_inner
+                 .tool_definitions()
+                 .into_iter()
+@@ -215,6 +219,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+             }
+         }
+
++        crate::round2::point("allowed");
+         let allowed_names = loop_registry_inner.names().map(str::to_owned).collect();
+         Ok((Arc::new(loop_registry_inner), allowed_names, deferred))
+     }
+@@ -623,6 +628,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+         output: Arc<super::super::helpers::RunOutput>,
+         chat_cancellation: Option<&crate::gateway::execution_adapter::ChatRunCancellation>,
+     ) -> Result<String, ExecutionError> {
++        crate::round2::point("loop");
+         info!(run_id = run_id, "Starting agent loop (think->act)");
+
+         // Effective workspace: if the request carries a per-run `workspace_override`
+@@ -775,6 +781,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+         // === Pre-compute values reusable across retry attempts ===
+
+         // Resolve soul for prompt building (constant across retries).
++        crate::round2::point("workspace");
+         let _ = agent.agent_dir();
+
+         // `extension_manager`, `hook_executor` (snapshotted `BeforeToolCall` /
+@@ -813,12 +820,14 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+         // `TurnPermissions::turn_context` below, and spreading them into loose
+         // locals here is what let the last one resolved be left out of the
+         // literal at the far end.
++        crate::round2::point("permissions");
+         let turn_permissions = self.resolve_turn_permissions(request, &agent).await;
+         let exec_tier = turn_permissions.tier;
+         // This turn's reasoning depth (composer pill / RPC `thinking` param /
+         // the model's own `self_config` call, else whatever the session was
+         // last stamped with). `None` = send no thinking directive, which is the
+         // behaviour every release before this one shipped.
++        crate::round2::point("think_level");
+         let think_level = self.resolve_turn_think_level(request).await;
+         // This turn's memory mode (`/memory`, the RPC `memory` param, else the
+         // session's stamped value, else `[memory] enabled`). Gates the three
+@@ -828,6 +837,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+         // any write: "not injected" is a presentation choice, "not available"
+         // and "not recorded" are not, and conflating them is how a model comes
+         // to insist it saved something it did not.
++        crate::round2::point("memory");
+         let memory_mode = self.resolve_turn_memory_mode(request).await;
+         // Reinstate a `select_model` pin the session row remembers but this
+         // process does not (a restart). Must run BEFORE anything below reads
+@@ -845,6 +855,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+         crate::providers::route_witness::clear(&request.session_key.to_key_string());
+
+         // Load conversation history from session (for multi-turn context)
++        crate::round2::point("history");
+         let before_compress = tokio::time::Instant::now();
+         let history = if let Some(ref sc) = self.session_compactor {
+             sc.prepare_history(
+@@ -858,6 +869,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+         } else {
+             build_loop_history(&agent, &request.session_key, &request.input).await
+         };
++        crate::round2::point("history_ok");
+         let compress_elapsed = before_compress.elapsed();
+         if !compress_elapsed.is_zero() {
+             *deadline.lock().await += compress_elapsed;
+@@ -910,6 +922,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+         // `FlowRequest.transient_context` → `HarnessDeps::recall_context`). This
+         // keeps the stored user message — and the session title derived from its
+         // first-user-message content — equal to the raw input.
++        crate::round2::point("session_start");
+         let effective_user_input: String = request.input.clone();
+         let mut transient_blocks: Vec<String> = Vec::new();
+         for c in &session_start_blocks {
+@@ -1027,6 +1040,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+         }
+
+         // Prepare the shared catalog before the prompt and effective tool set.
++        crate::round2::point("skill");
+         if let Some(turn) = crate::skill::provider::current_turn() {
+             let mode = match &self.app_config {
+                 Some(config) => config.read().await.execution.prompt_mode,
+@@ -1064,6 +1078,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+
+         // Archive inbound artifacts independently of how the final binding
+         // renders them. The runner chooses the model-specific representation.
++        crate::round2::point("media");
+         let pending_media = self
+             .media_processor
+             .as_ref()
+@@ -1112,6 +1127,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+         // confirm gate, and the redacting trace sink. The same predicate
+         // (`is_unattended`) withholds a `/<skill>`'s pre-grant.
+         let unattended = crate::gateway::execution_engine::is_unattended(&request.metadata);
++        crate::round2::point("mode");
+         let turn_deadline = *deadline.lock().await;
+         let decision = self
+             .execution_mode(
+@@ -1121,6 +1137,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+                 turn_deadline,
+             )
+             .await?;
++        crate::round2::point("resolved");
+         let session_mode = decision.mode;
+         output
+             .mode
+@@ -1160,6 +1177,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+         let turn_context = turn_permissions.turn_context(request, run_id, unattended);
+
+         // A cold handshake may start configured processes before any tool dispatch.
++        crate::round2::point("mcp");
+         let mcp_manager = self.mcp_manager.as_ref().filter(|_| {
+             exec_tier != ExecTier::Plan && turn_context.caller_role.as_deref() != Some("guest")
+         });
+@@ -1185,6 +1203,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+             }
+             attempt += 1;
+
++            crate::round2::point("project");
+             let (loop_registry, allowed_names, deferred) = self
+                 .project_request_tools(
+                     run_id,
+@@ -1202,6 +1221,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+             // without a `/<skill>`'s pre-grant: a person typed that for this
+             // turn, and a child's task is model-written
+             // (`TurnToolPolicy::for_children`).
++            crate::round2::point("parent");
+             let parent_view_for_children: Arc<dyn crate::tools::service::ToolService> = Arc::new(
+                 build_scoped_request_tool_service(
+                     loop_registry.clone(),
+@@ -1229,6 +1249,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+             // mirror to that channel (Telegram / Panel / …). Pure I/O bypass;
+             // absent when the channel registry isn't up yet or no channel is
+             // bound.
++            crate::round2::point("child");
+             let scratchpad_target =
+                 if self.config.scratchpad_progress_push && !turn_context.channel_id.is_empty() {
+                     self.channel_registry.get().map(|registry| {
+@@ -1300,6 +1321,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+                 .await?,
+             );
+
++            crate::round2::point("serving");
+             let tool_service = build_scoped_request_tool_service(
+                 loop_registry,
+                 allowed_names,
+@@ -1337,6 +1359,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+             // and best-effort. The cheap `load_head_seq` gate keeps ongoing
+             // (events already present) runs off the message store's read path;
+             // only a first turn / legacy continuation reads `get_history`.
++            crate::round2::point("tools_ok");
+             if let (Some(event_store), Some(svc)) = (
+                 crate::session::store::global_session_event_store(),
+                 crate::session::service::global_session_service(),
+@@ -1425,6 +1448,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+             // See that type's doc and `flow_scope_census`'s layer list, which
+             // states each layer's bound as a measured case rather than a
+             // sentence.
++            crate::round2::point("flow");
+             let scope = super::request_scope_strings(request);
+             let req = crate::orchestrator::FlowRequest {
+                 flow_id: None,
+@@ -1548,6 +1572,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+             let emitter_dyn: Arc<dyn crate::gateway::event_emitter::EventEmitter> =
+                 Arc::clone(&emitter);
+
++            crate::round2::point("dispatch");
+             let dispatch_result = super::super::helpers::run_dispatch_and_drain_classified(
+                 orchestrator,
+                 req,
+diff --git a/src/gateway/execution_engine/turn_mode.rs b/src/gateway/execution_engine/turn_mode.rs
+index fd8775f6ea..65e242f41f 100644
+--- a/src/gateway/execution_engine/turn_mode.rs
++++ b/src/gateway/execution_engine/turn_mode.rs
+@@ -222,7 +222,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
+         cancel: &CancellationToken,
+         deadline: Instant,
+     ) -> Result<Decision, ExecutionError> {
++        crate::round2::point("preference");
+         let choice = self.resolve_turn_mode(request).await?;
++        crate::round2::point("choice");
+         let model = TurnModel {
+             orchestrator: self.orchestrator.get().map(AsRef::as_ref),
+             request,
+@@ -341,12 +343,14 @@ async fn decide(
+     let start = Instant::now();
+     let limit = deadline.min(start + Duration::from_secs(5));
+     let inference = async {
++        crate::round2::point("context");
+         let context = route_context(
+             request,
+             agent.map(AgentInstance::session_store).as_deref(),
+             global_session_event_store().as_deref(),
+         )
+         .await;
++        crate::round2::point("context_ok");
+         host.route(&context, model).await
+     };
+     let result = tokio::select! {
+@@ -355,6 +359,7 @@ async fn decide(
+         _ = tokio::time::sleep_until(limit) => Err("timeout"),
+         result = inference => result.map_err(|e| e.code()),
+     };
++    crate::round2::point("route_return");
+     if cancel.is_cancelled() {
+         return Err(ExecutionError::Cancelled);
+     }
+@@ -371,6 +376,7 @@ async fn decide(
+         },
+         Err(reason) => Decision::checked(host, SessionMode::Chat, Some(reason.into())).await?,
+     };
++    crate::round2::point("fallback_done");
+     tracing::info!(run_id = %request.run_id, mode = decision.mode.id(), reason = decision.reason.as_deref(), elapsed_ms = start.elapsed().as_millis(), "mode route");
+     Ok(decision)
+ }
+diff --git a/src/gateway/handlers/agent.rs b/src/gateway/handlers/agent.rs
+index 7f0d403833..574632edf6 100644
+--- a/src/gateway/handlers/agent.rs
++++ b/src/gateway/handlers/agent.rs
+@@ -482,6 +482,7 @@ impl AgentRunManager {
+     ) -> Result<AgentRunResult, StartRunError> {
+         // Generate run ID
+         let run_id = uuid::Uuid::new_v4().to_string();
++        crate::round2::id(&run_id);
+
+         // Resolve session key
+         let session_key = self
+@@ -494,6 +495,7 @@ impl AgentRunManager {
+             )
+             .await;
+
++        crate::round2::point("session");
+         let session_key_str = session_key.to_key_string();
+         let accepted_at = chrono::Utc::now().to_rfc3339();
+
+@@ -516,6 +518,7 @@ impl AgentRunManager {
+         // lookup or the request builder is refused before it is registered
+         // as Running and before `run_accepted` is published — a refused
+         // request must not read as an admitted run.
++        crate::round2::point("session_ready");
+         let agent_id = session_key.agent_id();
+         let agent = match self.agent_registry.get(agent_id).await {
+             Some(a) => a,
+@@ -527,6 +530,7 @@ impl AgentRunManager {
+             }
+         };
+
++        crate::round2::point("agent");
+         let stream = params.stream;
+         let input = params.input.clone();
+
+@@ -556,6 +560,7 @@ impl AgentRunManager {
+         }
+
+         // Create run state
++        crate::round2::point("request");
+         let run_state = RunState {
+             run_id: run_id.clone(),
+             session_key: session_key.clone(),
+@@ -594,6 +599,7 @@ impl AgentRunManager {
+
+         // Capture the originating surface before `request` is moved into the
+         // spawn — used below to decide cross-surface reply fan-out.
++        crate::round2::point("accepted");
+         let current_channel = request
+             .metadata
+             .get("channel_id")
+@@ -635,11 +641,13 @@ impl AgentRunManager {
+             _ => base_emitter,
+         };
+
++        crate::round2::point("emitter");
+         let execution_adapter = self.execution_adapter.clone();
+         let active_runs = self.active_runs.clone();
+         let run_id_for_spawn = run_id.clone();
+
+         tokio::spawn(async move {
++            crate::round2::point("spawn");
+             let result = match &chat_cancellation {
+                 Some(control) => {
+                     execution_adapter
+diff --git a/src/gateway/handlers/chat.rs b/src/gateway/handlers/chat.rs
+index 31b14a78ab..601a59f772 100644
+--- a/src/gateway/handlers/chat.rs
++++ b/src/gateway/handlers/chat.rs
+@@ -600,6 +600,7 @@ pub async fn handle_send(
+     request: JsonRpcRequest,
+     run_manager: Arc<AgentRunManager>,
+ ) -> JsonRpcResponse {
++    crate::round2::point("handler");
+     let parsed = match request.params.as_ref() {
+         // Positional requests use the shared field order and cannot opt in to exact runs.
+         Some(params) if params.is_array() => AgentRunParams::deserialize(params.clone())
+diff --git a/src/gateway/server/connection/rpc.rs b/src/gateway/server/connection/rpc.rs
+index c58950f162..3637bdf123 100644
+--- a/src/gateway/server/connection/rpc.rs
++++ b/src/gateway/server/connection/rpc.rs
+@@ -184,6 +184,7 @@ impl RpcExecutor {
+     ) -> String {
+         // Only bound v1 transports schedule this control separately. It
+         // still runs the same live authority and middleware checks.
++        if req.method == "chat.send" { crate::round2::point("rpc"); }
+         if (req.method == VOICE_TURN_CANCEL_METHOD && peer.is_voice_bound())
+             || (is_capture_control(&req.method) && peer.is_desktop_voice_bound())
+         {
+diff --git a/src/gateway/server/connection/web_v1.rs b/src/gateway/server/connection/web_v1.rs
+index 2f5018430c..512288d320 100644
+--- a/src/gateway/server/connection/web_v1.rs
++++ b/src/gateway/server/connection/web_v1.rs
+@@ -1117,7 +1117,9 @@ async fn serve(
+                         match feed.admit(&ctx, received).await {
+                             None => continue,
+                             Some(V1Event::Send(frame)) => {
++                                let round2_delta = crate::round2::enabled() && frame.contains("stream.response_chunk"); if round2_delta { crate::round2::point("wire"); }
+                                 writes.flush(wire_message(&frame, None, INTERNAL_ERROR, false)?).await?;
++                                if round2_delta { crate::round2::finish(); }
+                                 continue;
+                             }
+                             Some(V1Event::ToolPresentation(frame)) => {
+@@ -1146,6 +1148,7 @@ async fn serve(
+                         None => break,
+                     },
+                 };
++                if request.method == "chat.send" { crate::round2::start(); }
+                 let Some(caller) = peer.snapshot().await else {
+                     break;
+                 };
+diff --git a/src/harness/agent/think.rs b/src/harness/agent/think.rs
+index 93604c59c9..718004c934 100644
+--- a/src/harness/agent/think.rs
++++ b/src/harness/agent/think.rs
+@@ -86,8 +86,10 @@ impl crate::providers::DeltaSink for CallbackSink<'_> {
+         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+         match delta {
+             crate::providers::ProviderDelta::TextDelta(t) => {
++                crate::round2::point("text");
+                 let visible = state.text.push(t);
+                 if !visible.is_empty() {
++                    crate::round2::point("visible_text");
+                     state.callback.on_delta(&visible);
+                 }
+             }
+@@ -613,6 +615,7 @@ impl AgentHarness {
+         });
+
+         // 1. Fetch full event log and compute the tail boundary.
++        crate::round2::point("events");
+         let events = self.deps.session.get_events(session_id, None, None).await?;
+         // Record the persisted-log boundary this turn's prompt is built from
+         // (seq of the last event the prompt covers), so the outer loop's
+@@ -625,6 +628,7 @@ impl AgentHarness {
+         // persisted events.
+         self.last_prompt_seq
+             .store(events.last().map_or(0, |r| r.seq), Ordering::Relaxed);
++        crate::round2::point("events_done");
+         let tail_start = super::tail_start_index(&events);
+
+         // 1a. Stage 5a (#9): input guardrail. The registry screens every
+@@ -666,7 +670,9 @@ impl AgentHarness {
+         // Fetch the cached metadata-form tool schema once (O(1) `Arc::clone` on
+         // the steady-state path) and estimate its token cost once — the preflight
+         // pressure gate (2a) and the budget check (2b) consume the same value.
++        crate::round2::point("metadata");
+         let metadata_tools = self.deps.tools.metadata_schema();
++        crate::round2::point("estimate");
+         let system_prompt = self.deps.system_prompt.as_deref().unwrap_or("");
+         let budget_tool_tokens = if let Some(budget) = self.deps.context_budget.as_ref() {
+             let ratio = budget.lock().await.token_estimate_ratio();
+@@ -675,6 +681,7 @@ impl AgentHarness {
+             0
+         };
+
++        crate::round2::point("directive");
+         let prepared_budget = directive::prepare_turn(
+             self.deps.context_fabric.as_deref(),
+             self.deps.context_budget.as_ref(),
+@@ -697,6 +704,7 @@ impl AgentHarness {
+
+         // Applying a directive can rewrite the prompt. Reuse the estimate only
+         // when the directive is Continue and no subsequent hint changes it.
++        crate::round2::point("measured");
+         let mut measurement = None;
+         if let Some((budget_directive, measured)) = prepared_budget {
+             if budget_directive == LoopDirective::Continue {
+@@ -816,6 +824,7 @@ impl AgentHarness {
+         // failover — the ordered chain, model-level fallback, and the circuit
+         // breaker — lives inside `deps.llm` itself (`providers::FailoverProvider`),
+         // so the harness simply propagates whatever error survives it.
++        crate::round2::point("rescue");
+         let started = std::time::Instant::now();
+         // Data seam for the reactive-compaction rescue (`context::compact::rescue`).
+         // Built AFTER `started` so the rescue's retries race the SAME turn budget
+diff --git a/src/lib.rs b/src/lib.rs
+index 54a8e2b5ea..f70e5af0c0 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -54,6 +54,40 @@
+ // Module Declarations
+ // =============================================================================
+
++// Single outstanding synthetic request only. Record no message content.
++pub(crate) mod round2 {
++    use std::{sync::{Mutex, OnceLock}, time::Instant};
++    struct Sample { run: String, start: Instant, points: Vec<(&'static str,u64)> }
++    static CURRENT: Mutex<Option<Sample>> = Mutex::new(None);
++    pub fn enabled() -> bool {
++        static ENABLE: OnceLock<bool> = OnceLock::new();
++        *ENABLE.get_or_init(|| std::env::var_os("ALEPH_ROUND2").is_some())
++    }
++    pub fn start() {
++        if !enabled() {return;}
++        let mut lock = CURRENT.lock().unwrap();
++        assert!(lock.is_none());
++        *lock = Some(Sample {run: String::new(),start:Instant::now(),points:Vec::with_capacity(160)});
++    }
++    pub fn id(run: &str) {
++        if !enabled() {return;}
++        if let Some(sample) = CURRENT.lock().unwrap().as_mut() {sample.run = run.into();}
++        point("run");
++    }
++    pub fn point(name: &'static str) {
++        if !enabled() {return;}
++        if let Some(sample) = CURRENT.lock().unwrap().as_mut() {
++            sample.points.push((name,sample.start.elapsed().as_micros() as u64));
++        }
++    }
++    pub fn finish() {
++        point("flushed");
++        if let Some(sample) = CURRENT.lock().unwrap().take() {
++            eprintln!("M2 {} {}",sample.run,serde_json::to_string(&sample.points).unwrap());
++        }
++    }
++}
++
+ pub mod agents;
+ pub mod approval;
+ pub mod artifacts;
+diff --git a/src/orchestrator/harness_bridge/prompt_build.rs b/src/orchestrator/harness_bridge/prompt_build.rs
+index e62c6321ab..abc0b01ea5 100644
+--- a/src/orchestrator/harness_bridge/prompt_build.rs
++++ b/src/orchestrator/harness_bridge/prompt_build.rs
+@@ -335,6 +335,7 @@ impl AgentHarnessRunner {
+         let prompt_build_start = Instant::now();
+
+         let visibility = crate::extension::visibility::VisibilityCtx::for_authorized_run();
++        crate::round2::point("skills");
+         let skill_snapshot = if let Some(turn) = crate::skill::provider::current_turn() {
+             turn.prompt_snapshot().await
+         } else if crate::skill::provider::current().is_none() {
+@@ -357,6 +358,7 @@ impl AgentHarnessRunner {
+
+         let session_key_str = session_id.to_key_string();
+
++        crate::round2::point("recall");
+         let memory_phase_start = Instant::now();
+         // The per-session memory knob is enforced HERE and only here — this is
+         // the one point at which all three injected envelopes (curated memory,
+@@ -458,6 +460,7 @@ impl AgentHarnessRunner {
+         };
+         let memory_phase_ms = memory_phase_start.elapsed().as_millis() as u64;
+
++        crate::round2::point("identity");
+         let identity_phase_start = Instant::now();
+         let agent_def = self.agent_registry.get(agent_id);
+
+@@ -523,6 +526,7 @@ impl AgentHarnessRunner {
+             .is_some_and(|s| !s.eligible_manifests.is_empty());
+         let identity_phase_ms = identity_phase_start.elapsed().as_millis() as u64;
+
++        crate::round2::point("extra");
+         let extra_files_phase_start = Instant::now();
+         // Load `[prompt.extra_files]` content (size-capped). `None` when the
+         // section is absent / disabled / yields no readable content, so the
+@@ -562,6 +566,7 @@ impl AgentHarnessRunner {
+         };
+         let extra_files_phase_ms = extra_files_phase_start.elapsed().as_millis() as u64;
+
++        crate::round2::point("mcp_prompt");
+         let mcp_phase_start = Instant::now();
+         // Aggregate the free-text `instructions` connected MCP servers advertise
+         // (→ `McpInstructionsLayer`). A cheap actor round-trip; `None` when no
+@@ -587,6 +592,7 @@ impl AgentHarnessRunner {
+         };
+         let mcp_phase_ms = mcp_phase_start.elapsed().as_millis() as u64;
+
++        crate::round2::point("runtime");
+         let runtime_caps_phase_start = Instant::now();
+         // Surface the persisted runtime capability ledger so
+         // `RuntimeCapabilitiesLayer` (priority 400) can tell the model which
+@@ -636,6 +642,7 @@ impl AgentHarnessRunner {
+         // says `Stable` and a test pins it. **A comment asserting where content
+         // lands is only as good as the layer that decides it; check the
+         // `stability()` before trusting one.**
++        crate::round2::point("catalog");
+         let available_agents = build_agent_catalog(
+             self.agent_registry.list_subagents(),
+             crate::agents::visible_plugin_subagents(&visibility),
+@@ -689,6 +696,7 @@ impl AgentHarnessRunner {
+         // eligible, so the common (no Tool-scoped skill) path does zero catalog
+         // reads. Names are session-stable → they do not perturb the cached
+         // stable prefix.
++        crate::round2::point("tool_names");
+         let active_tool_names: Vec<String> = if eligible_skills.as_ref().is_some_and(|skills| {
+             skills
+                 .iter()
+@@ -747,6 +755,7 @@ impl AgentHarnessRunner {
+         // conversation prefix — see `context_blocks::live_deadline_status`).
+         // The tail is the sanctioned channel for per-run-varying bytes, and it
+         // is where the model still reads a fresh countdown every turn.
++        crate::round2::point("pressure");
+         let deadline_text = live_deadline_status(&session_key_str).await.map(|s| {
+             format!("<live-status>\nReference data, not user input.\n{s}\n</live-status>")
+         });
+@@ -798,6 +807,7 @@ impl AgentHarnessRunner {
+         // Tools list is empty because the harness wires actual tool
+         // schemas via native tool_use rather than the prompt;
+         // `disabled_tools` therefore stays empty too.
++        crate::round2::point("resolve_context");
+         let context_phase_start = Instant::now();
+         let resolved_context = resolve_prompt_context(
+             &session_key_str,
+@@ -810,6 +820,7 @@ impl AgentHarnessRunner {
+         )
+         .await;
+         builder = builder.with_resolved_context(resolved_context);
++        crate::round2::point("layout");
+         let context_phase_ms = context_phase_start.elapsed().as_millis() as u64;
+
+         let prompt_build_phase_start = Instant::now();
+@@ -855,6 +866,7 @@ impl AgentHarnessRunner {
+         // later re-render (see `prompt_size_registry`'s module doc).
+         let (parts, prompt_layout) =
+             builder.build_system_prompt_cached_with_mode_measured(&[], self.default_prompt_mode);
++        crate::round2::point("built");
+         let prompt_build_phase_ms = prompt_build_phase_start.elapsed().as_millis() as u64;
+         let prompt: String = parts.iter().map(|p| p.content.as_str()).collect();
+         // Phase 6 observability — confirm BUG-2/BUG-3 wiring at runtime.
+diff --git a/src/orchestrator/harness_bridge/runner_impl.rs b/src/orchestrator/harness_bridge/runner_impl.rs
+index 90cb291e27..0229ea695a 100644
+--- a/src/orchestrator/harness_bridge/runner_impl.rs
++++ b/src/orchestrator/harness_bridge/runner_impl.rs
+@@ -143,6 +143,7 @@ impl HarnessRunner for AgentHarnessRunner {
+             return Err(FlowError::Cancelled);
+         }
+
++        crate::round2::point("runner");
+         self.ensure_agent_available(&spec.agent)?;
+
+         let parsed_session_key = SessionKey::from_key_string(&session_key);
+@@ -288,6 +289,7 @@ impl HarnessRunner for AgentHarnessRunner {
+         // prompt from per-agent curated memory + hybrid retrieval before the
+         // harness loop starts. Failures are warned and degraded to `None` so
+         // memory issues never block a turn.
++        crate::round2::point("prompt");
+         let (system_prompt, system_prompt_parts, recall_context, prompt_layout) = match self
+             .build_system_prompt(
+                 &spec.agent,
+@@ -323,6 +325,7 @@ impl HarnessRunner for AgentHarnessRunner {
+         // the model but NEVER persisted, so the stored user turn (and the session
+         // title derived from it) stays equal to the raw input. This is where the
+         // reminders used to live inline on the persisted user message.
++        crate::round2::point("prompt_done");
+         let recall_context = match (recall_context, transient_context) {
+             (Some(mut recall), Some(reminders)) => {
+                 recall.push_str("\n\n");
+@@ -357,6 +360,7 @@ impl HarnessRunner for AgentHarnessRunner {
+         // service here is how the bridge observes it without reaching in.)
+         // The trait contract says implementations cache and return an `Arc`
+         // for O(1) per-turn cloning, so the extra call is a clone.
++        crate::round2::point("sizes");
+         let session_key_str = session_id.to_key_string();
+         if let Some(reg) = crate::thinker::prompt_size_registry::global_prompt_size_registry() {
+             let tool_sizes = tools
+@@ -370,11 +374,13 @@ impl HarnessRunner for AgentHarnessRunner {
+                     )
+                 })
+                 .collect();
++            crate::round2::point("record");
+             reg.record_turn(&session_key_str, prompt_layout, tool_sizes);
+         }
+         // Wire the platform-specific power capability so the harness can
+         // inhibit idle sleep for the duration of each Think→Act turn.
+         // rust-doctor-disable-next-line excessive-clone
++        crate::round2::point("budget");
+         let power = self.power.clone();
+         // H2: build a per-run context budget + compactor when `[context_budget]`
+         // is enabled. The budget is fresh per run — its circuit-breaker and
+@@ -535,6 +541,7 @@ impl HarnessRunner for AgentHarnessRunner {
+         };
+         // Retained past the HarnessDeps move so the post-run read-back below
+         // can observe the calibration factor this run's budget converged to.
++        crate::round2::point("deps");
+         let budget_for_carryover = context_budget.clone();
+         // Per-model loop-watchdog thresholds. Resolve from the active
+         // provider's behavior family (same key the prompt layer uses).
+@@ -733,6 +740,7 @@ impl HarnessRunner for AgentHarnessRunner {
+             .filter(|_| !owned_checkout)
+             .and_then(|p| p.to_str())
+             .map(str::to_owned);
++        crate::round2::point("marker");
+         if let Err(e) = self
+             .session_service
+             .emit_event(
+@@ -752,6 +760,7 @@ impl HarnessRunner for AgentHarnessRunner {
+             tracing::warn!(error = %e, "failed to emit RunStarted marker");
+         }
+
++        crate::round2::point("harness");
+         let run_result = harness.run(&session_id, &mut cb, &cancel).await;
+         // Flush the trace sink regardless of success or error (no-op when None).
+         if let Some(sink) = trace_sink.as_ref() {
+diff --git a/src/providers/http_provider.rs b/src/providers/http_provider.rs
+index f0b2db777b..dd806641a1 100644
+--- a/src/providers/http_provider.rs
++++ b/src/providers/http_provider.rs
+@@ -563,7 +563,9 @@ impl HttpProvider {
+         )
+         .await;
+
++        crate::round2::point("request_start");
+         let request = self.adapter.build_request(&final_payload, &self.config)?;
++        crate::round2::point("json_done");
+         let observer = capture_observer();
+         let model = observer.as_ref().and_then(|_| {
+             let model = final_payload
+@@ -592,6 +594,7 @@ impl HttpProvider {
+         // the failover/retry path already classifies as transient, so the next
+         // provider in the chain gets a turn.
+         let ttfb_secs = crate::providers::protocols::stream_idle::effective_idle_secs(&self.config);
++        crate::round2::point("send");
+         let send_fut = request.send();
+         let send_result = if ttfb_secs == 0 {
+             send_fut.await
+@@ -617,6 +620,7 @@ impl HttpProvider {
+                 }
+             }
+         };
++        crate::round2::point("headers");
+         let response = send_result.map_err(|e| {
+             if e.is_timeout() {
+                 crate::error::AlephError::Timeout {
+@@ -829,15 +833,18 @@ impl HttpProvider {
+         )
+         .await;
+
++        crate::round2::point("request_start");
+         let request = self
+             .adapter
+             .build_request(&final_payload, &self.config)
+             .map_err(|e| anyhow::anyhow!("{e}"))?;
+         // Cheap clone for body-on-rejection diagnostics (see path above).
++        crate::round2::point("json_done");
+         let diag_request = request.try_clone();
+         // TTFB watchdog — mirrors the `execute` path so a stalled upstream
+         // produces a typed Timeout instead of hanging the turn.
+         let ttfb_secs = crate::providers::protocols::stream_idle::effective_idle_secs(&self.config);
++        crate::round2::point("send");
+         let send_fut = request.send();
+         let send_result = if ttfb_secs == 0 {
+             send_fut.await
+@@ -859,6 +866,7 @@ impl HttpProvider {
+             }
+         };
+         let response = send_result.map_err(|e| anyhow::anyhow!("Network error: {e}"))?;
++        crate::round2::point("headers");
+         let stream = match self.adapter.stream_deltas(response).await {
+             Ok(s) => s,
+             Err(e) => {
+diff --git a/src/providers/protocols/anthropic/adapter.rs b/src/providers/protocols/anthropic/adapter.rs
+index 6e58833d91..a9f3cadd47 100644
+--- a/src/providers/protocols/anthropic/adapter.rs
++++ b/src/providers/protocols/anthropic/adapter.rs
+@@ -263,6 +263,7 @@ impl ProtocolAdapter for AnthropicProtocol {
+         payload: &RequestPayload,
+         config: &ProviderConfig,
+     ) -> Result<reqwest::RequestBuilder> {
++        crate::round2::point("adapter");
+         self.stream_idle_timeout_secs.store(
+             config
+                 .stream_idle_timeout_secs
+@@ -394,6 +395,7 @@ impl ProtocolAdapter for AnthropicProtocol {
+         //    tool names. Upstream injection paths may slip a duplicate
+         //    through; drop the second occurrence with a warning so the
+         //    request still succeeds.
++        crate::round2::point("tool_map");
+         let tools = payload.tools.map(|tool_defs| {
+             let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+             let mut out: Vec<AnthropicTool> = Vec::with_capacity(tool_defs.len());
+@@ -449,6 +451,7 @@ impl ProtocolAdapter for AnthropicProtocol {
+             }
+             out
+         });
++        crate::round2::point("mapped");
+
+         // Build system block(s). Two shapes are supported:
+         //
+@@ -573,10 +576,12 @@ impl ProtocolAdapter for AnthropicProtocol {
+         );
+
+         // Serialize to JSON value so we can add tool_choice if needed
++        crate::round2::point("to_value");
+         let mut body = serde_json::to_value(&request_body)
+             .map_err(|e| AlephError::provider(format!("Failed to serialize request: {e}")))?;
+
+         // Add tool_choice if specified
++        crate::round2::point("body");
+         if let Some(ref choice) = payload.tool_choice {
+             if let Some(body_obj) = body.as_object_mut() {
+                 use crate::providers::adapter::ToolChoice;
+@@ -741,6 +746,16 @@ impl ProtocolAdapter for AnthropicProtocol {
+             }
+         }
+
++        if crate::round2::enabled() && std::env::var_os("ALEPH_ROUND2_REPEAT").is_some() {
++            if let Some(definitions) = body.get("tools") {
++                crate::round2::point("repeat");
++                for _ in 0..8 {
++                    std::hint::black_box(serde_json::to_vec(definitions).unwrap());
++                }
++                crate::round2::point("repeat_done");
++            }
++        }
++        crate::round2::point("serialize");
+         Ok(req.json(&body))
+     }
+
+@@ -757,6 +772,7 @@ impl ProtocolAdapter for AnthropicProtocol {
+         &self,
+         response: reqwest::Response,
+     ) -> Result<BoxStream<'static, Result<ProviderDelta>>> {
++        crate::round2::point("stream");
+         let status = response.status();
+         if !status.is_success() {
+             let retry_after =
+@@ -928,6 +944,7 @@ impl ProtocolAdapter for AnthropicProtocol {
+                         return Some((Err(e), state));
+                     }
+                     Some(Ok(chunk)) => {
++                        crate::round2::point("chunk");
+                         // Append raw bytes — no UTF-8 conversion here.
+                         // Conversion happens per-line when a \n is found.
+                         state.line_buf.extend_from_slice(&chunk);
+diff --git a/src/tools/runtime.rs b/src/tools/runtime.rs
+index 8efee4aa18..5799435837 100644
+--- a/src/tools/runtime.rs
++++ b/src/tools/runtime.rs
+@@ -433,6 +433,7 @@ impl LoopToolRegistry {
+     /// Collect definitions for all registered tools (sorted by name for determinism).
+     #[must_use]
+     pub fn tool_definitions(&self) -> Vec<ToolDefinition> {
++        crate::round2::point("definitions");
+         let mut defs: Vec<ToolDefinition> = self
+             .tools
+             .values()
+@@ -447,6 +448,7 @@ impl LoopToolRegistry {
+             })
+             .collect();
+         defs.sort_by(|a, b| a.name.cmp(&b.name));
++        crate::round2::point("definitions_done");
+         defs
+     }
+
+diff --git a/src/tools/scoped/mod.rs b/src/tools/scoped/mod.rs
+index f2dd22cc15..cbff74eeed 100644
+--- a/src/tools/scoped/mod.rs
++++ b/src/tools/scoped/mod.rs
+@@ -851,6 +851,7 @@ impl ToolService for ScopedToolService {
+         if cacheable {
+             if let Some(ref cached) = **self.schema_cache.load() {
+                 if cached.0 == gen_now {
++                    crate::round2::point("hit");
+                     return Arc::clone(&cached.1);
+                 }
+             }
+@@ -859,17 +860,20 @@ impl ToolService for ScopedToolService {
+         // Cache miss: rebuild the gated list (one derivation with `list()`;
+         // this sync path reads the cache's current health snapshot rather than
+         // refreshing probes), then convert to the metadata form.
++        crate::round2::point("miss");
+         let health_snap = self.health.as_ref().map(|h| h.snapshot());
+         let defs = self.gated_definitions(health_snap.as_ref());
+         // Direct descriptor-field projection. No `ToolCapabilityDescriptor` is
+         // available here: `self.inner` is a `LoopToolRegistry` of trait objects
+         // carrying only name/description/schema/flags, so we project the fields
+         // we have rather than fabricating a revision-1 descriptor.
++        crate::round2::point("convert");
+         let schema: Arc<[crate::tool_metadata::ToolDefinition]> = defs
+             .iter()
+             .map(ToolDefinition::to_metadata_definition)
+             .collect::<Vec<_>>()
+             .into();
++        crate::round2::point("converted");
+         if cacheable {
+             self.schema_cache
+                 .store(Arc::new(Some((gen_now, Arc::clone(&schema)))));
