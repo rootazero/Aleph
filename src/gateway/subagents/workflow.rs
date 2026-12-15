@@ -80,12 +80,6 @@ pub(crate) async fn check_workflow_dispatch(
     Ok(Some(guard))
 }
 
-pub(crate) fn is_workflow_dispatch(id: &str) -> bool {
-    WORKFLOW
-        .try_with(|(_, guard)| guard.dispatch.dispatch_id == id)
-        .unwrap_or(false)
-}
-
 fn may_commit(expected: GenerationId, current: GenerationId, authorized: bool) -> bool {
     authorized && expected == current
 }

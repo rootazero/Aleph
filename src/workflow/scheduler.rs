@@ -101,6 +101,11 @@ pub(crate) struct DispatchGuard {
 }
 
 impl DispatchGuard {
+    pub(crate) fn completion_signal(&self) -> impl FnOnce() + Send + 'static {
+        let store = self.store.clone();
+        move || store.notify_workflows()
+    }
+
     /// A native intent may spend most of its budget waiting for a slot. Count
     /// from the persisted claim, including time spent before a Core restart.
     pub(crate) async fn check_start(
