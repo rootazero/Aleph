@@ -48,17 +48,8 @@ pub const WORKFLOW_EFFORT_KEY: &str = "workflow_effort";
 /// phase plan round-tripped through `import`/`export` and was invisible to
 /// every runtime face. Absent on steps with no phase (byte-identical rows).
 pub const WORKFLOW_PHASE_KEY: &str = "workflow_phase";
-/// Metadata key carrying a step's requested output contract — the manifest's
-/// opaque `schema` (a JSON Schema). `build_handoff_context` renders it as an
-/// `## Output Contract` section so the member run is *told* what shape to
-/// return.
-///
-/// **This is a request, not an enforcement.** Aleph does not validate the
-/// member's reply against it: doing so would need a structured-output channel
-/// on `RunRequest` and a terminating tool inside the harness (R10's 12-file
-/// budget). The honest contract is "the model was asked"; the previous
-/// contract was "the field is carried and nothing whatsoever happens", which
-/// read the same from the outside. Absent on steps with no schema.
+/// Output schema shown at handoff and checked against the final JSON reply
+/// before either dispatcher can mark an agent step complete.
 pub const WORKFLOW_SCHEMA_KEY: &str = "workflow_schema";
 /// Metadata key carrying the run-global welded strategy frame on every
 /// materialised **agent** step. Stamped once per run (beside [`WORKFLOW_RUN_ID_KEY`])
