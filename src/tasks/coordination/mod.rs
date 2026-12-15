@@ -907,6 +907,16 @@ pub trait CoordTaskStore: Send + Sync {
         tasks: Vec<NewCoordTask>,
     ) -> crate::error::Result<Vec<CoordTask>>;
 
+    async fn replay_launch(
+        &self,
+        root: &str,
+        principal: &str,
+        scope: &str,
+        message_id: &str,
+        created_at: i64,
+        plan_digest: &str,
+    ) -> crate::error::Result<Option<MaterializedWorkflow>>;
+
     async fn commit_launch(
         &self,
         graph: &CompiledLaunch,

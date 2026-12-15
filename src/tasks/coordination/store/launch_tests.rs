@@ -31,6 +31,32 @@ fn diamond() -> CompiledLaunch {
 }
 
 #[tokio::test]
+async fn exact_replay_ignores_live_policy_but_matches_session_incarnation_and_plan() {
+    let store = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
+    store.migrate().await.unwrap();
+    let mut graph = diamond();
+    graph.snapshot = json!({"digest":"accepted", "session_created_at":42, "inherited_mode":"work"});
+    let saved = store.commit_launch(&graph).await.unwrap();
+    let lookup = |principal, created, digest| {
+        store.replay_launch("root", principal, "scope", "message", created, digest)
+    };
+    assert_eq!(
+        lookup("principal", 42, "accepted").await.unwrap(),
+        Some(saved.clone())
+    );
+    assert!(lookup("other", 42, "accepted").await.unwrap().is_none());
+    assert!(lookup("principal", 43, "accepted").await.is_err());
+    assert!(lookup("principal", 42, "substituted").await.is_err());
+    assert!(store
+        .launch_tasks("root", "other", "scope", &saved.run_id)
+        .await
+        .unwrap()
+        .is_empty());
+    graph.snapshot["inherited_mode"] = json!("code");
+    assert_eq!(store.commit_launch(&graph).await.unwrap(), saved);
+}
+
+#[tokio::test]
 async fn scheduler_confirmed_failure_limits_and_backoff() {
     use crate::tasks::coordination::retry::{is_retry_eligible, read_retry_not_before};
     use crate::workflow::scheduler::{Outcome, WorkflowScheduler};
@@ -151,13 +177,25 @@ async fn catalog_change_allows_exact_replay_without_new_launch() {
     let store = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
     store.migrate().await.unwrap();
     let mut graph = diamond();
-    graph.replay_only = true;
-    assert!(store.commit_launch(&graph).await.is_err());
+    graph.snapshot = json!({"digest":"accepted","session_created_at":42});
+    assert!(store
+        .replay_launch("root", "principal", "scope", "message", 42, "accepted")
+        .await
+        .unwrap()
+        .is_none());
     assert_eq!(counts(&store).await, (0, 0, 0));
-    let run = store.commit_launch(&diamond()).await.unwrap();
-    assert_eq!(store.commit_launch(&graph).await.unwrap(), run);
-    graph.snapshot["input"] = json!("substitute");
-    assert!(store.commit_launch(&graph).await.is_err());
+    let run = store.commit_launch(&graph).await.unwrap();
+    assert_eq!(
+        store
+            .replay_launch("root", "principal", "scope", "message", 42, "accepted")
+            .await
+            .unwrap(),
+        Some(run)
+    );
+    assert!(store
+        .replay_launch("root", "principal", "scope", "message", 42, "substituted")
+        .await
+        .is_err());
     assert_eq!(counts(&store).await, (1, 4, 4));
 }
 
