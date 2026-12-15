@@ -63,7 +63,9 @@ fn launch_rechecks_access_and_incarnation_after_model_decisions() {
         created_at: 42,
         ..Default::default()
     };
-    let check = |s| verify_origin(s, "alice", "personal:alice", Some(42));
+    let check = |s: &crate::gateway::session_store::types::SessionMetadata| {
+        verify_origin(s, "alice", "personal:alice", Some(42))
+    };
     assert_eq!(check(&session).unwrap(), 42);
     session.owner_user_id = Some("bob".into());
     assert!(check(&session).is_err());
