@@ -222,42 +222,14 @@ fi
 if [ "$target" = macos ]; then
     # Digest the nested executable after signing. Seal the outer bundle only
     # after the manifest, selector and all nested executables are final.
-    install -m 755 "$provider" "$work/aleph-terminal-provider"
-    provider="$work/aleph-terminal-provider"
-    sign_macos "$provider" --identifier ai.aleph.terminal-provider
-    install -m 755 "$computer_use_provider" "$work/aleph-computer-use-provider"
-    computer_use_provider="$work/aleph-computer-use-provider"
-    sign_macos "$computer_use_provider" --identifier ai.aleph.computer-use-provider
-    install -m 755 "$webhook_provider" "$work/aleph-webhook-provider"
-    webhook_provider="$work/aleph-webhook-provider"
-    sign_macos "$webhook_provider" --identifier ai.aleph.webhook-provider
-    install -m 755 "$graph_provider" "$work/aleph-graph-provider"
-    graph_provider="$work/aleph-graph-provider"
-    sign_macos "$graph_provider" --identifier ai.aleph.graph-provider
-    install -m 755 "$a2a_provider" "$work/aleph-a2a-provider"
-    install -m 755 "$feishu_provider" "$work/aleph-feishu-provider"
-    a2a_provider="$work/aleph-a2a-provider"
-    feishu_provider="$work/aleph-feishu-provider"
-    sign_macos "$a2a_provider" --identifier ai.aleph.a2a-provider
-    sign_macos "$feishu_provider" --identifier ai.aleph.feishu-provider
-    install -m 755 "$browser_provider" "$work/aleph-browser-provider"
-    browser_provider="$work/aleph-browser-provider"
-    sign_macos "$browser_provider" --identifier ai.aleph.browser-provider
-    install -m 755 "$skills_provider" "$work/aleph-skills-provider"
-    install -m 755 "$subagents_provider" "$work/aleph-subagents-provider"
-    skills_provider="$work/aleph-skills-provider"
-    subagents_provider="$work/aleph-subagents-provider"
-    sign_macos "$skills_provider" --identifier ai.aleph.skills-provider
-    sign_macos "$subagents_provider" --identifier ai.aleph.subagents-provider
-    install -m 755 "$sandbox_provider" "$work/aleph-sandbox-provider"
-    sandbox_provider="$work/aleph-sandbox-provider"
-    sign_macos "$sandbox_provider" --identifier ai.aleph.sandbox-provider
-    install -m 755 "$voice_provider" "$work/aleph-voice-provider"
-    voice_provider="$work/aleph-voice-provider"
-    sign_macos "$voice_provider" --identifier ai.aleph.voice-provider
-    install -m 755 "$mcp_provider" "$work/aleph-mcp-provider"
-    mcp_provider="$work/aleph-mcp-provider"
-    sign_macos "$mcp_provider" --identifier ai.aleph.mcp-provider
+    for kind in terminal computer-use webhook graph a2a feishu browser skills subagents sandbox voice mcp; do
+        variable="${kind//-/_}_provider"
+        [[ "$kind" != terminal ]] || variable=provider
+        nested="$work/aleph-$kind-provider"
+        install -m 755 "${!variable}" "$nested"
+        sign_macos "$nested" --identifier "ai.aleph.$kind-provider"
+        printf -v "$variable" '%s' "$nested"
+    done
 fi
 provider_hash="$(sha256_file "$provider")"
 computer_use_hash="$(sha256_file "$computer_use_provider")"
@@ -305,9 +277,8 @@ select_provider "$provider_dir" "$work" mcp
 case "$target" in
     macos)
         install -m 755 "$server" "$server_dir/aleph-server"
-        install -m 755 "$bridge" "$server_dir/AlephBridge"
+        install -m 755 "$work/AlephBridge" "$server_dir/AlephBridge"
         sign_macos "$server_dir/aleph-server" --identifier ai.aleph.server
-        sign_macos "$server_dir/AlephBridge" --identifier ai.aleph.bridge
         for kind in terminal computer-use webhook graph a2a feishu browser skills subagents sandbox voice mcp; do
             codesign --verify --strict "$provider_dir/aleph-providers/$kind/$version/aleph-$kind-provider"
         done

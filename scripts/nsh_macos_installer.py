@@ -1,14 +1,17 @@
 """Build a Developer ID installer from an authenticated NSH update. Never install it."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import subprocess
 import tarfile
 import tempfile
+import xml.etree.ElementTree as ET
 
 if __package__:
     from .verify_nsh_release import ROOT, archive_name, stage_shell
@@ -41,6 +44,45 @@ def unpack_app(archive, root):
     (root / "Aleph.app").chmod(0o755)
 
 
+def verify_bridge(contents, version):
+    helper = contents / "MacOS/AlephBridge"
+    provider = contents / "Resources/aleph-providers/computer-use" / version / "AlephBridge"
+    with helper.open("rb") as first, provider.open("rb") as second:
+        if hashlib.file_digest(first, "sha256").digest() != hashlib.file_digest(second, "sha256").digest():
+            raise ValueError("the two signed AlephBridge copies must be identical")
+
+
+def component_plist(path):
+    path.write_bytes(plistlib.dumps([{
+        "RootRelativeBundlePath": "Aleph.app",
+        "BundleIsRelocatable": False,
+        "BundleHasStrictIdentifier": True,
+        "BundleIsVersionChecked": True,
+        "BundleOverwriteAction": "upgrade",
+    }]))
+    return path
+
+
+def verify_layout(package, root):
+    with tempfile.TemporaryDirectory(dir=package.parent) as work:
+        expanded = Path(work) / "expanded"
+        subprocess.run(["/usr/sbin/pkgutil", "--expand", package, expanded], check=True)
+        info = ET.parse(expanded / "PackageInfo").getroot()
+        if (info.get("relocatable") != "false" or info.findall("relocate/*")
+                or info.get("install-location") != LOCATION or info.get("auth") != "root"):
+            raise ValueError("expected a fixed system installation")
+        records = subprocess.check_output(["/usr/bin/lsbom", "-pfmug", expanded / "Bom"], text=True)
+        expected = {".": root, **{"./" + str(p.relative_to(root)): p for p in root.rglob("*")}}
+        for line in records.splitlines():
+            path, mode, uid, gid = line.split("\t")
+            source = expected.pop(path, None)
+            if (source is None or (uid, gid) != ("0", "0") or mode not in {"40755", "100644", "100755"}
+                    or int(mode, 8) != source.lstat().st_mode):
+                raise ValueError("unexpected installer member, ownership or permissions")
+        if expected:
+            raise ValueError("incomplete installer payload")
+
+
 def build(release, identity, output):
     match = re.fullmatch(r"Developer ID Installer: .+ \(([A-Z0-9]{10})\)", identity)
     if not match or output.suffix != ".pkg" or output.exists():
@@ -57,6 +99,7 @@ def build(release, identity, output):
         for path in evidence.iterdir():
             path.chmod(0o644)
         app = root / "Aleph.app"
+        verify_bridge(app / "Contents", metadata["version"])
         if not (app / "Contents/embedded.provisionprofile").is_file():
             raise ValueError("missing host provisioning profile")
         requirement = ('anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists '
@@ -66,9 +109,11 @@ def build(release, identity, output):
         subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app], check=True)
         package = Path(work) / "candidate.pkg"
         subprocess.run(["/usr/bin/pkgbuild", "--root", root, "--ownership", "recommended",
+                        "--component-plist", component_plist(Path(work) / "components.plist"),
                         "--identifier", metadata["id"] + ".installer", "--version", metadata["version"],
                         "--install-location", LOCATION, "--sign", identity, "--timestamp", package], check=True)
         subprocess.run(["/usr/sbin/pkgutil", "--check-signature", package], check=True)
+        verify_layout(package, root)
         os.link(package, output)
 
 
