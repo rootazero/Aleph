@@ -205,13 +205,7 @@ impl WorkflowTool {
             .unwrap_or_else(|| task.clone())
     }
 
-    /// Resolve the tasks of one materialised run of `name` on `team_id`.
-    ///
-    /// Tasks are grouped by the `workflow_run_id` the compiler stamped at
-    /// materialisation; `run_id=None` selects the most recently started group
-    /// (max `created_at`). Returns the resolved run id plus its tasks in
-    /// creation (topological) order. Runs materialised before run ids existed
-    /// group under the empty id and stay reachable as the latest run.
+    /// Resolve by ID or by an unambiguous name within the authorized scope.
     async fn run_tasks(
         &self,
         name: &str,
@@ -1758,7 +1752,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn run_refuses_team_target_and_untrusted_inline_plan_before_writing() {
+    async fn no_launch_bypass_via_team_target_or_untrusted_plan() {
         let t = tool(setup_store().await, None);
         for (team, why) in [
             (Some("team-7".to_string()), "team_id"),
@@ -1879,6 +1873,9 @@ mod tests {
         let (first_run, first_ids) = materialize_run(&t, &linear_def(), "team-9").await;
         let (second_run, _) = materialize_run(&t, &linear_def(), "team-9").await;
         assert_ne!(first_run, second_run);
+
+        let ambiguous = t.run_tasks("pipeline", "team-9", None).await.unwrap_err();
+        assert!(ambiguous.to_string().contains("Specify run_id"));
 
         // Complete the first run's root so the two runs are distinguishable.
         t.coord_store
