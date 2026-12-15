@@ -141,6 +141,9 @@ impl Authority {
         ))
     }
     pub(crate) fn require_challenge(&self) -> Result<()> {
+        tokio::runtime::Handle::current().block_on(self.check_challenge())
+    }
+    async fn check_challenge(&self) -> Result<()> {
         let body = (
             self.subject()?,
             ACTION,
@@ -150,6 +153,7 @@ impl Authority {
         );
         let reply = self
             .bus
+            .inner()
             .call_method(
                 Some(self.owner.as_str()),
                 PATH,
@@ -157,6 +161,7 @@ impl Authority {
                 "CheckAuthorization",
                 &body,
             )
+            .await
             .map_err(unavailable)?;
         let (granted, challenge, _): Answer = reply.body().deserialize().map_err(unavailable)?;
         decision(granted, challenge, false)
@@ -188,6 +193,19 @@ impl Authority {
         })
     }
 }
+async fn settle_cancelled(
+    cancel: impl std::future::Future<Output = Result<()>>,
+    answer: impl std::future::Future<Output = Result<()>>,
+    budget: std::time::Duration,
+) -> Result<()> {
+    // A cancellation acknowledgement alone does not retire the original prompt.
+    match tokio::time::timeout(budget, async { tokio::join!(cancel, answer) }).await {
+        // A fast refusal can precede CancelCheckAuthorization and retire its ID.
+        Ok((_, Err(NativeStatus::Denied)) | (Ok(()), Ok(()))) => Err(NativeStatus::Denied),
+        _ => Err(NativeStatus::Unknown),
+    }
+}
+
 impl Consent {
     pub(crate) fn submit(&self) -> Result<()> {
         self.authority.bus.send(&self.check).map_err(unavailable)
@@ -207,25 +225,30 @@ impl Consent {
                 if reply.header().reply_serial() != Some(self.check.primary_header().serial_num()) {
                     continue;
                 }
-                if reply.message_type() != Type::MethodReturn
-                    || reply.header().sender().map(|s| s.as_str()) != Some(owner)
-                {
+                if reply.header().sender().map(|s| s.as_str()) != Some(owner) {
+                    continue;
+                }
+                if reply.message_type() != Type::MethodReturn {
                     return Err(NativeStatus::Denied);
                 }
                 let (granted, challenge, _): Answer =
                     reply.body().deserialize().map_err(unavailable)?;
                 decision(granted, challenge, true)?;
-                return self.authority.require_challenge();
+                return self.authority.check_challenge().await;
             }
         };
         tokio::pin!(answer);
         tokio::select! {
             biased;
             _ = cancelled => {
-                let _ = bus.call_method(Some(owner), PATH, Some(AUTHORITY), "CancelCheckAuthorization", &(ID,)).await;
-                // Keep the isolation guard until the original request settles.
-                let _ = answer.await;
-                Err(NativeStatus::Denied)
+                let status = settle_cancelled(async {
+                    bus.call_method(Some(owner), PATH, Some(AUTHORITY), "CancelCheckAuthorization", &(ID,)).await.map(|_| ()).map_err(unavailable)
+                }, answer, std::time::Duration::from_secs(3)).await;
+                if status == Err(NativeStatus::Unknown) {
+                    // Disconnect the unique bus subject before relinquishing isolation.
+                    bus.clone().close().await.map_err(unavailable)?;
+                }
+                status
             }
             result = &mut answer => result,
         }
@@ -235,6 +258,50 @@ impl Consent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_without_a_terminal_reply_retires_the_caller() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            use std::time::Duration;
+            let result = tokio::time::timeout(
+                Duration::from_secs(1),
+                settle_cancelled(
+                    async { Ok(()) },
+                    std::future::pending(),
+                    Duration::from_millis(25),
+                ),
+            )
+            .await
+            .expect("cancelled authority never settled");
+            assert_eq!(result, Err(NativeStatus::Unknown));
+            assert_eq!(
+                settle_cancelled(
+                    async { Err(NativeStatus::Unavailable) },
+                    async { Err(NativeStatus::Denied) },
+                    Duration::from_secs(1)
+                )
+                .await,
+                Err(NativeStatus::Denied)
+            );
+            assert_eq!(
+                settle_cancelled(
+                    async { Err(NativeStatus::Unavailable) },
+                    async { Ok(()) },
+                    Duration::from_secs(1)
+                )
+                .await,
+                Err(NativeStatus::Unknown)
+            );
+            assert_eq!(
+                settle_cancelled(async { Ok(()) }, async { Ok(()) }, Duration::from_secs(1)).await,
+                Err(NativeStatus::Denied)
+            );
+        });
+    }
 
     #[test]
     fn only_fresh_polkit_challenges_can_precede_or_follow_consent() {
@@ -256,11 +323,11 @@ mod tests {
     #[ignore = "Requires the development polkit policy and system bus, never prompts"]
     fn live_noninteractive_response_requires_authentication() {
         let authority = Authority::open().unwrap();
-        authority.require_challenge().unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
+        runtime.block_on(authority.check_challenge()).unwrap();
         for cancel in [false, true] {
             let request = Authority::open().unwrap().request(false).unwrap();
             request.submit().unwrap();
@@ -276,7 +343,7 @@ mod tests {
                 .await
                 .unwrap()
             });
-            assert!(matches!(status, Err(NativeStatus::Denied)));
+            assert_eq!(status, Err(NativeStatus::Denied), "cancel={cancel}");
         }
         let mut watch = LoginWatch::open().unwrap();
         assert!(watch.live());
