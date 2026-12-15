@@ -238,6 +238,13 @@ async def exercise(binary, home, process, rpc, port, model, ipc, receipt):
     report = await start_study(local, BRIEF, settled=True)
     receipt.update(report_ms=(time.monotonic() - start) * 1000, budget=report['budget'])
     check_report(report, model)
+    # Linux high-water mark covers Core startup and the first study, before pairing.
+    status = Path(f'/proc/{process.pid}/status')
+    if status.is_file():
+        for line in status.read_text().splitlines():
+            if line.startswith('VmHWM:'):
+                receipt['core_peak_through_report_kib'] = int(line.split()[1])
+    receipt['study_store_bytes'] = sum(p.stat().st_size for p in home.rglob('research.sqlite*'))
     study = await start_study(local, HOLD, settled=False)
     params = target(study)
     assert params['session_key'] != report['session_key']
