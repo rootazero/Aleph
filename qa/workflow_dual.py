@@ -105,14 +105,14 @@ class Script:
 
 
 @contextmanager
-def core(binary, output, model):
+def core(binary, output, model, *, memory=False):
     # Use the same IPC boot and provider as auto_mode_dual, with scripted tool_use frames.
     with tempfile.TemporaryDirectory(prefix='aleph-workflow-') as directory:
         root = Path(directory).resolve()
         home = root / 'home'
         home.mkdir(mode=0o700)
         port = fixture_port()
-        write_config(home, port, None, tls_enabled=False)
+        write_config(home, port, None, tls_enabled=False, memory_enabled=memory)
         config = home / 'config.toml'
         config.write_text(config.read_text().replace('[gateway]\n', '[gateway]\nnetwork_enabled = false\n'))
         (home / 'workflows').mkdir()
@@ -183,6 +183,35 @@ def check_receipt(task, messages, result):
     assert task['run_id'] and task['id'], task
     pattern = rf"(?<![\w-]){re.escape(task['run_id'])}(?![\w-])"
     assert re.search(pattern, json.dumps([replies, result])), (task, replies, result)
+
+
+def check_archive(session, target, rows):
+    root, owner, child, state, _ = target
+    assert root == session and owner and child and child != root and state == 'saved', target
+    assert len(rows) >= 2 and set(rows) == {(owner, session)}, (target, rows)
+    return len(rows)
+
+
+async def archived(home, run, session):
+    coord = (home / 'data' / 'coord.db').as_uri() + '?mode=ro'
+    async with asyncio.timeout(15):
+        while True:
+            with closing(sqlite3.connect(coord, uri=True)) as db:
+                targets = db.execute('''SELECT t.root,t.write_id,c.child,c.state,t.generation
+                    FROM workflow_archive_targets t JOIN workflow_archive_dispatches d USING(run)
+                    JOIN workflow_archive_children c USING(dispatch) WHERE t.run=? AND c.direct=1''',
+                                     (run,)).fetchall()
+            if targets and targets[0][3] == 'saved':
+                break
+            await asyncio.sleep(.1)
+    target, = targets
+    rows = []
+    for path in home.rglob('metadata.db'):
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='raw_memory_index'").fetchone():
+                rows.extend(db.execute('SELECT agent_id,session_id FROM raw_memory_index WHERE id GLOB ?',
+                                       (f'wf:{target[4]}:*',)))
+    return check_archive(session, target, rows)
 
 
 def invocation(action, name, **params):
@@ -277,6 +306,7 @@ async def exercise(home, port, rpc, model, evidence, baseline):
                 check_receipt(task, history['messages'], row['tool_result'])
                 check_launch(state, TEMPLATE, None, task['run_id'], [task['id']])
                 original, row_session = task, row['session']
+                archived_rows = row['archived'] = await archived(home, task['run_id'], row_session)
             with evidence.case('replay_same_message', 'ipc') as row:
                 row['session'] = await send_turn(lambda *args: record(local, *args), COMMAND,
                                                  row_session,
@@ -287,6 +317,7 @@ async def exercise(home, port, rpc, model, evidence, baseline):
                 after = await local('chat.history', {'session_key': row_session})
                 latest = [msg for msg in after['messages'] if msg['role'] == 'assistant'][-1:]
                 check_receipt(original, latest, None)
+                assert await archived(home, original['run_id'], row_session) == archived_rows
                 foreign = await local('chat.history', {'session_key': ipc.result()})
                 assert original['run_id'] not in json.dumps(foreign['messages'])
             with evidence.case('explicit_request', 'ipc') as row:
@@ -298,6 +329,7 @@ async def exercise(home, port, rpc, model, evidence, baseline):
                 check_launch(state, TEMPLATE, None, task['run_id'], [task['id']])
                 row['tool_result'] = model.results['explicit']
                 check_receipt(task, [], row['tool_result'])
+                row['archived'] = await archived(home, task['run_id'], row['session'])
         else:
             with evidence.case('legacy_template', 'ipc') as row:
                 team = rpc('teams.create', {'name': 'Workflow QA', 'leader_id': 'main'})['team_id']
@@ -321,7 +353,7 @@ def run(binary, output, baseline):
     output.mkdir(parents=True, exist_ok=True)
     model = Script()
     path = output / 'workflow.jsonl'
-    with path.open('w', encoding='utf-8') as stream, core(binary, output, model) as (home, port, rpc):
+    with path.open('w', encoding='utf-8') as stream, core(binary, output, model, memory=True) as (home, port, rpc):
         asyncio.run(exercise(home, port, rpc, model, Evidence(stream, baseline), baseline))
     print(path)
 

@@ -85,6 +85,17 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(json.loads(other), {'decision': 'deny'})
         self.assertEqual(Script().tool_turn([message(REQUEST)], {'workflow'})[0], 'run_explicit')
 
+    def test_archive_rejects_wrong_session_or_incomplete_capture(self):
+        from workflow_dual import check_archive
+        child = ('root', 'main', 'child', 'saved', 'gen')
+        rows = [('main', 'root'), ('main', 'root')]
+        self.assertEqual(check_archive('root', child, rows), 2)
+        for invalid in (rows[:1], rows + [('main', 'other')], [('child', 'root')] * 2):
+            with self.assertRaises(AssertionError):
+                check_archive('root', child, invalid)
+        with self.assertRaises(AssertionError):
+            check_archive('other', child, rows)
+
     def test_missing_team_is_not_authorization(self):
         error = {'is_error': True, 'content': 'missing field `team_id`'}
         self.assertEqual(check_denial(error, baseline=True), 'missing_team')
