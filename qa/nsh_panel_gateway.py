@@ -55,21 +55,25 @@ def check_shell_policy(rows, listeners, *, gateway_only=False):
     return result
 
 
+async def set_live_ingress(call, origin, action):
+    other = next(name for name in SHELL_ORIGINS if name != origin)
+    saved = await call('config.update_tool_permissions', {
+        'idempotency_key': str(uuid.uuid4()),
+        'panel_ingress': {origin: {'overrides': {'bash': action}}},
+    })
+    current = await call('config.get_tool_permissions', {})
+    for snapshot in (saved, current):
+        for name, expected in ((origin, action), (other, 'deny')):
+            entry = snapshot['panel_ingress'][name]
+            if any(entry[kind]['overrides']['bash'] != expected for kind in ('configured', 'effective')):
+                raise RuntimeError('shell_policy_live_readback')
+
+
 async def check_live_ingress(call, model, root, origin):
     """Flip the initially allowed entry in an isolated fixture without restarting Core."""
-    other = next(name for name in SHELL_ORIGINS if name != origin)
     turns = []
     for action in ('deny', 'allow'):
-        saved = await call('config.update_tool_permissions', {
-            'idempotency_key': str(uuid.uuid4()),
-            'panel_ingress': {origin: {'overrides': {'bash': action}}},
-        })
-        current = await call('config.get_tool_permissions', {})
-        for snapshot in (saved, current):
-            for name, expected in ((origin, action), (other, 'deny')):
-                entry = snapshot['panel_ingress'][name]
-                if any(entry[kind]['overrides']['bash'] != expected for kind in ('configured', 'effective')):
-                    raise RuntimeError('shell_policy_live_readback')
+        await set_live_ingress(call, origin, action)
         allowed = action == 'allow'
         row = await shell_policy_turn(call, model, root, origin, 'full', None if allowed else 'live')
         if row['prompts'] or row['effects'] != int(allowed) or row['tool_sent'] != allowed:
@@ -78,8 +82,8 @@ async def check_live_ingress(call, model, root, origin):
     return turns
 
 
-async def shell_policy_turn(call, model, root, origin, tier, denied_by):
-    """Only decline observed approvals. Count effects independently of tool receipts."""
+async def shell_policy_turn(call, model, root, origin, tier, denied_by, *, approve_fixture=False):
+    """Count file effects independently. Only approve exact, single-use fixture commands."""
     marker = f'shell-qa-{uuid.uuid4().hex}.txt'
     if os.name == 'nt':
         # AppContainer can expose a different PowerShell drive from the process cwd.
@@ -104,9 +108,18 @@ async def shell_policy_turn(call, model, root, origin, tier, denied_by):
                 if record.get('session_key') != session:
                     raise RuntimeError('unexpected_approval_session')
                 prompts += 1
-                reply = await call('exec.approval.resolve', {'id': record['id'], 'decision': 'deny'})
+                decision = 'deny'
+                if approve_fixture:
+                    if (tier != 'ask' or prompts != 1 or record.get('command') != f'bash: {cmd}'
+                            or set(record.get('allowed_decisions', [])) != {'allow-once', 'deny'}):
+                        raise RuntimeError('shell_policy_unexpected_approval')
+                    if denied_by == 'restored':
+                        for action in ('deny', 'allow'):
+                            await set_live_ingress(call, origin, action)
+                    decision = 'allow-once'
+                reply = await call('exec.approval.resolve', {'id': record['id'], 'decision': decision})
                 if reply.get('ok') is not True:
-                    raise RuntimeError('approval_decline_failed')
+                    raise RuntimeError('approval_resolution_failed')
             if future.done():
                 history = await call('chat.history', {'session_key': session, 'limit': 16})
                 if not history['active_run'] and any(row.get('run_id') == run and row['role'] == 'assistant'
@@ -115,7 +128,9 @@ async def shell_policy_turn(call, model, root, origin, tier, denied_by):
             # Leave room in the per-client RPC budget for approval and history checks.
             await asyncio.sleep(.25)
     block = future.result()
-    if not denied_by and tier in ('auto', 'full'):
+    if approve_fixture and (prompts != 1 or not model.sent or block is None):
+        raise RuntimeError('shell_policy_missing_approval_receipt')
+    if not denied_by and (approve_fixture or tier in ('auto', 'full')):
         if not block or block.get('is_error') or json.loads(block['content']).get('success') is not True:
             raise RuntimeError('shell_policy_launch_failed')
     elif block is not None:
@@ -124,6 +139,8 @@ async def shell_policy_turn(call, model, root, origin, tier, denied_by):
                 ('denied', 'policy', 'plan mode', 'planning', 'rejected', 'not allowed', 'refused'))):
             raise RuntimeError('shell_policy_missing_refusal')
     effects = sum(len(path.read_text(encoding='utf-8').splitlines()) for path in root.rglob(marker))
+    if approve_fixture and effects != int(denied_by is None):
+        raise RuntimeError('shell_policy_approval_effect')
     return {'origin': origin, 'tier': tier, 'denied_by': denied_by, 'prompts': prompts,
             'effects': effects, 'tool_sent': model.sent, 'run_id': run,
             'slash_requested': message.startswith('/bash ')}
