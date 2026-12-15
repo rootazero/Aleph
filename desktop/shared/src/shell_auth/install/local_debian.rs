@@ -147,15 +147,26 @@ fn cancellation_does_not_queue_behind_a_blocking_install() {
         let observed = cancel.clone();
         let live = Arc::new(AtomicBool::new(true));
         let watch = live.clone();
+        let ready = Arc::new(tokio::sync::Notify::new());
+        let started = ready.clone();
         let result = run_with_consent(
             &workers,
             async move {
-                wait_for_revocation(observed, || watch.load(Ordering::Acquire)).await;
+                wait_for_revocation(observed, || {
+                    let current = watch.load(Ordering::Acquire);
+                    if current {
+                        started.notify_one();
+                    }
+                    current
+                })
+                .await;
                 Err(NativeStatus::Denied)
             },
             || panic!("installed"),
         );
-        tokio::task::yield_now().await;
+        tokio::time::timeout(Duration::from_secs(1), ready.notified())
+            .await
+            .expect("no live observation before revocation");
         live.store(false, Ordering::Release);
         let settled = tokio::time::timeout(Duration::from_secs(1), result).await;
         resume.send(()).unwrap();
@@ -166,6 +177,32 @@ fn cancellation_does_not_queue_behind_a_blocking_install() {
                 .unwrap(),
             Err(NativeStatus::Denied)
         );
+        assert!(cancel.is_cancelled());
+    });
+}
+
+#[test]
+#[ignore = "Requires system logind and a separate session change after readiness"]
+fn live_login_change_cancels_waiting_consent() {
+    let watch = Mutex::new(LoginWatch::open().unwrap());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let cancel = CancellationToken::new();
+        let first = std::cell::Cell::new(true);
+        let observer = wait_for_revocation(cancel.clone(), || {
+            let current = watch.lock().unwrap().live();
+            if first.replace(false) {
+                assert!(current);
+                eprintln!("Login watch ready");
+            }
+            current
+        });
+        tokio::time::timeout(Duration::from_secs(30), observer)
+            .await
+            .expect("no session change observed");
         assert!(cancel.is_cancelled());
     });
 }
