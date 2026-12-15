@@ -97,6 +97,13 @@ def verify_peers(app, metadata, team):
                        f'and certificate leaf[subject.OU] = "{team}" and identifier "{identifier}"')
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--all-architectures",
                         "-R=" + requirement, path], check=True)
+        signature = subprocess.run(["/usr/bin/codesign", "--display", "--arch", "arm64", "--verbose=4",
+                                    "--entitlements", "-", "--xml", path], check=True, capture_output=True)
+        flags = re.findall(rb"^CodeDirectory [^\n]* flags=0x([0-9a-fA-F]+)\(", signature.stderr, re.M)
+        if len(flags) != 1 or not int(flags[0], 16) & 0x10000:
+            raise ValueError(f"missing Hardened Runtime on {identifier}")
+        if path != app and signature.stdout and plistlib.loads(signature.stdout) != {}:
+            raise ValueError(f"unexpected entitlements on nested role {identifier}")
     subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app], check=True)
     with tempfile.TemporaryDirectory() as tmp:
         prefix = Path(tmp) / "signer-"

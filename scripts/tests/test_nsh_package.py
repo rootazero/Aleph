@@ -114,6 +114,8 @@ class DeveloperIdPackaging(unittest.TestCase):
         with patch("scripts.nsh_macos_installer.subprocess.run") as check, \
              patch.object(Path, "read_bytes", return_value=b"leaf"), \
              patch("scripts.nsh_macos_installer.host_claims") as validate:
+            runtime = b"CodeDirectory v=20500 size=410 flags=0x10000(runtime) hashes=3+7 location=embedded\n"
+            check.return_value = subprocess.CompletedProcess([], 0, b"", runtime)
             verify_peers(app, metadata, team)
             validate.assert_called_once_with(app, hashlib.sha1(b"leaf").hexdigest(), signed=True)
             checked = {call.args[0][-1]: call.args[0] for call in check.call_args_list
@@ -126,6 +128,22 @@ class DeveloperIdPackaging(unittest.TestCase):
                 self.assertIn(f'identifier "{role}"', requirement)
                 self.assertIn(f'subject.OU] = "{team}"', requirement)
                 self.assertIn("1.2.840.113635.100.6.1.13", requirement)
+
+            def inspect(command, **kwargs):
+                if "--entitlements" in command and command[-1] == changed:
+                    return subprocess.CompletedProcess(command, 0, grants, flags)
+                return subprocess.CompletedProcess(command, 0, b"", runtime)
+
+            check.side_effect = inspect
+            for changed in checked:
+                with self.subTest(path=changed):
+                    flags, grants = runtime.replace(b"0x10000", b"0x0"), b""
+                    with self.assertRaisesRegex(ValueError, "Hardened Runtime"):
+                        verify_peers(app, metadata, team)
+                    if changed != app:
+                        flags, grants = runtime, plistlib.dumps({"keychain-access-groups": ["unexpected"]})
+                        with self.assertRaisesRegex(ValueError, "nested"):
+                            verify_peers(app, metadata, team)
 
     def test_profile_cannot_be_used_without_a_developer_identity(self):
         with tempfile.TemporaryDirectory() as work:
