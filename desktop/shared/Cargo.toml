@@ -10,6 +10,13 @@ categories = ["development-tools"]
 keywords = ["aleph", "desktop", "automation", "ocr"]
 readme = "README.md"
 
+[features]
+local-shell-auth = []
+
+[[example]]
+name = "local-shell-auth"
+required-features = ["local-shell-auth"]
+
 [dependencies]
 # Async runtime
 tokio = { workspace = true }

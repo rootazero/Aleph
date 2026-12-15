@@ -19,7 +19,7 @@ use core_foundation::url::CFURL;
 use super::unix;
 use super::{fingerprint, IdentityError, Observation, PeerRole, VerifiedRelease};
 
-mod keys;
+pub(super) mod keys;
 pub(super) use keys::Key;
 
 const NO_NETWORK: u32 = 1 << 29;
