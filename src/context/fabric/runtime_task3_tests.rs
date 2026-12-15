@@ -685,7 +685,7 @@ async fn compaction_replace_then_compose_skips_native_and_preserves_configured_a
 }
 
 #[tokio::test]
-async fn a_plugin_timeout_does_not_time_out_the_native_summary_fallback() {
+async fn view_policy_matrix_a_plugin_timeout_does_not_time_out_the_native_summary_fallback() {
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let registry = registry_with(vec![(
         "plugin-a",
@@ -731,7 +731,8 @@ async fn a_plugin_timeout_does_not_time_out_the_native_summary_fallback() {
 }
 
 #[tokio::test]
-async fn midflight_cancellation_rolls_back_the_plugin_and_does_not_call_native() {
+async fn view_policy_matrix_midflight_cancellation_rolls_back_the_plugin_and_does_not_call_native()
+{
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let entered = Arc::new(tokio::sync::Notify::new());
     let registry = registry_with(vec![(
@@ -775,4 +776,343 @@ async fn midflight_cancellation_rolls_back_the_plugin_and_does_not_call_native()
     assert!(matches!(result, Err(ContextFabricError::Cancelled)));
     assert_eq!(serde_json::to_value(&messages).unwrap(), before);
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+pub(super) fn policy_store(
+    connection: rusqlite::Connection,
+) -> Arc<crate::session::store::SqliteEventStore> {
+    crate::session::store::migrate_add_session_events(&connection).unwrap();
+    Arc::new(crate::session::store::SqliteEventStore::new(connection))
+}
+
+#[tokio::test]
+async fn view_policy_matrix_restart_retirement_isolation_and_read_error() {
+    use crate::session::SessionEventStore;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sessions.sqlite");
+    let id = crate::session::SessionId::ephemeral("policy");
+    let who = AuthenticatedCaller::from_host_boundary(id.to_key_string()).unwrap();
+    let store = policy_store(rusqlite::Connection::open(&path).unwrap());
+    store
+        .set_context_mode(&who, ContextMode::Off)
+        .await
+        .unwrap();
+    drop(store);
+    let store = policy_store(rusqlite::Connection::open(&path).unwrap());
+    let fabric = ContextFabric::builder(registry_with(vec![]).await)
+        .policy_store(store.clone())
+        .build();
+    let off = fabric.policy_for(&who).await.unwrap();
+    assert_eq!(off.mode, ContextMode::Off);
+    assert_eq!(
+        fabric.policy_for(&caller()).await.unwrap().mode,
+        ContextMode::BuiltinAllowed
+    );
+    store.retire_record(&id, 1).await.unwrap();
+    store.retire_from(&id, 2).await.unwrap();
+    assert_eq!(fabric.policy_for(&who).await.unwrap(), off);
+    store.retire_from(&id, 1).await.unwrap();
+    let reset = fabric.policy_for(&who).await.unwrap();
+    assert_eq!(reset.mode, ContextMode::BuiltinAllowed);
+    assert_ne!(off.session_epoch, reset.session_epoch);
+    assert!(fabric.revalidate_policy(&who, &off).await.is_err());
+    assert_ne!(
+        reset.cache_key("branch-a", "source", "builtin:v1"),
+        reset.cache_key("branch-b", "source", "builtin:v1")
+    );
+    assert_ne!(
+        reset.cache_key("branch-a", "source", "builtin:v1"),
+        reset.cache_key("branch-a", "edited", "builtin:v1")
+    );
+    assert_ne!(
+        reset.cache_key("branch-a", "source", "builtin:v1"),
+        reset.cache_key("branch-a", "source", "builtin:v2")
+    );
+    store
+        .set_context_mode(&who, ContextMode::Off)
+        .await
+        .unwrap();
+    store
+        .set_context_mode(&who, ContextMode::BuiltinAllowed)
+        .await
+        .unwrap();
+    assert!(fabric.revalidate_policy(&who, &reset).await.is_err());
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("DROP TABLE session_context_policy", [])
+        .unwrap();
+    assert!(fabric.policy_for(&who).await.is_err());
+}
+
+#[tokio::test]
+async fn view_policy_matrix() {
+    use crate::session::SessionEventStore;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    for phase in [
+        ContextPhase::Admission,
+        ContextPhase::Preflight,
+        ContextPhase::Compaction,
+    ] {
+        let store = policy_store(rusqlite::Connection::open_in_memory().unwrap());
+        let registry = registry_with(vec![(
+            "p",
+            descriptor("replace", phase, ContextCapabilityMode::Replace),
+        )])
+        .await;
+        let external = Arc::new(AtomicUsize::new(0));
+        let native = Arc::new(AtomicUsize::new(0));
+        let seen = external.clone();
+        let ran = native.clone();
+        let fabric = ContextFabric::builder(registry.clone())
+            .policy_store(store.clone())
+            .native_preflight_stage(native_stage(move |_, _| {
+                ran.fetch_add(1, SeqCst);
+            }))
+            .compactor(summary_compactor(native.clone(), Duration::ZERO))
+            .handler(
+                "p:replace",
+                handler(move |_| {
+                    seen.fetch_add(1, SeqCst);
+                    Ok(if phase == ContextPhase::Admission {
+                        output(Value::String("short".into()))
+                    } else {
+                        messages_output(vec![UnifiedMessage::user("short")])
+                    })
+                }),
+            )
+            .build();
+        let raw = serde_json::to_value(history()).unwrap();
+        for (mode, granted) in [
+            (ContextMode::Off, true),
+            (ContextMode::BuiltinAllowed, true),
+            (ContextMode::PluginOnly, true),
+            (ContextMode::PluginOnly, false),
+        ] {
+            store.set_context_mode(&caller(), mode).await.unwrap();
+            if !granted {
+                registry.write().await.revoke_context_grants("p", SESSION);
+            }
+            let should_replace = mode != ContextMode::Off && granted;
+            let mut messages = history();
+            let owner = match phase {
+                ContextPhase::Admission => {
+                    let mut value = Value::String("large output ".repeat(500));
+                    let original = value.clone();
+                    let outcome = runtime::NATIVE_INGRESS_CALLS
+                        .scope(
+                            native.clone(),
+                            fabric.admit_tool_output_with_context(
+                                "p:replace",
+                                "bash",
+                                "call",
+                                &mut value,
+                                Some(12),
+                                None,
+                                crate::tools::result_processing::RecoveryTools {
+                                    ctx_search: false,
+                                    file_read: false,
+                                },
+                                &caller(),
+                                None,
+                            ),
+                        )
+                        .await
+                        .unwrap();
+                    if !should_replace {
+                        assert_eq!(outcome.result.text, original.as_str().unwrap());
+                    }
+                    outcome.owner
+                }
+                ContextPhase::Preflight => {
+                    fabric
+                        .preflight(&mut messages, &pressure(), 0, &caller(), None)
+                        .await
+                        .unwrap()
+                        .owner
+                }
+                ContextPhase::Compaction => {
+                    fabric
+                        .compact(&mut messages, 0, 0, Some(SESSION), &caller(), None)
+                        .await
+                        .unwrap()
+                        .owner
+                }
+                _ => unreachable!(),
+            };
+            let calls = (external.swap(0, SeqCst), native.swap(0, SeqCst));
+            if should_replace {
+                let replacement_calls = calls;
+                assert_eq!(replacement_calls, (1, 0));
+                assert_eq!(owner, ContextOwner::Plugin("p:replace".into()));
+            } else {
+                let off_calls = calls;
+                assert_eq!(off_calls, (0, 0));
+                assert_eq!(owner, ContextOwner::Raw);
+                let no_provider_view = serde_json::to_value(messages).unwrap();
+                assert_eq!(no_provider_view, raw);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn view_policy_matrix_late_summary_after_revoke_and_same_name_remount() {
+    let make = || {
+        descriptor(
+            "replace",
+            ContextPhase::Compaction,
+            ContextCapabilityMode::Replace,
+        )
+    };
+    let registry = registry_with(vec![("p", make())]).await;
+    let live = registry.clone();
+    let fabric = ContextFabric::builder(registry)
+        .handler(
+            "p:replace",
+            handler(move |_| {
+                let mut old = live.try_write().unwrap();
+                assert_eq!(old.revoke_context_grants("p", SESSION), 1);
+                old.unregister_plugin("p");
+                let remounted = registry_for(&caller(), vec![("p", make())]);
+                *old = Arc::try_unwrap(remounted).ok().unwrap().into_inner();
+                Ok(output(Value::String("stale".into())))
+            }),
+        )
+        .build();
+    let before = fabric.policy_for(&caller()).await.unwrap();
+    let summary = fabric
+        .summarize_slice(&history(), None, None, None, &caller(), None)
+        .await;
+    let late_result_applied = summary.is_ok();
+    assert!(!late_result_applied);
+    assert!(fabric.revalidate_policy(&caller(), &before).await.is_err());
+    assert!(fabric
+        .revalidate_policy(
+            &AuthenticatedCaller::from_host_boundary("other").unwrap(),
+            &before
+        )
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn view_policy_matrix_failed_builtin_never_publishes_a_truncation() {
+    use crate::context::compact::compactor::{CompactStrategy, CompactorConfig, ContextCompactor};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let compactor = Arc::new(ContextCompactor::new(
+        Arc::new(CountedSummaryProvider {
+            calls: calls.clone(),
+            delay: Duration::from_secs(60),
+        }),
+        CompactorConfig {
+            timeout: Duration::from_millis(10),
+            fallback_to_truncation: true,
+            ..Default::default()
+        },
+    ));
+    let fabric = ContextFabric::builder(registry_with(vec![]).await)
+        .policy_store(policy_store(
+            rusqlite::Connection::open_in_memory().unwrap(),
+        ))
+        .compactor(compactor.clone())
+        .build();
+    let mut messages = history();
+    let raw = serde_json::to_value(&messages).unwrap();
+    let result = fabric
+        .compact(&mut messages, 0, 0, Some(SESSION), &caller(), None)
+        .await
+        .unwrap();
+    assert_eq!(result.owner, ContextOwner::Raw);
+    assert!(matches!(
+        result.result.strategy_used,
+        CompactStrategy::Skipped { .. }
+    ));
+    assert_eq!(serde_json::to_value(&messages).unwrap(), raw);
+    assert!(matches!(
+        fabric
+            .summarize_slice(&messages, None, None, Some(&compactor), &caller(), None)
+            .await,
+        Err(ContextFabricError::NoSummary)
+    ));
+    assert_eq!(calls.load(SeqCst), 2);
+}
+
+#[tokio::test]
+async fn view_policy_matrix_scoped_admission_without_grant_and_after_unload() {
+    use crate::session::SessionEventStore;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let registry = registry_with(vec![(
+        "p",
+        descriptor(
+            "admit",
+            ContextPhase::Admission,
+            ContextCapabilityMode::Replace,
+        ),
+    )])
+    .await;
+    let store = policy_store(rusqlite::Connection::open_in_memory().unwrap());
+    let fabric = Arc::new(
+        ContextFabric::builder(registry.clone())
+            .policy_store(store.clone())
+            .handler("p:admit", handler(|_| panic!("unauthorized payload")))
+            .build(),
+    );
+    let before = fabric.policy_for(&caller()).await.unwrap();
+    registry.write().await.unregister_plugin("p");
+    assert!(fabric.pin_authorization(&caller(), &before).await.is_err());
+    let calls = Arc::new(AtomicUsize::new(0));
+    for mode in [
+        ContextMode::Off,
+        ContextMode::PluginOnly,
+        ContextMode::BuiltinAllowed,
+    ] {
+        store.set_context_mode(&caller(), mode).await.unwrap();
+        let mut value = Value::String("原文".repeat(1024));
+        let recovery = crate::tools::result_processing::RecoveryTools {
+            ctx_search: false,
+            file_read: false,
+        };
+        let outcome = runtime::NATIVE_INGRESS_CALLS
+            .scope(
+                calls.clone(),
+                tool_admission::with_tool_admission(
+                    Some(fabric.clone()),
+                    SESSION.into(),
+                    CancellationToken::new(),
+                    tool_admission::admit_scoped_tool_output(
+                        "bash", "call", &mut value, None, None, recovery,
+                    ),
+                ),
+            )
+            .await
+            .unwrap();
+        if mode == ContextMode::BuiltinAllowed {
+            assert!(outcome.is_none());
+            let fallback = runtime::NATIVE_INGRESS_CALLS
+                .scope(
+                    calls.clone(),
+                    fabric.admit_tool_output_with_context(
+                        "p:admit",
+                        "bash",
+                        "call",
+                        &mut value,
+                        Some(20),
+                        None,
+                        recovery,
+                        &caller(),
+                        None,
+                    ),
+                )
+                .await
+                .unwrap();
+            assert_eq!(fallback.owner, ContextOwner::Builtin);
+            assert_eq!(calls.load(SeqCst), 1);
+        } else {
+            let (outcome, original) = outcome.unwrap();
+            assert_eq!(outcome.owner, ContextOwner::Raw);
+            assert_eq!(outcome.result.text, original);
+            assert_eq!(calls.load(SeqCst), 0);
+        }
+    }
 }

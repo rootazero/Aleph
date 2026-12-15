@@ -46,6 +46,7 @@ use async_trait::async_trait;
 use rusqlite::{params, Connection, OptionalExtension};
 use tokio::sync::Mutex;
 
+use crate::context::fabric::{AuthenticatedCaller, ContextMode, SessionContextPolicy};
 use crate::error::AlephError;
 use crate::session::events::{
     durability_of, Durability, EventSeq, Retire, SessionEvent, SessionEventRecord, Timestamp,
@@ -107,6 +108,21 @@ pub struct SubagentRelation {
 
 #[async_trait]
 pub trait SessionEventStore: Send + Sync + 'static {
+    async fn context_policy(
+        &self,
+        _caller: &AuthenticatedCaller,
+    ) -> Result<SessionContextPolicy, SessionError> {
+        Err(SessionError::Storage("context policy unavailable".into()))
+    }
+
+    async fn set_context_mode(
+        &self,
+        _caller: &AuthenticatedCaller,
+        _mode: ContextMode,
+    ) -> Result<SessionContextPolicy, SessionError> {
+        Err(SessionError::Storage("context policy unavailable".into()))
+    }
+
     /// Append `events` at consecutive seqs starting from `first_seq`, in ONE
     /// transaction, optionally retiring a range in that same transaction.
     ///
@@ -778,6 +794,12 @@ pub fn migrate_add_session_events(conn: &Connection) -> Result<(), AlephError> {
     let result = conn
         .execute_batch(
             r#"
+        CREATE TABLE IF NOT EXISTS session_context_policy (
+            session_id TEXT PRIMARY KEY NOT NULL,
+            mode TEXT NOT NULL,
+            version INTEGER NOT NULL CHECK (version > 0),
+            session_epoch INTEGER NOT NULL CHECK (session_epoch >= 0)
+        );
         CREATE TABLE IF NOT EXISTS session_events (
             session_id   TEXT    NOT NULL,
             seq          INTEGER NOT NULL,
@@ -1962,8 +1984,68 @@ fn index_event_rows(conn: &Connection, session_key: &str, rows: &[EncodedRow]) {
     }
 }
 
+/// Read through the committing transaction when validating a staged fold.
+/// Policy keys use the authenticated host key, including its routing epoch.
+pub(crate) fn context_policy_in_txn(
+    conn: &Connection,
+    session: &str,
+) -> Result<SessionContextPolicy, SessionError> {
+    let row: Option<(String, u64, u64)> = conn
+        .query_row(
+            "SELECT mode, version, session_epoch FROM session_context_policy WHERE session_id = ?1",
+            [session],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| SessionError::Storage(e.to_string()))?;
+    let Some((mode, version, session_epoch)) = row else {
+        return Ok(SessionContextPolicy::default());
+    };
+    Ok(SessionContextPolicy {
+        mode: serde_json::from_str(&mode).map_err(|e| SessionError::Storage(e.to_string()))?,
+        version,
+        session_epoch,
+    })
+}
+
+fn write_context_policy(
+    tx: &rusqlite::Transaction<'_>,
+    session: &str,
+    mode: ContextMode,
+    reset: bool,
+) -> Result<(), SessionError> {
+    let encoded = serde_json::to_string(&mode).map_err(|e| SessionError::Storage(e.to_string()))?;
+    tx.execute("INSERT INTO session_context_policy(session_id,mode,version,session_epoch) VALUES (?1,?2,1,?3)
+        ON CONFLICT(session_id) DO UPDATE SET mode=excluded.mode, version=version+1, session_epoch=session_epoch+excluded.session_epoch",
+        params![session,encoded,reset]).map_err(|e| SessionError::Storage(e.to_string()))?;
+    Ok(())
+}
+
 #[async_trait]
 impl SessionEventStore for SqliteEventStore {
+    async fn context_policy(
+        &self,
+        caller: &AuthenticatedCaller,
+    ) -> Result<SessionContextPolicy, SessionError> {
+        context_policy_in_txn(&*self.conn.lock().await, caller.session_id())
+    }
+
+    async fn set_context_mode(
+        &self,
+        caller: &AuthenticatedCaller,
+        mode: ContextMode,
+    ) -> Result<SessionContextPolicy, SessionError> {
+        let mut conn = self.conn.lock().await;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| SessionError::Storage(e.to_string()))?;
+        write_context_policy(&tx, caller.session_id(), mode, false)?;
+        let updated = context_policy_in_txn(&tx, caller.session_id())?;
+        tx.commit()
+            .map_err(|e| SessionError::Storage(e.to_string()))?;
+        Ok(updated)
+    }
+
     async fn append_batch(
         &self,
         session_id: &SessionId,
@@ -2669,6 +2751,16 @@ impl SessionEventStore for SqliteEventStore {
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| SessionError::Storage(format!("retire_from BEGIN failed: {e}")))?;
+        // Only a standalone full reset changes the session incarnation. A
+        // batch rewind, individual record retirement or fold retains the mode.
+        if from_seq == 1 {
+            write_context_policy(
+                &tx,
+                &session_id.to_key_string(),
+                ContextMode::default(),
+                true,
+            )?;
+        }
         let n = retire_in_txn(&tx, &session_key, Retire::From(from_seq), at)
             .map_err(|e| SessionError::Storage(e.to_string()))?;
         if n > 0 {
