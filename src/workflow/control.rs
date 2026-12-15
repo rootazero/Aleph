@@ -284,11 +284,39 @@ pub(crate) async fn control(
     store: &dyn CoordTaskStore,
 ) -> Result<MaterializedWorkflow> {
     let tasks = actor.tasks(store, run_id).await?;
+    apply_run(store, run_id, action, tasks, actor.0.text()).await
+}
+
+// Preflight and individual controls must agree on which rows can change.
+// Cancellation retains the dispatch receipt for diagnostics, not for retry.
+fn recovery_applies(task: &CoordTask, action: WorkflowAction) -> bool {
+    use CoordTaskStatus::*;
+    match (action, task.status) {
+        (WorkflowAction::Resume, Paused) => {
+            !clarify::clarify_delivered(&task.metadata)
+                && clarify::clarify_delivery_pending_at(&task.metadata).is_none()
+        }
+        (WorkflowAction::Resume, status) => {
+            !status.is_terminal() && paused_from(&task.metadata).is_some()
+        }
+        (WorkflowAction::Retry, Failed) => true,
+        (WorkflowAction::Retry, Paused) => !task.metadata[UNKNOWN].is_null(),
+        _ => false,
+    }
+}
+
+async fn apply_run(
+    store: &dyn CoordTaskStore,
+    run_id: &str,
+    action: WorkflowAction,
+    tasks: Vec<CoordTask>,
+    text: &str,
+) -> Result<MaterializedWorkflow> {
     let unknown = tasks
         .iter()
-        .any(|t| !t.metadata[UNKNOWN].is_null() && !t.status.is_terminal());
+        .any(|t| recovery_applies(t, action) && !t.metadata[UNKNOWN].is_null());
     if matches!(action, WorkflowAction::Resume | WorkflowAction::Retry)
-        && !directed(actor.0.text(), run_id, action, unknown)
+        && !directed(text, run_id, action, unknown)
     {
         return Err(direction_error(run_id, action, unknown));
     }
@@ -313,9 +341,11 @@ pub(crate) async fn apply_step(
     let TaskScope::Workflow { run, .. } = &task.scope else {
         return Err(unavailable());
     };
-    let unknown = !task.metadata[UNKNOWN].is_null();
     if matches!(action, WorkflowAction::Resume | WorkflowAction::Retry) {
-        require_direction(run, action, unknown)?;
+        if !recovery_applies(task, action) {
+            return Ok(false);
+        }
+        require_direction(run, action, !task.metadata[UNKNOWN].is_null())?;
     }
     let patch = |from: Option<&str>| {
         Some(TaskMetadataUpdate(
@@ -341,10 +371,7 @@ pub(crate) async fn apply_step(
         (WorkflowAction::Pause, InProgress) => {
             change(store, task, None, patch(Some(PAUSED_FROM_IN_PROGRESS))).await?
         }
-        (WorkflowAction::Resume, Paused)
-            if !clarify::clarify_delivered(&task.metadata)
-                && clarify::clarify_delivery_pending_at(&task.metadata).is_none() =>
-        {
+        (WorkflowAction::Resume, Paused) => {
             let restore = if paused_from(&task.metadata) == Some(PAUSED_FROM_WAITING_REVIEW) {
                 WaitingReview
             } else {
@@ -352,10 +379,8 @@ pub(crate) async fn apply_step(
             };
             change(store, task, Some(restore), patch(None)).await?;
         }
-        (WorkflowAction::Resume, _) if paused_from(&task.metadata).is_some() => {
-            change(store, task, None, patch(None)).await?
-        }
-        (WorkflowAction::Retry, status) if status == Failed || (status == Paused && unknown) => {
+        (WorkflowAction::Resume, _) => change(store, task, None, patch(None)).await?,
+        (WorkflowAction::Retry, _) => {
             store.retry_task(task).await?.ok_or_else(|| {
                 AlephError::invalid_input("Workflow attempt changed before retry")
             })?;
@@ -492,6 +517,106 @@ mod store_tests {
         store::SqliteCoordTaskStore, NewCoordTask, Priority, ScheduledClaim, ScheduledRunOutcome,
         SettlementDisposition, TaskRunStatus,
     };
+
+    #[tokio::test]
+    async fn control_resume_ignores_cancelled_unknown_dispatch() {
+        use crate::tasks::coordination::CompiledLaunch;
+        use serde_json::json;
+
+        let store = SqliteCoordTaskStore::new(rusqlite::Connection::open_in_memory().unwrap());
+        store.migrate().await.unwrap();
+        let mut launch = CompiledLaunch::new(
+            "root",
+            "principal",
+            "scope",
+            "message",
+            "revision",
+            json!({}),
+        )
+        .unwrap();
+        for step in ["independent", "unknown"] {
+            launch.tasks.push(NewCoordTask {
+                team_id: None,
+                subject: step.into(),
+                description: String::new(),
+                owner: Some("worker".into()),
+                priority: Priority::Normal,
+                blocked_by: vec![],
+                metadata: json!({
+                    "workflow_run_id": launch.run_id, "workflow_step": step,
+                    "workflow_definition_revision": "revision", "managed_by": "dispatcher"
+                }),
+            });
+        }
+        let run = store.commit_launch(&launch).await.unwrap();
+        let rows = || store.launch_tasks("root", "principal", "scope", &run.run_id);
+        let tasks = rows().await.unwrap();
+        let independent = &tasks[0];
+        let unknown = &tasks[1];
+        apply_step(&store, independent, WorkflowAction::Pause)
+            .await
+            .unwrap();
+        let claim = store
+            .claim_scoped(&unknown.scope, unknown, ScheduledClaim::Run)
+            .await
+            .unwrap()
+            .unwrap();
+        let outcome = ScheduledRunOutcome {
+            status: TaskRunStatus::Abandoned,
+            summary: None,
+            error: None,
+            update: CoordTaskUpdate {
+                status: Some(CoordTaskStatus::Paused),
+                metadata: Some(TaskMetadataUpdate(
+                    json!({ UNKNOWN: claim.claim_id().as_str() }),
+                )),
+                ..Default::default()
+            },
+        };
+        assert_eq!(
+            store.settle_scheduled_run(&claim, outcome).await.unwrap(),
+            SettlementDisposition::Applied
+        );
+
+        let text = format!("resume {}", run.run_id);
+        LEGACY_TEST_TEXT
+            .scope(text.clone(), async {
+                // A live unknown dispatch must block the entire run before the first write.
+                assert!(apply_run(
+                    &store,
+                    &run.run_id,
+                    WorkflowAction::Resume,
+                    rows().await.unwrap(),
+                    &text
+                )
+                .await
+                .is_err());
+                let paused = rows().await.unwrap();
+                assert!(paused.iter().all(|t| t.status == CoordTaskStatus::Paused));
+                assert!(apply_step(&store, &paused[1], WorkflowAction::Resume)
+                    .await
+                    .is_err());
+                cancel_step(&store, &paused[1]).await.unwrap();
+                let resumed = apply_run(
+                    &store,
+                    &run.run_id,
+                    WorkflowAction::Resume,
+                    rows().await.unwrap(),
+                    &text,
+                )
+                .await
+                .unwrap();
+                assert_eq!(resumed.task_ids, vec![independent.id.clone()]);
+                let after = rows().await.unwrap();
+                assert_eq!(after[0].status, CoordTaskStatus::Pending);
+                assert_eq!(after[1].status, CoordTaskStatus::Cancelled);
+                assert_eq!(after[1].metadata[UNKNOWN], claim.claim_id().as_str());
+                assert!(!apply_step(&store, &after[1], WorkflowAction::Retry)
+                    .await
+                    .unwrap());
+            })
+            .await;
+    }
 
     #[tokio::test]
     async fn control_cancel_late_success() {
