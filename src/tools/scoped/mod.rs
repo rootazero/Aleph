@@ -552,6 +552,12 @@ impl ToolService for ScopedToolService {
         input: Value,
         cancel: CancellationToken,
     ) -> Result<ToolOutput, ToolError> {
+        if self.session_mode == Some(crate::config::types::policies::SessionMode::Research) {
+            return Err(ToolError::PermissionDenied {
+                name: name.into(),
+                reason: "research requires a confirmed study plan".into(),
+            });
+        }
         let handler = self.in_turn_scope(self.dispatch_protected_shell(name, input, cancel));
         if let Some(parent) = crate::tools::execution_journal::ExecutionJournal::in_handler() {
             return parent.dispatch_child(name, handler).await;

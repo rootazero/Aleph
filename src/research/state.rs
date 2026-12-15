@@ -109,6 +109,8 @@ pub struct Study {
     pub logs: std::collections::BTreeMap<String, serde_json::Value>,
     pub calls: BTreeSet<String>,
     pub stopping: bool,
+    pub resume_nonce: Option<String>,
+    pub process: String,
 }
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -148,7 +150,57 @@ pub enum Contribution {
         plan: ExperimentPlan,
     },
 }
+fn process_id() -> &'static str {
+    static PROCESS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PROCESS.get_or_init(id)
+}
 impl Study {
+    pub fn interrupted(&self) -> bool {
+        self.process != process_id()
+            && (self.budget.in_flight > 0
+                || matches!(
+                    self.state,
+                    State::Running | State::Pausing | State::Preparing
+                ))
+    }
+    pub fn reconcile(&mut self) {
+        if !self.interrupted() {
+            return;
+        }
+        self.process = process_id().into();
+        let uncertain = self.budget.in_flight > 0;
+        self.budget.in_flight = 0;
+        self.pause(uncertain);
+        self.reason = Some(
+            if uncertain {
+                "An interrupted operation may have run. Automatic replay blocked."
+            } else {
+                "Restarted. Resume explicitly."
+            }
+            .into(),
+        );
+    }
+    pub fn resume_message(&self) -> String {
+        format!(
+            "Resume research study {} / {}",
+            self.study_id,
+            self.resume_nonce.as_deref().unwrap_or_default()
+        )
+    }
+    pub fn resume_into(&mut self, run: &str, cwd: &str, owner: &str, message: &str) -> Result<()> {
+        if self.owner != owner
+            || self.cwd != cwd
+            || self.state != State::Running
+            || self.resume_nonce.is_none()
+            || self.resume_message() != message
+        {
+            return Err("resume no longer available in this workspace".into());
+        }
+        self.resume_nonce = None;
+        self.run_id = run.into();
+        self.process = process_id().into();
+        Ok(())
+    }
     pub fn new(session: &str, run: &str, brief: &str, cwd: &str, private: bool) -> Self {
         Self {
             owner: String::new(),
@@ -177,6 +229,8 @@ impl Study {
             logs: Default::default(),
             calls: BTreeSet::new(),
             stopping: false,
+            resume_nonce: None,
+            process: process_id().into(),
         }
     }
     pub fn observe(&mut self, tool: &str, call_id: &str, value: &serde_json::Value) {
@@ -235,6 +289,7 @@ impl Study {
     }
     pub fn pause(&mut self, stop: bool) {
         self.generation += 1;
+        self.resume_nonce = None;
         self.stopping |= stop;
         self.state = if self.budget.in_flight > 0 {
             State::Pausing
@@ -272,6 +327,8 @@ impl Study {
                     return Err("study is not ready to resume".into());
                 }
                 self.generation += 1;
+                self.resume_nonce = Some(id());
+                self.process = process_id().into();
                 self.state = State::Running;
                 self.reason = None;
                 return Ok(());

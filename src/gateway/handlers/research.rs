@@ -76,6 +76,22 @@ fn failure(id: Option<Value>, message: String) -> JsonRpcResponse {
 }
 
 pub async fn handle(request: JsonRpcRequest, store: Arc<dyn SessionStore>) -> JsonRpcResponse {
+    execute(request, store, None).await
+}
+
+pub async fn update(
+    request: JsonRpcRequest,
+    store: Arc<dyn SessionStore>,
+    runs: Arc<super::agent::AgentRunManager>,
+) -> JsonRpcResponse {
+    execute(request, store, Some(runs)).await
+}
+
+async fn execute(
+    request: JsonRpcRequest,
+    store: Arc<dyn SessionStore>,
+    runs: Option<Arc<super::agent::AgentRunManager>>,
+) -> JsonRpcResponse {
     let JsonRpcRequest {
         id, method, params, ..
     } = request;
@@ -89,13 +105,38 @@ pub async fn handle(request: JsonRpcRequest, store: Arc<dyn SessionStore>) -> Js
     let Some(actor) = authorized_owner(store.as_ref(), &key).await else {
         return visibility::not_found_response(id);
     };
+    if params["action"]["kind"] == "resume" && runs.is_none() {
+        return failure(id, "research run manager unavailable".into());
+    }
     params["session_key"] = Value::String(key.to_key_string());
     match tokio::task::spawn_blocking(move || {
         lease.with_current(|| crate::research::rpc(&actor, &method, params))
     })
     .await
     {
-        Ok(Ok(Ok(value))) => JsonRpcResponse::success(id, value),
+        Ok(Ok(Ok(mut value))) => {
+            if let Some(message) = value
+                .as_object_mut()
+                .and_then(|map| map.remove("resume_message"))
+            {
+                let Some(runs) = runs else {
+                    return failure(id, "research execution unavailable".into());
+                };
+                let params = json!({"input":message,"session_key":key.to_key_string(),"mode":"research","stream":true});
+                let Ok(params) = serde_json::from_value(params) else {
+                    return failure(id, "invalid research continuation".into());
+                };
+                if runs.start_chat_run(params).await.is_err() {
+                    crate::research::runtime::resume_failed(&value);
+                    return failure(
+                        id,
+                        "Unable to resume. Wait for the previous turn to finish, then retry."
+                            .into(),
+                    );
+                }
+            }
+            JsonRpcResponse::success(id, value)
+        }
         Ok(Ok(Err(message))) => failure(id, message),
         Ok(Err(_)) | Err(_) => JsonRpcResponse::error(id, INTERNAL_ERROR, "Research unavailable"),
     }

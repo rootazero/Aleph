@@ -23,7 +23,17 @@ pub(in crate::commands::start) fn register_session_handlers(
 
     register_handler!(server, "research.list", research::handle, session_store);
     register_handler!(server, "research.get", research::handle, session_store);
-    register_handler!(server, "research.update", research::handle, session_store);
+    if let Some(runs) = &run_manager {
+        register_handler!(
+            server,
+            "research.update",
+            research::update,
+            session_store,
+            runs
+        );
+    } else {
+        register_handler!(server, "research.update", research::handle, session_store);
+    }
 
     if let Some(runs) = &run_manager {
         server

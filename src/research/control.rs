@@ -31,6 +31,16 @@ fn handle(db: &mut Store, actor: &str, method: &str, params: Value) -> Result<Va
     if actor.is_empty() {
         return Err("missing owner".into());
     }
+    for old in db
+        .list::<Study>(session)?
+        .iter()
+        .filter(|s| s.owner == actor && s.interrupted())
+    {
+        notify(&db.change::<Study>(session, &old.study_id, None, |s| {
+            s.reconcile();
+            Ok(())
+        })?);
+    }
     if method == "research.list" {
         let items: Vec<_> = db
             .list::<Study>(session)?
@@ -69,6 +79,7 @@ fn handle(db: &mut Store, actor: &str, method: &str, params: Value) -> Result<Va
             json!({"filename":format!("research-{}.md",report.id),"content":report.content}),
         );
     }
+    let resume = matches!(action, Action::Resume);
     let payload = params["action"].to_string();
     let commit = db.change::<Study>(
         session,
@@ -87,7 +98,21 @@ fn handle(db: &mut Store, actor: &str, method: &str, params: Value) -> Result<Va
         },
     )?;
     notify(&commit);
-    Ok(commit.value.snapshot())
+    if commit.changed
+        && matches!(
+            commit.value.state,
+            super::state::State::Paused
+                | super::state::State::Pausing
+                | super::state::State::Stopped
+        )
+    {
+        super::runtime::interrupt(&commit.value.run_id);
+    }
+    let mut snapshot = commit.value.snapshot();
+    if resume && commit.changed {
+        snapshot["resume_message"] = commit.value.resume_message().into();
+    }
+    Ok(snapshot)
 }
 #[cfg(test)]
 mod tests;

@@ -16,6 +16,7 @@ struct Binding {
     run: String,
     generation: u64,
     lease: ResearchLease,
+    cancel: tokio_util::sync::CancellationToken,
 }
 
 impl Binding {
@@ -83,6 +84,229 @@ pub(crate) fn contribute(op: Contribution) -> Result<Value, String> {
     snapshot["cwd"] = s.cwd.into();
     snapshot["experiment"] = serde_json::to_value(s.receipt).map_err(|e| e.to_string())?;
     Ok(snapshot)
+}
+
+type Runs = std::collections::HashMap<String, std::sync::Weak<Binding>>;
+static ACTIVE: std::sync::LazyLock<std::sync::Mutex<Runs>> =
+    std::sync::LazyLock::new(Default::default);
+pub(crate) struct Run(Arc<Binding>);
+
+pub(crate) fn resume_failed(snapshot: &Value) {
+    if let (Some(session), Some(id), Some(run)) = (
+        snapshot["session_key"].as_str(),
+        snapshot["study_id"].as_str(),
+        snapshot["run_id"].as_str(),
+    ) {
+        if let Ok(db) = super::path().and_then(|p| Store::open(&p)) {
+            if let Ok(commit) = db.change::<Study>(session, id, None, |s| {
+                if s.run_id != run || s.resume_nonce.is_none() {
+                    return Err("already claimed".into());
+                }
+                s.pause(false);
+                Ok(())
+            }) {
+                notify(&commit)
+            }
+        }
+    }
+}
+pub(crate) fn interrupt(run: &str) {
+    if let Some(key) = ACTIVE.lock().ok().and_then(|map| map.get(run)?.upgrade()) {
+        key.cancel.cancel();
+    }
+}
+
+impl Run {
+    pub(crate) fn begin(
+        request: &crate::gateway::execution_engine::RunRequest,
+        run: &str,
+        cwd: &std::path::Path,
+        owner: &str,
+        cancel: tokio_util::sync::CancellationToken,
+        has_history: bool,
+    ) -> Result<Self, String> {
+        let session = request.session_key.to_key_string();
+        let lease = crate::capability::research::acquire().map_err(|_| "research unavailable")?;
+        let mut map = ACTIVE.lock().map_err(|_| "research unavailable")?;
+        let mut db = Store::open(&super::path()?)?;
+        let cwd = cwd.to_str().ok_or("unsupported workspace")?;
+        let mut previous = db.list::<Study>(&session)?;
+        for s in &mut previous {
+            if s.interrupted() {
+                let update = db.change::<Study>(&session, &s.study_id, None, |old| {
+                    old.reconcile();
+                    Ok(())
+                })?;
+                notify(&update);
+                *s = update.value;
+            }
+        }
+        let commit = if let Some(study) = previous
+            .iter()
+            .find(|s| s.resume_nonce.is_some() && s.resume_message() == request.input)
+        {
+            db.change::<Study>(&session, &study.study_id, None, |s| {
+                s.resume_into(run, cwd, owner, &request.input)
+            })?
+        } else {
+            if request.input.starts_with("Resume research study ")
+                || previous.iter().any(|s| {
+                    s.budget.in_flight > 0 || (s.state == State::Running && s.run_id != run)
+                })
+            {
+                return Err("another study is active or the resume request expired".into());
+            }
+            let mut s = Study::new(
+                &session,
+                run,
+                &request.input,
+                cwd,
+                has_history || !request.attachments.is_empty() || !previous.is_empty(),
+            );
+            s.owner = owner.into();
+            for a in &request.attachments {
+                if let Ok(data) = serde_json::to_value(a) {
+                    s.observe("attachment", run, &data);
+                }
+            }
+            db.create(&session, run, &s.study_id, &s)?
+        };
+        let s = &commit.value;
+        if s.owner != owner
+            || s.run_id != run
+            || s.state != State::Running
+            || map.get(run).and_then(std::sync::Weak::upgrade).is_some()
+        {
+            return Err("study already started".into());
+        }
+        let key = Arc::new(Binding {
+            session,
+            study: s.study_id.clone(),
+            run: run.into(),
+            generation: s.generation,
+            lease,
+            cancel,
+        });
+        map.insert(run.into(), Arc::downgrade(&key));
+        drop(map);
+        notify(&commit);
+        Ok(Self(key))
+    }
+}
+impl Drop for Run {
+    fn drop(&mut self) {
+        let key = &self.0;
+        if let Ok(mut map) = ACTIVE.lock() {
+            map.remove(&key.run);
+        }
+        if let Err(e) = key.change(|s| {
+            if s.generation != key.generation || s.run_id != key.run || s.state != State::Running {
+                return Err("inactive".into());
+            }
+            if key.cancel.is_cancelled() || s.budget.in_flight > 0 {
+                s.pause(false);
+            } else if s.reports.iter().any(|r| !r.stale) {
+                s.state = State::Complete;
+            } else {
+                s.state = State::Partial;
+                s.reason = Some("Research ended without a current report".into());
+            }
+            Ok(())
+        }) {
+            if e != "inactive" {
+                tracing::warn!("research finalization failed: {e}");
+            }
+        }
+    }
+}
+
+use crate::tools::service::{ToolError, ToolOutput};
+type Outcome = Result<ToolOutput, ToolError>;
+pub(crate) struct Attempt {
+    key: Arc<Binding>,
+    tool: String,
+    id: String,
+    input: Value,
+}
+impl Attempt {
+    pub(crate) fn bind(
+        turn: Option<&crate::tools::turn_context::TurnContext>,
+        name: &str,
+        id: &str,
+        input: &Value,
+    ) -> Result<Self, ToolError> {
+        let deny = || ToolError::PermissionDenied {
+            name: name.into(),
+            reason: "inactive research turn".into(),
+        };
+        let turn = turn.ok_or_else(deny)?;
+        let key = ACTIVE
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&turn.run_id)?.upgrade())
+            .ok_or_else(deny)?;
+        if key.session != turn.session_key.to_key_string() {
+            return Err(deny());
+        }
+        Ok(Self {
+            key,
+            tool: name.into(),
+            id: id.into(),
+            input: input.clone(),
+        })
+    }
+    pub(crate) async fn invoke(
+        self,
+        handler: impl std::future::Future<Output = Outcome>,
+    ) -> Outcome {
+        let Self {
+            key,
+            tool,
+            id,
+            input,
+        } = self;
+        let deny = |reason: String| ToolError::PermissionDenied {
+            name: tool.clone(),
+            reason,
+        };
+        if tool == "research_contribute" {
+            return CURRENT.scope(key, handler).await;
+        }
+        let study = key
+            .change(|s| {
+                key.validate(s)?;
+                s.reserve(&id, &tool, &input)
+            })
+            .map_err(deny)?;
+        let result = if study.private {
+            CURRENT
+                .scope(
+                    key.clone(),
+                    super::egress::with_policy(study.approved_queries(), handler),
+                )
+                .await
+        } else {
+            handler.await
+        };
+        let valid = key.lease.validate().is_ok();
+        let updated = key.change(|s| {
+            s.finish_call(
+                key.generation,
+                &id,
+                &tool,
+                if valid {
+                    result.as_ref().ok().map(|o| &o.value)
+                } else {
+                    None
+                },
+            );
+            Ok(())
+        });
+        if !valid || updated.is_err() || updated.is_ok_and(|s| s.generation != key.generation) {
+            return Err(ToolError::OutputWithheld { name: tool });
+        }
+        result
+    }
 }
 
 #[cfg(test)]

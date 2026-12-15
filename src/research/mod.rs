@@ -7,7 +7,7 @@ pub(crate) mod egress;
 mod evidence;
 mod experiment;
 mod report;
-mod runtime;
+pub(crate) mod runtime;
 pub(crate) use runtime::{contribute, queue_query};
 mod state;
 mod store;

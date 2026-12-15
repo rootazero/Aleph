@@ -48,6 +48,7 @@ use crate::session::events::RunOutcome;
 mod plugin_projection_probe;
 
 struct PhaseState {
+    research: Option<crate::research::runtime::Run>,
     decision: Option<super::super::turn_mode::Decision>,
     retries: usize,
     next_scratchpad_completion: Arc<AtomicU64>,
@@ -57,6 +58,7 @@ impl Default for PhaseState {
     fn default() -> Self {
         Self {
             decision: None,
+            research: None,
             retries: 0,
             next_scratchpad_completion: Arc::new(AtomicU64::new(1)),
         }
@@ -1317,6 +1319,26 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         }
         let decision = state.decision.as_ref().expect("mode selected for the run");
         let session_mode = decision.mode;
+        if session_mode == SessionMode::Research && state.research.is_none() {
+            let meta = agent
+                .session_store()
+                .get_metadata(&request.session_key)
+                .await
+                .map_err(|e| ExecutionError::Failed(e.to_string()))?
+                .ok_or_else(|| ExecutionError::Failed("research session unavailable".into()))?;
+            let owner = crate::gateway::visibility::effective_owner(&meta);
+            state.research = Some(
+                crate::research::runtime::Run::begin(
+                    request,
+                    run_id,
+                    &effective_workspace,
+                    owner,
+                    cancel_token.clone(),
+                    meta.message_count > 1 || !super::super::turn_mode::is_human_turn(request),
+                )
+                .map_err(ExecutionError::Failed)?,
+            );
+        }
         let mut mode_core_tools = decision
             .presentation
             .effective_core_tools(&self.config.core_tools);
