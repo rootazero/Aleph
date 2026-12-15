@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import os
 import re
 import sqlite3
 import tempfile
@@ -269,7 +270,10 @@ class Script:
 @contextmanager
 def profile(output, model, *, memory, candidate):
     # Use the same IPC boot and provider as auto_mode_dual, with scripted tool_use frames.
-    with tempfile.TemporaryDirectory(prefix='aleph-workflow-') as directory:
+    # A provider's tool discovery must not install Rust in the temporary HOME.
+    from unittest.mock import patch
+    with patch.dict(os.environ, RUSTUP_AUTO_INSTALL='0'), \
+            tempfile.TemporaryDirectory(prefix='aleph-workflow-') as directory:
         root = Path(directory).resolve()
         home = root / 'home'
         home.mkdir(mode=0o700)
@@ -299,7 +303,7 @@ def profile(output, model, *, memory, candidate):
 
 @contextmanager
 def core(binary, output, model, *, memory=False):
-    # Preserve the comparison driver's two-template, network-off fixture.
+    # Start both comparison profiles with the Gateway disabled.
     with profile(output, model, memory=memory, candidate=False) as (home, port), \
             start_desktop(binary, home, output) as (rpc, _):
         yield home, port, rpc
@@ -472,10 +476,10 @@ def check_team_chat(state, team, items, prior):
     assert replies == [(MEMBER, TEAM_REPLY)], items
 
 
-async def team_chat(home, local, web, evidence):
+async def team_chat(home, web, evidence):
     with evidence.case('registered_team_member', 'web') as row:
         prior = snapshot(home)['tasks']
-        roster = (await local('agents.list', {}))['agents']
+        roster = (await web.result('agents.list', {}))['agents']
         assert MEMBER in {agent['id'] for agent in roster}, roster
         team = row['team'] = (await web.result('teams.create_from_roster', {
             'team_name': 'Workflow QA', 'leader_id': 'main', 'member_ids': [MEMBER],
@@ -485,7 +489,7 @@ async def team_chat(home, local, web, evidence):
         assert sent['run_id'] and sent['observed'] is False, sent
         async with asyncio.timeout(25):
             while True:
-                items = (await local('teams.chat.history', {'team_id': team}))['items']
+                items = (await web.result('teams.chat.history', {'team_id': team}))['items']
                 if any(m['kind'] == 'agent' for m in items):
                     break
                 await asyncio.sleep(.1)
@@ -614,16 +618,16 @@ async def candidate_cases(home, local, web, other, user, model, evidence, audit,
         row['revoked_devices'] = update['revoked_devices']
         prior.append(await wait_transition(home, prior, active, 'paused', row))
     with evidence.case('stale_receipt', 'web') as row:
-        definition = (await local('tools.invoke', invocation('describe', TEMPLATE)))['result']['definition']
+        definition = (await web.result('tools.invoke', invocation('describe', TEMPLATE)))['result']['definition']
         definition['steps'][0]['prompt'] += ' Revised.'
-        saved = await local('tools.invoke', {'tool_name': 'workflow', 'agent_id': 'main',
+        saved = await web.result('tools.invoke', {'tool_name': 'workflow', 'agent_id': 'main',
                                             'arguments': {'action': 'save', 'definition': definition}})
         assert saved['result']['action'] == 'save', saved
         row['reply'] = reply = await web.call('chat.send', command)
         assert reply['error']['code'] == -32602 and 'receipt' in reply['error']['message'], reply
         state = row['state'] = snapshot(home)
         assert len(state['tasks']) == len(prior) and all(t in state['tasks'] for t in prior), state
-    await team_chat(home, local, web, evidence)
+    await team_chat(home, web, evidence)
 
 
 async def exercise(home, port, rpc, model, evidence, baseline, audit):
@@ -651,8 +655,7 @@ async def exercise(home, port, rpc, model, evidence, baseline, audit):
 
     with evidence.case('ipc_before_enable', 'ipc') as row:
         disabled = assert_state(wait_state(rpc, 'disabled'), False, False, 'disabled')
-        described = rpc('tools.invoke', invocation('describe', LEGACY))['result']['definition']
-        assert described['name'] == LEGACY and described['steps'][0]['agent'] == 'main', described
+        rpc('sessions.list', {})
         row['state'] = snapshot(home)
         check_no_team(row['state'])
     with evidence.case('enable_gateway', 'ipc'):
@@ -663,6 +666,8 @@ async def exercise(home, port, rpc, model, evidence, baseline, audit):
             web, owner = await stack.enter_async_context(panel(port, ticket, audit, 'web'))
             ws = web.socket
             row['user'] = owner
+            described = (await web.result('tools.invoke', invocation('describe', LEGACY)))['result']['definition']
+            assert described['name'] == LEGACY and described['steps'][0]['agent'] == 'main', described
 
         with evidence.case('zero_team' if baseline else 'untrusted_rpc', 'web') as row:
             reply = await web.call('tools.invoke', invocation('run', TEMPLATE, input=INPUT))
@@ -704,10 +709,10 @@ async def exercise(home, port, rpc, model, evidence, baseline, audit):
                 stop.set()
                 await pump
         else:
-            with evidence.case('legacy_template', 'ipc') as row:
-                team = rpc('teams.create', {'name': 'Workflow QA', 'leader_id': 'main'})['team_id']
+            with evidence.case('legacy_template', 'web') as row:
+                team = (await web.result('teams.create', {'name': 'Workflow QA', 'leader_id': 'main'}))['team_id']
                 args = invocation('run', LEGACY, input=INPUT, team_id=team)
-                row['receipt'] = result = await local('tools.invoke', args)
+                row['receipt'] = result = await web.result('tools.invoke', args)
                 state = await settled(home, row)
                 check_launch(state, LEGACY, team, result['result']['run_id'], result['result']['task_ids'])
         with evidence.case('disable_gateway', 'ipc'):

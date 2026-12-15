@@ -503,7 +503,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             request.telecom_public.as_ref(),
         );
         journal.workspace_evidence = Some(crate::gateway::busy_queue::workspace_evidence(request));
-        if chat_cancellation.is_some() {
+        if chat_cancellation.is_some() || tool_id == "workflow" {
             journal.run_id = run_id.to_owned();
         }
         journal
