@@ -98,9 +98,10 @@ pub(super) async fn guarded_media(
     if let Some(tid) = topic.filter(|id| *id != 1) {
         form = form.text("message_thread_id", tid.to_string());
     }
-    let album = match files.len() {
-        1 => false,
-        2..=10 => true,
+    let album = match (field, files.len()) {
+        ("media", 2..=10) => true,
+        ("media", _) => return None,
+        (_, 1) => false,
         _ => return None,
     };
     let mut media = Vec::new();
@@ -132,15 +133,28 @@ pub(super) async fn guarded_media(
     }
     if !album {
         let result = receipt::<Message>(post.multipart(form)).await?;
-        return matches_route(&result, chat, topic).then_some(result.id.0.into());
+        let matches_kind = match field {
+            "photo" => result.photo().is_some_and(|sizes| !sizes.is_empty()),
+            "sticker" => result.sticker().is_some(),
+            "video_note" => result.video_note().is_some(),
+            "video" => result.video().is_some(),
+            "voice" => result.voice().is_some(),
+            "document" => result.document().is_some(),
+            _ => false,
+        };
+        return (matches_kind && matches_route(&result, chat, topic)).then_some(result.id.0.into());
     }
     let form = form.text("media", serde_json::to_string(&media).ok()?);
     let results = receipt::<Vec<Message>>(post.multipart(form)).await?;
     let group = results.first()?.media_group_id()?;
+    if group.0.is_empty() {
+        return None;
+    }
     let mut ids = std::collections::HashSet::new();
     if results.len() != files.len()
         || !results.iter().all(|result| {
             matches_route(result, chat, topic)
+                && result.photo().is_some_and(|sizes| !sizes.is_empty())
                 && result.media_group_id() == Some(group)
                 && ids.insert(result.id)
         })
