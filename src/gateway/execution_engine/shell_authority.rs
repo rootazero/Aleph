@@ -59,12 +59,15 @@ impl ChannelShellPolicy {
     }
 
     fn with_current<T>(&self, apply: impl FnOnce() -> Option<T>) -> Option<T> {
-        let _policy = self.pin()?;
+        let _policy = self.pin().ok()?;
         apply()
     }
 
-    fn pin(&self) -> Option<tokio::sync::RwLockReadGuard<'_, crate::Config>> {
-        let config = self.config.try_read().ok()?;
+    fn pin(&self) -> Result<tokio::sync::RwLockReadGuard<'_, crate::Config>, PanelRefusal> {
+        let config = self
+            .config
+            .try_read()
+            .map_err(|_| PanelRefusal::PolicyBusy)?;
         if config.policies.exec_tier != self.tier
             || config.policies.tool_permissions != self.permissions
             || self.panel.as_ref().is_some_and(|(key, expected, epoch)| {
@@ -72,9 +75,9 @@ impl ChannelShellPolicy {
                     || config.policies.panel_ingress.get(*key) != expected.as_ref()
             })
         {
-            return None;
+            return Err(PanelRefusal::Changed("policy"));
         }
-        Some(config)
+        Ok(config)
     }
 }
 
@@ -88,6 +91,7 @@ pub(crate) struct PanelShellSubmission {
 
 enum PanelRefusal {
     Busy,
+    PolicyBusy,
     Changed(&'static str),
 }
 
@@ -95,6 +99,7 @@ impl PanelRefusal {
     fn stage(self) -> &'static str {
         match self {
             Self::Busy => "account busy",
+            Self::PolicyBusy => "policy busy",
             Self::Changed(stage) => stage,
         }
     }
@@ -107,7 +112,7 @@ async fn check_panel_authority(
 ) -> Result<(), &'static str> {
     for delay in [1, 2, 4, 8] {
         match check() {
-            Err(PanelRefusal::Busy) => {
+            Err(PanelRefusal::Busy | PanelRefusal::PolicyBusy) => {
                 tokio::time::sleep(std::time::Duration::from_millis(delay)).await
             }
             result => return result.map_err(PanelRefusal::stage),
@@ -163,7 +168,7 @@ impl PanelShellSubmission {
             .session
             .try_pin_for_panel(self.origin.user_id())
             .ok_or(Changed("session or membership"))?;
-        let _policy = snapshot.policy.pin().ok_or(Changed("policy"))?;
+        let _policy = snapshot.policy.pin()?;
         let _agent = self
             .agents
             .try_shell_agent_guard(&self.agent)
@@ -973,7 +978,7 @@ mod tests {
         let result = check_panel_authority(|| {
             checks += 1;
             match checks {
-                1 => Err(PanelRefusal::Busy),
+                1 => Err(PanelRefusal::PolicyBusy),
                 2 => Err(PanelRefusal::Changed("policy")),
                 _ => Ok(()),
             }
@@ -1006,6 +1011,7 @@ mod tests {
         );
         {
             let mut current = config.try_write().unwrap();
+            assert!(matches!(expected.pin(), Err(PanelRefusal::PolicyBusy)));
             assert!(expected.with_current::<()>(|| panic!()).is_none());
             current.policies.exec_tier = ExecTier::Plan;
         }
