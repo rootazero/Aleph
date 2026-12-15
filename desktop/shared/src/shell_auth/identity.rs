@@ -9,6 +9,8 @@ mod release;
 mod unix;
 #[cfg(unix)]
 pub(crate) use platform::launch_peer_pid;
+#[cfg(all(test, target_os = "macos"))]
+pub(super) use unix::check_socket;
 #[cfg(target_os = "windows")]
 mod windows;
 
@@ -19,6 +21,10 @@ use macos as platform;
 #[cfg(target_os = "windows")]
 use windows as platform;
 
+#[cfg(all(target_os = "linux", feature = "local-shell-auth"))]
+pub(crate) use linux::{local_operator, temporary};
+#[cfg(all(target_os = "macos", feature = "local-shell-auth"))]
+pub use macos::keys::local::LocalKeyConsent;
 pub use release::VerifiedRelease;
 
 use super::enrollment::{EnrollmentChallenge, HostProof};
@@ -31,6 +37,7 @@ pub enum IdentityError {
     PlatformUnavailable,
     ReleaseUnverified,
     EndpointUnverified,
+    PeerClosed,
     ImageUnverified,
     InstallUntrusted,
     DesktopUnavailable,
@@ -279,10 +286,14 @@ impl InstallationKey<'_> {
     }
 
     /// Sign typed enrollment data through platform consent. The private caller keeps capture isolated.
-    pub fn sign_enrollment(
+    pub(super) fn sign_enrollment(
         &self,
         challenge: &EnrollmentChallenge,
+        deadline: std::time::Instant,
     ) -> Result<HostProof, IdentityError> {
+        if std::time::Instant::now() >= deadline {
+            return Err(IdentityError::Retired);
+        }
         self.peer.revalidate()?;
         let public = self.current_public_key()?;
         let message = self.peer.enrollment_message(challenge, &public)?;
@@ -293,7 +304,11 @@ impl InstallationKey<'_> {
             self.peer.endpoint.socket(),
             challenge,
         )?;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        let signature = self.key.sign(challenge, &message, deadline, || {
+            !self.peer.retired.is_cancelled() && self.peer.endpoint.connected()
+        })?;
+        #[cfg(target_os = "windows")]
         let signature = self.key.sign(&message)?;
         verify_enrollment_signature(&message, &public, &signature)?;
         if self.current_public_key()? != public {

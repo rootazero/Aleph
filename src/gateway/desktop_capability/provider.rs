@@ -51,6 +51,10 @@ pub struct ComputerUseStatus {
 /// only after verifying that no child remains. Unverified cleanup must return
 /// `ComputerUseError::Residual` and retain its owner until verification succeeds.
 pub trait ComputerUseDriver: Send + Sync {
+    #[cfg(target_os = "macos")]
+    fn automation_gate(&self) -> Option<Arc<tokio::sync::RwLock<()>>> {
+        None
+    }
     async fn start(
         &self,
         generation: u64,
@@ -81,6 +85,8 @@ struct State {
     startup_residual: bool,
     startup_pending: bool,
     cold_waiters: usize,
+    #[cfg(target_os = "macos")]
+    management: Option<CancellationToken>,
     draining: Vec<Active>,
 }
 pub struct ComputerUseProvider {
@@ -96,6 +102,21 @@ pub struct ComputerUseProvider {
 pub struct ComputerUseSessionHold {
     _pin: Arc<Pin>,
 }
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NativeAdmissionError {
+    Busy,
+    Stale,
+}
+
+impl<T> From<std::sync::TryLockError<T>> for NativeAdmissionError {
+    fn from(error: std::sync::TryLockError<T>) -> Self {
+        match error {
+            std::sync::TryLockError::WouldBlock => Self::Busy,
+            std::sync::TryLockError::Poisoned(_) => Self::Stale,
+        }
+    }
+}
+
 struct Pin {
     provider: Weak<ComputerUseProvider>,
     generation: u64,
@@ -106,15 +127,9 @@ impl GenerationPin for Pin {
         let Some(provider) = self.provider.upgrade() else {
             return false;
         };
-        let Ok(state) = provider.state.try_lock() else {
-            return false;
-        };
-        state.intent.enabled
-            && !state.startup_residual
-            && state.active.as_ref().is_some_and(|active| {
-                active.generation == self.generation && active.runtime.is_native_serving()
-            })
-            && release()
+        provider
+            .with_native_generation(self.generation, release)
+            .unwrap_or(false)
     }
 
     fn claim_submission(&self, commit: &mut dyn FnMut() -> bool) -> bool {
@@ -146,6 +161,46 @@ impl Drop for Pin {
                 }
             }
             provider.changed.notify_waiters();
+        }
+    }
+}
+#[cfg(target_os = "macos")]
+pub(super) struct ColdManagement {
+    provider: Arc<ComputerUseProvider>,
+    pub(super) generation: u64,
+    pub(super) retired: CancellationToken,
+    pub(super) automation: Arc<tokio::sync::RwLock<()>>,
+}
+#[cfg(target_os = "macos")]
+impl ColdManagement {
+    pub(super) fn claim(&self, commit: &mut dyn FnMut() -> bool) -> bool {
+        let Ok(s) = self.provider.state.try_lock() else {
+            return false;
+        };
+        s.next == self.generation && !self.retired.is_cancelled() && s.can_manage_cold() && commit()
+    }
+}
+#[cfg(target_os = "macos")]
+impl Drop for ColdManagement {
+    fn drop(&mut self) {
+        self.retired.cancel();
+    }
+}
+#[cfg(target_os = "macos")]
+impl State {
+    fn can_manage_cold(&self) -> bool {
+        self.intent.enabled
+            && self.active.is_none()
+            && !self.startup_pending
+            && !self.startup_residual
+            && self.residual.is_none()
+            && self.retired.is_empty()
+            && self.draining.is_empty()
+            && self.cold_waiters == 0
+    }
+    fn retire_management(&mut self) {
+        if let Some(retired) = self.management.take() {
+            retired.cancel();
         }
     }
 }
@@ -189,6 +244,8 @@ impl ComputerUseProvider {
                 startup_residual: false,
                 startup_pending: false,
                 cold_waiters: 0,
+                #[cfg(target_os = "macos")]
+                management: None,
                 draining: Vec::new(),
             }),
             transition: AsyncMutex::new(()),
@@ -282,6 +339,8 @@ impl ComputerUseProvider {
                     s.draining.push(active);
                 }
             }
+            #[cfg(target_os = "macos")]
+            s.retire_management();
             s.intent = intent;
             s.version += 1;
             self.changed.notify_one();
@@ -520,6 +579,48 @@ impl ComputerUseProvider {
         })
         .await
     }
+    #[cfg(target_os = "macos")]
+    pub(super) fn cold_management(self: &Arc<Self>) -> Option<ColdManagement> {
+        let automation = self.driver.automation_gate()?;
+        let _transition = self.transition.try_lock().ok()?;
+        let mut s = self.state.lock().unwrap();
+        if self.shell_host.is_some()
+            || !s.can_manage_cold()
+            || s.management
+                .as_ref()
+                .is_some_and(|token| !token.is_cancelled())
+        {
+            return None;
+        }
+        s.next = s.next.checked_add(1)?;
+        let retired = CancellationToken::new();
+        s.management = Some(retired.clone());
+        Some(ColdManagement {
+            provider: Arc::clone(self),
+            automation,
+            generation: s.next,
+            retired,
+        })
+    }
+
+    pub(super) fn with_native_generation<T>(
+        &self,
+        generation: u64,
+        publish: impl FnOnce() -> T,
+    ) -> Result<T, NativeAdmissionError> {
+        let state = self.state.try_lock()?;
+        if state.intent.enabled
+            && !state.startup_residual
+            && state.active.as_ref().is_some_and(|active| {
+                active.generation == generation && active.runtime.is_native_serving()
+            })
+        {
+            Ok(publish())
+        } else {
+            Err(NativeAdmissionError::Stale)
+        }
+    }
+
     pub(super) fn native_retirement(&self, generation: u64) -> Option<CancellationToken> {
         let state = self.state.lock().unwrap();
         state
@@ -596,7 +697,10 @@ impl ComputerUseAdmission for ComputerUseProvider {
         deadline: Instant,
     ) -> Result<ComputerUseCall, ComputerUseError> {
         {
-            self.state.lock().unwrap().cold_waiters += 1;
+            let mut state = self.state.lock().unwrap();
+            #[cfg(target_os = "macos")]
+            state.retire_management();
+            state.cold_waiters += 1;
         }
         let _interest = ColdInterest(self.clone());
         let work = async {
