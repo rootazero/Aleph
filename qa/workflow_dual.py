@@ -23,6 +23,7 @@ TEMPLATE = 'qa-probe'
 LEGACY = 'qa-legacy'
 INPUT = 'qa-input'
 COMMAND = f'/workflow run {TEMPLATE} {INPUT}'
+REQUEST = f'Run the workflow template {TEMPLATE} now with input {INPUT}.'
 DENIALS = {'ordinary_parallel': 'Send three subagents in parallel to compare these samples.',
            'negated': 'Explain Workflow without running it.'}
 
@@ -56,8 +57,18 @@ class Script:
 
     @staticmethod
     def reply(body):
-        if 'Classify ONLY this current user message.' in json.dumps(body.get('system', '')):
+        system = json.dumps(body.get('system', ''))
+        if 'Classify ONLY this current user message.' in system:
+            messages = body.get('messages', [])
+            if len(messages) == 1 and messages[0]['role'] == 'user':
+                content = messages[0]['content']
+                if isinstance(content, list) and len(content) == 1:
+                    content = content[0].get('text')
+                if content == REQUEST:
+                    return json.dumps(dict(decision='launch', template=TEMPLATE, input=INPUT, args={}))
             return json.dumps({'decision': 'deny'})
+        if 'Compare the original request to the proposed workflow.' in system:
+            return json.dumps({'fit': 'match'})
         return 'QA workflow OK'
 
     def tool_turn(self, messages, tools):
@@ -77,7 +88,7 @@ class Script:
                         key = block['tool_use_id']
                         if key in self.sent and key.startswith('run_'):
                             self.results[key[4:]] = block
-            for event, text in {**DENIALS, 'zero_team': COMMAND}.items():
+            for event, text in {**DENIALS, 'zero_team': COMMAND, 'explicit': REQUEST}.items():
                 if not any(text in prompt for prompt in prompts):
                     continue
                 key = 'run_' + event
@@ -179,10 +190,13 @@ def invocation(action, name, **params):
             'arguments': {'action': action, 'name': name, **params}}
 
 
-async def settled(home, row):
+async def settled(home, row, *, prior=None):
     async with asyncio.timeout(30):
         while True:
             row['state'] = state = snapshot(home)
+            if prior is not None:
+                assert prior in state['tasks'], state
+                state = {**state, 'tasks': [task for task in state['tasks'] if task != prior]}
             if state['tasks']:
                 assert len(state['tasks']) == 1, state
                 status = state['tasks'][0]['status']
@@ -275,6 +289,15 @@ async def exercise(home, port, rpc, model, evidence, baseline):
                 check_receipt(original, latest, None)
                 foreign = await local('chat.history', {'session_key': ipc.result()})
                 assert original['run_id'] not in json.dumps(foreign['messages'])
+            with evidence.case('explicit_request', 'ipc') as row:
+                row['session'] = await send_turn(local, REQUEST, mode='work', baseline=False)
+                assert row['session'] != row_session
+                state = await settled(home, row, prior=original)
+                task, = state['tasks']
+                assert task['run_id'] != original['run_id']
+                check_launch(state, TEMPLATE, None, task['run_id'], [task['id']])
+                row['tool_result'] = model.results['explicit']
+                check_receipt(task, [], row['tool_result'])
         else:
             with evidence.case('legacy_template', 'ipc') as row:
                 team = rpc('teams.create', {'name': 'Workflow QA', 'leader_id': 'main'})['team_id']

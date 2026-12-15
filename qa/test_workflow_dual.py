@@ -76,6 +76,15 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(check_denial({'is_error': True, 'content':
                          'Current user did not request workflow execution.'}, baseline=False), 'denied')
 
+    def test_only_explicit_request_gets_a_positive_classifier_reply(self):
+        from workflow_dual import REQUEST
+        system = 'Classify ONLY this current user message.'
+        answer = json.loads(Script.reply({'system': system, 'messages': [message(REQUEST)]}))
+        self.assertEqual(answer, dict(decision='launch', template=TEMPLATE, input=INPUT, args={}))
+        other = Script.reply({'system': system, 'messages': [message('Do not ' + REQUEST)]})
+        self.assertEqual(json.loads(other), {'decision': 'deny'})
+        self.assertEqual(Script().tool_turn([message(REQUEST)], {'workflow'})[0], 'run_explicit')
+
     def test_missing_team_is_not_authorization(self):
         error = {'is_error': True, 'content': 'missing field `team_id`'}
         self.assertEqual(check_denial(error, baseline=True), 'missing_team')
