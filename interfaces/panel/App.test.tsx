@@ -12206,6 +12206,28 @@ test("Research pauses on the first question edit and waits for settlement before
   ]);
 });
 
+test("Research retries a conflicted draft pause on the same active run", async () => {
+  const running = { ...researchSnapshot(), state: "running", decisions: [] };
+  let revision = "1";
+  const app = await openChat(researchGateway("research", {
+    "research.get": () => ({ ...running, revision }),
+    "research.update": () => {
+      if (revision === "1") {
+        revision = "2";
+        throw new Error("revision conflict: 2");
+      }
+      return { ...running, revision: "3", state: "paused" };
+    },
+  }));
+  await app.waitFor("Which is faster?");
+  await app.type("label:New question", "Keep this draft");
+  await app.waitFor("Revision 3");
+  const updates = rpcParams(app, "research.update");
+  expect(updates.map(p => p.expected_revision)).toEqual(["1", "2"]);
+  expect(updates.map(p => p.action)).toEqual([{ kind: "pause" }, { kind: "pause" }]);
+  expect(app.shows("Keep this draft")).toBe(true);
+});
+
 test("Research pauses with the refreshed revision when typing overlaps a notification", async () => {
   const running = { ...researchSnapshot(), state: "running", decisions: [] };
   const held = deferredReply<void>();
@@ -12285,8 +12307,10 @@ for (const field of ["Local only", "Allowed domains", "Source location", "New qu
     }
     if (field === "Local only") await app.press(field);
     else await app.type(`label:${field}`, "a");
-    expect(rpcParams(app, "research.update").map(p => p.action)).toEqual([{ kind: "pause" }]);
     await app.waitFor("Revision 2");
+    const updates = rpcParams(app, "research.update");
+    expect(updates.map(p => p.action)).toEqual([{ kind: "pause" }, { kind: "pause" }]);
+    expect(updates.map(p => p.expected_revision)).toEqual(["1", "2"]);
     expect(app.enabled(field === "New question" ? "Add question" : field === "Source location" ? "Add source" : "Save source scope")).toBe(false);
   });
 }
