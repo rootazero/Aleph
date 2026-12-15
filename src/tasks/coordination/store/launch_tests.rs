@@ -60,6 +60,32 @@ async fn launch_concurrent_replay() {
         .await
         .unwrap();
     assert_eq!(tasks.len(), 4);
+    assert_eq!(
+        store
+            .launch_history("root", "principal", "scope")
+            .await
+            .unwrap()
+            .len(),
+        4
+    );
+    assert!(store
+        .launch_history("root", "intruder", "scope")
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(store
+        .observe_launch("other", &right.run_id)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        store
+            .observe_launch("root", &right.run_id)
+            .await
+            .unwrap()
+            .len(),
+        4
+    );
     assert!(store
         .launch_tasks("other", "principal", "scope", &right.run_id)
         .await

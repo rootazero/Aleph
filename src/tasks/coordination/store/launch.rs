@@ -10,7 +10,7 @@ use crate::tasks::coordination::{stamp_task_author, task_execution_mode, CoordTa
 use crate::workflow::compile::{
     WORKFLOW_DEFINITION_REVISION_KEY, WORKFLOW_RUN_ID_KEY, WORKFLOW_STEP_KEY,
 };
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -23,7 +23,7 @@ pub struct MaterializedWorkflow {
 
 pub struct CompiledLaunch {
     pub(crate) run_id: String,
-    root: String,
+    pub(crate) root: String,
     principal: String,
     scope: String,
     message_id: String,
@@ -170,19 +170,30 @@ pub(super) async fn commit(
     })
 }
 
-pub(super) async fn tasks(
+pub(super) async fn rows(
     store: &SqliteCoordTaskStore,
     root: &str,
-    principal: &str,
-    scope: &str,
-    run: &str,
+    actor: Option<(&str, &str)>,
+    run: Option<&str>,
 ) -> Result<Vec<CoordTask>> {
     let mut conn = store.conn.lock().await;
     let tx = conn.transaction().map_err(db_err)?;
-    let ids:Option<String>=tx.query_row("SELECT task_ids FROM coord_workflow_runs WHERE run_id=?1 AND root=?2 AND principal=?3 AND scope=?4",params![run,root,principal,scope],|r|r.get(0)).optional().map_err(db_err)?;
-    let Some(ids) = ids else {
-        return Ok(Vec::new());
+    let (sql, args): (&str,Vec<&str>)=match (actor,run) {
+        (Some((principal,scope)),Some(id))=>("SELECT task_ids FROM coord_workflow_runs WHERE root=? AND principal=? AND scope=? AND run_id=?",vec![root,principal,scope,id]),
+        (Some((principal,scope)),None)=>("SELECT task_ids FROM coord_workflow_runs WHERE root=? AND principal=? AND scope=? ORDER BY rowid",vec![root,principal,scope]),
+        (None,Some(id))=>("SELECT task_ids FROM coord_workflow_runs WHERE root=? AND run_id=?",vec![root,id]),
+        (None,None)=>return Err(AlephError::invalid_input("A workflow subscription must identify its run")),
     };
-    let ids: Vec<String> = serde_json::from_str(&ids).map_err(db_err)?;
-    load_all(&tx, &ids)
+    let mut stmt = tx.prepare_cached(sql).map_err(db_err)?;
+    let mut tasks = Vec::new();
+    for row in stmt
+        .query_map(rusqlite::params_from_iter(args), |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(db_err)?
+    {
+        let ids: Vec<String> = serde_json::from_str(&row.map_err(db_err)?).map_err(db_err)?;
+        tasks.extend(load_all(&tx, &ids)?);
+    }
+    Ok(tasks)
 }
