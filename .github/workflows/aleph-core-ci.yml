@@ -316,6 +316,11 @@ jobs:
           require_shell_tests "$RUNNER_TEMP/core.log" \
             extension::manifest::inputs::tests::rejects_different_bytes_when_path_metadata_matches \
             secrets::ssh_config::unix::tests::pinned_files_reject_different_bytes_when_metadata_matches \
+            gateway::interfaces::wechat::delivery_tests::guarded_send_stops_after_unreadable_receipt \
+            gateway::interfaces::wechat::delivery_tests::guarded_send_never_reposts_a_redirect_or_trusts_its_body \
+            gateway::interfaces::wechat::delivery_tests::ordinary_send_retries_after_unreadable_receipt \
+            gateway::interfaces::wechat::delivery_tests::guarded_send_continues_after_successful_receipt \
+            gateway::interfaces::wechat::delivery_tests::guarded_send_stops_after_source_revoked_during_http_receipt \
             gateway::interfaces::telegram::delivery::tests::shell_delivery_stops_on_partial_text_or_attachment_failure \
             gateway::interfaces::feishu::bound::tests::staged_image_waits_for_the_filesystem_before_publication \
             gateway::interfaces::feishu::bound::tests::feishu_adapter_stages_media_and_maps_rate_limit_and_stream_settlement \

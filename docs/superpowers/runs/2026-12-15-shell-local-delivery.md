@@ -12,6 +12,12 @@ Core polls the adapter future under `LiveDelivery` for bound sends. The IRC, XMP
 
 For a guarded WeChat send, an HTTP error now returns `DeliveryIndeterminate` and stops retries and subsequent chunks. This covers transport, status and decoding failures and conservatively treats errors that precede submission as potentially committed. Ordinary sends keep the configured retry count. Decoded provider refusals and session expirations use the existing handling.
 
+## 307 重定向复验 / HTTP 307 follow-up
+
+在应用层修复后，带有成功响应正文的 HTTP 307 仍使客户端写入 `first, first, second`。受控请求现在使用独立的惰性客户端，禁用重定向及内部重试，并要求 2xx。实测只收到一次 `first`，返回结果不确定。独立构建 67 项通过。下方四例数据属于前一阶段。当前版本在原基线上还会触发重定向失败。
+
+After the application retry fix, a 307 with a success body still produced three POSTs. The guarded client disables redirects and transport retries and requires 2xx. The listener now receives only the first POST and the outcome is indeterminate. All 67 standalone tests passed. The four-case results below predate this change. Replaying the original baseline now also fails the redirect case.
+
 ## 本机证据 / Loopback evidence
 
 测试使用 `127.0.0.1` 上的真实 HTTP 监听器。服务完整解码每个 `sendmessage` 请求后记录正文，首个请求按用例收到损坏或有效的回执。撤权用例在服务收到首个正文后、返回有效回执前撤销测试来源。
@@ -130,11 +136,11 @@ python3 target/wechat-delivery-check/prepare.py --baseline
 NO_PROXY=127.0.0.1 CARGO_BUILD_JOBS=2 \
   CARGO_TARGET_DIR="$PWD/target/wechat-delivery-check/build" \
   cargo test --offline --manifest-path target/wechat-delivery-check/Cargo.toml wechat::delivery_tests
-# Expected exit 101. The guarded malformed-receipt case sees three POSTs.
+# Expected exit 101. The malformed and redirect cases each see three POSTs.
 
 python3 target/wechat-delivery-check/prepare.py
 NO_PROXY=127.0.0.1 CARGO_BUILD_JOBS=2 \
   CARGO_TARGET_DIR="$PWD/target/wechat-delivery-check/build" \
   cargo test --offline --manifest-path target/wechat-delivery-check/Cargo.toml
-# Expected exit 0 with 66 passing tests.
+# Expected exit 0 with 67 passing tests after the redirect follow-up.
 ```

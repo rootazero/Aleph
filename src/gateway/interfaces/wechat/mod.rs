@@ -226,7 +226,10 @@ impl Channel for WeChatChannel {
                     match runtime.send_message(&token, payload).await {
                         Ok(()) => break,
                         // A transport or response error can follow a committed POST.
-                        Err(api::WeChatApiError::Http(_)) if guarded => {
+                        Err(
+                            api::WeChatApiError::Http(_)
+                            | api::WeChatApiError::DeliveryIndeterminate,
+                        ) if guarded => {
                             return Err(ChannelError::DeliveryIndeterminate);
                         }
                         Err(e) if attempt < chunk_retries => {

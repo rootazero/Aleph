@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use axum::{http::StatusCode, routing::post, Json, Router};
+use axum::{http::StatusCode, response::IntoResponse, routing::post, Json, Router};
 use serde_json::Value;
 
 use crate::event::global_bus::{DeliveryGuard, LiveDelivery};
@@ -24,6 +24,7 @@ impl DeliveryGuard for Source {
 enum FirstReceipt {
     Success,
     Unreadable,
+    Redirect,
     RevokedBeforeReply,
 }
 
@@ -48,13 +49,21 @@ async fn send_to_loopback(
             if writes.len() == 1 {
                 match first_receipt {
                     FirstReceipt::Success => {}
-                    FirstReceipt::Unreadable => return (StatusCode::OK, "{"),
+                    FirstReceipt::Unreadable => return (StatusCode::OK, "{").into_response(),
+                    FirstReceipt::Redirect => {
+                        return (
+                            StatusCode::TEMPORARY_REDIRECT,
+                            [("location", format!("/{}", types::EP_SEND_MESSAGE))],
+                            r#"{"ret":0}"#,
+                        )
+                            .into_response()
+                    }
                     FirstReceipt::RevokedBeforeReply => {
                         server_source.allowed.store(false, Ordering::Release);
                     }
                 }
             }
-            (StatusCode::OK, r#"{"ret":0}"#)
+            (StatusCode::OK, r#"{"ret":0}"#).into_response()
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -91,6 +100,16 @@ async fn send_to_loopback(
 #[tokio::test]
 async fn guarded_send_stops_after_unreadable_receipt() {
     let (result, writes) = send_to_loopback(true, FirstReceipt::Unreadable).await;
+    assert_eq!(writes, ["first"]);
+    assert!(matches!(
+        result,
+        Some(Err(ChannelError::DeliveryIndeterminate))
+    ));
+}
+
+#[tokio::test]
+async fn guarded_send_never_reposts_a_redirect_or_trusts_its_body() {
+    let (result, writes) = send_to_loopback(true, FirstReceipt::Redirect).await;
     assert_eq!(writes, ["first"]);
     assert!(matches!(
         result,
