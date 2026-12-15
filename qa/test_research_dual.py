@@ -12,6 +12,15 @@ class TwoWriters(unittest.TestCase):
         self.success = {'result': dict(self.changed, questions=[{'id': 'q', 'text': 'ipc'}])}
         self.conflict = {'error': 'revision conflict: 8'}
 
+    def test_nested_topic_event_has_no_private_fields(self):
+        changes = dual.Changes()
+        event = {'method': 'event', 'params': {'topic': 'research.changed', 'data': self.changed}}
+        changes.observe(event)
+        self.assertEqual(changes.events, [self.changed])
+        event['params']['data'] = dict(self.changed, excerpt='private')
+        with self.assertRaises(AssertionError):
+            changes.observe(event)
+
     def test_one_commit_for_two_writers(self):
         accepted, conflicts, notifications = dual.one_commit(
             [self.success, self.conflict], [self.changed], self.changed)
@@ -112,7 +121,7 @@ class RaceReplay(unittest.IsolatedAsyncioTestCase):
         def web_write(method, params):
             for channel in (ipc, remote):
                 if not channel.events:
-                    channel.observe({'method': 'research.changed', 'params': changed})
+                    channel.observe({'method': 'event', 'params': {'topic': 'research.changed', 'data': changed}})
             return dict(web_replies.pop(0), id=web.call.await_count)
 
         ipc_replies, web_replies = [ok, ok, reused], [stale, stale]
