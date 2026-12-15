@@ -83,10 +83,18 @@ impl EnrollmentLifetime {
 
 struct SelectedOperator {
     lifetime: Arc<EnrollmentLifetime>,
-    issuer: Arc<dyn aleph_desktop::platform::ShellAuthCapability>,
-    session: aleph_desktop::shell_auth::OperatorSession,
-    requester: String,
-    enrollment_target: Option<aleph_desktop::shell_auth::NativeRequest>,
+    authority: SelectionAuthority,
+}
+
+enum SelectionAuthority {
+    Catalog {
+        issuer: Arc<dyn aleph_desktop::platform::ShellAuthCapability>,
+        session: aleph_desktop::shell_auth::OperatorSession,
+        requester: String,
+        enrollment_target: Option<aleph_desktop::shell_auth::NativeRequest>,
+    },
+    #[cfg(target_os = "macos")]
+    ExistingInstallation([u8; 32]),
 }
 
 enum PeerSource {
@@ -179,16 +187,22 @@ impl EnrollmentLink {
                 PeerSource::Live {
                     selected: Some(selected),
                     ..
-                } => match &selected.enrollment_target {
-                    Some(operation) => selected.issuer.try_with_operator(
-                        &selected.session,
-                        &selected.requester,
-                        operation,
-                        effect,
-                    ),
-                    None => selected
-                        .issuer
-                        .try_with_management_session(&selected.session, effect),
+                } => match &selected.authority {
+                    SelectionAuthority::Catalog {
+                        issuer,
+                        session,
+                        requester,
+                        enrollment_target,
+                    } => match enrollment_target {
+                        Some(operation) => {
+                            issuer.try_with_operator(session, requester, operation, effect)
+                        }
+                        None => issuer.try_with_management_session(session, effect),
+                    },
+                    // The private peer was just revalidated. Only management of the
+                    // original key may use this path, even when a catalog returns.
+                    #[cfg(target_os = "macos")]
+                    SelectionAuthority::ExistingInstallation(_) => effect(),
                 },
                 _ => effect(),
             }
@@ -305,6 +319,20 @@ impl LocalEnrollmentSession {
             #[cfg(test)]
             PeerSource::Fixture(_) => return Err(BindingError::Unauthorized),
         };
+        #[cfg(target_os = "macos")]
+        if let PeerSource::Live {
+            selected: Some(selected),
+            ..
+        } = &self.link.source
+        {
+            if let SelectionAuthority::ExistingInstallation(expected) = &selected.authority {
+                if operation == BindingAction::Enroll
+                    || digest::digest(&digest::SHA256, &public_key).as_ref() != expected
+                {
+                    return Err(BindingError::Unauthorized);
+                }
+            }
+        }
         let exact_generation = generation.call.generation();
         let peer = VerifiedPeer {
             public_key,

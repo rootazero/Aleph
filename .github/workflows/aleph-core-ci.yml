@@ -355,6 +355,7 @@ jobs:
           require_shell_tests "$RUNNER_TEMP/desktop-shell.log" \
             shell_auth::enrollment::wire::tests::enrollment_wire_requires_device_admission_before_key_access \
             shell_auth::enrollment::wire::tests::macos_enrollment_keeps_isolation_after_core_cancels_until_host_returns \
+            shell_auth::enrollment::wire::tests::management_connection_rejects_enrollment_hidden_in_alternatives \
             platform::enrollment_tests::enrollment_keeps_automation_blocked_until_the_platform_closes \
             shell_auth::enrollment::wire::tests::enrollment_delivers_every_choice_across_bounded_frames \
             shell_auth::enrollment::wire::tests::enrollment_rejects_an_oversized_menu_before_reading_any_choices \

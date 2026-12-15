@@ -26,6 +26,8 @@ const DEVICE_ADMITTED: u8 = 2;
 const WIRE_VERSION: u8 = 5;
 const MAX_OFFER: usize = MAX_JSON * super::MAX_ENROLLMENT_CHOICES;
 const LOCAL_READY: [u8; 2] = [WIRE_VERSION, 3];
+#[cfg(target_os = "macos")]
+const MANAGEMENT_READY: [u8; 2] = [WIRE_VERSION, 4];
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -159,6 +161,15 @@ impl EnrollmentChannel {
     ) -> Result<(), IdentityError> {
         self.peer.enrollment_lifetime()?;
         self.wire.protect(surface)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn signal_management_ready(
+        &self,
+        retired: &impl Fn() -> bool,
+    ) -> Result<(), IdentityError> {
+        self.peer.revalidate()?;
+        self.wire.send(&MANAGEMENT_READY, retired)
     }
 
     pub fn signal_local_ready(&self, retired: &impl Fn() -> bool) -> Result<(), IdentityError> {
@@ -331,11 +342,17 @@ impl HostEnrollment {
 
     pub fn wait_for_local_menu(self) -> Result<ReadyHostEnrollment, IdentityError> {
         let mut ready = [0; 2];
-        if self.0.wire.receive(&mut ready, &|| false)? != ready.len() || ready != LOCAL_READY {
+        if self.0.wire.receive(&mut ready, &|| false)? != ready.len() {
             return Err(IdentityError::InvalidProof);
         }
+        let mode = match ready {
+            LOCAL_READY => MenuMode::Catalog,
+            #[cfg(target_os = "macos")]
+            MANAGEMENT_READY => MenuMode::Management,
+            _ => return Err(IdentityError::InvalidProof),
+        };
         self.0.peer.revalidate()?;
-        Ok(ReadyHostEnrollment(self))
+        Ok(ReadyHostEnrollment(self, mode))
     }
 
     pub fn lifetime(&self) -> (CancellationToken, Instant) {
@@ -399,7 +416,13 @@ impl HostEnrollmentMenu {
 }
 
 /// Only a verified Core ready frame permits sending a local device credential.
-pub struct ReadyHostEnrollment(HostEnrollment);
+pub struct ReadyHostEnrollment(HostEnrollment, MenuMode);
+
+enum MenuMode {
+    Catalog,
+    #[cfg(target_os = "macos")]
+    Management,
+}
 
 impl ReadyHostEnrollment {
     pub fn local_menu(self, credential: &str) -> Result<HostEnrollmentMenu, IdentityError> {
@@ -409,7 +432,19 @@ impl ReadyHostEnrollment {
         }
         channel.peer.revalidate()?;
         channel.wire.send(credential.as_bytes(), &|| false)?;
-        let offer = channel.wire.receive_offer(channel.peer.connection())?;
+        let offer = match self.1 {
+            MenuMode::Catalog => channel.wire.receive_offer(channel.peer.connection())?,
+            #[cfg(target_os = "macos")]
+            MenuMode::Management => {
+                let public = channel
+                    .wire
+                    .open_admitted_key(super::BindingAction::Inspect, |_| {
+                        channel.peer.installation_key(false)?.public_key()
+                    })?;
+                channel.wire.send(&public, &|| false)?;
+                channel.wire.management_offer(channel.peer.connection())?
+            }
+        };
         channel.peer.revalidate()?;
         Ok(HostEnrollmentMenu {
             host: self.0,
@@ -497,6 +532,18 @@ impl Wire {
             self.send(part, retired)?;
         }
         Ok(())
+    }
+
+    #[cfg(any(test, target_os = "macos"))]
+    fn management_offer(&self, connection: &str) -> Result<EnrollmentOffer, IdentityError> {
+        let offer = self.receive_offer(connection)?;
+        if offer
+            .choices()
+            .any(|intent| intent.operation == super::BindingAction::Enroll)
+        {
+            return Err(IdentityError::InvalidProof);
+        }
+        Ok(offer)
     }
 
     fn receive_offer(&self, connection: &str) -> Result<EnrollmentOffer, IdentityError> {
@@ -798,6 +845,24 @@ mod tests {
             wire.receive_offer("link-1"),
             Err(IdentityError::InvalidProof)
         ));
+    }
+
+    #[test]
+    fn management_connection_rejects_enrollment_hidden_in_alternatives() {
+        let mut inspect = enrollment_intent("alice");
+        inspect.operation = super::super::BindingAction::Inspect;
+        for (other, valid) in [(None, true), (Some(enrollment_intent("bob")), false)] {
+            let (host, mut core) = pair(Instant::now() + Duration::from_secs(1));
+            let offer = EnrollmentOffer {
+                version: WIRE_VERSION,
+                connection: "link-1".into(),
+                generation: NonZeroU64::new(4).unwrap(),
+                intent: inspect.clone(),
+                alternatives: other.into_iter().collect(),
+            };
+            send_raw_offer(&mut core, &serde_json::to_vec(&offer).unwrap());
+            assert_eq!(host.management_offer("link-1").is_ok(), valid);
+        }
     }
 
     #[test]

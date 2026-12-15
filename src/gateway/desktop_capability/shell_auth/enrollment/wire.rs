@@ -53,7 +53,7 @@ fn unique_session<'a>(
 
 fn choices(
     session: &LocalEnrollmentSession,
-    issuer: &dyn ShellAuthCapability,
+    issuer: Option<&dyn ShellAuthCapability>,
     operator: &OperatorSession,
     account: &str,
 ) -> Result<Vec<Choice>, BindingError> {
@@ -90,6 +90,12 @@ fn choices(
             }
         }
     }
+    let Some(issuer) = issuer else {
+        session
+            .store
+            .check_enrollment_device(&session.device, &session.operator)?;
+        return Ok(choices);
+    };
     let management = choices.len();
     'users: for user in session
         .store
@@ -161,14 +167,17 @@ fn run(
     let generation = EnrollmentGeneration::acquire(&provider)?;
     let revision_retired = generation.retired.clone();
     let is_retired = || revision_retired.is_cancelled();
-    let issuer = provider
-        .shell_host
-        .as_ref()
-        .ok_or(BindingError::Unauthorized)?;
+    let issuer = provider.shell_host.as_ref();
     let exact_generation = generation.call.generation();
-    channel
-        .signal_local_ready(&is_retired)
-        .map_err(transport_error)?;
+    match issuer {
+        Some(_) => channel.signal_local_ready(&is_retired),
+        #[cfg(target_os = "macos")]
+        None if store.has_local_bindings(channel.peer().account(), None)? => {
+            channel.signal_management_ready(&is_retired)
+        }
+        None => return Err(BindingError::Unauthorized),
+    }
+    .map_err(transport_error)?;
     let mut session = {
         let mut credential = Zeroizing::new([0; MAX_CREDENTIAL]);
         let credential = channel
@@ -177,19 +186,49 @@ fn run(
         admit_verified_enrollment(store, Arc::clone(channel.peer()), generation, credential)?
     };
     let runtime = tokio::runtime::Handle::current();
-    let sessions = runtime.block_on(async {
-        tokio::select! {
-            biased;
-            _ = session.link.cancelled() => Err(BindingError::Stale),
-            _ = tokio::time::sleep_until(deadline.into()) => Err(BindingError::Stale),
-            result = issuer.verified_sessions() => result.map_err(|_| BindingError::Unauthorized),
+    let operator = match issuer {
+        Some(issuer) => {
+            let sessions = runtime.block_on(async {
+                tokio::select! {
+                    biased;
+                    _ = session.link.cancelled() => Err(BindingError::Stale),
+                    _ = tokio::time::sleep_until(deadline.into()) => Err(BindingError::Stale),
+                    result = issuer.verified_sessions() => result.map_err(|_| BindingError::Unauthorized),
+                }
+            })?;
+            unique_session(&sessions, channel.peer().session(), &session.operator)?.clone()
         }
-    })?;
-    let operator = unique_session(&sessions, channel.peer().session(), &session.operator)?;
+        #[cfg(target_os = "macos")]
+        None => {
+            if !session
+                .store
+                .has_local_bindings(channel.peer().account(), Some(&session.operator))?
+            {
+                return Err(BindingError::Unauthorized);
+            }
+            channel.admit_device(&is_retired).map_err(transport_error)?;
+            let public = channel.receive_key(&is_retired).map_err(transport_error)?;
+            channel.peer().revalidate().map_err(transport_error)?;
+            let installation = ring::digest::digest(&ring::digest::SHA256, &public);
+            let binding =
+                aleph_desktop::shell_auth::HostBinding::new("localhost", &session.operator)
+                    .and_then(|b| {
+                        b.with_identity(
+                            installation.as_ref().try_into().expect("SHA-256"),
+                            channel.peer().account(),
+                        )
+                    })
+                    .ok_or(BindingError::Unauthorized)?;
+            OperatorSession::new(binding, channel.peer().session())
+                .ok_or(BindingError::Unauthorized)?
+        }
+        #[cfg(not(target_os = "macos"))]
+        None => return Err(BindingError::Unauthorized),
+    };
     let offered = choices(
         &session,
-        issuer.as_ref(),
-        operator,
+        provider.shell_host.as_deref(),
+        &operator,
         channel.peer().account(),
     )?;
     let mut intents = offered.iter().map(|choice| choice.intent.clone());
@@ -221,10 +260,25 @@ fn run(
         super::PeerSource::Live { selected, .. } => {
             *selected = Some(Box::new(super::SelectedOperator {
                 lifetime,
-                issuer: Arc::clone(issuer),
-                session: operator.clone(),
-                requester: requester.clone(),
-                enrollment_target: choice.target.as_ref().map(|t| t.operation.clone()),
+                authority: match issuer {
+                    Some(issuer) => super::SelectionAuthority::Catalog {
+                        issuer: Arc::clone(issuer),
+                        session: operator.clone(),
+                        requester: requester.clone(),
+                        enrollment_target: choice.target.as_ref().map(|t| t.operation.clone()),
+                    },
+                    #[cfg(target_os = "macos")]
+                    None if action != BindingAction::Enroll => {
+                        super::SelectionAuthority::ExistingInstallation(
+                            operator
+                                .binding()
+                                .identity()
+                                .ok_or(BindingError::Unauthorized)?
+                                .0,
+                        )
+                    }
+                    None => return Err(BindingError::Unauthorized),
+                },
             }));
         }
         #[cfg(test)]
@@ -236,6 +290,9 @@ fn run(
         }
         let Some(target) = &choice.target else {
             return true;
+        };
+        let Some(issuer) = issuer else {
+            return false;
         };
         let mut candidates = issuer
             .targets(&requester)
@@ -266,9 +323,11 @@ fn run(
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
-                    issuer
-                        .protect_enrollment(operator, channel.peer().connection(), surface)
-                        .is_ok()
+                    issuer.is_some_and(|issuer| {
+                        issuer
+                            .protect_enrollment(&operator, channel.peer().connection(), surface)
+                            .is_ok()
+                    })
                 }
             })
         })
