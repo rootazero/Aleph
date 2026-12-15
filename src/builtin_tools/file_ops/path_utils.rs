@@ -390,6 +390,14 @@ fn parse_deny_read_globs(toml_text: &str) -> Vec<String> {
     globs
 }
 
+fn denied_home_dir() -> Option<PathBuf> {
+    #[cfg(all(test, windows))]
+    if let Ok(home) = tests::DENIED_HOME.try_with(Clone::clone) {
+        return Some(home);
+    }
+    dirs::home_dir()
+}
+
 /// Expand a **template** denylist entry's leading `~` (home) and Windows
 /// environment tokens (`%APPDATA%` / `%LOCALAPPDATA%` / `%USERPROFILE%`) to
 /// concrete paths so the prefix comparison below sees the same shape a
@@ -403,7 +411,7 @@ fn expand_denied_entry(denied: &str) -> String {
     // other targets the binding is written once.
     #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut out = if denied.starts_with('~') {
-        if let Some(home) = dirs::home_dir() {
+        if let Some(home) = denied_home_dir() {
             home.join(denied.strip_prefix("~/").unwrap_or(denied))
                 .to_string_lossy()
                 .to_string()
@@ -1700,6 +1708,25 @@ deny_read_globs = ["**/.env", "**/*.pem"]
         );
     }
 
+    // Windows resolves the profile through Known Folders, ignoring HOME. Scope
+    // the simulated profile to this lookup, including probes of sibling paths.
+    #[cfg(windows)]
+    tokio::task_local! {
+        pub(super) static DENIED_HOME: PathBuf;
+    }
+
+    fn denied_under_home(home: &Path, target: &Path, entries: &[DeniedPath]) -> bool {
+        #[cfg(windows)]
+        {
+            DENIED_HOME.sync_scope(home.to_owned(), || path_is_denied(target, entries))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = home;
+            path_is_denied(target, entries)
+        }
+    }
+
     /// A `~` entry compiled under one home must not be served under another.
     /// Keyed by the raw spelling, step 1 compiled `~/.ssh` as A's and step 2
     /// judged B's `.ssh` against it: not refused. That was the P4 phase-end
@@ -1717,17 +1744,17 @@ deny_read_globs = ["**/.env", "**/*.pem"]
         {
             let _home = HomeEnvGuard::acquire_and_set(&a);
             assert!(
-                path_is_denied(&under(&a), &entries),
+                denied_under_home(&a, &under(&a), &entries),
                 "home A's ~/.ssh was judged against an earlier home's compile"
             );
         }
         let _home = HomeEnvGuard::acquire_and_set(&b);
         assert!(
-            path_is_denied(&under(&b), &entries),
+            denied_under_home(&b, &under(&b), &entries),
             "home B's ~/.ssh was judged against home A's compile"
         );
         assert!(
-            !path_is_denied(&under(&a), &entries),
+            !denied_under_home(&b, &under(&a), &entries),
             "home A's ~/.ssh is still refused under home B"
         );
     }
@@ -1758,11 +1785,11 @@ deny_read_globs = ["**/.env", "**/*.pem"]
             std::fs::create_dir(&home).unwrap();
             let _home = HomeEnvGuard::acquire_and_set(&home);
             assert!(
-                path_is_denied(&under(&home), &entries),
+                denied_under_home(&home, &under(&home), &entries),
                 "HOME {name:?}: its own ~/.ssh is not refused"
             );
             assert!(
-                !path_is_denied(&under(&parent_path.join(sibling)), &entries),
+                !denied_under_home(&home, &under(&parent_path.join(sibling)), &entries),
                 "HOME {name:?}: {sibling:?}'s .ssh is refused because HOME's name was read as a pattern"
             );
         }
@@ -1839,7 +1866,7 @@ deny_read_globs = ["**/.env", "**/*.pem"]
             ];
             let denied = get_denied_paths();
             for (label, target) in targets {
-                if !path_is_denied(&target, &denied) {
+                if !denied_under_home(&home, &target, &denied) {
                     wrong.push(format!("HOME {name:?}: {label} is not refused"));
                 }
                 let twin = parent_path.join(sibling).join(
@@ -1847,7 +1874,7 @@ deny_read_globs = ["**/.env", "**/*.pem"]
                         .strip_prefix(&home)
                         .expect("each target lives under HOME"),
                 );
-                if path_is_denied(&twin, &denied) {
+                if denied_under_home(&home, &twin, &denied) {
                     wrong.push(format!(
                         "HOME {name:?}: sibling {sibling:?}'s {label} is refused"
                     ));
