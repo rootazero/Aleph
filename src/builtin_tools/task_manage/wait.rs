@@ -95,9 +95,11 @@ fn is_task_event(event: &AlephEvent, visible: &[CoordTask]) -> bool {
         }
         | AlephEvent::TeamTaskFailed {
             team_id, task_id, ..
-        } => visible
-            .iter()
-            .any(|task| task.team_id.as_ref() == Some(team_id) && &task.id == task_id),
+        } => visible.iter().any(|task| {
+            // A parent can change the child's derived status without a child event.
+            task.team_id.as_ref() == Some(team_id)
+                && (&task.id == task_id || task.dependencies.contains(task_id))
+        }),
         _ => false,
     }
 }
@@ -125,7 +127,9 @@ fn missing_ids(requested: &Option<Vec<String>>, found: &[CoordTask]) -> Vec<Stri
         .collect()
 }
 
-fn build_summary(tasks: &[CoordTask], timed_out: bool) -> TaskWaitOutput {
+fn build_summary(tasks: &[CoordTask], deadline_elapsed: bool) -> TaskWaitOutput {
+    // The last read can see a settlement that raced the deadline.
+    let timed_out = deadline_elapsed && !all_terminal(tasks);
     let mut completed = Vec::new();
     let mut failed = Vec::new();
     let mut pending = Vec::new();
@@ -342,5 +346,73 @@ impl AlephTool for TaskWaitTool {
             }
             // A task event (or a lag) landed — loop to re-check the store.
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tasks::coordination::{
+        store::SqliteCoordTaskStore, CoordTaskUpdate, NewCoordTask, Priority,
+    };
+    use tokio::time::{Duration, Instant};
+
+    #[tokio::test(start_paused = true)]
+    async fn scope_wait_for_child_wakes_on_same_team_parent_failure() {
+        let store = Arc::new(SqliteCoordTaskStore::new(
+            rusqlite::Connection::open_in_memory().unwrap(),
+        ));
+        store.migrate().await.unwrap();
+        let input = |blocked_by| NewCoordTask {
+            team_id: Some("team".into()),
+            subject: "task".into(),
+            description: String::new(),
+            owner: None,
+            priority: Priority::Normal,
+            blocked_by,
+            metadata: serde_json::json!({}),
+        };
+        let parent = store.create_task(input(vec![])).await.unwrap();
+        let child = store
+            .create_task(input(vec![parent.id.clone()]))
+            .await
+            .unwrap();
+        let foreign = AlephEvent::TeamTaskFailed {
+            team_id: "foreign".into(),
+            task_id: parent.id.clone(),
+            error: String::new(),
+        };
+        assert!(!is_task_event(&foreign, std::slice::from_ref(&child)));
+        assert!(build_summary(std::slice::from_ref(&child), true).timed_out);
+
+        let wait = TaskWaitTool::new(store.clone());
+        let start = Instant::now();
+        let (answer, ()) = tokio::join!(
+            wait.call(TaskWaitArgs {
+                task_ids: Some(vec![child.id.clone()]),
+                team_id: None,
+                timeout_seconds: Some(30),
+            }),
+            async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                store
+                    .update_task(
+                        &parent.id,
+                        CoordTaskUpdate {
+                            status: Some(CoordTaskStatus::Failed),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+        );
+        let answer = answer.unwrap();
+        assert!(start.elapsed() < Duration::from_secs(30));
+        assert!(!answer.timed_out);
+        assert_eq!(answer.failed, [child.id.clone()]);
+        let settled = store.get_task(&child.id).await.unwrap().unwrap();
+        assert_eq!(settled.status, CoordTaskStatus::Unsatisfiable);
+        assert!(!build_summary(&[settled], true).timed_out);
     }
 }

@@ -97,11 +97,7 @@ async fn scope_race() {
         .is_empty());
 }
 
-#[tokio::test]
-async fn scope_migration_twice() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("old.sqlite");
-    let conn = Connection::open(&db).unwrap();
+fn seed_legacy_tasks(conn: &Connection) {
     conn.execute_batch(r#"
         CREATE TABLE coord_tasks (id TEXT PRIMARY KEY, team_id TEXT, subject TEXT, description TEXT DEFAULT '',
             status TEXT DEFAULT 'pending', owner TEXT DEFAULT 'same-role', priority TEXT DEFAULT 'normal',
@@ -112,7 +108,89 @@ async fn scope_migration_twice() {
         INSERT INTO coord_task_runs(id,task_id,agent_id,started_at,status) VALUES ('attempt','team-step','same-role',1,'completed');
         INSERT INTO coord_tasks(id,team_id,subject) VALUES ('original',NULL,'old'), ('team-step','team','old');
     "#).unwrap();
-    drop(conn);
+}
+
+#[tokio::test]
+async fn scope_legacy_foreign_parent_cannot_notify_or_release_child() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("legacy-edge.sqlite");
+    let conn = Connection::open(&db).unwrap();
+    seed_legacy_tasks(&conn);
+    conn.execute_batch(
+        "CREATE TABLE coord_task_dependencies (
+            task_id TEXT NOT NULL REFERENCES coord_tasks(id) ON DELETE CASCADE,
+            depends_on TEXT NOT NULL REFERENCES coord_tasks(id) ON DELETE CASCADE,
+            PRIMARY KEY (task_id, depends_on));
+         INSERT INTO coord_tasks(id,team_id,subject) VALUES ('parent','foreign','old');
+         INSERT INTO coord_task_dependencies VALUES ('team-step','parent');",
+    )
+    .unwrap();
+    let store = SqliteCoordTaskStore::new(conn);
+    store.migrate().await.unwrap();
+    assert!(store
+        .conn
+        .lock()
+        .await
+        .execute(
+            "UPDATE coord_task_dependencies SET depends_on = 'original'",
+            []
+        )
+        .is_err());
+    let TaskObservation::Snapshot { cut, .. } =
+        store.read_task_observation("team", None).await.unwrap()
+    else {
+        panic!("expected team snapshot")
+    };
+    store
+        .update_task(
+            "parent",
+            CoordTaskUpdate {
+                status: Some(CoordTaskStatus::Completed),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        store
+            .read_task_observation("team", Some(cut))
+            .await
+            .unwrap(),
+        TaskObservation::Unchanged { .. }
+    ));
+    assert_eq!(store.delete_team_tasks("foreign").await.unwrap(), 1);
+    let child = store.get_task("team-step").await.unwrap().unwrap();
+    assert!(store
+        .claim_scoped(&child.scope, &child, ScheduledClaim::Run)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(matches!(
+        store
+            .read_task_observation("team", Some(cut))
+            .await
+            .unwrap(),
+        TaskObservation::Unchanged { .. }
+    ));
+    drop(store);
+
+    let reopened = SqliteCoordTaskStore::new(Connection::open(&db).unwrap());
+    reopened.migrate().await.unwrap();
+    let child = reopened.get_task("team-step").await.unwrap().unwrap();
+    assert!(child.dependencies.is_empty());
+    assert_eq!(child.status, CoordTaskStatus::Blocked);
+    assert!(reopened
+        .claim_scoped(&child.scope, &child, ScheduledClaim::Run)
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn scope_migration_twice() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("old.sqlite");
+    seed_legacy_tasks(&Connection::open(&db).unwrap());
     for _ in 0..2 {
         let store = SqliteCoordTaskStore::new(Connection::open(&db).unwrap());
         store.migrate().await.unwrap();
