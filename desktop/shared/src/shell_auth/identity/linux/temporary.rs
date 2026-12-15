@@ -197,12 +197,17 @@ async fn settle_cancelled(
     cancel: impl std::future::Future<Output = Result<()>>,
     answer: impl std::future::Future<Output = Result<()>>,
     budget: std::time::Duration,
+    disconnect: impl std::future::Future<Output = Result<()>>,
 ) -> Result<()> {
     // A cancellation acknowledgement alone does not retire the original prompt.
     match tokio::time::timeout(budget, async { tokio::join!(cancel, answer) }).await {
         // A fast refusal can precede CancelCheckAuthorization and retire its ID.
         Ok((_, Err(NativeStatus::Denied)) | (Ok(()), Ok(()))) => Err(NativeStatus::Denied),
-        _ => Err(NativeStatus::Unknown),
+        _ => {
+            // Disconnect the unique bus subject before relinquishing isolation.
+            disconnect.await?;
+            Err(NativeStatus::Unknown)
+        }
     }
 }
 
@@ -241,14 +246,11 @@ impl Consent {
         tokio::select! {
             biased;
             _ = cancelled => {
-                let status = settle_cancelled(async {
+                settle_cancelled(async {
                     bus.call_method(Some(owner), PATH, Some(AUTHORITY), "CancelCheckAuthorization", &(ID,)).await.map(|_| ()).map_err(unavailable)
-                }, answer, std::time::Duration::from_secs(3)).await;
-                if status == Err(NativeStatus::Unknown) {
-                    // Disconnect the unique bus subject before relinquishing isolation.
-                    bus.clone().close().await.map_err(unavailable)?;
-                }
-                status
+                }, answer, std::time::Duration::from_secs(3), async {
+                    bus.clone().close().await.map_err(unavailable)
+                }).await
             }
             result = &mut answer => result,
         }
@@ -266,23 +268,33 @@ mod tests {
             .build()
             .unwrap();
         runtime.block_on(async {
+            use std::io::Read;
             use std::time::Duration;
+            let (subject, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
             let result = tokio::time::timeout(
                 Duration::from_secs(1),
                 settle_cancelled(
                     async { Ok(()) },
                     std::future::pending(),
                     Duration::from_millis(25),
+                    async {
+                        subject
+                            .shutdown(std::net::Shutdown::Both)
+                            .map_err(unavailable)
+                    },
                 ),
             )
             .await
             .expect("cancelled authority never settled");
             assert_eq!(result, Err(NativeStatus::Unknown));
+            peer.set_nonblocking(true).unwrap();
+            assert_eq!(peer.read(&mut [0]).expect("subject still connected"), 0);
             assert_eq!(
                 settle_cancelled(
                     async { Err(NativeStatus::Unavailable) },
                     async { Err(NativeStatus::Denied) },
-                    Duration::from_secs(1)
+                    Duration::from_secs(1),
+                    async { panic!("definitive refusal") }
                 )
                 .await,
                 Err(NativeStatus::Denied)
@@ -291,13 +303,20 @@ mod tests {
                 settle_cancelled(
                     async { Err(NativeStatus::Unavailable) },
                     async { Ok(()) },
-                    Duration::from_secs(1)
+                    Duration::from_secs(1),
+                    async { Ok(()) }
                 )
                 .await,
                 Err(NativeStatus::Unknown)
             );
             assert_eq!(
-                settle_cancelled(async { Ok(()) }, async { Ok(()) }, Duration::from_secs(1)).await,
+                settle_cancelled(
+                    async { Ok(()) },
+                    async { Ok(()) },
+                    Duration::from_secs(1),
+                    async { panic!("confirmed") }
+                )
+                .await,
                 Err(NativeStatus::Denied)
             );
         });
@@ -345,6 +364,18 @@ mod tests {
             });
             assert_eq!(status, Err(NativeStatus::Denied), "cancel={cancel}");
         }
+        // Without submission there can be no terminal reply or system prompt.
+        // Keep a clone alive so dropping Consent cannot accidentally pass this check.
+        let unsent = Authority::open().unwrap().request(false).unwrap();
+        let subject = unsent.authority.bus.clone();
+        assert!(!subject.is_closed());
+        let result = runtime.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), unsent.finish(async {}))
+                .await
+                .expect("private subject never retired")
+        });
+        assert_eq!(result, Err(NativeStatus::Unknown));
+        assert!(subject.is_closed());
         let mut watch = LoginWatch::open().unwrap();
         assert!(watch.live());
         watch.bus.clone().close().unwrap();
