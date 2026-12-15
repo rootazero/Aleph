@@ -1,5 +1,5 @@
 use super::*;
-use crate::tasks::coordination::{CompiledLaunch, Priority};
+use crate::tasks::coordination::{CompiledLaunch, CoordTaskStatus, Priority};
 use serde_json::json;
 
 fn diamond() -> CompiledLaunch {
@@ -28,6 +28,58 @@ fn diamond() -> CompiledLaunch {
         });
     }
     graph
+}
+
+#[tokio::test]
+async fn scheduler_confirmed_failure_limits_and_backoff() {
+    use crate::tasks::coordination::retry::{is_retry_eligible, read_retry_not_before};
+    use crate::workflow::scheduler::{Outcome, WorkflowScheduler};
+    for (limit, expected) in [(0, 1), (1, 2), (200, 21)] {
+        let store = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
+        store.migrate().await.unwrap();
+        let mut graph = diamond();
+        graph.tasks[0].metadata["max_retries"] = json!(limit);
+        let id = store
+            .commit_launch(&graph)
+            .await
+            .unwrap()
+            .task_ids
+            .remove(0);
+        for attempt in 1..=expected {
+            let task = store.get_task(&id).await.unwrap().unwrap();
+            assert_eq!(task.status, CoordTaskStatus::Pending);
+            let claim = store
+                .claim_scoped(&task.scope, &task, ScheduledClaim::Run)
+                .await
+                .unwrap()
+                .unwrap();
+            let dispatch = store.dispatch_ref(&claim).await.unwrap();
+            WorkflowScheduler::finish(
+                &store,
+                200,
+                &claim,
+                &dispatch,
+                false,
+                Outcome::Failed("rejected".into()),
+            )
+            .await
+            .unwrap();
+            let task = store.get_task(&id).await.unwrap().unwrap();
+            assert_eq!(store.list_task_runs(&id).await.unwrap().len(), attempt);
+            if attempt < expected {
+                let until = read_retry_not_before(&task.metadata).unwrap();
+                assert!(!is_retry_eligible(&task.metadata, until - 1));
+                assert!(is_retry_eligible(&task.metadata, until));
+            } else {
+                assert_eq!(task.status, CoordTaskStatus::Failed);
+                assert!(store
+                    .claim_scoped(&task.scope, &task, ScheduledClaim::Run)
+                    .await
+                    .unwrap()
+                    .is_none());
+            }
+        }
+    }
 }
 
 async fn counts(store: &SqliteCoordTaskStore) -> (usize, usize, usize) {

@@ -7,7 +7,12 @@ use crate::gateway::{
     goal_budget::{check_and_enroll_delegation, DelegationBudget},
 };
 use crate::tasks::coordination::{
-    retry::{budget_failures_since, is_retry_eligible, read_retry_budget_reset_at},
+    retry::{
+        budget_failures_since, is_retry_eligible, jittered_backoff_secs, read_max_retries,
+        read_retry_budget_reset_at, retry_decision, with_retry_not_before, RetryDecision,
+        MAX_RETRIES_CEILING,
+    },
+    timeout::{effective_timeout_secs, TASK_TIMEOUT_CEILING_SECS},
     ClaimedTask, ScheduledClaim, ScheduledRunOutcome, SettlementDisposition, TaskMetadataUpdate,
     TaskRunStatus,
 };
@@ -96,10 +101,12 @@ impl WorkflowScheduler {
         let Some(claim) = claim else { return Ok(0) };
         let dispatch = self.store.dispatch_ref(&claim).await?;
         if step.kind.is_collect() {
-            self.finish(
+            Self::finish(
+                &self.store,
+                self.retries,
                 &claim,
                 &dispatch,
-                step,
+                step.review,
                 Outcome::Success(reduce(step.reduce.unwrap_or_default(), inputs)),
             )
             .await?;
@@ -109,7 +116,8 @@ impl WorkflowScheduler {
         let Some(_handoff) = self.capability.begin_handoff(id) else {
             return Ok(0);
         };
-        let timeout = step.timeout_seconds.unwrap_or(self.timeout);
+        let timeout =
+            effective_timeout_secs(&claim.metadata, self.timeout.min(TASK_TIMEOUT_CEILING_SECS));
         let expired = claim
             .started_at
             .is_some_and(|start| now().saturating_sub(start) >= timeout);
@@ -133,11 +141,26 @@ impl WorkflowScheduler {
                 } else {
                     outcome
                 };
-                self.finish(&claim, &dispatch, step, outcome).await?;
+                Self::finish(
+                    &self.store,
+                    self.retries,
+                    &claim,
+                    &dispatch,
+                    step.review,
+                    outcome,
+                )
+                .await?;
             }
             DispatchState::Unsent if expired => {
-                self.finish(&claim, &dispatch, step, Outcome::TimedOut)
-                    .await?
+                Self::finish(
+                    &self.store,
+                    self.retries,
+                    &claim,
+                    &dispatch,
+                    step.review,
+                    Outcome::TimedOut,
+                )
+                .await?
             }
             DispatchState::Unsent => {
                 let Some(agent) = self.agents.get(binding.key.agent_id()).await else {
@@ -284,11 +307,12 @@ impl WorkflowScheduler {
         Ok(())
     }
 
-    async fn finish(
-        &self,
+    pub(crate) async fn finish(
+        store: &SqliteCoordTaskStore,
+        default_retries: u32,
         claim: &ClaimedTask,
         dispatch: &DispatchRef,
-        step: &WorkflowStepDef,
+        review: bool,
         outcome: Outcome,
     ) -> Result<()> {
         use crate::teams::dispatcher::output_contract::{validate_step_output, SchemaOutcome};
@@ -302,9 +326,10 @@ impl WorkflowScheduler {
             },
             other => other,
         };
+        let mut patch = json!({"workflow_dispatch_unknown": null});
         let (status, run_status, result) = match outcome {
             Outcome::Success(text) => (
-                if step.review {
+                if review {
                     Status::WaitingReview
                 } else {
                     Status::Completed
@@ -319,10 +344,20 @@ impl WorkflowScheduler {
             ),
             failure => {
                 let failures = budget_failures_since(
-                    &self.store.list_task_runs(&claim.id).await?,
+                    &store.list_task_runs(&claim.id).await?,
                     read_retry_budget_reset_at(&claim.metadata),
-                );
-                let status = if failures < step.max_retries.unwrap_or(self.retries) {
+                ) + 1;
+                let limit = read_max_retries(&claim.metadata)
+                    .unwrap_or(default_retries.min(MAX_RETRIES_CEILING));
+                let status = if retry_decision(failures, limit) == RetryDecision::Retry {
+                    let config = crate::teams::dispatcher::DispatcherConfig::default();
+                    let delay = jittered_backoff_secs(
+                        failures,
+                        config.retry_backoff_base_secs,
+                        config.retry_backoff_cap_secs,
+                        rand::random(),
+                    );
+                    patch = with_retry_not_before(patch, now().saturating_add(delay));
                     Status::Pending
                 } else {
                     Status::Failed
@@ -346,15 +381,12 @@ impl WorkflowScheduler {
             update: CoordTaskUpdate {
                 status: Some(status),
                 result: Some(result),
-                metadata: Some(TaskMetadataUpdate(
-                    json!({"workflow_dispatch_unknown": null}),
-                )),
+                metadata: Some(TaskMetadataUpdate(patch)),
                 ..Default::default()
             },
         };
-        if self.store.settle_scheduled_run(claim, outcome).await? == SettlementDisposition::Applied
-        {
-            self.store.dispatch_phase(dispatch, "settled").await?;
+        if store.settle_scheduled_run(claim, outcome).await? == SettlementDisposition::Applied {
+            store.dispatch_phase(dispatch, "settled").await?;
         }
         Ok(())
     }
