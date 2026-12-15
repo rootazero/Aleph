@@ -388,6 +388,39 @@ async fn stage_a_registered_ui_tool_reaches_ack_and_retains_both_active_guards()
 }
 
 #[tokio::test]
+async fn retired_ack_cannot_complete_reinstalled_surface() {
+    // Hold even the mount generation constant to exercise the request ID fence.
+    let display = |surface: Arc<UiSurface>| {
+        tokio::spawn(async move {
+            surface
+                .display(
+                    "render".into(),
+                    call("connection", "same"),
+                    CancellationToken::new(),
+                )
+                .await
+        })
+    };
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    let a = Arc::new(surface("same", "connection", messages.clone()));
+    let pending_a = display(a.clone());
+    let old_message = wait_for_message(&messages).await;
+    a.close().await.unwrap();
+    assert!(pending_a.await.unwrap().is_err());
+
+    messages.lock().unwrap().clear();
+    let b = Arc::new(surface("same", "connection", messages.clone()));
+    let pending_b = display(b.clone());
+    let new_message = wait_for_message(&messages).await;
+    assert_ne!(old_message.request_id, new_message.request_id);
+    assert!(b.ack("connection", ack(&old_message, true)).is_err());
+    assert!(!pending_b.is_finished());
+    b.ack("connection", ack(&new_message, true)).unwrap();
+    pending_b.await.unwrap().unwrap();
+    b.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn two_surfaces_ack_input_and_unmount_are_isolated() {
     let messages_a = Arc::new(Mutex::new(Vec::new()));
     let messages_b = Arc::new(Mutex::new(Vec::new()));
