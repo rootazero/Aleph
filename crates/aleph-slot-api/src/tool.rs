@@ -431,6 +431,9 @@ pub enum ToolSourceGap {
 pub struct ToolOutputMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<ToolResultSource>,
+    /// Complete offloaded bodies belonging to this invocation, in step order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_sources: Vec<RawRef>,
     #[serde(default)]
     pub latency_ms: u64,
     /// Cost in 1/100 cents. `None` when the provider does not surface a cost
@@ -453,6 +456,19 @@ pub struct ToolOutputMetadata {
     /// Exactly one home for the type in the entire crate graph.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<Presentation>,
+}
+
+impl ToolOutputMetadata {
+    /// Drop all authority together at tool, callback, private and memo boundaries.
+    pub fn clear_sources(&mut self) {
+        self.source = None;
+        self.linked_sources.clear();
+    }
+
+    pub fn source_gap(&mut self, gap: ToolSourceGap) {
+        self.clear_sources();
+        self.source = Some(ToolResultSource::Gap(gap));
+    }
 }
 
 /// One image produced by a tool call. Base64-encoded payload with a MIME

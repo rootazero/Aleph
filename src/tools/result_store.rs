@@ -348,27 +348,101 @@ impl ToolResultStore {
     }
 
     fn protected_body(body: &str) -> bool {
-        // Cover structured credentials and private reasoning blocks even when
-        // a provider supplies no recognizable vendor prefix on the value.
-        static PRIVATE_FIELDS: OnceLock<regex::Regex> = OnceLock::new();
-        let fields = PRIVATE_FIELDS.get_or_init(|| {
-            regex::Regex::new(r#"(?i)"(?:token|access_token|refresh_token|authorization|cookie|passphrase|reasoning|thinking|redacted_thinking)"\s*:|"type"\s*:\s*"(?:thinking|redacted_thinking|reasoning)""#)
-                .expect("literal privacy pattern")
-        });
-        fields.is_match(body)
-            || crate::diagnostics::redact_secrets(body) != body
-            || crate::pii::PiiEngine::global().is_some_and(|engine| {
-                let result = engine
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .filter(body);
-                result.blocked_count != 0 || result.skipped_count != 0
-            })
+        // A file or web response can itself be JSON encoded inside a string.
+        // Check decoded fields as well as text fragments and legacy raw bytes.
+        fn protected_value(value: &serde_json::Value, depth: usize) -> bool {
+            use serde_json::Value;
+            if depth > 64 {
+                return true;
+            }
+            match value {
+                Value::String(text) => protected_text(text, depth),
+                Value::Array(items) => items.iter().any(|item| protected_value(item, depth + 1)),
+                Value::Object(fields) => fields.iter().any(|(key, value)| {
+                    // Recheck escaped field names and discriminator values after decoding.
+                    private_fields().is_match(&format!("\"{key}\":"))
+                        || (key.eq_ignore_ascii_case("type")
+                            && value.as_str().is_some_and(|kind| {
+                                private_fields().is_match(&format!("\"type\":\"{kind}\""))
+                            }))
+                        || protected_value(value, depth + 1)
+                }),
+                _ => false,
+            }
+        }
+        fn private_fields() -> &'static regex::Regex {
+            static FIELDS: OnceLock<regex::Regex> = OnceLock::new();
+            FIELDS.get_or_init(|| regex::Regex::new(r#"(?ix)
+                "(?:token|(?:access|refresh|id|auth)[_-]?token|authorization|cookie|passphrase|password|secret|client[_-]?secret|private[_-]?key|api[_-]?key|reasoning(?:[_-]?(?:content|details|text|replay))?|thinking(?:[_-]?delta)?|redacted[_-]?thinking|thought(?:[_-]?signature)?)"\s*:
+                | "type"\s*:\s*"(?:thinking(?:[_-]?delta)?|redacted[_-]?thinking|reasoning(?:[_-]?content)?)"
+                | <(?:think|thinking|reasoning)>
+            "#).expect("literal privacy pattern"))
+        }
+        fn protected_text(text: &str, depth: usize) -> bool {
+            if private_fields().is_match(text)
+                || crate::diagnostics::redact_secrets(text) != text
+                || crate::pii::PiiEngine::global().is_some_and(|engine| {
+                    let result = engine
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .filter(text);
+                    result.blocked_count != 0 || result.skipped_count != 0
+                })
+            {
+                return true;
+            }
+            let text = text.trim();
+            if text.starts_with(['{', '[', '"']) {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
+                    return protected_value(&value, depth + 1);
+                }
+            }
+            // Embedded JSON in line-numbered files, JSONL and fenced tool output
+            // need not form a single JSON document. Decode their quoted fragments.
+            if !text.contains('\\') {
+                return false;
+            }
+            static STRING: OnceLock<regex::Regex> = OnceLock::new();
+            STRING
+                .get_or_init(|| {
+                    regex::Regex::new(r#""(?:[^"\\]|\\.)*""#).expect("JSON string pattern")
+                })
+                .find_iter(text)
+                .filter(|token| token.as_str().contains('\\'))
+                .any(|token| {
+                    serde_json::from_str::<String>(token.as_str())
+                        .is_ok_and(|inner| depth >= 64 || protected_text(&inner, depth + 1))
+                })
+        }
+        protected_text(body, 0)
     }
 
     /// Archive the permitted original independently of cache eviction and StoreInner::drop.
     pub fn archive_raw(&self, call_id: &str, tool: &str, body: &str) -> std::io::Result<RawRef> {
-        use std::io::Write;
+        Self::validate_raw(call_id, tool, body)?;
+        self.write_raw(call_id, tool, body)
+    }
+
+    /// Validate the complete invocation before publishing any of its objects.
+    pub(super) fn archive_result(
+        &self,
+        call_id: &str,
+        tool: &str,
+        body: &str,
+        linked: &[(String, String)],
+    ) -> std::io::Result<(RawRef, Vec<RawRef>)> {
+        Self::validate_raw(call_id, tool, body)?;
+        for (name, full) in linked {
+            Self::validate_raw(call_id, name, full)?;
+        }
+        let sources = linked
+            .iter()
+            .map(|(name, full)| self.write_raw(call_id, name, full))
+            .collect::<std::io::Result<_>>()?;
+        Ok((self.write_raw(call_id, tool, body)?, sources))
+    }
+
+    fn validate_raw(call_id: &str, tool: &str, body: &str) -> std::io::Result<()> {
         if [call_id, tool].into_iter().any(|part| {
             part.trim().is_empty() || matches!(part, "." | "..") || part.contains(['/', '\\', '\0'])
         }) {
@@ -377,6 +451,11 @@ impl ToolResultStore {
         if Self::protected_body(body) {
             return Err(std::io::ErrorKind::PermissionDenied.into());
         }
+        Ok(())
+    }
+
+    fn write_raw(&self, call_id: &str, tool: &str, body: &str) -> std::io::Result<RawRef> {
+        use std::io::Write;
         let dir = self.raw_dir()?;
         for path in [dir.parent().ok_or(std::io::ErrorKind::InvalidInput)?, &dir] {
             let mut builder = std::fs::DirBuilder::new();
@@ -511,8 +590,15 @@ impl ToolResultStore {
             return None;
         }
 
-        crate::tools::result_processing::record_call_blob(self, tool_call_id, tool_name, content);
-        Some(Self::marker(&path, tokens, tool_name))
+        let marker = Self::marker(&path, tokens, tool_name);
+        crate::tools::result_processing::record_call_blob(
+            self,
+            tool_call_id,
+            tool_name,
+            content,
+            &marker,
+        );
+        Some(marker)
     }
 
     /// The file [`Self::persist`] writes for this call: a sanitized
@@ -1555,7 +1641,190 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn raw_archive_roundtrip_rejects_nested_secrets_and_thoughts_before_publication() {
+        use crate::session::events::{ToolOutput, ToolResultSource, ToolSourceGap};
+        use crate::tools::result_processing::{capture_scoped_source, with_result_source};
+        let (_guard, store, _) = test_store("nested");
+        let store = ToolResultStore::for_session(&Arc::new(store), "session");
+        for value in [
+            serde_json::json!({"reasoning_content":"private"}),
+            serde_json::json!({"parts":[{"thought":true, "text":"hidden"}]}),
+            serde_json::json!({"content":r#"prefix {"content":"{\"token\":\"private\"}"} suffix"#}),
+            serde_json::json!({"content":r#"{"\u0074oken":"private"}"#}),
+            serde_json::json!({"content":r#"{"token":"private"}"#}),
+            serde_json::json!({"content":[{"text": "1\t{\"access_token\":\"hidden\"}\n"}]}),
+            serde_json::json!({"output": [ {"type":"redacted_thinking","data":"hidden"} ]}),
+            serde_json::json!({"content":serde_json::json!({"content":r#"{"api_key":"opaque"}"#}).to_string()}),
+        ] {
+            assert!(store
+                .archive_raw("call", "file_read", &value.to_string())
+                .is_err());
+            let (result, _) =
+                with_result_source(Some(store.clone()), "session", "call", "file_read", async {
+                    capture_scoped_source("call", "file_read", &value);
+                    (
+                        Ok(ToolOutput {
+                            value: "safe preview".into(),
+                            metadata: Default::default(),
+                        }),
+                        None,
+                    )
+                })
+                .await;
+            let metadata = result.unwrap().metadata;
+            assert_eq!(
+                metadata.source,
+                Some(ToolResultSource::Gap(ToolSourceGap::Protected))
+            );
+            assert!(metadata.linked_sources.is_empty());
+        }
+        assert!(!store.raw_dir().unwrap().exists());
+    }
+
+    #[test]
+    fn raw_archive_roundtrip_rechecks_legacy_bodies_on_read() {
+        let (_guard, store, _) = test_store("legacy-private");
+        let store = ToolResultStore::for_session(&Arc::new(store), "session");
+        let body = r#"{"content":"{\"reasoning_content\":\"private\"}"}"#;
+        let legacy = store.write_raw("call", "file_read", body).unwrap();
+        assert_eq!(
+            store.read_raw(&legacy).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[tokio::test]
+    async fn raw_archive_roundtrip_verifies_every_browser_step_and_preserves_outer_result() {
+        use crate::builtin_tools::browser_tools::exec::{BrowserExecOutput, StepResult};
+        use crate::session::events::{ToolOutput, ToolResultSource, ToolSourceGap};
+        use crate::tools::result_processing::{capture_scoped_source, with_result_source};
+        for fault in [
+            "none",
+            "missing",
+            "unwitnessed",
+            "tampered",
+            "protected",
+            "duplicate",
+            "foreign",
+            "wrong_step",
+            "swapped",
+            "wrong_call",
+            "protected_outer",
+        ] {
+            let (_guard, store, _) = test_store("steps");
+            let root = Arc::new(store);
+            let store = ToolResultStore::for_session(&root, "session");
+            let foreign = ToolResultStore::for_session(&root, "other");
+            let mut original = serde_json::Value::Null;
+            let (result, _) = with_result_source(
+                Some(store.clone()),
+                "session",
+                "call",
+                "browser_exec",
+                async {
+                    let tenth = store
+                        .persist("call", "browser_exec-step-10", "tenth 树")
+                        .unwrap();
+                    let step = if fault == "wrong_step" {
+                        "browser_exec-step-02"
+                    } else {
+                        "browser_exec-step-2"
+                    };
+                    let second = match fault {
+                        "unwitnessed" => store.marker_for("call", step, 30),
+                        "protected" => store
+                            .persist("call", step, r#"{"reasoning_content":"private"}"#)
+                            .unwrap(),
+                        "wrong_call" => store.persist("other", step, "unrelated").unwrap(),
+                        "foreign" => foreign.persist("call", step, "foreign").unwrap(),
+                        _ => store.persist("call", step, "second 树").unwrap(),
+                    };
+                    match fault {
+                        "missing" => std::fs::remove_file(store.blob_path("call", step)).unwrap(),
+                        "tampered" => {
+                            std::fs::write(store.blob_path("call", step), "altered").unwrap()
+                        }
+                        "duplicate" => {
+                            store.persist("call", step, "second 树").unwrap();
+                        }
+                        _ => {}
+                    }
+                    let (second, tenth) = if fault == "swapped" {
+                        (tenth, second)
+                    } else {
+                        (second, tenth)
+                    };
+                    let snapshot = |step, marker| StepResult {
+                        step,
+                        action: "snapshot".into(),
+                        status: "ok",
+                        output: Some(format!("preview\n{marker}")),
+                        image_base64: None,
+                        format: None,
+                        effect_verification: None,
+                        steps: vec![],
+                    };
+                    original = serde_json::to_value(BrowserExecOutput {
+                        success: true,
+                        total: 2,
+                        completed: 2,
+                        failed_at: None,
+                        results: vec![snapshot(2, second), snapshot(10, tenth)],
+                        message: None,
+                    })
+                    .unwrap();
+                    if fault == "protected_outer" {
+                        original["reasoning_content"] = "private".into();
+                    }
+                    capture_scoped_source("call", "browser_exec", &original);
+                    (
+                        Ok(ToolOutput {
+                            value: "excerpt".into(),
+                            metadata: Default::default(),
+                        }),
+                        None,
+                    )
+                },
+            )
+            .await;
+            let metadata = result.unwrap().metadata;
+            if fault != "none" {
+                assert!(
+                    matches!(metadata.source, Some(ToolResultSource::Gap(_))),
+                    "{fault}"
+                );
+                if matches!(fault, "protected" | "protected_outer") {
+                    assert_eq!(
+                        metadata.source,
+                        Some(ToolResultSource::Gap(ToolSourceGap::Protected))
+                    );
+                }
+                assert!(metadata.linked_sources.is_empty(), "{fault}");
+                assert!(!store.raw_dir().unwrap().exists(), "{fault}");
+                continue;
+            }
+            let Some(ToolResultSource::Archived(source)) = metadata.source else {
+                panic!("missing outer result")
+            };
+            store.purge_all_sync();
+            assert_eq!(store.read_raw(&source).unwrap(), original.to_string());
+            assert_eq!(metadata.linked_sources.len(), 2);
+            for (reference, (step, body)) in metadata
+                .linked_sources
+                .iter()
+                .zip([(2, "second 树"), (10, "tenth 树")])
+            {
+                assert_eq!(reference.call_id, source.call_id);
+                assert_eq!(reference.tool, format!("browser_exec-step-{step}"));
+                assert_eq!(store.read_raw(reference).unwrap(), body);
+                assert!(foreign.read_raw(reference).is_err());
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn raw_archive_roundtrip_only_trusts_blobs_written_by_this_invocation() {
+        use crate::builtin_tools::{Extractor, WebFetchResult};
         use crate::session::events::{ToolOutput, ToolResultSource};
         use crate::tools::result_processing::{carry_result_capture, with_result_source};
         let (_guard, store, _) = test_store("preoffloaded");
@@ -1572,7 +1841,13 @@ mod tests {
                 .unwrap();
                 (
                     Ok(ToolOutput {
-                        value: marker.into(),
+                        value: serde_json::to_value(WebFetchResult {
+                            url: "https://example.org".into(),
+                            title: Some("测试".into()),
+                            content: format!("preview\n{marker}"),
+                            extractor: Extractor::Readability,
+                        })
+                        .unwrap(),
                         metadata: Default::default(),
                     }),
                     None,
@@ -1583,7 +1858,13 @@ mod tests {
         let Some(ToolResultSource::Archived(source)) = &first.metadata.source else {
             panic!("missing page")
         };
-        assert_eq!(store.read_raw(source).unwrap(), "permitted page 原文");
+        store.purge_all_sync();
+        assert_eq!(store.read_raw(source).unwrap(), first.value.to_string());
+        assert_eq!(first.metadata.linked_sources.len(), 1);
+        assert_eq!(
+            store.read_raw(&first.metadata.linked_sources[0]).unwrap(),
+            "permitted page 原文"
+        );
         let (stale, _) =
             with_result_source(Some(store.clone()), "session", "call", "web_fetch", async {
                 (Ok(first.clone()), None)
@@ -1618,6 +1899,10 @@ mod tests {
         assert!(serde_json::to_value(&output).unwrap()["metadata"]
             .get("source")
             .is_none());
+        assert!(serde_json::to_value(&output).unwrap()["metadata"]
+            .get("linked_sources")
+            .is_none());
+        output.metadata.linked_sources.push(forged.clone());
         output.metadata.source = Some(ToolResultSource::Archived(forged));
         let original = serde_json::json!({"output":"原文🙂", "attachment":"asset-42"});
         let (result, _) =
@@ -1628,6 +1913,7 @@ mod tests {
             .await;
         let result = result.unwrap();
         assert_eq!(result.value, "excerpt");
+        assert!(result.metadata.linked_sources.is_empty());
         let Some(ToolResultSource::Archived(source)) = result.metadata.source else {
             panic!("missing raw source")
         };
@@ -1637,7 +1923,9 @@ mod tests {
                 (Ok(output.clone()), None)
             })
             .await;
-        let Some(ToolResultSource::Archived(direct)) = direct.unwrap().metadata.source else {
+        let direct = direct.unwrap();
+        assert!(direct.metadata.linked_sources.is_empty());
+        let Some(ToolResultSource::Archived(direct)) = direct.metadata.source else {
             panic!("missing direct result")
         };
         assert_eq!(direct.call_id, "direct");
@@ -1684,6 +1972,7 @@ mod tests {
         let receipt = receipt.unwrap();
         assert_eq!(effect_calls, 1);
         assert_eq!(receipt.value, "excerpt");
+        assert!(receipt.metadata.linked_sources.is_empty());
         assert!(matches!(
             receipt.metadata.source,
             Some(ToolResultSource::Gap(_))
