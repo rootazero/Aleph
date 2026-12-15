@@ -30,6 +30,23 @@ use thiserror::Error;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
+/// Host-only proof for a queued invocation. Never part of the plugin request.
+pub struct ContextDelivery {
+    session: String,
+    epoch: u64,
+    policy: CancellationToken,
+    cancel: CancellationToken,
+}
+
+impl ContextDelivery {
+    pub(crate) fn allows(&self, caller: &AuthenticatedCaller) -> bool {
+        self.session == caller.session_id()
+            && self.epoch == caller.session_epoch
+            && !self.policy.is_cancelled()
+            && !self.cancel.is_cancelled()
+    }
+}
+
 /// A transport or in-process plugin implementation of a context capability.
 #[async_trait]
 pub trait ContextHandler: Send + Sync {
@@ -46,6 +63,18 @@ pub trait ContextHandler: Send + Sync {
         _caller: &AuthenticatedCaller,
     ) -> Result<ContextTransformResult, String> {
         self.invoke(request).await
+    }
+    /// Queued transports must recheck both tokens at the delivery boundary.
+    async fn invoke_guarded(
+        &self,
+        request: ContextCapabilityRequest,
+        caller: &AuthenticatedCaller,
+        delivery: ContextDelivery,
+    ) -> Result<ContextTransformResult, String> {
+        if !delivery.allows(caller) {
+            return Err("context invocation expired".into());
+        }
+        self.invoke_authenticated(request, caller).await
     }
 }
 
@@ -552,7 +581,12 @@ impl ContextFabric {
         store: Option<&crate::tools::result_store::ToolResultStore>,
         recovery: crate::tools::result_processing::RecoveryTools,
     ) -> crate::tools::result_processing::ProcessedResult {
-        let outcome = native_ingress(tool_name, value, budget, Some(tool_call_id));
+        let outcome = crate::tool_output::ingress::clean_for_ingress_of(
+            tool_name,
+            value,
+            budget,
+            Some(tool_call_id),
+        );
         crate::tools::result_processing::apply_result_budget(
             tool_call_id,
             tool_name,
@@ -607,6 +641,7 @@ impl ContextFabric {
             for (key, descriptor, mode) in replace.into_iter().chain(compose) {
                 check_cancel(cancel)?;
                 self.revalidate_policy(caller, policy).await?;
+                check_cancel(cancel)?;
                 if committed.is_none()
                     && native_input.is_none()
                     && policy.mode == ContextMode::BuiltinAllowed
@@ -616,8 +651,13 @@ impl ContextFabric {
                     )
                 {
                     let mut native = value.clone();
-                    let ingress =
-                        native_ingress(tool_name, &mut native, budget, Some(tool_call_id));
+                    check_cancel(cancel)?;
+                    let ingress = crate::tool_output::ingress::clean_for_ingress_of(
+                        tool_name,
+                        &mut native,
+                        budget,
+                        Some(tool_call_id),
+                    );
                     candidate = Value::String(ingress.model_facing.clone());
                     native_input = Some((native, ingress));
                 }
@@ -1227,10 +1267,16 @@ impl ContextFabric {
         }) {
             return Err(ContextFabricError::SensitiveInput);
         }
+        // Dropping a timed-out future cannot stop a queued blocking worker.
+        let delivery = cancel
+            .map(CancellationToken::child_token)
+            .unwrap_or_default();
+        let _cancel_on_drop = delivery.clone().drop_guard();
+        let delivery = self.delivery(caller, policy, delivery).await?;
         let response = self
             .run_with_cancel(
                 cancel,
-                handler.invoke_authenticated(request.clone(), caller),
+                handler.invoke_guarded(request.clone(), caller, delivery),
             )
             .await?
             .map_err(ContextFabricError::Handler)?;
@@ -1267,6 +1313,35 @@ impl ContextFabric {
             return Err(ContextFabricError::OutputExceedsBudget);
         }
         Ok(response)
+    }
+
+    pub(crate) async fn delivery(
+        &self,
+        caller: &AuthenticatedCaller,
+        policy: &PolicySnapshot,
+        cancel: CancellationToken,
+    ) -> Result<ContextDelivery, ContextFabricError> {
+        let (settings, lease) = self
+            .session_store()
+            .ok_or_else(|| ContextFabricError::Policy("session store unavailable".into()))?
+            .context_policy_lease(caller)
+            .await
+            .map_err(|e| ContextFabricError::Policy(e.to_string()))?;
+        if settings.version != policy.policy_version
+            || settings.session_epoch != policy.session_epoch
+            || settings.mode != policy.mode
+        {
+            return Err(ContextFabricError::PolicyChanged);
+        }
+        if settings.mode == ContextMode::Off || caller.session_id() != policy.session_id {
+            return Err(ContextFabricError::PolicyChanged);
+        }
+        Ok(ContextDelivery {
+            session: caller.session_id().into(),
+            epoch: settings.session_epoch,
+            policy: lease,
+            cancel,
+        })
     }
 
     async fn validate_grant(
@@ -1404,23 +1479,6 @@ fn make_payload_request(
         input_fingerprint: Some(fingerprint),
         snapshot: Some(snapshot),
     })
-}
-
-#[cfg(test)]
-tokio::task_local! {
-    pub(super) static NATIVE_INGRESS_CALLS: Arc<std::sync::atomic::AtomicUsize>;
-}
-
-fn native_ingress(
-    name: &str,
-    value: &mut Value,
-    budget: Option<usize>,
-    call_id: Option<&str>,
-) -> crate::tool_output::ingress::IngressOutcome {
-    #[cfg(test)]
-    let _ = NATIVE_INGRESS_CALLS
-        .try_with(|calls| calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
-    crate::tool_output::ingress::clean_for_ingress_of(name, value, budget, call_id)
 }
 
 fn now_seconds() -> u64 {

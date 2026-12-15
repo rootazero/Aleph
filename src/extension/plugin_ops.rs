@@ -522,6 +522,15 @@ impl ExtensionManager {
         use crate::context::fabric::ContextNamespace;
         let reject =
             |message: &str| ExtensionError::Runtime(format!("context grant rejected: {message}"));
+        let store = crate::context::fabric::tool_admission::current_session_store()
+            .ok_or_else(|| reject("session policy unavailable"))?;
+        let (policy, lease) = store
+            .context_policy_lease(caller)
+            .await
+            .map_err(|_| reject("session policy unavailable"))?;
+        if policy.session_epoch != caller.session_epoch {
+            return Err(reject("session reset before issuance"));
+        }
         let _guard = self.load_guard.lock().await;
         self.ensure_plugin_active(plugin_id).await?;
         if approval.scope.namespace != ContextNamespace::Session
@@ -596,7 +605,7 @@ impl ExtensionManager {
             return Err(reject("plugin is no longer active"));
         }
         registry
-            .register_context_bundle(registrations, now)
+            .register_current_context_bundle(registrations, now, policy.session_epoch, &lease)
             .map_err(|e| ExtensionError::Runtime(e.to_string()))?;
         drop(registry);
         drop(_guard);
@@ -604,6 +613,7 @@ impl ExtensionManager {
         // metadata-only, never a second durable session event or an implicit
         // grant to observers on other mounted plugins.
         crate::context::fabric::ContextFabric::builder(self.plugin_registry_handle())
+            .policy_store(store)
             .handler_resolver(self.context_handler_resolver())
             .build()
             .notify_lifecycle_selected(

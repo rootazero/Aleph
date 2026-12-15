@@ -51,6 +51,8 @@ pub struct PluginRegistry {
 
     /// Context capability registrations, keyed by one namespaced component key.
     contexts: HashMap<String, ContextRegistration>,
+    // Retain the session high-water mark across revocation and plugin unload.
+    context_session_epochs: HashMap<String, u64>,
 
     /// Auditable grant validation decisions.
     context_audit: VecDeque<ContextGrantAudit>,

@@ -778,7 +778,7 @@ async fn view_policy_matrix_midflight_cancellation_rolls_back_the_plugin_and_doe
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
-pub(super) fn policy_store(
+pub(crate) fn policy_store(
     connection: rusqlite::Connection,
 ) -> Arc<crate::session::store::SqliteEventStore> {
     crate::session::store::migrate_add_session_events(&connection).unwrap();
@@ -898,7 +898,7 @@ async fn view_policy_matrix() {
                 ContextPhase::Admission => {
                     let mut value = Value::String("large output ".repeat(500));
                     let original = value.clone();
-                    let outcome = runtime::NATIVE_INGRESS_CALLS
+                    let outcome = crate::tool_output::ingress::NATIVE_INGRESS_CALLS
                         .scope(
                             native.clone(),
                             fabric.admit_tool_output_with_context(
@@ -1073,7 +1073,7 @@ async fn view_policy_matrix_scoped_admission_without_grant_and_after_unload() {
             ctx_search: false,
             file_read: false,
         };
-        let outcome = runtime::NATIVE_INGRESS_CALLS
+        let outcome = crate::tool_output::ingress::NATIVE_INGRESS_CALLS
             .scope(
                 calls.clone(),
                 tool_admission::with_tool_admission(
@@ -1089,7 +1089,7 @@ async fn view_policy_matrix_scoped_admission_without_grant_and_after_unload() {
             .unwrap();
         if mode == ContextMode::BuiltinAllowed {
             assert!(outcome.is_none());
-            let fallback = runtime::NATIVE_INGRESS_CALLS
+            let fallback = crate::tool_output::ingress::NATIVE_INGRESS_CALLS
                 .scope(
                     calls.clone(),
                     fabric.admit_tool_output_with_context(
@@ -1114,5 +1114,69 @@ async fn view_policy_matrix_scoped_admission_without_grant_and_after_unload() {
             assert_eq!(outcome.result.text, original);
             assert_eq!(calls.load(SeqCst), 0);
         }
+    }
+}
+
+#[tokio::test]
+async fn view_policy_matrix_cancel_during_compose_policy_read_skips_cleaner() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    for (mode, replace_failed) in [
+        (ContextCapabilityMode::Compose, false),
+        (ContextCapabilityMode::Interceptor, true),
+    ] {
+        let store = policy_store(rusqlite::Connection::open_in_memory().unwrap());
+        let mut registrations = vec![("p", descriptor("compose", ContextPhase::Admission, mode))];
+        if replace_failed {
+            registrations.push((
+                "r",
+                descriptor(
+                    "replace",
+                    ContextPhase::Admission,
+                    ContextCapabilityMode::Replace,
+                ),
+            ));
+        }
+        let fabric = ContextFabric::builder(registry_with(registrations).await)
+            .policy_store(store.clone())
+            .handler("p:compose", handler(|_| panic!("cancelled guest")))
+            .build();
+        let cancel = CancellationToken::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut value = Value::String("untouched".into());
+        let who = caller();
+        // A missing replacement handler consumes one additional policy check.
+        let pause = store.pause_context_read(if replace_failed { 3 } else { 2 });
+        let outcome = {
+            let run = fabric.admit_tool_output_with_context(
+                if replace_failed {
+                    "r:replace"
+                } else {
+                    "p:compose"
+                },
+                "bash",
+                "call",
+                &mut value,
+                Some(4),
+                None,
+                crate::tools::result_processing::RecoveryTools {
+                    ctx_search: false,
+                    file_read: false,
+                },
+                &who,
+                Some(&cancel),
+            );
+            let run = crate::tool_output::ingress::NATIVE_INGRESS_CALLS.scope(calls.clone(), run);
+            tokio::pin!(run);
+            tokio::select! {
+                _=&mut run => panic!("admission skipped policy revalidation"),
+                ()=pause.0.notified()=>(),
+            }
+            cancel.cancel();
+            pause.1.notify_one();
+            run.await
+        };
+        assert!(matches!(outcome, Err(ContextFabricError::Cancelled)));
+        assert_eq!(calls.load(SeqCst), 0);
+        assert_eq!(value, "untouched");
     }
 }

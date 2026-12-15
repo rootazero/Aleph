@@ -62,12 +62,24 @@ pub(crate) fn current_context_caller() -> Option<AuthenticatedCaller> {
     current_frame().ok().flatten().map(|frame| frame.caller)
 }
 
+#[cfg(test)]
+tokio::task_local! {pub(crate) static TEST_SESSION_STORE: Arc<dyn crate::session::SessionEventStore>;}
+
 pub(crate) fn current_session_store() -> Option<Arc<dyn crate::session::SessionEventStore>> {
     current_frame()
         .ok()?
         .and_then(|frame| frame.fabric)
         .and_then(|fabric| fabric.session_store())
-        .or_else(crate::session::store::global_session_event_store)
+        .or_else(|| {
+            #[cfg(test)]
+            {
+                TEST_SESSION_STORE.try_with(Arc::clone).ok()
+            }
+            #[cfg(not(test))]
+            {
+                crate::session::store::global_session_event_store()
+            }
+        })
 }
 
 /// Notify observers for the real scoped harness caller, carrying no raw data.
@@ -79,6 +91,28 @@ pub(crate) async fn notify_current_lifecycle(event: super::ContextLifecycleEvent
     })) = current_frame()
     {
         fabric.notify_lifecycle(event, &caller, Some(&cancel)).await;
+    }
+}
+
+/// Recheck at the cleaner boundary, including after blocking-pool queueing.
+pub(crate) async fn native_ingress_allowed() -> impl Fn() -> bool + Send + 'static {
+    let tokens = match current_frame() {
+        Ok(None) => Some(None),
+        Ok(Some(frame)) => {
+            let settings = match current_session_store() {
+                Some(store) => store.context_policy_lease(&frame.caller).await.ok(),
+                None => None,
+            };
+            settings
+                .filter(|(settings, _)| settings.mode == super::ContextMode::BuiltinAllowed)
+                .map(|(_, policy)| Some((frame.cancel, policy)))
+        }
+        Err(_) => None,
+    };
+    move || match &tokens {
+        Some(None) => true,
+        Some(Some((cancel, policy))) => !cancel.is_cancelled() && !policy.is_cancelled(),
+        None => false,
     }
 }
 
