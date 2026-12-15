@@ -60,6 +60,9 @@ fn approved_plan_executes_once_in_order_with_observed_metrics() {
         assert!(s.reserve(id, "bash", &args).is_err());
     }
     assert_eq!(s.budget.in_flight, 0);
+    assert!(s.sources.iter().any(|source| source.private
+        && source.locator.starts_with("experiment:")
+        && source.excerpt.contains("Candidate")));
     assert_eq!(
         s.receipt.unwrap().compare().unwrap(),
         super::super::experiment::Comparison::Candidate
