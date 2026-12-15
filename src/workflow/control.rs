@@ -1,6 +1,6 @@
 //! Authorize workflow management against the authenticated root turn.
 
-use super::{admission::current_turn, clarify, compile::MaterializedWorkflow};
+use super::{clarify, compile::MaterializedWorkflow};
 use crate::error::{AlephError, Result};
 use crate::tasks::coordination::{
     acceptance, paused_from, CoordTask, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate,
@@ -10,11 +10,13 @@ use crate::tasks::coordination::{
 
 pub(crate) const UNKNOWN: &str = "workflow_dispatch_unknown";
 
-pub(crate) struct WorkflowActor(super::admission::UserTurn);
+pub(crate) struct WorkflowActor(std::sync::Arc<super::admission::UserTurn>);
 
 impl WorkflowActor {
     pub(crate) fn current() -> Result<Self> {
-        current_turn().map(Self).ok_or_else(unavailable)
+        crate::tools::turn_context::current_user_turn()
+            .map(Self)
+            .ok_or_else(unavailable)
     }
 
     async fn tasks(&self, store: &dyn CoordTaskStore, run: &str) -> Result<Vec<CoordTask>> {
