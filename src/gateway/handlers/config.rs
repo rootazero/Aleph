@@ -1465,7 +1465,8 @@ pub async fn handle_update_tool_permissions(
             candidate.policies.tool_permissions.overrides = overrides;
         }
 
-        if !params.panel_ingress.is_empty() {
+        let update_ingress = !params.panel_ingress.is_empty();
+        if update_ingress {
             if let Err(error) = apply_panel_ingress_patch(
                 &mut candidate.policies.panel_ingress,
                 params.panel_ingress,
@@ -1488,6 +1489,20 @@ pub async fn handle_update_tool_permissions(
         // On disk and live now agree.
         candidate.policies.inherit_shell_epochs(&cfg.policies);
         *cfg = candidate;
+        if update_ingress {
+            use crate::config::live_apply::{
+                apply_live_sections_without_terminal, PANEL_INGRESS_TARGET,
+            };
+            let applied = apply_live_sections_without_terminal(&cfg, &[PANEL_INGRESS_TARGET]);
+            if !applied.contains(&PANEL_INGRESS_TARGET) {
+                return JsonRpcResponse::error(
+                    request.id,
+                    INTERNAL_ERROR,
+                    "Panel permissions saved but live application could not be verified"
+                        .to_string(),
+                );
+            }
+        }
 
         info!(
             exec_tier = cfg.policies.exec_tier.id(),
