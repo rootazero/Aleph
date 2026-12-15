@@ -32,7 +32,6 @@ pub(super) fn socket_option<T: Copy>(
 
 pub(in crate::shell_auth) fn check_socket(socket: &UnixStream) -> Result<(), IdentityError> {
     let invalid = IdentityError::EndpointUnverified;
-    socket.peer_addr().map_err(|_| invalid)?;
     if socket_option::<i32>(socket, libc::SOL_SOCKET, libc::SO_TYPE)? != libc::SOCK_STREAM {
         return Err(invalid);
     }
@@ -44,17 +43,22 @@ pub(in crate::shell_auth) fn check_socket(socket: &UnixStream) -> Result<(), Ide
         events: libc::POLLIN | closing,
         revents: 0,
     };
-    if unsafe { libc::poll(&mut fd, 1, 0) } < 0 || fd.revents & closing != 0 {
+    if unsafe { libc::poll(&mut fd, 1, 0) } < 0
+        || fd.revents & (libc::POLLERR | libc::POLLNVAL) != 0
+    {
         return Err(invalid);
     }
-    if fd.revents & libc::POLLIN != 0 && peer_eof(socket)? {
+    if fd.revents & (libc::POLLIN | closing) != 0 && peer_eof(socket)? {
+        return Err(IdentityError::PeerClosed);
+    }
+    if fd.revents & closing != 0 {
         return Err(invalid);
     }
-    Ok(())
+    socket.peer_addr().map(|_| ()).map_err(|_| invalid)
 }
 
 // EOF can appear as readable before POLLHUP, including a half-closed peer.
-pub(in crate::shell_auth) fn peer_eof(socket: &UnixStream) -> Result<bool, IdentityError> {
+fn peer_eof(socket: &UnixStream) -> Result<bool, IdentityError> {
     let mut byte = 0u8;
     let read = unsafe {
         libc::recv(
@@ -154,10 +158,7 @@ mod tests {
         let (server, client) = UnixStream::pair().unwrap();
         assert!(check_socket(&server).is_ok());
         drop(client);
-        assert_eq!(
-            check_socket(&server),
-            Err(IdentityError::EndpointUnverified)
-        );
+        assert_eq!(check_socket(&server), Err(IdentityError::PeerClosed));
     }
 
     #[test]
@@ -168,9 +169,6 @@ mod tests {
         assert!(check_socket(&server).is_ok());
         assert_eq!(server.read(&mut [0]).unwrap(), 1);
         client.shutdown(std::net::Shutdown::Write).unwrap();
-        assert_eq!(
-            check_socket(&server),
-            Err(IdentityError::EndpointUnverified)
-        );
+        assert_eq!(check_socket(&server), Err(IdentityError::PeerClosed));
     }
 }

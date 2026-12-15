@@ -489,10 +489,11 @@ impl Wire {
         #[cfg(target_os = "macos")]
         let ready = if ready == REOPEN_AVAILABLE {
             self.send(&REOPEN_AVAILABLE, &|| false)?;
-            match receive().and_then(|frame| verify().map(|()| frame)) {
-                Err(IdentityError::EndpointUnverified)
-                    if crate::shell_auth::identity::peer_eof(&self.stream)? =>
-                {
+            match receive().and_then(|frame| match frame {
+                LOCAL_READY | MANAGEMENT_READY => verify().map(|()| frame),
+                _ => Err(IdentityError::InvalidProof),
+            }) {
+                Err(IdentityError::PeerClosed) => {
                     self.check(&|| false)?;
                     return Ok(None);
                 }
@@ -695,6 +696,9 @@ impl Wire {
         let read = |mut output: &mut [u8]| {
             self.transfer(output.len(), retired, || {
                 let count = transport::read(&self.stream, output, || self.check(retired))?;
+                if count == 0 {
+                    return Err(IdentityError::PeerClosed);
+                }
                 output = std::mem::take(&mut output).split_at_mut(count).1;
                 Ok(count)
             })
@@ -937,6 +941,23 @@ mod tests {
                 .ok_or(IdentityError::EndpointUnverified)
         });
         assert!(matches!(rejected, Err(IdentityError::EndpointUnverified)));
+        for (kind, expected) in [
+            (4, IdentityError::EndpointUnverified),
+            (99, IdentityError::InvalidProof),
+        ] {
+            let (host, mut core) = pair(Instant::now() + Duration::from_secs(1));
+            core.write_all(&[0, 2, WIRE_VERSION, 5, 0, 2, WIRE_VERSION, kind])
+                .unwrap();
+            let first = std::cell::Cell::new(true);
+            let rejected = host.menu_mode(|| {
+                if first.replace(false) {
+                    return Ok(());
+                }
+                core.shutdown(Shutdown::Write).unwrap();
+                Err(IdentityError::EndpointUnverified)
+            });
+            assert_eq!(rejected.err(), Some(expected));
+        }
         let (host, mut core) = pair(Instant::now() + Duration::from_secs(1));
         core.write_all(&[0, 2, WIRE_VERSION, 5]).unwrap();
         core.write_all(&frame).unwrap();
@@ -1179,7 +1200,7 @@ mod tests {
         other.shutdown(Shutdown::Write).unwrap();
         assert_eq!(
             wire.receive(&mut [0; 4], &|| false),
-            Err(IdentityError::EndpointUnverified)
+            Err(IdentityError::PeerClosed)
         );
         drop(wire);
         assert!(retired.is_cancelled());
