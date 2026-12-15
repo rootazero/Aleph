@@ -31,23 +31,27 @@ fn handle(db: &mut Store, actor: &str, method: &str, params: Value) -> Result<Va
     if actor.is_empty() {
         return Err("missing owner".into());
     }
-    for old in db
-        .list::<Study>(session)?
-        .iter()
-        .filter(|s| s.owner == actor && s.interrupted())
-    {
-        notify(&db.change::<Study>(session, &old.study_id, None, |s| {
-            s.reconcile();
+    let recover = |db: &mut Store, study: Study| -> Result<Study, String> {
+        if !study.interrupted() {
+            return Ok(study);
+        }
+        let update = db.change::<Study>(session, &study.study_id, None, |current| {
+            if current.owner != actor || !current.interrupted() {
+                return Err(format!("revision conflict: {}", current.revision));
+            }
+            current.reconcile();
             Ok(())
-        })?);
-    }
+        })?;
+        notify(&update);
+        Ok(update.value)
+    };
     if method == "research.list" {
-        let items: Vec<_> = db
-            .list::<Study>(session)?
-            .iter()
-            .filter(|s| s.owner == actor)
-            .map(Study::snapshot)
-            .collect();
+        let mut items = Vec::new();
+        for study in db.list::<Study>(session)? {
+            if study.owner == actor {
+                items.push(recover(db, study)?.snapshot());
+            }
+        }
         return Ok(json!({"items":items}));
     }
     let id = field("study_id")?;
@@ -55,6 +59,7 @@ fn handle(db: &mut Store, actor: &str, method: &str, params: Value) -> Result<Va
     if study.owner != actor {
         return Err("study unavailable".into());
     }
+    let study = recover(db, study)?;
     if method == "research.get" {
         return Ok(study.snapshot());
     }

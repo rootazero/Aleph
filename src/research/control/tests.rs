@@ -1,5 +1,66 @@
 use super::*;
 #[test]
+fn point_read_reconciles_only_the_requested_study() {
+    use super::super::state::State;
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(&dir.path().join("db")).unwrap();
+    let mut s = Study::new("s", "one", "first", "/tmp", false);
+    s.owner = "owner".into();
+    s.state = State::Partial;
+    db.create("s", "one", &s.study_id, &s).unwrap();
+    let mut other = Study::new("s", "two", "second", "/tmp", false);
+    other.owner = s.owner.clone();
+    other.process = "previous process".into();
+    db.create("s", "two", &other.study_id, &other).unwrap();
+    let read = |db: &mut Store, id: &str| {
+        handle(
+            db,
+            "owner",
+            "research.get",
+            json!({"session_key":"s","study_id":id}),
+        )
+        .unwrap()
+    };
+    assert_eq!(read(&mut db, &s.study_id)["revision"], "1");
+    assert_eq!(db.get::<Study>("s", &other.study_id).unwrap().revision, "1");
+    assert_eq!(read(&mut db, &other.study_id)["revision"], "2");
+    assert_eq!(read(&mut db, &other.study_id)["state"], "paused");
+}
+
+#[test]
+#[ignore = "timing probe: run explicitly with --ignored --nocapture"]
+fn point_read_by_history_size() {
+    use super::super::state::State;
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(&dir.path().join("db")).unwrap();
+    let mut s = Study::new("s", "one", "first", "/tmp", false);
+    s.owner = "owner".into();
+    s.state = State::Partial;
+    db.create("s", "one", &s.study_id, &s).unwrap();
+    let args = json!({"session_key":"s", "study_id":s.study_id});
+    let mut size = 1;
+    for count in [1, 16, 128, 512] {
+        while size < count {
+            let run = size.to_string();
+            let mut old = Study::new("s", &run, "other", "/tmp", false);
+            old.owner = s.owner.clone();
+            old.state = State::Partial;
+            old.logs.insert("sample".into(), json!("x".repeat(8192)));
+            db.create("s", &run, &old.study_id, &old).unwrap();
+            size += 1;
+        }
+        let mut timings = Vec::new();
+        for _ in 0..32 {
+            let start = std::time::Instant::now();
+            let value = handle(&mut db, "owner", "research.get", args.clone()).unwrap();
+            timings.push(start.elapsed().as_nanos());
+            assert_eq!(value, s.snapshot());
+        }
+        eprintln!("history={size} ns={:?}", &timings[1..]);
+    }
+}
+
+#[test]
 fn export_rechecks_each_private_file_after_report_creation() {
     use super::super::state::{Contribution, Kind};
     let dir = tempfile::tempdir().unwrap();
