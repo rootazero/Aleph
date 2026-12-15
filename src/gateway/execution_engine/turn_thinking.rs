@@ -234,10 +234,11 @@ mod tests {
         )
         .await;
         ThinkingOrigin::scope(origin, async {
-            let mut queued = request.clone();
-            queued.input = "/help".into();
-            assert_eq!(ThinkingOrigin::current(&queued).unwrap().subject, "alice");
-            assert_eq!(engine.resolve_turn_think_level(&queued).await, Some(Medium));
+            assert_eq!(ThinkingOrigin::current(&request).unwrap().subject, "alice");
+            assert_eq!(
+                engine.resolve_turn_think_level(&request).await,
+                Some(Medium)
+            );
             for key in [
                 SessionKey::subagent(key.clone(), "child"),
                 SessionKey::task("thinking", "cron", "job"),
@@ -255,13 +256,16 @@ mod tests {
             let mut nested = request.clone();
             nested.run_id = "helper".into();
             assert_eq!(engine.resolve_turn_think_level(&nested).await, None);
-            queued
+            request
                 .metadata
                 .insert(THINK_LEVEL_SESSION_KEY.into(), "off".into());
             // Re-entering the same run cannot replace its frozen choice.
-            assert_eq!(engine.resolve_turn_think_level(&queued).await, Some(Medium));
             assert_eq!(
-                engine.read_thinking_intent(&queued, Some("alice")).await,
+                engine.resolve_turn_think_level(&request).await,
+                Some(Medium)
+            );
+            assert_eq!(
+                engine.read_thinking_intent(&request, Some("alice")).await,
                 Some(Off)
             );
         })

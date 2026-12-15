@@ -2584,6 +2584,126 @@ impl crate::session::SessionService for RefusingSessionService {
     }
 }
 
+#[tokio::test]
+async fn thinking_queued_slash_records_only_authenticated_default() {
+    use crate::agents::thinking::ThinkLevel;
+    use crate::gateway::session_store::{
+        thinking::{ThinkingAction, ThinkingChange},
+        SessionStore,
+    };
+    use crate::gateway::{
+        busy_queue, caller_identity::with_verified_caller_identity, i18n::Locale,
+        inbound_router::SLASH_COMMAND_MODE_KEY,
+    };
+    use crate::session::SessionEvent;
+    for authenticated in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let id = format!("queued-slash-{}", uuid::Uuid::new_v4());
+        let agent = gate_test_agent(&temp, &id).await;
+        let session = SessionKey::main(&id);
+        let key = session.to_key_string();
+        let registry = Arc::new(WitnessToolRegistry::new(session.clone()));
+        let mut engine = slash_engine(registry.clone());
+        let store = test_session_manager(&temp);
+        let mut row = store.get_or_create(&session).await.unwrap();
+        let snap = store
+            .thinking_snapshot("alice", &session, "model")
+            .await
+            .unwrap();
+        store
+            .save_thinking(ThinkingChange {
+                subject: "alice".into(),
+                session: session.clone(),
+                model: "model".into(),
+                expected_version: snap.version,
+                action: ThinkingAction::SaveDefault(ThinkLevel::High),
+            })
+            .await
+            .unwrap();
+        engine.session_manager = Some(store);
+        let engine = Arc::new(engine);
+        let emitter = Arc::new(TestEmitter::new());
+        let mut request = gate_test_request(&session, &id);
+        request.input = "/search hello".into();
+        super::turn_mode::mark_user_turn(&mut request.metadata);
+        request.metadata.insert("channel_id".into(), "panel".into());
+        request
+            .metadata
+            .insert("author_user_id".into(), "alice".into());
+        request
+            .metadata
+            .insert(SLASH_COMMAND_MODE_KEY.into(), slash_mode("search", "hello"));
+        if !authenticated {
+            use crate::gateway::security::store::{SecurityStore, UserRole};
+            let users = SecurityStore::in_memory().unwrap();
+            users
+                .create_user("alice", "Alice", UserRole::Member)
+                .unwrap();
+            row.owner_user_id = Some("alice".into());
+            row.scope_id = Some("personal:alice".into());
+            let payload = busy_queue::QueuedRunPayload::from_request(&request, Locale::En).unwrap();
+            request = busy_queue::durable::admit_reinjection(
+                |s| crate::scope::authority::resolve_with(Some(&users), &s),
+                || true,
+                Some(&row),
+                &payload,
+                &session,
+            )
+            .unwrap();
+        }
+        let head = busy_queue::register_run(&session, &request.metadata, 8, &format!("head-{id}"))
+            .unwrap();
+        let submit = async {
+            busy_queue::spawn_queued_run(
+                engine,
+                request,
+                agent,
+                emitter.clone(),
+                busy_queue::BusyQueueConfig::default(),
+                Locale::En,
+                "thinking-test",
+            );
+        };
+        if authenticated {
+            with_verified_caller_identity(
+                Some("operator".into()),
+                Some("alice".into()),
+                true,
+                None,
+                Some("alice".into()),
+                submit,
+            )
+            .await;
+        } else {
+            submit.await;
+        }
+        tokio::task::yield_now().await;
+        assert_eq!(busy_queue::pending_for(&key).len(), 2);
+        assert_eq!(registry.calls(), 0);
+        drop(head);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while registry.seen().is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(result.is_ok(), "{:?}", emitter.get_events().await);
+        let seen = registry.seen().unwrap();
+        assert_eq!(registry.calls(), 1);
+        let envelope = seen
+            .iter()
+            .find_map(|record| match &record.event {
+                SessionEvent::RunStarted { envelope, .. } => envelope.as_ref(),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            envelope.think_level.as_deref(),
+            authenticated.then_some("high")
+        );
+    }
+}
+
 /// (a) The rows are in the log when the tool body starts — asserted from
 /// inside the body — and the run marker's envelope carries the gate's REAL
 /// knob resolution, spelled with each knob's own `.id()`. Four distinct

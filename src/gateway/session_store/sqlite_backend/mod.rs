@@ -59,8 +59,17 @@ impl SessionStore for SessionManager {
         key: &SessionKey,
         model: &str,
     ) -> Result<ThinkingSnapshot, SessionStoreError> {
-        let meta = SessionStore::get_metadata(self, key)
-            .await?
+        // Keep the connection through the cache read. Writers acquire the
+        // connection before publishing both halves under the cache lock.
+        let conn = self.conn.lock().map_err(thinking::db)?;
+        let meta = conn
+            .query_row(
+                &format!("SELECT {SESSION_COLUMNS} FROM sessions WHERE key=?"),
+                [key.to_key_string()],
+                map_session_metadata,
+            )
+            .optional()
+            .map_err(thinking::db)?
             .ok_or_else(|| SessionStoreError::NotFound(key.to_key_string()))?;
         Ok(self.thinking.snapshot(&meta, subject, model))
     }
