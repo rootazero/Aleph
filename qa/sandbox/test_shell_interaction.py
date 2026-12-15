@@ -471,10 +471,12 @@ class ShellPolicyEvidenceTests(unittest.TestCase):
 
     def test_listener_count_uses_the_owned_child(self):
         from nsh_desktop_ipc_smoke import desktop_network_listeners
-        with patch("nsh_desktop_ipc_smoke.subprocess.check_output", return_value="2\n") as query:
-            with patch("nsh_desktop_ipc_smoke.sys.platform", "win32"):
-                self.assertEqual(desktop_network_listeners(1234), 2)
-            self.assertIn("1234", query.call_args.args[0][-1])
+        from unittest.mock import Mock
+        windows = Mock()
+        windows.tcp_listener_count.return_value = 2
+        with patch.dict(sys.modules, nsh_desktop_ipc_windows=windows), patch.object(sys, 'platform', 'win32'):
+            self.assertEqual(desktop_network_listeners(1234), 2)
+        windows.tcp_listener_count.assert_called_once_with(1234)
 
 
 def tool_arguments(frames):
@@ -484,7 +486,65 @@ def tool_arguments(frames):
     return tool, json.loads(delta)
 
 
+@unittest.skipUnless(sys.platform == 'win32', 'Windows TCP owner tables')
+class WindowsListenerTests(unittest.TestCase):
+    def test_counts_only_listeners_owned_by_desktop_pid(self):
+        import socket
+        from nsh_desktop_ipc_smoke import desktop_network_listeners
+
+        pid = os.getpid()
+        with patch('subprocess.Popen', side_effect=AssertionError('external process')):
+            initial = desktop_network_listeners(pid)
+            with socket.socket(socket.AF_INET) as v4, socket.socket(socket.AF_INET6) as v6:
+                v4.bind(('127.0.0.1', 0))
+                v6.bind(('::1', 0))
+                self.assertEqual(desktop_network_listeners(pid), initial)
+                v4.listen(1)
+                self.assertEqual(desktop_network_listeners(pid), initial + 1)
+                v6.listen(1)
+                self.assertEqual(desktop_network_listeners(pid), initial + 2)
+                self.assertEqual(desktop_network_listeners(0xffffffff), 0)
+            self.assertEqual(desktop_network_listeners(pid), initial)
+
+
 class ModelFixtureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_live_ingress_requires_readback_and_observed_effects(self):
+        from nsh_panel_gateway import check_live_ingress
+
+        for defect in (None, 'stale', 'other_changed', 'still_exposed', 'extra_write'):
+            state = {'desktop_ipc': 'allow', 'gateway_panel': 'deny'}
+            changes = []
+
+            async def call(method, params):
+                if method == 'config.update_tool_permissions':
+                    rule = params['panel_ingress']['desktop_ipc']
+                    state['desktop_ipc'] = rule['overrides']['bash']
+                    changes.append(state['desktop_ipc'])
+                elif method == 'config.get_tool_permissions':
+                    if defect == 'stale':
+                        state['desktop_ipc'] = 'allow'
+                    if defect == 'other_changed':
+                        state['gateway_panel'] = 'allow'
+                else:
+                    self.fail(method)
+                return {'panel_ingress': {origin: {kind: {'overrides': {'bash': action}}
+                                                   for kind in ('configured', 'effective')}
+                                          for origin, action in state.items()}}
+
+            async def turn(*args):
+                allowed = state['desktop_ipc'] == 'allow'
+                return {'tool_sent': allowed or defect == 'still_exposed', 'prompts': 0,
+                        'effects': int(allowed) + int(defect == 'extra_write')}
+
+            with self.subTest(defect=defect), patch('nsh_panel_gateway.shell_policy_turn', new=turn):
+                check = check_live_ingress(call, None, None, 'desktop_ipc')
+                if defect:
+                    with self.assertRaisesRegex(RuntimeError, 'shell_policy_live'):
+                        await check
+                else:
+                    self.assertEqual([r['effects'] for r in await check], [0, 1])
+                    self.assertEqual(changes, ['deny', 'allow'])
+
     @unittest.skipUnless(os.name == "posix" and shutil.which("sh"), "requires a POSIX fixture shell")
     async def test_loopback_model_drives_a_two_stage_synthetic_command(self):
         model = BaselineModel()

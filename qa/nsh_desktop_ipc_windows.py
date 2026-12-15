@@ -52,6 +52,34 @@ def require_missing_pipe(pipe):
             'expected an absent pipe, not an occupied or access-denied pipe')
 
 
+def tcp_listener_count(pid):
+    """Read Windows owner PID listener tables for both address families."""
+    dword = wintypes.DWORD
+    get_table = ctypes.WinDLL('iphlpapi').GetExtendedTcpTable
+    get_table.argtypes = [ctypes.c_void_p, ctypes.POINTER(dword), wintypes.BOOL,
+                          wintypes.ULONG, ctypes.c_int, wintypes.ULONG]
+    get_table.restype = dword
+    owner_pid_listener = 3  # TCP_TABLE_OWNER_PID_LISTENER
+    total = 0
+    # MIB_TCPROW_OWNER_PID and MIB_TCP6ROW_OWNER_PID end in dwOwningPid.
+    for family, width in ((socket.AF_INET, 6), (socket.AF_INET6, 14)):
+        size = dword(4096)
+        for _ in range(4):
+            table = (dword * ((size.value + 3) // 4))()
+            status = get_table(table, ctypes.byref(size), False, family, owner_pid_listener, 0)
+            if status == 122:  # ERROR_INSUFFICIENT_BUFFER
+                continue
+            if status:
+                raise ctypes.WinError(status)
+            if 1 + width * table[0] > len(table):
+                raise RuntimeError('truncated_tcp_listener_table')
+            total += sum(table[row * width] == pid for row in range(1, table[0] + 1))
+            break
+        else:
+            raise RuntimeError('unstable_tcp_listener_table')
+    return total
+
+
 def refuse_baseline(server, host, root, pipe, env):
     require_missing_pipe(pipe)
     commands = {

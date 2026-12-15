@@ -20,10 +20,8 @@ import uuid
 def desktop_network_listeners(pid):
     """Count listening TCP sockets owned by the desktop Core at this instant."""
     if sys.platform == 'win32':
-        script = ("$ErrorActionPreference='Stop'; "
-                  f"@(Get-NetTCPConnection -State Listen | Where-Object OwningProcess -eq {pid}).Count")
-        return int(subprocess.check_output(['powershell.exe', '-NoProfile', '-NonInteractive',
-                                            '-Command', script], text=True, timeout=20))
+        from nsh_desktop_ipc_windows import tcp_listener_count
+        return tcp_listener_count(pid)
     from standalone_desktop_ipc import tcp_listeners
     return len(tcp_listeners(pid))
 
