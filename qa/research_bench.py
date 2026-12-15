@@ -108,8 +108,11 @@ def benchmark(before, after, output, *, web=False):
             try:
                 replay(servers[side], directory, run, web)
             except Exception as error:  # noqa: BLE001 - retain failures and finish the other side.
-                site = traceback.extract_tb(error.__traceback__)[-1]
-                run.update(error=type(error).__name__, failure_site=f'{Path(site.filename).name}:{site.lineno}')
+                trace = traceback.extract_tb(error.__traceback__)
+                frames = [f'{Path(site.filename).name}:{site.lineno}' for site in trace]
+                run.update(error=type(error).__name__, failure_site=frames[-1], failure_path=frames)
+                if isinstance(error, ValueError) and trace[-1].name == 'attach_route_timings':
+                    run['timer_failure'] = str(error)
             save(directory / 'run.json', run)
             print(directory.name, len(run['turns']), 'turns', run['error'] or 'ok', flush=True)
         pairs.append(pair)
