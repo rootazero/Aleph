@@ -211,6 +211,10 @@ pub(crate) async fn ensure_seeded(
                 .get_events(main, Some(c.saturating_add(1)), None)
                 .await
                 .map_err(|e| format!("btw: read main log: {e}"))?;
+            // Warm side sessions bypass fork::snapshot and read a delta directly.
+            if crate::research::is_private_session(&main.to_key_string()) {
+                return Err(crate::session::projection::PRIVATE_RESEARCH_PLACEHOLDER.into());
+            }
             delta.truncate(settled_prefix(&delta).len());
             retain_new_turn_replies(&mut delta);
             let plan = fork::plan(&delta, &delta_budget());

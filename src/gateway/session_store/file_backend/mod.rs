@@ -1239,6 +1239,10 @@ impl SessionStore for FileSessionStore {
                 "Checkpoint {checkpoint_id} not found or empty"
             )));
         }
+        let checkpoint_messages = MessageRecord::for_transfer(
+            checkpoint_messages,
+            crate::research::is_private_session(&key_str),
+        );
         let mut meta = new_session_meta(
             new_key,
             checkpoint_messages.len() as i64,
