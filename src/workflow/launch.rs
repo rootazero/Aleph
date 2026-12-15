@@ -1,7 +1,7 @@
 //! One launch path for tools and ordered loop watches.
 use super::{
     admission::{self, LaunchPlan, UserTurn},
-    compile, ClarifyContext, RunInputs, WorkflowManifest,
+    compile, ClarifyContext, WorkflowManifest,
 };
 use crate::error::{AlephError, Result};
 use crate::tasks::coordination::{CompiledLaunch, CoordTask, CoordTaskStore, MaterializedWorkflow};
@@ -57,12 +57,7 @@ fn command_archive_uses_authenticated_scope_without_ambient_context() {
 }
 
 impl LaunchContext {
-    async fn preflight(
-        &self,
-        turn: &UserTurn,
-        plan: &LaunchPlan,
-        clarification: Option<&ClarifyContext>,
-    ) -> Result<i64> {
+    async fn session_created_at(&self, turn: &UserTurn) -> Result<i64> {
         let key = crate::routing::session_key::SessionKey::from_key_string(turn.root())
             .ok_or_else(unavailable)?;
         let session = self
@@ -79,6 +74,15 @@ impl LaunchContext {
         {
             return Err(unavailable());
         }
+        Ok(session.created_at)
+    }
+
+    async fn preflight(
+        &self,
+        turn: &UserTurn,
+        plan: &LaunchPlan,
+        clarification: Option<&ClarifyContext>,
+    ) -> Result<()> {
         self.subagents
             .ensure_enabled()
             .await
@@ -112,8 +116,39 @@ impl LaunchContext {
                     .ok_or_else(missing)?;
             }
         }
-        Ok(session.created_at)
+        Ok(())
     }
+}
+
+async fn existing(
+    store: &dyn CoordTaskStore,
+    plan: &LaunchPlan,
+    turn: &Arc<UserTurn>,
+    created: i64,
+) -> Result<Option<MaterializedWorkflow>> {
+    let saved = store
+        .replay_launch(
+            turn.root(),
+            turn.principal(),
+            turn.scope(),
+            turn.message_id(),
+            created,
+            &plan.digest()?,
+        )
+        .await?;
+    if !current_user_turn().is_some_and(|live| Arc::ptr_eq(&live, turn)) {
+        return Err(unavailable());
+    }
+    Ok(saved)
+}
+
+pub(crate) async fn replay_ordered(
+    store: &dyn CoordTaskStore,
+    plan: &LaunchPlan,
+) -> Result<Option<MaterializedWorkflow>> {
+    let turn = current_user_turn().ok_or_else(unavailable)?;
+    let ctx = turn.launch_context.get().ok_or_else(unavailable)?;
+    existing(store, plan, &turn, ctx.session_created_at(&turn).await?).await
 }
 
 pub(crate) async fn owned_tasks(
@@ -132,20 +167,6 @@ pub(crate) async fn owned_tasks(
     store.observe_launch(root, run).await
 }
 
-pub(crate) async fn start(
-    manifest: WorkflowManifest,
-    input: String,
-    ordered: bool,
-    clarification: Option<ClarifyContext>,
-    store: &dyn CoordTaskStore,
-) -> Result<MaterializedWorkflow> {
-    let plan = LaunchPlan::from_manifest(&manifest, RunInputs::from_input(input), ordered)?;
-    launch(manifest, plan, clarification, store, |_, _| {
-        std::future::ready(None)
-    })
-    .await
-}
-
 pub(crate) async fn launch<F, Fut>(
     manifest: WorkflowManifest,
     plan: LaunchPlan,
@@ -159,11 +180,17 @@ where
 {
     let turn = current_user_turn().ok_or_else(unavailable)?;
     let ctx = turn.launch_context.get().ok_or_else(unavailable)?;
+    let session_created_at = ctx.session_created_at(&turn).await?;
+    if let Some(saved) = existing(store, &plan, &turn, session_created_at).await? {
+        return Ok(saved);
+    }
+    if turn.replay_only() {
+        return Err(unavailable());
+    }
     let grant = admission::admit(&turn, &plan, Some(ctx.provider.as_ref())).await?;
     let plan = grant.plan();
     let routing = crate::tools::turn_context::current_turn_context().ok_or_else(unavailable)?;
-    let session_created_at = ctx
-        .preflight(grant.turn(), plan, clarification.as_ref())
+    ctx.preflight(grant.turn(), plan, clarification.as_ref())
         .await?;
     let snapshot = serde_json::json!({
         "manifest":manifest,"input":plan.inputs.input,"args":plan.inputs.args,
@@ -181,12 +208,7 @@ where
         (&ctx.archive.0, ctx.archive.1),
         snapshot,
     )?;
-    graph.replay_only = turn.replay_only();
-    let strategy = if graph.replay_only {
-        None
-    } else {
-        plan_strategy(plan.definition.clone(), plan.inputs.input.clone()).await
-    };
+    let strategy = plan_strategy(plan.definition.clone(), plan.inputs.input.clone()).await;
     compile::lower_session(
         &mut graph,
         &manifest,

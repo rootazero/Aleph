@@ -490,6 +490,39 @@ impl WakeupControl {
                     .tasks
                     .clone()
                     .ok_or_else(|| execution("Workflow source is unavailable"))?;
+                let scope = session.scope_id.clone().unwrap_or_else(|| {
+                    crate::scope::ScopeId::Personal(principal.to_owned()).render()
+                });
+                if in_session && team_id.is_none() {
+                    if let Some(row) = previous
+                        .as_ref()
+                        .filter(|row| binding_matches(&row.state, &session, principal))
+                    {
+                        if let Some(watch) = row.state.workflow_watch.as_ref() {
+                            if watch
+                                .matches_replay(&tasks, selection.clone())
+                                .await
+                                .map_err(execution)?
+                            {
+                                return Ok(LoopOperationResult::Row {
+                                    row: previous.map(|row| {
+                                        view(
+                                            row,
+                                            action_permissions(
+                                                &session,
+                                                principal,
+                                                in_session,
+                                                role.as_deref(),
+                                            ),
+                                        )
+                                    }),
+                                    success: true,
+                                    message: "Workflow already registered".into(),
+                                });
+                            }
+                        }
+                    }
+                }
                 LoopTool::validate_workflow_registration(
                     &operation,
                     previous.as_ref().map(|row| &row.state),
@@ -530,6 +563,7 @@ impl WakeupControl {
                             super::workflow::WorkflowWatch::prepare(
                                 &tasks,
                                 &root,
+                                (principal, &scope),
                                 team_id,
                                 selection,
                                 clarification,

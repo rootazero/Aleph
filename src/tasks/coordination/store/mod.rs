@@ -301,6 +301,26 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         crud::create_workflow_tasks(self, run_id, tasks).await
     }
 
+    async fn replay_launch(
+        &self,
+        root: &str,
+        principal: &str,
+        scope: &str,
+        message_id: &str,
+        created_at: i64,
+        plan_digest: &str,
+    ) -> crate::error::Result<Option<launch::MaterializedWorkflow>> {
+        launch::replay(
+            &*self.conn.lock().await,
+            root,
+            principal,
+            scope,
+            message_id,
+            created_at,
+            plan_digest,
+        )
+    }
+
     async fn commit_launch(
         &self,
         graph: &launch::CompiledLaunch,

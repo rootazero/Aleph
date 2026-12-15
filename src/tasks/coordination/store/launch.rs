@@ -10,7 +10,7 @@ use crate::tasks::coordination::{stamp_task_author, task_execution_mode, CoordTa
 use crate::workflow::compile::{
     WORKFLOW_DEFINITION_REVISION_KEY, WORKFLOW_RUN_ID_KEY, WORKFLOW_STEP_KEY,
 };
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -28,7 +28,7 @@ pub struct CompiledLaunch {
     scope: String,
     message_id: String,
     pub(crate) revision: String,
-    pub(crate) replay_only: bool,
+
     write_id: String,
     archive_enabled: bool,
     pub(crate) snapshot: Value,
@@ -82,7 +82,7 @@ impl CompiledLaunch {
             scope: scope.into(),
             message_id: message_id.into(),
             revision: revision.into(),
-            replay_only: false,
+
             write_id: archive.0.into(),
             archive_enabled: archive.1,
             snapshot,
@@ -141,6 +141,33 @@ fn load_all(conn: &Connection, ids: &[String]) -> Result<Vec<CoordTask>> {
         .collect()
 }
 
+pub(super) fn replay(
+    conn: &Connection,
+    root: &str,
+    principal: &str,
+    scope: &str,
+    message_id: &str,
+    created_at: i64,
+    plan_digest: &str,
+) -> Result<Option<MaterializedWorkflow>> {
+    let saved = conn.query_row(
+        "SELECT run_id, task_ids, json_extract(snapshot,'$.session_created_at'), json_extract(snapshot,'$.digest')
+         FROM coord_workflow_runs WHERE root=?1 AND principal=?2 AND scope=?3 AND message_id=?4",
+        params![root, principal, scope, message_id],
+        |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?, r.get::<_,Option<i64>>(2)?, r.get::<_,Option<String>>(3)?)),
+    ).optional().map_err(db_err)?;
+    let Some((run_id, ids, created, digest)) = saved else {
+        return Ok(None);
+    };
+    if created != Some(created_at) || digest.as_deref() != Some(plan_digest) {
+        return Err(AlephError::invalid_input(
+            "This message already admitted a different workflow",
+        ));
+    }
+    let task_ids = serde_json::from_str(&ids).map_err(db_err)?;
+    Ok(Some(MaterializedWorkflow { run_id, task_ids }))
+}
+
 pub(super) async fn commit(
     store: &SqliteCoordTaskStore,
     g: &CompiledLaunch,
@@ -148,17 +175,20 @@ pub(super) async fn commit(
     let (ids, tasks) = g.resolve()?;
     // The immutable request determines identity. Strategy and other generated
     // task annotations belong to the first successful commit only.
-    let digest = Sha256::digest(json!([g.revision, g.snapshot, ids]).to_string());
+    let identity = match (
+        g.snapshot["digest"].as_str(),
+        g.snapshot["session_created_at"].as_i64(),
+    ) {
+        (Some(plan), Some(created)) => json!([plan, created]),
+        _ => g.snapshot.clone(),
+    };
+    let digest = Sha256::digest(json!([g.revision, identity, ids]).to_string());
     let created = {
         let mut conn = store.conn.lock().await;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        let inserted = if g.replay_only {
-            0
-        } else {
-            tx.execute("INSERT INTO coord_workflow_runs(run_id,request_digest,root,principal,scope,message_id,revision,snapshot,task_ids,awaiting_loop) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(run_id) DO NOTHING",params![g.run_id,digest.as_slice(),g.root,g.principal,g.scope,g.message_id,g.revision,g.snapshot.to_string(),json!(ids).to_string(),g.snapshot["ordered"] == true]).map_err(db_err)?
-        };
+        let inserted = tx.execute("INSERT INTO coord_workflow_runs(run_id,request_digest,root,principal,scope,message_id,revision,snapshot,task_ids,awaiting_loop) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(run_id) DO NOTHING",params![g.run_id,digest.as_slice(),g.root,g.principal,g.scope,g.message_id,g.revision,g.snapshot.to_string(),json!(ids).to_string(),g.snapshot["ordered"] == true]).map_err(db_err)?;
         if inserted == 1 {
             super::archive::ArchiveTarget::admit(&tx, &g.run_id, &g.root, &g.write_id, g.archive_enabled)?;
             let now = now_epoch();
