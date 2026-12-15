@@ -3942,7 +3942,7 @@ async fn start_server_body(
         alephcore::session::service::global_session_service(),
     ) {
         if let Some(store) = &agent_result.workflow_store {
-            alephcore::workflow::archive::WorkflowArchive::install(
+            alephcore::workflow::archive::WorkflowArchive::attach_session_observer(
                 &journal,
                 store.connection_handle(),
                 app_config.clone(),
@@ -3950,6 +3950,8 @@ async fn start_server_body(
                 &memory_runtime,
             )
             .await?;
+        } else {
+            tracing::warn!("Workflow archive disabled because coordination storage is unavailable");
         }
         let dispatch_config = app_config_snapshot.team_dispatcher.as_ref();
         startup_resources.install_wakeup_runtime(

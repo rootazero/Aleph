@@ -90,7 +90,7 @@ impl SessionEventObserver for WorkflowArchive {
 }
 
 impl WorkflowArchive {
-    pub async fn install(
+    pub async fn attach_session_observer(
         service: &Arc<dyn SessionService>,
         db: Arc<AsyncMutex<Connection>>,
         config: Arc<tokio::sync::RwLock<crate::Config>>,
