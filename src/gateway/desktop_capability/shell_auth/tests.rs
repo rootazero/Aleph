@@ -256,7 +256,7 @@ fn existing_account(target: &NativeTarget, operator: &OperatorSession) -> Option
     )
 }
 
-fn provider(host: Arc<Host>) -> Arc<ComputerUseProvider> {
+fn cold_provider(host: Arc<Host>) -> Arc<ComputerUseProvider> {
     let mut provider = ComputerUseProvider::new(
         Arc::new(Driver),
         ComputerUseIntent {
@@ -266,6 +266,20 @@ fn provider(host: Arc<Host>) -> Arc<ComputerUseProvider> {
     );
     provider.shell_host = Some(host);
     Arc::new(provider)
+}
+
+async fn provider(host: Arc<Host>) -> Arc<ComputerUseProvider> {
+    use crate::capability::computer_use::ComputerUseAdmission;
+    let provider = cold_provider(host);
+    provider
+        .clone()
+        .acquire(
+            CancellationToken::new(),
+            Instant::now() + Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+    provider
 }
 
 async fn wait_for(predicate: impl Fn() -> bool) {
@@ -278,23 +292,55 @@ async fn wait_for(predicate: impl Fn() -> bool) {
     .unwrap();
 }
 
+async fn prepare_pending(
+    provider: &Arc<ComputerUseProvider>,
+    request: NativeHandoffRequest,
+    deadline: Instant,
+    cancel: CancellationToken,
+) -> Result<PendingConsent, NativeStatus> {
+    let host = ReadyShellHost::capture(provider).ok_or(NativeStatus::Unavailable)?;
+    super::prepare_for(&host, request, deadline, cancel).await
+}
+
 async fn prepare_for(
     provider: &Arc<ComputerUseProvider>,
     request: NativeHandoffRequest,
     deadline: Instant,
     cancel: CancellationToken,
 ) -> Result<ReadyNativeHandoff, NativeStatus> {
-    let pending = super::prepare_for(provider, request, deadline, cancel).await?;
+    let pending = prepare_pending(provider, request, deadline, cancel).await?;
     pending.begin()?.wait().await
+}
+
+#[tokio::test]
+async fn native_handoff_never_starts_a_cold_helper() {
+    let host = Arc::new(Host::default());
+    *host.sessions.lock().unwrap() =
+        vec![OperatorSession::new(request().binding, "first").unwrap()];
+    let provider = cold_provider(host.clone());
+    let result = prepare_pending(
+        &provider,
+        request(),
+        Instant::now() + Duration::from_secs(2),
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(
+        provider.snapshot().generation.is_none(),
+        "consent launched a cold helper"
+    );
+    assert!(matches!(result, Err(NativeStatus::Unavailable)));
+    assert!(provider.native.cards("u-requester").is_empty());
+    assert_eq!(host.requested.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
 async fn shell_operator_revoke_before_consent_does_not_prompt() {
     let host = Arc::new(Host::default());
-    let provider = provider(host.clone());
+    let provider = provider(host.clone()).await;
     let route = provider.clone();
     let task = tokio::spawn(async move {
-        super::prepare_for(
+        prepare_pending(
             &route,
             request(),
             Instant::now() + Duration::from_secs(5),
@@ -326,9 +372,9 @@ async fn shell_operator_cancel_inside_operator_guard_stops_consent_and_release()
         let host = Arc::new(Host::default());
         *host.sessions.lock().unwrap() =
             vec![OperatorSession::new(request().binding, "first").unwrap()];
-        let provider = provider(host.clone());
+        let provider = provider(host.clone()).await;
         let cancel = CancellationToken::new();
-        let pending = super::prepare_for(
+        let pending = prepare_pending(
             &provider,
             request(),
             Instant::now() + Duration::from_secs(5),
@@ -361,7 +407,7 @@ async fn shell_operator_cancel_inside_operator_guard_stops_consent_and_release()
 #[tokio::test]
 async fn native_handoff_routes_recovery_to_requester_and_consent_to_os_operator() {
     let host = Arc::new(Host::default());
-    let provider = provider(Arc::clone(&host));
+    let provider = provider(Arc::clone(&host)).await;
     let route = Arc::clone(&provider);
     let task = tokio::spawn(async move {
         prepare_for(
@@ -409,7 +455,7 @@ async fn native_handoff_rechecks_private_proof_when_publishing() {
     let host = Arc::new(Host::default());
     *host.sessions.lock().unwrap() =
         vec![OperatorSession::new(request().binding, "first").unwrap()];
-    let provider = provider(host.clone());
+    let provider = provider(host.clone()).await;
     let mut ready = prepare_for(
         &provider,
         request(),
@@ -432,7 +478,7 @@ async fn native_handoff_never_confirms_a_previous_operator_session() {
     let host = Arc::new(Host::default());
     *host.sessions.lock().unwrap() =
         vec![OperatorSession::new(request().binding, "first").unwrap()];
-    let provider = provider(host.clone());
+    let provider = provider(host.clone()).await;
     let mut ready = prepare_for(
         &provider,
         request(),
@@ -459,7 +505,7 @@ async fn native_handoff_does_not_ask_twice_for_verified_github_access() {
     let host = Arc::new(Host::default());
     *host.sessions.lock().unwrap() =
         vec![OperatorSession::new(request().binding, "session-1").unwrap()];
-    let provider = provider(Arc::clone(&host));
+    let provider = provider(Arc::clone(&host)).await;
     let result = prepare_for(
         &provider,
         github_request(),
@@ -482,7 +528,7 @@ async fn native_handoff_cannot_publish_when_requester_recheck_fails() {
         let host = Arc::new(Host::default());
         *host.sessions.lock().unwrap() =
             vec![OperatorSession::new(request().binding, "session-1").unwrap()];
-        let provider = provider(host);
+        let provider = provider(host).await;
         let mut ready = prepare_for(
             &provider,
             if existing {
@@ -513,7 +559,7 @@ async fn native_handoff_rejects_cancel_user_switch_and_provider_withdrawal() {
         let host = Arc::new(Host::default());
         *host.sessions.lock().unwrap() =
             vec![OperatorSession::new(request().binding, "session-1").unwrap()];
-        let provider = provider(Arc::clone(&host));
+        let provider = provider(Arc::clone(&host)).await;
         let mut ready = prepare_for(
             &provider,
             request(),
@@ -554,11 +600,11 @@ async fn native_handoff_discards_response_from_switched_operator() {
     let host = Arc::new(Host::default());
     let binding = request().binding;
     *host.sessions.lock().unwrap() = vec![OperatorSession::new(binding.clone(), "first").unwrap()];
-    let provider = provider(Arc::clone(&host));
+    let provider = provider(Arc::clone(&host)).await;
     let (respond, gate) = oneshot::channel();
     *host.response_gate.lock().unwrap() = Some(gate);
     let deadline = Instant::now() + Duration::from_secs(5);
-    let pending = super::prepare_for(&provider, request(), deadline, CancellationToken::new())
+    let pending = prepare_pending(&provider, request(), deadline, CancellationToken::new())
         .await
         .unwrap();
     let waiting = tokio::spawn(pending.begin().unwrap().wait());
@@ -568,7 +614,7 @@ async fn native_handoff_discards_response_from_switched_operator() {
         .native
         .control("u-requester", id, NativeControl::Retry));
     assert!(matches!(
-        super::prepare_for(&provider, request(), deadline, CancellationToken::new()).await,
+        prepare_pending(&provider, request(), deadline, CancellationToken::new()).await,
         Err(NativeStatus::Unavailable)
     ));
     *host.sessions.lock().unwrap() = vec![OperatorSession::new(binding, "second").unwrap()];
@@ -597,7 +643,7 @@ async fn native_handoff_discards_response_that_cancels_requester_in_same_poll() 
     let host = Arc::new(Host::default());
     *host.sessions.lock().unwrap() =
         vec![OperatorSession::new(request().binding, "first").unwrap()];
-    let provider = provider(Arc::clone(&host));
+    let provider = provider(Arc::clone(&host)).await;
     let cancel = CancellationToken::new();
     *host.cancel_in_response.lock().unwrap() = Some(cancel.clone());
     let result = prepare_for(
@@ -619,7 +665,7 @@ async fn native_handoff_stops_private_observation_on_requester_or_generation_los
         let host = Arc::new(Host::default());
         *host.sessions.lock().unwrap() =
             vec![OperatorSession::new(request().binding, "first").unwrap()];
-        let provider = provider(Arc::clone(&host));
+        let provider = provider(Arc::clone(&host)).await;
         let cancel = CancellationToken::new();
         let mut ready = prepare_for(
             &provider,
@@ -662,7 +708,7 @@ async fn native_handoff_skips_private_observation_after_operator_changes() {
     let host = Arc::new(Host::default());
     let binding = request().binding;
     *host.sessions.lock().unwrap() = vec![OperatorSession::new(binding.clone(), "first").unwrap()];
-    let provider = provider(Arc::clone(&host));
+    let provider = provider(Arc::clone(&host)).await;
     let mut ready = prepare_for(
         &provider,
         request(),
@@ -684,7 +730,7 @@ async fn native_handoff_keeps_unverified_private_results_out_of_recovery() {
     *host.sessions.lock().unwrap() =
         vec![OperatorSession::new(request().binding, "first").unwrap()];
     host.wrong_proof.store(true, Ordering::SeqCst);
-    let provider = provider(Arc::clone(&host));
+    let provider = provider(Arc::clone(&host)).await;
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut ready = prepare_for(&provider, request(), deadline, CancellationToken::new())
         .await
@@ -701,7 +747,7 @@ async fn native_handoff_keeps_unverified_private_results_out_of_recovery() {
         .native
         .control("u-requester", cards[0].id, NativeControl::Retry));
     assert!(matches!(
-        super::prepare_for(&provider, request(), deadline, CancellationToken::new()).await,
+        prepare_pending(&provider, request(), deadline, CancellationToken::new()).await,
         Err(NativeStatus::Unavailable)
     ));
     assert_eq!(host.requested.load(Ordering::SeqCst), 1);
@@ -721,7 +767,7 @@ async fn native_handoff_discards_disconnected_or_timed_out_response() {
         let host = Arc::new(Host::default());
         *host.sessions.lock().unwrap() =
             vec![OperatorSession::new(request().binding, "first").unwrap()];
-        let provider = provider(Arc::clone(&host));
+        let provider = provider(Arc::clone(&host)).await;
         let (respond, gate) = oneshot::channel();
         *host.response_gate.lock().unwrap() = Some(gate);
         let budget = if disconnect {
@@ -729,7 +775,7 @@ async fn native_handoff_discards_disconnected_or_timed_out_response() {
         } else {
             Duration::from_millis(250)
         };
-        let waiting = super::prepare_for(
+        let waiting = prepare_pending(
             &provider,
             request(),
             Instant::now() + budget,

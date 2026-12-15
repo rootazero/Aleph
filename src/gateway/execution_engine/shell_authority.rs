@@ -402,7 +402,7 @@ impl ShellAuthority {
     pub(super) async fn authorize_native(
         &self,
         service: &crate::tools::ScopedToolService,
-        host: &Arc<dyn aleph_desktop::platform::ShellAuthCapability>,
+        host: &crate::gateway::desktop_capability::ReadyShellHost,
         target: aleph_desktop::shell_auth::NativeTarget,
         binding: &Binding,
         approval: &crate::approval::operator_requester::OperatorApprovalRequester,
@@ -558,7 +558,7 @@ impl<'a> Attempt<'a> {
     /// approval nor this later handoff survives the original deadline.
     async fn native(
         self,
-        host: &Arc<dyn aleph_desktop::platform::ShellAuthCapability>,
+        host: &crate::gateway::desktop_capability::ReadyShellHost,
         target: aleph_desktop::shell_auth::NativeTarget,
         binding: &Binding,
     ) -> Result<aleph_desktop::shell_auth::NativeStatus, ShellEffectDenied> {
