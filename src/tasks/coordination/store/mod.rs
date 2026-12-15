@@ -18,6 +18,7 @@
 //!   impl that delegates to the topic submodules above
 
 pub(crate) mod archive;
+mod clarify;
 mod comments;
 mod crud;
 mod deps;
@@ -227,13 +228,14 @@ impl SqliteCoordTaskStore {
 
 #[async_trait]
 impl CoordTaskStore for SqliteCoordTaskStore {
-    async fn workflow_can_answer(
+    async fn workflow_questions(
         &self,
         root: &str,
-        run: &str,
         principal: &str,
-    ) -> crate::error::Result<bool> {
-        self.conn.lock().await.query_row("SELECT EXISTS (SELECT 1 FROM coord_workflow_runs WHERE root=?1 AND run_id=?2 AND principal=?3 AND scope IS NOT NULL AND message_id IS NOT NULL)", rusqlite::params![root,run,principal], |row| row.get(0)).map_err(helpers::db_err)
+        scope: &str,
+        session_created_at: i64,
+    ) -> crate::error::Result<Vec<CoordTask>> {
+        clarify::questions(self, root, principal, scope, session_created_at).await
     }
 
     async fn workflow_dispatch(

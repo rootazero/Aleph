@@ -1768,6 +1768,46 @@ impl InboundMessageRouter {
         }
     }
 
+    async fn session_questions(
+        &self,
+        store: &dyn crate::tasks::coordination::CoordTaskStore,
+        root: &str,
+        ctx: &InboundContext,
+    ) -> Vec<crate::tasks::coordination::CoordTask> {
+        let (Some(sessions), Some(sender)) = (&self.session_store, ctx.sender_user_id.as_deref())
+        else {
+            return Vec::new();
+        };
+        if !ctx.is_authorized
+            || sender.is_empty()
+            || !ctx.session_key.is_interactive()
+            || ctx.session_key.to_key_string() != root
+        {
+            return Vec::new();
+        }
+        // Permission checking resolved an active linked user. Recheck current
+        // visibility and bind the reply to the original session incarnation.
+        let Ok(Some(session)) = sessions.get_metadata(&ctx.session_key).await else {
+            return Vec::new();
+        };
+        if session.key != root
+            || session.parent_session_key.is_some()
+            || !crate::gateway::visibility::session_visible_to(&session, sender)
+        {
+            return Vec::new();
+        }
+        let scope = session
+            .scope_id
+            .unwrap_or_else(|| crate::scope::ScopeId::Personal(sender.to_owned()).render());
+        store
+            .workflow_questions(root, sender, &scope, session.created_at)
+            .await
+            .unwrap_or_else(|error| {
+                warn!(%error, "[Router] workflow clarification lookup failed");
+                Vec::new()
+            })
+    }
+
     /// Complete a paused workflow `clarify` step for `session_key` from the
     /// user's `reply`, if one is awaiting. Returns `true` when a step was
     /// resolved.
@@ -1793,7 +1833,7 @@ impl InboundMessageRouter {
         if session_key.is_empty() {
             return false;
         }
-        let paused = match store
+        let mut paused = match store
             .list_team_tasks(CoordTaskFilter {
                 status: Some(CoordTaskStatus::Paused),
                 ..Default::default()
@@ -1803,9 +1843,13 @@ impl InboundMessageRouter {
             Ok(tasks) => tasks,
             Err(e) => {
                 warn!(error = %e, "[Router] workflow clarify: list_tasks failed");
-                return false;
+                Vec::new()
             }
         };
+        paused.retain(|task| matches!(task.scope, TaskScope::Team { .. }));
+        if let Some(ctx) = context {
+            paused.extend(self.session_questions(store, session_key, ctx).await);
+        }
 
         // Collect ALL candidates before choosing one. `list_tasks` orders by
         // (priority, created_at seconds), so taking the first match hands the
@@ -1827,27 +1871,18 @@ impl InboundMessageRouter {
                 continue;
             }
             match &task.scope {
-                TaskScope::Workflow { root, run, .. } => {
-                    let Some(ctx) = context.filter(|ctx| ctx.is_authorized) else {
-                        continue;
-                    };
-                    let Some(sender) = ctx.sender_user_id.as_deref() else {
-                        continue;
-                    };
+                TaskScope::Workflow { root, .. } => {
+                    let Some(ctx) = context else { continue };
                     if root != session_key
-                        || !crate::workflow::clarify::clarify_delivered(&task.metadata)
+                        || !crate::workflow::clarify::awaiting_reply(&task)
                         || meta.channel_id != ctx.reply_route.channel_id.as_str()
                         || meta.conversation_id != ctx.reply_route.conversation_id.as_str()
-                        || !store
-                            .workflow_can_answer(root, run, sender)
-                            .await
-                            .unwrap_or(false)
                     {
                         continue;
                     }
                 }
-                TaskScope::Session { .. } => continue,
-                _ => {}
+                TaskScope::Team { .. } => {}
+                _ => continue,
             }
             // A question mid-delivery (or crash-stranded before delivery)
             // must not consume a reply: the dispatcher stamps
@@ -2033,6 +2068,8 @@ fn log_worker_exit(joined: Option<Result<(), tokio::task::JoinError>>) {
 
 #[cfg(test)]
 mod tests {
+    mod workflow_clarify;
+
     use super::*;
     use crate::gateway::channel::{ChannelId, ConversationId, MessageId, UserId};
     use crate::gateway::inbound_router::approval_callback::{

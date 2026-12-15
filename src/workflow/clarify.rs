@@ -20,7 +20,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::clarification::{ClarificationOption, ClarificationRequest};
-use crate::tasks::coordination::CoordTask;
+use crate::tasks::coordination::{
+    ClaimedTask, CoordTask, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, TaskMetadataUpdate,
+    TaskScope,
+};
+use crate::workflow::control::UNKNOWN;
+use serde_json::json;
 
 /// Sentinel `coord_task.owner` for clarify steps. Never a real team member —
 /// the dispatcher branches on [`is_clarify_task`] before owner resolution, so a
@@ -33,9 +38,9 @@ pub const CLARIFY_META_KEY: &str = "clarify";
 
 /// Metadata key stamped (epoch seconds) TOGETHER with the `Paused` park, i.e.
 /// BEFORE channel delivery. Its presence on a Paused clarify task means "the
-/// dispatcher parked this but delivery has not been confirmed" — the
-/// redelivery janitor resets such tasks (past a grace window) back to
-/// `Pending` so a crash between park and send cannot stall the DAG forever.
+/// dispatcher parked this but delivery has not been confirmed". The legacy
+/// team janitor requeues stale parks. Session workflows fence them as unknown
+/// until the user accepts the risk of sending the question twice.
 /// Replaced by [`CLARIFY_DELIVERED_AT_KEY`] once the send succeeds. A clarify
 /// task manually paused by an operator carries NEITHER key and is never
 /// touched by the janitor.
@@ -72,6 +77,93 @@ pub fn clarify_delivered(metadata: &Value) -> bool {
 #[must_use]
 pub fn clarify_delivered_at(metadata: &Value) -> Option<u64> {
     metadata.get(CLARIFY_DELIVERED_AT_KEY)?.as_u64()
+}
+
+pub(crate) const DELIVERY_TIMEOUT_SECS: u64 = 30;
+
+/// Only a confirmed session workflow claim can consume free-form user input.
+pub(crate) fn awaiting_reply(task: &CoordTask) -> bool {
+    matches!(task.scope, TaskScope::Workflow { .. })
+        && task.status == CoordTaskStatus::Paused
+        && task.claim_id.is_some()
+        && task.metadata[UNKNOWN].is_null()
+        && task.metadata[CLARIFY_DELIVERY_PENDING_KEY].is_null()
+        && clarify_delivered_at(&task.metadata).is_some()
+}
+
+pub(crate) fn unconfirmed(claim: &ClaimedTask) -> CoordTaskUpdate {
+    CoordTaskUpdate {
+        status: Some(CoordTaskStatus::Paused),
+        result: Some("Clarification delivery unknown. Verify the channel and explicitly accept duplicate risk before retrying.".into()),
+        metadata: Some(TaskMetadataUpdate(json!({
+            CLARIFY_DELIVERY_PENDING_KEY: null,
+            CLARIFY_DELIVERED_AT_KEY: null,
+            UNKNOWN: claim.claim_id().as_str(),
+        }))),
+        ..Default::default()
+    }
+}
+
+pub(crate) enum Delivery {
+    Confirmed,
+    Unconfirmed,
+    Stale,
+}
+
+/// Keep retry authority in the workflow claim. Neither transport path may put
+/// this question in a separate durable queue that can outlive cancellation.
+pub(crate) async fn send(
+    store: &dyn CoordTaskStore,
+    claim: &ClaimedTask,
+    channels: &crate::gateway::channel_registry::ChannelRegistry,
+    channel: &crate::gateway::channel::ChannelId,
+    message: crate::gateway::channel::OutboundMessage,
+) -> crate::error::Result<Delivery> {
+    use crate::gateway::{
+        channel::ChannelError,
+        channel_registry::{binding::ChannelBindingError, AttemptKind, BoundSendMode},
+    };
+    let attempt = async {
+        let captured = channels.capture_bound_channel(channel).await;
+        let current = store.get_task(&claim.id).await?;
+        if !current.is_some_and(|task| {
+            task.scope == claim.scope
+                && task.status == CoordTaskStatus::Paused
+                && task.claim_id.as_ref() == Some(claim.claim_id())
+                && task.metadata == claim.metadata
+                && clarify_delivery_pending_at(&task.metadata).is_some()
+        }) {
+            return Ok(Delivery::Stale);
+        }
+        let result = match captured {
+            Ok(bound) => {
+                channels
+                    .send_bound_reported(channel, bound, message, BoundSendMode::Settlement)
+                    .await
+                    .result
+            }
+            Err(ChannelBindingError::UnboundLegacy) => {
+                channels
+                    .send_attempt(channel, &message, AttemptKind::Fresh)
+                    .await
+                    .result
+            }
+            Err(error) => Err(ChannelError::NotConnected(error.to_string())),
+        };
+        match result {
+            Ok(_) => Ok(Delivery::Confirmed),
+            Err(error) => {
+                tracing::warn!(%error, task_id = %claim.id, "Workflow clarification delivery unconfirmed");
+                Ok(Delivery::Unconfirmed)
+            }
+        }
+    };
+    tokio::time::timeout(
+        std::time::Duration::from_secs(DELIVERY_TIMEOUT_SECS),
+        attempt,
+    )
+    .await
+    .unwrap_or(Ok(Delivery::Unconfirmed))
 }
 
 /// The originating channel address captured when a workflow run starts, threaded
