@@ -36,6 +36,31 @@ fn observations_are_versioned_and_exclusion_survives_refetch() {
     assert_eq!(s.sources.len(), 2);
     assert!(s.sources.iter().all(|source| source.excluded));
 }
+#[test]
+fn egress_decisions_expire_on_edit_and_denials_are_not_requeued() {
+    let mut s = study();
+    s.request("query", "primary", "text");
+    s.request("query", "fallback", "text");
+    for (i, approve) in [true, false].into_iter().enumerate() {
+        s.control(Action::DecideQuery {
+            id: s.decisions[i].id.clone(),
+            approve,
+        })
+        .unwrap();
+    }
+    s.control(Action::Resume).unwrap();
+    s.request("query", "fallback", "text");
+    assert_eq!(s.decisions.len(), 2);
+    assert_eq!(
+        s.approved_queries(),
+        vec![("primary".into(), "text".into())]
+    );
+    s.control(Action::AddQuestion {
+        text: "changed".into(),
+    })
+    .unwrap();
+    assert!(s.approved_queries().is_empty());
+}
 fn study() -> Study {
     Study::new("session", "run", "brief", "/tmp", false)
 }

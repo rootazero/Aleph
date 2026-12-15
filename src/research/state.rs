@@ -389,6 +389,13 @@ impl Study {
         });
         Ok(key)
     }
+    pub fn approved_queries(&self) -> Vec<(String, String)> {
+        self.decisions
+            .iter()
+            .filter(|d| d.kind == "query" && d.scope == self.scope && d.status == "approved")
+            .map(|d| (d.destination.clone(), d.detail.clone()))
+            .collect()
+    }
     pub fn request(&mut self, kind: &str, destination: &str, detail: &str) {
         if self.decisions.iter().any(|d| {
             d.scope == self.scope
