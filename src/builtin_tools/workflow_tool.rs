@@ -1267,7 +1267,9 @@ impl AlephTool for WorkflowTool {
                 // Erroring here (inherited from `run_groups`) made "never run
                 // on this team" read like a broken listing, and a caller
                 // cannot tell those apart from an `Err`.
-                let message = if runs.is_empty() {
+                let message = if runs.is_empty() && !team_id.is_empty() {
+                    format!("no runs of '{name}' on team '{team_id}'")
+                } else if runs.is_empty() {
                     format!("no runs of '{name}'")
                 } else {
                     format!(
@@ -2285,12 +2287,16 @@ mod tests {
         let control = crate::builtin_tools::team::task_control::TeamTaskControlTool::new(
             t.coord_store.clone(),
         );
-        control
-            .call(
+        let retry = || {
+            control.call(
                 crate::builtin_tools::team::task_control::TeamTaskControlArgs::Retry {
                     task_id: ids[0].clone(),
                 },
             )
+        };
+        assert!(retry().await.is_err());
+        control::LEGACY_TEST_TEXT
+            .scope(format!("retry {run_id}"), retry())
             .await
             .expect("hard-retry the rejected step");
         // 5. Run-level pause again — now via the Pending/Blocked arm, which
