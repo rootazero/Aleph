@@ -97,29 +97,46 @@ fn matches_route(
 
 fn content_receipt(value: serde_json::Value, expected: &str) -> Option<teloxide::types::Message> {
     // The SDK's untagged enum accepts the first matching variant and drops conflicting fields.
-    const CONTENT: &[&str] = &[
-        "animation",
-        "audio",
-        "contact",
-        "document",
-        "paid_media",
-        "game",
-        "venue",
-        "location",
-        "photo",
-        "poll",
-        "checklist",
-        "sticker",
-        "story",
-        "text",
-        "video",
-        "video_note",
-        "voice",
-        "dice",
+    const METADATA: &[&str] = &[
+        "message_id",
+        "message_thread_id",
+        "direct_messages_topic",
+        "from",
+        "sender_chat",
+        "sender_boost_count",
+        "sender_business_bot",
+        "date",
+        "business_connection_id",
+        "chat",
+        "is_topic_message",
+        "reply_to_message",
+        "external_reply",
+        "quote",
+        "reply_to_story",
+        "via_bot",
+        "edit_date",
+        "has_protected_content",
+        "is_from_offline",
+        "author_signature",
+        "reply_markup",
     ];
-    if CONTENT
-        .iter()
-        .any(|&field| value.get(field).is_some() != (field == expected))
+    let attributes = match expected {
+        "text" => &["entities", "link_preview_options"][..],
+        _ => &[
+            "caption",
+            "caption_entities",
+            "media_group_id",
+            "has_media_spoiler",
+            "show_caption_above_media",
+        ][..],
+    };
+    let fields = value.as_object()?;
+    if !fields.contains_key(expected)
+        || fields.keys().any(|key| {
+            key != expected
+                && !METADATA.contains(&key.as_str())
+                && !attributes.contains(&key.as_str())
+        })
     {
         return None;
     }
@@ -377,7 +394,13 @@ mod tests {
         empty["result"]["text"] = "".into();
         let mut missing = receipt.clone();
         missing["result"].as_object_mut().unwrap().remove("text");
-        for invalid in [missing, only_photo, photo, empty] {
+        let mut migration = receipt.clone();
+        migration["result"]["migrate_to_chat_id"] = (-1001234567890_i64).into();
+        let mut title = receipt.clone();
+        title["result"]["new_chat_title"] = "other".into();
+        let mut unknown = receipt.clone();
+        unknown["result"]["future_content"] = true.into();
+        for invalid in [missing, only_photo, photo, empty, migration, title, unknown] {
             server.reset().await;
             Mock::given(method("POST"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(&invalid))
