@@ -298,7 +298,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B -m unittest scripts.tests.test_nsh_package.DeveloperIdPackaging
-          cargo test --locked -p aleph-desktop --lib -- shell_auth platform::enrollment_tests | tee "$RUNNER_TEMP/mac-desktop.log"
+          cargo check --locked -p alephcore --bin aleph-server --features local-shell-auth
+          cargo test --locked -p aleph-desktop --lib --features local-shell-auth -- shell_auth platform::enrollment_tests | tee "$RUNNER_TEMP/mac-desktop.log"
           python3 qa/sandbox/replay_shell_gates.py --mac-core "$RUNNER_TEMP/core.log" --mac-desktop "$RUNNER_TEMP/mac-desktop.log"
 
       - name: Verify Shell consent and fixed-input provider contracts
@@ -323,6 +324,7 @@ jobs:
             gateway::interfaces::wechat::delivery_tests::guarded_send_stops_after_source_revoked_during_http_receipt \
             gateway::interfaces::telegram::bot_instance::tests::guarded_send_refuses_redirects_while_ordinary_delivery_follows \
             gateway::interfaces::telegram::delivery::tests::shell_delivery_stops_on_partial_text_or_attachment_failure \
+            gateway::interfaces::telegram::delivery::tests::guarded_media_requires_complete_matching_receipts \
             gateway::interfaces::feishu::bound::tests::staged_image_waits_for_the_filesystem_before_publication \
             gateway::interfaces::feishu::bound::tests::feishu_adapter_stages_media_and_maps_rate_limit_and_stream_settlement \
             builtin_tools::bash_interaction::tests::git_prompt_binds_the_question_and_the_object_format \
