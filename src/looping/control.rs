@@ -555,6 +555,7 @@ impl WakeupControl {
                         })
                 };
                 let root = target.to_owned();
+                let principal = principal.to_owned();
                 let (team_id, selection) = (team_id.clone(), selection.clone());
                 Some(
                     grant
@@ -563,7 +564,7 @@ impl WakeupControl {
                             super::workflow::WorkflowWatch::prepare(
                                 &tasks,
                                 &root,
-                                (principal, &scope),
+                                (&principal, &scope),
                                 team_id,
                                 selection,
                                 clarification,
