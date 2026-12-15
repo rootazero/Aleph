@@ -145,6 +145,14 @@ The [terminal driver](../../crates/aleph-sandbox-provider/src/session/terminal.r
 
 The default [Shell resolver](../../src/utils/shell.rs) checks PATH and standard install locations for PowerShell 7, Windows PowerShell and then `cmd.exe`, skipping WindowsApps aliases. For a wrapped PowerShell script over 8 KiB, the reader consumes an exact UTF-8 byte count and rejects a short read. This script transport provides no interactive terminal.
 
+Windows 令牌沙箱中的 PowerShell 若未定位到进程的工作目录，启动脚本会把该目录映射到进程内的 `Aleph:` 驱动器，再执行相对路径命令。PowerShell 仍可能报告初始化驱动器失败。[Windows 管道测试](../../crates/aleph-sandbox-provider/tests/windows_input.rs)在强制启用 AppContainer 的条件下验证多行输入和 EOF。该测试只覆盖进程管道，Windows 仍不发布可写 PTY。
+
+When PowerShell starts outside the process working directory in the Windows token sandbox, the prologue mounts the working directory on the process-local Aleph drive. Drive initialization diagnostics may still occur. The Windows test covers multiline input and EOF through process pipes under mandatory AppContainer isolation. Windows offers no writable PTY.
+
+Windows 配置启用作业对象时，取消或超时会先请求终止整棵进程树。Provider 等待包装进程退出并核对作业中的活动进程数归零，然后完成管道排空。核验失败时不确认回收。
+
+When Windows job objects are enabled, cancellation or timeout terminates the job before the final pipe drain. The Provider waits for the wrapper and checks that the job has zero active processes before confirming cleanup.
+
 **复现 / Reproduction**
 
 从仓库根目录运行。把 `BASE_SERVER` 和 `CANDIDATE_SERVER` 设为各自带配套 Sandbox Provider 的已安装服务端路径，`NEW_DIR` 设为新的输出目录。仅在两侧都支持 Git 输入的 Linux 或 macOS 环境追加 `--measure-input`。 / Set `BASE_SERVER` and `CANDIDATE_SERVER` to installed server paths with their matching Sandbox Providers. Set `NEW_DIR` to a fresh output directory and run from the repository root. Add `--measure-input` only on Linux or macOS when both installations support Git input.
@@ -152,6 +160,14 @@ The default [Shell resolver](../../src/utils/shell.rs) checks PATH and standard 
 ```sh
 python qa/sandbox/shell_interaction.py compare --base "$BASE_SERVER" --candidate "$CANDIDATE_SERVER" --out "$NEW_DIR" --warmups 5 --count 30
 ```
+
+在隔离的合成数据夹具中，追加 `--streaming` 测量流式输出。追加 `--candidate-read-ms 3500` 让候选版首段读取最多等待 3500 毫秒。严格比较遇到标准错误即失败。独立的 [Windows 诊断](../../qa/sandbox/windows_shell_wait.py)使用相同的两条二进制路径和流式选项，`--out` 指向新 JSON 文件。它在两侧校正工作目录，单列已知的驱动器初始化诊断，不计入严格结果。
+
+Use `--streaming` only with isolated synthetic data. Add `--candidate-read-ms 3500` to bound the candidate’s initial reads. Strict comparisons reject stderr. The separate Windows diagnostic takes the same two binary paths and streaming options with a fresh JSON file for `--out`. It aligns the working directory on both sides and counts exact drive initialization messages separately.
+
+Windows 诊断追加 `--streaming --cancel-only` 可单测取消请求到同一作业确认回收的时间。两侧均预热 5 次、测量 30 次，顺序交替。若两版均支持等待式读取，追加 `--base-read-ms 3500 --candidate-read-ms 3500` 可对齐等待时间。`--record-failures` 会保留失败样本并跑完计划，出现失败仍以非零状态退出且不生成完整分布。Gateway 的 Git 输入比较会计入单次审批往返，候选版漏掉审批直接失败。协商到 Git 终端时，`gateway` 验收还会核对空轮询、分块写入、重放拒绝和中断后的子进程退出。
+
+Use `--streaming --cancel-only` with the Windows diagnostic to time cancellation through confirmed cleanup of the same job. The runner alternates builds for five warm-ups and thirty measurements per side. When both builds support bounded reads, add `--base-read-ms 3500 --candidate-read-ms 3500` for equal wait windows. With `--record-failures`, the runner finishes the schedule, retains failed trials and exits nonzero without a complete distribution if any trial failed. Git input timing includes approval round trips. Missing one-shot approval fails the candidate. When the Git terminal is advertised, the `gateway` probe also checks empty polls, split writes, refusal of replayed input and child exit after interruption.
 
 此命令比较 Gateway 工作负载。它不能证明桌面 IPC 可用、交互适配器已发布或系统授权已完成。 / This compares Gateway workloads. It provides no evidence of Desktop IPC availability, interactive adapter negotiation or completed OS consent.
 

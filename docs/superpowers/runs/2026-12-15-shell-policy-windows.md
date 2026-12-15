@@ -2,6 +2,10 @@
 
 [设计 / Design](../specs/2026-12-14-shell-policy-design.md) · [计划 / Plan](../plans/2026-12-14-shell-policy.md) · [运行约束 / Runtime limits](../../reference/SANDBOX.md)
 
+本页记录首次测试。后续调试构建的双通道结果、Windows 取消回收及限制见[复测记录](2026-12-15-shell-policy-followup.md)。
+
+This page records the first run. The [follow-up](2026-12-15-shell-policy-followup.md) covers both transports in a later debug build, Windows cancellation and remaining limits.
+
 ## 如何解读 / Scope
 
 Windows x64，PowerShell 7.6.11，Rust 1.99.1，Python 3.14。服务和沙箱程序使用锁定依赖、单个构建任务、无调试信息的开发配置。基线和候选在独立安装目录运行。检查各自清单、协议 5 和 SHA-256。首次安装继承了允许其他用户写入的权限，运行时正确拒绝。仅对隔离安装目录限制写入并核验，没有修改生产信任规则。
@@ -86,6 +90,6 @@ python qa/sandbox/windows_shell_wait.py --base $base --candidate $candidate --ou
 
 ## 可用范围 / Availability
 
-`shared/client/src/local_ipc.rs` 的 `AVAILABLE` 当前仅在 Unix 为真。Windows 双通道预检返回 `desktop_ipc_unavailable`。受控 Git 终端需要通过 Unix 调试构建的能力检查。没有签名发行归档、已绑定的本机授权服务或真实用户同意记录。真实的安装、凭据用途确认及 GitHub 登录均未验证。
+`shared/client/src/local_ipc.rs` 的 `AVAILABLE` 在初测构建中仅在 Unix 为真。该版 Windows 双通道预检返回 `desktop_ipc_unavailable`。受控 Git 终端需要通过 Unix 调试构建的能力检查。没有签名发行归档、已绑定的本机授权服务或真实用户同意记录。真实的安装、凭据用途确认及 GitHub 登录均未验证。
 
-The desktop transport is enabled on Unix only. Windows reported `desktop_ipc_unavailable`. The controlled Git terminal requires a qualifying Unix debug build. No signed release archive, bound native authorization service or live user consent was available. Installation, credential consent and GitHub sign-in remain unverified.
+The initial build enabled desktop transport on Unix only. That Windows build reported `desktop_ipc_unavailable`. The controlled Git terminal requires a qualifying Unix debug build. No signed release archive, bound native authorization service or live user consent was available. Installation, credential consent and GitHub sign-in remain unverified.
