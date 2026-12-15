@@ -909,13 +909,42 @@ mod tests {
 
     #[tokio::test]
     async fn workflow_timeout_is_journaled_in_the_child_turn() {
+        check_workflow_timeout(false).await;
+    }
+
+    #[tokio::test]
+    async fn failed_terminal_append_keeps_the_workflow_archive_failed() {
+        check_workflow_timeout(true).await;
+    }
+
+    async fn check_workflow_timeout(reject_error: bool) {
+        use crate::memory::store::markdown::MarkdownSessionStore;
         use crate::session::events::ErrorKind;
         use crate::tasks::coordination::store::archive as store;
-        use crate::workflow::archive::{bind_dispatch, ArchiveTarget, WorkflowArchive};
+        use crate::workflow::archive::{
+            bind_dispatch, ArchiveState, ArchiveTarget, WorkflowArchive,
+        };
 
         let mut base = make_base(Arc::new(SlowProvider {
             delay: std::time::Duration::from_secs(3),
         }));
+        let dir = tempfile::tempdir().unwrap();
+        let writer = Arc::new(MarkdownSessionStore::new(dir.path()).await.unwrap());
+        let events = rusqlite::Connection::open_in_memory().unwrap();
+        migrate_add_session_events(&events).unwrap();
+        if reject_error {
+            events
+                .execute_batch(
+                    "CREATE TRIGGER reject_terminal BEFORE INSERT ON session_events
+                     WHEN NEW.event_type='error' AND NEW.payload_json LIKE '%Sub-agent timed out%'
+                     BEGIN SELECT RAISE(ABORT, 'injected terminal append failure'); END;",
+                )
+                .unwrap();
+        }
+        base.session = Arc::new(
+            InProcessActorSessionService::new(Arc::new(SqliteEventStore::new(events)))
+                .with_raw_memory_writer(writer.clone()),
+        );
         let root = SessionId::ephemeral("owner");
         base.parent_session_id = Some(root.to_key_string());
         base.session.attach(root.clone()).await.unwrap();
@@ -924,11 +953,12 @@ mod tests {
         store::migrate(&db).unwrap();
         ArchiveTarget::admit(&db, "run", &root.to_key_string(), "owner", true).unwrap();
         bind_dispatch(&db, "run", "step", 1, &dispatch).unwrap();
+        let db = Arc::new(tokio::sync::Mutex::new(db));
         WorkflowArchive::start(
             &base.session,
-            Arc::new(tokio::sync::Mutex::new(db)),
+            db.clone(),
             Arc::new(|| Box::pin(async { true })),
-            Arc::new(crate::memory::extensions::MemoryExtensionRegistry::new()),
+            Arc::new(MemoryExtensionRegistry::new()),
             None,
         )
         .await
@@ -959,10 +989,47 @@ mod tests {
                 _ => None,
             })
             .unwrap();
-        assert!(rows.iter().any(|row| matches!(&row.event,
+        let receipt = rows.iter().any(|row| matches!(&row.event,
             SessionEvent::Error { turn_id: Some(id), kind: ErrorKind::Subagent, message, recoverable: false, .. }
                 if *id == turn && message.contains("timed out") && !message.contains("PRIVATE")
-        )));
+        ));
+        assert_eq!(receipt, !reject_error);
+        let archive = WorkflowArchive::get(base.session.as_ref()).unwrap();
+        let expected = if reject_error {
+            assert_eq!(
+                store::run_state(&*db.lock().await, "run").unwrap(),
+                ArchiveState::Failed
+            );
+            ArchiveState::Failed
+        } else {
+            ArchiveState::Saved
+        };
+        for _ in 0..2 {
+            assert_eq!(archive.flush(&child).await.unwrap(), expected);
+            assert_eq!(
+                store::run_state(&*db.lock().await, "run").unwrap(),
+                expected
+            );
+        }
+        let ids = writer
+            .get_raw_ids_by_session("owner", &root.to_key_string(), 10)
+            .await
+            .unwrap();
+        let records = writer.get_raws_by_ids("owner", &ids).await.unwrap();
+        let kinds = records
+            .iter()
+            .map(|record| {
+                serde_json::from_str::<serde_json::Value>(&record.content).unwrap()["kind"].clone()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            kinds.iter().filter(|kind| **kind == "delegation").count(),
+            1
+        );
+        assert_eq!(
+            kinds.iter().filter(|kind| **kind == "error").count(),
+            usize::from(!reject_error)
+        );
     }
 
     #[tokio::test]
@@ -1214,7 +1281,7 @@ mod tests {
         WorkflowArchive::start(
             &base.session,
             Arc::new(tokio::sync::Mutex::new(db)),
-            Arc::new(|| true),
+            Arc::new(|| Box::pin(async { true })),
             Arc::new(MemoryExtensionRegistry::new()),
             None,
         )
