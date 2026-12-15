@@ -95,9 +95,7 @@ pub const WORKFLOW_NOTIFIED_BY_KEY: &str = "workflow_notified_by";
 /// after observing the run fully settled. Any later unsettled task is therefore
 /// a genuine reopen, with no window to protect.
 pub const NOTIFIED_BY_SETTLE: &str = "settle";
-/// Stamped by the `workflow` tool's `cancel` (and by `materialize`'s partial
-/// rollback) BEFORE / INSTEAD OF the status writes, so unsettled tasks may
-/// legitimately linger for a moment. This is the marker the grace is for.
+/// Cancellation may stamp the marker before all task statuses settle.
 pub const NOTIFIED_BY_CANCEL: &str = "cancel";
 /// Metadata key carrying a step's parallel-group label (the manifest's
 /// per-step `parallelGroup`, when set). Sibling steps that share the same
@@ -176,22 +174,7 @@ pub fn workflow_effort_think_level(
     crate::agents::thinking::normalize_think_level(raw)
 }
 
-/// Every per-step override a template can push past [`WorkflowDef`] into the
-/// materialised task's metadata, as **one** value.
-///
-/// Before this type these were parallel `HashMap<String, String>` arguments to
-/// [`materialize`], and the shape was simple enough that each new override got
-/// copied rather than shared. That copy is what went wrong: `model` grew a
-/// projection (`describe`/`run`/`status` all report it) and `effort` — stamped,
-/// consumed by the dispatcher, and equally executable — grew none, so a
-/// template could pin a step to `max` reasoning and no surface in the product
-/// could say so. A struct makes the next override a field on a type every call
-/// site already threads, and [`StepPins::census`] makes forgetting a face a
-/// test failure rather than an invisible one.
-///
-/// `phase` and `schema` are the two members that were previously
-/// interchange-only: they round-tripped through `import`/`export` and had zero
-/// runtime consumers.
+/// Step overrides carried into task metadata and reported by [`StepPins::census`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StepPins {
     /// Per-step model or provider/model override.
@@ -350,8 +333,8 @@ pub fn parallel_groups_for(
 /// "labelled group with size 1" (present, index = 0, size = 1).
 ///
 /// The function takes a [`WorkflowDef`] rather than a manifest because
-/// [`materialize`] operates on a def: the manifest interchange lane calls
-/// `to_def()` before `materialize`, so the assignments computed from the
+/// The compiler operates on a def: the manifest interchange lane calls
+/// `to_def()` before lowering, so the assignments computed from the
 /// def match exactly what the materialiser would compute from the same
 /// manifest. The size is computed once up-front (rather than per-step) so
 /// every member of a group reports the SAME size — without this, a step
@@ -390,7 +373,7 @@ fn compute_parallel_assignments(
 
 /// Stamp the parallel-group triple onto a materialised task's metadata.
 ///
-/// Shared by the agent and the collect branch of [`materialize`] so both rows
+/// Shared by the agent and the collect branch of the compiler so both rows
 /// carry the same three keys. `None` (a step outside any labelled group)
 /// writes nothing — byte-identical legacy rows.
 fn stamp_parallel_group(meta: &mut serde_json::Value, assignment: Option<&(String, usize, usize)>) {
