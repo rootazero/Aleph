@@ -269,7 +269,7 @@ def observe_status_child(argv, root, env, expected):
 
 
 @contextmanager
-def pipe_connection(pipe, timeout=5, *, child=None, expected=None):
+def pipe_connection(pipe, timeout=5, *, child=None, expected=None, connect_timeout=None):
     if expected is not None and child is None:
         raise ValueError('expected a pipe server process for identity checks')
     if not pipe.startswith('\\\\.\\pipe\\'):
@@ -280,7 +280,7 @@ def pipe_connection(pipe, timeout=5, *, child=None, expected=None):
                      ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
     peek.restype = wintypes.BOOL
     open_pipe = pipe_opener(kernel)
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + (timeout if connect_timeout is None else connect_timeout)
     while True:
         try:
             handle = open_pipe(pipe)
