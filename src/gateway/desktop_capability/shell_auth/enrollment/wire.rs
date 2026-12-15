@@ -164,7 +164,25 @@ fn run(
     }
     channel.peer().revalidate().map_err(transport_error)?;
     let provider = crate::config::live_apply::computer_use_provider().ok_or(BindingError::Stale)?;
-    let generation = EnrollmentGeneration::acquire(&provider)?;
+    let generation = match EnrollmentGeneration::acquire(&provider) {
+        Ok(generation) => generation,
+        #[cfg(target_os = "macos")]
+        Err(error) => {
+            let status = provider.snapshot();
+            if status.intent.enabled
+                && status.residual.is_none()
+                && provider.shell_host.is_none()
+                && store.has_local_bindings(channel.peer().account(), None)?
+            {
+                channel
+                    .defer_management(&|| lifetime.retired.is_cancelled())
+                    .map_err(transport_error)?;
+            }
+            return Err(error);
+        }
+        #[cfg(not(target_os = "macos"))]
+        Err(error) => return Err(error),
+    };
     let revision_retired = generation.retired.clone();
     let is_retired = || revision_retired.is_cancelled();
     let issuer = provider.shell_host.as_ref();
