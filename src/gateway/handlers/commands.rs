@@ -403,6 +403,29 @@ pub async fn handle_list_from_registry(
             .any(|name| interface.trim().eq_ignore_ascii_case(name))
     }) {
         add_mode_commands(&mut tree);
+        use aleph_protocol::commands::{THINKING_COMMANDS, THINKING_SELECT};
+        tree.retain(|node| {
+            !THINKING_COMMANDS
+                .iter()
+                .any(|name| node.name.eq_ignore_ascii_case(name))
+        });
+        tree.extend(THINKING_COMMANDS.map(|name| {
+            CommandTreeNode {
+                name: name.into(),
+                is_namespace: false,
+                hint: if name == "thinking" {
+                    "Show or set reasoning effort"
+                } else {
+                    "Alias for /thinking"
+                }
+                .into(),
+                param_hint: Some("[level]".into()),
+                source_type: Some("builtin".into()),
+                internal_id: Some(THINKING_SELECT.into()),
+                mode_action: None,
+                children: vec![],
+            }
+        }));
     }
 
     JsonRpcResponse::success(
@@ -417,6 +440,38 @@ pub async fn handle_list_from_registry(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn thinking_resource_contract_command_discovery() {
+        let registry = ToolCatalog::new();
+        for interface in ["panel", "tui", "telegram"] {
+            let request = JsonRpcRequest::with_id(
+                "commands.list",
+                Some(json!({"interface":interface})),
+                json!(1),
+            );
+            let result = handle_list_from_registry(request, &registry, &|_, _| true)
+                .await
+                .result
+                .unwrap();
+            for name in ["thinking", "think"] {
+                let matches: Vec<_> = result["commands"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|entry| entry["name"] == name)
+                    .collect();
+                assert_eq!(
+                    matches.len(),
+                    usize::from(interface != "telegram"),
+                    "{interface} /{name}"
+                );
+                if let Some(entry) = matches.first() {
+                    assert_eq!(entry["internal_id"], "thinking.select");
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_channel_from_interface_mapping() {

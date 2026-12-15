@@ -55,6 +55,41 @@ pub struct ThinkingProfile {
     forced_floor: Option<u32>,
 }
 
+/// Context of one mounted transport. Only the digest is exposed on the wire.
+pub struct ThinkingTarget {
+    pub key: String,
+    pub profile: ThinkingProfile,
+    pub limit: u32,
+}
+
+impl ThinkingTarget {
+    pub(crate) fn new(
+        provider: &str,
+        protocol: &str,
+        model: &str,
+        config: &ProviderConfig,
+    ) -> Self {
+        use sha2::{Digest, Sha256};
+        let profile = ThinkingProfile::for_protocol(protocol, model, config);
+        let limit = config
+            .max_tokens
+            .unwrap_or(crate::tool_metadata::DEFAULT_MAX_TOKENS);
+        let context = serde_json::json!([
+            provider,
+            protocol,
+            model,
+            config.base_url,
+            limit,
+            format!("{profile:?}")
+        ]);
+        Self {
+            key: hex::encode(Sha256::digest(context.to_string())),
+            profile,
+            limit,
+        }
+    }
+}
+
 impl ThinkingProfile {
     /// Use the selected adapter and actual target, never the originally preferred model.
     pub fn for_protocol(protocol: &str, model: &str, config: &ProviderConfig) -> Self {

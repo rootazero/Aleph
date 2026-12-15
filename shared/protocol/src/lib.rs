@@ -65,6 +65,7 @@ pub mod resume;
 pub mod scope;
 pub mod search;
 pub mod session_directory;
+pub mod thinking;
 pub use session_directory::{DirectoryState, SessionDirectory};
 pub mod session_thread;
 pub mod sessions;

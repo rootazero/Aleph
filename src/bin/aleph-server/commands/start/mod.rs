@@ -2252,6 +2252,25 @@ async fn start_server_body(
         wakeup_tasks.clone(),
     )?;
     let clarification_manager = Arc::new(alephcore::clarification::ClarificationManager::new());
+    // Use the same live provider handle as the orchestrator, including env-only deployments.
+    let thinking = agent_result.agent_registry.clone().and_then(|agents| {
+        let providers: Arc<dyn alephcore::providers::DefaultProviderHandle> =
+            if let Some(registry) = agent_result.multi_registry.clone() {
+                registry
+            } else {
+                Arc::new(alephcore::providers::StaticDefault::new(
+                    agent_result.default_provider.clone()?,
+                ))
+            };
+        Some(Arc::new(
+            alephcore::gateway::thinking::ThinkingResource::new(
+                projection_host.clone(),
+                session_store.clone(),
+                agents,
+                providers,
+            ),
+        ))
+    });
     register_session_handlers(
         &mut server,
         &session_store,
@@ -2261,6 +2280,7 @@ async fn start_server_body(
         exec_approval_manager.clone(),
         clarification_manager.clone(),
         Some(app_config.clone()),
+        thinking,
         args.daemon,
     );
     // Artifact metadata (`artifacts.list`, `session.export_html`). The byte
