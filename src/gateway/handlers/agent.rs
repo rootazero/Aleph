@@ -376,7 +376,7 @@ mod admission_tests {
                 assert!(!error.contains("missing-template"));
                 let accepted = accept(&request, &session, None).unwrap();
                 let id = accepted.message_id().unwrap();
-                assert_eq!(id.len(), 101);
+                assert_eq!(id.len(), 166);
                 let params = serde_json::json!({"retry_message_id":id});
                 let retry =
                     crate::gateway::handlers::chat::retry_message_id(Some(&params)).unwrap();

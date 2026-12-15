@@ -457,7 +457,9 @@ pub fn retry_message_id(
 ) -> Result<Option<String>, &'static str> {
     match params.and_then(|p| p.get("retry_message_id")) {
         None => Ok(None),
-        Some(serde_json::Value::String(id)) if id.len() == 101 => Ok(Some(id.clone())),
+        Some(serde_json::Value::String(id)) if matches!(id.len(), 101 | 166) => {
+            Ok(Some(id.clone()))
+        }
         _ => Err("Invalid retry_message_id. Supply the original message_id."),
     }
 }

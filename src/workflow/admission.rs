@@ -227,6 +227,7 @@ pub(crate) struct UserTurn {
     message_id: String,
     original: String,
     binding: Binding,
+    replay_only: bool,
     pub(crate) launch_context: std::sync::Arc<std::sync::OnceLock<super::launch::LaunchContext>>,
 }
 impl UserTurn {
@@ -247,6 +248,9 @@ impl UserTurn {
     }
     pub(crate) fn text(&self) -> &str {
         &self.original
+    }
+    pub(crate) fn replay_only(&self) -> bool {
+        self.replay_only
     }
     pub(crate) fn matches_text(&self, text: &str) -> bool {
         self.original == text
@@ -315,6 +319,24 @@ impl UserTurn {
                 nonce.to_owned()
             }
         };
+        // Authenticate the original catalog watermark, even when unrelated files changed.
+        // In that case only the durable matching launch may satisfy the retry.
+        let watermark = if let Binding::FreeText(_) = &binding {
+            match retry {
+                Some(id) => id
+                    .split('.')
+                    .nth(1)
+                    .filter(|s| s.len() == 64)
+                    .ok_or_else(invalid)?
+                    .to_owned(),
+                None => hmac_sign(key, &revision),
+            }
+        } else {
+            revision.clone()
+        };
+        let replay_only = matches!(&binding, Binding::FreeText(_))
+            && retry.is_some()
+            && hmac_verify(key, &revision, &watermark).is_err();
         let payload = canonical(&(
             "workflow-message-v1",
             &nonce,
@@ -322,14 +344,19 @@ impl UserTurn {
             root,
             scope,
             text,
-            revision,
+            &watermark,
         ))?;
+        let prefix = if matches!(&binding, Binding::FreeText(_)) {
+            format!("{nonce}.{watermark}.")
+        } else {
+            format!("{nonce}.")
+        };
         let message_id = if let Some(id) = retry {
-            let tag = id.split_once('.').ok_or_else(invalid)?.1;
+            let tag = id.strip_prefix(&prefix).ok_or_else(invalid)?;
             hmac_verify(key, &payload, tag).map_err(|_| invalid())?;
             id.into()
         } else {
-            format!("{nonce}.{}", hmac_sign(key, &payload))
+            format!("{prefix}{}", hmac_sign(key, &payload))
         };
         Ok(Self {
             principal: principal.into(),
@@ -339,6 +366,7 @@ impl UserTurn {
             message_id,
             original: text.into(),
             binding,
+            replay_only,
             launch_context: Default::default(),
         })
     }
@@ -733,6 +761,19 @@ mod tests {
             );
         }
 
+        let mut unrelated = manifest.clone();
+        unrelated.name = "unrelated".into();
+        store::save(&unrelated).unwrap();
+        let existing = retry(&request).unwrap();
+        assert!(existing.replay_only());
+        assert_eq!(existing.message_id(), request.message_id());
+        assert!(
+            admit(&existing, &old, Some(&Planner::script(&[NAMED, FIT])))
+                .await
+                .is_ok()
+        );
+        assert!(!retry(&command).unwrap().replay_only());
+
         // Changing a pin leaves the projected WorkflowDef identical.
         manifest.steps[0].model = Some("other-model".into());
         store::save(&manifest).unwrap();
@@ -751,7 +792,7 @@ mod tests {
             }
         }
         assert!(retry(&command).is_err());
-        assert!(retry(&request).is_err());
+        assert!(retry(&request).unwrap().replay_only());
         assert!(
             admit(&turn(TEXT), &new, Some(&Planner::script(&[NAMED, FIT])))
                 .await

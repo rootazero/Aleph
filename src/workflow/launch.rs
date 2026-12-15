@@ -147,7 +147,12 @@ where
         (&ctx.archive.0, ctx.archive.1),
         snapshot,
     )?;
-    let strategy = plan_strategy(plan.definition.clone(), plan.inputs.input.clone()).await;
+    graph.replay_only = turn.replay_only();
+    let strategy = if graph.replay_only {
+        None
+    } else {
+        plan_strategy(plan.definition.clone(), plan.inputs.input.clone()).await
+    };
     compile::lower_session(
         &mut graph,
         &manifest,

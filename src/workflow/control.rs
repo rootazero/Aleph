@@ -531,6 +531,7 @@ mod store_tests {
             "scope",
             "message",
             "revision",
+            ("parent", true),
             json!({}),
         )
         .unwrap();

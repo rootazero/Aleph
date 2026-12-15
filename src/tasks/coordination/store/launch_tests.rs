@@ -65,6 +65,21 @@ async fn loop_launch_waits_for_committed_watch_even_after_reopen() {
 }
 
 #[tokio::test]
+async fn catalog_change_allows_exact_replay_without_new_launch() {
+    let store = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
+    store.migrate().await.unwrap();
+    let mut graph = diamond();
+    graph.replay_only = true;
+    assert!(store.commit_launch(&graph).await.is_err());
+    assert_eq!(counts(&store).await, (0, 0, 0));
+    let run = store.commit_launch(&diamond()).await.unwrap();
+    assert_eq!(store.commit_launch(&graph).await.unwrap(), run);
+    graph.snapshot["input"] = json!("substitute");
+    assert!(store.commit_launch(&graph).await.is_err());
+    assert_eq!(counts(&store).await, (1, 4, 4));
+}
+
+#[tokio::test]
 async fn launch_rollback() {
     let store = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
     store.migrate().await.unwrap();
