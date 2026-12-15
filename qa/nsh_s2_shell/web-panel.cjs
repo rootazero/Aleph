@@ -2638,8 +2638,8 @@ async function verifyProjectMemory(page, frames, step, shot) {
   step('project_memory', { narrowWidth: 390, projectId, notes: notes.length });
 }
 
-async function verifyChatApproval(page, chat, approvals, step, shot, file, phoneAlerts) {
-  await page.setViewportSize({ width: 390, height: 844 });
+async function verifyChatApproval(page, chat, approvals, step, shot, file, phoneAlerts, width = 390) {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 720 });
   await openPanelModule(page, 'Chat');
   const newConversation = page.getByRole('button', { name: 'Start new conversation', exact: true });
   if (await newConversation.isVisible()) await newConversation.click();
@@ -2654,7 +2654,7 @@ async function verifyChatApproval(page, chat, approvals, step, shot, file, phone
     .flatMap(({ response }) => response?.result?.pending ?? [])
     .map(({ record }) => record).find(({ session_key }) => session_key === sessionKey);
   assert.ok(record?.allowed_decisions?.includes('allow-once'));
-  await page.screenshot({ path: shot('chat-approval-narrow') });
+  await page.screenshot({ path: shot(width === 390 ? 'chat-approval-narrow' : 'chat-approval-wide') });
   if (phoneAlerts) {
     await page.getByRole('button', { name: 'More, 1 execution approval pending', exact: true }).click();
     await page.getByText('1 pending', { exact: true }).waitFor();
@@ -2669,7 +2669,8 @@ async function verifyChatApproval(page, chat, approvals, step, shot, file, phone
     await page.getByText('More modules', { exact: true }).waitFor();
     await page.goForward();
     await page.getByLabel('Close alerts', { exact: true }).waitFor();
-    await alertApproval.click();
+    await alertApproval.focus();
+    await page.keyboard.press('Enter');
     await page.getByText('No execution approvals waiting.', { exact: true }).waitFor();
     await page.screenshot({ path: shot('phone-alerts-narrow') });
     await page.keyboard.press('Escape');
@@ -2685,11 +2686,14 @@ async function verifyChatApproval(page, chat, approvals, step, shot, file, phone
   await page.getByText('Execution approval', { exact: true }).waitFor({ state: 'hidden' });
   const resolves = approvals.filter(({ request }) => request.method === 'exec.approval.resolve');
   assert.equal(resolves.length, 1);
-  assert.deepEqual(resolves[0].request.params, { id: record.id, decision: 'allow-once' });
+  const { idempotency_key, ...decision } = resolves[0].request.params;
+  assert.match(idempotency_key, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.notEqual(idempotency_key, record.id);
+  assert.deepEqual(decision, { id: record.id, decision: 'allow-once' });
   assert.equal(resolves[0].response.result.ok, true);
   await page.getByRole('button', { name: 'Send', exact: true }).waitFor();
   step(phoneAlerts ? 'phone_alerts_execution_approval' : 'chat_execution_approval', {
-    narrowWidth: 390, sessionKey, file, ...(phoneAlerts ? { route: '#/more/alerts', pendingBadge: [1, 0], keyboard: true } : {}),
+    width, ...(width === 390 ? { narrowWidth: width } : {}), sessionKey, file, ...(phoneAlerts ? { route: '#/more/alerts', pendingBadge: [1, 0], keyboard: true } : {}),
   });
   await openPanelModule(page, 'Dashboard');
   await page.setViewportSize({ width: 1100, height: 720 });
@@ -4435,6 +4439,12 @@ async function run(fixturePath) {
       name: cookie.name, httpOnly: cookie.httpOnly, secure: cookie.secure, sameSite: cookie.sameSite,
     }));
     step('paired_overview_healthy', { cookies });
+    if (fixture.approval_only) {
+      await verifyChatApproval(page, approvalChatFrames, approvalFrames, step, shot,
+        fixture.chat_approval_file, fixture.phone_alerts, fixture.viewport_width ?? 390);
+      report.ok = true;
+      return;
+    }
     async function replayNebula() {
       try {
         await verifyNebula(page, fixture, graphFrames, graphRequests, vaultFrames, step, shot);
