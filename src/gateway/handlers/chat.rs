@@ -450,6 +450,18 @@ fn history_tool_calls(
 // Handler Functions
 // ============================================================================
 
+/// Retry handles are distinct from RPC IDs and conversation-history row IDs.
+/// A malformed retry must never silently turn into a fresh launch.
+pub fn retry_message_id(
+    params: Option<&serde_json::Value>,
+) -> Result<Option<String>, &'static str> {
+    match params.and_then(|p| p.get("retry_message_id")) {
+        None => Ok(None),
+        Some(serde_json::Value::String(id)) if id.len() == 101 => Ok(Some(id.clone())),
+        _ => Err("Invalid retry_message_id. Supply the original message_id."),
+    }
+}
+
 /// Chat send preserves `agent.run` inputs and adds an explicit exact-run opt-in.
 #[derive(Debug, Deserialize)]
 pub struct ChatSendParams {

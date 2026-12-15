@@ -101,8 +101,17 @@ where
         pub run_id: String,
         pub session_key: String,
         pub accepted_at: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub message_id: Option<String>,
     }
 
+    let retry = match alephcore::gateway::handlers::chat::retry_message_id(request.params.as_ref())
+    {
+        Ok(retry) => retry,
+        Err(error) => {
+            return alephcore::gateway::JsonRpcResponse::error(request.id, INVALID_PARAMS, error)
+        }
+    };
     // Parse params
     let params: AgentRunParams = match request.params {
         Some(Value::Object(map)) => match serde_json::from_value(Value::Object(map)) {
@@ -256,20 +265,36 @@ where
         )
         .await;
 
-    // Spawn onto the shared per-session busy wait lane (same queue the inbound
-    // router uses for channel messages).
-    spawn_queued_run(
-        engine.clone(),
-        run_request,
-        agent,
-        emitter,
-        busy_cfg,
-        locale,
-        "Agent run",
-    );
+    let accepted = match alephcore::gateway::handlers::agent::accept_message(
+        &run_request,
+        &metadata,
+        retry.as_deref(),
+    ) {
+        Ok(message) => message,
+        Err(error) => {
+            return alephcore::gateway::JsonRpcResponse::error(request.id, INVALID_PARAMS, error)
+        }
+    };
+    let message_id = accepted.message_id();
+    accepted
+        .scope(async {
+            // Spawn onto the shared per-session busy wait lane (same queue the inbound
+            // router uses for channel messages).
+            spawn_queued_run(
+                engine.clone(),
+                run_request,
+                agent,
+                emitter,
+                busy_cfg,
+                locale,
+                "Agent run",
+            );
+        })
+        .await;
 
     // Return immediate response
     let result = AgentRunResult {
+        message_id,
         run_id,
         session_key: session_key_str,
         accepted_at,
@@ -315,8 +340,17 @@ where
         pub session_key: String,
         pub streaming: bool,
         pub queue_controls: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub message_id: Option<String>,
     }
 
+    let retry = match alephcore::gateway::handlers::chat::retry_message_id(request.params.as_ref())
+    {
+        Ok(retry) => retry,
+        Err(error) => {
+            return alephcore::gateway::JsonRpcResponse::error(request.id, INVALID_PARAMS, error)
+        }
+    };
     let decoded: ChatSendParams = match request.params {
         Some(Value::Object(map)) => match serde_json::from_value(Value::Object(map)) {
             Ok(p) => p,
@@ -490,61 +524,81 @@ where
         )
         .await;
 
-    // Bind the authorized receipt before the queued execution can begin or the receipt is returned.
-    if let Some(mode) = queue_mode {
-        if let Err(error) = spawn_panel_draft(
-            engine,
-            run_request,
-            agent,
-            emitter,
-            busy_cfg,
-            locale,
-            mode,
-            interrupt_run_id.as_deref(),
-            run_only.then_some(run_manager.as_ref()),
-            shell_owners,
-        )
-        .await
-        {
-            return alephcore::gateway::JsonRpcResponse::error(request.id, INVALID_PARAMS, error);
+    let accepted = match alephcore::gateway::handlers::agent::accept_message(
+        &run_request,
+        &metadata,
+        retry.as_deref(),
+    ) {
+        Ok(message) => message,
+        Err(error) => {
+            return alephcore::gateway::JsonRpcResponse::error(request.id, INVALID_PARAMS, error)
         }
-    } else if run_only {
-        spawn_queued_chat_run(
-            engine.clone(),
-            run_request,
-            agent,
-            emitter,
-            busy_cfg,
-            locale,
-            "Chat run",
-            &run_manager,
-            shell_owners,
-        )
-        .await;
-    } else {
-        spawn_panel_queued_run(
-            engine.clone(),
-            run_request,
-            agent,
-            emitter,
-            busy_cfg,
-            locale,
-            "Chat run",
-            shell_owners,
-        );
-    }
-
-    // Auto-topic generation is now handled by ExecutionEngine on first message
-
-    // Return immediate response
-    let result = ChatSendResult {
-        run_id,
-        session_key: session_key_str,
-        streaming: stream,
-        queue_controls,
     };
+    let message_id = accepted.message_id();
+    accepted
+        .scope(async {
+            // Bind the authorized receipt before the queued execution can begin or the receipt is returned.
+            if let Some(mode) = queue_mode {
+                if let Err(error) = spawn_panel_draft(
+                    engine,
+                    run_request,
+                    agent,
+                    emitter,
+                    busy_cfg,
+                    locale,
+                    mode,
+                    interrupt_run_id.as_deref(),
+                    run_only.then_some(run_manager.as_ref()),
+                    shell_owners,
+                )
+                .await
+                {
+                    return alephcore::gateway::JsonRpcResponse::error(
+                        request.id,
+                        INVALID_PARAMS,
+                        error,
+                    );
+                }
+            } else if run_only {
+                spawn_queued_chat_run(
+                    engine.clone(),
+                    run_request,
+                    agent,
+                    emitter,
+                    busy_cfg,
+                    locale,
+                    "Chat run",
+                    &run_manager,
+                    shell_owners,
+                )
+                .await;
+            } else {
+                spawn_panel_queued_run(
+                    engine.clone(),
+                    run_request,
+                    agent,
+                    emitter,
+                    busy_cfg,
+                    locale,
+                    "Chat run",
+                    shell_owners,
+                );
+            }
 
-    alephcore::gateway::JsonRpcResponse::success(request.id, json!(result))
+            // Auto-topic generation is now handled by ExecutionEngine on first message
+
+            // Return immediate response
+            let result = ChatSendResult {
+                message_id,
+                run_id,
+                session_key: session_key_str,
+                streaming: stream,
+                queue_controls,
+            };
+
+            alephcore::gateway::JsonRpcResponse::success(request.id, json!(result))
+        })
+        .await
 }
 
 #[cfg(test)]

@@ -31,6 +31,14 @@ impl ScopedToolService {
         self
     }
 
+    pub(crate) fn with_user_grant(
+        mut self,
+        grant: Option<crate::tools::turn_context::UserGrant>,
+    ) -> Self {
+        self.user_grant = grant;
+        self
+    }
+
     pub(crate) fn with_shell_ingress(
         mut self,
         ingress: Option<Arc<crate::gateway::execution_engine::shell_authority::ShellIngress>>,
@@ -67,6 +75,7 @@ impl ScopedToolService {
             approval_requester: None,
             config_approval_requester: None,
             turn_context: None,
+            user_grant: None,
             desktop_invocation: None,
             remote_clarification: None,
             shell_ingress: None,

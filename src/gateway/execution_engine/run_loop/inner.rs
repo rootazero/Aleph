@@ -1513,6 +1513,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 deferred.clone(),
                 self.tool_health.clone(),
             )
+            .with_user_grant(super::super::LiveUserTurn::grant(request))
             .with_session_mode(session_mode)
             .with_remote_clarification(chat_cancellation);
             let tool_service = tool_service.with_shell_ingress(shell_ingress.clone());
