@@ -18,7 +18,7 @@ def compare_mount(expected: dict, observed: dict) -> list[str]:
                   or exact(expected[key]) != exact(observed[key]))
 
 
-def prove(root: Path, mount: str) -> bool:
+def prove(root: Path, mount: str, output: Path | None = None) -> bool:
     # Neither round-seven fixture calls mount_channels. Check the mandatory
     # service binding before considering any process-local identity mapping.
     if mount not in FIXTURES:
@@ -40,7 +40,7 @@ def prove(root: Path, mount: str) -> bool:
                              index=ids.index(SERVICE)))
     if controls[0]['identity']['binary'] != controls[1]['identity']['binary']:
         raise ValueError('different control binaries')
-    out = root / 'mounts' / mount
+    out = (output or root) / 'mounts' / mount
     out.mkdir(parents=True)
     evidence = dict(fixture=mount, counterexamples=controls, qualified=False,
                     reason='Channel acknowledgement requires an additional service binding')
