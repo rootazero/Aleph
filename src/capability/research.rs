@@ -29,7 +29,8 @@ pub(crate) fn registration() -> OwnedResource {
             "topic": crate::gateway::event_emitter::research::TOPIC,
             "revision": "decimal_string",
             "actions": ["pause", "resume", "stop", "add_question", "edit_question", "remove_question",
-                "add_source", "exclude_source", "restore_source", "decide_query", "confirm_experiment", "export_report"]
+                "add_source", "exclude_source", "restore_source", "set_scope", "edit_query", "decide_queries",
+                "decide_query", "confirm_experiment", "export_report"]
         }),
         ResourceOrder::SessionPlan,
     );
@@ -73,6 +74,37 @@ mod tests {
     use super::*;
     use crate::capability::ownership::OwnershipTree;
     use crate::tools::registry::ToolHandlerRegistry;
+
+    #[test]
+    fn research_contract_lists_all_owner_actions() {
+        let resource = registration();
+        let actions = resource.contract.schema["actions"].as_array().unwrap();
+        let mut names: Vec<_> = actions
+            .iter()
+            .map(|action| action.as_str().unwrap())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "add_question",
+                "add_source",
+                "confirm_experiment",
+                "decide_queries",
+                "decide_query",
+                "edit_query",
+                "edit_question",
+                "exclude_source",
+                "export_report",
+                "pause",
+                "remove_question",
+                "restore_source",
+                "resume",
+                "set_scope",
+                "stop",
+            ]
+        );
+    }
 
     #[tokio::test]
     async fn research_revocation_blocks_read_and_write() {
