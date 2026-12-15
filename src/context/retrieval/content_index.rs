@@ -122,6 +122,11 @@ pub struct ContentIndex {
     conn: Mutex<Connection>,
 }
 
+enum CacheBinding<'a> {
+    Generic,
+    Tool(Option<&'a str>),
+}
+
 impl ContentIndex {
     /// Open (creating if absent) an index at `db_path` and ensure the schema.
     pub fn open(db_path: &Path) -> Result<Self, IndexError> {
@@ -198,6 +203,35 @@ impl ContentIndex {
         title_hint: &str,
         text: &str,
     ) -> Result<IndexOutcome, IndexError> {
+        self.replace_text(session_id, source, title_hint, text, CacheBinding::Generic)
+    }
+
+    /// Tool-result caches alone tie FTS rows to the exact original file.
+    pub(crate) fn index_tool_text(
+        &self,
+        session_id: &str,
+        source: &str,
+        title_hint: &str,
+        text: &str,
+        file_name: Option<&str>,
+    ) -> Result<IndexOutcome, IndexError> {
+        self.replace_text(
+            session_id,
+            source,
+            title_hint,
+            text,
+            CacheBinding::Tool(file_name),
+        )
+    }
+
+    fn replace_text(
+        &self,
+        session_id: &str,
+        source: &str,
+        title_hint: &str,
+        text: &str,
+        binding: CacheBinding<'_>,
+    ) -> Result<IndexOutcome, IndexError> {
         if text.len() > MAX_INPUT_BYTES {
             return Err(IndexError::InputTooLarge {
                 limit: MAX_INPUT_BYTES,
@@ -264,6 +298,20 @@ impl ContentIndex {
                 "DELETE FROM chunks_tri WHERE source = ?1 AND session_id = ?2",
                 params![source, session_id],
             )?;
+            if let CacheBinding::Tool(backing) = binding {
+                use sha2::{Digest, Sha256};
+                tx.execute(
+                    "DELETE FROM tool_cache_sources_v1 WHERE session_id=?1 AND source=?2",
+                    params![session_id, source],
+                )?;
+                if let Some(file_name) = backing.filter(|_| !chunks.is_empty()) {
+                    tx.execute(
+                        "INSERT INTO tool_cache_sources_v1 (session_id,source,file_name,bytes,digest)
+                         VALUES (?1,?2,?3,?4,?5)",
+                        params![session_id,source,file_name,text.len() as i64,hex::encode(Sha256::digest(text.as_bytes()))],
+                    )?;
+                }
+            }
             if chunks.is_empty() {
                 tx.commit()?;
                 return Ok(IndexOutcome {
@@ -439,11 +487,7 @@ impl ContentIndex {
         Ok(n as usize)
     }
 
-    /// Distinct session ids that currently own rows in either FTS table. Used
-    /// by the tool-result TTL sweeper to map removed blob directories back to
-    /// their index rows: the dir name is a sanitized, non-invertible form of
-    /// the key, so the sweep matches *forward* — list ids, sanitize each,
-    /// compare against the removed dir names.
+    /// Distinct session ids that currently own rows in either FTS table.
     pub fn list_sessions(&self) -> Result<Vec<String>, IndexError> {
         let conn = self.lock();
         let mut stmt =
@@ -454,6 +498,59 @@ impl ContentIndex {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    /// Reconcile before publishing a tool cache and on every sweep. A legacy
+    /// row without a binding cannot prove ownership from its display label.
+    /// An immediate transaction keeps a concurrent replacement out of the
+    /// interval between checking a binding and removing its chunks.
+    pub(crate) fn reconcile_tool_cache(
+        &self,
+        mut valid: impl FnMut(&str, &str, u64, &str) -> bool,
+    ) -> Result<(), IndexError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS tool_cache_sources_v1 (
+            session_id TEXT NOT NULL, source TEXT NOT NULL, file_name TEXT NOT NULL,
+            bytes INTEGER NOT NULL, digest TEXT NOT NULL, PRIMARY KEY (session_id, source)
+        ) WITHOUT ROWID;",
+        )?;
+        let mut stale = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT session_id, source, file_name, bytes, digest FROM tool_cache_sources_v1",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let session: String = row.get(0)?;
+                let bytes: u64 = row.get(3)?;
+                if bytes > MAX_INPUT_BYTES as u64
+                    || !valid(
+                        &session,
+                        &row.get::<_, String>(2)?,
+                        bytes,
+                        &row.get::<_, String>(4)?,
+                    )
+                {
+                    stale.push((session, row.get::<_, String>(1)?));
+                }
+            }
+        }
+        for (session, source) in stale {
+            tx.execute(
+                "DELETE FROM tool_cache_sources_v1 WHERE session_id=?1 AND source=?2",
+                params![session, source],
+            )?;
+        }
+        tx.execute_batch(
+            "DELETE FROM chunks WHERE (session_id, source) NOT IN
+            (SELECT session_id, source FROM tool_cache_sources_v1);
+            DELETE FROM chunks_tri WHERE (session_id, source) NOT IN
+            (SELECT session_id, source FROM tool_cache_sources_v1);",
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Drop every chunk owned by `session_id` from both FTS tables, leaving the
@@ -467,7 +564,22 @@ impl ContentIndex {
     /// concurrent session's index, leaving their `[Full output persisted: …]`
     /// markers pointing at rows (and blobs) that no longer exist.
     pub fn clear(&self, session_id: &str) -> Result<(), IndexError> {
-        let conn = self.lock();
+        Self::clear_chunks(&self.lock(), session_id)
+    }
+
+    pub(crate) fn clear_tool_session(&self, session_id: &str) -> Result<(), IndexError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM tool_cache_sources_v1 WHERE session_id=?1",
+            [session_id],
+        )?;
+        Self::clear_chunks(&tx, session_id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn clear_chunks(conn: &Connection, session_id: &str) -> Result<(), IndexError> {
         conn.execute(
             "DELETE FROM chunks WHERE session_id = ?1",
             params![session_id],
