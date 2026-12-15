@@ -62,6 +62,7 @@ impl Study {
                     return Err("local material excluded from this study".into());
                 }
             }
+            "session_set_mode" => {}
             _ => return Err("not available inside a research study".into()),
         }
         self.budget
@@ -71,7 +72,7 @@ impl Study {
             self.commands
                 .push(args["cmd"].as_str().unwrap_or_default().to_owned());
         }
-        self.private |= !matches!(tool, "search" | "web_fetch");
+        self.private |= !matches!(tool, "search" | "web_fetch" | "session_set_mode");
         Ok(())
     }
     pub fn finish_call(&mut self, generation: u64, id: &str, tool: &str, output: Option<&Value>) {

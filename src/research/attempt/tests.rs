@@ -37,6 +37,18 @@ fn approved_plan_executes_once_in_order_with_observed_metrics() {
 }
 
 #[test]
+fn switching_mode_is_available_without_charging_or_disclosing_a_query() {
+    let mut s = Study::new("s", "r", "read", "/tmp", false);
+    s.reserve("change", "session_set_mode", &json!({"mode":"chat"}))
+        .unwrap();
+    assert!(!s.private);
+    assert_eq!(s.budget.queries, 0);
+    assert!(s
+        .reserve("publish", "artifact_publish", &json!({"title":"private"}))
+        .is_err());
+}
+
+#[test]
 fn local_read_turns_private_before_another_call_can_start() {
     let mut s = Study::new("s", "r", "read", "/tmp", false);
     s.reserve("one", "file_read", &json!({"path":"private"}))
