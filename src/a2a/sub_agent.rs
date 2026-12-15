@@ -118,6 +118,12 @@ impl A2ASubAgent {
         child_agent_id: &str,
     ) {
         if let Some(w) = self.raw_memory_writer.clone() {
+            // A workflow already captures the persisted tool call and response.
+            if w.workflow_observer()
+                .is_some_and(|a| a.captures(request.parent_session_id.as_deref()))
+            {
+                return;
+            }
             emit_delegation_raw_with_registry(
                 w,
                 request,

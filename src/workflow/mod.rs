@@ -17,6 +17,7 @@
 //! single-agent reference designs (e.g. `OpenHands`) cannot express.
 
 pub(crate) mod admission;
+pub mod archive;
 pub mod budget;
 pub mod clarify;
 pub mod collect;

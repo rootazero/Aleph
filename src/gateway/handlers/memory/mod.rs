@@ -1700,6 +1700,21 @@ mod delete_tests {
     }
 
     #[tokio::test]
+    async fn archive_delete_requires_the_initiating_partition() {
+        let (_scratch, db) = db().await;
+        let generation = uuid::Uuid::new_v4().to_string();
+        let id = format!("wf:{generation}:record");
+        seed(&db, &id, "main__u-alice").await;
+        for (user, authorized) in [("u-bob", false), ("u-alice", true)] {
+            let resp = crate::gateway::caller_identity::CALLER_USER
+                .scope(Some(user.to_string()), handle_delete(req(&id), db.clone()))
+                .await;
+            assert_eq!(resp.is_success(), authorized);
+            assert_eq!(db.workflow_deleted(&generation).await.unwrap(), authorized);
+        }
+    }
+
+    #[tokio::test]
     async fn owner_can_delete_their_own_row() {
         let (_scratch, db) = db().await;
         seed(&db, "r1", "main__u-alice").await;
