@@ -115,7 +115,7 @@ pub(crate) fn incremental_savings(
     })
 }
 
-pub(super) fn proposal_totals(folds: &[super::view::ViewFold]) -> Option<(u64, u64)> {
+pub(crate) fn proposal_totals(folds: &[super::view::ViewFold]) -> Option<(u64, u64)> {
     let mut ranges: Vec<_> = folds.iter().map(|f| f.record.span()).collect();
     ranges.sort_unstable();
     if ranges.is_empty() || ranges.windows(2).any(|w| w[0].1 >= w[1].0) {
