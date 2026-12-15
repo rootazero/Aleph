@@ -60,6 +60,7 @@ pub struct WorkflowArchive {
     runtime: Option<Weak<MemoryRuntime>>,
     index: RwLock<Index>,
     pending: Mutex<HashSet<SessionId>>,
+    journal_gaps: Mutex<HashSet<SessionId>>,
     send: mpsc::UnboundedSender<SessionId>,
     writer: AsyncMutex<()>,
 }
@@ -132,6 +133,7 @@ impl WorkflowArchive {
             runtime,
             index: RwLock::new(index),
             pending: Mutex::default(),
+            journal_gaps: Mutex::default(),
             send,
             writer: AsyncMutex::new(()),
         });
@@ -152,10 +154,7 @@ impl WorkflowArchive {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(&child);
-                if matches!(
-                    archive.flush(&child).await,
-                    Ok(ArchiveState::Failed) | Err(_)
-                ) {
+                if matches!(archive.flush_once(&child).await, Ok(None) | Err(_)) {
                     // A failed memory write must never re-enter dispatch or block other children.
                     let retry = weak.clone();
                     tokio::spawn(async move {
@@ -249,21 +248,56 @@ impl WorkflowArchive {
         store::task_range(&*self.db.lock().await, &child.to_key_string(), offset, len)
     }
 
+    pub(crate) async fn journal_failed(&self, child: &SessionId) {
+        // Keep only the identity until the metadata write commits. Queue before
+        // awaiting so cancellation or a busy coordination DB cannot lose it.
+        self.journal_gaps
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(child.clone());
+        self.queue(child);
+        if let Err(error) = self.persist_gap(&*self.db.lock().await, child) {
+            tracing::warn!(%error, %child, "Workflow journal failure will be recorded on retry");
+        }
+    }
+
+    fn persist_gap(&self, db: &Connection, child: &SessionId) -> Result<()> {
+        let mut gaps = self.journal_gaps.lock().unwrap_or_else(|e| e.into_inner());
+        if gaps.contains(child) {
+            store::journal_failed(db, &child.to_key_string())?;
+            gaps.remove(child);
+        }
+        Ok(())
+    }
+
     pub async fn flush(&self, child: &SessionId) -> Result<ArchiveState> {
+        Ok(self
+            .flush_once(child)
+            .await?
+            .unwrap_or(ArchiveState::Failed))
+    }
+
+    /// None requests another attempt. A journal gap is a durable failure even
+    /// after every available event has been saved, so it needs no retry loop.
+    async fn flush_once(&self, child: &SessionId) -> Result<Option<ArchiveState>> {
         let _guard = self.writer.lock().await;
         let key = child.to_key_string();
-        let info = store::lineage(&*self.db.lock().await, &key)?
-            .ok_or_else(|| AlephError::other("unregistered workflow child"))?;
+        let info = {
+            let db = self.db.lock().await;
+            self.persist_gap(&db, child)?;
+            store::lineage(&db, &key)?
+                .ok_or_else(|| AlephError::other("unregistered workflow child"))?
+        };
         if info.deleted {
-            return Ok(ArchiveState::Deleted);
+            return Ok(Some(ArchiveState::Deleted));
         }
         if !info.enabled {
-            return Ok(ArchiveState::Disabled);
+            return Ok(Some(ArchiveState::Disabled));
         }
         match self.replay(child, &info).await {
             Ok(state @ (ArchiveState::Disabled | ArchiveState::Deleted)) => {
                 store::stop(&*self.db.lock().await, &info.run, state)?;
-                Ok(state)
+                Ok(Some(state))
             }
             Err(error) => {
                 tracing::warn!(%error, child=%key, "Workflow archive write failed");
@@ -273,9 +307,9 @@ impl WorkflowArchive {
                     info.next_seq,
                     ArchiveState::Failed,
                 )?;
-                Ok(ArchiveState::Failed)
+                Ok(None)
             }
-            result => result,
+            Ok(state) => Ok(Some(state)),
         }
     }
 
@@ -336,8 +370,7 @@ impl WorkflowArchive {
         } else {
             ArchiveState::Saved
         };
-        store::checkpoint(&*self.db.lock().await, &info.child, next, state)?;
-        Ok(state)
+        store::checkpoint(&*self.db.lock().await, &info.child, next, state)
     }
 
     async fn save(

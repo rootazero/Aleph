@@ -1144,7 +1144,7 @@ pub(crate) async fn spawn_with_provider(
         // Panic payloads and provider errors may echo private input or prompts.
         // Preserve only the host classification in the child session and keep
         // the original error contract (including exact cancellation text).
-        if archive.is_some() {
+        if let Some(archive) = archive {
             let event = SessionEvent::Error {
                 turn_id: Some(turn),
                 kind: crate::session::events::ErrorKind::Subagent,
@@ -1153,6 +1153,7 @@ pub(crate) async fn spawn_with_provider(
                 at: now_ms(),
             };
             if base.session.emit_event(&child_id, event).await.is_err() {
+                archive.journal_failed(&child_id).await;
                 tracing::error!(%child_id, "Could not journal workflow child failure");
             }
         }

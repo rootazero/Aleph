@@ -17,6 +17,15 @@ fn message(text: &str) -> MessageContent {
 
 #[tokio::test]
 async fn archive_recovery_retries_storage_without_repeating_dispatch() {
+    check_archive_recovery(false).await;
+}
+
+#[tokio::test]
+async fn terminal_journal_gap_survives_storage_recovery_and_restart() {
+    check_archive_recovery(true).await;
+}
+
+async fn check_archive_recovery(journal_gap: bool) {
     let dir = tempfile::tempdir().unwrap();
     let coord_path = dir.path().join("coord.db");
     let db = Connection::open(&coord_path).unwrap();
@@ -53,7 +62,23 @@ async fn archive_recovery_retries_storage_without_repeating_dispatch() {
         for event in SessionEvent::user_turn(turn, message("task"), None, 1) {
             service.emit_event(&child, event).await.unwrap();
         }
-        assert_eq!(archive.flush(&child).await.unwrap(), ArchiveState::Failed);
+        if journal_gap {
+            db.lock()
+                .await
+                .execute_batch(
+                    "CREATE TRIGGER reject_gap BEFORE UPDATE ON workflow_archive_children
+                 WHEN NEW.state='journal_failed' BEGIN SELECT RAISE(ABORT, 'busy'); END;",
+                )
+                .unwrap();
+            archive.journal_failed(&child).await;
+            assert!(archive.flush(&child).await.is_err());
+            db.lock()
+                .await
+                .execute_batch("DROP TRIGGER reject_gap")
+                .unwrap();
+        }
+        // No memory writer yet. Both paths must still retry the available rows.
+        assert_eq!(archive.flush_once(&child).await.unwrap(), None);
         assert_eq!(
             run_state(&*db.lock().await, "run").unwrap(),
             ArchiveState::Failed
@@ -74,7 +99,13 @@ async fn archive_recovery_retries_storage_without_repeating_dispatch() {
     .unwrap();
     let archive = WorkflowArchive::get(service.as_ref()).unwrap();
     assert!(archive.contains(&child));
-    assert_eq!(archive.flush(&child).await.unwrap(), ArchiveState::Saved);
+    let expected = if journal_gap {
+        ArchiveState::Failed
+    } else {
+        ArchiveState::Saved
+    };
+    assert_eq!(archive.flush_once(&child).await.unwrap(), Some(expected));
+    assert_eq!(archive.flush(&child).await.unwrap(), expected);
     assert_eq!(
         raw.get_raw_ids_by_session("owner", "root", 10)
             .await
@@ -86,10 +117,13 @@ async fn archive_recovery_retries_storage_without_repeating_dispatch() {
         service.get_events(&child, None, None).await.unwrap().len(),
         2
     );
-    assert_eq!(
-        run_state(&*db.lock().await, "run").unwrap(),
-        ArchiveState::Saved
-    );
+    assert_eq!(run_state(&*db.lock().await, "run").unwrap(), expected);
+    for state in [ArchiveState::Disabled, ArchiveState::Deleted] {
+        store::stop(&*db.lock().await, "run", state).unwrap();
+        archive.journal_failed(&child).await;
+        assert_eq!(archive.flush(&child).await.unwrap(), state);
+        assert_eq!(run_state(&*db.lock().await, "run").unwrap(), state);
+    }
 }
 
 #[tokio::test]

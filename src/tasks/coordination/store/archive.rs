@@ -212,21 +212,50 @@ pub(crate) fn children(db: &Connection) -> Result<Vec<(String, String)>> {
     rows.collect::<rusqlite::Result<_>>().map_err(db_err)
 }
 
+/// A missing child event cannot be recovered by replaying the persisted prefix.
+/// Keep this distinct from a retryable memory failure, without storing any payload.
+pub(crate) fn journal_failed(db: &Connection, child: &str) -> Result<()> {
+    let changed = db
+        .execute(
+            "UPDATE workflow_archive_children SET state='journal_failed' WHERE child=?",
+            [child],
+        )
+        .map_err(db_err)?;
+    if changed != 1 {
+        return Err(db_err("missing workflow archive child"));
+    }
+    Ok(())
+}
+
 pub(crate) fn checkpoint(
     db: &Connection,
     child: &str,
     next: u64,
     state: ArchiveState,
-) -> Result<()> {
+) -> Result<ArchiveState> {
     let status = match state {
         ArchiveState::Pending => "pending",
         ArchiveState::Saved => "saved",
         ArchiveState::Failed => "failed",
         _ => return Err(db_err("invalid workflow archive checkpoint")),
     };
-    db.execute("UPDATE workflow_archive_children SET next_seq=MAX(next_seq,?1),state=?2 WHERE child=?3 AND (next_seq<=?1 OR ?2='failed')",
-        params![i64::try_from(next).map_err(db_err)?,status,child]).map_err(db_err)?;
-    Ok(())
+    // A replay may already be in flight when the terminal append fails. Advance
+    // its cursor but preserve the gap and return the state from the same write.
+    let actual: String = db
+        .query_row(
+            "UPDATE workflow_archive_children SET next_seq=MAX(next_seq,?1),
+             state=CASE WHEN state='journal_failed' OR (next_seq>?1 AND ?2!='failed')
+                        THEN state ELSE ?2 END WHERE child=?3 RETURNING state",
+            params![i64::try_from(next).map_err(db_err)?, status, child],
+            |row| row.get(0),
+        )
+        .map_err(db_err)?;
+    match actual.as_str() {
+        "pending" => Ok(ArchiveState::Pending),
+        "saved" => Ok(ArchiveState::Saved),
+        "failed" | "journal_failed" => Ok(ArchiveState::Failed),
+        _ => Err(db_err("unknown workflow archive checkpoint")),
+    }
 }
 
 pub(crate) fn stop(db: &Connection, run: &str, state: ArchiveState) -> Result<()> {
@@ -250,7 +279,7 @@ pub(crate) fn deleted(db: &Connection, generation: &str) -> Result<()> {
 
 pub fn run_state(db: &Connection, run_id: &str) -> Result<ArchiveState> {
     db.query_row(
-        "SELECT t.deleted,t.enabled,MAX(c.state='failed'),MIN(c.state='saved' AND c.child IS NOT NULL)
+        "SELECT t.deleted,t.enabled,MAX(c.state IN ('failed','journal_failed')),MIN(c.state='saved' AND c.child IS NOT NULL)
          FROM workflow_archive_targets t LEFT JOIN workflow_archive_dispatches d USING(run)
          LEFT JOIN workflow_archive_children c USING(dispatch) WHERE t.run=? GROUP BY t.run",
         [run_id],
