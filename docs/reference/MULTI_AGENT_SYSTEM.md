@@ -20,7 +20,7 @@ The main LLM composes generic subagents. Fixed MoA fan-out and semantic model ro
 | Concept / 概念 | Core authority and entry points / Core 权威与入口 |
 |---|---|
 | **Teams** | `src/teams/` owns collaboration. A team roster binds agents and ACP members to one `team_id`. `teams.*` and `team_*` operations use the scoped team store. Team Chat activates roster members. `TeamDispatcher` executes eligible tasks. / 团队以 `team_id` 管理 Agent 与 ACP 成员。RPC 和模型工具使用有作用域的团队库。群聊激活 roster 成员，调度器执行符合条件的任务。 [Team authority](../../src/teams/scoped.rs) · [Broadcast](../../src/teams/broadcast/mod.rs) |
-| **Coordinated tasks / 协调任务** | `src/tasks/coordination/` owns the DAG, task runs, status transitions, and settlement in `coord.db`. Tasks may carry a Team ID. Workflow materializes rows and session wakeups consume settlement. Swarm is the historical module name. / `src/tasks/coordination/` 在 `coord.db` 中管理任务图、运行记录、状态转换和结算。任务可带 Team ID。Workflow 生成任务行，会话唤醒消费结算。Swarm 是旧模块名。 [Task store](../../src/tasks/coordination/store/mod.rs) · [Session wakeups](SESSION_WAKEUPS.md) |
+| **Coordinated tasks / 协调任务** | `coord.db` 保存会话、工作流和团队任务。`TaskScope` 区分归属。模型可自主维护进度。新 Workflow 需要用户明确发起，团队调度只领取团队任务。Session, workflow and team tasks share storage. The model tracks progress autonomously. Users initiate workflows. Only team tasks enter team scheduling. [Task store](../../src/tasks/coordination/store/mod.rs) · [Workflow](WORKFLOW_TEMPLATES.md) · [Session wakeups](SESSION_WAKEUPS.md) |
 | **Capability Group / 能力组** | `capability_group` manages configured provider membership and enablement. Each member provider owns call admission and runtime lifecycle. / `capability_group` 管理 Provider 归属和启停。成员 Provider 各自持有调用准入及运行时生命周期。 [Capability architecture](ARCHITECTURE.md#capability-group-composition--能力组编排) |
 | **Persona Roundtable / Persona 圆桌** | `group_chat.*` and `/groupchat` expose a provider-backed roundtable with its own persona configuration, session ID, owner, and round history. Team Chat uses `teams.chat.*` and a Team ID. / `group_chat.*` 与 `/groupchat` 使用独立的 Persona 配置、会话 ID、所有者和轮次记录。团队群聊使用 `teams.chat.*` 与 Team ID。 [Persona runtime](../../src/group_chat/mod.rs) · [Gateway](GATEWAY.md#persona-roundtable--persona-圆桌) |
 | **Channel group or project Room / 渠道群组或项目房间** | A channel group identifies the conversation. Project room bindings supply the project scope for authorized participants. / 渠道群组标识会话，项目房间绑定为已授权成员提供项目作用域。 [Channel binding](GATEWAY.md#a-conversation-can-be-bound-to-a-project-room) |
@@ -1112,7 +1112,7 @@ coordination-task DAG to completion without leader micro-management.
 ### Tolerant fan-in — a metadata-gated exception to that rule (2026-09-03)
 
 A task stamped `TOLERATE_FAILED_DEPS_METADATA_KEY`
-(`src/tasks/coordination/acceptance.rs`; written by `workflow::compile::materialize`
+(`src/tasks/coordination/acceptance.rs`; written by `workflow::compile::lower_session`
 for a step declaring `tolerate_failed_deps`, and only then — an unstamped row
 is byte-identical) opts out of the **terminal-dead half** only: a
 `failed`/`cancelled` dependency stops blocking it and can never make it
