@@ -1,6 +1,6 @@
 # 会话任务与 Workflow 调度设计 / Session tasks and Workflow scheduling
 
-2026-12-15 · `02cd0daac0` · 待批准 / Proposed
+2026-12-15 · `02cd0daac0` · 已批准 / Approved · [实施计划 / Implementation plan](../plans/2026-12-15-workflow-orchestration.md)
 
 ## 用户能控制什么 / User control
 
@@ -8,9 +8,9 @@
 
 The model can track multi-step work with Tasks and call ordinary Subagents in parallel. Core admits a Workflow cluster only on an explicit user request. The initiating conversation owns the run. Each registered agent in Panel Team Chat keeps its own memory.
 
-已确认的选择是普通并行请求直接走 Subagents，共享 Tasks 存储并分开调度，步骤审核交给主会话代理或用户。用户已撤回新增 Research 的要求。下文的命令语法、授权绑定、迁移、归档和实验细节是待批准的实现建议。
+已确认的选择是普通并行请求直接走 Subagents，共享 Tasks 存储并分开调度，步骤审核交给主会话代理或用户。用户已撤回新增 Research 的要求。下文的命令语法、授权绑定、迁移、归档和实验细节已随本设计获批。
 
-Confirmed choices cover ordinary parallel requests, shared Tasks with separate schedulers, and step review by the parent agent or user. The user withdrew the Research request. Command syntax, admission binding, migration, archival, and experiments below are design proposals.
+Confirmed choices cover ordinary parallel requests, shared Tasks with separate schedulers, and step review by the parent agent or user. The user withdrew the Research request. Command syntax, admission binding, migration, archival, and experiments below were approved with this design.
 
 | 用户输入 / User input | 行为 / Behavior |
 |---|---|
