@@ -807,6 +807,13 @@ test("font settings reject invalid fields without replacing the last rendering",
   assert.equal(reports.length, 1);
 });
 
+test("Web exposes no desktop update status or installation", async () => {
+  const { player, env } = harness();
+  const host = await createHost(player, env);
+  assert.throws(() => host.call("aleph.updateStatus", null), /no host function/);
+  assert.throws(() => host.call("aleph.updateInstall", { revision: 7 }), /no host function/);
+});
+
 test("font_scale_without_a_page_is_unsupported", async () => {
   const { player, env } = harness();
   const host = await createHost(player, env);

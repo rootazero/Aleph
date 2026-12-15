@@ -481,7 +481,7 @@ fn promote_text_tool_calls(
 }
 
 /// The `ToolError` that closes call `call_id`, which will never run.
-fn unexecuted_tool_error(turn_id: TurnId, call_id: &str, reason: &str) -> SessionEvent {
+pub(super) fn unexecuted_tool_error(turn_id: TurnId, call_id: &str, reason: &str) -> SessionEvent {
     SessionEvent::ToolError {
         turn_id,
         call_id: call_id.to_owned(),
@@ -1190,7 +1190,11 @@ impl AgentHarness {
                 productive: executed > 0,
                 ..verdict_metrics
             };
-            (Continue, metrics, TurnStep::cont(executed))
+            if crate::tools::directory_transition::ready() {
+                (Stop, metrics, TurnStep::done())
+            } else {
+                (Continue, metrics, TurnStep::cont(executed))
+            }
         };
 
         self.emit(|| crate::harness::trace::LoopTraceEvent::TurnCompleted {

@@ -521,6 +521,9 @@ pub fn partition_visible_to(partition_id: &str, actor: Option<&str>) -> bool {
     else {
         return true;
     };
+    if let Some(owner) = crate::memory::project_scope::directory_owner(partition_id) {
+        return actor.is_none_or(|caller| caller == owner);
+    }
     if suffix.starts_with("proj-") {
         return true;
     }
@@ -1148,6 +1151,22 @@ mod tests {
                 "the two forms must not drift for {id}"
             );
         }
+    }
+
+    #[test]
+    fn directory_memory_management_checks_exact_owner() {
+        let project = crate::memory::project_scope::project_memory_id(
+            "main",
+            Some("u-alice"),
+            std::path::Path::new("/work"),
+        );
+        assert!(partition_visible_to(&project, Some("u-alice")));
+        assert!(!partition_visible_to(&project, Some("u-bob")));
+        assert!(!partition_visible_to(&project, Some("u-ali")));
+        assert!(!partition_visible_to(
+            "main__u-alice__cwd-bad",
+            Some("u-alice")
+        ));
     }
 
     #[tokio::test]

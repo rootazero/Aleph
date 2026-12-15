@@ -174,6 +174,10 @@ pub struct AgentRunRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_key: Option<String>,
 
+    /// A draft can request its initial working directory on the first send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_directory: Option<String>,
+
     /// Channel identifier (`"cli:term1"`, `"gui:window1"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
@@ -452,6 +456,9 @@ pub struct SessionSnapshot {
     /// User-chosen working directory, if the conversation was scoped to one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_root: Option<String>,
+    /// Validated directory state. Older servers only expose the historical hint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<crate::SessionDirectory>,
 
     /// User-facing label, if set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -854,6 +861,19 @@ mod last_run_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn directory_restricted_snapshot_has_no_path() {
+        let snap: super::SessionSnapshot = serde_json::from_value(serde_json::json!({
+            "session_key":"agent:main:main", "directory":{"state":"restricted","revision":4}
+        }))
+        .unwrap();
+        let value = serde_json::to_value(snap).unwrap();
+        assert_eq!(value["directory"]["revision"], 4);
+        assert_eq!(value["directory"]["state"], "restricted");
+        assert!(value["directory"].get("cwd").is_none());
+        assert!(value.get("project_root").is_none());
+    }
+
     use super::*;
 
     #[test]
@@ -905,6 +925,18 @@ mod tests {
     #[test]
     fn a_plain_run_request_emits_input_not_message() {
         let req = AgentRunRequest::new("agent:main:main", "hello");
+        let initial: AgentRunRequest = serde_json::from_value(serde_json::json!({
+            "input":"hello", "initial_directory":"/work/new project"
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(initial).unwrap()["initial_directory"],
+            "/work/new project"
+        );
+        assert!(serde_json::to_value(&req)
+            .unwrap()
+            .get("initial_directory")
+            .is_none());
         let v = serde_json::to_value(&req).expect("serialize");
         assert_eq!(v["input"], "hello");
         assert_eq!(v["session_key"], "agent:main:main");

@@ -834,16 +834,7 @@ pub struct AppState {
     /// attach plus the runs watched since. See [`CostTally`] for why the base
     /// and the accumulator are one type.
     pub cost: CostTally,
-    /// The git branch of [`Self::project_root`], as read from THIS machine's
-    /// filesystem when that path resolves here — see
-    /// `widgets::header::git_branch_of` for when it can be wrong and how it
-    /// fails when it cannot answer.
-    ///
-    /// Computed once per attach rather than per frame: the header is painted
-    /// twenty times a second and a `.git/HEAD` read per frame would be twenty
-    /// syscalls a second for a string that changes when someone runs
-    /// `git switch`.
-    pub project_branch: Option<String>,
+    pub(super) directory: super::directory::Directory,
     /// Live context-window occupancy `(used_tokens, window_tokens)` from the
     /// latest `ContextGauge` event. `None` until the session's first gauge
     /// arrives. The pair always travels together (one event), so a single
@@ -1102,7 +1093,7 @@ impl AppState {
             submitted_mode: None,
             session_options_revision: 0,
             cost: CostTally::default(),
-            project_branch: None,
+            directory: Default::default(),
             context_gauge: None,
             cache_stat: None,
             cache_stat_agent: None,
@@ -1794,6 +1785,18 @@ impl AppState {
     ///
     /// The subagent tree is the one agent-related topic rendered by this state.
     pub fn handle_topic_event(&mut self, topic: &str, data: serde_json::Value) -> bool {
+        if topic == super::directory::TOPIC {
+            if !self.session_key.is_empty()
+                && data["session_key"].as_str() == Some(&self.session_key)
+            {
+                let revision = data["revision"].as_u64();
+                self.directory.invalidate(revision);
+                if data["recents_failed"] == true && self.directory.registration_failed(revision) {
+                    self.add_system_message("Folder switched. Could not save it to recent projects. / 已切换目录，但未能保存到最近项目。".into());
+                }
+            }
+            return false;
+        }
         if topic == aleph_protocol::plan::PLAN_CHANGED_TOPIC {
             if data.get("session_key").and_then(|v| v.as_str()) == Some(&self.session_key) {
                 match serde_json::from_value(data) {
@@ -2252,7 +2255,7 @@ impl AppState {
         self.session_snapshot = None;
         self.last_finished_run = None;
         self.cost.rebase(None);
-        self.project_branch = None;
+        self.directory.reset();
     }
 
     /// Restore this conversation's durable settings from the server's snapshot.
@@ -2273,6 +2276,7 @@ impl AppState {
     pub(super) fn apply_session_details(&mut self, snapshot: SessionSnapshot) {
         if self.session_key != snapshot.session_key {
             self.session_key.clone_from(&snapshot.session_key);
+            self.directory.reset();
             self.tasks_panel = TasksPanel::default();
             self.reset_plan();
         }
@@ -2283,27 +2287,7 @@ impl AppState {
         // The snapshot already contains every run before it, including the
         // ones this screen watched — so this is a rebase, never an add.
         self.cost.rebase(Some(snapshot.estimated_cost_usd));
-        // One filesystem read per attach, at the only point the folder can
-        // change.
-        self.project_branch = snapshot
-            .project_root
-            .as_deref()
-            .and_then(crate::tui::widgets::header::git_branch_of);
         self.session_snapshot = Some(snapshot);
-    }
-
-    /// The folder this conversation is scoped to, as the SERVER reports it.
-    ///
-    /// `None` means the conversation is scoped to no folder — the agent runs
-    /// in its own `~/.aleph/workspaces/{agent_id}`, a path this client is not
-    /// told. It does NOT mean "use the terminal's own working directory":
-    /// with a remote gateway that is a different machine's filesystem, and
-    /// the header has no way to say which one it meant.
-    #[must_use]
-    pub fn project_root(&self) -> Option<&str> {
-        self.session_snapshot
-            .as_ref()
-            .and_then(|s| s.project_root.as_deref())
     }
 
     /// What this conversation has cost, and how sure this screen is.
@@ -2470,6 +2454,7 @@ impl AppState {
     /// off the working indicator and reports the turn as over, which is the one
     /// thing this screen does not know.
     pub fn on_disconnected(&mut self) {
+        self.directory.invalidate(None);
         self.plan_subscription = None;
         self.plan
             .apply(self.plan_generation, PlanInput::Disconnected);
@@ -2494,6 +2479,7 @@ impl AppState {
     /// The side thread belongs to the SAME conversation, which has not changed,
     /// and its derived key is still addressable server-side.
     pub fn begin_reattach(&mut self) {
+        self.directory.invalidate(None);
         self.plan_subscription = None;
         self.reset_plan();
         self.sticky_user.clear();
@@ -2538,7 +2524,7 @@ impl AppState {
         // Same argument, same sentence, for the money: an unrebased tally
         // would bill the outgoing conversation's spend to the incoming one.
         self.cost.rebase(None);
-        self.project_branch = None;
+        self.directory.reset();
         self.model_name.clone_from(&self.default_model_name);
         self.messages.reset();
         self.transcript_generation = self.transcript_generation.wrapping_add(1);

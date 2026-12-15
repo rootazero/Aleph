@@ -31,6 +31,8 @@ impl CatalogState {
 pub(super) struct BindingCatalog {
     key: ConnectionKey,
     state: watch::Sender<CatalogState>,
+    /// A failed snapshot exchange leaves the remote revision unknown until the next reply.
+    pub(super) dispatch_allowed: tokio::sync::RwLock<bool>,
     resource_ownership: Option<ResourceOwnership>,
 }
 
@@ -39,6 +41,7 @@ impl BindingCatalog {
         Self {
             key,
             state: watch::Sender::new(CatalogState::default()),
+            dispatch_allowed: tokio::sync::RwLock::new(true),
             resource_ownership,
         }
     }

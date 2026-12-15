@@ -5875,6 +5875,16 @@ mod a3 {
     // handler effect; the next call captures and executes the successor.
     #[tokio::test]
     async fn replacement_between_gate_and_dispatch_rejects_stale_capture() {
+        check_swap_during_approval(false).await;
+    }
+
+    #[tokio::test]
+    async fn reinstall_during_approval_cannot_transfer_authority() {
+        check_swap_during_approval(true).await;
+    }
+
+    async fn check_swap_during_approval(reinstall: bool) {
+        let revision = if reinstall { 3 } else { 2 };
         let registry = StdArc::new(ToolHandlerRegistry::new());
         let invoked = StdArc::new(StdMutex::new(Vec::new()));
         register(&registry, RecordingHandler::new("handler1", &invoked));
@@ -5904,15 +5914,20 @@ mod a3 {
             .await
             .expect("rev1 must reach the approval barrier");
         let replacement = RecordingHandler {
-            own_identity: unsafe_identity(2),
+            own_identity: unsafe_identity(revision),
             ..RecordingHandler::new("handler2", &invoked)
         };
-        registry
-            .replace(
-                ToolCapabilityDescriptor::from_definition(&replacement.definition(), 0),
-                StdArc::new(replacement),
-            )
-            .unwrap();
+        if reinstall {
+            assert!(registry.unregister("terminal").is_some());
+            register(&registry, replacement);
+        } else {
+            registry
+                .replace(
+                    ToolCapabilityDescriptor::from_definition(&replacement.definition(), 0),
+                    StdArc::new(replacement),
+                )
+                .unwrap();
+        }
         tokio::time::timeout(std::time::Duration::from_secs(5), release.wait())
             .await
             .expect("replacement must release the in-flight gate");
@@ -5929,9 +5944,10 @@ mod a3 {
 
         // Deliberately no service rebuild: stale request projection is not
         // an acceptable substitute for the canonical next-call snapshot.
+        let next_input = json!({"action": "write", "data": if reinstall { "one" } else { "two" }});
         let next_output = with_call_identity(
             Some(identity("replace-b")),
-            svc.execute("terminal", json!({"action": "write", "data": "two"})),
+            svc.execute("terminal", next_input.clone()),
         )
         .await
         .expect("next call was separately approved");
@@ -5941,13 +5957,15 @@ mod a3 {
                 .iter()
                 .map(|(id, i)| (id.as_str(), i.revision))
                 .collect::<Vec<_>>(),
-            vec![("replace-a", 1), ("replace-b", 2)]
+            vec![("replace-a", 1), ("replace-b", revision)]
         );
+        assert_eq!(boundary[0].1, unsafe_identity(1));
+        assert_eq!(boundary[1].1, unsafe_identity(revision));
         let calls = invoked.lock().unwrap();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].call_id.as_deref(), Some("replace-b"));
-        assert_eq!(calls[0].identity, unsafe_identity(2));
-        assert_eq!(calls[0].input, json!({"action": "write", "data": "two"}));
+        assert_eq!(calls[0].identity, unsafe_identity(revision));
+        assert_eq!(calls[0].input, next_input);
         for call in calls.iter() {
             assert_bound_verdict(&call.before_yield);
             assert_bound_verdict(&call.after_yield);
@@ -5958,7 +5976,7 @@ mod a3 {
         );
         assert_eq!(
             calls[0].handler, "handler2",
-            "rev2 boundary identity must name the executed handler"
+            "successor boundary identity must name the executed handler"
         );
         assert_eq!(
             parse_tool_output(&next_output.value),
@@ -6644,6 +6662,69 @@ mod a3 {
             0,
             "a denied replaced builtin must not reach the actual effect handler"
         );
+    }
+
+    #[tokio::test]
+    async fn mcp_projection_requires_compatible_input_before_first_capture() {
+        let registry = StdArc::new(ToolHandlerRegistry::new());
+        let invoked = StdArc::new(StdMutex::new(Vec::new()));
+        let handler = |tag, schema| {
+            let mut def = definition("server__write", false);
+            def.source = ToolSource::Mcp {
+                server_id: "server".into(),
+            };
+            def.input_schema = schema;
+            RecordingHandler {
+                definition: def,
+                ..RecordingHandler::new(tag, &invoked)
+            }
+        };
+        let schema = json!({"type":"object"});
+        register(&registry, handler("old", schema.clone()));
+        let scoped = || {
+            service(&registry).with_confirmation(StdArc::new(SequenceRequester::new([
+                ApprovalOutcome::Approved,
+                ApprovalOutcome::Approved,
+            ])))
+        };
+        let original = scoped();
+        let replace = |next: RecordingHandler| {
+            registry
+                .replace(
+                    ToolCapabilityDescriptor::from_definition(&next.definition(), 0),
+                    StdArc::new(next),
+                )
+                .unwrap();
+        };
+        replace(handler("compatible", schema));
+        with_call_identity(
+            Some(identity("compatible")),
+            original.execute("server__write", json!({})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(invoked.lock().unwrap().len(), 1);
+        replace(handler(
+            "changed",
+            json!({"type":"object", "properties":{"path":{"type":"string"}}}),
+        ));
+        let result = with_call_identity(
+            Some(identity("incompatible")),
+            original.execute("server__write", json!({})),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(ToolError::PermissionDenied { .. })),
+            "{result:?}"
+        );
+        assert_eq!(invoked.lock().unwrap().len(), 1);
+        with_call_identity(
+            Some(identity("fresh")),
+            scoped().execute("server__write", json!({})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(invoked.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -7346,6 +7427,69 @@ mod r1a {
     }
 
     #[tokio::test]
+    async fn only_an_armed_builtin_switch_defers_ask_to_the_directory_card() {
+        use crate::extension::PermissionAction::{Ask, Deny};
+        use crate::tools::directory_transition::{self, DirectoryTurn};
+
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let name = "project_manage";
+        for (policy, action, armed, source, reaches_handler) in [
+            (Ask, "switch_directory", true, ToolSource::Builtin, true),
+            (Deny, "switch_directory", true, ToolSource::Builtin, false),
+            (Ask, "switch_directory", false, ToolSource::Builtin, false),
+            (Ask, "bind_workspace", true, ToolSource::Builtin, false),
+            (
+                Ask,
+                "switch_directory",
+                true,
+                ToolSource::Extension {
+                    plugin_id: "other".into(),
+                },
+                false,
+            ),
+        ] {
+            let registry = StdArc::new(ToolHandlerRegistry::new());
+            let calls = StdArc::new(AtomicUsize::new(0));
+            let entry = register(
+                &registry,
+                definition(name, source, false),
+                calls.clone(),
+                false,
+                false,
+            );
+            let context = turn_ctx("switch-approval");
+            let session = context.session_key.to_key_string();
+            let tools = service(
+                &registry,
+                projection(name, Some(&entry), "", StdArc::default(), false),
+            )
+            .with_turn_context(context)
+            .with_tool_permissions(perms(
+                crate::extension::PermissionAction::Allow,
+                &[(name, policy)],
+            ));
+            let turn =
+                DirectoryTurn::new(session.clone(), "/B".into(), |_| async { unreachable!() });
+            let id = identity("switch");
+            let args = json!({"action":action, "path":"/B"});
+            let result = directory_transition::scope(Some(turn), async {
+                if armed {
+                    directory_transition::arm(
+                        &session,
+                        id.clone(),
+                        &args,
+                        &CancellationToken::new(),
+                    );
+                }
+                with_call_identity(Some(id), tools.execute(name, args)).await
+            })
+            .await;
+            assert_eq!(result.is_ok(), reaches_handler, "{action}: {result:?}");
+            assert_eq!(calls.load(Ordering::SeqCst), usize::from(reaches_handler));
+        }
+    }
+
+    #[tokio::test]
     async fn canonical_code_worker_keeps_the_turn_and_workspace_after_admission() {
         struct ContextProbe(ToolDefinition);
 
@@ -7592,6 +7736,26 @@ mod r1a {
 
     #[tokio::test]
     async fn typed_plugin_projection_rejects_replacement_of_its_contract() {
+        check_pinned_plugin_replacement(PluginSwap::ChangeSchema).await;
+    }
+
+    #[tokio::test]
+    async fn typed_plugin_projection_rejects_identical_replacement() {
+        check_pinned_plugin_replacement(PluginSwap::Replace).await;
+    }
+
+    #[tokio::test]
+    async fn typed_plugin_projection_rejects_identical_reinstall() {
+        check_pinned_plugin_replacement(PluginSwap::Reinstall).await;
+    }
+
+    enum PluginSwap {
+        ChangeSchema,
+        Replace,
+        Reinstall,
+    }
+
+    async fn check_pinned_plugin_replacement(swap: PluginSwap) {
         use crate::extension::visibility::{PluginInstanceKey, PluginToolIdentity};
         use crate::tools::adapters::McpRegistryTool;
 
@@ -7647,9 +7811,19 @@ mod r1a {
         .is_ok());
         let calls_b = StdArc::new(AtomicUsize::new(0));
         let mut replacement = definition(&name, source, true);
-        replacement.input_schema =
-            json!({"type": "object", "properties": {"version": {"type": "integer"}}});
-        let _current = publish(replacement, StdArc::clone(&calls_b), Some(&first));
+        let change_schema = matches!(swap, PluginSwap::ChangeSchema);
+        if change_schema {
+            replacement.input_schema =
+                json!({"type": "object", "properties": {"version": {"type": "integer"}}});
+        }
+        let incumbent = if matches!(swap, PluginSwap::Reinstall) {
+            assert!(first.dispose());
+            assert!(registry.resolve_entry(&name).is_none());
+            None
+        } else {
+            Some(&first)
+        };
+        let _current = publish(replacement, StdArc::clone(&calls_b), incumbent);
         let stale = with_call_identity(
             Some(self::identity("pinned-stale")),
             old_request.execute(logical_name, json!({})),
@@ -7662,7 +7836,14 @@ mod r1a {
         assert_eq!(calls_b.load(Ordering::SeqCst), 0);
         assert!(with_call_identity(
             Some(self::identity("pinned-current")),
-            request().execute(logical_name, json!({"version": 2})),
+            request().execute(
+                logical_name,
+                if change_schema {
+                    json!({"version": 2})
+                } else {
+                    json!({})
+                }
+            ),
         )
         .await
         .is_ok());
@@ -7845,29 +8026,49 @@ mod r1a {
     }
 
     #[tokio::test]
+    async fn scheduled_same_claim_swap_captures_successor_once() {
+        check_scheduled_swap(true).await;
+    }
+
+    #[tokio::test]
     async fn a_claim_widened_after_scheduling_is_refused_before_the_handler() {
+        check_scheduled_swap(false).await;
+    }
+
+    async fn check_scheduled_swap(shared: bool) {
         let _home = crate::utils::paths::IsolatedAlephHome::new();
         let registry = StdArc::new(ToolHandlerRegistry::new());
-        let calls_old = StdArc::new(AtomicUsize::new(0));
-        let entry = real_plugin_entry(&registry, StdArc::clone(&calls_old), false);
+        let old_calls = StdArc::new(AtomicUsize::new(0));
+        let entry = real_plugin_entry(&registry, StdArc::clone(&old_calls), false);
+        let projection_calls = StdArc::new(AtomicUsize::new(0));
         let svc = service(
             &registry,
             projection(
                 "r1a_tool",
                 Some(&entry),
                 "REAL",
-                StdArc::new(AtomicUsize::new(0)),
+                StdArc::clone(&projection_calls),
                 true,
             ),
         );
         let scheduled = svc.call_concurrency_claim("r1a_tool", &json!({})).await;
-        let calls_new = StdArc::new(AtomicUsize::new(0));
-        replace_r1a_tool(&registry, "REAL", false, StdArc::clone(&calls_new));
+        assert_eq!(
+            scheduled,
+            crate::tools::concurrency::ConcurrencyClaim::Shared
+        );
+        let new_calls = StdArc::new(AtomicUsize::new(0));
+        replace_r1a_tool(&registry, "REAL", shared, StdArc::clone(&new_calls));
 
         let (result, effective) = dispatch_scheduled(&svc, scheduled, json!({})).await;
-        assert_not_executed(result, effective);
-        assert_eq!(calls_old.load(Ordering::SeqCst), 0);
-        assert_eq!(calls_new.load(Ordering::SeqCst), 0);
+        if shared {
+            assert!(result.is_ok(), "{result:?}");
+            assert_eq!(effective, Some(json!({})));
+        } else {
+            assert_not_executed(result, effective);
+        }
+        assert_eq!(old_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(new_calls.load(Ordering::SeqCst), usize::from(shared));
+        assert_eq!(projection_calls.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

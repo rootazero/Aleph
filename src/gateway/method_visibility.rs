@@ -182,7 +182,7 @@
 //!   validation, so a foreign caller gets an identical denial regardless of
 //!   what they put in `metadata` (no oracle via a validation-error side
 //!   channel).
-//! - `sessions.set_project_root` (`handle_set_project_root_db`) → KeyChecked
+//! - `sessions.directory` and `sessions.set_project_root` (`handle_directory`) → KeyChecked
 //!   before the write; without it a foreign caller could redirect the
 //!   victim's next run to an attacker-chosen filesystem path.
 //! - `session.compact` (`handle_compact_db`) → KeyChecked; this one is a
@@ -571,6 +571,7 @@ pub const SCOPED_METHODS: &[(&str, Treatment)] = &[
     ("chat.rewind", Treatment::KeyChecked),
     ("sessions.new", Treatment::KeyChecked),
     ("sessions.patch", Treatment::KeyChecked),
+    ("sessions.directory", Treatment::KeyChecked),
     ("sessions.set_project_root", Treatment::KeyChecked),
     // Cross-user WRITE: the topic is the title the victim's own sidebar
     // renders. Gated 2026-08-07 with `handle_truncate_db`'s block verbatim.

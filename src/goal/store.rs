@@ -520,6 +520,28 @@ impl GoalStore {
         gate_configured: bool,
         workspace: Option<&crate::sandbox::context::ExecWorkspace>,
     ) -> Result<BoundClaim> {
+        self.try_claim_continuation_in_directory(
+            expected,
+            tokens_total,
+            now_ms,
+            gate_configured,
+            workspace,
+            None,
+        )
+    }
+
+    /// A post-run claim carries both the actual workspace and the session's
+    /// selected directory (including a reset). A wake carries neither.
+    pub(crate) fn try_claim_continuation_in_directory(
+        &self,
+        expected: &Goal,
+        tokens_total: Option<u64>,
+        now_ms: u64,
+        gate_configured: bool,
+        workspace: Option<&crate::sandbox::context::ExecWorkspace>,
+        directory: Option<&crate::projects::DirectoryBinding>,
+    ) -> Result<BoundClaim> {
+        use crate::session::events::WorkspaceEvidence;
         let conn = self.lock();
         let Some(live) = Self::get_locked(&conn, &expected.session_id)? else {
             return Ok(BoundClaim::Replaced);
@@ -532,15 +554,32 @@ impl GoalStore {
             Err(reason) => return Ok(BoundClaim::Refused(reason)),
         };
         let workspace = match workspace {
-            Some(binding) => match binding.root().to_str() {
-                Some(path) => Some((path, binding.workspace_evidence())),
-                None => {
+            Some(binding) => {
+                let Some(path) = binding.root().to_str() else {
                     return Ok(BoundClaim::Refused(
                         "workspace path cannot be recorded losslessly".into(),
-                    ))
+                    ));
+                };
+                let evidence = binding
+                    .workspace_evidence()
+                    .with_session_directory(directory);
+                if directory.is_some() && evidence == WorkspaceEvidence::Unverified {
+                    return Ok(BoundClaim::Refused(
+                        "invalid session directory evidence".into(),
+                    ));
                 }
+                Some((Some(path), evidence))
+            }
+            None => match directory {
+                Some(binding) if binding.selection.is_some() => {
+                    return Ok(BoundClaim::Refused("missing selected workspace".into()))
+                }
+                Some(binding) => Some((
+                    None,
+                    WorkspaceEvidence::NoWorkspace.with_session_directory(Some(binding)),
+                )),
+                None => None,
             },
-            None => None,
         };
         let decision = Self::claim_goal_locked(
             &conn,
@@ -601,7 +640,7 @@ impl GoalStore {
             gate_configured,
             workspace.map(|path| {
                 (
-                    path,
+                    Some(path),
                     crate::session::events::WorkspaceEvidence::legacy(Some(path)),
                 )
             }),
@@ -614,16 +653,19 @@ impl GoalStore {
         tokens_total: Option<u64>,
         now_ms: u64,
         gate_configured: bool,
-        workspace: Option<(&str, crate::session::events::WorkspaceEvidence)>,
+        workspace: Option<(Option<&str>, crate::session::events::WorkspaceEvidence)>,
     ) -> Result<ContinuationDecision> {
-        // Persist the claiming run's workspace for task, timer, and gate wakes.
-        // A hook-less claim carries no new evidence and keeps the stored pair.
+        // A later turn cannot retarget an already parked wake. A hook-less
+        // claim carries no new evidence, whereas an explicit reset clears the path.
+        let pending = current
+            .pending_continuation_ms
+            .is_some_and(|wake| now_ms < wake.saturating_add(PENDING_STALE_GRACE_MS));
         let mut workspace_changed = false;
-        if let Some((path, evidence)) = workspace {
-            if current.workspace.as_deref() != Some(path)
+        if let Some((path, evidence)) = workspace.filter(|_| !pending) {
+            if current.workspace.as_deref() != path
                 || current.workspace_evidence.as_ref() != Some(&evidence)
             {
-                current.workspace = Some(path.to_owned());
+                current.workspace = path.map(str::to_owned);
                 current.workspace_evidence = Some(evidence);
                 workspace_changed = true;
             }
@@ -697,13 +739,11 @@ impl GoalStore {
         // A claimed wait-barrier TIMER also parks here: its wake is in the
         // future, so `now < wake + grace` holds for the whole park and no
         // second claim can race it.
-        if let Some(wake) = goal.pending_continuation_ms {
-            if now_ms < wake.saturating_add(PENDING_STALE_GRACE_MS) {
-                if dirty {
-                    Self::put_locked(conn, &goal)?; // persist the seeded baseline
-                }
-                return Ok(ContinuationDecision::Idle);
+        if pending {
+            if dirty {
+                Self::put_locked(conn, &goal)?;
             }
+            return Ok(ContinuationDecision::Idle);
         }
 
         // Wait barrier: a parked pursuit claims its WAKE instead of its next

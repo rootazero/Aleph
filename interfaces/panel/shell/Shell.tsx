@@ -27,6 +27,7 @@ import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
 import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type ChatSendLease, type CommandSpec, type ConnectionState, composerKey, createChatSends, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, readDashboardSection, type ShellAccess } from "./sdk";
 import { createWorkspaceEditor } from "./GatewayWorkspaces";
+import type { EmbeddingDraftRecovery } from "./GatewayEmbeddingProviders";
 import type { GenerationDraftRecovery } from "./GatewayGeneration";
 import { Settings, type SettingsNavigationGuard } from "./Settings";
 import { createGatewayGeneral } from "./GatewayGeneral";
@@ -34,6 +35,7 @@ import { SettingsSidebar } from "./SettingsSidebar";
 import type { FilterFocusRegistration } from "./ListFilter";
 import { isSettingsSection, type SettingsSection } from "./settingsSections";
 import { ChatSidebar, WorkbenchAlertsButton, type ChatSidebarContent } from "./ChatSidebar";
+import { createDesktopUpdate } from "./desktopUpdate";
 import { createLocalRestart, type LocalRestart, LocalRestartNotice } from "./localRestart";
 import { Sidebar, SidebarModules } from "./Sidebar";
 import { MoreDrawer } from "./MoreDrawer";
@@ -106,6 +108,7 @@ export function Shell() {
   const navigationFilter = registerFilter("navigation");
   const connection = signal<ConnectionState>(INITIAL);
   const localRestart = createLocalRestart();
+  const desktopUpdate = NATIVE_DESKTOP && host.available() ? createDesktopUpdate() : undefined;
   const generation = signal(0);
   const webForeground = signal(true);
   type Registration = { run_id: string; phase: "running" | "queued" };
@@ -174,6 +177,17 @@ export function Shell() {
   const intents = new Map<string, Intent>();
   let identity: { endpoint: string; subject: string } | null = null;
   let workspaceEditor = createWorkspaceEditor();
+  function createEmbeddingRecovery(): EmbeddingDraftRecovery {
+    return {
+      current: null,
+      trackEdit() {
+        const previous = desktopUpdate?.lastFailure();
+        return () => connection().state !== "connected" &&
+          (desktopUpdate?.offer()?.state === "installing" || desktopUpdate?.lastFailure() !== previous);
+      },
+    };
+  }
+  let embeddingRecovery = createEmbeddingRecovery();
   let generationRecovery: GenerationDraftRecovery = { current: null };
   let memoryBatchScopes = createMemoryBatchScopes();
   const observationPositions = new Map<string, ObservationPosition>();
@@ -194,6 +208,7 @@ export function Shell() {
     chatSendFiles.clear();
     pendingDrafts.clear();
     workspaceEditor = createWorkspaceEditor();
+    embeddingRecovery = createEmbeddingRecovery();
     generationRecovery = { current: null };
     memoryBatchScopes = createMemoryBatchScopes();
     identity = null;
@@ -585,10 +600,7 @@ export function Shell() {
               composerSettlements.get(target)?.update((value) => value + 1);
             };
             batch(() => {
-              chatComposers.set(target, {
-                text, files, revision: (previous?.revision ?? 0) + 1,
-                ...(current.workingDirectory ? { workingDirectory: current.workingDirectory } : {}),
-              });
+              chatComposers.set(target, { text, files, revision: (previous?.revision ?? 0) + 1 });
               chatComposers.set(key, { text: "", files: [], transferred: true, transferFiles });
               composerSettlements.get(key)?.update((value) => value + 1);
               composerSettlements.get(target)?.update((value) => value + 1);
@@ -610,7 +622,7 @@ export function Shell() {
     chatDrafts() { sendsRevision(); return sends.chatDrafts(); },
     newChatDraft(restore) {
       const current = chatComposers.get(composerKey(sends.composerId(null)));
-      return sends.newChatDraft(restore, !!(current?.text || current?.files.length || current?.workingDirectory));
+      return sends.newChatDraft(restore, !!(current?.text || current?.files.length || current?.firstTurn?.directory));
     },
     beginChatSend: sends.beginChatSend,
     chatSendPending(id) { sendsRevision(); return sends.chatSendPending(id); },
@@ -1086,7 +1098,7 @@ export function Shell() {
           />
           <If when={showWorkbenchSidebar()}>
             <ChatSidebar view={view} chinese={chinese} density={() => current().density}
-              navigate={openModule}
+              update={desktopUpdate} navigate={openModule}
               chat={() => chatSelected() ? chatSidebarContent() : null} currentLabel={currentSidebarLabel}
               openHub={() => access.navigateSection("extensions")} openSettings={() => setSettingsOpen(true)}
               toggleSettings={toggleSettings} settingsOpen={settingsOpen} theme={themePicker}
@@ -1110,6 +1122,7 @@ export function Shell() {
           </If>
           <If when={sidebarShown() && !wideWorkbench()}>
             <Sidebar
+              update={desktopUpdate}
               view={view}
               connection={connection}
               settingsOpen={settingsOpen}
@@ -1222,6 +1235,7 @@ export function Shell() {
                 gatewaySdk={settingsSdk}
                 gatewayConnection={connection}
                 workspaceEditor={workspaceEditor}
+                embeddingRecovery={embeddingRecovery}
                 generationRecovery={generationRecovery}
                 gatewayGeneral={general}
                 onReconnect={reconnect}

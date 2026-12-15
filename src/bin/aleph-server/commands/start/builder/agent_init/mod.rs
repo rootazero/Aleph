@@ -686,22 +686,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
         // Capture default provider before provider_registry is moved into engine
         default_prov = Some(provider_registry.default_provider());
 
-        // Answer MCP `sampling/createMessage` with this provider. The MCP
-        // manager already declared the capability at boot (its callback resolves
-        // lazily precisely because it spawns before this point); registering
-        // here is what makes that declaration true.
-        if let Some(ref prov) = default_prov {
-            alephcore::mcp::register_sampling_llm(prov.clone());
-        } else {
-            // The MCP manager already declared the sampling capability at boot;
-            // without this the declaration is simply never made true and every
-            // `sampling/createMessage` is refused with nothing saying why.
-            alephcore::mcp::decline_sampling_llm(
-                "the provider registry produced no default provider, so there is \
-                 no model to answer MCP `sampling/createMessage` with. Set \
-                 `[general] default_provider` to a configured provider.",
-            );
-        }
+        alephcore::mcp::sampling_bridge::register_sampling_resolver(provider_registry.clone());
 
         // Clone provider registry for topic generation before it's moved into engine
         let topic_provider_registry = provider_registry.clone();

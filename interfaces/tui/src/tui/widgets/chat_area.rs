@@ -330,8 +330,7 @@ pub fn render_chat_area(frame: &mut Frame, state: &mut AppState, area: Rect) {
     let header = header_lines(
         header::VERSION,
         &state.model_name,
-        state.project_root(),
-        state.project_branch.as_deref(),
+        state.directory.label(),
         content_width,
         !state
             .messages
@@ -2552,22 +2551,60 @@ mod header_tests {
         assert!(!rows[0].contains("claude-opus-5"), "{:?}", &rows[..3]);
     }
 
-    /// The folder and branch appear only when the server said there is one.
-    /// A conversation scoped to nothing must not borrow this terminal's cwd.
     #[test]
-    fn the_folder_appears_only_when_the_conversation_has_one() {
+    fn cwd_command_stale_inspect_cannot_loop_or_restore_a_stale_directory() {
         let mut state = short_state();
-        assert!(state.project_root().is_none());
-        let rows = draw(&mut state);
-        assert!(!rows[0].contains('('), "no folder, no branch: {}", rows[0]);
+        state.directory.invalidate(Some(9));
+        let read = state.directory.refresh().unwrap();
+        state.directory.finish_refresh(
+            &read,
+            Some(json!({"revision":8,"state":"selected","cwd":"/stale"})),
+        );
+        assert!(!draw(&mut state).join("\n").contains("/stale"));
+        assert!(state.directory.refresh().is_none());
+    }
 
+    #[test]
+    fn cwd_command_header_ignores_snapshot_root_and_stale_inspects_after_reconnect() {
+        let mut state = short_state();
         state.apply_session_snapshot(aleph_protocol::SessionSnapshot {
             session_key: "s".into(),
-            project_root: Some("/w/proj".into()),
+            project_root: Some("/stale".into()),
             ..Default::default()
         });
-        let rows = draw(&mut state);
-        assert!(rows[0].contains("/w/proj"), "{}", rows[0]);
+        assert!(!draw(&mut state)[0].contains("/stale"));
+        let initial = state.directory.refresh().unwrap();
+        state.handle_topic_event(
+            "sessions.directory.changed",
+            json!({"session_key":"s","revision":3}),
+        );
+        let ready = json!({"revision":3,"state":"selected","cwd":"/w/proj/sub"});
+        state.directory.finish_refresh(
+            &initial,
+            Some(json!({"revision":2,"state":"selected","cwd":"/old"})),
+        );
+        assert!(!draw(&mut state)[0].contains("/old"));
+        let active = state.directory.refresh().unwrap();
+        state.directory.finish_refresh(&active, Some(ready.clone()));
+        for (key, revision) in [("other", 4), ("s", 2), ("s", 3)] {
+            state.handle_topic_event(
+                "sessions.directory.changed",
+                json!({"session_key":key,"revision":revision}),
+            );
+        }
+        assert!(draw(&mut state)[0].contains("Core · /w/proj/sub"));
+        state.on_disconnected();
+        state.begin_reattach();
+        assert!(!draw(&mut state)[0].contains("/w/proj"));
+        let resumed = state.directory.refresh().unwrap();
+        state.directory.finish_refresh(&resumed, Some(ready));
+        assert!(draw(&mut state)[0].contains("Core · /w/proj/sub"));
+        state.switch_session("other");
+        state.directory.finish_refresh(
+            &resumed,
+            Some(json!({"revision":8,"state":"selected","cwd":"/old"})),
+        );
+        assert!(!draw(&mut state).join("\n").contains("/old"));
     }
 
     /// **The rows it takes are rows everything below it moved by.**

@@ -16,11 +16,32 @@ use crate::orchestrator::errors::FlowError;
 use crate::orchestrator::flow_spec::{FlowInput, FlowSpec};
 use crate::routing::session_key::SessionKey;
 use crate::sandbox::Sandbox;
-use crate::session::events::{SessionEvent, SessionEventRecord};
+use crate::session::events::{RunOutcome, SessionEvent, SessionEventRecord};
 use crate::session::service::SessionId;
 
 use super::*;
 use super::{callback, error, session_seed};
+
+async fn emit_run_finish(
+    service: &dyn SessionService,
+    session: &SessionId,
+    run_id: String,
+    outcome: RunOutcome,
+) {
+    if let Err(e) = service
+        .emit_event(
+            session,
+            SessionEvent::RunFinished {
+                run_id,
+                outcome,
+                at: crate::session::events::now_ms(),
+            },
+        )
+        .await
+    {
+        tracing::warn!(error = %e, "failed to emit RunFinished marker");
+    }
+}
 
 #[async_trait]
 impl HarnessRunner for AgentHarnessRunner {
@@ -268,13 +289,24 @@ impl HarnessRunner for AgentHarnessRunner {
         // a re-derivation of it. Always `Some` from this writer: an empty
         // snapshot means "the gateway resolved nothing", which is a different
         // fact from the `None` a legacy marker carries.
-        let run_envelope_snapshot = run_envelope_snapshot(
+        let mut run_envelope_snapshot = run_envelope_snapshot(
             &envelope,
             think_level,
             snapshot_model.as_ref(),
             seeded_turn_id,
         );
 
+        let memory_partition = crate::memory::project_scope::session_write_id(
+            &spec.agent,
+            self.memory_project_scoped,
+            crate::projects::current_project_root().as_deref(),
+        );
+        if memory_partition
+            .split_once(crate::memory::project_scope::NS_SEP)
+            .is_some_and(|(_, suffix)| suffix.starts_with("u-"))
+        {
+            run_envelope_snapshot.memory_partition = Some(memory_partition.clone());
+        }
         let context_window = self.bound_context_window(&gauge_model, &cost_provider);
         let refined_context_budget = self.bound_context_budget(&gauge_model, &cost_provider);
         let prompt_token_budget = refined_context_budget.as_ref().map(|cfg| cfg.token_budget);
@@ -470,12 +502,8 @@ impl HarnessRunner for AgentHarnessRunner {
                 // sees the same root the writes see at call time.
                 // rust-doctor-disable-next-line excessive-clone
                 if let Some(backend) = self.raw_memory_store.clone() {
-                    let reuse_agent_id = crate::memory::project_scope::session_write_id(
-                        &spec.agent,
-                        self.memory_project_scoped,
-                        crate::projects::current_project_root().as_deref(),
-                    );
-                    compactor_inner = compactor_inner.with_summary_reuse(backend, reuse_agent_id);
+                    compactor_inner =
+                        compactor_inner.with_summary_reuse(backend, memory_partition.clone());
                 }
                 // Cheap-tier summarization (Reasonix parity).
                 // When the bridge was built with `with_cheap_provider(...)`
@@ -660,14 +688,9 @@ impl HarnessRunner for AgentHarnessRunner {
                     // principal's tool failures into the one partition they can
                     // all see AND left every `__u-*` / `__p-*` corpus with no
                     // rows for the stage that exists to distil them.
-                    let sink_agent_id = crate::memory::project_scope::session_write_id(
-                        &spec.agent,
-                        self.memory_project_scoped,
-                        crate::projects::current_project_root().as_deref(),
-                    );
                     std::sync::Arc::new(crate::memory::tool_signal_sink::RawMemoryToolSink::new(
                         store,
-                        sink_agent_id,
+                        memory_partition,
                         session_key_str.clone(),
                     ))
                         as std::sync::Arc<dyn crate::memory::tool_signal_sink::ToolSignalSink>
@@ -724,16 +747,23 @@ impl HarnessRunner for AgentHarnessRunner {
         let owned_checkout = bound_workspace
             .as_ref()
             .is_some_and(crate::sandbox::context::ExecWorkspace::is_owned_worktree);
-        let workspace_evidence = bound_workspace.as_ref().map_or_else(
-            || crate::session::events::WorkspaceEvidence::capture(workspace_override.as_deref()),
-            crate::sandbox::context::ExecWorkspace::workspace_evidence,
-        );
+        let workspace_evidence = bound_workspace
+            .as_ref()
+            .map_or_else(
+                || {
+                    crate::session::events::WorkspaceEvidence::capture(
+                        workspace_override.as_deref(),
+                    )
+                },
+                crate::sandbox::context::ExecWorkspace::workspace_evidence,
+            )
+            .with_session_directory(crate::projects::current_binding().as_ref());
         let project_root_str = workspace_override
             .as_ref()
             .filter(|_| !owned_checkout)
             .and_then(|p| p.to_str())
             .map(str::to_owned);
-        if let Err(e) = self
+        let start = self
             .session_service
             .emit_event(
                 &session_id,
@@ -748,9 +778,9 @@ impl HarnessRunner for AgentHarnessRunner {
                 },
             )
             .await
-        {
-            tracing::warn!(error = %e, "failed to emit RunStarted marker");
-        }
+            .inspect_err(|e| tracing::warn!(error = %e, "failed to emit RunStarted marker"));
+        crate::tools::directory_transition::record_start(start)
+            .map_err(|_| FlowError::Internal("could not record directory continuation".into()))?;
 
         let run_result = harness.run(&session_id, &mut cb, &cancel).await;
         // Flush the trace sink regardless of success or error (no-op when None).
@@ -794,6 +824,10 @@ impl HarnessRunner for AgentHarnessRunner {
         // The terminal marker, not the later stream drain, decides the exact
         // stop race. A transient attempt with a successor is not terminal for
         // the receipt; it closes its own marker without sealing the retry.
+        let handoff = crate::tools::directory_transition::ready_turn();
+        if handoff.is_some() && cancel.is_cancelled() {
+            run_result = Err(FlowError::Cancelled);
+        }
         let _ = crate::orchestrator::dispatch::CHAT_RUN_ATTEMPT.try_with(|attempt| {
             if let Some(attempt) = attempt {
                 if cancel.is_cancelled() {
@@ -801,34 +835,33 @@ impl HarnessRunner for AgentHarnessRunner {
                 }
                 let retry =
                     attempt.may_retry && matches!(&run_result, Err(FlowError::Transient { .. }));
-                if !retry && attempt.cancellation.begin_terminal_commit().is_err() {
+                let continuing = run_result.is_ok() && handoff.is_some();
+                if !retry && !continuing && attempt.cancellation.begin_terminal_commit().is_err() {
                     run_result = Err(FlowError::Cancelled);
                 }
             }
         });
 
-        // Classify the outcome BEFORE the `?` so `RunFinished` is emitted
-        // on the error path too. Ok → Completed; Cancelled → Cancelled;
-        // any other error → Errored.
-        let run_outcome = match &run_result {
-            Ok(()) => crate::session::events::RunOutcome::Completed,
-            Err(FlowError::Cancelled) => crate::session::events::RunOutcome::Cancelled,
-            Err(_) => crate::session::events::RunOutcome::Errored,
-        };
-        if let Err(e) = self
-            .session_service
-            .emit_event(
+        if let Some(turn) = handoff.filter(|_| run_result.is_ok()) {
+            let service = Arc::clone(&self.session_service);
+            let session = session_id.clone();
+            let run_id = run_marker_id.clone();
+            turn.defer_close(move |outcome| async move {
+                emit_run_finish(service.as_ref(), &session, run_id, outcome).await;
+            });
+        } else {
+            let outcome = match &run_result {
+                Ok(()) => RunOutcome::Completed,
+                Err(FlowError::Cancelled) => RunOutcome::Cancelled,
+                Err(_) => RunOutcome::Errored,
+            };
+            emit_run_finish(
+                self.session_service.as_ref(),
                 &session_id,
-                SessionEvent::RunFinished {
-                    // rust-doctor-disable-next-line excessive-clone
-                    run_id: run_marker_id.clone(),
-                    outcome: run_outcome,
-                    at: crate::session::events::now_ms(),
-                },
+                run_marker_id.clone(),
+                outcome,
             )
-            .await
-        {
-            tracing::warn!(error = %e, "failed to emit RunFinished marker");
+            .await;
         }
 
         // Step 7: read final AssistantMessage text + count assistant turns.

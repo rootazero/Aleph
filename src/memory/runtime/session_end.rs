@@ -3,7 +3,7 @@ use std::path::Path;
 use crate::error::AlephError;
 use crate::memory::extensions::types::CaptureCtx;
 use crate::memory::namespace::NamespaceScope;
-use crate::memory::session_resume::{snapshot_partition, SnapshotWriter};
+use crate::memory::session_resume::SnapshotWriter;
 use crate::memory::session_search_summary::{retrieve_summary_fact, SessionEndSummarizer};
 use crate::memory::store::raw_memory::{RawMemory, RawMemoryStore};
 use crate::scope::ScopeAttribution;
@@ -118,9 +118,9 @@ async fn write_resume_snapshot(
         }
     };
     // Resolve persisted attribution before crossing the blocking boundary.
-    let partition = snapshot_partition(agent);
+    let (base, partition) = crate::memory::project_scope::session_end_identity(agent);
     let writer = SnapshotWriter::new(directory.to_path_buf());
-    let owned_agent = agent.to_owned();
+    let owned_agent = base.to_owned();
     let owned_session = session.to_owned();
     if let Err(error) = operation
         .run_blocking(move || {

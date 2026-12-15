@@ -23,11 +23,13 @@ use crate::gateway::protocol::{
 };
 use crate::gateway::rate_limiter::{scope_for_method, RateLimitError, RateLimitKey, RateLimiter};
 
+mod directory;
+
 pub(super) struct RpcPlan {
     lane: Lane,
     pub(super) key: Option<String>,
     note_mutation: Option<NoteMutationReplay>,
-    roster_fingerprint: Option<[u8; 32]>,
+    payload_fingerprint: Option<[u8; 32]>,
 }
 
 struct NoteMutationReplay {
@@ -153,12 +155,12 @@ pub(super) fn prepare(
     } else {
         None
     };
-    let roster_fingerprint = if is_roster_creation {
+    let payload_fingerprint = if is_roster_creation || (key.is_some() && directory::handles(req)) {
         let payload = serde_json::to_vec(&req.params).map_err(|_| {
             Box::new(JsonRpcResponse::error(
                 req.id.clone(),
                 INVALID_PARAMS,
-                "Invalid roster creation request",
+                "Invalid mutation request",
             ))
         })?;
         Some(Sha256::digest(payload).into())
@@ -170,7 +172,7 @@ pub(super) fn prepare(
         // Queue mutations replay inside Core after the live ownership check.
         key: if is_queue_mutation { None } else { key },
         note_mutation,
-        roster_fingerprint,
+        payload_fingerprint,
     })
 }
 
@@ -263,7 +265,7 @@ impl RpcExecutor {
                 self.dispatch(text, req, peer, start).await
             };
         };
-        if plan.roster_fingerprint.is_some()
+        if plan.payload_fingerprint.is_some()
             && dispatch::revalidate_peer(peer, &req.method, start)
                 .await
                 .is_none()
@@ -274,7 +276,7 @@ impl RpcExecutor {
             .note_mutation
             .as_ref()
             .map(|operation| operation.fingerprint)
-            .or(plan.roster_fingerprint);
+            .or(plan.payload_fingerprint);
         let acquisition = match fingerprint {
             Some(fingerprint) => self.idempotency.try_acquire_for_payload(&key, fingerprint),
             None => self.idempotency.try_acquire(&key),
@@ -296,7 +298,11 @@ impl RpcExecutor {
             AcquireResult::Proceed(slot) => {
                 let response = self.dispatch(text, req, peer, start).await;
                 if let Ok(mut parsed) = serde_json::from_str::<JsonRpcResponse>(&response) {
-                    if let Some(operation) = &plan.note_mutation {
+                    if directory::handles(req) {
+                        if let Some(receipt) = directory::receipt(&parsed) {
+                            slot.complete(receipt);
+                        }
+                    } else if let Some(operation) = &plan.note_mutation {
                         let applied_partial = parsed
                             .error
                             .as_ref()
@@ -361,6 +367,12 @@ impl RpcExecutor {
                 "Note not found",
             ))
             .unwrap_or_default();
+        }
+        if directory::handles(req) {
+            let inspect = directory::inspect(req);
+            let text = serde_json::to_string(&inspect).unwrap_or_default();
+            let current = self.dispatch(&text, &inspect, peer, start).await;
+            return directory::project(req, value, current);
         }
         if plan.note_mutation.is_none() {
             return serde_json::to_string(&JsonRpcResponse::success(req.id.clone(), value))

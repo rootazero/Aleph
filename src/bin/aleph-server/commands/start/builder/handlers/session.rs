@@ -19,6 +19,11 @@ pub(in crate::commands::start) fn register_session_handlers(
     app_config: Option<Arc<tokio::sync::RwLock<alephcore::Config>>>,
     daemon: bool,
 ) {
+    if let Some(runs) = &run_manager {
+        server
+            .handlers_mut()
+            .install_plugin_sessions(Arc::clone(session_store), Arc::clone(runs));
+    }
     let activity = Arc::new(session_handlers::ActivitySources {
         runs: run_manager.clone(),
         approvals,
@@ -140,12 +145,17 @@ pub(in crate::commands::start) fn register_session_handlers(
         session_handlers::handle_set_topic_db,
         session_store
     );
-    register_handler!(
-        server,
-        "sessions.set_project_root",
-        session_handlers::handle_set_project_root_db,
-        session_store
-    );
+    for method in ["sessions.directory", "sessions.set_project_root"] {
+        let store = session_store.clone();
+        let runs = run_manager.clone();
+        let config = app_config.clone();
+        let bus = server.event_bus().clone();
+        server.handlers_mut().register(method, move |req| {
+            let (store, runs, config, bus) =
+                (store.clone(), runs.clone(), config.clone(), bus.clone());
+            async move { session_handlers::handle_directory(req, store, runs, config, bus).await }
+        });
+    }
     {
         let store = Arc::clone(session_store);
         let runs = run_manager.clone();

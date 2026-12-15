@@ -205,6 +205,65 @@ impl BindingFixture {
 }
 
 #[tokio::test]
+async fn catalog_refresh_blocks_dispatch_only_after_submission_until_confirmed() {
+    use aleph_mcp_provider_ipc::{Diagnosis, Request, Response, WireFailure};
+    use tokio::time::Instant;
+
+    let config = server_config("srv");
+    let manager = ManagerFixture::new([config.clone()]);
+    let mut fixture = manager.connect("srv", Duration::from_secs(2));
+    let snapshot = fixture.empty_snapshot(1);
+    fixture.commit(snapshot.clone());
+    let provider = &manager.handle.provider;
+    let attempt = provider
+        .definitions()
+        .get("srv")
+        .unwrap()
+        .attempt()
+        .unwrap();
+    let session = fixture.session();
+    let allowed = &fixture.binding.catalog.dispatch_allowed;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let refresh = || provider.update_catalog(&attempt, &config, deadline);
+    let mut pending = Vec::new();
+    for _ in 0..fixture.outgoing.max_capacity() {
+        pending.push(session.enqueue(Request::List, deadline).unwrap());
+    }
+    assert!(refresh().await.is_err());
+    assert!(*allowed.read().await);
+    for reply in pending {
+        let CoreFrame::Request { id, .. } = fixture.outgoing.try_recv().unwrap() else {
+            panic!("expected an enqueued request");
+        };
+        session.reply_for_test(id, Ok(Response::List { bindings: vec![] }));
+        reply.await.unwrap();
+    }
+    for (reply, confirmed) in [
+        (
+            Err(WireFailure::OutcomeUnknown {
+                diagnosis: Diagnosis::TimedOut,
+            }),
+            false,
+        ),
+        (Ok(Response::Snapshot { snapshot }), true),
+    ] {
+        let respond = async {
+            let Some(CoreFrame::Request {
+                id,
+                request: Request::Snapshot { .. },
+            }) = fixture.outgoing.recv().await
+            else {
+                panic!("expected a snapshot request");
+            };
+            session.reply_for_test(id, reply);
+        };
+        let (result, ()) = tokio::join!(refresh(), respond);
+        assert_eq!(result.is_ok(), confirmed);
+        assert_eq!(*allowed.read().await, confirmed);
+    }
+}
+
+#[tokio::test]
 async fn provider_handle_clones_share_shutdown_and_event_subscription() {
     let fixture = ManagerFixture::new([]);
     let first = &fixture.handle;
@@ -667,6 +726,13 @@ async fn ready_connection_fences_removed_and_recreated_items_but_finishes_admitt
     let old = facade.resolve(reference.clone()).unwrap();
     let access = PluginAccess::global();
     let connection = fixture.binding.clone();
+    *connection.catalog.dispatch_allowed.write().await = false;
+    assert!(matches!(
+        connection.read_resource(&access, "file:///item").await,
+        Err(WireFailure::NotDispatched { .. })
+    ));
+    assert!(fixture.outgoing.try_recv().is_err());
+    *connection.catalog.dispatch_allowed.write().await = true;
     let read = connection.read_resource(&access, "file:///item");
     tokio::pin!(read);
     let id = tokio::select! {
@@ -676,6 +742,7 @@ async fn ready_connection_fences_removed_and_recreated_items_but_finishes_admitt
             _ => panic!("expected a read request"),
         },
     };
+    assert!(connection.catalog.dispatch_allowed.try_write().is_ok());
     let mut removed = snapshot.clone();
     removed.revision = 2;
     removed.resources.clear();

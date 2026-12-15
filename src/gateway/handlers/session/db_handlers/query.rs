@@ -174,7 +174,7 @@ async fn list(
                     // was added — reached no client surface at all: the shape is
                     // trivial, so it got copied per knob instead of shared, and
                     // the copy nobody wrote is invisible.
-                    let snapshot = crate::gateway::session_snapshot::snapshot_from_metadata(&m);
+                    let snapshot = crate::gateway::session_snapshot::list_snapshot(&m);
                     let project_root = snapshot.project_root;
                     let exec_tier = snapshot.exec_tier;
                     let mode = snapshot.mode;

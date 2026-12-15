@@ -523,6 +523,72 @@ fn test_discover_plugins_with_extra_project_dirs() {
     assert_eq!(plugins2.len(), 2);
 }
 
+#[test]
+fn directory_layers_scan_only_supported_manifests_without_user_or_sibling_roots() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let root = home.join("work");
+    let child = root.join("sub");
+    let outer = root.join(".Claude/plugins/outer");
+    let inner = child.join(".agent/plugins/mono/inner");
+    for package in [
+        &outer,
+        &inner,
+        &root.join("sibling/.agent/plugins/hidden"),
+        &home.join(".aleph/plugins/user"),
+    ] {
+        std::fs::create_dir_all(package.join(".claude-plugin")).unwrap();
+        std::fs::write(
+            package.join(".claude-plugin/plugin.toml"),
+            "name = \"example\"\nversion = \"1.0.0\"\n",
+        )
+        .unwrap();
+    }
+    std::fs::create_dir_all(child.join(".agents/plugins/unrelated")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let foreign = root.join("sibling/.agent/plugins/hidden");
+        let plugins = child.join(".agents/plugins");
+        symlink(&foreign, plugins.join("link")).unwrap();
+        let direct = plugins.join("direct/.claude-plugin");
+        std::fs::create_dir_all(&direct).unwrap();
+        symlink(
+            foreign.join(".claude-plugin/plugin.toml"),
+            direct.join("plugin.toml"),
+        )
+        .unwrap();
+        let nested = plugins.join("mono/nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        symlink(
+            foreign.join(".claude-plugin"),
+            nested.join(".claude-plugin"),
+        )
+        .unwrap();
+    }
+    let scanner = DirectoryScanner {
+        aleph_home: home.join(".aleph"),
+        claude_home: None,
+        agents_home: None,
+        git_root: None,
+        working_dir: home.clone(),
+        config: DiscoveryConfig {
+            working_dir: home,
+            scan_claude_dirs: false,
+            scan_project_dirs: false,
+            max_upward_depth: 0,
+            claude_home_override: None,
+        },
+    };
+    let result = scanner.directory_plugins(&root, &child);
+    assert!(result.unreadable.is_empty());
+    assert_eq!(result.found.len(), 2);
+    for (path, root) in [(outer, root), (inner, child)] {
+        assert!(result.found.iter().any(|entry| entry.path == path
+            && entry.scope == DiscoveryScope::Project { root: root.clone() }));
+    }
+}
+
 /// Project plugin parents are scanned with the root they were handed, and
 /// the root survives onto every discovered plugin — a plugin found under
 /// `<root>/.aleph/plugins.local/` reports `<root>`, not its own directory

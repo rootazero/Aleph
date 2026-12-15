@@ -42,8 +42,8 @@ pub(crate) fn tool_schema<T: schemars::JsonSchema>(name: &str) -> serde_json::Va
     })
 }
 
-/// Project the typed wakeup contract without metadata repeated in LoopTool::DESCRIPTION.
-fn loop_tool_schema() -> serde_json::Value {
+/// Keep the typed contract when the tool description already supplies the annotations.
+fn compact_tool_schema<T: schemars::JsonSchema>() -> serde_json::Value {
     fn remove_annotations(schema: &mut schemars::Schema) {
         // Schemars' integer formats repeat the unsigned minimum in this contract.
         for key in ["title", "description", "format"] {
@@ -57,7 +57,7 @@ fn loop_tool_schema() -> serde_json::Value {
     settings.meta_schema = None;
     settings
         .into_generator()
-        .into_root_schema_for::<crate::builtin_tools::loop_manage::LoopArgs>()
+        .into_root_schema_for::<T>()
         .to_value()
 }
 
@@ -87,6 +87,13 @@ impl BuiltinToolRegistry {
             tools.insert(name.to_string(), ut);
         }
 
+        reg(
+            tools,
+            "project_manage",
+            <crate::builtin_tools::project_manage::ProjectManageTool as AlephTool>::DESCRIPTION,
+            <crate::builtin_tools::project_manage::ProjectManageTool as AlephTool>::MAX_RESULT_TOKENS,
+            compact_tool_schema::<crate::builtin_tools::project_manage::ProjectManageArgs>(),
+        );
         reg(
             tools,
             "search",
@@ -387,7 +394,7 @@ impl BuiltinToolRegistry {
             "loop",
             crate::builtin_tools::LoopTool::DESCRIPTION,
             <crate::builtin_tools::LoopTool as AlephTool>::MAX_RESULT_TOKENS,
-            loop_tool_schema(),
+            compact_tool_schema::<crate::builtin_tools::loop_manage::LoopArgs>(),
         );
         reg(
             tools,
@@ -427,6 +434,18 @@ mod tests {
     use std::collections::HashMap;
 
     use super::BuiltinToolRegistry;
+
+    #[test]
+    fn project_manage_exposes_the_directory_action_to_the_runtime() {
+        let mut tools = HashMap::new();
+        BuiltinToolRegistry::register_core_tools(&mut tools);
+        let schema = tools
+            .get("project_manage")
+            .and_then(|tool| tool.parameters_schema.as_ref())
+            .expect("the canonical registry needs a project_manage router");
+        assert!(schema["properties"]["path"].is_object());
+        assert!(schema.to_string().contains("\"switch_directory\""));
+    }
 
     /// The `skill_list` handler reads a `filter` keyword. Its schema used to
     /// declare no arguments at all, so the model could not express the

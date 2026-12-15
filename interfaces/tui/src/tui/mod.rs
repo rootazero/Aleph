@@ -16,6 +16,7 @@ mod command_tree;
 mod commands;
 mod config_picker;
 mod console_font;
+mod directory;
 mod event;
 mod gateway_error;
 mod highlight;
@@ -66,7 +67,7 @@ use app::{Action, AppState, Focus};
 use commands::{
     btw_abort_or_close, confirm_provider_pick, dispatch_gateway_text, execute_local_command,
     fetch_gateway_commands, fetch_my_user_id, open_agent_detail, refresh_picker_provider,
-    send_to_agent, shadowed_gateway_commands, AttachMode,
+    shadowed_gateway_commands, submit_message, AttachMode,
 };
 use slash::ParsedInput;
 
@@ -131,6 +132,7 @@ fn tui_event_subscribe_params() -> Value {
     json!({ "topics": [
         "stream.*",
         aleph_protocol::plan::PLAN_CHANGED_TOPIC,
+        directory::TOPIC,
         SUBAGENT_TREE_TOPIC,
         BROWSER_LIVE_RESOURCE_TOPIC,
         BROWSER_LIVE_CLOSED_TOPIC,
@@ -536,6 +538,7 @@ fn finish_history_read(
         _ => false,
     };
     if denied {
+        state.directory.invalidate(None);
         state.plan_deleted();
         if snapshot {
             state.transcript_needs_resync = false;
@@ -626,6 +629,7 @@ async fn main_loop<'c>(
     let mut replay_sequence = 0_u64;
     let mut pending_refresh_after = std::time::Instant::now();
     let mut submissions = std::collections::HashMap::<String, interaction::Submission>::new();
+    let mut catalog_request: Option<rpc_jobs::RpcTag> = None;
     let mut modal_scope: Option<rpc_jobs::RpcScope> = None;
     let mut plan_read: Option<PlanRead> = None;
     let mut side_recovery_due = false;
@@ -833,6 +837,16 @@ async fn main_loop<'c>(
             completed = rpc_jobs.next() => {
                 if completed.tag.scope == rpc_scope {
                     match completed.tag.method {
+                        "commands.list" if state.is_connected
+                            && catalog_request.as_ref() == Some(&completed.tag)
+                            && state.directory.catalog_revision().map(|n| n.to_string()).unwrap_or_default() == completed.tag.identity => {
+                            if let Ok(value) = completed.result {
+                                state.gateway_commands = command_tree::CommandEntry::parse_from_json(&value);
+                            }
+                        }
+                        directory::RPC if state.is_connected => {
+                            state.directory.finish_refresh(&completed.tag.identity, completed.result.ok());
+                        }
                         "events.subscribe" if state.is_connected => state.plan_subscribed(completed.result.is_ok()),
                         "subagent.tree" => {
                             if let (Some(request), Ok(value)) = (children_request.take(), completed.result) {
@@ -984,7 +998,9 @@ async fn main_loop<'c>(
                     if let Some(rx) = topic_events.as_mut() {
                         for _ in 0..rx.len() {
                             let Ok(queued) = rx.try_recv() else { break };
-                            if queued.topic != aleph_protocol::plan::PLAN_CHANGED_TOPIC {
+                            if queued.topic != aleph_protocol::plan::PLAN_CHANGED_TOPIC
+                                && queued.topic != directory::TOPIC
+                            {
                                 state.handle_topic_event(&queued.topic, queued.data);
                             }
                         }
@@ -1028,6 +1044,41 @@ async fn main_loop<'c>(
                 },
                 Some(tui_event_subscribe_params()),
             );
+        }
+        if state.is_connected && state.plan_subscription.is_some() && !state.session_key.is_empty()
+        {
+            if let Some(identity) = state.directory.refresh() {
+                rpc_jobs.enqueue(
+                    client,
+                    rpc_jobs::RpcTag {
+                        scope: rpc_scope.clone(),
+                        method: directory::RPC,
+                        identity,
+                    },
+                    Some(directory::inspect(&state.session_key)),
+                );
+            }
+        }
+        // Refresh the slash palette on the same session/revision boundary as the directory.
+        if state.is_connected && state.plan_subscription.is_some() {
+            let revision = state.directory.catalog_revision();
+            let tag = rpc_jobs::RpcTag {
+                scope: rpc_scope.clone(),
+                method: "commands.list",
+                identity: revision.map(|n| n.to_string()).unwrap_or_default(),
+            };
+            if catalog_request.as_ref() != Some(&tag) {
+                if catalog_request.is_some() {
+                    state.gateway_commands.clear();
+                }
+                let mut params = json!({"interface": "tui"});
+                if revision.is_some() && !state.session_key.is_empty() {
+                    params["session_key"] = json!(state.session_key);
+                }
+                if rpc_jobs.enqueue(client, tag.clone(), Some(params)) {
+                    catalog_request = Some(tag);
+                }
+            }
         }
         if state.transcript_needs_resync
             && state.plan_subscription.is_some()
@@ -1232,6 +1283,7 @@ async fn main_loop<'c>(
                 if latest_continuity != continuity {
                     continuity = latest_continuity;
                     state.plan_lost();
+                    state.directory.invalidate(None);
                     rpc_scope.generation = rpc_scope.generation.wrapping_add(1);
                     state.add_system_message(
                         "Stream continuity changed; recorded conversation and pending requests need recovery.".into()
@@ -1263,15 +1315,7 @@ async fn main_loop<'c>(
 
             // -- Chat --
             Action::SendMessage(msg) => {
-                state.add_user_message(msg.clone(), vec![]);
-                state.ctrl_c_count = 0;
-
-                // Save to input history
-                if !msg.is_empty() {
-                    state.push_send_history(msg.clone());
-                }
-
-                send_to_agent(state, client, &msg, "Send error").await;
+                submit_message(state, textarea, client, msg).await;
             }
             Action::LocalCommand(slash::LocalCommand::Config(line)) => {
                 if line.trim() == "/config" {
@@ -1627,12 +1671,13 @@ mod tests {
     use aleph_protocol::providers::ProviderInfo;
 
     #[test]
-    fn event_subscription_retains_the_rendered_topics() {
+    fn cwd_command_event_subscription_retains_the_rendered_topics() {
         assert_eq!(
             tui_event_subscribe_params(),
             serde_json::json!({"topics": [
                 "stream.*",
                 "chat.plan.changed",
+                "sessions.directory.changed",
                 "run.subagent_tree",
                 "browser.live.resource",
                 "browser.live.closed",
@@ -1899,9 +1944,14 @@ mod history_tests {
     }
 
     #[test]
-    fn current_plan_and_reconnect_denials_clear_but_timeouts_retain() {
+    fn cwd_command_current_plan_and_reconnect_denials_clear_but_timeouts_retain() {
         for method in ["chat.history", "session.snapshot"] {
             let mut state = loaded();
+            let read = state.directory.refresh().unwrap();
+            state.directory.finish_refresh(
+                &read,
+                Some(serde_json::json!({"revision":1,"state":"selected","cwd":"/private"})),
+            );
             let request = |state: &AppState| {
                 let ticket = state.plan_request().unwrap();
                 let id = if method == "session.snapshot" {
@@ -1920,6 +1970,7 @@ mod history_tests {
             finish_history_read(&mut state, timeout, &mut pending, false);
             assert!(state.plan.snapshot().is_some());
             assert!(state.plan.needs_retry());
+            assert_eq!(state.directory.label(), Some("/private"));
             state.plan_lost();
             let (retry, ticket) = request(&state);
             pending = Some((retry.clone(), ticket));
@@ -1930,6 +1981,7 @@ mod history_tests {
                 false,
             );
             assert!(state.plan.snapshot().is_none(), "{method}");
+            assert_ne!(state.directory.label(), Some("/private"));
             assert!(!state.plan.needs_retry());
         }
     }
