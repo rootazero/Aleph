@@ -152,9 +152,15 @@ fn initial_transport_expiry_keeps_only_a_live_launch_recoverable() {
     let group = initial_menu(&owner, expired, transport).expect("explicit retry after wire expiry");
     assert_eq!(group.len(), 1);
     let closed = initial_menu(&owner, expired + ENROLLMENT_TIMEOUT, || {
-        Err(IdentityError::EndpointUnverified)
+        Err(IdentityError::PeerClosed)
     });
     assert_eq!(closed.expect("Core closed the ready link first").len(), 1);
+    assert!(matches!(
+        initial_menu(&owner, expired + ENROLLMENT_TIMEOUT, || {
+            Err(IdentityError::EndpointUnverified)
+        }),
+        Err(IdentityError::EndpointUnverified)
+    ));
     assert!(initial_menu(&owner, expired, || {
         owner.cancel();
         Err(IdentityError::AccountUnverified)

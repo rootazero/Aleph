@@ -693,23 +693,28 @@ impl Wire {
         bytes: &mut [u8],
         retired: &impl Fn() -> bool,
     ) -> Result<usize, IdentityError> {
-        let read = |mut output: &mut [u8]| {
-            self.transfer(output.len(), retired, || {
+        let read = |mut output: &mut [u8], header: bool| {
+            let initial = output.len();
+            self.transfer(initial, retired, || {
                 let count = transport::read(&self.stream, output, || self.check(retired))?;
                 if count == 0 {
-                    return Err(IdentityError::PeerClosed);
+                    return Err(if header && output.len() == initial {
+                        IdentityError::PeerClosed
+                    } else {
+                        IdentityError::InvalidProof
+                    });
                 }
                 output = std::mem::take(&mut output).split_at_mut(count).1;
                 Ok(count)
             })
         };
         let mut header = [0; 2];
-        read(&mut header)?;
+        read(&mut header, true)?;
         let len = usize::from(u16::from_be_bytes(header));
         if len == 0 || len > bytes.len() {
             return Err(IdentityError::InvalidProof);
         }
-        read(&mut bytes[..len])?;
+        read(&mut bytes[..len], false)?;
         Ok(len)
     }
 
@@ -978,11 +983,12 @@ mod tests {
             core.write_all(&[0, 2, WIRE_VERSION, 5]).unwrap();
             core.write_all(&frame[..count]).unwrap();
             core.shutdown(Shutdown::Write).unwrap();
-            let mode = host.menu_mode(|| Ok(())).unwrap();
-            assert_eq!(
-                matches!(mode, Some(MenuMode::Management)),
-                count == frame.len()
-            );
+            let mode = host.menu_mode(|| Ok(()));
+            match count {
+                0 => assert!(matches!(mode, Ok(None))),
+                n if n == frame.len() => assert!(matches!(mode, Ok(Some(MenuMode::Management)))),
+                _ => assert!(matches!(mode, Err(IdentityError::InvalidProof))),
+            }
             drop(host);
             let mut bytes = Vec::new();
             core.read_to_end(&mut bytes).unwrap();
@@ -1200,7 +1206,7 @@ mod tests {
         other.shutdown(Shutdown::Write).unwrap();
         assert_eq!(
             wire.receive(&mut [0; 4], &|| false),
-            Err(IdentityError::PeerClosed)
+            Err(IdentityError::InvalidProof)
         );
         drop(wire);
         assert!(retired.is_cancelled());
