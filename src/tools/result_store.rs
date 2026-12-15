@@ -107,7 +107,7 @@ pub fn set_global_tool_result_store(store: Arc<ToolResultStore>) {
     let installed_now = GLOBAL_STORE.install(store.clone());
     if installed_now {
         // Sweep the blob root itself: per-session dirs are its *children*
-        // (`blob_dir()` = `base_dir/<sanitized session>`). Rooting the sweep
+        // (`blob_dir()` = `base_dir/<session digest>`). Rooting the sweep
         // one level up (at `tool_results/`) made the live root the sweep's
         // only entry — session dirs were never GC'd individually, and once
         // every file under the root aged past the TTL the sweep deleted the
@@ -626,7 +626,7 @@ impl ToolResultStore {
         if key.is_empty() {
             self.inner.base_dir.clone()
         } else {
-            self.inner.base_dir.join(sanitize_for_filename(key))
+            self.inner.base_dir.join(cache_directory_name(key))
         }
     }
 
@@ -836,7 +836,7 @@ impl ToolResultStore {
         self.read_scope_keys()
             .iter()
             .filter(|key| !key.is_empty())
-            .any(|key| parent == root.join(sanitize_for_filename(key)))
+            .any(|key| parent == root.join(cache_directory_name(key)))
     }
 
     /// Lazily open (once) the FTS5 retrieval index in the shared `base_dir`.
@@ -1054,7 +1054,14 @@ impl ToolResultStore {
         // 1. Remove this key's offloaded `.txt` blobs (the
         //    `read_file`-via-marker vector). Scoped by directory: each
         //    (base-key, epoch) wrote into its own `blob_dir_for(key)`.
-        if let Ok(entries) = std::fs::read_dir(self.blob_dir_for(key)) {
+        let dir = self.blob_dir_for(key);
+        if let Ok(entries) = std::fs::symlink_metadata(&dir).and_then(|meta| {
+            if meta.is_dir() {
+                std::fs::read_dir(&dir)
+            } else {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            }
+        }) {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.extension().and_then(|e| e.to_str()) == Some("txt") {
@@ -1122,10 +1129,9 @@ impl ToolResultStore {
     /// backing blobs are gone, and the index cannot grow without bound.
     /// Returns the number of directories removed.
     ///
-    /// Directory names are `sanitize_for_filename(session_key)`, which is not
-    /// invertible; rather than guess the key back from the dir name, the
-    /// distinct session ids are listed from the index and matched *forward*
-    /// through the same sanitizer. Process-wide by design (the TTL is not a
+    /// Match full keys forward through the cache digest. Unowned legacy
+    /// directories expire here too, but their lossy names cannot authorize
+    /// clearing any session's index. Process-wide by design (the TTL is not a
     /// per-session policy). This is the synchronous core of
     /// [`spawn_periodic_sweeper`], exposed so test and admin bootstraps can
     /// trigger deterministic GC.
@@ -1141,10 +1147,7 @@ impl ToolResultStore {
             match idx.list_sessions() {
                 Ok(sessions) => {
                     for session in sessions {
-                        if removed
-                            .iter()
-                            .any(|dir| *dir == sanitize_for_filename(&session))
-                        {
+                        if removed.contains(&cache_directory_name(&session)) {
                             if let Err(e) = idx.clear(&session) {
                                 tracing::warn!(
                                     session = %session,
@@ -1515,6 +1518,9 @@ pub fn spawn_periodic_sweeper(
 /// result (the caller's failure mode is "no spill at all").
 fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
+    if !std::fs::symlink_metadata(dir)?.is_dir() {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1598,6 +1604,16 @@ fn short_call_id(id: &str) -> &str {
         Some((byte_idx, _)) => &id[byte_idx..],
         None => id,
     }
+}
+
+// The dot cannot occur in any legacy sanitized directory name. A legacy
+// path does not prove ownership and is left for process-wide TTL eviction.
+fn cache_directory_name(session: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!(
+        "session.{}",
+        hex::encode(Sha256::digest(session.as_bytes()))
+    )
 }
 
 /// Replace characters unsafe for filenames with underscores.
@@ -2736,7 +2752,7 @@ mod tests {
         assert!(a.persist_if_large("call_a", "bash", &text, 1).is_some());
         let _ = a.index_output("call_a", "bash", &text);
 
-        let sess_dir = base.join(sanitize_for_filename("agent:main:sess-a"));
+        let sess_dir = base.join(cache_directory_name("agent:main:sess-a"));
         assert!(sess_dir.exists());
         // 14 days old, retention 7 days → stale.
         touch_old(&sess_dir, 14 * 24 * 60 * 60);
@@ -2781,7 +2797,7 @@ mod tests {
 
         // Only A's dir goes stale; B stays fresh.
         touch_old(
-            &base.join(sanitize_for_filename("agent:main:sess-a")),
+            &base.join(cache_directory_name("agent:main:sess-a")),
             14 * 24 * 60 * 60,
         );
 
@@ -2806,6 +2822,59 @@ mod tests {
     // -------------------------------------------------------------------
     // Epoch-aware retrieval (session split) + hit source labeling
     // -------------------------------------------------------------------
+
+    #[test]
+    fn raw_view_cache_isolates_colliding_keys_and_unowned_legacy_directories() {
+        let (_scratch, root, base) = test_store("raw_view_cache");
+        let root = Arc::new(root);
+        let left = "agent:a:cron:b_cron_c";
+        let right = "agent:a_cron_b:cron:c";
+        assert_eq!(sanitize_for_filename(left), sanitize_for_filename(right));
+        let legacy = base.join(sanitize_for_filename(left));
+        std::fs::create_dir_all(&legacy).unwrap();
+        let old = legacy.join("same_bash.txt");
+        std::fs::write(&old, "unowned").unwrap();
+        let a = ToolResultStore::for_session(&root, left);
+        let b = ToolResultStore::for_session(&root, right);
+        for handle in [&a, &b] {
+            assert!(handle.read_call_blob(&old, "same").is_err());
+        }
+        a.persist("same", "bash", "left").unwrap();
+        b.persist("same", "bash", "right").unwrap();
+        let a_path = a.blob_path("same", "bash");
+        let b_path = b.blob_path("same", "bash");
+        assert_ne!(a_path, b_path);
+        assert!(a.read_call_blob(&b_path, "same").is_err());
+        a.invalidate_session_cache();
+        assert!(!a_path.exists());
+        assert_eq!(b.read_call_blob(&b_path, "same").unwrap(), "right");
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "unowned");
+        b.index_output("same", "bash", &"rightowner ".repeat(200))
+            .unwrap();
+        touch_old(&legacy, 14 * 24 * 60 * 60);
+        let _ = root.sweep_stale(DEFAULT_TOOL_RESULT_RETENTION);
+        assert!(!old.exists());
+        assert!(!b.search("rightowner", 5).is_empty());
+        assert_eq!(b.read_call_blob(&b_path, "same").unwrap(), "right");
+        let key = crate::routing::session_key::SessionKey::main("cache");
+        let parent = ToolResultStore::for_session(&root, key.to_key_string());
+        let child = ToolResultStore::for_session(&root, key.with_epoch(1).to_key_string());
+        parent.persist("same", "bash", "parent").unwrap();
+        child.persist("same", "bash", "child").unwrap();
+        let parent_path = parent.blob_path("same", "bash");
+        assert_eq!(
+            child.read_call_blob(&parent_path, "same").unwrap(),
+            "parent"
+        );
+        child.invalidate_session_cache();
+        assert!(!child.blob_path("same", "bash").exists());
+        assert_eq!(
+            parent.read_call_blob(&parent_path, "same").unwrap(),
+            "parent"
+        );
+        child.purge_all_sync();
+        assert!(!parent_path.exists());
+    }
 
     #[test]
     fn child_epoch_search_finds_parent_epoch_rows() {
@@ -2953,7 +3022,7 @@ mod tests {
         // Pre-create the session dir world-readable: the chmod has to reach a
         // directory it did not create, which is the only half that protects
         // installs that predate this hardening.
-        let dir = base.join(sanitize_for_filename(key));
+        let dir = base.join(cache_directory_name(key));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
 
