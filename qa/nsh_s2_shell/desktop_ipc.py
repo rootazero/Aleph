@@ -16,7 +16,8 @@ import time
 def desktop_stream(endpoint, *, child=None, expected=None):
     if sys.platform == 'win32':
         from nsh_desktop_ipc_windows import pipe_connection
-        with pipe_connection(str(endpoint), timeout=8, child=child, expected=expected) as (stream, read, _):
+        with pipe_connection(str(endpoint), timeout=8, child=child, expected=expected,
+                             connect_timeout=20 if child is not None else None) as (stream, read, _):
             yield stream, read
         return
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:

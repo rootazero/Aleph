@@ -102,7 +102,7 @@ async def shell_policy_turn(call, model, root, origin, tier, denied_by, *, appro
                                         'mode': 'code', 'exec_tier': tier})
         session, run = sent['session_key'], sent['run_id']
         while True:
-            pending = (await call('exec.approvals.pending', {}))['pending']
+            pending = [] if future.done() else (await call('exec.approvals.pending', {}))['pending']
             for item in pending:
                 record = item['record']
                 if record.get('session_key') != session:
@@ -126,7 +126,10 @@ async def shell_policy_turn(call, model, root, origin, tier, denied_by, *, appro
                                                      for row in history['messages']):
                     break
             # Leave room in the per-client RPC budget for approval and history checks.
-            await asyncio.sleep(.25)
+            if future.done():
+                await asyncio.sleep(.25)
+            else:
+                await asyncio.wait({future}, timeout=.75)
     block = future.result()
     if approve_fixture and (prompts != 1 or not model.sent or block is None):
         raise RuntimeError('shell_policy_missing_approval_receipt')

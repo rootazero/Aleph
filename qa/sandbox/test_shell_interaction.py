@@ -671,7 +671,8 @@ class ModelFixtureTests(unittest.IsolatedAsyncioTestCase):
                         model.future.set_result({"content": json.dumps(tool_output())})
                     return {"session_key": "session", "run_id": "run"}
                 if method == "exec.approvals.pending":
-                    return {"pending": [] if model.future.done() else [
+                    self.assertFalse(model.future.done(), "completed calls must not poll pending approvals")
+                    return {"pending": [
                         {"record": {"session_key": "session", "id": "approval"}}]}
                 if method == "exec.approval.resolve":
                     decisions.append(params)
