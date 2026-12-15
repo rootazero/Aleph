@@ -595,9 +595,8 @@ impl AlephTool for WorkflowTool {
          `describe_proposal` reviews one's steps + provenance before \
          `accept_proposal` activates it or `reject_proposal` dismisses the \
          draft. Use team_id only for historical team controls. describe, run and status \
-         report each step's pins (model, effort, phase, output contract). A \
-         step's output contract is a shape the step's agent is asked to \
-         return; it is not validated for you.";
+         report each step's pins (model, effort, phase, output contract). When a schema is pinned, \
+         the final reply must be one JSON document matching it or the step fails.";
 
     type Args = WorkflowArgs;
     type Output = WorkflowToolOutput;
