@@ -11,10 +11,10 @@ use crate::gateway::formatter::{MarkupFormat, MessageFormatter};
 use chrono::Utc;
 use teloxide::{
     prelude::*,
-    types::{ChatId, InlineKeyboardButton, InlineKeyboardMarkup, InputFile, ParseMode, ThreadId},
+    types::{ChatId, InlineKeyboardButton, InlineKeyboardMarkup, ParseMode, ThreadId},
 };
 
-use super::bot_instance::guarded_message;
+use super::bot_instance::{guarded_media, guarded_message};
 use super::chunking::split_html_safe;
 use super::config_resolver::ResolvedConfig;
 use super::config_v2::LinkPreviewMode;
@@ -921,6 +921,17 @@ async fn flush_image_album(
         return Ok(());
     }
 
+    if crate::event::global_bus::delivery_requires_source() {
+        return guarded_media(
+            bot,
+            (chat_id, thread_id),
+            ("sendMediaGroup", "media"),
+            images,
+        )
+        .await
+        .map(|_| ())
+        .ok_or(ChannelError::DeliveryIndeterminate);
+    }
     let media: Vec<InputMedia> = images
         .iter()
         .map(|att| {
@@ -988,70 +999,33 @@ pub async fn send_attachment(
     thread_id: Option<i32>,
     attachment: &Attachment,
 ) -> ChannelResult<i64> {
-    let input_file = if let Some(data) = &attachment.data {
-        InputFile::memory(data.clone())
-    } else if let Some(path) = &attachment.path {
-        InputFile::file(path)
-    } else if let Some(url) = &attachment.url {
-        InputFile::url(
-            url.parse()
-                .map_err(|e| ChannelError::SendFailed(format!("Invalid attachment URL: {e}")))?,
-        )
-    } else {
-        return Err(ChannelError::SendFailed(
-            "Attachment has no data, path, or URL".to_string(),
-        ));
-    };
-
-    // Determine attachment type by MIME type
-    let mime = &attachment.mime_type;
-    let sent = if mime == "image/webp" || mime == "application/x-tgsticker" || mime == "video/webm"
-    {
-        // Sticker formats: static (webp), animated (tgsticker), video (webm)
-        let req = with_thread!(bot.send_sticker(chat_id, input_file), thread_id);
-        req.await
-            .map_err(|e| ChannelError::SendFailed(format!("Failed to send sticker: {e}")))?
-    } else if mime.starts_with("image/") {
-        let req = with_thread!(bot.send_photo(chat_id, input_file), thread_id);
-        req.await
-            .map_err(|e| ChannelError::SendFailed(format!("Failed to send photo: {e}")))?
-    } else if mime == "audio/ogg" || mime == "audio/opus" || mime == "audio/ogg; codecs=opus" {
-        // Voice messages: OGG/Opus → send as voice (inline playable)
-        let req = with_thread!(bot.send_voice(chat_id, input_file), thread_id);
-        req.await
-            .map_err(|e| ChannelError::SendFailed(format!("Failed to send voice: {e}")))?
-    } else if mime.starts_with("audio/") {
-        // Other audio: MP3, WAV, etc. → also send as voice for TTS output
-        let req = with_thread!(bot.send_voice(chat_id, input_file), thread_id);
-        req.await
-            .map_err(|e| ChannelError::SendFailed(format!("Failed to send voice: {e}")))?
-    } else if mime.starts_with("video/") {
-        // `Some(true)` triggers the round-bubble `sendVideoNote` dispatch;
-        // `Some(false)` and `None` both fall through to the generic
-        // `sendVideo` (the historical default). Other channels that ignore
-        // the hint leave it `None` and pay no cost.
-        if attachment.is_video_note {
-            // Video note (round bubble) — Telegram-specific surface; ignored
-            // by other channels via the `is_video_note` flag.
-            let req = with_thread!(bot.send_video_note(chat_id, input_file), thread_id);
-            req.await
-                .map_err(|e| ChannelError::SendFailed(format!("Failed to send video note: {e}")))?
-        } else {
-            let req = with_thread!(bot.send_video(chat_id, input_file), thread_id);
-            req.await
-                .map_err(|e| ChannelError::SendFailed(format!("Failed to send video: {e}")))?
+    macro_rules! send {
+        ($send:ident, $method:literal, $field:literal, $label:literal) => {{
+            if crate::event::global_bus::delivery_requires_source() {
+                return guarded_media(bot, (chat_id, thread_id), ($method, $field), &[attachment])
+                    .await
+                    .ok_or(ChannelError::DeliveryIndeterminate);
+            }
+            let input = attachment_to_input_file(attachment)?;
+            with_thread!(bot.$send(chat_id, input), thread_id)
+                .await
+                .map_err(|e| ChannelError::SendFailed(format!("Failed to send {}: {e}", $label)))?
+        }};
+    }
+    let mime = attachment.mime_type.as_str();
+    let sent = match mime {
+        "image/webp" | "application/x-tgsticker" | "video/webm" => {
+            send!(send_sticker, "sendSticker", "sticker", "sticker")
         }
-    } else if attachment.is_voice_note {
-        // Voice-note hint on a non-audio MIME (e.g. MP4 audio track). Honour
-        // the caller's intent — some TTS pipelines emit a video/* container
-        // and want it rendered as the round bubble anyway.
-        let req = with_thread!(bot.send_voice(chat_id, input_file), thread_id);
-        req.await
-            .map_err(|e| ChannelError::SendFailed(format!("Failed to send voice: {e}")))?
-    } else {
-        let req = with_thread!(bot.send_document(chat_id, input_file), thread_id);
-        req.await
-            .map_err(|e| ChannelError::SendFailed(format!("Failed to send document: {e}")))?
+        _ if mime.starts_with("image/") => send!(send_photo, "sendPhoto", "photo", "photo"),
+        _ if mime.starts_with("video/") && attachment.is_video_note => {
+            send!(send_video_note, "sendVideoNote", "video_note", "video note")
+        }
+        _ if mime.starts_with("video/") => send!(send_video, "sendVideo", "video", "video"),
+        _ if mime.starts_with("audio/") || attachment.is_voice_note => {
+            send!(send_voice, "sendVoice", "voice", "voice")
+        }
+        _ => send!(send_document, "sendDocument", "document", "document"),
     };
 
     Ok(sent.id.0.into())
@@ -1316,6 +1290,89 @@ impl TelegramDelivery {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn guarded_media_requires_complete_matching_receipts() {
+        use crate::event::global_bus::{DeliveryGuard, LiveDelivery};
+        use std::sync::Arc;
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+        struct Active;
+        impl DeliveryGuard for Active {
+            fn submit(&self, send: Box<dyn FnOnce() + '_>) {
+                send();
+            }
+        }
+        let image = Attachment {
+            id: "test".into(),
+            mime_type: "image/png".into(),
+            filename: None,
+            size: None,
+            url: None,
+            path: None,
+            data: Some(vec![1, 2, 3]),
+            is_voice_note: false,
+            is_video_note: false,
+        };
+        let message = |id: i32, topic: i32| {
+            serde_json::json!({
+                "message_id":id, "message_thread_id":topic, "date":1700000000,
+                "photo":[{"file_id":"img", "file_unique_id":"abc", "width":2,"height":2}],
+                "media_group_id":"album",
+                "chat":{"id":123,"type":"private"}
+            })
+        };
+        let album =
+            |ids: &[i32]| serde_json::Value::Array(ids.iter().map(|&id| message(id, 32)).collect());
+        let mut split = album(&[42, 43]);
+        split[1]["media_group_id"] = "other".into();
+        for (status, count, receipt, valid) in [
+            (200, 2, split, false),
+            (200, 1, message(42, 32), true),
+            (200, 1, message(42, 33), false),
+            (307, 1, message(42, 32), false),
+            (200, 2, album(&[42, 43]), true),
+            (200, 2, album(&[42]), false),
+            (200, 2, album(&[42, 42]), false),
+            (
+                200,
+                2,
+                serde_json::json!([message(42, 32), message(43, 33)]),
+                false,
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(
+                    ResponseTemplate::new(status)
+                        .set_body_json(serde_json::json!({"ok":true,"result":receipt})),
+                )
+                .mount(&server)
+                .await;
+            let bot = Bot::new("123:test").set_api_url(server.uri().parse().unwrap());
+            let images = vec![image.clone(); count];
+            let result = LiveDelivery::new(Arc::new(Active))
+                .run(send_attachments(&bot, ChatId(123), Some(32), &images))
+                .await
+                .unwrap();
+            let requests = server.received_requests().await.unwrap();
+            assert_eq!(requests.len(), 1);
+            let (method, field) = if count == 1 {
+                ("sendPhoto", "photo")
+            } else {
+                ("sendMediaGroup", "media")
+            };
+            assert!(requests[0].url.path().ends_with(method));
+            let body = String::from_utf8_lossy(&requests[0].body);
+            assert!(body.contains(&format!("name=\"{field}\"")));
+            assert!(body.contains("name=\"message_thread_id\"\r\n\r\n32\r\n"));
+            assert_eq!(body.matches("\x01\x02\x03").count(), count);
+            assert_eq!(result.is_ok(), valid, "status {status}, receipt {receipt}");
+            if !valid {
+                assert!(matches!(result, Err(ChannelError::DeliveryIndeterminate)));
+            }
+        }
+    }
 
     #[tokio::test]
     async fn shell_delivery_stops_on_partial_text_or_attachment_failure() {

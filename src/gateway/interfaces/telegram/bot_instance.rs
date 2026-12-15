@@ -44,11 +44,12 @@ where
     R::Payload: teloxide::requests::Payload<Output = teloxide::types::Message> + serde::Serialize,
 {
     use teloxide::requests::Payload;
-    #[derive(serde::Deserialize)]
-    struct Receipt {
-        ok: bool,
-        result: teloxide::types::Message,
-    }
+    let post = guarded_post(bot, R::Payload::NAME)?;
+    let result = receipt::<teloxide::types::Message>(post.json(request.payload_ref())).await?;
+    (matches_route(&result, chat, topic) && edit.is_none_or(|id| result.id == id)).then_some(result)
+}
+
+fn guarded_post(bot: &Bot, method: &str) -> Option<reqwest::RequestBuilder> {
     if !crate::event::global_bus::delivery_requires_source() {
         return None;
     }
@@ -56,25 +57,97 @@ where
     url.path_segments_mut()
         .ok()?
         .push(&format!("bot{}", bot.token()))
-        .push(R::Payload::NAME);
-    let response = bot
-        .client()
-        .post(url)
-        .json(request.payload_ref())
-        .send()
-        .await
-        .ok()?;
+        .push(method);
+    Some(bot.client().post(url))
+}
+
+async fn receipt<T: serde::de::DeserializeOwned>(post: reqwest::RequestBuilder) -> Option<T> {
+    #[derive(serde::Deserialize)]
+    struct Receipt<T> {
+        ok: bool,
+        result: T,
+    }
+    let response = post.send().await.ok()?;
     if response.status() != reqwest::StatusCode::OK {
         return None;
     }
     let Receipt { ok, result } = response.json().await.ok()?;
+    ok.then_some(result)
+}
+
+fn matches_route(
+    result: &teloxide::types::Message,
+    chat: teloxide::types::ChatId,
+    topic: Option<i32>,
+) -> bool {
     // Telegram may omit the thread id for the General topic.
     let returned_topic = result.thread_id.map(|teloxide::types::ThreadId(id)| id.0);
-    (ok && result.chat.id == chat
-        && returned_topic.unwrap_or(1) == topic.unwrap_or(1)
-        && result.id.0 > 0
-        && edit.is_none_or(|id| result.id == id))
-    .then_some(result)
+    result.chat.id == chat && returned_topic.unwrap_or(1) == topic.unwrap_or(1) && result.id.0 > 0
+}
+
+pub(super) async fn guarded_media(
+    bot: &Bot,
+    (chat, topic): (teloxide::types::ChatId, Option<i32>),
+    (method, field): (&str, &str),
+    files: &[&crate::gateway::channel::Attachment],
+) -> Option<i64> {
+    use reqwest::multipart::{Form, Part};
+    use teloxide::types::Message;
+    let post = guarded_post(bot, method)?;
+    let mut form = Form::new().text("chat_id", chat.0.to_string());
+    if let Some(tid) = topic.filter(|id| *id != 1) {
+        form = form.text("message_thread_id", tid.to_string());
+    }
+    let album = match files.len() {
+        1 => false,
+        2..=10 => true,
+        _ => return None,
+    };
+    let mut media = Vec::new();
+    for (index, file) in files.iter().enumerate() {
+        let name = if album {
+            format!("photo{index}")
+        } else {
+            field.to_owned()
+        };
+        let part = if let Some(data) = &file.data {
+            Some(Part::bytes(data.clone()).file_name("file"))
+        } else if let Some(path) = &file.path {
+            Some(Part::file(path).await.ok()?)
+        } else {
+            None
+        };
+        let value = if let Some(part) = part {
+            form = form.part(name.clone(), part);
+            format!("attach://{name}")
+        } else {
+            reqwest::Url::parse(file.url.as_deref()?).ok()?.to_string()
+        };
+        if album {
+            media.push(serde_json::json!({"type":"photo", "media":value}));
+        } else if file.data.is_none() && file.path.is_none() {
+            // Telegram accepts a direct URL as a non-file field.
+            form = form.text(name, value);
+        }
+    }
+    if !album {
+        let result = receipt::<Message>(post.multipart(form)).await?;
+        return matches_route(&result, chat, topic).then_some(result.id.0.into());
+    }
+    let form = form.text("media", serde_json::to_string(&media).ok()?);
+    let results = receipt::<Vec<Message>>(post.multipart(form)).await?;
+    let group = results.first()?.media_group_id()?;
+    let mut ids = std::collections::HashSet::new();
+    if results.len() != files.len()
+        || !results.iter().all(|result| {
+            matches_route(result, chat, topic)
+                && result.media_group_id() == Some(group)
+                && ids.insert(result.id)
+        })
+    {
+        return None;
+    }
+    Some(results.first()?.id.0.into())
 }
 
 pub struct BotInstance {
