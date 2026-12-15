@@ -916,6 +916,9 @@ mod tests {
             "projects.list",
             "memory.search",
             "artifacts.list",
+            "research.list",
+            "research.get",
+            "research.update",
             // `tools.invoke` (Task 9, P1 member hardening): carved open now
             // that `handle_invoke` enforces the OPERATOR_TOOLS gate itself —
             // see `member_role_is_denied_an_operator_tier_tool` in

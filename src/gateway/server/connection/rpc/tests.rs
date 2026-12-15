@@ -1401,6 +1401,20 @@ async fn panel_team_creation_replays_only_the_same_roster_for_a_bound_user() {
 }
 
 #[tokio::test]
+async fn research_updates_always_recheck_authority_before_command_replay() {
+    let caller = peer("alice").snapshot().await.unwrap();
+    for params in [
+        json!({"command_id": "first"}),
+        json!({"command_id": "second", "idempotency_key": "transport"}),
+    ] {
+        let req = JsonRpcRequest::with_id("research.update", Some(params), json!(1));
+        let plan = prepare(&req, &caller, true).unwrap();
+        assert_eq!(plan.lane, Lane::Mutate);
+        assert!(plan.key.is_none());
+    }
+}
+
+#[tokio::test]
 async fn panel_queue_mutations_require_a_key_and_replay_in_the_queue() {
     let caller = peer("alice").snapshot().await.unwrap();
     for method in [

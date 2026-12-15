@@ -262,7 +262,8 @@ async fn admit_with_presentation(
                 // Operator-only events need the connection role but no store lookup.
                 (None, None)
                     if topic.starts_with("team.")
-                        || topic == aleph_protocol::plan::PLAN_CHANGED_TOPIC =>
+                        || topic == aleph_protocol::plan::PLAN_CHANGED_TOPIC
+                        || topic == crate::gateway::event_emitter::research::TOPIC =>
                 {
                     false
                 }
@@ -284,6 +285,7 @@ async fn admit_with_presentation(
             && (receipt
                 || deleted_ownership.is_some()
                 || topic == aleph_protocol::plan::PLAN_CHANGED_TOPIC
+                || topic == crate::gateway::event_emitter::research::TOPIC
                 || topic == "team.changed"
                 || matches!(topic, "presence.joined" | "presence.left")
                 || presenting_tool

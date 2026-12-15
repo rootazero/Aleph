@@ -8,6 +8,7 @@ mod impls;
 mod instant_buffer;
 pub mod origin_fanout;
 pub mod redacting;
+pub mod research;
 pub mod team_fanout;
 mod types;
 
