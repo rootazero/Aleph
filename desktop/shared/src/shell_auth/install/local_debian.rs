@@ -121,6 +121,17 @@ fn run_with_consent(
     })
 }
 
+// Drain queued logind changes even when the full account check is still queued.
+async fn wait_for_revocation(cancel: CancellationToken, live: impl Fn() -> bool) {
+    while live() {
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = tokio::time::sleep(Duration::from_millis(50)) => (),
+        }
+    }
+    cancel.cancel();
+}
+
 #[test]
 fn cancellation_does_not_queue_behind_a_blocking_install() {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -132,9 +143,20 @@ fn cancellation_does_not_queue_behind_a_blocking_install() {
         let (resume, blocked) = std::sync::mpsc::channel();
         let occupied = tokio::task::spawn_blocking(move || blocked.recv());
         let workers = TaskTracker::new();
-        let result = run_with_consent(&workers, async { Err(NativeStatus::Denied) }, || {
-            panic!("installed")
-        });
+        let cancel = CancellationToken::new();
+        let observed = cancel.clone();
+        let live = Arc::new(AtomicBool::new(true));
+        let watch = live.clone();
+        let result = run_with_consent(
+            &workers,
+            async move {
+                wait_for_revocation(observed, || watch.load(Ordering::Acquire)).await;
+                Err(NativeStatus::Denied)
+            },
+            || panic!("installed"),
+        );
+        tokio::task::yield_now().await;
+        live.store(false, Ordering::Release);
         let settled = tokio::time::timeout(Duration::from_secs(1), result).await;
         resume.send(()).unwrap();
         occupied.await.unwrap().unwrap();
@@ -144,6 +166,7 @@ fn cancellation_does_not_queue_behind_a_blocking_install() {
                 .unwrap(),
             Err(NativeStatus::Denied)
         );
+        assert!(cancel.is_cancelled());
     });
 }
 
@@ -338,12 +361,12 @@ impl ShellAuthCapability for LocalInstallConsent {
             return Box::pin(async { Err(NativeStatus::Denied) });
         }
         let guard = protection.clone();
-        let revoked = session.cancel.clone();
+        let monitored = session.clone();
         let answer = consent.finish(async move {
             tokio::select! {
                 _ = guard.cancelled.cancelled() => (),
                 _ = guard.retired.cancelled() => (),
-                _ = revoked.cancelled() => (),
+                _ = wait_for_revocation(monitored.cancel.clone(), || monitored.live()) => (),
                 _ = tokio::time::sleep_until(guard.deadline.into()) => (),
             }
         });
