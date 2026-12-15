@@ -51,6 +51,14 @@ pub fn capture(tool: &str, output: &Value) -> Vec<ObservedSource> {
         "web_fetch" => web_fetch(output),
         "file_read" if output["success"] == true => file_read(output),
         "attachment" => attachment(output),
+        "experiment" => output["summary"].as_str().and_then(|text| {
+            observe(
+                format!("experiment:///{}", output["id"].as_str()?),
+                Some("Measured comparison"),
+                text,
+                SourceKind::PrivateMaterial,
+            )
+        }),
         _ => None,
     };
     source.into_iter().collect()

@@ -115,6 +115,14 @@ impl Study {
                 value,
                 log_ref: id.into(),
             });
+            if let Ok(result) = r.compare() {
+                let summary = format!("{result:?} · {}", serde_json::json!(&r));
+                self.observe(
+                    "experiment",
+                    id,
+                    &serde_json::json!({"summary":summary,"id":self.study_id}),
+                );
+            }
         } else if current {
             if let Some(value) = output {
                 self.observe(tool, id, value);
