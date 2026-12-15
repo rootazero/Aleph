@@ -664,6 +664,13 @@
                  });
                  let after = view(&facade);
                  assert_eq!(after.len(), size);
+@@ -252,5 +293,5 @@
+ fn provider_delta_matrix() {
+     for size in [1, 100, 1000] {
+-        let (tree, _dir, facade, mut cfg, handle) = fixture(size);
++        let (tree, _dir, facade, mut cfg, handle, _) = fixture(size);
+         let mut events = tree.subscribe_changes();
+         for mode in ["noop", "single", "all", "concurrent"] {
 --- /dev/null
 +++ b/src/trace.rs
 @@ -0,0 +1,343 @@
