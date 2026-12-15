@@ -726,6 +726,8 @@ impl SessionStore for FileSessionStore {
         &self,
         change: ThinkingChange,
     ) -> Result<ThinkingSnapshot, SessionStoreError> {
+        #[cfg(test)]
+        thinking::before_save().await;
         let guard = self.lock_metadata(&change.session.to_key_string()).await?;
         let cache = self.thinking.clone();
         let base = self.config.base_dir.clone();

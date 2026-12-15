@@ -28,16 +28,14 @@ async fn as_user<T>(user: &str, fut: impl std::future::Future<Output = T>) -> T 
     .await
 }
 
-#[tokio::test]
-async fn thinking_resource_contract_authority_and_revision() {
-    let tmp = tempfile::tempdir().unwrap();
-    let store: Arc<dyn SessionStore> = Arc::new(
-        SessionManager::new(SessionManagerConfig {
-            db_path: tmp.path().join("session.db"),
-            ..Default::default()
-        })
-        .unwrap(),
-    );
+async fn fixture(
+    store: Arc<dyn SessionStore>,
+    tmp: &tempfile::TempDir,
+) -> (
+    Arc<ThinkingResource>,
+    Arc<MultiProviderRegistry>,
+    impl Fn(&str, Value) -> std::pin::Pin<Box<dyn std::future::Future<Output = JsonRpcResponse>>>,
+) {
     let agents = Arc::new(AgentRegistry::new());
     let config = AgentInstanceConfig {
         agent_id: "main".into(),
@@ -59,9 +57,12 @@ async fn thinking_resource_contract_authority_and_revision() {
         agents,
         registry.clone(),
     ));
-    let call = |method: &str, params: Value| {
+    let handler = resource.clone();
+    let call = move |method: &str,
+                     params: Value|
+          -> std::pin::Pin<Box<dyn std::future::Future<Output = JsonRpcResponse>>> {
         let req = JsonRpcRequest::with_id(method, Some(params), json!(1));
-        let resource = resource.clone();
+        let resource = handler.clone();
         // Keep the patch future out of every nested identity scope in this scenario.
         Box::pin(async move {
             if req.method == "sessions.patch" {
@@ -78,6 +79,136 @@ async fn thinking_resource_contract_authority_and_revision() {
             resource.handle(req).await
         })
     };
+    (resource, registry, call)
+}
+
+fn sqlite(tmp: &tempfile::TempDir) -> Arc<dyn SessionStore> {
+    Arc::new(
+        SessionManager::new(SessionManagerConfig {
+            db_path: tmp.path().join("session.db"),
+            ..Default::default()
+        })
+        .unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn thinking_resource_contract_route_race_sqlite() {
+    let tmp = tempfile::tempdir().unwrap();
+    route_race(sqlite(&tmp), &tmp).await;
+}
+
+#[tokio::test]
+async fn thinking_resource_contract_route_race_file() {
+    use crate::gateway::session_store::file_backend::{FileSessionStore, FileSessionStoreConfig};
+    let tmp = tempfile::tempdir().unwrap();
+    let store = FileSessionStore::new(FileSessionStoreConfig {
+        base_dir: tmp.path().to_owned(),
+        ..Default::default()
+    })
+    .unwrap();
+    route_race(Arc::new(store), &tmp).await;
+}
+
+async fn route_race(store: Arc<dyn SessionStore>, tmp: &tempfile::TempDir) {
+    use crate::gateway::session_store::thinking::SAVE_BARRIER;
+    let (resource, registry, call) = fixture(store.clone(), tmp).await;
+    resource.host.mount_gateway_resources().unwrap();
+    registry.register("other".into(), provider("https://api.openai.com/v1/other"));
+    let created = as_user(
+        "alice",
+        handle_create_db(
+            JsonRpcRequest::with_id("session.create", None, json!(1)),
+            store.clone(),
+        ),
+    )
+    .await
+    .result
+    .unwrap();
+    let key = created["session_key"].clone();
+    let read = || as_user("alice", call("thinking.get", json!({"session_key":key})));
+    let initial = read().await.result.unwrap();
+    let seed = json!({"session_key":key, "revision":initial["revision"], "model_key":initial["model_key"], "operation":{"set_session":"low"}});
+    let seeded = as_user("alice", call("sessions.patch", seed))
+        .await
+        .result
+        .unwrap();
+    assert_eq!(seeded["requested"], "low");
+    assert!(seeded["default_level"].is_null());
+    for (method, operation, target) in [
+        ("thinking.set", json!({"save_default":"high"}), "other"),
+        ("sessions.patch", json!({"set_session":"low"}), "fixture"),
+    ] {
+        let before = read().await.result.unwrap();
+        let write = |v: &Value| {
+            as_user(
+                "alice",
+                call(
+                    method,
+                    json!({"session_key":key,"revision":v["revision"],"model_key":v["model_key"],"operation":operation}),
+                ),
+            )
+        };
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let switch = async {
+            barrier.wait().await;
+            registry.set_default(target).unwrap();
+            let current = read().await.result.unwrap();
+            assert_ne!(before["model_key"], current["model_key"]);
+            assert_eq!(before["default_level"], current["default_level"]);
+            assert_eq!(before["requested"], current["requested"]);
+            barrier.wait().await;
+            current
+        };
+        let (result, current) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(SAVE_BARRIER.scope(barrier.clone(), write(&before)), switch)
+        })
+        .await
+        .unwrap();
+        let conflict = result
+            .error
+            .unwrap_or_else(|| panic!("stale route committed: {:?}", result.result));
+        assert_eq!(conflict.code, REVISION_CONFLICT);
+        assert_eq!(conflict.data.unwrap()["current"], current);
+        assert_eq!(read().await.result.unwrap(), current);
+        let saved = write(&current).await.result.unwrap();
+        assert_eq!(saved["model_key"], current["model_key"]);
+        assert_eq!(saved["default_level"], "high");
+        assert_eq!(
+            saved["requested"],
+            if method == "thinking.set" {
+                "high"
+            } else {
+                "low"
+            }
+        );
+        assert_eq!(read().await.result.unwrap(), saved);
+    }
+    let mut config = crate::Config::default();
+    config.providers.insert(
+        "fixture".into(),
+        crate::config::ProviderConfig::test_config("gpt-5.2"),
+    );
+    let ready = std::collections::BTreeSet::from(["fixture".to_string()]);
+    let catalog =
+        pins::SelectableModelsSnapshot::from_config(&config, ready.clone(), &ready, |_| true);
+    pins::with_test_selectable_models(Some(catalog), Box::pin(async {
+        let explicit = json!({"session_key":key,"model_override":{"kind":"qualified","provider":"fixture","model":"gpt-5.2"}});
+        let picked = as_user("alice", call("thinking.get", explicit)).await.result.unwrap();
+        registry.set_default("other").unwrap();
+        let clear = json!({"session_key":key,"revision":picked["revision"],"model_key":picked["model_key"],"operation":"clear_session"});
+        let saved = as_user("alice", call("sessions.patch", clear)).await.result.unwrap();
+        assert_eq!(saved["model_key"], picked["model_key"]);
+        assert_eq!(saved["source"], "default");
+    })).await;
+}
+
+#[tokio::test]
+async fn thinking_resource_contract_authority_and_revision() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = sqlite(&tmp);
+    let (resource, registry, call) = fixture(store.clone(), &tmp).await;
+    let host = resource.host.clone();
     assert!(call("thinking.get", json!({})).await.error.is_some());
     assert!(as_user("alice", call("thinking.get", json!({})))
         .await
