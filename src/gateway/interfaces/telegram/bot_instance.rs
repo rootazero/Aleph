@@ -45,13 +45,30 @@ where
 {
     use teloxide::requests::Payload;
     let post = guarded_post(bot, R::Payload::NAME)?;
-    let raw = receipt::<serde_json::Value>(post.json(request.payload_ref())).await?;
+    let mut raw = receipt::<serde_json::Value>(post.json(request.payload_ref())).await?;
     let field = if R::Payload::NAME == teloxide::payloads::EditMessageReplyMarkup::NAME {
-        // Markup edits preserve the original content. Reject ambiguous receipts before decoding.
+        // Telegram mirrors an animation as a document for older clients.
+        if let Some(animation) = raw.get_mut("animation") {
+            // Teloxide's optional MIME deserializer needs an explicit null when omitted.
+            animation
+                .as_object_mut()?
+                .entry("mime_type")
+                .or_insert(serde_json::Value::Null);
+        }
+        if raw.get("animation").is_some() && raw.get("document").is_some() {
+            let document = raw.as_object_mut()?.remove("document")?;
+            for key in ["file_id", "file_unique_id"] {
+                let id = document.get(key)?.as_str()?;
+                if id.is_empty() || raw["animation"][key].as_str()? != id {
+                    return None;
+                }
+            }
+        }
         [
             "text",
             "photo",
             "sticker",
+            "animation",
             "video_note",
             "video",
             "voice",
@@ -152,6 +169,7 @@ fn content_receipt(value: serde_json::Value, expected: &str) -> Option<teloxide:
         "text" => result.text().is_some_and(|text| !text.is_empty()),
         "photo" => result.photo().is_some_and(|sizes| !sizes.is_empty()),
         "sticker" => result.sticker().is_some(),
+        "animation" => result.animation().is_some(),
         "video_note" => result.video_note().is_some(),
         "video" => result.video().is_some(),
         "voice" => result.voice().is_some(),
@@ -408,7 +426,24 @@ mod tests {
         title["result"]["new_chat_title"] = "other".into();
         let mut unknown = receipt.clone();
         unknown["result"]["future_content"] = true.into();
+        let mut animation = missing.clone();
+        animation["result"]["animation"] = serde_json::json!({
+            "file_id":"clip", "file_unique_id":"clip-key", "width":2, "height":2, "duration":1, "mime_type":"video/mp4"
+        });
+        animation["result"]["document"] = serde_json::json!({
+            "file_id":"clip", "file_unique_id":"clip-key"
+        });
+        let mut no_mime = animation.clone();
+        no_mime["result"]["animation"]
+            .as_object_mut()
+            .unwrap()
+            .remove("mime_type");
+        let mut unrelated = animation.clone();
+        unrelated["result"]["document"]["file_unique_id"] = "other".into();
         for (response, valid) in [
+            (&animation, true),
+            (&no_mime, true),
+            (&unrelated, false),
             (&receipt, true),
             (&only_photo, true),
             (&photo, false),
