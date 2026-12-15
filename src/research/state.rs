@@ -106,6 +106,7 @@ pub struct Study {
     pub reason: Option<String>,
     pub receipt: Option<Receipt>,
     pub commands: Vec<String>,
+    pub logs: std::collections::BTreeMap<String, serde_json::Value>,
     pub calls: BTreeSet<String>,
     pub stopping: bool,
 }
@@ -173,6 +174,7 @@ impl Study {
             reason: None,
             receipt: None,
             commands: vec![],
+            logs: Default::default(),
             calls: BTreeSet::new(),
             stopping: false,
         }
@@ -429,6 +431,7 @@ impl Study {
                 if plan.cwd != self.cwd || self.receipt.is_some() {
                     return Err("experiment plan or workspace conflict".into());
                 }
+                self.private = true;
                 self.request("experiment", "bash", &plan.detail());
                 self.receipt = Some(Receipt::new(plan)?);
             }
