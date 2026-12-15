@@ -34,6 +34,20 @@ class ReplayTests(unittest.TestCase):
             replay(self.new,self.target)
         self.assertFalse(self.target.exists())
 
+    def test_table_inventory_and_bytes_are_checked(self):
+        from replay import check_tables
+        self.target.mkdir()
+        file = self.target/'frame'
+        file.write_bytes(b'payload')
+        (self.target/'RUN.sha256').write_bytes((self.new/'RUN.sha256').read_bytes())
+        check_tables(self.new, self.target)
+        file.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'frame'):
+            check_tables(self.new, self.target)
+        file.unlink()
+        with self.assertRaisesRegex(ValueError, 'inventory'):
+            check_tables(self.new, self.target)
+
     def test_duplicate_and_escape(self):
         path = self.new/'RUN.sha256'
         line = path.read_text()

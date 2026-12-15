@@ -62,6 +62,12 @@ def inspect_frame(raw, request, *, zero=()):
 
 
 def validate_run(path: Path, identity: dict) -> dict:
+    """Check synthetic scheduled-run mutations for the unstarted paired experiment.
+
+    Stock functional frames use matrix_replay. Command logs use the lab ledger.
+    Neither provides the scheduled run's client clock, CPU and RSS event schema.
+    """
+    require('calls' in identity, 'scheduled-run identity required')
     pending = {call['request']:call for call in identity['calls']}
     require(len(pending) == len(identity['calls']) > 0, 'request schedule')
     last = {}

@@ -37,6 +37,21 @@ def verify(manifest):
     return files
 
 
+def check_tables(expected, actual):
+    def inventory(root):
+        paths = {}
+        for path in root.rglob('*'):
+            require(not path.is_symlink(), 'table symlink')
+            if path.is_file():
+                paths[path.relative_to(root)] = path
+        return paths
+
+    left, right = inventory(expected), inventory(actual)
+    require(left and left.keys() == right.keys(), 'table inventory')
+    for name in left:
+        require(digest(left[name]) == digest(right[name]), str(name))
+
+
 def write(path, obj):
     path.write_text(encode(obj)+'\n')
 
@@ -91,9 +106,11 @@ def replay(root: Path, output: Path) -> None:
     write(output/'outcomes.json',outcomes)
     partial = parse((output/'processes/partial-only.json').read_bytes())
     require(len(partial['ratios'][0])==4 and sum(partial['counts'])==2400,'partial A/A')
+    # This stopped experiment is valid only after both fixture vetoes above.
     write(output/'decision.json',dict(qualified=[],candidate=None,retained='A',
           reason='Channel service binding',eligible_noise=None,primary_effects=None,
           exploratory_pairs=len(partial['ratios'][0]),incomplete='aaL-4-0-A'))
+    check_tables(root/'tables', output)
 
 
 if __name__ == '__main__':
