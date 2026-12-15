@@ -576,6 +576,10 @@ impl SessionManager {
                         for (k, v) in extra_obj {
                             identity_meta.custom.insert(k.clone(), v.clone());
                         }
+                        crate::gateway::session_store::thinking::record_patch(
+                            &mut identity_meta,
+                            extra_obj,
+                        );
                     }
                 }
 

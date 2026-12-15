@@ -228,6 +228,7 @@ impl Default for SessionManagerConfig {
 #[derive(Clone)]
 pub struct SessionManager {
     pub(super) config: SessionManagerConfig,
+    pub(super) thinking: super::session_store::thinking::Cache,
     pub(super) conn: Arc<Mutex<Connection>>,
     /// Optional writer for Spec 1 memory capture hooks.
     pub(super) raw_memory_writer: Option<Arc<dyn crate::memory::store::raw_memory::RawMemoryStore>>,
@@ -258,6 +259,8 @@ impl SessionManager {
 
         Ok(Self {
             config,
+            thinking: super::session_store::thinking::load_sqlite(&conn)
+                .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?,
             conn: Arc::new(Mutex::new(conn)),
             raw_memory_writer: None,
             memory_runtime: None,

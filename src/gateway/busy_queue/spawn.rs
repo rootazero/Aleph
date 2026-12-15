@@ -280,6 +280,8 @@ fn spawn_registered_run<P, R, E>(
     }
 
     // The transport grant belongs only to this live submission, never the journal.
+    use crate::gateway::execution_engine::ThinkingOrigin;
+    let origin = ThinkingOrigin::capture(&request);
     let loopback = crate::gateway::caller_identity::current_caller_is_loopback();
     tokio::spawn(async move {
         let delivery = async {
@@ -343,7 +345,8 @@ fn spawn_registered_run<P, R, E>(
                 }
             }
         };
-        let outcome = PAIRED_SHELL_RUN.scope(paired_run, delivery).await;
+        let outcome =
+            ThinkingOrigin::scope(origin, PAIRED_SHELL_RUN.scope(paired_run, delivery)).await;
 
         // Executed attempts settle at their own outcome boundary. Only a
         // never-ran receipt belongs to the queue, before the durable settle.
