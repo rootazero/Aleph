@@ -255,6 +255,7 @@ impl GeminiProtocol {
                 |_| 2000,
                 |_| 4000,
                 |_| 8000,
+                |_| 4000,
             );
             Some(ThinkingConfig {
                 thinking_budget: Some(budget),
@@ -271,6 +272,7 @@ impl GeminiProtocol {
                 |_| "MINIMAL",
                 |_| "LOW",
                 |_| "MEDIUM",
+                |_| "HIGH",
                 |_| "HIGH",
                 |_| "HIGH",
             );

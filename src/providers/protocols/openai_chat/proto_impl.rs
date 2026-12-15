@@ -267,6 +267,7 @@ impl OpenAiProtocol {
             |_| Some("medium".to_string()),
             |_| Some("high".to_string()),
             |_| Some("xhigh".to_string()),
+            |_| Some("high".to_string()),
         )
     }
 }
