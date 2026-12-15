@@ -428,7 +428,14 @@ pub(super) async fn update_task(
     use crate::workflow::control::{authorize_step, require_direction, WorkflowAction, UNKNOWN};
     if let TaskWrite::Retry(observed) = &write {
         if let super::super::TaskScope::Workflow { run, .. } = &observed.scope {
-            authorize_step(store, observed).await?;
+            let Some(current) = get_task(store, id).await? else {
+                return Ok(None);
+            };
+            if current.scope != observed.scope || current.claim_id != observed.claim_id {
+                return Ok(None);
+            }
+            authorize_step(store, &current).await?;
+            let observed = &current;
             let unknown = !observed.metadata[UNKNOWN].is_null();
             require_direction(run, WorkflowAction::Retry, unknown)?;
             if unknown
@@ -505,8 +512,7 @@ pub(super) async fn update_task(
                     Some(CoordTaskStatus::Pending | CoordTaskStatus::Paused)
                 )
                 && previous.metadata.get(PAUSED_FROM_KEY) != observed.metadata.get(PAUSED_FROM_KEY);
-            let same_attempt = previous.scope == observed.scope
-                && previous.team_id == observed.team_id
+            let same_attempt = previous.team_id == observed.team_id
                 && previous.created_at == observed.created_at
                 && previous.owner == observed.owner
                 && previous.claim_id == observed.claim_id;
