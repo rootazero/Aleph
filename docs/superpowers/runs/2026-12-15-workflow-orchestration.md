@@ -1,39 +1,35 @@
-# 工作流编排验证 / Workflow orchestration verification
+# 工作流编排验证
 
-基线 / Baseline `02cd0daac0f4586da6baa53b7a4f72d0700c9a49` · [设计与参考快照 / Design and references](../specs/2026-12-15-workflow-orchestration-design.md) · [计划 / Plan](../plans/2026-12-15-workflow-orchestration.md) · [用户入口 / Commands](../../reference/WORKFLOW_TEMPLATES.md)
+基线 `02cd0daac0f4586da6baa53b7a4f72d0700c9a49` · [设计与参考快照](../specs/2026-12-15-workflow-orchestration-design.md) · [计划](../plans/2026-12-15-workflow-orchestration.md) · [用户入口](../../reference/WORKFLOW_TEMPLATES.md)
 
-## 调度决策 / Scheduling decision
+## 调度决策
 
 选用 A。会话任务和工作流步骤共用 Tasks 存储，工作流与团队分别领取。用户明确发起工作流，模型仍可直接用 Tasks 和普通子代理。起草、执行和记忆归属分开，临时角色不会取得注册成员身份。
 
-A shares task storage and isolates claims. Explicit user intent starts workflows. Ordinary tracking and parallel delegation remain independent. An ephemeral role does not acquire a registered member's identity or memory destination.
+[五版实验](../../../qa/workflow_variants.py) 在 SQLite 上执行同一组输入与故障。结果衡量调度模型，不能推断 Rust 服务端到端性能。
 
-[五版实验 / Five variants](../../../qa/workflow_variants.py) 在 SQLite 上执行同一组输入与故障。结果衡量调度模型，不能推断 Rust 服务端到端性能。The experiment checks state transitions on SQLite. It does not measure the Rust server.
-
-| 方案 / Variant | 场景通过 / Passed | 观察 / Observation |
+| 方案 | 场景通过 | 观察 |
 |---|---:|---|
-| A 共享存储、分开调度 / Separate schedulers | 7/7 | 团队变慢时工作流先结束 / Workflow finishes earlier under team load |
-| B 共享循环 / Shared loop | 7/7 | 慢团队场景整批更快 / Lower combined time under team load |
-| C 镜像状态 / Mirrored state | 6/7 | 写入中断后分歧 / Interrupted writes diverge |
-| D 内存图 / In-memory graph | 4/7 | 重启和未知结果重复投递 / Redelivery on restart and uncertain outcomes |
-| E 临时团队 / Temporary team | 2/7 | 成员记忆串写，主库缺失 / Misrouted writes and missing root records |
+| A 共享存储、分开调度 | 7/7 | 团队变慢时工作流先结束 |
+| B 共享循环 | 7/7 | 慢团队场景整批更快 |
+| C 镜像状态 | 6/7 | 写入中断后分歧 |
+| D 内存图 | 4/7 | 重启和未知结果重复投递 |
+| E 临时团队 | 2/7 | 成员记忆串写，主库缺失 |
 
-正确性通过后，每场景预热四轮，交错测量 30 对。Four warmups and 30 interleaved pairs per scenario, limited to variants that passed the correctness checks.
+正确性通过后，每场景预热四轮，交错测量 30 对。
 
-| 场景 / Scenario | 整批中位 / Batch median ms | 整批 p95 / Batch p95 ms | 工作流中位 / Workflow median ms | 步/秒 / Steps/s |
+| 场景 | 整批中位耗时（毫秒） | 整批 p95（毫秒） | 工作流中位耗时（毫秒） | 步/秒 |
 |---|---:|---:|---:|---:|
-| A 无团队 / No team | 79.677 | 96.175 | 72.471 | 24.44 |
-| B 无团队 / No team | 80.617 | 92.310 | 73.588 | 24.66 |
-| A 慢团队 / Slow team | 279.286 | 302.673 | 187.173 | 35.57 |
-| B 慢团队 / Slow team | 260.091 | 288.749 | 253.630 | 38.13 |
+| A 无团队 | 79.677 | 96.175 | 72.471 | 24.44 |
+| B 无团队 | 80.617 | 92.310 | 73.588 | 24.66 |
+| A 慢团队 | 279.286 | 302.673 | 187.173 | 35.57 |
+| B 慢团队 | 260.091 | 288.749 | 253.630 | 38.13 |
 
-## 调度查询 / Dispatch query
+## 调度查询
 
-[查询对照 / Query comparison](../../../qa/workflow_due.py) 使用 SQLite 3.54.1 内存库、相同索引和数据，读取生产 SQL。每轮比对完整返回行，含外会话、无归属和等待 Loop 绑定的对照记录。比较的是新增调度器的两种查询写法，旧版没有该调度器。
+[查询对照](../../../qa/workflow_due.py) 使用 SQLite 3.54.1 内存库、相同索引和数据，读取生产 SQL。每轮比对完整返回行，含外会话、无归属和等待 Loop 绑定的对照记录。比较的是新增调度器的两种查询写法，旧版没有该调度器。
 
-SQLite 3.54.1 in memory with identical indexes and rows. Every sample compares full result sets, including negative controls for foreign tasks, missing ownership and pending loop registration. The correlated query is an earlier implementation of the new scheduler. The baseline release had no such scheduler.
-
-| 运行 / Runs | 活跃 / Active | 每图步数 / Width | 相关子查询中位、p95 / Correlated µs | 活跃索引中位、p95 / Indexed µs |
+| 运行数 | 活跃运行数 | 每图步数 | 相关子查询中位数 / p95（微秒） | 活跃索引中位数 / p95（微秒） |
 |---:|---:|---:|---:|---:|
 | 10000 | 0 | 1 | 6643.436 / 11709.540 | 8.568 / 19.998 |
 | 10000 | 1 | 1 | 9223.422 / 12084.511 | 15.465 / 38.806 |
@@ -43,4 +39,53 @@ SQLite 3.54.1 in memory with identical indexes and rows. Every sample compares f
 
 采用按活跃步骤索引后去重的查询，避免每轮遍历历史运行。单图千步全部活跃时，原查询找到首个匹配即可结束，新查询需去重，实测中位增加 51.456 微秒。查询加速不能外推到模型推理、工具执行或完整工作流。
 
-The partial index avoids rescanning completed runs. For a single wide active graph the correlated lookup stops at the first hit, while the indexed query deduplicates all active steps. Its median increased by 51.456 µs. These results exclude inference, tools and end-to-end execution.
+## 清理和规模
+
+[编译器](../../../src/workflow/compile.rs)把逐条写入团队任务的逻辑限于历史数据测试。新启动统一交给[启动入口](../../../src/workflow/launch.rs)和[存储事务](../../../src/tasks/coordination/store/launch.rs)。移除了新启动的团队覆盖检查和失败后逐行取消。旧团队运行仍沿用成员权限、历史和控制入口。
+
+| 相同文件范围 | 基线 | `602ab56cd1` | 净增 |
+|---|---:|---:|---:|
+| Rust 生产行 | 73388 | 79136 | +5748 |
+| Rust 模块测试 | 56867 | 61858 | +4991 |
+| Panel TS/TSX，去除测试 | 3472 | 3502 | +30 |
+
+用 [source_line_census.py](../../../scripts/source_line_census.py) 比较变更文件，Panel 排除 `.test.*`。授权、恢复和后代归档增加了实现规模。未达到减半目标。
+
+## 验证范围
+
+| 检查 | 结果 | 边界 |
+|---|---|---|
+| [协调存储探针](../../../qa/team_coordination/store_probe/) | 155 通过 | 真实 SQLite 和存储实现，隔离外部服务 |
+| 协议、子代理提供器、TUI | 472 + 1 + 688 通过，2 项忽略 | Rust 库测试，IPC 契约包未定义独立单测 |
+| Panel | 797 + 27 + 57 通过 | NSH 全量界面、Rust 库、Web 宿主和类型检查 |
+| 文档 | 648 项失败，24 项提示 | 两个干净索引的输出 SHA-256 都是 `d1830ba9a4a408c39113adca817812e78c0ff2a5c3805f265ed9d15c9d31b903` |
+
+[Panel 测试](../../../interfaces/panel/App.test.tsx)在 1280×800 选中命令后缩至 390×600。模拟刷新澄清与审批失败时，旧布局输入框宽 49、底部在 646，发送按钮不可见。改用上下排列并限制设置区高度，输入框宽 288、底部在 534，发送按钮底部在 572。发送内容和重试回执均经验证。
+
+文档校正包括 [互转限制](../../reference/WORKFLOW_INTEROP.md)和[启动、校验与旧运行](../../reference/WORKFLOW_TEMPLATES.md)。无损往返依赖内嵌清单。步骤输出在结算前校验，旧说明遗漏了这一步。
+
+## 真实双通道
+
+[双通道驱动](../../../qa/workflow_dual.py)使用两个独立构建。基线 `02cd0daac0` 与候选 `e5cfa04483` 各从临时 HOME 启动真实 Linux Core。桌面通过 IPC 启动和开启网络，回环 WebSocket 用配对票据连接同一个 Core。模型使用本地 Anthropic 协议脚本，结论覆盖工具和授权链路，不衡量真实模型的意图识别准确率。
+
+| 场景 | 基线 | 候选 |
+|---|---|---|
+| 无团队启动 | 缺少团队 | 命令与明确提示词均完成 |
+| 工具直调、否定和普通并行 | 三次缺团队 | 三次未授权，零任务 |
+| 执行归属 | 已有团队模板完成 | 三次完成，各两条主会话记忆 |
+| 消息重放和并发取消 | 未测 | 只创建一张图，只有一方取消成功 |
+| 活跃时撤权或进程中断 | 未测 | 撤权取消，中断重启后停在未知，仅一次尝试 |
+| 事件隔离 | 5 条接收事件 | 25 条接收事件，零漏报和误投 |
+| 关闭网络 | IPC 可用 | IPC 可用 |
+| 并行汇合 | 未测 | 两路相差 1.60 ms，到齐才返回，汇合消费两份结果，共六条记忆 |
+| 人工审核 | 未测 | 代理审批被拒，发起用户指定运行和任务后完成 |
+
+基线 10 项、候选 22 项均符合各自预期。候选还校验同一用户的注册成员回复和记忆记录。成员配置和身份目录同时存在时，记忆库 `sessions` 行指向 `agent:qa-reviewer:team_chat:<team>`，且其他会话的对话文件没有该标记。只写模型配置会让成员出现在名单中，但执行器会报 `unknown agent id`。测试按已注册成员准备身份目录，没有放松运行时校验。
+
+双通道实测暴露了两处连线错误。快捷命令的历史记录和发送回执使用不同运行标识。工具异步派发丢失了当前调用者的受限引用。修复后按已接收轮次读取历史，父会话可以查看状态，越权查询和旧回执均被拒绝。
+
+## 真实单步执行
+
+[实测驱动](../../../qa/workflow_compare.py)的 `--execution` 从配对 WebSocket 发起请求开始计时，每 5 ms 读取协调库，直到唯一步骤结算。两版使用相同单节点图、`explore`、输入、脚本回复和关闭记忆的配置。旧版用已注册团队的 `tools.invoke`，新版用用户会话的 `chat.send` 快捷命令。建队、启动服务和配对在计时前完成。这是完成相同任务的两条产品路径，不能把耗时差全部归因于调度器。
+
+初测在 Core 测试编译期间交错运行，4 对预热后每轮 30 对，零结果不匹配。旧版与初版候选中位数为 500.46 / 1050.79 ms。子代理落入完成表后没有唤醒调度器，下次最长要等一秒巡检。`96193aa567` 在结果可查后通知原存储。第二轮中位数 506.81 / 86.18 ms，p95 为 528.80 / 124.12 ms。保留一秒巡检以恢复异常中断。
