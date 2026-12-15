@@ -1,3 +1,6 @@
+mod authentication;
+
+use authentication::Authentication;
 use std::sync::Mutex;
 
 use core_foundation::base::{CFTypeRef, TCFType};
@@ -26,46 +29,50 @@ impl Key {
     ) -> Result<Self, IdentityError> {
         let _guard = KEYCHAIN.lock().map_err(|_| INVALID)?;
         let tag = super::fingerprint("macos-enrollment-key", &[&account]);
-        let private = match lookup(&tag, true)? {
+        let private = match lookup(&tag, None)? {
             Some(private) => private,
             None if !allow_creation => return Err(INVALID),
-            None => create(&tag).or_else(|_| lookup(&tag, true)?.ok_or(INVALID))?,
+            None => create(&tag).or_else(|_| lookup(&tag, None)?.ok_or(INVALID))?,
         };
         let public = public_key(&private)?;
         Ok(Self { tag, public })
     }
 
     pub(in crate::shell_auth::identity) fn public_key(&self) -> Result<[u8; 65], IdentityError> {
-        self.current(true)?;
+        self.current(None)?;
         Ok(self.public)
     }
 
     pub(in crate::shell_auth::identity) fn sign(
         &self,
         message: &[u8],
+        deadline: std::time::Instant,
+        current: impl Fn() -> bool + Sync,
     ) -> Result<Vec<u8>, IdentityError> {
-        let private = self.current(false)?;
-        let message = CFData::from_buffer(message);
-        let signature = Owned::get(
-            unsafe {
-                SecKeyCreateSignature(
-                    private.0,
-                    kSecKeyAlgorithmECDSASignatureMessageX962SHA256,
-                    message.as_CFTypeRef(),
-                    std::ptr::null_mut(),
-                )
-            },
-            INVALID,
-        )?;
-        self.current(true)?;
-        data(signature.0)
-            .filter(|bytes| (8..=72).contains(&bytes.len()))
-            .ok_or(INVALID)
+        Authentication::run(deadline, current, |context| {
+            let private = self.current(Some(context))?;
+            let message = CFData::from_buffer(message);
+            let signature = Owned::get(
+                unsafe {
+                    SecKeyCreateSignature(
+                        private.0,
+                        kSecKeyAlgorithmECDSASignatureMessageX962SHA256,
+                        message.as_CFTypeRef(),
+                        std::ptr::null_mut(),
+                    )
+                },
+                INVALID,
+            )?;
+            self.current(None)?;
+            data(signature.0)
+                .filter(|bytes| (8..=72).contains(&bytes.len()))
+                .ok_or(INVALID)
+        })
     }
 
     pub(in crate::shell_auth::identity) fn invalidate(self) -> Result<(), IdentityError> {
         let _guard = KEYCHAIN.lock().map_err(|_| INVALID)?;
-        let private = self.current(true)?;
+        let private = self.current(None)?;
         let query = dictionary(
             &[
                 (unsafe { kSecValueRef }, private.0),
@@ -79,14 +86,14 @@ impl Key {
             ],
             INVALID,
         )?;
-        if unsafe { SecItemDelete(query.0) } != 0 || lookup(&self.tag, true)?.is_some() {
+        if unsafe { SecItemDelete(query.0) } != 0 || lookup(&self.tag, None)?.is_some() {
             return Err(INVALID);
         }
         Ok(())
     }
 
-    fn current(&self, suppress_ui: bool) -> Result<Owned, IdentityError> {
-        let private = lookup(&self.tag, suppress_ui)?.ok_or(INVALID)?;
+    fn current(&self, context: Option<&Authentication>) -> Result<Owned, IdentityError> {
+        let private = lookup(&self.tag, context)?.ok_or(INVALID)?;
         if public_key(&private)? != self.public {
             return Err(INVALID);
         }
@@ -94,7 +101,10 @@ impl Key {
     }
 }
 
-fn lookup(tag: &[u8; 32], suppress_ui: bool) -> Result<Option<Owned>, IdentityError> {
+fn lookup(
+    tag: &[u8; 32],
+    context: Option<&Authentication>,
+) -> Result<Option<Owned>, IdentityError> {
     let tag = CFData::from_buffer(tag);
     let query = unsafe {
         let mut fields = vec![
@@ -105,7 +115,9 @@ fn lookup(tag: &[u8; 32], suppress_ui: bool) -> Result<Option<Owned>, IdentityEr
             (kSecUseDataProtectionKeychain, kCFBooleanTrue.cast()),
             (kSecReturnRef, kCFBooleanTrue.cast()),
         ];
-        if suppress_ui {
+        if let Some(context) = context {
+            fields.push((kSecUseAuthenticationContext, context.as_ptr()));
+        } else {
             fields.push((kSecUseAuthenticationUI, kSecUseAuthenticationUIFail));
         }
         dictionary(&fields, INVALID)?
@@ -231,6 +243,7 @@ unsafe extern "C" {
     static kSecKeyAlgorithmECDSASignatureMessageX962SHA256: CFTypeRef;
     static kSecPrivateKeyAttrs: CFTypeRef;
     static kSecReturnRef: CFTypeRef;
+    static kSecUseAuthenticationContext: CFTypeRef;
     static kSecUseAuthenticationUI: CFTypeRef;
     static kSecUseAuthenticationUIFail: CFTypeRef;
     static kSecUseDataProtectionKeychain: CFTypeRef;
