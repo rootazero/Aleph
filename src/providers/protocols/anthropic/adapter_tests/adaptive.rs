@@ -386,6 +386,64 @@ fn build_request_omits_thinking_on_legacy_model_when_off() {
 }
 
 #[test]
+fn thinking_wire_matrix_claude_request_guards() {
+    use crate::agents::thinking::ThinkLevel;
+    use crate::providers::message::UnifiedMessage;
+    let msgs = [UnifiedMessage::user("Hi")];
+    let payload = RequestPayload::new(&msgs).with_think_level(Some(ThinkLevel::Medium));
+    for model in [
+        "claude-unknown-9",
+        "claude-opus-4-7-fake",
+        "claude-3-7-sonnet",
+    ] {
+        let mut config = ProviderConfig::test_config(model);
+        if model == "claude-3-7-sonnet" {
+            config.base_url = Some("https://gateway.invalid".into());
+            config.model_defs.push(
+                serde_json::from_value(
+                    serde_json::json!({"id":model,"thinking_level_map":{"medium":"invalid"}}),
+                )
+                .unwrap(),
+            );
+        }
+        let body = build_body(&payload, &config);
+        assert!(body.get("thinking").is_none(), "{model}");
+        assert!(body.get("output_config").is_none(), "{model}");
+    }
+    let body = build_body(
+        &payload,
+        &ProviderConfig::test_config("claude-sonnet-4-6-20251110"),
+    );
+    assert_eq!(body["output_config"]["effort"], "medium");
+}
+
+#[test]
+fn thinking_wire_matrix_claude_off_request() {
+    use crate::agents::thinking::ThinkLevel;
+    use crate::providers::message::UnifiedMessage;
+    let msgs = [UnifiedMessage::user("Hi")];
+    let payload = RequestPayload::new(&msgs).with_think_level(Some(ThinkLevel::Off));
+    for model in [
+        "claude-sonnet-5",
+        "claude-opus-5",
+        "claude-fable-5",
+        "claude-opus-5-5",
+        "claude-mythos-5-1",
+    ] {
+        let mut config = ProviderConfig::test_config(model);
+        config.effort = Some("max".into());
+        let body = build_body(&payload, &config);
+        if matches!(model, "claude-sonnet-5" | "claude-opus-5") {
+            assert_eq!(body["thinking"]["type"], "disabled", "{model}");
+            assert!(body.get("output_config").is_none());
+        } else {
+            assert_eq!(body["thinking"]["type"], "adaptive", "{model}");
+            assert_eq!(body["output_config"]["effort"], "low");
+        }
+    }
+}
+
+#[test]
 fn thinking_wire_matrix_anthropic() {
     use crate::agents::thinking::ThinkLevel;
     use crate::providers::message::UnifiedMessage;

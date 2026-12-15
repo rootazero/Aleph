@@ -110,24 +110,14 @@ impl ThinkingProfile {
                 );
             }
             "anthropic" => {
-                if (!id.starts_with("claude-") || AnthropicProtocol::claude_version(&id).is_none())
-                    && reasoning != Some(true)
-                    && map.is_none()
-                {
-                    return profile;
-                }
                 let policy = build_anthropic_policy(base_url);
-                if !policy.capabilities.supports_output_config_effort
-                    && reasoning != Some(true)
-                    && map.is_none()
-                {
-                    return profile;
-                }
+                let native =
+                    policy.capabilities.supports_output_config_effort || reasoning == Some(true);
                 if AnthropicProtocol::supports_adaptive_thinking(&id) {
                     if !policy.capabilities.supports_output_config_effort {
                         return profile;
                     }
-                    if !AnthropicProtocol::omits_disabled_thinking(&id) {
+                    if !AnthropicProtocol::requires_thinking(&id) {
                         profile.entries.push((Off, ThinkingWire::ClaudeDisabled));
                     }
                     let efforts: &[&str] = if AnthropicProtocol::supports_xhigh_effort(&id) {
@@ -139,44 +129,52 @@ impl ThinkingProfile {
                     };
                     profile.efforts(efforts, map, true, ThinkingWire::ClaudeAdaptive);
                 } else if AnthropicProtocol::supports_extended_thinking(&id) {
-                    profile.entries.push((Off, ThinkingWire::Omit));
-                    profile.budgets(map, u32::MAX, ThinkingWire::ClaudeBudget);
+                    let defaults = native && (id.starts_with("claude-") || reasoning == Some(true));
+                    if defaults {
+                        profile.entries.push((Off, ThinkingWire::Omit));
+                    }
+                    profile.budgets(map, defaults, u32::MAX, ThinkingWire::ClaudeBudget);
                 }
             }
-            "gemini"
-                if reasoning != Some(true)
-                    && map.is_none()
-                    && base_url.filter(|url| !url.is_empty()).is_some_and(|url| {
-                        !matches!(
+            "gemini" => {
+                let defaults = reasoning == Some(true)
+                    || base_url.filter(|url| !url.is_empty()).is_none_or(|url| {
+                        matches!(
                             super::endpoint::extract_host(url).as_deref(),
                             Some("generativelanguage.googleapis.com" | "aiplatform.googleapis.com")
                         )
-                    }) => {}
-            "gemini" if id.starts_with("gemini-2.5-pro") => {
-                profile.minimum = 128;
-                profile.forced_floor = Some(128);
-                profile.budgets(map, 32768, ThinkingWire::GeminiBudget);
-            }
-            "gemini" if id.starts_with("gemini-2.5-flash") => {
-                profile.minimum = if id.starts_with("gemini-2.5-flash-lite") {
-                    512
-                } else {
-                    1
-                };
-                profile.entries.push((Off, ThinkingWire::GeminiBudget(0)));
-                profile.budgets(map, 24576, ThinkingWire::GeminiBudget);
-            }
-            "gemini" if id.starts_with("gemini-3") => {
-                let levels: &[&str] = if id.starts_with("gemini-3-pro") {
-                    &["LOW", "HIGH"]
-                } else if id.contains("-pro") {
-                    &["LOW", "MEDIUM", "HIGH"]
-                } else if id.contains("-flash") {
-                    &["MINIMAL", "LOW", "MEDIUM", "HIGH"]
-                } else {
-                    &[]
-                };
-                profile.efforts(levels, map, true, ThinkingWire::GeminiLevel);
+                    });
+                let model = gemini_thinking_model(&id);
+                match model {
+                    "gemini-2.5-pro" => {
+                        profile.minimum = 128;
+                        if defaults {
+                            profile.forced_floor = Some(128);
+                        }
+                        profile.budgets(map, defaults, 32768, ThinkingWire::GeminiBudget);
+                    }
+                    "gemini-2.5-flash" | "gemini-2.5-flash-lite" => {
+                        profile.minimum = if model.ends_with("-lite") { 512 } else { 1 };
+                        if defaults {
+                            profile.entries.push((Off, ThinkingWire::GeminiBudget(0)));
+                        }
+                        profile.budgets(map, defaults, 24576, ThinkingWire::GeminiBudget);
+                    }
+                    _ => {
+                        let levels: &[&str] = match model {
+                            "gemini-3-pro" => &["LOW", "HIGH"],
+                            "gemini-3.1-pro" => &["LOW", "MEDIUM", "HIGH"],
+                            "gemini-3-flash"
+                            | "gemini-3.1-flash-lite"
+                            | "gemini-3.5-flash"
+                            | "gemini-3.5-flash-lite"
+                            | "gemini-3.6-flash"
+                            | "gemini-3.7-flash" => &["MINIMAL", "LOW", "MEDIUM", "HIGH"],
+                            _ => return profile,
+                        };
+                        profile.efforts(levels, map, defaults, ThinkingWire::GeminiLevel);
+                    }
+                }
             }
             _ => {}
         }
@@ -210,6 +208,7 @@ impl ThinkingProfile {
     fn budgets(
         &mut self,
         map: Option<&ThinkingLevelMap>,
+        defaults: bool,
         maximum: u32,
         wire: fn(u32) -> ThinkingWire,
     ) {
@@ -217,7 +216,8 @@ impl ThinkingProfile {
             let declared = mapped(map, level)
                 .and_then(|v| v.parse::<u32>().ok())
                 .filter(|v| *v >= self.minimum);
-            if let Some(budget) = declared.or_else(|| native_budget(level)) {
+            // An explicit map grants only valid entries on an unverified host.
+            if let Some(budget) = declared.or_else(|| native_budget(level).filter(|_| defaults)) {
                 self.entries.push((level, wire(budget.min(maximum))));
             }
         }
@@ -351,6 +351,17 @@ fn native_budget(level: ThinkLevel) -> Option<u32> {
         Medium => Some(8192),
         High => Some(16384),
         _ => None,
+    }
+}
+
+// Canonicalization already strips vendor prefixes and YYYYMMDD snapshots.
+fn gemini_thinking_model(id: &str) -> &str {
+    match id.split_once("-preview") {
+        Some((
+            model,
+            "" | "-04-17" | "-05-06" | "-05-20" | "-06-05" | "-06-17" | "-09-2025" | "-11-2025",
+        )) => model,
+        _ => id,
     }
 }
 
