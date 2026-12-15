@@ -645,6 +645,10 @@ async def capture_policy(server, evidence, *, gateway_only=False):
                     evidence.setdefault("unbound_refusals", {})[origin] = refused
                     changes = await check_live_ingress(*clients[origin], origin)
                     evidence.setdefault("live_changes", {})[origin] = changes
+                    approvals = evidence.setdefault("approval_checks", {}).setdefault(origin, [])
+                    for reason in (None, "restored"):
+                        approvals.append(await shell_policy_turn(
+                            *clients[origin], origin, "ask", reason, approve_fixture=True))
 
             async def check_desktop():
                 listeners.append(await asyncio.to_thread(desktop_network_listeners, child.pid))

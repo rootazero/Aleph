@@ -597,6 +597,51 @@ class ModelFixtureTests(unittest.IsolatedAsyncioTestCase):
                         process.kill()
                         await process.wait()
 
+    async def test_pending_approval_must_not_survive_restoration(self):
+        from gateway_shell_interaction import GitDialogueModel
+        from nsh_panel_gateway import shell_policy_turn
+        model = GitDialogueModel()
+        state = {'desktop_ipc': 'allow', 'gateway_panel': 'deny'}
+        events = []
+        command_prefix = 'bash: '
+
+        async def call(method, params):
+            if method == 'chat.send':
+                model.sent = True
+                return {'session_key': 's', 'run_id': 'r'}
+            if method == 'exec.approvals.pending':
+                return {'pending': [{'record': {
+                    'command': command_prefix + model.arguments['cmd'], 'session_key': 's', 'id': 'a',
+                    'allowed_decisions': ['allow-once', 'deny'],
+                }}]}
+            if method == 'exec.approval.resolve':
+                events.append(params['decision'])
+                model.future.set_result({'is_error': True, 'content': 'permission denied for tool bash'})
+                return {'ok': True}
+            if method == 'chat.history':
+                return {'active_run': False, 'messages': [{'role': 'assistant', 'run_id': 'r'}]}
+            if method == 'config.update_tool_permissions':
+                rule = params['panel_ingress']['desktop_ipc']['overrides']['bash']
+                events.append(rule)
+                state['desktop_ipc'] = rule
+            else:
+                self.assertEqual(method, 'config.get_tool_permissions')
+            return {'panel_ingress': {name: {kind: {'overrides': {'bash': rule}}
+                                             for kind in ('configured', 'effective')}
+                                      for name, rule in state.items()}}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            row = await shell_policy_turn(call, model, Path(tmp), 'desktop_ipc', 'ask', 'restored',
+                                          approve_fixture=True)
+            self.assertEqual(events, ['deny', 'allow', 'allow-once'])
+            self.assertEqual((row['prompts'], row['effects']), (1, 0))
+            command_prefix = 'different: '
+            events.clear()
+            with self.assertRaisesRegex(RuntimeError, 'unexpected_approval'):
+                await shell_policy_turn(call, model, Path(tmp), 'desktop_ipc', 'ask', 'restored',
+                                        approve_fixture=True)
+            self.assertEqual(events, [])
+
     async def test_policy_turn_counts_a_declined_prompt_and_independent_effects(self):
         from gateway_shell_interaction import GitDialogueModel
         from nsh_panel_gateway import shell_policy_turn
