@@ -50,6 +50,11 @@ impl SqliteCoordTaskStore {
     }
 
     pub(crate) async fn workflow_runs_due(&self) -> Result<Vec<WorkflowRun>> {
+        // Cover paused-only runs on startup and subsequent scans. Allow the
+        // bounded channel attempt time to finish before reclaiming its claim.
+        let cutoff = super::helpers::now_epoch()
+            .saturating_sub(crate::workflow::clarify::DELIVERY_TIMEOUT_SECS * 2);
+        super::clarify::recover_interrupted(self, cutoff).await?;
         let mut conn = self.conn.lock().await;
         let tx = conn.transaction().map_err(db_err)?;
         let mut runs = tx

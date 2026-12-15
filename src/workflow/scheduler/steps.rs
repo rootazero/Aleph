@@ -398,6 +398,7 @@ impl WorkflowScheduler {
         step: &WorkflowStepDef,
         prompt: String,
     ) -> Result<()> {
+        use crate::workflow::clarify::{self, Delivery};
         let route = ClarifyTaskMeta::from_metadata(&task.metadata).filter(|meta| {
             !meta.channel_id.is_empty()
                 && !meta.conversation_id.is_empty()
@@ -427,23 +428,40 @@ impl WorkflowScheduler {
         else {
             return Ok(());
         };
+        if binding.authorize(self.sessions.as_ref()).await.is_none() {
+            self.store
+                .complete_claim(
+                    &claim,
+                    CoordTaskUpdate {
+                        status: Some(Status::Paused),
+                        result: Some("Workflow authority unavailable or withdrawn".into()),
+                        metadata: Some(TaskMetadataUpdate(json!({
+                            CLARIFY_DELIVERY_PENDING_KEY: null,
+                        }))),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            return Ok(());
+        }
         let message = OutboundMessage::text(meta.conversation_id.clone(), meta.rendered_prompt());
-        let update = match self
-            .channels
-            .send(&ChannelId::new(&meta.channel_id), message)
-            .await
+        let update = match clarify::send(
+            self.store.as_ref(),
+            &claim,
+            &self.channels,
+            &ChannelId::new(&meta.channel_id),
+            message,
+        )
+        .await?
         {
-            Ok(_) => CoordTaskUpdate {
+            Delivery::Stale => return Ok(()),
+            Delivery::Confirmed => CoordTaskUpdate {
                 metadata: Some(TaskMetadataUpdate(
                     json!({CLARIFY_DELIVERED_AT_KEY: now(), CLARIFY_DELIVERY_PENDING_KEY: null}),
                 )),
                 ..Default::default()
             },
-            Err(error) => CoordTaskUpdate {
-                status: Some(Status::Failed),
-                result: Some(format!("Clarification delivery failed: {error}")),
-                ..Default::default()
-            },
+            Delivery::Unconfirmed => clarify::unconfirmed(&claim),
         };
         self.store.complete_claim(&claim, update).await?;
         Ok(())
