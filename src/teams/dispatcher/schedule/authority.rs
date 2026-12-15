@@ -304,6 +304,10 @@ mod tests {
 
     fn task(team_id: Option<String>, metadata: serde_json::Value) -> CoordTask {
         CoordTask {
+            scope: team_id
+                .clone()
+                .map(|team| crate::tasks::coordination::TaskScope::Team { team })
+                .unwrap_or_default(),
             id: "task-1".into(),
             team_id,
             subject: "s".into(),

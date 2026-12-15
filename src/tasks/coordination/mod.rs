@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 pub mod acceptance;
 pub mod dag;
 pub mod retry;
+mod scope;
+pub use scope::TaskScope;
 pub mod store;
 pub use store::launch::{CompiledLaunch, MaterializedWorkflow};
 pub mod timeout;
@@ -228,6 +230,9 @@ impl std::fmt::Display for CoordTaskStatus {
 /// A unit of coordinated work.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CoordTask {
+    /// Decoded from immutable columns, never from metadata or agent identity.
+    #[serde(default)]
+    pub scope: TaskScope,
     pub id: CoordTaskId,
     pub team_id: Option<String>,
     pub subject: String,
@@ -847,6 +852,28 @@ pub trait CoordTaskStore: Send + Sync {
 
     async fn create_task(&self, task: NewCoordTask) -> crate::error::Result<CoordTask>;
 
+    async fn create_scoped(
+        &self,
+        scope: &TaskScope,
+        input: NewCoordTask,
+    ) -> crate::error::Result<CoordTask>;
+
+    /// Exact scope, including the step for a workflow.
+    async fn list_scoped(
+        &self,
+        scope: &TaskScope,
+        filter: CoordTaskFilter,
+    ) -> crate::error::Result<Vec<CoordTask>>;
+    async fn list_workflow_tasks(
+        &self,
+        root: &str,
+        run: &str,
+    ) -> crate::error::Result<Vec<CoordTask>>;
+    async fn list_team_tasks(
+        &self,
+        filter: CoordTaskFilter,
+    ) -> crate::error::Result<Vec<CoordTask>>;
+
     /// Atomically create one ordered run or return its current canonical rows
     /// in chain order on an exact replay. A changed request for the same run
     /// ID fails, even if the existing tasks have since been edited or deleted.
@@ -931,8 +958,9 @@ pub trait CoordTaskStore: Send + Sync {
     ) -> crate::error::Result<CoordTaskStatus>;
 
     /// Claim a selected task only while its dispatch inputs still match the stored task.
-    async fn claim_scheduled_task(
+    async fn claim_scoped(
         &self,
+        scope: &TaskScope,
         selected: &CoordTask,
         claim: ScheduledClaim,
     ) -> crate::error::Result<Option<ClaimedTask>>;

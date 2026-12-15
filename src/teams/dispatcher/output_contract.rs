@@ -178,6 +178,9 @@ mod tests {
             metadata[WORKFLOW_SCHEMA_KEY] = s;
         }
         CoordTask {
+            scope: crate::tasks::coordination::TaskScope::Team {
+                team: "team-1".into(),
+            },
             id: "t1".into(),
             team_id: Some("team-1".into()),
             subject: "wf:gather".into(),

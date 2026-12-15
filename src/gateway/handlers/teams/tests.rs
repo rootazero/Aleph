@@ -65,6 +65,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scope_team_gate_denies_private_step_and_session_even_to_operator() {
+        use crate::tasks::coordination::{NewCoordTask, Priority, TaskScope};
+        let tasks = coord_store().await;
+        let teams = team_store_with(&["T"]).await;
+        for scope in [
+            TaskScope::Session {
+                root: "root".into(),
+            },
+            TaskScope::Workflow {
+                root: "root".into(),
+                run: "run".into(),
+                step: "step".into(),
+            },
+        ] {
+            let task = tasks
+                .create_scoped(
+                    &scope,
+                    NewCoordTask {
+                        team_id: None,
+                        subject: "private".into(),
+                        description: String::new(),
+                        owner: None,
+                        priority: Priority::Normal,
+                        blocked_by: vec![],
+                        metadata: json!({"team_id":"T"}),
+                    },
+                )
+                .await
+                .unwrap();
+            let denial = super::super::visibility::gate_task(None, &teams, &tasks, &task.id)
+                .await
+                .unwrap_err();
+            assert_eq!(denial.error.unwrap().code, RESOURCE_NOT_FOUND);
+        }
+    }
+
+    #[tokio::test]
     async fn update_task_does_not_claim_dispatcher_managed_work() {
         let tasks = coord_store().await;
         let teams = team_store_with(&["T"]).await;
@@ -187,7 +224,7 @@ mod tests {
             .await
             .unwrap();
         let claim = tasks
-            .claim_scheduled_task(&task, ScheduledClaim::Run)
+            .claim_scoped(&task.scope, &task, ScheduledClaim::Run)
             .await
             .unwrap()
             .unwrap();

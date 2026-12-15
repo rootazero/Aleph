@@ -195,7 +195,7 @@ mod tests {
         let store = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
         store.migrate().await.unwrap();
         store.migrate().await.unwrap();
-        let parent = create(&store, "parent-team", vec![]).await;
+        let parent = create(&store, "child-team", vec![]).await;
         let child = create(&store, "child-team", vec![parent.id.clone()]).await;
         let TaskObservation::Snapshot { cut, tasks, .. } = store
             .read_task_observation("child-team", None)
@@ -204,8 +204,8 @@ mod tests {
         else {
             panic!("expected an initial task board");
         };
-        assert_eq!(tasks.len(), 1);
-        assert_eq!(tasks[0].status, CoordTaskStatus::Blocked);
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[1].status, CoordTaskStatus::Blocked);
 
         create(&store, "separate-team", vec![]).await;
         assert!(matches!(
@@ -255,11 +255,17 @@ mod tests {
         else {
             panic!("expected a new snapshot when a dependency changes");
         };
-        assert_eq!(changed_task_ids, [child.id.clone()]);
-        assert_eq!(tasks[0].status, CoordTaskStatus::Pending);
+        assert!(changed_task_ids.contains(&child.id));
+        assert!(changed_task_ids.contains(&parent.id));
+        assert_eq!(tasks[1].status, CoordTaskStatus::Pending);
         assert!(next.revision > cut.revision);
 
-        store.delete_team_tasks("parent-team").await.unwrap();
+        store
+            .conn
+            .lock()
+            .await
+            .execute("DELETE FROM coord_tasks WHERE id = ?1", [&parent.id])
+            .unwrap();
         let TaskObservation::Snapshot {
             cut: newest,
             tasks,
@@ -272,7 +278,8 @@ mod tests {
         else {
             panic!("expected a new snapshot when a dependency is deleted");
         };
-        assert_eq!(changed_task_ids, [child.id.clone()]);
+        assert!(changed_task_ids.contains(&child.id));
+        assert!(changed_task_ids.contains(&parent.id));
         assert!(tasks[0].dependencies.is_empty());
         {
             let handle = store.connection_handle();

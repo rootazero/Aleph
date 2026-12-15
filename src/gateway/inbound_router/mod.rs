@@ -1786,7 +1786,7 @@ impl InboundMessageRouter {
             return false;
         }
         let paused = match store
-            .list_tasks(CoordTaskFilter {
+            .list_team_tasks(CoordTaskFilter {
                 status: Some(CoordTaskStatus::Paused),
                 ..Default::default()
             })

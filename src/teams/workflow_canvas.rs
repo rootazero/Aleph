@@ -354,6 +354,9 @@ mod tests {
 
     fn mk_task(id: &str, deps: Vec<&str>, status: CoordTaskStatus) -> CoordTask {
         CoordTask {
+            scope: crate::tasks::coordination::TaskScope::Team {
+                team: "team-1".into(),
+            },
             id: id.to_string(),
             team_id: Some("team-1".to_string()),
             subject: format!("Task {id}"),

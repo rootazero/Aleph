@@ -99,14 +99,11 @@ impl AlephTool for TaskUpdateTool {
         // invalid" apart from "that task is not yours", or the error itself
         // becomes the oracle. Same ordering `sessions.patch` uses on the RPC
         // face and for the same reason.
-        let owning_team = self
-            .store
-            .get_task(&args.task_id)
-            .await?
-            .and_then(|t| t.team_id);
-        if !crate::teams::task_team_reachable(self.team_store.as_ref(), owning_team.as_deref())
-            .await
-        {
+        let reachable = match self.store.get_task(&args.task_id).await? {
+            Some(task) => super::reachable(self.team_store.as_ref(), &task).await,
+            None => false,
+        };
+        if !reachable {
             return Err(crate::error::AlephError::other(format!(
                 "no coord_task with id '{}'",
                 args.task_id

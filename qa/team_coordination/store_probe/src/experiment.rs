@@ -20,7 +20,7 @@ type Claim = ClaimedTask;
 async fn seed(store: &SqliteCoordTaskStore) -> CoordTask {
     store
         .create_task(NewCoordTask {
-            team_id: None,
+            team_id: Some("probe".into()),
             subject: "Coordination".into(),
             description: String::new(),
             owner: Some("worker".into()),
@@ -54,7 +54,7 @@ fn transition(status: Status) -> CoordTaskUpdate {
 
 async fn claim(store: &SqliteCoordTaskStore, task: &CoordTask) -> (Claim, String) {
     let claim = store
-        .claim_scheduled_task(task, ScheduledClaim::Run)
+        .claim_scoped(&task.scope, task, ScheduledClaim::Run)
         .await
         .unwrap()
         .unwrap();

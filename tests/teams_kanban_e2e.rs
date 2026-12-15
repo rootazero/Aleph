@@ -215,13 +215,13 @@ async fn scheduled_claim_creates_an_attempt_in_run_history() {
         .await
         .unwrap();
     assert!(store
-        .claim_scheduled_task(&task, ScheduledClaim::Run)
+        .claim_scoped(&task.scope, &task, ScheduledClaim::Run)
         .await
         .unwrap()
         .is_none());
     assert!(store.list_task_runs(&task.id).await.unwrap().is_empty());
     let claimed = store
-        .claim_scheduled_task(&reassigned, ScheduledClaim::Run)
+        .claim_scoped(&reassigned.scope, &reassigned, ScheduledClaim::Run)
         .await
         .unwrap()
         .unwrap();

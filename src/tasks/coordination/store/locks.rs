@@ -113,7 +113,7 @@ pub(super) async fn release_stale_locks(
     // which is a schema change — see the follow-up note in the report.
     let newest_lock: Option<i64> = conn
         .query_row(
-            "SELECT MAX(locked_at) FROM coord_tasks WHERE locked_by IS NOT NULL",
+            "SELECT MAX(locked_at) FROM coord_tasks WHERE locked_by IS NOT NULL AND team_id IS NOT NULL AND trim(team_id) <> ''",
             [],
             |row| row.get(0),
         )
@@ -134,7 +134,7 @@ pub(super) async fn release_stale_locks(
     let affected = conn
         .execute(
             "UPDATE coord_tasks SET locked_by = NULL, locked_at = NULL \
-             WHERE locked_by IS NOT NULL AND locked_at < ?1",
+             WHERE locked_by IS NOT NULL AND team_id IS NOT NULL AND trim(team_id) <> '' AND locked_at < ?1",
             params![cutoff],
         )
         .map_err(db_err)?;

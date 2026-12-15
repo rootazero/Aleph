@@ -113,7 +113,7 @@ impl TeamDispatcher {
         }
         let pending = match self
             .coord_store
-            .list_tasks(CoordTaskFilter {
+            .list_team_tasks(CoordTaskFilter {
                 status: Some(CoordTaskStatus::Pending),
                 ..Default::default()
             })
@@ -205,7 +205,7 @@ impl TeamDispatcher {
 
             let task = match self
                 .coord_store
-                .claim_scheduled_task(&task, ScheduledClaim::Run)
+                .claim_scoped(&task.scope, &task, ScheduledClaim::Run)
                 .await
             {
                 Ok(Some(claimed)) => claimed,

@@ -72,6 +72,17 @@ pub mod session_turn;
 mod set_protocol;
 pub mod snapshot;
 mod status;
+/// Team tools must not adopt a session or workflow by bare task ID.
+async fn team_task_reachable(
+    teams: Option<&crate::sync_primitives::Arc<dyn crate::teams::TeamStore>>,
+    task: &crate::tasks::coordination::CoordTask,
+) -> bool {
+    let crate::tasks::coordination::TaskScope::Team { team } = &task.scope else {
+        return false;
+    };
+    crate::teams::task_team_reachable(teams, Some(team)).await
+}
+
 pub mod task_comment;
 pub mod task_control;
 pub mod task_exit_journal;

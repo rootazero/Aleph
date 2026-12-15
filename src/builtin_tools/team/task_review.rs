@@ -231,8 +231,7 @@ impl AlephTool for TaskReviewTool {
         // both answers are still separable. Refusal reuses the not-found output
         // above verbatim: a task belonging to someone else and a task that does
         // not exist must read identically.
-        if !crate::teams::task_team_reachable(Some(&self.team_store), task.team_id.as_deref()).await
-        {
+        if !super::team_task_reachable(Some(&self.team_store), &task).await {
             return Ok(TaskReviewOutput {
                 task_id: args.task_id,
                 status: "not_found".into(),

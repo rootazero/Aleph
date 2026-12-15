@@ -11,6 +11,240 @@ async fn setup_store() -> SqliteCoordTaskStore {
     store
 }
 
+fn scoped_input() -> NewCoordTask {
+    NewCoordTask {
+        team_id: None,
+        subject: "private".into(),
+        description: String::new(),
+        owner: Some("same-role".into()),
+        priority: Priority::Normal,
+        blocked_by: vec![],
+        metadata: json!({"managed_by":"dispatcher", "workflow_run_id":"forged", "origin_session":"other"}),
+    }
+}
+
+fn step_scope(run: &str, step: &str) -> TaskScope {
+    TaskScope::Workflow {
+        root: "root".into(),
+        run: run.into(),
+        step: step.into(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scope_race() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("race.sqlite");
+    let first = Arc::new(SqliteCoordTaskStore::new(Connection::open(&db).unwrap()));
+    first.migrate().await.unwrap();
+    let second = Arc::new(SqliteCoordTaskStore::new(Connection::open(&db).unwrap()));
+    let scope = step_scope("run", "step");
+    let task = first.create_scoped(&scope, scoped_input()).await.unwrap();
+    let barrier = Arc::new(tokio::sync::Barrier::new(4));
+    let worker = |store: Arc<SqliteCoordTaskStore>, scope: TaskScope| {
+        let mut selected = task.clone();
+        selected.scope = scope.clone(); // A forged selection must not authorize its own claim.
+        let barrier = barrier.clone();
+        tokio::spawn(async move {
+            barrier.wait().await;
+            usize::from(
+                store
+                    .claim_scoped(&scope, &selected, ScheduledClaim::Run)
+                    .await
+                    .unwrap()
+                    .is_some(),
+            )
+        })
+    };
+    let team = worker(
+        first.clone(),
+        TaskScope::Team {
+            team: "team".into(),
+        },
+    );
+    let session = worker(
+        second.clone(),
+        TaskScope::Session {
+            root: "root".into(),
+        },
+    );
+    let one = worker(first.clone(), scope.clone());
+    let two = worker(second.clone(), scope.clone());
+    let team_claims = team.await.unwrap();
+    let workflow_claims = one.await.unwrap() + two.await.unwrap();
+    let session_claims = session.await.unwrap();
+    assert_eq!((team_claims, workflow_claims, session_claims), (0, 1, 0));
+    assert_eq!(first.abandon_orphaned_runs(&[]).await.unwrap(), 0);
+    let running = first.get_task(&task.id).await.unwrap().unwrap();
+    assert_eq!(running.scope, scope);
+    assert!(first
+        .list_team_tasks(Default::default())
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        first
+            .list_workflow_tasks("root", "run")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(second
+        .list_workflow_tasks("other", "run")
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn scope_migration_twice() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("old.sqlite");
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(r#"
+        CREATE TABLE coord_tasks (id TEXT PRIMARY KEY, team_id TEXT, subject TEXT, description TEXT DEFAULT '',
+            status TEXT DEFAULT 'pending', owner TEXT DEFAULT 'same-role', priority TEXT DEFAULT 'normal',
+            result TEXT, metadata TEXT DEFAULT '{"origin_session":"forged"}', created_at INTEGER DEFAULT 1,
+            started_at INTEGER, completed_at INTEGER);
+        CREATE TABLE coord_task_runs(id TEXT PRIMARY KEY, task_id TEXT NOT NULL, agent_id TEXT NOT NULL,
+            started_at INTEGER NOT NULL, ended_at INTEGER, status TEXT NOT NULL, summary TEXT, error TEXT);
+        INSERT INTO coord_task_runs(id,task_id,agent_id,started_at,status) VALUES ('attempt','team-step','same-role',1,'completed');
+        INSERT INTO coord_tasks(id,team_id,subject) VALUES ('original',NULL,'old'), ('team-step','team','old');
+    "#).unwrap();
+    drop(conn);
+    for _ in 0..2 {
+        let store = SqliteCoordTaskStore::new(Connection::open(&db).unwrap());
+        store.migrate().await.unwrap();
+        let old = store.get_task("original").await.unwrap().unwrap();
+        assert_eq!(old.id, "original");
+        assert_eq!(old.scope, TaskScope::Unattributed);
+        let unattributed_claims = usize::from(
+            store
+                .claim_scoped(&old.scope, &old, ScheduledClaim::Run)
+                .await
+                .unwrap()
+                .is_some(),
+        );
+        assert_eq!(unattributed_claims, 0);
+        let team = store.get_task("team-step").await.unwrap().unwrap();
+        assert_eq!(team.id, "team-step");
+        assert_eq!(
+            store.list_task_runs(&team.id).await.unwrap()[0].id,
+            "attempt"
+        );
+        assert_eq!(
+            team.scope,
+            TaskScope::Team {
+                team: "team".into()
+            }
+        );
+        let conn = store.conn.lock().await;
+        assert!(conn
+            .execute(
+                "UPDATE coord_tasks SET scope_root = 'new' WHERE id = 'original'",
+                []
+            )
+            .is_err());
+        assert!(conn
+            .execute(
+                "INSERT INTO coord_tasks (id, subject, scope_run) VALUES ('bad', 'x', 'run')",
+                []
+            )
+            .is_err());
+    }
+}
+
+#[tokio::test]
+async fn scope_visibility() {
+    let bus = Arc::new(crate::gateway::event_bus::GatewayEventBus::new());
+    let mut receiver = bus.subscribe();
+    let store = setup_store().await.with_event_bus(bus);
+    let scope = TaskScope::Session {
+        root: "root".into(),
+    };
+    let other = TaskScope::Session {
+        root: "other".into(),
+    };
+    let task = store.create_scoped(&scope, scoped_input()).await.unwrap();
+    let updated = store
+        .edit_task(
+            &task.id,
+            CoordTaskUpdate {
+                metadata: Some(TaskMetadataUpdate(
+                    json!({"team_id":"fake", "scope_root":"other"}),
+                )),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.scope, scope);
+    assert!(store
+        .claim_scoped(&scope, &updated, ScheduledClaim::Run)
+        .await
+        .unwrap()
+        .is_none());
+    let foreign_rows = store.list_scoped(&other, Default::default()).await.unwrap();
+    let foreign_events: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
+    assert!(foreign_rows.is_empty() && foreign_events.is_empty());
+    assert_eq!(
+        store
+            .list_scoped(&scope, Default::default())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let child = |id: String| NewCoordTask {
+        blocked_by: vec![id],
+        ..scoped_input()
+    };
+    assert!(store.create_scoped(&other, child(task.id)).await.is_err());
+    let parent = store
+        .create_scoped(&step_scope("one", "a"), scoped_input())
+        .await
+        .unwrap();
+    assert!(store
+        .create_scoped(&step_scope("two", "b"), child(parent.id.clone()))
+        .await
+        .is_err());
+    let dep = store
+        .create_scoped(&step_scope("one", "b"), child(parent.id.clone()))
+        .await
+        .unwrap();
+    assert_eq!(dep.status, CoordTaskStatus::Blocked);
+    assert!(store
+        .claim_scoped(&dep.scope, &dep, ScheduledClaim::Run)
+        .await
+        .unwrap()
+        .is_none());
+    let mut foreign = parent.clone();
+    foreign.scope = step_scope("two", "a");
+    let complete = || CoordTaskUpdate {
+        status: Some(CoordTaskStatus::Completed),
+        ..Default::default()
+    };
+    assert!(store
+        .update_task_if_current(&foreign, complete())
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        store.get_task(&dep.id).await.unwrap().unwrap().status,
+        CoordTaskStatus::Blocked
+    );
+    store
+        .update_task_if_current(&parent, complete())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store.get_task(&dep.id).await.unwrap().unwrap().status,
+        CoordTaskStatus::Pending
+    );
+}
+
 #[tokio::test]
 async fn execution_mode_is_validated_before_writes_and_patched_atomically() {
     let store = setup_store().await;
@@ -208,7 +442,7 @@ async fn stale_retry_cannot_release_a_successor_claim() {
     let store = setup_store().await;
     let task = store
         .create_task(NewCoordTask {
-            team_id: None,
+            team_id: Some("team".into()),
             subject: "Retry".into(),
             description: String::new(),
             owner: Some("worker".into()),
@@ -229,11 +463,14 @@ async fn stale_retry_cannot_release_a_successor_claim() {
         )
         .await
         .unwrap();
+    let mut foreign = failed.clone();
+    foreign.scope = step_scope("foreign", "step");
+    assert!(store.retry_task(&foreign).await.unwrap().is_none());
     let pending = store.retry_task(&failed).await.unwrap().unwrap();
     assert_eq!(pending.status, CoordTaskStatus::Pending);
     assert!(pending.locked_by.is_none());
     let successor = store
-        .claim_scheduled_task(&pending, ScheduledClaim::Run)
+        .claim_scoped(&pending.scope, &pending, ScheduledClaim::Run)
         .await
         .unwrap()
         .unwrap();
@@ -248,10 +485,16 @@ async fn expired_lock_preserves_the_current_attempt() {
     use crate::tasks::coordination::SettlementDisposition;
     let store = setup_store().await;
     let task = new_attempt_task(&store).await;
-    let claim = crud::claim_scheduled_task_at(&store, &task, ScheduledClaim::Run, now_epoch() - 60)
-        .await
-        .unwrap()
-        .unwrap();
+    let claim = crud::claim_scoped_at(
+        &store,
+        &task.scope,
+        &task,
+        ScheduledClaim::Run,
+        now_epoch() - 60,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert!(store.release_lock(&task.id, "worker").await.is_err());
     assert_eq!(store.release_stale_locks(30).await.unwrap(), 1);
     assert!(store.acquire_lock(&task.id, "successor").await.is_err());
@@ -313,7 +556,7 @@ async fn run_history_records_each_claim_outcome_and_summary() {
         (TaskRunStatus::Failed, "backend timeout", Some("agent-b")),
         (TaskRunStatus::Timeout, "slow tool", None),
     ] {
-        let claim = crud::claim_scheduled_task_at(&store, &task, ScheduledClaim::Run, now)
+        let claim = crud::claim_scoped_at(&store, &task.scope, &task, ScheduledClaim::Run, now)
             .await
             .unwrap()
             .unwrap();
@@ -333,7 +576,7 @@ async fn run_history_records_each_claim_outcome_and_summary() {
         );
         task = store.get_task(&task.id).await.unwrap().unwrap();
     }
-    let last = crud::claim_scheduled_task_at(&store, &task, ScheduledClaim::Run, now)
+    let last = crud::claim_scoped_at(&store, &task.scope, &task, ScheduledClaim::Run, now)
         .await
         .unwrap()
         .unwrap();
@@ -373,7 +616,7 @@ async fn successor_claim_survives_same_second_stale_settlement_and_cleanup() {
         SqliteCoordTaskStore::new(Connection::open(&db).unwrap()).with_event_bus(bus.clone());
     let task = new_attempt_task(&first).await;
     let now = now_epoch();
-    let old = crud::claim_scheduled_task_at(&first, &task, ScheduledClaim::Run, now)
+    let old = crud::claim_scoped_at(&first, &task.scope, &task, ScheduledClaim::Run, now)
         .await
         .unwrap()
         .unwrap();
@@ -388,10 +631,11 @@ async fn successor_claim_survives_same_second_stale_settlement_and_cleanup() {
         .await
         .unwrap()
         .unwrap();
-    let successor = crud::claim_scheduled_task_at(&second, &queued, ScheduledClaim::Run, now)
-        .await
-        .unwrap()
-        .unwrap();
+    let successor =
+        crud::claim_scoped_at(&second, &queued.scope, &queued, ScheduledClaim::Run, now)
+            .await
+            .unwrap()
+            .unwrap();
     assert_eq!(old.started_at, successor.started_at);
     assert_eq!(old.locked_at, successor.locked_at);
     assert_eq!(old.locked_by, successor.locked_by);
@@ -454,7 +698,7 @@ async fn review_cancel_interleaving_has_one_winner_and_cannot_stamp_successor() 
     let second = SqliteCoordTaskStore::new(Connection::open(&db).unwrap());
     let task = new_attempt_task(&first).await;
     let now = now_epoch();
-    let old = crud::claim_scheduled_task_at(&first, &task, ScheduledClaim::Run, now)
+    let old = crud::claim_scoped_at(&first, &task.scope, &task, ScheduledClaim::Run, now)
         .await
         .unwrap()
         .unwrap();
@@ -491,10 +735,11 @@ async fn review_cancel_interleaving_has_one_winner_and_cannot_stamp_successor() 
         CoordTaskStatus::Cancelled
     );
     let pending = second.retry_task(&cancelled).await.unwrap().unwrap();
-    let successor = crud::claim_scheduled_task_at(&second, &pending, ScheduledClaim::Run, now)
-        .await
-        .unwrap()
-        .unwrap();
+    let successor =
+        crud::claim_scoped_at(&second, &pending.scope, &pending, ScheduledClaim::Run, now)
+            .await
+            .unwrap()
+            .unwrap();
     second
         .settle_scheduled_run(
             &successor,
@@ -550,13 +795,13 @@ async fn reopened_store_reclaims_runs_and_keeps_clarification_out_of_run_history
     before.migrate().await.unwrap();
     let task = new_attempt_task(&before).await;
     let orphan = before
-        .claim_scheduled_task(&task, ScheduledClaim::Run)
+        .claim_scoped(&task.scope, &task, ScheduledClaim::Run)
         .await
         .unwrap()
         .unwrap();
     let question = new_attempt_task(&before).await;
     let clarification = before
-        .claim_scheduled_task(&question, ScheduledClaim::Clarification)
+        .claim_scoped(&question.scope, &question, ScheduledClaim::Clarification)
         .await
         .unwrap()
         .unwrap();
@@ -579,7 +824,7 @@ async fn reopened_store_reclaims_runs_and_keeps_clarification_out_of_run_history
         .unwrap()
         .unwrap();
     let next = after
-        .claim_scheduled_task(&pending, ScheduledClaim::Run)
+        .claim_scoped(&pending.scope, &pending, ScheduledClaim::Run)
         .await
         .unwrap()
         .unwrap();
@@ -608,7 +853,7 @@ async fn submitted_attempt_keeps_its_finished_run_reviewable() {
     let store = setup_store().await;
     let task = new_attempt_task(&store).await;
     let claim = store
-        .claim_scheduled_task(&task, ScheduledClaim::Run)
+        .claim_scoped(&task.scope, &task, ScheduledClaim::Run)
         .await
         .unwrap()
         .unwrap();
@@ -649,7 +894,7 @@ async fn an_explicit_submission_can_be_reviewed_before_the_member_exits() {
     let store = setup_store().await;
     let task = new_attempt_task(&store).await;
     let claim = store
-        .claim_scheduled_task(&task, ScheduledClaim::Run)
+        .claim_scoped(&task.scope, &task, ScheduledClaim::Run)
         .await
         .unwrap()
         .unwrap();
@@ -698,7 +943,7 @@ async fn normal_retry_can_settle_after_workflow_pause_intent() {
     let store = setup_store().await;
     let task = new_attempt_task(&store).await;
     let claim = store
-        .claim_scheduled_task(&task, ScheduledClaim::Run)
+        .claim_scoped(&task.scope, &task, ScheduledClaim::Run)
         .await
         .unwrap()
         .unwrap();
@@ -803,12 +1048,12 @@ async fn scheduling_and_manual_pause_respect_the_first_commit() {
                 CoordTaskStatus::Paused
             );
             assert!(store
-                .claim_scheduled_task(&selected, ScheduledClaim::Run)
+                .claim_scoped(&selected.scope, &selected, ScheduledClaim::Run)
                 .await
                 .unwrap()
                 .is_none());
             assert!(store
-                .claim_scheduled_task(&selected, ScheduledClaim::Clarification)
+                .claim_scoped(&selected.scope, &selected, ScheduledClaim::Clarification)
                 .await
                 .unwrap()
                 .is_none());
@@ -822,14 +1067,14 @@ async fn scheduling_and_manual_pause_respect_the_first_commit() {
             CoordTaskStatus::Paused
         } else {
             let claimed = store
-                .claim_scheduled_task(&selected, ScheduledClaim::Run)
+                .claim_scoped(&selected.scope, &selected, ScheduledClaim::Run)
                 .await
                 .unwrap()
                 .unwrap();
             assert!(claimed.started_at.is_some());
             assert_eq!(claimed.started_at, claimed.locked_at);
             assert!(store
-                .claim_scheduled_task(&selected, ScheduledClaim::Run)
+                .claim_scoped(&selected.scope, &selected, ScheduledClaim::Run)
                 .await
                 .unwrap()
                 .is_none());
@@ -865,7 +1110,7 @@ async fn clarification_claim_rechecks_selection_and_parks_before_delivery() {
     let store = setup_store().await;
     let selected = store
         .create_task(NewCoordTask {
-            team_id: None,
+            team_id: Some("team".into()),
             subject: "Ask for input".into(),
             description: String::new(),
             owner: Some(CLARIFY_OWNER.into()),
@@ -888,12 +1133,12 @@ async fn clarification_claim_rechecks_selection_and_parks_before_delivery() {
         .await
         .unwrap();
     assert!(store
-        .claim_scheduled_task(&selected, ScheduledClaim::Clarification)
+        .claim_scoped(&selected.scope, &selected, ScheduledClaim::Clarification)
         .await
         .unwrap()
         .is_none());
     let claimed = store
-        .claim_scheduled_task(&fresh, ScheduledClaim::Clarification)
+        .claim_scoped(&fresh.scope, &fresh, ScheduledClaim::Clarification)
         .await
         .unwrap()
         .unwrap();
@@ -906,7 +1151,7 @@ async fn clarification_claim_rechecks_selection_and_parks_before_delivery() {
         claimed.locked_at.unwrap()
     );
     assert!(store
-        .claim_scheduled_task(&fresh, ScheduledClaim::Clarification)
+        .claim_scoped(&fresh.scope, &fresh, ScheduledClaim::Clarification)
         .await
         .unwrap()
         .is_none());
@@ -1523,7 +1768,7 @@ async fn test_release_stale_locks() {
 
     let task = store
         .create_task(NewCoordTask {
-            team_id: None,
+            team_id: Some("team".into()),
             subject: "Stale lock".into(),
             description: "".into(),
             owner: None,

@@ -393,6 +393,9 @@ mod tests {
 
     fn task(id: &str, deps: &[&str]) -> CoordTask {
         CoordTask {
+            scope: crate::tasks::coordination::TaskScope::Team {
+                team: "team-1".into(),
+            },
             id: id.to_string(),
             team_id: Some("team-1".into()),
             subject: id.into(),

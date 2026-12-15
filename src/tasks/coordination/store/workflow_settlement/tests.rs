@@ -14,8 +14,8 @@ async fn settlement_sees_pending_step_beyond_general_list_cap() {
     let store = store().await;
     store.conn.lock().await.execute(
         "WITH RECURSIVE counter(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM counter WHERE n<10001)
-         INSERT INTO coord_tasks(id, subject, status, metadata, created_at)
-         SELECT 'step-'||n, 'Step', CASE WHEN n=10001 THEN 'pending' ELSE 'completed' END, ?1, n
+         INSERT INTO coord_tasks(id, team_id, subject, status, metadata, created_at)
+         SELECT 'step-'||n, 'legacy-team', 'Step', CASE WHEN n=10001 THEN 'pending' ELSE 'completed' END, ?1, n
          FROM counter",
         [STEP],
     ).unwrap();
@@ -45,8 +45,8 @@ async fn settlement_pages_complete_runs_in_stable_order() {
         let conn = store.conn.lock().await;
         for (id, run_id) in [("1", "z"), ("2", "b"), ("3", "a"), ("4", "a"), ("5", "c")] {
             conn.execute(
-                "INSERT INTO coord_tasks(id, subject, metadata, created_at)
-                 VALUES(?1, 'Step', json_object('workflow_run_id', ?2, 'managed_by', 'dispatcher'), 0)",
+                "INSERT INTO coord_tasks(id, team_id, subject, metadata, created_at)
+                 VALUES(?1, 'legacy-team', 'Step', json_object('workflow_run_id', ?2, 'managed_by', 'dispatcher'), 0)",
                 params![id, run_id],
             ).unwrap();
         }
@@ -106,7 +106,7 @@ async fn settlement_handles_legacy_rows_and_malformed_metadata() {
             ),
         ] {
             conn.execute(
-                "INSERT INTO coord_tasks(id, subject, metadata, created_at) VALUES(?1, 'Step', ?2, 0)",
+                "INSERT INTO coord_tasks(id, team_id, subject, metadata, created_at) VALUES(?1, 'legacy-team', 'Step', ?2, 0)",
                 params![id, metadata],
             ).unwrap();
         }
@@ -153,8 +153,8 @@ async fn settlement_snapshot_agrees_on_dependency_state_and_notification_marker(
     store.migrate().await.unwrap();
     writer
         .execute(
-            "INSERT INTO coord_tasks(id, subject, status, metadata, created_at)
-         VALUES ('parent', 'Parent', 'failed', ?1, 1), ('child', 'Child', 'pending', ?1, 2)",
+            "INSERT INTO coord_tasks(id, team_id, subject, status, metadata, created_at)
+         VALUES ('parent', 'legacy-team', 'Parent', 'failed', ?1, 1), ('child', 'legacy-team', 'Child', 'pending', ?1, 2)",
             [STEP],
         )
         .unwrap();

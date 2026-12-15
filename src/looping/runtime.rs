@@ -342,9 +342,10 @@ impl WakeupRuntime {
             };
             let task_source = tasks.clone();
             let watch_for_read = watch.clone();
+            let root = state.session_id.clone();
             match grant
                 .carried()
-                .reestablish(async move { task_source.observe(&watch_for_read).await })
+                .reestablish(async move { task_source.observe(&root, &watch_for_read).await })
                 .await
             {
                 Ok(Some(observation)) => {

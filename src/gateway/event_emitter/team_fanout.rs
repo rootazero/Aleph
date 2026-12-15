@@ -90,6 +90,13 @@ pub fn publish_team_event(team_id: &str, suffix: &str, data: Value) {
 /// holds its own handle, and by tests that build a local bus).
 fn publish_team_event_on(bus: &GatewayEventBus, team_id: &str, suffix: &str, data: Value) {
     let topic = format!("team.{team_id}.{suffix}");
+    if aleph_protocol::team_topic::team_topic_id(&topic) != Some(team_id)
+        || data
+            .get("team_id")
+            .is_some_and(|id| id.as_str() != Some(team_id))
+    {
+        return;
+    }
     let envelope = json!({ "topic": topic, "data": data });
     // Raw string-channel publish (not publish_frame): team.<id>.* is an ad-hoc
     // topic with no GatewayEventFrame variant, and this {topic,data} envelope is
@@ -225,6 +232,15 @@ mod tests {
     use super::*;
     use crate::gateway::event_emitter::RunSummary;
     use std::sync::Arc;
+
+    #[test]
+    fn scope_fanout_rejects_an_ambiguous_team() {
+        let bus = GatewayEventBus::new();
+        let mut rx = bus.subscribe();
+        publish_team_event_on(&bus, "", "task.updated", json!({}));
+        publish_team_event_on(&bus, "a", "task.updated", json!({"team_id":"b"}));
+        assert!(rx.try_recv().is_err());
+    }
 
     #[tokio::test]
     async fn run_less_publish_uses_the_same_envelope_as_the_emitter() {

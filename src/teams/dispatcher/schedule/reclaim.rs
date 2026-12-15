@@ -39,7 +39,7 @@ impl TeamDispatcher {
 
         let in_progress = match self
             .coord_store
-            .list_tasks(CoordTaskFilter {
+            .list_team_tasks(CoordTaskFilter {
                 status: Some(CoordTaskStatus::InProgress),
                 ..Default::default()
             })
@@ -105,7 +105,7 @@ impl TeamDispatcher {
     pub(super) async fn reclaim_orphaned(self: &Arc<Self>) {
         let in_progress = match self
             .coord_store
-            .list_tasks(CoordTaskFilter {
+            .list_team_tasks(CoordTaskFilter {
                 status: Some(CoordTaskStatus::InProgress),
                 ..Default::default()
             })
@@ -286,7 +286,7 @@ impl TeamDispatcher {
 
         let waiting = match self
             .coord_store
-            .list_tasks(CoordTaskFilter {
+            .list_team_tasks(CoordTaskFilter {
                 status: Some(CoordTaskStatus::WaitingReview),
                 ..Default::default()
             })
@@ -430,7 +430,7 @@ impl TeamDispatcher {
 
         let paused = match self
             .coord_store
-            .list_tasks(CoordTaskFilter {
+            .list_team_tasks(CoordTaskFilter {
                 status: Some(CoordTaskStatus::Paused),
                 ..Default::default()
             })
@@ -513,7 +513,7 @@ impl TeamDispatcher {
 
         let paused = match self
             .coord_store
-            .list_tasks(CoordTaskFilter {
+            .list_team_tasks(CoordTaskFilter {
                 status: Some(CoordTaskStatus::Paused),
                 ..Default::default()
             })

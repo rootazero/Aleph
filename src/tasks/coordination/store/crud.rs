@@ -16,7 +16,7 @@ use crate::tasks::coordination::{
     task_execution_mode, ClaimId, ClaimedTask, CoordTask, CoordTaskFilter, CoordTaskStatus,
     CoordTaskUpdate, NewCoordTask, ReviewDisposition, ReviewTarget, ReviewVerdict, ScheduledClaim,
     ScheduledRunOutcome, SettlementDisposition, TaskControl, TaskMetadataUpdate,
-    TaskReviewDecision, TaskReviewVerdict, EXECUTION_MODE_KEY, PAUSED_FROM_KEY,
+    TaskReviewDecision, TaskReviewVerdict, TaskScope, EXECUTION_MODE_KEY, PAUSED_FROM_KEY,
     PAUSED_FROM_WAITING_REVIEW,
 };
 use crate::workflow::clarify::{
@@ -58,6 +58,7 @@ const TASK_LIST_ROW_CAP: usize = 10_000;
 
 pub(super) async fn create_task(
     store: &SqliteCoordTaskStore,
+    scope: &TaskScope,
     mut input: NewCoordTask,
 ) -> crate::error::Result<CoordTask> {
     task_execution_mode(&input.metadata)?;
@@ -102,7 +103,7 @@ pub(super) async fn create_task(
     {
         let tx = conn.unchecked_transaction().map_err(db_err)?;
 
-        insert_task(&tx, &id, &input, now)?;
+        insert_task(&tx, &id, scope, &input, now)?;
         tx.commit().map_err(db_err)?;
     }
 
@@ -162,7 +163,8 @@ pub(super) async fn create_workflow_tasks(
                         .map(|i| ids[i].clone())
                         .into_iter()
                         .collect();
-                    insert_task(&tx, id, input, now)?;
+                    let scope = TaskScope::legacy(input.team_id.as_deref());
+                    insert_task(&tx, id, &scope, input, now)?;
                 }
                 true
             }
@@ -267,15 +269,20 @@ pub(super) fn workflow_request_digest(inputs: &[NewCoordTask]) -> [u8; 32] {
 pub(super) fn insert_task(
     conn: &Connection,
     id: &str,
+    scope: &TaskScope,
     input: &NewCoordTask,
     now: u64,
 ) -> Result<()> {
+    if !scope.valid_for(input.team_id.as_deref()) {
+        return Err(AlephError::invalid_input("Invalid coordination task scope"));
+    }
+    let (root, run, step) = scope.columns();
     let metadata_json = serde_json::to_string(&input.metadata).unwrap_or_else(|_| "{}".into());
     // Always store as 'pending' — Blocked is derived
     conn.execute(
         r#"
-        INSERT INTO coord_tasks (id, team_id, subject, description, status, owner, priority, metadata, created_at)
-        VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?7, ?8)
+        INSERT INTO coord_tasks (id, team_id, subject, description, status, owner, priority, metadata, created_at, scope_root, scope_run, scope_step)
+        VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?7, ?8, ?9, ?10, ?11)
         "#,
         params![
             id,
@@ -286,6 +293,7 @@ pub(super) fn insert_task(
             input.priority.as_str(),
             metadata_json,
             now,
+            root, run, step,
         ],
     )
     .map_err(db_err)?;
@@ -444,6 +452,9 @@ pub(super) async fn update_task(
             _ => None,
         };
         if let Some(observed) = observed {
+            if previous.scope != observed.scope {
+                return Ok(None);
+            }
             let queue_status =
                 |status| matches!(status, CoordTaskStatus::Pending | CoordTaskStatus::Blocked);
             let status_matches = previous.status == observed.status
@@ -707,20 +718,18 @@ pub(super) async fn control_task(
     Ok(target)
 }
 
-pub(super) async fn claim_scheduled_task(
+pub(super) async fn claim_scoped_at(
     store: &SqliteCoordTaskStore,
-    selected: &CoordTask,
-    claim: ScheduledClaim,
-) -> Result<Option<ClaimedTask>> {
-    claim_scheduled_task_at(store, selected, claim, now_epoch()).await
-}
-
-pub(super) async fn claim_scheduled_task_at(
-    store: &SqliteCoordTaskStore,
+    scope: &TaskScope,
     selected: &CoordTask,
     claim: ScheduledClaim,
     now: u64,
 ) -> Result<Option<ClaimedTask>> {
+    if !matches!(scope, TaskScope::Team { .. } | TaskScope::Workflow { .. })
+        || scope != &selected.scope
+    {
+        return Ok(None);
+    }
     let Some(owner) = selected.owner.as_deref() else {
         return Ok(None);
     };
@@ -733,7 +742,8 @@ pub(super) async fn claim_scheduled_task_at(
         let Some(previous) = load_task(&tx, &selected.id).map_err(db_err)? else {
             return Ok(None);
         };
-        if previous.status != CoordTaskStatus::Pending
+        if &previous.scope != scope
+            || previous.status != CoordTaskStatus::Pending
             || previous.locked_by.is_some()
             || previous.owner.as_deref() != Some(owner)
             || previous.team_id != selected.team_id
@@ -825,8 +835,20 @@ pub(super) fn list_workflow_tasks_at(
     .map(|(tasks, _)| tasks)
 }
 
+pub(super) async fn list_scoped(
+    store: &SqliteCoordTaskStore,
+    filter: CoordTaskFilter,
+    window: TaskListWindow<'_>,
+) -> Result<Vec<CoordTask>> {
+    let conn = store.conn.lock().await;
+    list_tasks_in_window(&conn, filter, window).map(|(tasks, _)| tasks)
+}
+
 #[derive(Clone, Copy)]
-enum TaskListWindow<'a> {
+pub(super) enum TaskListWindow<'a> {
+    Exact(&'a TaskScope),
+    Teams,
+    Run(&'a str, &'a str),
     General(usize),
     Workflow(&'a str),
 }
@@ -864,9 +886,40 @@ fn list_tasks_in_window(
         idx += 1;
     }
 
+    let mut restrict = |field: &str, value: &str| {
+        where_clauses.push(format!("t.{field} = ?{idx}"));
+        values.push(Box::new(value.to_owned()));
+        idx += 1;
+    };
     let row_cap = match window {
+        TaskListWindow::Exact(scope) => {
+            match scope {
+                TaskScope::Session { root } => {
+                    restrict("scope_root", root);
+                    where_clauses.push("t.scope_run IS NULL".into());
+                }
+                TaskScope::Workflow { root, run, step } => {
+                    restrict("scope_root", root);
+                    restrict("scope_run", run);
+                    restrict("scope_step", step);
+                }
+                TaskScope::Team { team } => restrict("team_id", team),
+                TaskScope::Unattributed => return Ok((Vec::new(), false)),
+            }
+            TASK_LIST_ROW_CAP as i64
+        }
+        TaskListWindow::Run(root, run) => {
+            restrict("scope_root", root);
+            restrict("scope_run", run);
+            -1
+        }
+        TaskListWindow::Teams => {
+            where_clauses.push("t.team_id IS NOT NULL AND trim(t.team_id) <> ''".into());
+            TASK_LIST_ROW_CAP as i64
+        }
         TaskListWindow::General(cap) => cap as i64,
         TaskListWindow::Workflow(run_id) => {
+            where_clauses.push("t.team_id IS NOT NULL AND trim(t.team_id) <> ''".into());
             let run_id_sql = super::workflow_settlement::run_id_sql("t.metadata");
             where_clauses.push(format!("({run_id_sql}) = ?{idx}"));
             values.push(Box::new(run_id.to_string()));
@@ -933,8 +986,8 @@ fn list_tasks_in_window(
         SELECT
             t.id, t.team_id, t.subject, t.description, t.status, t.owner,
             t.priority, t.result, t.metadata, t.created_at, t.started_at,
-            t.completed_at, t.locked_by, t.locked_at, t.claim_id,
-            COALESCE(SUM(CASE WHEN dep.status IS NOT NULL AND dep.status NOT IN ('completed', 'skipped') THEN 1 ELSE 0 END), 0) AS unresolved_parents,
+            t.completed_at, t.locked_by, t.locked_at, t.claim_id, t.scope_root, t.scope_run, t.scope_step,
+            COALESCE(SUM(CASE WHEN d.task_id IS NOT NULL AND (dep.id IS NULL OR dep.status NOT IN ('completed', 'skipped')) THEN 1 ELSE 0 END), 0) AS unresolved_parents,
             COALESCE(SUM(CASE WHEN dep.status IN ('failed', 'cancelled') THEN 1 ELSE 0 END), 0) AS dead_parents,
             -- Ordered by insertion, which IS the declared order: `create_task`
             -- inserts `blocked_by` in the order the template listed it, and the
@@ -944,9 +997,9 @@ fn list_tasks_in_window(
             -- order that changed every time the same template was
             -- re-materialised. (`GROUP_CONCAT(x ORDER BY y)` needs SQLite
             -- >= 3.44; rusqlite is `bundled`, so the version is ours.)
-            GROUP_CONCAT(d.depends_on ORDER BY d.rowid) AS dep_ids
+            GROUP_CONCAT(d.depends_on ORDER BY d.edge_order) AS dep_ids
         FROM coord_tasks t
-        LEFT JOIN coord_task_dependencies d ON d.task_id = t.id
+        LEFT JOIN coord_scoped_edges d ON d.task_id = t.id
         LEFT JOIN coord_tasks dep ON dep.id = d.depends_on
         {where_sql}
         GROUP BY t.id

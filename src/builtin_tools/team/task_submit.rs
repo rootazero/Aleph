@@ -121,9 +121,7 @@ impl AlephTool for TaskSubmitTool {
             None => None,
         };
         if let Some(task) = &coord_task {
-            if !crate::teams::task_team_reachable(self.team_store.as_ref(), task.team_id.as_deref())
-                .await
-            {
+            if !super::team_task_reachable(self.team_store.as_ref(), task).await {
                 return Err(AlephError::invalid_input(format!(
                     "task '{}' not found",
                     args.task_id
@@ -244,7 +242,7 @@ mod tests {
         tasks.migrate().await.unwrap();
         let task = tasks
             .create_task(NewCoordTask {
-                team_id: None,
+                team_id: Some("team".into()),
                 subject: "Submit".into(),
                 description: String::new(),
                 owner: Some("worker".into()),
@@ -255,7 +253,7 @@ mod tests {
             .await
             .unwrap();
         let old = tasks
-            .claim_scheduled_task(&task, ScheduledClaim::Run)
+            .claim_scoped(&task.scope, &task, ScheduledClaim::Run)
             .await
             .unwrap()
             .unwrap();
@@ -271,7 +269,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let new = tasks
-            .claim_scheduled_task(&pending, ScheduledClaim::Run)
+            .claim_scoped(&pending.scope, &pending, ScheduledClaim::Run)
             .await
             .unwrap()
             .unwrap();

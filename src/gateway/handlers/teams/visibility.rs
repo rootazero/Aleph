@@ -116,6 +116,13 @@ pub async fn gate_task(
             return Err(task_not_found(id, task_id));
         }
     };
+    if matches!(
+        task.scope,
+        crate::tasks::coordination::TaskScope::Session { .. }
+            | crate::tasks::coordination::TaskScope::Workflow { .. }
+    ) {
+        return Err(task_not_found(id, task_id));
+    }
     let Some(team_id) = task.team_id.as_deref() else {
         // A task with no team is not team-owned, so there is no team stamp to
         // check. It reads as an unstamped record — the org-era operator's, by

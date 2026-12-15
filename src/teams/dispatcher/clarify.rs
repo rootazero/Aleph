@@ -23,6 +23,12 @@ impl TeamDispatcher {
     /// rather than a stalled task, so the DAG never hangs on an unanswerable
     /// clarification: dependents become `Unsatisfiable` and the run terminates.
     pub(crate) async fn handle_clarify_task(self: &Arc<Self>, task: &CoordTask) {
+        if !matches!(
+            task.scope,
+            crate::tasks::coordination::TaskScope::Team { .. }
+        ) {
+            return;
+        }
         let Some(meta) = ClarifyTaskMeta::from_metadata(&task.metadata) else {
             self.fail_task(task, "clarify task is missing its clarify metadata")
                 .await;
@@ -49,7 +55,7 @@ impl TeamDispatcher {
 
         let claimed = match self
             .coord_store
-            .claim_scheduled_task(task, ScheduledClaim::Clarification)
+            .claim_scoped(&task.scope, task, ScheduledClaim::Clarification)
             .await
         {
             Ok(Some(claimed)) => claimed,

@@ -3872,6 +3872,7 @@ mod tests {
     /// on how a task is built.
     fn phase_task(phase: &str, status: CoordTaskStatus) -> CoordTask {
         CoordTask {
+            scope: crate::tasks::coordination::TaskScope::Team { team: "t".into() },
             id: uuid::Uuid::new_v4().to_string(),
             team_id: Some("t".into()),
             subject: "s".into(),
