@@ -313,6 +313,21 @@ async fn prepare_for(
 }
 
 #[tokio::test]
+async fn native_offer_rejects_a_replacement_with_the_same_selector() {
+    let host = Arc::new(Host::default());
+    let first = provider(host.clone()).await;
+    let live = ReadyShellHost::capture(&first).unwrap();
+    let publication = live.publication();
+    drop(live);
+    assert!(ReadyShellHost::capture(&first)
+        .unwrap()
+        .matches(&publication));
+    let replacement = provider(host).await;
+    let current = ReadyShellHost::capture(&replacement).unwrap();
+    assert!(!current.matches(&publication));
+}
+
+#[tokio::test]
 async fn native_handoff_never_starts_a_cold_helper() {
     let host = Arc::new(Host::default());
     *host.sessions.lock().unwrap() =
