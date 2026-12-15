@@ -54,6 +54,7 @@ pub(crate) use turn_mode::{mark_user_turn, TaskMode};
 mod turn_model;
 mod turn_permissions;
 mod turn_thinking;
+pub(crate) use turn_thinking::ThinkingOrigin;
 mod unattended_redacting_sink;
 
 #[cfg(test)]

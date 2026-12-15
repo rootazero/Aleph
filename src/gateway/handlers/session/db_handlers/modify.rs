@@ -541,12 +541,17 @@ pub async fn handle_patch_db(
                 ),
             );
         }
-        if bag.contains_key(THINK_LEVEL_VERSION_KEY) {
-            return JsonRpcResponse::error(
-                request.id,
-                INVALID_PARAMS,
-                format!("{THINK_LEVEL_VERSION_KEY} is managed by the server"),
-            );
+        for key in [
+            THINK_LEVEL_VERSION_KEY,
+            crate::gateway::session_store::thinking::REVISION,
+        ] {
+            if bag.contains_key(key) {
+                return JsonRpcResponse::error(
+                    request.id,
+                    INVALID_PARAMS,
+                    format!("{key} is managed by the server"),
+                );
+            }
         }
         if let Some((key, value)) = first_invalid_knob(bag) {
             return JsonRpcResponse::error(
@@ -1449,6 +1454,13 @@ mod tests {
             params: Some(json!({"session_key": key.to_key_string(), "metadata": metadata})),
             id: Some(json!(1)),
         };
+        let forged = handle_patch_db(
+            patch(json!({"think_level_revision":"forged"})),
+            Arc::clone(&store),
+            None,
+        )
+        .await;
+        assert_eq!(forged.error.unwrap().code, INVALID_PARAMS);
         let versioned = json!({"think_level": "max", "think_level_version": 2});
         let rejected = handle_patch_db(patch(versioned.clone()), Arc::clone(&store), None).await;
         assert_eq!(rejected.error.unwrap().code, INVALID_PARAMS);
@@ -1458,6 +1470,16 @@ mod tests {
                 ..Default::default()
             };
             assert!(store.patch_session(&key, &seed).await.unwrap());
+            let seeded = store
+                .get_metadata(&key)
+                .await
+                .unwrap()
+                .unwrap()
+                .identity_meta
+                .unwrap()
+                .custom;
+            assert_eq!(seeded.get("think_level"), Some(&json!("max")));
+            assert_eq!(seeded.get("think_level_version"), Some(&json!(2)));
             let mut writes = vec![(json!(" MAX "), json!("high"))];
             if clear {
                 writes.insert(0, (Value::Null, Value::Null));
