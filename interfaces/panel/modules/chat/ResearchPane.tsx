@@ -190,6 +190,7 @@ function ResearchField(props: StudyProps & {
   label: string;
   submit: string;
   action: (text: string) => ResearchAction;
+  onDraftChange?: () => void;
   children?: JSX.Element;
 }) {
   const key = JSON.stringify([props.study().study_id, props.field]);
@@ -202,11 +203,12 @@ function ResearchField(props: StudyProps & {
     if (await props.update(props.action(submitted.trim())) && props.drafts.get(key) === submitted) {
       props.drafts.delete(key);
       draft.set(undefined);
+      props.onDraftChange?.();
     }
   };
   return <View class="gap-1">
     <PanelInput accessibilityLabel={props.label} placeholder={props.label} value={value()}
-      onChange={({ value }) => { draft.set(value); props.drafts.set(key, value); }}
+      onChange={({ value }) => { draft.set(value); props.drafts.set(key, value); props.onDraftChange?.(); }}
       submitBehavior="submit" onSubmit={() => void save()} />
     <PanelAction disabled={disabled()} label={props.submit} onPress={() => void save()} />
     <If when={value() === props.initial}>{props.children}</If>
@@ -260,6 +262,15 @@ function Study(props: StudyProps) {
       }} />
     }</Each>
   </View>;
+  const draftChanges = signal(0);
+  const pendingQueries = () => study().decisions.filter(d => d.kind === "query" && d.status === "pending");
+  const batchReady = () => {
+    draftChanges();
+    return pendingQueries().length > 1 && pendingQueries().every(d => {
+      const draft = props.drafts.get(JSON.stringify([study().study_id, `query:${d.id}`]));
+      return draft === undefined || draft === d.detail;
+    });
+  };
   const decisionButtons = (decision: () => ResearchSnapshot["decisions"][number]) =>
     <View class="flex-row flex-wrap gap-1">
       <Each of={[true, false]} key={value => String(value)}>{approve =>
@@ -302,6 +313,7 @@ function Study(props: StudyProps) {
                 <Text class="text-sm text-foreground">{decision().detail}</Text>
                 <If when={decision().kind === "query"} else={decisionButtons(decision)}>
                   <ResearchField {...props} field={`query:${decision().id}`} initial={decision().detail}
+                    onDraftChange={() => draftChanges.set(draftChanges() + 1)}
                     label={t("Edit query", "编辑检索词")} submit={t("Save query", "保存检索词")}
                     action={terms => ({ kind: "edit_query", id: decision().id, terms })}>
                     {decisionButtons(decision)}
@@ -309,6 +321,14 @@ function Study(props: StudyProps) {
                 </If>
               </View>
             }</Each>
+            <If when={batchReady()}>
+              <View class="flex-row flex-wrap gap-1">
+                <Each of={[true, false]} key={value => String(value)}>{approve =>
+                  <PanelAction disabled={busy()} label={approve() ? t("Approve all queries", "允许全部待审查询") : t("Deny all queries", "拒绝全部待审查询")}
+                    onPress={() => { if (batchReady()) void update({ kind: "decide_queries", ids: pendingQueries().map(d => d.id), approve: approve() }); }} />
+                }</Each>
+              </View>
+            </If>
             <PanelStatus message={t("Changing questions or sources pauses research for review.", "修改问题或来源后，研究会暂停，待复核后继续。")}/>
           </If>
           <Each of={study().questions} key={item => item.id}>{question =>

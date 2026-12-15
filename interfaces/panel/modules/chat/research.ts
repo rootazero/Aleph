@@ -27,6 +27,7 @@ export type ResearchAction =
   | { kind: "add_question"; text: string }
   | { kind: "edit_question"; id: string; text: string }
   | { kind: "set_scope"; local_only: boolean; domains: string[] }
+  | { kind: "decide_queries"; ids: string[]; approve: boolean }
   | { kind: "edit_query"; id: string; terms: string }
   | { kind: "add_source"; locator: string }
   | { kind: "remove_question" | "exclude_source" | "restore_source" | "export_report"; id: string }

@@ -202,6 +202,10 @@ pub enum Action {
         id: String,
         terms: String,
     },
+    DecideQueries {
+        ids: Vec<String>,
+        approve: bool,
+    },
     DecideQuery {
         id: String,
         approve: bool,
@@ -573,6 +577,21 @@ impl Study {
                     })
                     .ok_or("query is not pending")?;
                 d.detail = terms;
+                return Ok(());
+            }
+            Action::DecideQueries { ids, approve } => {
+                let pending: Vec<_> = self
+                    .decisions
+                    .iter()
+                    .filter(|d| d.kind == "query" && d.scope == self.scope && d.status == "pending")
+                    .map(|d| &d.id)
+                    .collect();
+                if ids.is_empty() || !ids.iter().eq(pending) {
+                    return Err("review all pending queries before batch confirmation".into());
+                }
+                for id in ids {
+                    self.control(Action::DecideQuery { id, approve })?;
+                }
                 return Ok(());
             }
             Action::DecideQuery {
