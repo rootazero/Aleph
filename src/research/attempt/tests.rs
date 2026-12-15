@@ -70,10 +70,26 @@ fn approved_plan_executes_once_in_order_with_observed_metrics() {
             candidate_mean: 8.
         }
     );
-    s.control(Action::ExcludeSource {
-        id: s.sources[0].id.clone(),
-    })
-    .unwrap();
+    let source_id = s.sources[0].id.clone();
+    for i in 0..s.questions.len() {
+        s.contribute(Contribution::Finding {
+            question_id: s.questions[i].id.clone(),
+            text: "Observed values from the recorded commands".into(),
+            dependencies: vec![source_id.clone()],
+            counterevidence: vec![],
+            classification: crate::research::state::Kind::Direct,
+        })
+        .unwrap();
+    }
+    s.report("Measurements".into()).unwrap();
+    assert_eq!(s.state, crate::research::state::State::Partial);
+    let measured = &s.reports[0];
+    assert!(measured.private);
+    assert!(measured.content.contains("Baseline mean 10"));
+    assert!(measured.content.contains("Candidate mean 8"));
+    assert!(measured.content.contains("No winner established"));
+    s.check_export().unwrap();
+    s.control(Action::ExcludeSource { id: source_id }).unwrap();
     s.control(Action::Resume).unwrap();
     s.contribute(Contribution::Finding {
         question_id: s.questions[0].id.clone(),
@@ -84,7 +100,8 @@ fn approved_plan_executes_once_in_order_with_observed_metrics() {
     })
     .unwrap();
     s.report("Revised".into()).unwrap();
-    assert!(!s.reports[0].content.contains("## Experiment"));
+    assert!(s.reports[0].stale);
+    assert!(!s.reports[1].content.contains("## Experiment"));
 }
 
 #[test]
