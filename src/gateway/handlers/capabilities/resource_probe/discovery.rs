@@ -52,6 +52,7 @@ async fn mixed_catalog_matches_the_rpc_contract() {
         network_access::registration(),
         authorization::registration(),
         crate::builtin_tools::scratchpad::version::registration(),
+        crate::capability::research::registration(),
         search(1, SPARSE),
         search(2, SPARSE),
         channel::instance_registration(
@@ -102,6 +103,7 @@ async fn mixed_catalog_matches_the_rpc_contract() {
     // Channels commit first; Gateway and then the probe resources share their own revisions.
     for name in [
         "aleph/chat/plan",
+        "aleph/chat/research",
         "aleph/gateway/network",
         "aleph/gateway/authorization",
     ] {

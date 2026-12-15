@@ -19,6 +19,12 @@ pub(in crate::commands::start) fn register_session_handlers(
     app_config: Option<Arc<tokio::sync::RwLock<alephcore::Config>>>,
     daemon: bool,
 ) {
+    use alephcore::gateway::handlers::research;
+
+    register_handler!(server, "research.list", research::handle, session_store);
+    register_handler!(server, "research.get", research::handle, session_store);
+    register_handler!(server, "research.update", research::handle, session_store);
+
     if let Some(runs) = &run_manager {
         server
             .handlers_mut()
