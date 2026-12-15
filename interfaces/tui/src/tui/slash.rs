@@ -767,12 +767,12 @@ mod tests {
 
     #[test]
     fn mode_aliases_are_resolved_by_the_gateway_catalog() {
-        for alias in ["/AUTO", "/CHAT", "/WORK", "/CODE", "/DESIGN"] {
+        for alias in ["/AUTO", "/CHAT", "/WORK", "/CODE", "/DESIGN", "/RESEARCH"] {
             assert_eq!(parse_input(alias), ParsedInput::Gateway(alias.into()));
             let with_args = format!("{alias} on the release notes");
             assert_eq!(parse_input(&with_args), ParsedInput::Gateway(with_args));
         }
-        for mode in ["auto", "design"] {
+        for mode in ["auto", "design", "research"] {
             assert_eq!(
                 parse_input(&format!("/mode {mode}")),
                 ParsedInput::Local(LocalCommand::Knob {
