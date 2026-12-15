@@ -242,6 +242,21 @@ fn system_bus_with_timeout(timeout: Duration) -> Result<Connection, IdentityErro
 }
 
 #[cfg(feature = "local-shell-auth")]
+fn development_desktop(remote: bool, seat: &str, service: &str) -> bool {
+    // The Debian test host also admits the explicitly supported XRDP login service.
+    (!remote && !seat.is_empty()) || service == "xrdp-sesman"
+}
+
+#[cfg(all(test, feature = "local-shell-auth"))]
+#[test]
+fn development_desktop_requires_a_local_seat_or_the_test_host_xrdp_service() {
+    assert!(development_desktop(false, "seat0", "lightdm"));
+    assert!(development_desktop(true, "", "xrdp-sesman"));
+    assert!(!development_desktop(true, "seat0", "sshd"));
+    assert!(!development_desktop(false, "", "sshd"));
+}
+
+#[cfg(feature = "local-shell-auth")]
 pub(crate) fn local_operator() -> Result<(String, String, String), IdentityError> {
     initial_namespaces()?;
     let uid = unsafe { libc::getuid() };
@@ -251,6 +266,21 @@ pub(crate) fn local_operator() -> Result<(String, String, String), IdentityError
         return Err(invalid);
     }
     let session = desktop(pid, pid, uid)?;
+    let bus = system_bus()?;
+    let (owner, _) = broker::root_bus_owner(&bus, "org.freedesktop.login1")?;
+    let login = Proxy::new(
+        &bus,
+        owner.as_str(),
+        session.as_str(),
+        "org.freedesktop.login1.Session",
+    )
+    .map_err(|_| invalid)?;
+    let service: String = login.get_property("Service").map_err(|_| invalid)?;
+    let remote: bool = login.get_property("Remote").map_err(|_| invalid)?;
+    let (seat, _): (String, OwnedObjectPath) = login.get_property("Seat").map_err(|_| invalid)?;
+    if !development_desktop(remote, &seat, &service) {
+        return Err(invalid);
+    }
     let passwd = fs::read_to_string("/etc/passwd").map_err(|_| invalid)?;
     let mut records = passwd
         .lines()
@@ -263,7 +293,15 @@ pub(crate) fn local_operator() -> Result<(String, String, String), IdentityError
     let subject = format!("{pid},{},{uid}", process_id(pid)?);
     Ok((
         account,
-        super::label("session", &[session.as_str().as_bytes()]),
+        super::label(
+            "session",
+            &[
+                session.as_str().as_bytes(),
+                service.as_bytes(),
+                seat.as_bytes(),
+                &[remote as u8],
+            ],
+        ),
         subject,
     ))
 }

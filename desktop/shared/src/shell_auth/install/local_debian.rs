@@ -43,17 +43,51 @@ fn command(program: &str) -> Command {
         .stderr(Stdio::null());
     cmd
 }
-fn transaction(root: &Path, action: &str) -> Result<()> {
-    let status = command("/usr/bin/python3")
+fn transaction(root: &Path, action: &str, current: impl Fn() -> bool) -> Result<()> {
+    if !current() {
+        return Err(NativeStatus::Denied);
+    }
+    let mut child = command("/usr/bin/python3")
         .current_dir(root)
+        .stdin(Stdio::piped())
         .args(["-IB", "-c", HELPER, action])
-        .status();
-    if status.is_ok_and(|s| s.success()) {
-        Ok(())
-    } else {
-        Err(NativeStatus::Unknown)
+        .spawn()
+        .map_err(|_| NativeStatus::Unavailable)?;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() && current() => return Ok(()),
+            Ok(Some(_)) => return Err(NativeStatus::Unknown),
+            Ok(None) if current() => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                // EOF tells the helper to kill and reap its private subprocess group.
+                drop(child.stdin.take());
+                let _ = child.wait();
+                return Err(NativeStatus::Unknown);
+            }
+        }
     }
 }
+#[test]
+#[ignore = "Requires the fixed Debian cache and signed index on the development host"]
+fn disposable_package_roundtrip() {
+    let work = tempfile::Builder::new()
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let run = |action| transaction(work.path(), action, || true);
+    run("stage").unwrap();
+    let before = inventory(work.path()).unwrap();
+    assert!(transaction(work.path(), "install", || false).is_err());
+    assert!(!work.path().join("root").exists());
+    run("install").unwrap();
+    run("observe").unwrap();
+    assert_eq!(before.packages, inventory(work.path()).unwrap().packages);
+    assert!(run("install").is_err());
+    fs::write(work.path().join("root/var/lib/dpkg/status"), b"").unwrap();
+    assert!(run("observe").is_err());
+    work.close().unwrap();
+}
+
 fn inventory(work: &Path) -> Result<InstalledInventory> {
     let label = |s: &str| TargetLabel::new(s).ok_or(NativeStatus::Unavailable);
     Ok(InstalledInventory {
@@ -78,9 +112,11 @@ struct Session {
     cancel: CancellationToken,
 }
 impl Session {
+    fn live(&self) -> bool {
+        !self.cancel.is_cancelled() && Instant::now() < self.deadline
+    }
     fn current(&self) -> bool {
-        !self.cancel.is_cancelled()
-            && Instant::now() < self.deadline
+        self.live()
             && local_operator().is_ok_and(|(account, session, subject)| {
                 self.operator.binding().operator() == account
                     && self.operator.session() == session
@@ -93,7 +129,6 @@ pub struct LocalInstallConsent {
     session: Arc<Session>,
     work: Arc<tempfile::TempDir>,
     plan: InstallPlan,
-    interactive: bool,
     started: AtomicBool,
     workers: TaskTracker,
     result: Mutex<Option<tokio::task::JoinHandle<Result<()>>>>,
@@ -134,6 +169,7 @@ impl LocalInstallConsent {
                     deadline,
                     cancel,
                 });
+                require_challenge(polkit(&session.subject, false, &|| session.current())?)?;
                 let work = Arc::new(
                     tempfile::Builder::new()
                         .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
@@ -141,10 +177,13 @@ impl LocalInstallConsent {
                         .map_err(|_| NativeStatus::Unavailable)?,
                 );
                 let trust = hash(INDEX)?;
-                transaction(work.path(), "stage")?;
+                transaction(work.path(), "stage", || session.current())?;
                 let mut record = inventory(work.path())?;
                 if record.trust != PackageTrust::SystemRepository(trust) || !session.current() {
                     return Err(NativeStatus::Denied);
+                }
+                if !interactive {
+                    return Err(NativeStatus::AwaitingConsent);
                 }
                 let plan = InstallPlan {
                     binding,
@@ -156,11 +195,17 @@ impl LocalInstallConsent {
                     package: record.packages.remove(0),
                     dependencies: vec![],
                 };
+                let monitor = session.clone();
+                tracker.spawn_blocking(move || {
+                    while monitor.current() {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    monitor.cancel.cancel();
+                });
                 Ok(Self {
                     session,
                     work,
                     plan,
-                    interactive,
                     started: AtomicBool::new(false),
                     workers: tracker,
                     result: Mutex::new(None),
@@ -177,7 +222,7 @@ impl LocalInstallConsent {
     }
 }
 
-fn wait_for_consent(subject: &str, interactive: bool, current: impl Fn() -> bool) -> Result<()> {
+fn polkit(subject: &str, interactive: bool, current: &impl Fn() -> bool) -> Result<i32> {
     if !current() || !policy_current() {
         return Err(NativeStatus::Denied);
     }
@@ -189,8 +234,7 @@ fn wait_for_consent(subject: &str, interactive: bool, current: impl Fn() -> bool
     let mut child = command.spawn().map_err(|_| NativeStatus::Unavailable)?;
     loop {
         match child.try_wait() {
-            Ok(Some(status)) if status.success() && interactive && current() => return Ok(()),
-            Ok(Some(_)) => return Err(NativeStatus::Denied),
+            Ok(Some(status)) => return status.code().ok_or(NativeStatus::Denied),
             Ok(None) if current() => std::thread::sleep(Duration::from_millis(50)),
             _ => {
                 let _ = child.kill();
@@ -199,6 +243,30 @@ fn wait_for_consent(subject: &str, interactive: bool, current: impl Fn() -> bool
             }
         }
     }
+}
+
+fn require_challenge(code: i32) -> Result<()> {
+    // pkcheck returns 2 when authentication is necessary but interaction was disabled.
+    if code == 2 {
+        Ok(())
+    } else {
+        Err(NativeStatus::Denied)
+    }
+}
+
+#[test]
+fn only_fresh_polkit_challenges_can_precede_or_follow_consent() {
+    for code in [0, 1, 2, 3, 126, 127] {
+        assert_eq!(require_challenge(code).is_ok(), code == 2);
+    }
+}
+
+fn wait_for_consent(subject: &str, current: impl Fn() -> bool) -> Result<()> {
+    require_challenge(polkit(subject, false, &current)?)?;
+    if polkit(subject, true, &current)? != 0 {
+        return Err(NativeStatus::Denied);
+    }
+    require_challenge(polkit(subject, false, &current)?)
 }
 
 #[async_trait::async_trait]
@@ -226,7 +294,7 @@ impl ShellAuthCapability for LocalInstallConsent {
         operator == &self.session.operator
             && requester == operator.binding().operator()
             && operation == &self.target().operation
-            && self.session.current()
+            && self.session.live()
             && release()
     }
     fn begin_consent(
@@ -252,12 +320,11 @@ impl ShellAuthCapability for LocalInstallConsent {
         };
         let work = self.work.clone();
         let plan = self.plan.clone();
-        let interactive = self.interactive;
         let (tx, rx) = tokio::sync::oneshot::channel();
         let handle = self.workers.spawn_blocking(move || {
             let _surface = isolation;
             let current = || protection.current() && session.current();
-            wait_for_consent(&session.subject, interactive, current)?;
+            wait_for_consent(&session.subject, current)?;
             let (release, wait) = protection.rendezvous();
             tx.send(release).map_err(|_| NativeStatus::Denied)?;
             let window = wait
@@ -273,7 +340,9 @@ impl ShellAuthCapability for LocalInstallConsent {
             {
                 return Err(NativeStatus::Denied);
             }
-            transaction(work.path(), "install")
+            transaction(work.path(), "install", || {
+                current() && Instant::now() < window.deadline
+            })
         });
         *self.result.lock().unwrap() = Some(handle);
         let session = self.session.clone();
@@ -307,15 +376,19 @@ impl ShellAuthCapability for LocalInstallConsent {
         }
         let work = self.work.clone();
         let plan = self.plan.clone();
+        let session = self.session.clone();
         let readback = self
             .workers
             .spawn_blocking(move || {
-                transaction(work.path(), "observe").ok()?;
+                transaction(work.path(), "observe", || session.current()).ok()?;
                 plan.installed_proof(&inventory(work.path()).ok()?)
             })
             .await;
         match readback {
-            Ok(Some(proof)) if self.session.current() && target.verifies(&proof) => {
+            Ok(Some(mut proof)) if self.session.current() && target.verifies(&proof) => {
+                if let crate::shell_auth::NativeProof::Installed(verified) = &mut proof {
+                    verified.temporary = Some(self.session.cancel.clone());
+                }
                 Observation::Present(proof)
             }
             _ => Observation::Unknown,
