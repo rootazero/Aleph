@@ -18,7 +18,7 @@ TEAM_ID = "com.apple.developer.team-identifier"
 AUDIO = "com.apple.security.device.audio-input"
 
 
-def app_entitlements(profile, fingerprint, bundle, existing):
+def app_entitlements(profile, fingerprint, bundle, existing, *, signed=False):
     grants = profile.get("Entitlements", {})
     team = grants.get(TEAM_ID, "")
     prefixes = profile.get("ApplicationIdentifierPrefix", [])
@@ -40,10 +40,12 @@ def app_entitlements(profile, fingerprint, bundle, existing):
     claims = {APP_ID: grants[APP_ID], TEAM_ID: team, AUDIO: True}
     if any(key not in claims or claims[key] != value for key, value in existing.items()):
         raise ValueError("unexpected entitlements on the NSH input app")
+    if signed and existing != claims:
+        raise ValueError("signed NSH host does not carry the expected keychain entitlements")
     return claims
 
 
-def prepare(app, fingerprint, output):
+def host_claims(app, fingerprint, *, signed=False):
     contents = app / "Contents"
     bundle = json.loads((Path(__file__).resolve().parents[1] / "desktop/nsh-shell/nsh.json").read_bytes())["id"]
     if plistlib.loads((contents / "Info.plist").read_bytes()).get("CFBundleIdentifier") != bundle:
@@ -52,10 +54,9 @@ def prepare(app, fingerprint, output):
         "/usr/bin/security", "cms", "-D", "-i", str(contents / "embedded.provisionprofile"),
     ])
     previous = subprocess.check_output(["/usr/bin/codesign", "-d", "--entitlements", "-", "--xml", str(app)])
-    claims = app_entitlements(plistlib.loads(profile), fingerprint, bundle,
-                              plistlib.loads(previous) if previous else {})
-    output.write_bytes(plistlib.dumps(claims))
+    return app_entitlements(plistlib.loads(profile), fingerprint, bundle,
+                            plistlib.loads(previous) if previous else {}, signed=signed)
 
 
 if __name__ == "__main__":
-    prepare(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]))
+    Path(sys.argv[3]).write_bytes(plistlib.dumps(host_claims(Path(sys.argv[1]), sys.argv[2])))

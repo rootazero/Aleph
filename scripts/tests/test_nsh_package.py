@@ -105,6 +105,28 @@ class DeveloperIdPackaging(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_bridge(contents, "1")
 
+    def test_installer_rechecks_signed_roles_and_app_keychain_access(self):
+        from unittest.mock import patch
+        from scripts.nsh_macos_installer import verify_peers
+        team = "TEAM123456"
+        app = Path("Aleph.app")
+        metadata = {"id": "ai.aleph.desktop", "version": "1"}
+        with patch("scripts.nsh_macos_installer.subprocess.run") as check, \
+             patch.object(Path, "read_bytes", return_value=b"leaf"), \
+             patch("scripts.nsh_macos_installer.host_claims") as validate:
+            verify_peers(app, metadata, team)
+            validate.assert_called_once_with(app, hashlib.sha1(b"leaf").hexdigest(), signed=True)
+            checked = {call.args[0][-1]: call.args[0] for call in check.call_args_list
+                       if "--all-architectures" in call.args[0]}
+            provider = app / "Contents/Resources/aleph-providers/computer-use/1"
+            for path, role in [(app, metadata["id"]), (app / "Contents/MacOS/aleph-server", "ai.aleph.server"),
+                               (provider / "aleph-computer-use-provider", "ai.aleph.computer-use-provider"),
+                               (provider / "AlephBridge", "ai.aleph.bridge")]:
+                requirement = next(flag for flag in checked[path][:-1] if flag.startswith("-R="))
+                self.assertIn(f'identifier "{role}"', requirement)
+                self.assertIn(f'subject.OU] = "{team}"', requirement)
+                self.assertIn("1.2.840.113635.100.6.1.13", requirement)
+
     def test_profile_cannot_be_used_without_a_developer_identity(self):
         with tempfile.TemporaryDirectory() as work:
             out = Path(work) / "out"
@@ -135,6 +157,11 @@ class DeveloperIdPackaging(unittest.TestCase):
         entitlements = app_entitlements(profile, fingerprint, bundle, {})
         self.assertEqual({k: entitlements[k] for k in grants}, grants)
         self.assertNotIn("keychain-access-groups", entitlements)
+        self.assertEqual(app_entitlements(profile, fingerprint, bundle, entitlements, signed=True), entitlements)
+        for missing in entitlements:
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
+                app_entitlements(profile, fingerprint, bundle,
+                                 {k: v for k, v in entitlements.items() if k != missing}, signed=True)
         for change in [{"DeveloperCertificates": [b"other"]}, {"ProvisionsAllDevices": False},
                        {"TeamIdentifier": ["OTHER12345"]}, {"ExpirationDate": now},
                        {"Entitlements": {**grants, "com.apple.application-identifier": team + ".*"}}]:
