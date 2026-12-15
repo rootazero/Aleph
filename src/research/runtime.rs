@@ -157,6 +157,9 @@ impl Run {
                 s.resume_into(run, cwd, owner, token)
             })?
         } else {
+            if request.is_resume() {
+                return Err("research requires explicit continuation".into());
+            }
             if previous
                 .iter()
                 .any(|s| s.budget.in_flight > 0 || (s.state == State::Running && s.run_id != run))
