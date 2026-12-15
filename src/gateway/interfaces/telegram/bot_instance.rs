@@ -36,7 +36,7 @@ fn create_bot_with_proxy(token: &str, proxy_url: Option<&str>) -> Bot {
 pub(super) async fn guarded_message<R>(
     bot: &Bot,
     request: R,
-    chat: teloxide::types::ChatId,
+    (chat, topic): (teloxide::types::ChatId, Option<i32>),
     edit: Option<teloxide::types::MessageId>,
 ) -> Option<teloxide::types::Message>
 where
@@ -68,8 +68,13 @@ where
         return None;
     }
     let Receipt { ok, result } = response.json().await.ok()?;
-    (ok && result.chat.id == chat && result.id.0 > 0 && edit.is_none_or(|id| result.id == id))
-        .then_some(result)
+    // Telegram may omit the thread id for the General topic.
+    let returned_topic = result.thread_id.map(|teloxide::types::ThreadId(id)| id.0);
+    (ok && result.chat.id == chat
+        && returned_topic.unwrap_or(1) == topic.unwrap_or(1)
+        && result.id.0 > 0
+        && edit.is_none_or(|id| result.id == id))
+    .then_some(result)
 }
 
 pub struct BotInstance {
@@ -155,7 +160,7 @@ mod tests {
             let send = async {
                 let req = bot.send_message(ChatId(123), "message");
                 if guarded {
-                    super::guarded_message(&bot, req, ChatId(123), None)
+                    super::guarded_message(&bot, req, (ChatId(123), None), None)
                         .await
                         .ok_or(())
                 } else {
@@ -186,20 +191,35 @@ mod tests {
         let id = MessageId(42);
         let edit = bot.edit_message_text(chat, id, "edited");
         assert!(delivery
-            .run(super::guarded_message(&bot, edit, chat, Some(id)))
+            .run(super::guarded_message(
+                &bot,
+                edit,
+                (chat, Some(1)),
+                Some(id)
+            ))
             .await
             .unwrap()
             .is_some());
         let other = MessageId(43);
         let markup = bot.edit_message_reply_markup(chat, other);
         assert!(delivery
-            .run(super::guarded_message(&bot, markup, chat, Some(other)))
+            .run(super::guarded_message(
+                &bot,
+                markup,
+                (chat, None),
+                Some(other)
+            ))
             .await
             .unwrap()
             .is_none());
         let send = bot.send_message(ChatId(456), "wrong chat");
         assert!(delivery
-            .run(super::guarded_message(&bot, send, ChatId(456), None))
+            .run(super::guarded_message(
+                &bot,
+                send,
+                (ChatId(456), None),
+                None
+            ))
             .await
             .unwrap()
             .is_none());
@@ -215,6 +235,21 @@ mod tests {
             .path()
             .to_ascii_lowercase()
             .ends_with("/editmessagereplymarkup"));
+        server.reset().await;
+        let mut wrong_topic = receipt.clone();
+        wrong_topic["result"]["message_thread_id"] = serde_json::json!(33);
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(wrong_topic))
+            .mount(&server)
+            .await;
+        for topic in [None, Some(1), Some(32), Some(33)] {
+            let edit = bot.edit_message_text(chat, id, "edited");
+            let result = delivery
+                .run(super::guarded_message(&bot, edit, (chat, topic), Some(id)))
+                .await
+                .unwrap();
+            assert_eq!(result.is_some(), topic == Some(33), "topic {topic:?}");
+        }
     }
 
     #[test]
