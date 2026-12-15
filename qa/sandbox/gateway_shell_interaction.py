@@ -470,6 +470,13 @@ def git_pids(core_pid):
     return matches
 
 
+async def discover_terminal(panel, model, session):
+    # Cold discovery cannot start the provider. Recheck its negotiated offer after the first job.
+    await turn(panel, model, session=session)
+    check_git_schema(model.schema, model.bash_description)
+    return GIT_TERMINAL in model.schema.get("command", {}).get("enum", [])
+
+
 async def exercise_terminal(panel, operator, model, session, core_pid, object_id):
     async def request(args, phase, command=None):
         options = {"approval": (operator, command)} if command else {}
@@ -536,8 +543,7 @@ async def exercise_gateway(server, work, config, port, env, model, objects, evid
             require(evidence["schema"]["bash_available"], "bash_not_discovered")
             check_git_schema(model.schema, model.bash_description)
             evidence["schema"]["validated"] = True
-            terminal = GIT_TERMINAL in model.schema.get("command", {}).get("enum", [])
-            evidence["interactive_git"] = "advertised" if terminal else "unavailable"
+            evidence["terminal_at_discovery"] = GIT_TERMINAL in model.schema.get("command", {}).get("enum", [])
 
             evidence["phase"] = "unbound_native_actions"
             await check_hidden_actions(panel, model, session)
@@ -612,6 +618,9 @@ async def exercise_gateway(server, work, config, port, env, model, objects, evid
             require(not (await operator.result("exec.approvals.pending"))["pending"], "repeated_close_approval")
             evidence["repeated_close_without_approval"] = True
 
+            evidence["phase"] = "terminal_discovery"
+            terminal = await discover_terminal(panel, model, session)
+            evidence["interactive_git"] = "advertised" if terminal else "unavailable"
             if terminal:
                 evidence["phase"] = "interactive_git"
                 await exercise_terminal(panel, operator, model, session, core_pid, objects["blob"])
