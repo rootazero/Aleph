@@ -154,7 +154,8 @@ impl Budget {
                 }
                 self.experiments += 1;
             }
-            "file_read" | "grep" | "find" | "ctx_search" | "session_set_mode" => {}
+            "file_read" | "grep" | "find" | "ctx_search" | "session_set_mode"
+            | "artifact_publish" => {}
             _ => return Err("unsupported research tool".into()),
         }
         self.started_ms.get_or_insert(now_ms);

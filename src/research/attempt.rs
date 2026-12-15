@@ -7,10 +7,29 @@ use serde_json::Value;
 
 impl Study {
     pub fn reserve(&mut self, id: &str, tool: &str, args: &Value) -> Result<(), String> {
-        if self.state != State::Running || self.calls.contains(id) || id.is_empty() {
+        let publish = tool == "artifact_publish";
+        if self.calls.contains(id) || id.is_empty() || (!publish && self.state != State::Running) {
             return Err("inactive or duplicate research attempt".into());
         }
         match tool {
+            "artifact_publish" => {
+                let report = self.reports.last().ok_or("render a report first")?;
+                if self.private
+                    || report.private
+                    || report.stale
+                    || !matches!(self.state, State::Complete | State::Partial)
+                    || self.publication_attempt.as_ref() == Some(&report.id)
+                    || args["title"] != report.title
+                    || args["content"] != report.content
+                    || !args["diagram"].is_null()
+                    || args
+                        .get("figures")
+                        .is_some_and(|v| !v.as_array().is_some_and(Vec::is_empty))
+                {
+                    return Err("only an unchanged public report can be published once".into());
+                }
+                self.check_export()?;
+            }
             "bash" => {
                 let receipt = self.receipt.as_ref().ok_or("no experiment plan")?;
                 if !self.decisions.iter().any(|d| {
@@ -74,7 +93,11 @@ impl Study {
             self.commands
                 .push(args["cmd"].as_str().unwrap_or_default().to_owned());
         }
-        self.private |= !matches!(tool, "search" | "web_fetch" | "session_set_mode");
+        if publish {
+            self.publication_attempt = self.reports.last().map(|r| r.id.clone());
+        } else {
+            self.private |= !matches!(tool, "search" | "web_fetch" | "session_set_mode");
+        }
         Ok(())
     }
     pub fn finish_call(&mut self, generation: u64, id: &str, tool: &str, output: Option<&Value>) {
