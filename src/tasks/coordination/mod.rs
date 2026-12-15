@@ -12,6 +12,7 @@ pub mod acceptance;
 pub mod dag;
 pub mod retry;
 pub mod store;
+pub use store::launch::{CompiledLaunch, MaterializedWorkflow};
 pub mod timeout;
 
 // ---------------------------------------------------------------------------
@@ -862,6 +863,19 @@ pub trait CoordTaskStore: Send + Sync {
         &self,
         run_id: &str,
         tasks: Vec<NewCoordTask>,
+    ) -> crate::error::Result<Vec<CoordTask>>;
+
+    async fn commit_launch(
+        &self,
+        graph: &CompiledLaunch,
+    ) -> crate::error::Result<MaterializedWorkflow>;
+
+    async fn launch_tasks(
+        &self,
+        root: &str,
+        principal: &str,
+        scope: &str,
+        run: &str,
     ) -> crate::error::Result<Vec<CoordTask>>;
 
     async fn get_task(&self, id: &str) -> crate::error::Result<Option<CoordTask>>;

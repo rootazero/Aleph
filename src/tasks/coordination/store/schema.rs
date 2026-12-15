@@ -189,6 +189,18 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
     add_column_if_missing(conn, "coord_tasks", "locked_by", "TEXT")?;
     add_column_if_missing(conn, "coord_tasks", "locked_at", "INTEGER")?;
     add_column_if_missing(conn, "coord_tasks", "claim_id", "TEXT")?;
+    for column in [
+        "root",
+        "principal",
+        "scope",
+        "message_id",
+        "revision",
+        "snapshot",
+        "task_ids",
+    ] {
+        add_column_if_missing(conn, "coord_workflow_runs", column, "TEXT")?;
+    }
+    conn.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS coord_launch_identity ON coord_workflow_runs(root, principal, scope, message_id) WHERE root IS NOT NULL;").map_err(db_err)?;
 
     // --- Per-attempt run history (additive) ---
     // Captures each dispatcher claim so the panel drawer can show what

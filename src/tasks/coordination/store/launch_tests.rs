@@ -1,0 +1,104 @@
+use super::*;
+use crate::tasks::coordination::{CompiledLaunch, Priority};
+use serde_json::json;
+
+fn diamond() -> CompiledLaunch {
+    let mut graph = CompiledLaunch::new(
+        "root",
+        "principal",
+        "scope",
+        "message",
+        "revision",
+        json!({"input":"test"}),
+    )
+    .unwrap();
+    for (step, deps) in [
+        ("first", vec![]),
+        ("a", vec!["first"]),
+        ("b", vec!["first"]),
+        ("last", vec!["a", "b"]),
+    ] {
+        graph.tasks.push(NewCoordTask {
+            team_id: None,
+            subject: step.to_owned(), description: String::new(),
+            priority: Priority::Normal, owner: Some("researcher".into()),
+            blocked_by: deps.into_iter().map(str::to_string).collect(),
+            metadata: json!({"workflow_definition_revision":"revision", "workflow_step":step,"workflow_run_id":graph.run_id}),
+        });
+    }
+    graph
+}
+
+async fn counts(store: &SqliteCoordTaskStore) -> (usize, usize, usize) {
+    store.conn.lock().await.query_row("SELECT (SELECT count(*) FROM coord_workflow_runs), (SELECT count(*) FROM coord_tasks), (SELECT count(*) FROM coord_task_dependencies)", [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap()
+}
+
+#[tokio::test]
+async fn launch_rollback() {
+    let store = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
+    store.migrate().await.unwrap();
+    store.conn.lock().await.execute_batch("CREATE TRIGGER reject_last BEFORE INSERT ON coord_task_dependencies WHEN (SELECT count(*) FROM coord_task_dependencies)=3 BEGIN SELECT RAISE(ABORT, 'last edge'); END;").unwrap();
+    let err = store.commit_launch(&diamond()).await.unwrap_err();
+    assert!(err.to_string().contains("last edge"), "{err}");
+    assert_eq!(counts(&store).await, (0, 0, 0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn launch_concurrent_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("coord.sqlite");
+    let open = || SqliteCoordTaskStore::new(Connection::open(&path).unwrap());
+    let store = open();
+    store.migrate().await.unwrap();
+    let other = open();
+    let left = tokio::spawn(async move { other.commit_launch(&diamond()).await.unwrap() });
+    let right = store.commit_launch(&diamond()).await.unwrap();
+    assert_eq!(left.await.unwrap(), right);
+    assert_eq!(counts(&store).await, (1, 4, 4));
+    let tasks = store
+        .launch_tasks("root", "principal", "scope", &right.run_id)
+        .await
+        .unwrap();
+    assert_eq!(tasks.len(), 4);
+    assert!(store
+        .launch_tasks("other", "principal", "scope", &right.run_id)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(store
+        .launch_tasks("root", "other", "scope", &right.run_id)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(store
+        .launch_tasks("root", "principal", "other", &right.run_id)
+        .await
+        .unwrap()
+        .is_empty());
+    let mut edited = diamond();
+    edited.snapshot["input"] = json!("changed");
+    assert!(store.commit_launch(&edited).await.is_err());
+    let mut replaced = diamond();
+    replaced.revision = "replacement".into();
+    assert!(store.commit_launch(&replaced).await.is_err());
+    let stored: String = store
+        .conn
+        .lock()
+        .await
+        .query_row("SELECT revision FROM coord_workflow_runs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, "revision");
+    assert_eq!(counts(&store).await, (1, 4, 4));
+}
+
+#[tokio::test]
+async fn launch_rejects_foreign_edges_before_writing() {
+    let store = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
+    store.migrate().await.unwrap();
+    let mut graph = diamond();
+    graph.tasks[1].blocked_by = vec!["last".into()];
+    assert!(store.commit_launch(&graph).await.is_err());
+    graph.tasks[1].blocked_by = vec!["external".into()];
+    assert!(store.commit_launch(&graph).await.is_err());
+    assert_eq!(counts(&store).await, (0, 0, 0));
+}

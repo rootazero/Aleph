@@ -235,20 +235,13 @@ fn workflow_task_ids(run_id: &str, inputs: &[NewCoordTask]) -> Result<Vec<String
                 "ordered workflow step '{step}' must require success of its preceding logical step (the first step has none)"
             )));
         }
-        let digest = Sha256::digest(json!(["aleph.workflow.task.v1", run_id, step]).to_string());
-        let mut bytes = [0; 16];
-        bytes.copy_from_slice(&digest[..16]);
-        ids.push(
-            uuid::Builder::from_custom_bytes(bytes)
-                .into_uuid()
-                .to_string(),
-        );
+        ids.push(super::launch::step_id(run_id, step));
         predecessor = Some(step);
     }
     Ok(ids)
 }
 
-fn workflow_request_digest(inputs: &[NewCoordTask]) -> [u8; 32] {
+pub(super) fn workflow_request_digest(inputs: &[NewCoordTask]) -> [u8; 32] {
     let mut payload = serde_json::Value::Array(
         inputs
             .iter()
@@ -271,7 +264,12 @@ fn workflow_request_digest(inputs: &[NewCoordTask]) -> [u8; 32] {
     Sha256::digest(payload.to_string()).into()
 }
 
-fn insert_task(conn: &Connection, id: &str, input: &NewCoordTask, now: u64) -> Result<()> {
+pub(super) fn insert_task(
+    conn: &Connection,
+    id: &str,
+    input: &NewCoordTask,
+    now: u64,
+) -> Result<()> {
     let metadata_json = serde_json::to_string(&input.metadata).unwrap_or_else(|_| "{}".into());
     // Always store as 'pending' — Blocked is derived
     conn.execute(
