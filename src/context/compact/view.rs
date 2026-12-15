@@ -202,6 +202,11 @@ struct Group<'a> {
     span: Span,
     rows: std::borrow::Cow<'a, [SessionEventRecord]>,
     required: bool,
+    foldable: bool,
+    folded: bool,
+    // One protocol unit may need several references around hidden child rows.
+    pages: Vec<Span>,
+    break_before: bool,
 }
 
 fn exchanges<'a>(raw: &'a RawSnapshot, budget: &ViewBudget) -> Result<Vec<Group<'a>>, ViewError> {
@@ -243,6 +248,8 @@ fn exchanges<'a>(raw: &'a RawSnapshot, budget: &ViewBudget) -> Result<Vec<Group<
         }
     }
     let mut ends: Vec<_> = (0..events.len()).collect();
+    let mut open = BTreeSet::new();
+    let mut hidden = BTreeSet::new();
     let mut paired = HashSet::new();
     let mut requests = HashMap::new();
     let mut settled = HashMap::new();
@@ -266,16 +273,20 @@ fn exchanges<'a>(raw: &'a RawSnapshot, budget: &ViewBudget) -> Result<Vec<Group<
                     ends[idx] = ends[idx].max(reply);
                     paired.insert(reply);
                 } else {
-                    pins.insert(row.seq);
+                    open.insert(row.seq);
                 }
                 if pending.contains(&(*turn_id, id.as_str())) {
-                    pins.insert(row.seq);
+                    open.insert(row.seq);
                 }
             }
         }
         let Some(key) = call_key(&row.event) else {
             continue;
         };
+        if children.contains(&key) {
+            hidden.insert(row.seq);
+            continue;
+        }
         let assistant = active.get(&(key.0, key.1.to_owned())).copied();
         match row.event {
             SessionEvent::ToolCallRequested { .. } => {
@@ -298,7 +309,7 @@ fn exchanges<'a>(raw: &'a RawSnapshot, budget: &ViewBudget) -> Result<Vec<Group<
                     }
                     ends[start] = ends[start].max(idx);
                     settled.insert(key, start);
-                } else if !children.contains(&key) {
+                } else {
                     return Err(ViewError::InvalidExchange { seq: row.seq });
                 }
             }
@@ -311,9 +322,11 @@ fn exchanges<'a>(raw: &'a RawSnapshot, budget: &ViewBudget) -> Result<Vec<Group<
         }
     }
     for start in requests.into_values() {
-        pins.insert(events[start].seq);
+        open.insert(events[start].seq);
     }
     let mut groups = Vec::new();
+    let mut latest_closed = None;
+    let mut previous = None;
     let mut start = 0;
     while start < events.len() {
         let mut end = ends[start];
@@ -322,18 +335,47 @@ fn exchanges<'a>(raw: &'a RawSnapshot, budget: &ViewBudget) -> Result<Vec<Group<
             end = end.max(ends[i]);
             i += 1;
         }
-        let span = (events[start].seq, events[end].seq);
-        let gap = raw.gaps.partition_point(|&(a, _)| a <= span.1);
-        let required = pins.range(span.0..=span.1).next().is_some()
-            || (gap > 0 && raw.gaps[gap - 1].1 >= span.0);
+        let slice = &events[start..=end];
+        start = end + 1;
+        let mut parts = slice
+            .split(|r| hidden.contains(&r.seq))
+            .filter(|part| !part.is_empty());
+        let Some(first) = parts.next() else { continue };
+        let mut pages = vec![(first[0].seq, first[first.len() - 1].seq)];
+        let mut rows = std::borrow::Cow::Borrowed(first);
+        for part in parts {
+            pages.push((part[0].seq, part[part.len() - 1].seq));
+            rows.to_mut().extend_from_slice(part);
+        }
+        let span = (rows[0].seq, rows[rows.len() - 1].seq);
+        let has_gap = pages.iter().any(|&(start, end)| {
+            let gap = raw.gaps.partition_point(|&(a, _)| a <= end);
+            gap > 0 && raw.gaps[gap - 1].1 >= start
+        });
+        let break_before = previous.is_some_and(|prev| {
+            let boundary = raw.gaps.partition_point(|&(a, _)| a < span.0);
+            (boundary > 0 && raw.gaps[boundary - 1].1 > prev)
+                || hidden.range(prev..span.0).next().is_some()
+        });
+        previous = Some(span.1);
+        let pending = open.range(span.0..=span.1).next().is_some();
+        if !pending {
+            latest_closed = Some(groups.len());
+        }
+        let required = pending || has_gap || pins.range(span.0..=span.1).next().is_some();
         groups.push(Group {
             span,
-            rows: std::borrow::Cow::Borrowed(&events[start..=end]),
+            rows,
             required,
+            foldable: !required && pages.len() == 1,
+            folded: false,
+            pages,
+            break_before,
         });
-        start = end + 1;
     }
-
+    if let Some(idx) = latest_closed {
+        groups[idx].foldable = false;
+    }
     Ok(groups)
 }
 
@@ -376,8 +418,8 @@ fn apply_folds<'a>(
         let b = groups
             .binary_search_by_key(&span.1, |g| g.span.1)
             .map_err(|_| ViewError::InvalidFold)?;
-        if b + 1 == groups.len()
-            || groups[a..=b].iter().any(|g| g.required)
+        if groups[a..=b].iter().any(|g| !g.foldable)
+            || groups[a..=b].iter().skip(1).any(|g| g.break_before)
             || raw.source_digest(span)? != f.source_digest
         {
             return Err(ViewError::InvalidFold);
@@ -411,10 +453,15 @@ fn apply_folds<'a>(
         while let Some(group) = groups.next_if(|g| g.span.1 < span.0) {
             out.push(group);
         }
+        let break_before = groups.peek().ok_or(ViewError::InvalidFold)?.break_before;
         while groups.next_if(|g| g.span.1 <= span.1).is_some() {}
         out.push(Group {
             span,
             required: false,
+            foldable: true,
+            folded: true,
+            pages: vec![span],
+            break_before,
             rows: std::borrow::Cow::Owned(vec![historical(
                 span.0,
                 format!("[Historical summary]\n{}", root.summary),
@@ -423,6 +470,16 @@ fn apply_folds<'a>(
     }
     out.extend(groups);
     Ok(out)
+}
+
+/// Both counting and rendering use these exact segment boundaries.
+fn page_segments<'a>(group: &'a Group<'_>) -> impl Iterator<Item = (bool, Span)> + 'a {
+    let break_before = group.break_before;
+    group
+        .pages
+        .iter()
+        .enumerate()
+        .map(move |(i, &span)| (i > 0 || break_before, span))
 }
 
 /// Charge each candidate prefix's coalesced paging notices as well as its pinned
@@ -449,8 +506,14 @@ fn window(groups: &[Group], budget: &ViewBudget) -> Result<(usize, u64), ViewErr
             prefix = closed;
             start = None;
         } else {
-            let span = (*start.get_or_insert(group.span.0), group.span.1);
-            prefix = closed + (budget.cost)(&[pointer(span)]) as u128;
+            for (split, (a, b)) in page_segments(group) {
+                if split {
+                    closed = prefix;
+                    start = None;
+                }
+                let span = (*start.get_or_insert(a), b);
+                prefix = closed + (budget.cost)(&[pointer(span)]) as u128;
+            }
         }
     }
     if prefix <= budget.available as u128 {
@@ -468,13 +531,12 @@ pub(crate) fn project(
     budget: &ViewBudget,
 ) -> Result<ProjectedView, ViewError> {
     let groups = apply_folds(raw, exchanges(&raw.raw, budget)?, folds)?;
-    if groups.iter().any(|g| {
-        matches!(g.rows, std::borrow::Cow::Borrowed(_))
-            && raw.withheld.range(g.span.0..=g.span.1).next().is_some()
-    }) {
+    if groups
+        .iter()
+        .any(|g| !g.folded && raw.withheld.range(g.span.0..=g.span.1).next().is_some())
+    {
         return Err(ViewError::InvalidFold);
     }
-    let last = groups.len().saturating_sub(1);
     let (cut, usage) = window(&groups, budget)?;
     let mut view = ProjectedView {
         rows: vec![],
@@ -486,20 +548,26 @@ pub(crate) fn project(
     };
     let mut omitted: Option<Span> = None;
     for (i, group) in groups.into_iter().enumerate() {
-        if !group.required {
-            if i != last {
-                view.eligible.push(group.span);
+        if group.foldable {
+            view.eligible.push(group.span);
+        }
+        if !group.required && i < cut {
+            for (split, page) in page_segments(&group) {
+                if split {
+                    if let Some(span) = omitted.take() {
+                        view.omitted.push(span);
+                        view.rows.push(pointer(span));
+                    }
+                }
+                omitted.get_or_insert(page).1 = page.1;
             }
-            if i < cut {
-                omitted.get_or_insert(group.span).1 = group.span.1;
-                continue;
-            }
+            continue;
         }
         if let Some(span) = omitted.take() {
             view.omitted.push(span);
             view.rows.push(pointer(span));
         }
-        if matches!(group.rows, std::borrow::Cow::Borrowed(_)) {
+        if !group.folded {
             view.visible_ids.extend(group.rows.iter().map(|r| r.seq));
         }
         view.rows.extend(group.rows.into_owned());
@@ -743,8 +811,16 @@ mod tests {
 
     #[test]
     fn view_projection_boundaries_closed_inside_open_run() {
-        let [open, _] = pair(5);
-        let mut raw = snapshot([vec![user(2)], pair(3).to_vec(), vec![open]].concat());
+        let [open, _] = pair(7);
+        let mut raw = snapshot(
+            [
+                vec![user(2)],
+                pair(3).to_vec(),
+                pair(5).to_vec(),
+                vec![open],
+            ]
+            .concat(),
+        );
         let live = [row(
             1,
             SessionEvent::RunStarted {
@@ -758,18 +834,23 @@ mod tests {
             },
         )];
         let budget = ViewBudget {
-            available: 4,
+            available: 6,
             pinned: BTreeSet::new(),
             live_events: &live,
             cost: &|rows| rows.len() as u64,
         };
         assert_eq!(super::super::event_snap::snap_out_of_open_run(&live, 1), 0);
+        assert_eq!(project(&raw, &[], &budget).unwrap().eligible, [(3, 4)]);
+        assert!(matches!(
+            project(&raw, &[fold(&raw, "latest", (5, 6), &[])], &budget),
+            Err(ViewError::InvalidFold)
+        ));
         let prior = fold(&raw, "closed", (3, 4), &[]);
         assert_eq!(
             project(&raw, std::slice::from_ref(&prior), &budget)
                 .unwrap()
                 .visible_ids,
-            [2, 5]
+            [2, 5, 6, 7]
         );
         if let SessionEvent::ToolResult { output, .. } = &mut raw.raw.events[2].event {
             output.value = serde_json::json!("replacement");
@@ -867,5 +948,186 @@ mod tests {
         assert_eq!(project(&raw, &[], &budget).unwrap().eligible, [(2, 5)]);
         budget.pinned.insert(4);
         assert!(project(&raw, &[], &budget).unwrap().eligible.is_empty());
+    }
+
+    fn answer(seq: u64) -> SessionEventRecord {
+        let [mut row, _] = pair(seq);
+        if let SessionEvent::AssistantMessage { content: c, .. } = &mut row.event {
+            *c = content("answer");
+        }
+        row
+    }
+    #[test]
+    fn view_projection_boundaries_gaps_split_paging_cost() {
+        let mut raw = snapshot(vec![user(1), answer(2), answer(4), user(5)]);
+        raw.raw.gaps.push((3, 3));
+        let mut budget = ViewBudget {
+            available: 3,
+            pinned: BTreeSet::new(),
+            live_events: &[],
+            cost: &|rows| match &rows[0].event {
+                SessionEvent::AssistantMessage { content, .. } if content.text == "answer" => 4,
+                _ => 1,
+            },
+        };
+        assert!(matches!(
+            project(&raw, &[], &budget),
+            Err(ViewError::RequiredOverCapacity {
+                required: 4,
+                available: 3
+            })
+        ));
+        budget.available = 4;
+        let view = project(&raw, &[], &budget).unwrap();
+        assert_eq!(view.omitted, [(2, 2), (4, 4)]);
+        assert_eq!(view.usage, 4);
+        assert_eq!(view.gaps, [(3, 3)]);
+        assert_eq!(view.rows.len(), 4);
+    }
+    #[test]
+    fn view_projection_boundaries_children_never_reach_prompt_or_pages() {
+        use crate::{
+            harness::agent::prompt::build_prompt, session::tool_execution::ToolExecutionKey,
+        };
+        for inside in [false, true] {
+            for error in [false, true] {
+                let [assistant, mut reply] = pair(2);
+                reply.seq = 8;
+                let turn_id = uuid::Uuid::from_u128(2);
+                let key = |id: &str| ToolExecutionKey {
+                    turn_id,
+                    call_id: id.into(),
+                };
+                let tracked = row(
+                    3,
+                    SessionEvent::ToolExecutionTracked {
+                        key: key("nested"),
+                        parent: Some(key("c")),
+                        operation_owner_user_id: None,
+                        at: 0,
+                    },
+                );
+                let mut events = vec![user(1)];
+                if inside {
+                    events.push(assistant);
+                } else {
+                    events.push(answer(2));
+                }
+                events.push(row(
+                    4,
+                    SessionEvent::ToolCallRequested {
+                        turn_id,
+                        call_id: "nested".into(),
+                        name: "read".into(),
+                        input: serde_json::json!("SECRET"),
+                        identity: None,
+                        at: 0,
+                    },
+                ));
+                events.push(row(
+                    5,
+                    SessionEvent::ToolCallDenied {
+                        turn_id,
+                        call_id: "nested".into(),
+                        reason: "SECRET".into(),
+                        at: 0,
+                    },
+                ));
+                events.push(row(
+                    6,
+                    if error {
+                        SessionEvent::ToolError {
+                            turn_id,
+                            call_id: "nested".into(),
+                            error: "SECRET".into(),
+                            delivery_unavailable: false,
+                            at: 0,
+                        }
+                    } else {
+                        SessionEvent::ToolResult {
+                            turn_id,
+                            call_id: "nested".into(),
+                            output: ToolOutput {
+                                value: serde_json::json!("SECRET"),
+                                metadata: Default::default(),
+                            },
+                            at: 0,
+                        }
+                    },
+                ));
+                if error && !inside {
+                    let error_row = events.last().unwrap().clone();
+                    let error_only = snapshot(vec![user(1), error_row.clone()]);
+                    let log = [user(1), tracked.clone(), error_row];
+                    let budget = ViewBudget {
+                        available: 1,
+                        pinned: BTreeSet::new(),
+                        live_events: &log,
+                        cost: &|rows| rows.len() as u64,
+                    };
+                    let projected = project(&error_only, &[], &budget).unwrap();
+                    assert_eq!(projected.visible_ids, [1]);
+                    assert!(projected.omitted.is_empty() && projected.eligible.is_empty());
+                    assert_eq!(
+                        format!("{:?}", build_prompt(&projected.rows, 0)),
+                        format!("{:?}", build_prompt(&log, 0))
+                    );
+                }
+                if inside {
+                    events.push(reply);
+                } else {
+                    events.push(answer(8));
+                }
+                events.push(user(9));
+                let mut live = events.clone();
+                live.insert(2, tracked);
+                let mut raw = snapshot(events);
+                if inside && !error {
+                    raw.raw.gaps.push((6, 6));
+                }
+                let mut budget = ViewBudget {
+                    available: 20,
+                    pinned: BTreeSet::new(),
+                    live_events: &live,
+                    cost: &|rows| {
+                        assert!(!format!("{rows:?}").contains("SECRET"));
+                        match &rows[0].event {
+                            SessionEvent::AssistantMessage { content, .. }
+                                if !content.text.starts_with("[History omitted") =>
+                            {
+                                4
+                            }
+                            _ => 1,
+                        }
+                    },
+                };
+                let view = project(&raw, &[], &budget).unwrap();
+                assert_eq!(view.visible_ids, [1, 2, 8, 9]);
+                let rendered = format!("{:?}", build_prompt(&view.rows, 0));
+                assert_eq!(rendered, format!("{:?}", build_prompt(&live, 0)));
+                assert!(!rendered.contains("SECRET"));
+                assert!(view.eligible.iter().all(|&(a, b)| b < 4 || a > 6));
+                if raw.raw.gaps.is_empty() {
+                    assert!(matches!(
+                        project(&raw, &[fold(&raw, "cross", (2, 8), &[])], &budget),
+                        Err(ViewError::InvalidFold)
+                    ));
+                }
+                budget.available = 4;
+                let paged = project(&raw, &[], &budget).unwrap();
+                assert_eq!(paged.omitted, [(2, 2), (8, 8)]);
+                assert_eq!(paged.usage, 4);
+                assert_eq!(paged.visible_ids, [1, 9]);
+                assert!(!format!("{:?}", build_prompt(&paged.rows, 0)).contains("SECRET"));
+                budget.available = 3;
+                assert!(matches!(
+                    project(&raw, &[], &budget),
+                    Err(ViewError::RequiredOverCapacity {
+                        required: 4,
+                        available: 3
+                    })
+                ));
+            }
+        }
     }
 }
