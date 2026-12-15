@@ -14205,12 +14205,11 @@ test("Chat plan clears the conversation when the current correction loses access
 });
 
 for (const code of [-32000, -32009]) test(`Chat plan uses terminal history when an older correction fails later (${code})`, async () => {
-  let fail!: (error: FixtureRefusal) => void;
-  const held = new Promise<FixtureRefusal>((resolve) => { fail = resolve; });
+  const correction = deferredReply<FixtureRefusal>();
   let reads = 0;
   const { handlers } = chatGateway({
     "chat.history": (params) => {
-      if ((params as { limit: number }).limit === 1) return held;
+      if ((params as { limit: number }).limit === 1) return correction.wait();
       if (++reads === 1) return { session_key: "s-1", active_run: "r-1", plan_stamp: planStamp("1"),
         plan: numberedPlan(1), messages: [{ role: "assistant", content: "Earlier answer" }] };
       return { session_key: "s-1", plan_stamp: planStamp("3"), plan: numberedPlan(4),
@@ -14222,12 +14221,13 @@ for (const code of [-32000, -32009]) test(`Chat plan uses terminal history when 
   await app.host.send("aleph.event", planChange("2", { items: [{ text: "Partial", status: "pending" }] }));
   const retry = app.press("label:Retry plan sync");
   try {
-    await app.waitUntil(() => rpcCalls(app, "chat.history") === 2);
+    await correction.started;
+    expect(rpcCalls(app, "chat.history")).toBe(2);
     await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 1 } });
     await app.waitFor("Settled");
     expect(app.shows("4 more")).toBe(true);
   } finally {
-    fail(new FixtureRefusal("Unavailable", code));
+    correction.resolve(new FixtureRefusal("Unavailable", code));
     await retry;
   }
   await app.type("label:Message", "Follow up");
@@ -14238,8 +14238,7 @@ for (const code of [-32000, -32009]) test(`Chat plan uses terminal history when 
 });
 
 test("Chat plan resets expansion when switching sessions and ignores late corrections", async () => {
-  let finish!: (history: unknown) => void;
-  const held = new Promise<unknown>((resolve) => { finish = resolve; });
+  const correction = deferredReply<unknown>();
   const { handlers } = chatGateway({
     "sessions.list": () => ({ sessions: [
       { key: "s-1", label: "Release notes", message_count: 3 },
@@ -14247,7 +14246,7 @@ test("Chat plan resets expansion when switching sessions and ignores late correc
     ], count: 2 }),
     "chat.history": (params) => {
       const { session_key, limit } = params as { session_key: string; limit: number };
-      if (limit === 1) return held;
+      if (limit === 1) return correction.wait();
       return { session_key, plan: numberedPlan(6), plan_stamp: planStamp("1"),
         messages: [{ role: "assistant", content: session_key === "s-1" ? "Earlier answer" : "Beta answer" }] };
     },
@@ -14259,14 +14258,15 @@ test("Chat plan resets expansion when switching sessions and ignores late correc
   await app.host.send("aleph.event", planChange("2", { items: [{ text: "Partial", status: "pending" }] }));
   const retry = app.press("label:Retry plan sync");
   try {
-    await app.waitUntil(() => rpcCalls(app, "chat.history") === 2);
+    await correction.started;
+    expect(rpcCalls(app, "chat.history")).toBe(2);
     await app.press("label:Open chat Beta notes");
     await app.waitFor("Beta answer");
     await app.waitFor("5 more");
     await app.press("label:Open chat Release notes");
     await app.waitFor("Earlier answer");
   } finally {
-    finish({ session_key: "s-1", plan: null, plan_stamp: planStamp("9") });
+    correction.resolve({ session_key: "s-1", plan: null, plan_stamp: planStamp("9") });
     await retry;
   }
   await app.waitFor("5 more");
