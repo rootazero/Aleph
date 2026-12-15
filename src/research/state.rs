@@ -1,0 +1,454 @@
+//! Only Core creates evidence, study identities and approval decisions.
+use super::{
+    evidence::affected,
+    experiment::{Budget, ExperimentPlan, Receipt},
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use uuid::Uuid;
+
+pub(super) fn id() -> String {
+    Uuid::new_v4().to_string()
+}
+type Result<T> = std::result::Result<T, String>;
+fn check(text: &str) -> Result<()> {
+    if text.trim().is_empty() || text.len() > 8192 {
+        Err("expected 1–8192 bytes".into())
+    } else {
+        Ok(())
+    }
+}
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Preparing,
+    Running,
+    Pausing,
+    Paused,
+    AwaitingApproval,
+    Complete,
+    Partial,
+    Stopped,
+    Failed,
+}
+#[derive(Serialize, Deserialize)]
+pub struct Question {
+    pub id: String,
+    pub text: String,
+}
+#[derive(Serialize, Deserialize)]
+pub struct Source {
+    pub id: String,
+    pub locator: String,
+    pub title: String,
+    pub excerpt: String,
+    pub digest: String,
+    pub lead_only: bool,
+    pub private: bool,
+    pub excluded: bool,
+    pub call_id: String,
+}
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Direct,
+    Inference,
+    Disputed,
+    Insufficient,
+}
+#[derive(Serialize, Deserialize)]
+pub struct Finding {
+    pub id: String,
+    pub question_id: String,
+    pub text: String,
+    pub dependencies: Vec<String>,
+    pub counterevidence: Vec<String>,
+    pub stale: bool,
+    pub kind: Kind,
+}
+#[derive(Serialize, Deserialize)]
+pub struct Report {
+    pub id: String,
+    pub title: String,
+    pub content: String,
+    pub stale: bool,
+    pub private: bool,
+}
+#[derive(Serialize, Deserialize)]
+pub struct Decision {
+    pub id: String,
+    pub kind: String,
+    pub detail: String,
+    pub destination: String,
+    pub status: String,
+    pub scope: u64,
+}
+#[derive(Serialize, Deserialize)]
+pub struct Study {
+    pub session_key: String,
+    pub study_id: String,
+    pub run_id: String,
+    pub revision: String,
+    pub state: State,
+    pub generation: u64,
+    pub scope: u64,
+    pub brief: String,
+    pub cwd: String,
+    pub private: bool,
+    pub questions: Vec<Question>,
+    pub sources: Vec<Source>,
+    pub findings: Vec<Finding>,
+    pub reports: Vec<Report>,
+    pub decisions: Vec<Decision>,
+    pub budget: Budget,
+    pub reason: Option<String>,
+    pub receipt: Option<Receipt>,
+    pub commands: Vec<String>,
+    pub calls: BTreeSet<String>,
+    pub stopping: bool,
+}
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    Pause,
+    Resume,
+    Stop,
+    AddQuestion { text: String },
+    EditQuestion { id: String, text: String },
+    RemoveQuestion { id: String },
+    AddSource { locator: String },
+    ExcludeSource { id: String },
+    RestoreSource { id: String },
+    DecideQuery { id: String, approve: bool },
+    ConfirmExperiment { id: String, approve: bool },
+    ExportReport { id: String },
+}
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Contribution {
+    Inspect,
+    Question {
+        text: String,
+    },
+    Finding {
+        question_id: String,
+        text: String,
+        dependencies: Vec<String>,
+        #[serde(default)]
+        counterevidence: Vec<String>,
+        classification: Kind,
+    },
+    Report {
+        title: String,
+    },
+    Experiment {
+        plan: ExperimentPlan,
+    },
+}
+impl Study {
+    pub fn new(session: &str, run: &str, brief: &str, cwd: &str, private: bool) -> Self {
+        Self {
+            session_key: session.into(),
+            study_id: id(),
+            run_id: run.into(),
+            revision: "1".into(),
+            state: State::Running,
+            generation: 1,
+            scope: 1,
+            brief: brief.into(),
+            cwd: cwd.into(),
+            private,
+            questions: vec![Question {
+                id: id(),
+                text: brief.into(),
+            }],
+            sources: vec![],
+            findings: vec![],
+            reports: vec![],
+            decisions: vec![],
+            budget: Budget::default(),
+            reason: None,
+            receipt: None,
+            commands: vec![],
+            calls: BTreeSet::new(),
+            stopping: false,
+        }
+    }
+    fn invalidate(&mut self, changed: String) -> Result<()> {
+        let edges = self
+            .findings
+            .iter()
+            .map(|f| {
+                (
+                    f.id.clone(),
+                    f.dependencies
+                        .iter()
+                        .chain(&f.counterevidence)
+                        .chain([&f.question_id])
+                        .cloned()
+                        .collect(),
+                )
+            })
+            .collect();
+        let stale = affected(&edges, &BTreeSet::from([changed]))?;
+        for f in &mut self.findings {
+            f.stale |= stale.contains(&f.id)
+        }
+        for report in &mut self.reports {
+            report.stale = true
+        }
+        self.scope += 1;
+        for d in &mut self.decisions {
+            if d.status == "pending" {
+                d.status = "denied".into()
+            }
+        }
+        Ok(())
+    }
+    pub fn pause(&mut self, stop: bool) {
+        self.generation += 1;
+        self.stopping |= stop;
+        self.state = if self.budget.in_flight > 0 {
+            State::Pausing
+        } else if self.stopping {
+            State::Stopped
+        } else {
+            State::Paused
+        };
+    }
+    pub fn settle(&mut self, generation: u64) -> bool {
+        self.budget.settle();
+        if self.state == State::Pausing && self.budget.in_flight == 0 {
+            self.state = if self.stopping {
+                State::Stopped
+            } else {
+                State::Paused
+            }
+        }
+        self.generation == generation && self.state == State::Running
+    }
+    pub fn control(&mut self, action: Action) -> Result<()> {
+        if self.stopping || matches!(self.state, State::Failed | State::Stopped) {
+            return Err("study closed".into());
+        }
+        let changed = match action {
+            Action::Pause | Action::Stop => {
+                self.pause(matches!(action, Action::Stop));
+                return Ok(());
+            }
+            Action::Resume => {
+                if !matches!(self.state, State::Paused | State::Partial)
+                    || self.budget.in_flight != 0
+                    || self.decisions.iter().any(|d| d.status == "pending")
+                {
+                    return Err("study is not ready to resume".into());
+                }
+                self.generation += 1;
+                self.state = State::Running;
+                self.reason = None;
+                return Ok(());
+            }
+            Action::AddQuestion { text } => self.add_question(text)?,
+            Action::EditQuestion { id, text } => {
+                check(&text)?;
+                self.questions
+                    .iter_mut()
+                    .find(|q| q.id == id)
+                    .ok_or("unknown question")?
+                    .text = text;
+                id
+            }
+            Action::RemoveQuestion { id } => {
+                if self.questions.len() == 1 || !self.questions.iter().any(|q| q.id == id) {
+                    return Err("keep at least one question".into());
+                }
+                self.questions.retain(|q| q.id != id);
+                id
+            }
+            Action::AddSource { locator } => {
+                check(&locator)?;
+                let url = url::Url::parse(&locator).map_err(|_| "invalid source")?;
+                if !matches!(url.scheme(), "http" | "https")
+                    || !url.username().is_empty()
+                    || url.password().is_some()
+                    || self.sources.iter().any(|s| s.locator == url.as_str())
+                {
+                    return Err("invalid or duplicate source".into());
+                }
+                let key = id();
+                self.sources.push(Source {
+                    id: key.clone(),
+                    locator: url.to_string(),
+                    title: locator,
+                    excerpt: String::new(),
+                    digest: String::new(),
+                    lead_only: true,
+                    private: false,
+                    excluded: false,
+                    call_id: String::new(),
+                });
+                key
+            }
+            Action::ExcludeSource { id: ref key } | Action::RestoreSource { id: ref key } => {
+                let exclude = matches!(action, Action::ExcludeSource { .. });
+                let loc = self
+                    .sources
+                    .iter()
+                    .find(|s| s.id == *key)
+                    .ok_or("unknown source")?
+                    .locator
+                    .clone();
+                let ids: Vec<_> = self
+                    .sources
+                    .iter_mut()
+                    .filter(|s| s.locator == loc)
+                    .map(|s| {
+                        s.excluded = exclude;
+                        s.id.clone()
+                    })
+                    .collect();
+                for source in ids {
+                    self.invalidate(source)?
+                }
+                self.pause(false);
+                return Ok(());
+            }
+            Action::DecideQuery {
+                id: ref key,
+                approve,
+            }
+            | Action::ConfirmExperiment {
+                id: ref key,
+                approve,
+            } => {
+                let kind = if matches!(action, Action::DecideQuery { .. }) {
+                    "query"
+                } else {
+                    "experiment"
+                };
+                let d = self
+                    .decisions
+                    .iter_mut()
+                    .find(|d| {
+                        d.id == *key
+                            && d.kind == kind
+                            && d.scope == self.scope
+                            && d.status == "pending"
+                    })
+                    .ok_or("decision is not pending")?;
+                d.status = if approve { "approved" } else { "denied" }.into();
+                if !self.decisions.iter().any(|d| d.status == "pending")
+                    && self.state == State::AwaitingApproval
+                {
+                    self.state = State::Paused
+                }
+                return Ok(());
+            }
+            Action::ExportReport { .. } => return Err("use the authorized report read path".into()),
+        };
+        self.invalidate(changed)?;
+        self.pause(false);
+        Ok(())
+    }
+    fn add_question(&mut self, text: String) -> Result<String> {
+        check(&text)?;
+        if self.questions.len() >= 64 {
+            return Err("question limit".into());
+        }
+        let key = id();
+        self.questions.push(Question {
+            id: key.clone(),
+            text,
+        });
+        Ok(key)
+    }
+    pub fn request(&mut self, kind: &str, destination: &str, detail: &str) {
+        if self.decisions.iter().any(|d| {
+            d.scope == self.scope
+                && d.kind == kind
+                && d.destination == destination
+                && d.detail == detail
+        }) {
+            return;
+        }
+        self.decisions.push(Decision {
+            id: id(),
+            kind: kind.into(),
+            detail: detail.into(),
+            destination: destination.into(),
+            scope: self.scope,
+            status: "pending".into(),
+        });
+        self.state = State::AwaitingApproval;
+    }
+    pub fn contribute(&mut self, op: Contribution) -> Result<()> {
+        if self.state != State::Running {
+            return Err("study is not running".into());
+        }
+        match op {
+            Contribution::Inspect => {}
+            Contribution::Question { text } => {
+                self.add_question(text)?;
+            }
+            Contribution::Experiment { plan } => {
+                plan.validate()?;
+                if plan.cwd != self.cwd || self.receipt.is_some() {
+                    return Err("experiment plan or workspace conflict".into());
+                }
+                self.request("experiment", "bash", &plan.detail());
+                self.receipt = Some(Receipt::new(plan)?);
+            }
+            Contribution::Finding {
+                question_id,
+                text,
+                dependencies,
+                counterevidence,
+                classification,
+            } => {
+                check(&text)?;
+                if !self.questions.iter().any(|q| q.id == question_id) {
+                    return Err("unknown question".into());
+                }
+                let observed = |key: &String| {
+                    self.sources
+                        .iter()
+                        .any(|s| s.id == *key && !s.lead_only && !s.excluded)
+                };
+                let supported = |key: &String| {
+                    observed(key)
+                        || self
+                            .findings
+                            .iter()
+                            .any(|f| f.id == *key && !f.stale && f.kind != Kind::Insufficient)
+                };
+                if !dependencies.iter().chain(&counterevidence).all(supported)
+                    || (classification != Kind::Insufficient && dependencies.is_empty())
+                    || (classification == Kind::Direct && !dependencies.iter().all(observed))
+                    || (classification == Kind::Disputed && counterevidence.is_empty())
+                    || counterevidence.iter().any(|k| dependencies.contains(k))
+                {
+                    return Err("finding needs distinct, observed, current evidence".into());
+                }
+                self.findings.push(Finding {
+                    id: id(),
+                    question_id,
+                    text,
+                    dependencies,
+                    counterevidence,
+                    stale: false,
+                    kind: classification,
+                });
+            }
+            Contribution::Report { title } => {
+                check(&title)?;
+                if self.budget.in_flight != 0 {
+                    return Err("operations not settled".into());
+                }
+                self.report(title)?;
+            }
+        }
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod tests;
