@@ -20,7 +20,9 @@ mod admission;
 mod process;
 mod registration;
 mod supervisor;
+mod workflow;
 pub(crate) use supervisor::Lease;
+pub(crate) use workflow::check_workflow_dispatch;
 
 use aleph_protocol::subagents_provider::ProviderFault;
 use supervisor::Supervisor;
@@ -32,6 +34,7 @@ const MAX_ACTIVE_ANNOUNCEMENTS: usize = 16;
 pub struct SubagentsCapability {
     view: SubagentRunView,
     supervisor: Supervisor,
+    workflow_handoffs: std::sync::Mutex<std::collections::HashSet<String>>,
     settings_apply: Mutex<()>,
     server_executable: OnceLock<PathBuf>,
     targets: OnceLock<DeliveryTargets>,
@@ -57,6 +60,7 @@ impl Default for SubagentsCapability {
             supervisor: Supervisor::new(
                 aleph_protocol::subagents_provider::DEFAULT_MAX_CONCURRENT_SUBAGENTS as u32,
             ),
+            workflow_handoffs: Default::default(),
             settings_apply: Mutex::new(()),
             server_executable: OnceLock::new(),
             targets: OnceLock::new(),

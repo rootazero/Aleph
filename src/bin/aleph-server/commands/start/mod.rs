@@ -3941,16 +3941,25 @@ async fn start_server_body(
         agent_result.execution_adapter.clone(),
         alephcore::session::service::global_session_service(),
     ) {
-        startup_resources.install_wakeup_runtime(alephcore::looping::runtime::WakeupRuntime::new(
-            loops,
-            agents,
-            adapter,
-            session_store.clone(),
-            journal,
-            event_bus.clone(),
-            wakeup_tasks,
-            subagents.clone(),
-        ));
+        let dispatch_config = full_config.team_dispatcher.as_ref();
+        startup_resources.install_wakeup_runtime(
+            alephcore::looping::runtime::WakeupRuntime::new(
+                loops,
+                agents,
+                adapter,
+                session_store.clone(),
+                journal,
+                event_bus.clone(),
+                wakeup_tasks,
+                subagents.clone(),
+            )
+            .with_workflow_store(
+                agent_result.workflow_store.clone(),
+                channel_registry.clone(),
+                dispatch_config.and_then(|cfg| cfg.task_timeout_secs),
+                dispatch_config.and_then(|cfg| cfg.default_max_retries),
+            ),
+        );
     }
 
     let inbound_worker = initialize_inbound_router(

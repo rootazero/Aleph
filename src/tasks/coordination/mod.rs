@@ -849,6 +849,19 @@ pub(crate) fn verdict_admissible(status: CoordTaskStatus) -> bool {
 /// Async persistence interface for coordination tasks.
 #[async_trait]
 pub trait CoordTaskStore: Send + Sync {
+    /// Resolve an inbound human answer against the immutable launch identity.
+    async fn workflow_can_answer(
+        &self,
+        root: &str,
+        run: &str,
+        principal: &str,
+    ) -> crate::error::Result<bool>;
+
+    /// Trusted lineage lookup for child transcript archival.
+    async fn workflow_dispatch(
+        &self,
+        id: &str,
+    ) -> crate::error::Result<Option<store::dispatch::DispatchRef>>;
     // --- Task CRUD ---
 
     async fn create_task(&self, task: NewCoordTask) -> crate::error::Result<CoordTask>;

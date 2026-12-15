@@ -72,6 +72,8 @@ pub(in crate::commands::start) struct AgentHandlersResult {
     /// `alephcore::teams` (see `coord_stores::TeamStoreHandles::unscoped`).
     /// `Some` exactly when both `team_store` and `coord_task_store` are.
     pub background_team_stores: Option<alephcore::teams::TeamTaskStores>,
+    /// The same coordination connection, retained for the supervised dispatch ledger.
+    pub workflow_store: Option<Arc<alephcore::tasks::coordination::store::SqliteCoordTaskStore>>,
     /// Coord task store for team RPC handlers (unified task system)
     pub coord_task_store: Option<Arc<dyn alephcore::tasks::coordination::CoordTaskStore>>,
     /// Wake handle for the autonomous team dispatcher, shared with the inbound
@@ -233,7 +235,10 @@ pub(in crate::commands::start) async fn register_agent_handlers(
     let mut team_dispatcher_out = None;
 
     // Coord + snapshot stores (single shared connection to coord.db).
-    let (coord_store, snapshot_store) = init_coord_and_snapshot(event_bus.clone(), daemon).await;
+    let (workflow_store, snapshot_store) = init_coord_and_snapshot(event_bus.clone(), daemon).await;
+    let coord_store = workflow_store
+        .clone()
+        .map(|store| store as Arc<dyn alephcore::tasks::coordination::CoordTaskStore>);
 
     // Team store (teams.db).
     // The raw handle is sealed into the freeze's `TeamTaskStores` right here
@@ -1737,6 +1742,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
         tool_registry: tool_reg_out,
         team_store,
         background_team_stores,
+        workflow_store,
         coord_task_store: coord_store,
         dispatch_signal: Some(dispatch_signal),
         team_dispatcher: team_dispatcher_out,
