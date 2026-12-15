@@ -30,6 +30,7 @@ async fn main() -> std::process::ExitCode {
     let retired = CancellationToken::new();
     let _retire = retired.clone().drop_guard();
     let deadline = Instant::now() + Duration::from_secs(60);
+    let unexpected = std::cell::Cell::new(false);
     let run = async {
         let host = LocalKeyConsent::enroll(interactive, isolation.clone(), retired.clone())
             .await
@@ -38,6 +39,7 @@ async fn main() -> std::process::ExitCode {
             })
             .ok()?;
         if !interactive {
+            unexpected.set(true);
             return None;
         }
         let sessions = host.verified_sessions().await.ok()?;
@@ -91,6 +93,9 @@ async fn main() -> std::process::ExitCode {
     ) {
         println!("local-key-proof verified and retired");
         0.into()
+    } else if unexpected.get() {
+        eprintln!("unexpected silent enrollment");
+        3.into()
     } else {
         eprintln!("no verified proof");
         1.into()

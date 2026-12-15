@@ -420,6 +420,14 @@ impl WaitingNativeExecutor {
     }
 
     fn wait_until(self, deadline: Instant) -> Option<ReleaseWindow> {
+        self.wait_while_current(deadline, None)
+    }
+
+    fn wait_while_current(
+        self,
+        deadline: Instant,
+        protection: Option<&protected_use::Protection>,
+    ) -> Option<ReleaseWindow> {
         let mut state = self.0.state.lock().unwrap();
         if !matches!(*state, RendezvousState::Initial) {
             return None;
@@ -427,11 +435,17 @@ impl WaitingNativeExecutor {
         *state = RendezvousState::Waiting(deadline);
         while matches!(*state, RendezvousState::Waiting(_)) {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
+            if remaining.is_zero() || protection.is_some_and(|p| !p.current()) {
                 *state = RendezvousState::Closed;
                 return None;
             }
-            state = self.0.wake.wait_timeout(state, remaining).unwrap().0;
+            // A cancelled caller can retain its sender without notifying the condvar.
+            let interval = if protection.is_some() {
+                remaining.min(Duration::from_millis(50))
+            } else {
+                remaining
+            };
+            state = self.0.wake.wait_timeout(state, interval).unwrap().0;
         }
         match *state {
             RendezvousState::Released(window) => Some(window),

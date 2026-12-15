@@ -65,9 +65,61 @@ fn deliver(
     waiter.join().unwrap().unwrap()
 }
 
+#[test]
+fn cancelling_while_the_sender_holds_release_wakes_the_key_worker() {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let (release, waiting) = unlock_target()
+        .protected_rendezvous(
+            &local_session(),
+            deadline,
+            cancel.clone(),
+            Default::default(),
+        )
+        .unwrap();
+    let (done, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let _ = done.send(waiting.wait().is_none());
+    });
+    while !release.is_waiting() {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    cancel.cancel();
+    let closed = rx.recv_timeout(Duration::from_secs(1));
+    drop(release);
+    worker.join().unwrap();
+    assert_eq!(closed, Ok(true));
+}
+
+#[cfg(all(target_os = "macos", feature = "local-shell-auth"))]
+#[test]
+fn retiring_local_authority_invalidates_the_already_delivered_proof() {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let (mut release, mut wait) = unlock_target()
+        .protected_rendezvous(
+            &local_session(),
+            deadline,
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+    let owner = tokio_util::sync::CancellationToken::new();
+    let active = owner.clone();
+    wait.bind_console(&mut release, move || !active.is_cancelled());
+    let proof = finish_unlock(deliver(release, wait, deadline));
+    assert!(proof.is_current());
+    owner.cancel();
+    assert!(!proof.is_current());
+    assert!(!unlock_target().verifies(&proof));
+}
+
 fn verified_unlock() -> NativeProof {
+    finish_unlock(released(&unlock_target(), &local_session()))
+}
+
+fn finish_unlock(released: ReleasedProtectedOperation) -> NativeProof {
     let operator = local_session();
-    let released = released(&unlock_target(), &operator);
     let purpose = label("fixture");
     let authentication = ProtectedKeyAuthentication {
         operator: &operator,

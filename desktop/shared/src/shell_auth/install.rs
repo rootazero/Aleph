@@ -175,6 +175,8 @@ impl<'a> Execution<'a> {
             deadline: self.attempt.deadline,
             cancelled: self.attempt.cancelled.clone(),
             retired: self.attempt.generation_retired.clone(),
+            #[cfg(all(target_os = "macos", feature = "local-shell-auth"))]
+            console: None,
         }
         .rendezvous();
         Continue((
