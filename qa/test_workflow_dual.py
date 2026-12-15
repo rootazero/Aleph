@@ -248,6 +248,29 @@ class LiveEvidenceTest(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(AssertionError):
                 check_status(dict(block, content=json.dumps(dict(status, **changes))), self.task, self.dispatch)
 
+    def test_client_must_receive_exact_status(self):
+        from workflow_dual import check_client_status
+        expected = {'action': 'status', 'run_id': 'r', 'archive': 'saved', 'steps': [{'status': 'completed'}]}
+        reply = Script().respond({'messages': [{'role': 'user', 'content': [
+            {'type': 'tool_result', 'tool_use_id': 'run_inspect', 'content': json.dumps(expected)}]}]})
+        history = {'messages': [{'role': 'assistant', 'content': reply}]}
+        check_client_status(history, expected)
+        for bad in ([], [{'role': 'user', 'content': reply}], [{'role': 'assistant', 'content': 'r'}]):
+            with self.assertRaises(AssertionError):
+                check_client_status({'messages': bad}, expected)
+
+    def test_crash_cannot_issue_new_attempt_or_consume_a_missing_answer(self):
+        from workflow_dual import check_interruption
+        before = dict(self.dispatch, phase='active')
+        after = dict(before, phase='unknown')
+        task = dict(self.task, status='paused')
+        check_interruption(before, after, task)
+        for bad in [dict(after, child='replacement'), dict(after, phase='settled'), dict(after, attempt=2)]:
+            with self.assertRaises(AssertionError):
+                check_interruption(before, bad, task)
+        with self.assertRaises(AssertionError):
+            check_interruption(before, after, self.task)
+
     def test_cancel_race_requires_a_single_winner(self):
         from workflow_dual import check_cancel
         def result(ids):

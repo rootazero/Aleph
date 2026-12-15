@@ -15,7 +15,8 @@ from uuid import uuid4
 
 import websockets
 from auto_mode_dual import send_turn
-from auto_mode_gateway import fixture_port, install, start_desktop, write_config
+from auto_mode_gateway import desktop_rpc, fixture_port, install, start_desktop, write_config
+from gateway_network_access import boot, native_endpoint
 from chat_session_activity import finished
 from gateway_network_access import SET, Rpc, assert_state, edit
 from gateway_network_live import wait_state
@@ -206,6 +207,11 @@ class Script:
             assert release.wait(45), 'workflow child was never released'
             if abandon:
                 return None
+        for turn in reversed(body.get('messages', [])[-1:]):
+            for block in turn.get('content', []):
+                if (isinstance(block, dict) and block.get('type') == 'tool_result'
+                        and block.get('tool_use_id') == 'run_inspect' and not block.get('is_error')):
+                    return json.dumps(tool_output(block, 'status'), sort_keys=True)
         if TEAM_MARKER in history:
             return TEAM_REPLY
         return self.reply(body)
@@ -438,6 +444,19 @@ def tool_output(block, action, run=None):
     return data
 
 
+def check_client_status(history, expected):
+    replies = [item['content'] for item in history['messages'] if item['role'] == 'assistant']
+    assert any(json.dumps(expected, sort_keys=True) in str(reply) for reply in replies), replies
+
+
+def check_interruption(before, after, task):
+    assert before['phase'] == 'active' and after['phase'] == 'unknown', (before, after)
+    assert task['status'] == 'paused' and task['id'] == before['task_id'], task
+    assert before['attempt'] == 1 and before['child'], before
+    for key in ('child', 'root', 'step', 'task_id', 'turn', 'attempt'):
+        assert before[key] == after[key], (before, after)
+
+
 def check_status(block, task, dispatch):
     result = tool_output(block, 'status', task['run_id'])
     assert result['archive'] == dispatch['archive'] and len(result['steps']) == 1, result
@@ -546,6 +565,7 @@ async def candidate_cases(home, local, web, other, user, model, evidence, audit,
         prompt = model.plan('inspect', 'status', original['run_id'])
         await send_turn(local, prompt, key, mode='work', baseline=False)
         row['status'] = check_status(model.results['inspect'], original, dispatch)
+        check_client_status(await local('chat.history', {'session_key': key}), row['status'])
         assert await archived(home, original['run_id'], key) == row['archived']
         foreign = await local('chat.history', {'session_key': foreign_session})
         assert original['run_id'] not in json.dumps(foreign['messages'])
@@ -723,6 +743,40 @@ def verify_restart(home, rpc, prior, audit, row):
         assert (current['child'], current['turn']) == (old['child'], old['turn']), current
 
 
+def exercise_interruption(binary, output, model, evidence):
+    value = INPUT + '-interrupted'
+    with profile(output, model, memory=True, candidate=True) as (home, _), \
+            evidence.case('interrupt_active_child', 'ipc') as row:
+        with model.held_child(value, abandon=True), boot(
+                binary, home, output, 'interrupted', '--desktop-ipc-auto', '--desktop-local',
+                '--desktop-shutdown-stdin') as (process, _):
+            endpoint = native_endpoint(binary, home, process)
+            with desktop_rpc(endpoint, name='workflow-interrupt') as rpc:
+                wait_state(rpc, 'disabled')
+
+                async def local(method, params):
+                    return await asyncio.to_thread(rpc, method, params)
+
+                sent, task = asyncio.run(held_task(home, model, local, [], value, row, Audit()))
+                before = row['dispatch']
+                assert before['phase'] == 'active', before
+                process.kill()
+                assert process.wait(timeout=10) < 0
+        with start_desktop(binary, home, output, name='recovered') as (rpc, _):
+            deadline = time.monotonic() + 30
+            while True:
+                current, = snapshot(home)['tasks']
+                assert current['id'] == task['id'], current
+                after = dispatch_for(home, current, sent['session_key'])
+                if after['phase'] == 'unknown' or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.2)
+            check_interruption(before, after, current)
+            history = rpc('chat.history', {'session_key': sent['session_key']})
+            check_receipt(current, history['messages'], None)
+            row['recovered'] = after
+
+
 def run(binary, output, baseline):
     output.mkdir(parents=True, exist_ok=True)
     model = Script()
@@ -739,6 +793,7 @@ def run(binary, output, baseline):
             with evidence.case('graceful_restart', 'ipc') as row, \
                     start_desktop(binary, home, output, name='restarted') as (rpc, _):
                 verify_restart(home, rpc, prior, audit, row)
+            exercise_interruption(binary, output, Script(), evidence)
     print(path)
 
 
