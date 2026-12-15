@@ -36,8 +36,14 @@ class GatewayGitFixtureTests(unittest.IsolatedAsyncioTestCase):
                  ready('a'), ready('a'), ready('b'), ('s', refusal('Protected Shell action refused (NotWritable)')),
                  ready('c', 'blob'), ('s', result(process_id=9, status='interrupted'))]
         with patch.object(probe, 'turn', AsyncMock(side_effect=turns)) as send, \
-                patch.object(probe, 'git_pids', side_effect=[[17], [17], []]):
+                patch.object(probe, 'git_pids', side_effect=[[17], [17], []]), \
+                patch.object(probe, 'process_start', side_effect=['original', None]):
             await probe.exercise_terminal(None, operator, None, 's', 5, 'e' * 40)
+        with patch.object(probe, 'turn', AsyncMock(side_effect=turns)), \
+                patch.object(probe, 'git_pids', side_effect=[[17], [17], []]), \
+                patch.object(probe, 'process_start', return_value='original'):
+            with self.assertRaisesRegex(GatewayProbeError, 'terminal_child_survived'):
+                await probe.exercise_terminal(None, operator, None, 's', 5, 'e' * 40)
         calls = send.await_args_list
         self.assertEqual([i for i, entry in enumerate(calls) if entry.kwargs.get('approval')], [0, 3, 5])
         self.assertEqual(calls[3].args[2], calls[4].args[2])
@@ -50,7 +56,8 @@ class GatewayGitFixtureTests(unittest.IsolatedAsyncioTestCase):
             return ('s', result(process_id=9, status='awaiting_input', supports_eof=False,
                                 input_id=key * 32, object_type=None))
         with patch.object(probe, 'turn', AsyncMock(side_effect=[ready('a'), ready('b')])), \
-                patch.object(probe, 'git_pids', return_value=[17]):
+                patch.object(probe, 'git_pids', return_value=[17]), \
+                patch.object(probe, 'process_start', return_value='original'):
             with self.assertRaisesRegex(GatewayProbeError, 'terminal_poll'):
                 await probe.exercise_terminal(None, None, None, 's', 5, 'e' * 40)
 

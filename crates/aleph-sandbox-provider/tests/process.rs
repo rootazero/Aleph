@@ -1455,8 +1455,18 @@ async fn windows_native_cancel_reaps_a_live_child_with_output_credit_withheld() 
             .send(SandboxRequest::OutputCredit { id, stream })
             .await;
     }
+    let mut eof = [false; 2];
     loop {
         match provider.event_at("terminal (after Cancel)").await {
+            SandboxEvent::OutputEof {
+                id: received,
+                stream,
+            } => {
+                assert_eq!(received, id);
+                let seen = &mut eof[usize::from(stream == OutputStream::Stderr)];
+                assert!(!*seen);
+                *seen = true;
+            }
             SandboxEvent::LiveOutput { stream, .. } => {
                 provider
                     .send(SandboxRequest::OutputCredit { id, stream })
@@ -1467,7 +1477,8 @@ async fn windows_native_cancel_reaps_a_live_child_with_output_credit_withheld() 
                 completion,
             } => {
                 assert_eq!(received, id);
-                assert!(completion.stopped && completion.reaped);
+                assert_eq!(eof, [true; 2]);
+                assert!(completion.spawned && completion.stopped && completion.reaped);
                 break;
             }
             _ => {}

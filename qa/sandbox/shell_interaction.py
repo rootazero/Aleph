@@ -197,6 +197,11 @@ def measure_job(workload, *, read_ms=None):
         cleanup = tool_object(terminal, "cleanup")
         if cleanup.get("process_id") != process_id or cleanup.get("status") != "killed":
             raise MeasurementError("cleanup_unconfirmed")
+        # Verify previously published output outside the cleanup timing window.
+        reread = yield {"process_action": "read", "process_id": process_id}, False
+        status, _, output, _ = read_result(reread, "cancel_readback", process_id)
+        if status != "killed" or output != workload.first:
+            raise MeasurementError("cancel_output_not_retained")
         return {"cancel_to_cleanup_ms": milliseconds(cancel.sent_ns, terminal.received_ns)}
 
     released = yield {"cmd": release, "timeout": JOB_TIMEOUT_S}, False

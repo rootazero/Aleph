@@ -230,8 +230,10 @@ class ShellMeasurementTests(unittest.TestCase):
             wait, _ = job.send(receipt({"process_id": 7, "status": "stopping"}, 4, 5))
             self.assertEqual(wait["process_action"], "wait")
             if final == {"process_id": 7, "status": "killed"}:
+                reread, _ = job.send(receipt(final, 6, 8_000_004))
+                self.assertEqual(reread, {"process_action": "read", "process_id": 7})
                 with self.assertRaises(StopIteration) as done:
-                    job.send(receipt(final, 6, 8_000_004))
+                    job.send(ToolReceipt(read_output("last", self.workload.first, status="killed"), 9_000_000, 11_000_000))
                 self.assertEqual(done.exception.value, {"cancel_to_cleanup_ms": 8.0})
             else:
                 with self.assertRaisesRegex(MeasurementError, "cleanup"):
