@@ -15,10 +15,10 @@ import xml.etree.ElementTree as ET
 
 if __package__:
     from .nsh_macos_profile import host_claims
-    from .verify_nsh_release import ROOT, archive_name, stage_shell
+    from .verify_nsh_release import ROOT, archive_name, stage_shell, verify
 else:
     from nsh_macos_profile import host_claims
-    from verify_nsh_release import ROOT, archive_name, stage_shell
+    from verify_nsh_release import ROOT, archive_name, stage_shell, verify
 
 
 PLATFORM = "macos-aarch64"
@@ -85,14 +85,31 @@ def verify_layout(package, root):
             raise ValueError("incomplete installer payload")
 
 
-def verify_peers(app, metadata, team):
+def peer_files(app, metadata):
     provider = app / "Contents/Resources/aleph-providers/computer-use" / metadata["version"]
-    for path, identifier in [
-        (app, metadata["id"]),
-        (app / "Contents/MacOS/aleph-server", "ai.aleph.server"),
-        (provider / "aleph-computer-use-provider", "ai.aleph.computer-use-provider"),
-        (provider / "AlephBridge", "ai.aleph.bridge"),
-    ]:
+    return {
+        "desktop": (app / "Contents/MacOS/Aleph", metadata["id"]),
+        "core": (app / "Contents/MacOS/aleph-server", "ai.aleph.server"),
+        "provider": (provider / "aleph-computer-use-provider", "ai.aleph.computer-use-provider"),
+        "helper": (provider / "AlephBridge", "ai.aleph.bridge"),
+    }
+
+
+def check_inventory(root, metadata, receipt, expected):
+    if (receipt.get("pkgid") != metadata["id"] + ".installer" or receipt.get("pkg-version") != metadata["version"]
+            or receipt.get("volume") != "/" or receipt.get("install-location") not in (LOCATION, LOCATION[1:])):
+        raise ValueError("wrong installed package or location")
+    for role, (path, _) in peer_files(root / "Aleph.app", metadata).items():
+        if not path.is_file() or path.resolve(strict=True) != path:
+            raise ValueError(f"unexpected path for installed {role}")
+        with path.open("rb") as binary:
+            if hashlib.file_digest(binary, "sha256").hexdigest() != expected[role]:
+                raise ValueError(f"installed {role} differs from the selected release")
+
+
+def verify_peers(app, metadata, team):
+    for role, (binary, identifier) in peer_files(app, metadata).items():
+        path = app if role == "desktop" else binary
         requirement = ('anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists '
                        f'and certificate leaf[subject.OU] = "{team}" and identifier "{identifier}"')
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--all-architectures",
@@ -112,11 +129,37 @@ def verify_peers(app, metadata, team):
     host_claims(app, hashlib.sha1(leaf).hexdigest(), signed=True)
 
 
-def build(release, identity, output):
+def verify_installed(release, team):
+    root = Path(LOCATION)
+    metadata = json.loads((ROOT / "desktop/nsh-shell/nsh.json").read_bytes())
+    evidence = root / ".aleph-shell-release"
+    if (evidence.resolve(strict=True) != evidence or release.samefile(evidence)
+            or any((evidence / name).is_symlink() for name in ("aleph-update.json", "latest.json.sig"))):
+        raise ValueError("expected an independent release and a fixed installation")
+    expected = verify(release, PLATFORM)[PLATFORM]
+    if (verify(evidence, PLATFORM)[PLATFORM] != expected or
+            (release / "aleph-update.json").read_bytes() != (evidence / "aleph-update.json").read_bytes()):
+        raise ValueError("installed evidence differs from the selected release")
+    receipt = plistlib.loads(subprocess.check_output([
+        "/usr/sbin/pkgutil", "--pkg-info-plist", metadata["id"] + ".installer",
+    ]))
+    check_inventory(root, metadata, receipt, expected)
+    verify_bridge(root / "Aleph.app/Contents", metadata["version"])
+    verify_peers(root / "Aleph.app", metadata, team)
+    print(json.dumps({"package": receipt["pkgid"], "version": metadata["version"], "peers": expected}, sort_keys=True))
+
+
+def installer_team(identity):
     match = re.fullmatch(r"Developer ID Installer: .+ \(([A-Z0-9]{10})\)", identity)
-    if not match or output.suffix != ".pkg" or output.exists():
-        raise ValueError("expected a Developer ID Installer common name and a new .pkg path")
-    team = match[1]
+    if not match:
+        raise ValueError("expected a Developer ID Installer common name")
+    return match[1]
+
+
+def build(release, identity, output):
+    team = installer_team(identity)
+    if output.suffix != ".pkg" or output.exists():
+        raise ValueError("expected a new .pkg path")
     metadata = json.loads((ROOT / "desktop/nsh-shell/nsh.json").read_bytes())
     with tempfile.TemporaryDirectory(dir=output.parent) as work:
         root = Path(work) / "payload"
@@ -144,6 +187,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("release", type=Path)
     parser.add_argument("--installer", required=True)
-    parser.add_argument("--out", type=Path, required=True)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--out", type=Path)
+    action.add_argument("--verify-installed", action="store_true", help="read back the fixed installation without installing")
     args = parser.parse_args()
-    build(args.release, args.installer, args.out)
+    try:
+        if args.verify_installed:
+            verify_installed(args.release, installer_team(args.installer))
+        else:
+            build(args.release, args.installer, args.out)
+    except (ValueError, OSError, KeyError, tarfile.TarError, subprocess.SubprocessError) as error:
+        raise SystemExit(f"macOS installer check failed: {error}") from None

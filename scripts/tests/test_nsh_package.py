@@ -145,6 +145,39 @@ class DeveloperIdPackaging(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, "nested"):
                             verify_peers(app, metadata, team)
 
+    def test_receipt_cannot_cover_a_skipped_or_moved_upgrade(self):
+        from scripts.nsh_macos_installer import LOCATION, check_inventory
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            receipt = {"pkgid": "ai.aleph.desktop.installer", "pkg-version": "1", "volume": "/",
+                       "install-location": LOCATION.lstrip("/")}
+            metadata = {"id": "ai.aleph.desktop", "version": "1"}
+            contents = root / "Aleph.app/Contents"
+            provider = contents / "Resources/aleph-providers/computer-use/1"
+            peers = {"desktop": contents / "MacOS/Aleph", "core": contents / "MacOS/aleph-server",
+                     "provider": provider / "aleph-computer-use-provider", "helper": provider / "AlephBridge"}
+            expected = {}
+            for role, path in peers.items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(role.encode())
+                expected[role] = hashlib.sha256(role.encode()).hexdigest()
+            check_inventory(root, metadata, receipt, expected)
+            for key, value in [("pkgid", "other"), ("pkg-version", "2"), ("volume", "/Volumes/other"),
+                               ("install-location", "Applications")]:
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    check_inventory(root, metadata, {**receipt, key: value}, expected)
+            for role, path in peers.items():
+                path.write_bytes(b"newer")
+                with self.subTest(role=role), self.assertRaises(ValueError):
+                    check_inventory(root, metadata, receipt, expected)
+                path.write_bytes(role.encode())
+            moved = root / "moved"
+            peers["core"].rename(moved)
+            peers["core"].symlink_to(moved)
+            with self.assertRaises(ValueError):
+                check_inventory(root, metadata, receipt, expected)
+
     def test_profile_cannot_be_used_without_a_developer_identity(self):
         with tempfile.TemporaryDirectory() as work:
             out = Path(work) / "out"
