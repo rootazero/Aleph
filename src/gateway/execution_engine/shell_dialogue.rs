@@ -371,6 +371,9 @@ impl Dialogue {
             return Ok(unknown());
         }
         if interrupt {
+            if let Some(output) = state.output.take() {
+                output.drain(async |_| job.drain_interrupt().await).await;
+            }
             let reaped = job.stop().await;
             if reaped {
                 self.control.reaped(true);
