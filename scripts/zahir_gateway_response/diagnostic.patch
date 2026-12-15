@@ -1,0 +1,57 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -274,4 +274,5 @@
+ // =============================================================================
+
++mod z8;
+ pub use crate::metrics::StageTimer;
+ pub use crate::utils::paths::get_skills_dir;
+--- a/src/gateway/server/connection/dispatch.rs
++++ b/src/gateway/server/connection/dispatch.rs
+@@ -963,11 +963,18 @@
+     // sibling of the JSON-RPC envelope fields; serde clients ignore unknown
+     // fields, so this stays backward-compatible.
+-    let mut value = serde_json::to_value(&response).unwrap_or(serde_json::Value::Null);
+-    if let Some(obj) = value.as_object_mut() {
++    let key = response.id.as_ref().and_then(|id|id.as_u64());
++    let outer=std::time::Instant::now();
++    let (mut value,rebuild)=crate::z8::measure(||serde_json::to_value(&response).unwrap_or(serde_json::Value::Null));
++    let (_,header)=crate::z8::measure(||if let Some(obj) = value.as_object_mut() {
+         obj.insert(
+             TRACEPARENT_FIELD.to_owned(),
+             serde_json::Value::String(trace_header),
+         );
+-    }
+-    serde_json::to_string(&value).unwrap_or_default()
+-}
++    });
++    let (wire,encode)=crate::z8::measure(||serde_json::to_string(&value).unwrap_or_default());
++    let (_,tree_drop)=crate::z8::measure(||drop(value));
++    let (_,response_drop)=crate::z8::measure(||drop(response));
++    let ns=outer.elapsed().as_nanos();
++    if let Some(id)=key {if id>=10000 {eprintln!("Z8 {}",serde_json::json!({"pid":std::process::id(),"id":id,"rebuild":rebuild,"header":header,"encode":encode,"tree_drop":tree_drop,"response_drop":response_drop,"bytes":wire.len(),"ns":ns}));}}
++    wire
++}
+--- /dev/null
++++ b/src/z8.rs
+@@ -0,0 +1,20 @@
++use std::{alloc::{GlobalAlloc,Layout,System},cell::Cell,time::Instant};
++struct A;
++#[global_allocator] static GLOBAL:A=A;
++thread_local! {static COUNT:Cell<Option<[u64;3]>>=const{Cell::new(None)};}
++fn add(c:u64,b:usize,d:u64){let _=COUNT.try_with(|x|{if let Some([n,s,t])=x.get(){x.set(Some([n+c,s+b as u64,t+d]))}});}
++unsafe impl GlobalAlloc for A {
++ unsafe fn alloc(&self,l:Layout)->*mut u8{add(1,l.size(),0);System.alloc(l)}
++ unsafe fn alloc_zeroed(&self,l:Layout)->*mut u8{add(1,l.size(),0);System.alloc_zeroed(l)}
++ unsafe fn realloc(&self,p:*mut u8,l:Layout,s:usize)->*mut u8{add(1,s,0);System.realloc(p,l,s)}
++ unsafe fn dealloc(&self,p:*mut u8,l:Layout){add(0,0,1);System.dealloc(p,l)}
++}
++fn cpu()->u64 {
++ let mut ts=libc::timespec{tv_sec:0,tv_nsec:0};
++ assert_eq!(unsafe{libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID,&mut ts)},0);
++ ts.tv_sec as u64*1_000_000_000+ts.tv_nsec as u64
++}
++pub fn measure<T>(f:impl FnOnce()->T)->(T,[u64;5]){
++ let t=Instant::now();let c=cpu();COUNT.set(Some([0;3]));let value=f();let [n,b,d]=COUNT.take().unwrap();
++ (value,[n,b,d,cpu().checked_sub(c).unwrap(),t.elapsed().as_nanos() as u64])
++}
