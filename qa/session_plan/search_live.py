@@ -139,32 +139,40 @@ def first_hit(fixture, case):
     stamp = dict(instance_id=instance, revision='2' if workload == 'changed' else '1')
     barrier = Barrier(marker, action, query)
     row = barrier.row
-    frames = [] if 'out' in case else None
+    trace = case.get('trace', {})
+    frames = [] if 'out' in case else trace.get('frames')
+    trace.update(stage='subscribe', timing=row)
     with session(url) as feed, session(url) as ws:
         rpc(feed, 'events.subscribe', {'topics': [TOPIC]}, 2)
         if prefix:
             meta = {}
-            actual, receipts = turn(url, script, [prefix], 'prefix_' + marker + '_p', None, key, meta=meta)
+            trace['stage'] = 'prefix_completion'
+            actual, receipts = turn(url, script, [prefix], 'prefix_' + marker + '_p', trace.get('frames'), key, meta=meta)
             if actual != key or not receipts[0][0]['success']:
                 raise ValueError('Failed prefix')
             prior = plan | dict(objective=prefix['value'])
             initial = stamp | dict(revision='1')
+            trace['stage'] = 'prefix_event'
             receive_change(feed, key, prior, initial, data)
             check_terminal(meta, prior, initial, True)
+        trace['stage'] = 'search_turn'
         script.tool_turn = barrier
         try:
             sent, (receipt, output), summary = barrier.collect(ws, key, frames)
         finally:
             script.tool_turn = None
-            if frames is not None:
+            if 'out' in case:
                 (case['out'] / (marker + '.jsonl')).write_bytes(b'\n'.join(frames) + b'\n')
                 (case['out'] / (marker + '.json')).write_text(json.dumps(row))
         key = sent['session_key']
+        trace['stage'] = 'commit_event'
         if workload != 'identical':
             receive_change(feed, key, plan, stamp, data)
         check_terminal(dict(terminal={k: summary[k] for k in ('plan', 'plan_stamp') if k in summary}),
                        plan, stamp, True)
+        trace['stage'] = 'history'
         check_restore(plan, stamp['revision'], instance, rpc(ws, 'chat.history', dict(session_key=key), 3), 0, 0)
+    trace['stage'] = 'spill'
     if not receipt.startswith('[Full output persisted: '):
         raise ValueError('Expected a full spill')
     path = Path(receipt.split(': ', 1)[1].split(' (', 1)[0]).resolve()
@@ -178,11 +186,13 @@ def first_hit(fixture, case):
     if prefix:
         bodies['scratchpad:' + (marker + '_p_0')[-8:]] = sections(expected_spill(prior, initial))
     bodies[source] = sections(expected)
+    trace['stage'] = 'verify_search'
     verify_results(result, query, source, bodies, row)
     row['source'] = next((label for ranks in row['ranks'].values() for label, _ in ranks if label == source), None)
     validate_hit(row, key, sent['run_id'], source)
     row.update(first_query=row['hit_ns'] - row['receipt_ns'], submit_to_hit=row['hit_ns'] - row['submit_ns'],
                search_tool_ns=row['hit_ns'] - row['start_ns'])
+    trace['stage'] = 'verify_workload'
     check_workload(row)
     return row
 
@@ -275,21 +285,37 @@ MATRIX = [
 ]
 
 
+def search_cases():
+    cases = [dict(position='first', workload='first', marker=f'qa_find{i:08d}',
+                  query=dict(queries=queries, limit=5)) for i, queries in enumerate(MATRIX, 9)]
+    cases.extend(dict(position=list(POSITIONS)[i % 3], workload=['first', 'identical', 'changed'][i // 3],
+                      marker=f'qa_find{i:08d}') for i in range(9))
+    return cases
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--server', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
+    from provenance import live_executable, verify_build
+    server = args.server.resolve(strict=True)
+    tree = server.parents[2]
+    if server != tree / 'target/release/aleph-server':
+        parser.error('Expected a stamped release build in target/release')
+    build = verify_build(tree)
     args.out.mkdir(parents=True)
-    cases = [dict(position='first', workload='first', marker=f'qa_find{i:08d}',
-                  query=dict(queries=queries, limit=5)) for i, queries in enumerate(MATRIX, 9)]
-    cases.extend(dict(position=list(POSITIONS)[i % 3], workload=['first', 'identical', 'changed'][i // 3],
-                      marker=f'qa_find{i:08d}') for i in range(9))
+    cases = search_cases()
     (args.out / 'intent.json').write_text(json.dumps(cases, indent=2))
     with gateway(args.server.resolve(), args.out) as fixture, (args.out / 'results.jsonl').open('x') as results:
+        pid = int((args.out / 'pid').read_text())
+        live_executable(pid, server)
         for case in cases:
             row = first_hit(fixture, case | dict(out=args.out))
+            row.update(pid=pid, revision=build['revision'], server_sha256=build['hashes']['aleph-server'])
             print(json.dumps(row), file=results, flush=True)
+        if verify_build(tree) != build:
+            raise ValueError('Build changed during search')
 
 
 if __name__ == '__main__':

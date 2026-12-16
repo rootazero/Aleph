@@ -491,6 +491,37 @@ class PairedMeasurements(unittest.TestCase):
         with self.assertRaises(ValueError):
             require_control({'base': 'B', 'candidate': 'B'}, {'base': 'abc', 'candidate': 'def'})
 
+    @unittest.skipUnless(os.getenv('SESSION_PLAN_SERVER'), 'requires live server')
+    def test_search_trace_does_not_require_output_directory(self):
+        from search_live import first_hit, gateway
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            with gateway(Path(os.environ['SESSION_PLAN_SERVER']).resolve(), Path(tmp)) as fixture:
+                trace = dict(frames=[])
+                hit = first_hit(fixture, dict(position='middle', workload='changed',
+                                              marker='qa_trace00000042', trace=trace))
+                self.assertEqual(hit['attempts'], 1)
+                self.assertGreater(len(trace['frames']), 1)
+
+    def test_search_failure_preserves_stage(self):
+        import experiment as ex
+        import json, tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        def fail(fixture, request):
+            request['trace']['stage'] = 'prefix'
+            request['trace']['frames'].append(b'{"event":"prefix"}')
+            raise TimeoutError('deadline')
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ex, 'first_hit', fail):
+            folder = Path(tmp)
+            m = dict(case='1000', workload='search_changed', recovery='middle', phases=ex.SEARCH)
+            with self.assertRaises(TimeoutError):
+                list(ex.sample(None, None, m, 12, folder, None))
+            item = json.loads((folder/'search-failure.json').read_text())
+            self.assertEqual((item['stage'], item['trial'], item['frames']), ('prefix', 12, 1))
+            self.assertIn('deadline', item['error'])
+
     def test_failed_batch(self):
         from experiment import attempt
         import json, tempfile

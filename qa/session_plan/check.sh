@@ -10,7 +10,8 @@ check_suite() {
 }
 
 SESSION_PLAN_SERVER= SESSION_PLAN_RELEASE_TEST= python3 -S -B -m unittest discover -s qa/session_plan -p 'test_*.py' -v 2>&1 | tee "$log"
-for name in test_partial_frame_fails test_silent_subscription_cannot_pass test_balanced_orders test_grid_rejects_symmetric_loss test_constant_difference test_group_reversal \
+for name in test_search_log_is_bound_to_the_running_build test_embedded_test_lines test_recount_rejects_empty_selection test_recount_rejects_partial_selection test_reclassified_unchanged_lines test_categories test_frozen_paths \
+    test_rejects_forged_suite_success test_search_failure_preserves_stage test_partial_frame_fails test_silent_subscription_cannot_pass test_balanced_orders test_grid_rejects_symmetric_loss test_constant_difference test_group_reversal \
     test_spill_rejects_same_wrong_history test_profile_isolation test_provenance test_candidate_identity test_direct_candidate_rejects_control_as_candidate \
     test_stale_row_is_not_visible test_frozen_margin test_zero_baseline_uses_absolute_delta \
     test_reject_duplicate_sessions test_control_tamper test_peak_per_child \
