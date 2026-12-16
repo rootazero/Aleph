@@ -14666,6 +14666,31 @@ test("action_parity cannot retarget an old plugin draft on retry", async () => {
   await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
 });
 
+test("action_parity restored draft rejects a same-name plugin replacement", async () => {
+  let id = "a";
+  const app = await openChat(chatGateway({
+    "sessions.list": () => ({ sessions: [
+      {key: "s-1", label: "Release notes", message_count: 3}, {key: "s-2", label: "Build notes", message_count: 2},
+    ], count: 2 }),
+    "chat.history": params => ({ session_key: (params as {session_key:string}).session_key, messages: [{role:"assistant", content:"Earlier answer"}] }),
+    "commands.list": () => ({ commands: [{name: "alias", source_type: "plugin", internal_id: id, hint: "Plugin"}] }),
+  }).handlers, {storage: { [PREFS_KEY]: JSON.stringify({ version: 1, keybindings: { "aleph:chat/rpc:plugin:a": { key: "mod+j" } } }) }});
+  await app.type("label:Message", "/ali");
+  await app.press("label:/alias");
+  const original = app.value("label:Message");
+  await app.press("label:Open chat Build notes");
+  await app.waitUntil(() => rpcParams(app, "commands.list").some(p => p.session_key === "s-2"));
+  expect(app.value("label:Message")).toBe("");
+  id = "b";
+  const count = rpcCalls(app, "commands.list");
+  await app.press("label:Open chat Release notes");
+  await app.waitUntil(() => rpcCalls(app, "commands.list") > count && app.value("label:Message") === original);
+  await app.submit("label:Message");
+  await app.waitFor("Unavailable command /alias");
+  expect(app.value("label:Message")).toBe(original);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
 test("action_parity plugin shortcut reloads the active session authorization", async () => {
   const app = await openChat(chatGateway({
     "sessions.list": () => ({ sessions: [
@@ -14759,6 +14784,17 @@ test("action_parity /browser requests Frames for a published resource and revoke
   await app.waitUntil(() => rpcCalls(app, "browser.viewer.grant.issue") === 2);
   expect(rpcCalls(app, "browser.viewer.grant.revoke")).toBe(1);
   expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("action_parity /browser desktop IPC directs published resources to paired Web", async () => {
+  const app = await openChat({ ...chatGateway({
+    "browser.viewer.resource.list": () => ({resources: []}),
+  }).handlers, "aleph.connection": () => ({...CONNECTED, endpoint: "desktop-ipc", browser_origin: "https://aleph.test"}) });
+  await app.type("label:Message", "/browser res_live_1");
+  await app.submit("label:Message");
+  await app.waitFor("Published resources require a paired Web connection. Desktop IPC is unsupported.");
+  expect(rpcCalls(app, "browser.viewer.resource.list")).toBe(0);
+  expect(app.value("label:Message")).toBe("/browser res_live_1");
 });
 
 for (const platform of ["linux", "web"] as const) test(`action_parity /browser opens only the issuer URL for the authorized resource on ${platform}`, async () => {

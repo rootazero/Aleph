@@ -442,9 +442,10 @@ export function Chat(props: {
   const newChatAgent = signal<string | null>(firstTurn?.agent ?? null);
   const sessionMode = signal<string | null>(firstTurn?.mode ?? null);
   const draftTier = signal<{ value: string; submitted: boolean } | null>(firstTurn?.tier ? { value: firstTurn.tier, submitted: false } : null);
+  let selectedCommand = observedComposer?.selectedCommand ?? null;
   const rememberComposer = (key: string | null) => {
     sdk.rememberChatComposer(key, {
-      text: draft(), files: attachments.files(),
+      text: draft(), files: attachments.files(), selectedCommand,
       ...(key === null ? { firstTurn: { agent: newChatAgent(), mode: sessionMode(), tier: draftTier()?.value ?? null, directory: initialDirectory() } } : {}),
     });
   };
@@ -460,6 +461,7 @@ export function Chat(props: {
     // Session changes restore explicitly; lease settlements update the live composer.
     if (key === observedSession && retained && retained !== observedComposer) {
       batch(() => {
+        selectedCommand = retained.selectedCommand ?? null;
         draft.set(retained.text);
         if (key === null) initialDirectory.set(retained.firstTurn?.directory ?? null);
         if (retained.transferred && retained.transferFiles) attachments.transfer(retained.transferFiles);
@@ -1130,6 +1132,7 @@ export function Chat(props: {
       retryProvenance.set(null);
       lastCommittedPrompt.set(null);
       modeHelp.set(null);
+      selectedCommand = retained?.selectedCommand ?? null;
       draft.set(retained?.text ?? "");
       selectedModel.set(null);
       if (key === null && retained?.firstTurn) newChatAgent.set(retained.firstTurn.agent);
@@ -1583,6 +1586,7 @@ export function Chat(props: {
           initialDirectory.set(null);
           const retained = sdk.chatComposer(result.session_key);
           if (retained) {
+            selectedCommand = retained.selectedCommand ?? null;
             draft.set(retained.text);
             attachments.replace(retained.files as DraftFile[]);
           }
@@ -1647,7 +1651,6 @@ export function Chat(props: {
 
   let catalog: { agent: string | null; session: string | null; revision?: number; promise: Promise<CommandGroup[]> } | null = null;
   const knownNames = new Map<string, string>();
-  let selectedCommand: { word: string; identity: string } | null = null;
   effect(() => {
     const current = draft().trimStart().toLowerCase().replace(/\s+/g, " ");
     if (selectedCommand && !`${current} `.startsWith(`/${selectedCommand.word} `)) selectedCommand = null;

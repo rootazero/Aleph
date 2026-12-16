@@ -222,14 +222,27 @@ fn handle_key_event(state: &mut AppState, textarea: &mut TextArea, key: KeyEvent
     {
         return Action::CloseOverlay;
     }
-    // Ctrl+K is kill-to-end in an occupied editor. Only an empty
-    // composer (or chat focus) delegates it to the command palette.
-    if state.focus == Focus::Input
-        && key.modifiers == KeyModifiers::CONTROL
-        && key.code == KeyCode::Char('k')
-        && (textarea.lines().len() > 1 || !textarea.lines()[0].is_empty())
-    {
-        return handle_input_key(state, textarea, key);
+    // Dedicated chat controls retain their existing behavior. A rebound
+    // shell/plugin key must never steal a textarea motion or selection.
+    if state.focus == Focus::Input && super::shortcuts::editor_chord(key) {
+        let control = key.modifiers == KeyModifiers::CONTROL
+            && matches!(key.code, KeyCode::Char('c' | 'd' | 'p' | 'j'));
+        let empty_palette = key.code == KeyCode::Char('k')
+            && key.modifiers.contains(KeyModifiers::CONTROL)
+            && textarea.lines().len() == 1
+            && textarea.lines()[0].is_empty();
+        if !control && !empty_palette {
+            let mut edit = key;
+            if edit
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            {
+                if let KeyCode::Char(c) = edit.code {
+                    edit.code = KeyCode::Char(c.to_ascii_lowercase());
+                }
+            }
+            return handle_input_key(state, textarea, edit);
+        }
     }
     if let Some(action) = handle_global_key(state, textarea, &key) {
         return action;
@@ -1416,6 +1429,48 @@ mod palette_key_tests {
         ));
         assert_eq!(input.cursor(), (0, 0));
         assert_eq!(input.lines(), ["a"]);
+    }
+
+    #[test]
+    fn action_parity_editor_owns_combined_modifiers_before_shell_rebinds() {
+        use shared_ui_logic::prefs::Binding;
+        for (chord, ch, modifiers, selects) in [
+            (
+                "ctrl+alt+b",
+                'b',
+                KeyModifiers::CONTROL | KeyModifiers::ALT,
+                false,
+            ),
+            (
+                "ctrl+shift+a",
+                'a',
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+                true,
+            ),
+            (
+                "ctrl+alt+shift+b",
+                'b',
+                KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT,
+                true,
+            ),
+        ] {
+            let mut state = AppState::new("s".into(), "m".into());
+            state.shortcuts = crate::tui::shortcuts::Shortcuts::resolve(
+                &[("shell.settings".into(), Binding::Key(chord.into()))].into(),
+            );
+            let mut input = TextArea::default();
+            input.insert_str("abc");
+            let event = KeyEvent::new(KeyCode::Char(ch), modifiers);
+            let result = handle_key_event(&mut state, &mut input, event);
+            assert_eq!(input.cursor(), (0, 0), "{chord}");
+            assert_eq!(
+                input.selection_range(),
+                selects.then_some(((0, 0), (0, 3))),
+                "{chord}"
+            );
+            assert_eq!(input.lines(), ["abc"]);
+            assert!(matches!(result, Action::None));
+        }
     }
 
     #[test]
