@@ -50,6 +50,8 @@ Measure actual startup RPCs and fixture overhead for both clients and sizes. Req
 
 原 B 22,043 通过、24 失败、45 忽略，交付树 22,050 通过、23 失败、45 忽略，23 项均见于 B。原二进制短私有目录串行逐名两侧均 19/24 通过。独立活动树补齐锁定 plugins、skills 后 60/60 含其中四项，静态检查在 `9fdc9c0fec` 后提取复验通过。上述复测不能替代整库。以新 B 和最终交付树各自锁定的递归子模块和同口径环境运行完整 Core。按原清单逐名核对，并做目录长度、共享环境变量、并行度、缺失依赖对照，保留所有首次失败和零命中。测试夹具与生产缺陷分开，跨范围修复先确认。要求整库零失败并列忽略项。同步回归 `cb3d4e9e49` 的直接命令首屏活动关联、缺行、错序、冲突标记、旧日志、分页、已读授权和重启。`qa/chat_session_activity.py` 两侧各至少五次独立首次断言，保留旧 B/C 的 3/5、1/5 失败和独立 debug 5/5 通过，不静默重试。
 
+整合回归补充：`84ac4d37c2` 对齐主线扩展后的 `cwd_command_current_plan_and_reconnect_denials_clear_but_timeouts_retain` 完整用例名。整合 debug 实服首组 4/5 完成，首次在 `qa/gateway_network_live.py` 的 `stop_core` 等待 10 秒超时，未进入重启段，第二次另有 HTTP 连接重置。相同二进制独立组 5/5 完成。见上述归档 `round3/` 的上级目录中 `live3.log`、`m3-1.log`、`m3-2.log`、`act4.log` 和 `m4-*/activity.json`。复核停机、首读和重启三个阶段，区分退出等待与旧的即时读断言失败，保留首次分母。
+
 Rerun the entire Core suite with pinned submodules and short trusted private roots on both trees. Reconcile each historical failure by name and retain all attempts. Verify activity acknowledgement and restart independently. A filtered rerun cannot certify the full suite.
 
 ### 4. 正式性能保护门槛 / Formal performance qualification
