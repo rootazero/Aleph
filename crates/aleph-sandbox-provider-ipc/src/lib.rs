@@ -242,6 +242,20 @@ impl TerminalLine {
         self.bytes.clear();
     }
 
+    /// Advance the private dialogue only after a confirmed whole-line write.
+    pub fn delivered(&mut self) -> Result<(), &'static str> {
+        if !self.bytes.ends_with(b"\n") {
+            return Err("incomplete terminal answer");
+        }
+        self.field = match self.field {
+            TerminalState::FixtureBoolean => TerminalState::FixtureColour,
+            TerminalState::FixtureColour => TerminalState::FixtureText,
+            field => field,
+        };
+        self.clear();
+        Ok(())
+    }
+
     /// Only expose a complete line. Rejection leaves the previous prefix intact.
     pub fn push(&mut self, frame: &TerminalFrame) -> Result<Option<&[u8]>, &'static str> {
         let raw = frame.as_bytes();
