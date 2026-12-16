@@ -89,7 +89,7 @@ pub enum LocalCommand {
     Stop,
     /// Truncate the last user+assistant turn from history
     Undo,
-    /// Undo last turn and re-submit the previous user message
+    /// Replay with the original receipt, or undo and resend legacy chat.
     Retry,
     /// Switch tool-progress display mode (None prints the current mode)
     Tools {
@@ -259,7 +259,10 @@ const LOCAL_COMMAND_CATALOG: &[(&str, &str)] = &[
     ),
     ("/stop", "Abort the currently active run"),
     ("/undo", "Remove the last user+assistant turn from history"),
-    ("/retry", "Undo + re-send the previous user message"),
+    (
+        "/retry",
+        "Replay the last message (legacy chat undoes it first)",
+    ),
     ("/tools", "Tool progress mode: off|new|all|verbose"),
     (
         "/tier",
@@ -464,7 +467,7 @@ pub fn parse_input(input: &str) -> ParsedInput {
         }
         "/help" => ParsedInput::Local(LocalCommand::Help),
         "/quit" | "/q" | "/exit" => ParsedInput::Local(LocalCommand::Quit),
-        _ => ParsedInput::Gateway(trimmed.to_string()),
+        _ => ParsedInput::Gateway(input.to_owned()),
     }
 }
 
@@ -476,6 +479,29 @@ pub fn local_commands() -> &'static [(&'static str, &'static str)] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workflow_command_roundtrip() {
+        for text in [
+            "/workflow",
+            " /WoRkFloW\t run  MixedCase {\"input\":\"原文\"}\n  ",
+            "/workflow run",
+            "/workflow 分两组检查\n  保留输出  ",
+            "/workflow --bad",
+        ] {
+            assert_eq!(parse_input(text), ParsedInput::Gateway(text.to_owned()));
+        }
+        for text in [
+            "Track three tasks",
+            "Send three subagents in parallel",
+            "Explain /workflow",
+        ] {
+            assert_eq!(parse_input(text), ParsedInput::NotSlashCommand);
+        }
+        assert!(!local_commands()
+            .iter()
+            .any(|(name, _)| name.trim_start_matches('/') == "workflow"));
+    }
 
     #[test]
     fn appearance_config_only_matches_the_complete_single_line_word() {

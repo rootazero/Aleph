@@ -9,16 +9,33 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
 pub(super) struct Protection {
-    deadline: Instant,
-    cancelled: CancellationToken,
-    retired: CancellationToken,
+    pub(super) deadline: Instant,
+    pub(super) cancelled: CancellationToken,
+    pub(super) retired: CancellationToken,
+    #[cfg(all(target_os = "macos", feature = "local-shell-auth"))]
+    pub(super) console: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl Protection {
+    pub(super) fn rendezvous(&self) -> (NativeRelease, WaitingNativeExecutor) {
+        let (mut release, waiter) = native_rendezvous();
+        release.protection = Some(self.clone());
+        (release, waiter)
+    }
+
     pub(super) fn current(&self) -> bool {
         Instant::now() < self.deadline
             && !self.cancelled.is_cancelled()
             && !self.retired.is_cancelled()
+            && self.host_current()
+    }
+
+    fn host_current(&self) -> bool {
+        #[cfg(all(target_os = "macos", feature = "local-shell-auth"))]
+        if let Some(current) = &self.console {
+            return current();
+        }
+        true
     }
 }
 
@@ -72,6 +89,8 @@ impl NativeTarget {
             deadline,
             cancelled,
             retired,
+            #[cfg(all(target_os = "macos", feature = "local-shell-auth"))]
+            console: None,
         };
         if !protection.current()
             || &self.binding != operator.binding()
@@ -81,8 +100,7 @@ impl NativeTarget {
         {
             return Err(NativeStatus::Denied);
         }
-        let (mut release, waiter) = native_rendezvous();
-        release.protection = Some(protection.clone());
+        let (release, waiter) = protection.rendezvous();
         Ok((
             release,
             WaitingProtectedOperation {
@@ -96,6 +114,16 @@ impl NativeTarget {
 }
 
 impl WaitingProtectedOperation {
+    #[cfg(all(target_os = "macos", feature = "local-shell-auth"))]
+    pub(super) fn bind_console(
+        &mut self,
+        release: &mut NativeRelease,
+        current: impl Fn() -> bool + Send + Sync + 'static,
+    ) {
+        self.protection.console = Some(std::sync::Arc::new(current));
+        release.protection = Some(self.protection.clone());
+    }
+
     pub fn wait(self) -> Option<ReleasedProtectedOperation> {
         let Self {
             target,
@@ -109,7 +137,7 @@ impl WaitingProtectedOperation {
         let ReleaseWindow {
             released_at,
             deadline,
-        } = waiter.wait_until(protection.deadline)?;
+        } = waiter.wait_while_current(protection.deadline, Some(&protection))?;
         protection.deadline = deadline;
         protection.current().then_some(ReleasedProtectedOperation {
             target,
@@ -182,7 +210,11 @@ impl ReleasedProtectedOperation {
 }
 
 impl VerifiedKeyUse {
+    pub(super) fn is_current(&self) -> bool {
+        self.protection.current()
+    }
+
     pub(super) fn matches(&self, target: &NativeTarget) -> bool {
-        &self.target == target && self.protection.current()
+        &self.target == target && self.is_current()
     }
 }

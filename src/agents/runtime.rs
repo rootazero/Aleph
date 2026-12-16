@@ -34,6 +34,24 @@ pub struct LoopRunResult {
     pub tool_calls_made: usize,
     pub total_tokens: usize,
     pub hit_limit: bool,
+    pub termination: crate::orchestrator::dispatch::TerminateReason,
+}
+
+impl LoopRunResult {
+    pub(crate) fn workflow_receipt(&self) -> String {
+        use crate::orchestrator::dispatch::TerminateReason;
+        match &self.termination {
+            TerminateReason::Completed
+                if self
+                    .final_text
+                    .as_deref()
+                    .is_none_or(|s| s.trim().is_empty()) =>
+            {
+                "workflow_no_output".into()
+            }
+            reason => format!("workflow_{}", reason.as_static_str()),
+        }
+    }
 }
 
 // =============================================================================
@@ -217,6 +235,9 @@ pub struct AgentRuntime {
     /// Shared session actor used by the Harness spawner for the child's
     /// ephemeral session.
     session: Arc<dyn SessionService>,
+    /// Captured before the background/fan-out spawn loses its harness frame.
+    archive_parent: Option<String>,
+    pub(crate) workflow: Option<crate::workflow::scheduler::DispatchGuard>,
     /// Parent tool service — decorated with `AllowlistToolService` inside
     /// the spawner.
     parent_tools: Arc<dyn ToolService>,
@@ -247,6 +268,9 @@ impl AgentRuntime {
         Self {
             child_chain,
             cancel_token,
+            workflow: None,
+            archive_parent: crate::workflow::archive::WorkflowArchive::get(session.as_ref())
+                .and_then(|archive| archive.caller()),
             session,
             parent_tools,
             sandbox_factory: None,
@@ -618,6 +642,7 @@ impl AgentRuntime {
         let remote = self.subagents.as_ref().map(|(lease, scope)| RemoteChild {
             lease: lease.clone(),
             scope: scope.clone(),
+            workflow: self.workflow.clone(),
             completion,
         });
         // `self.child_chain` is the already-descended chain produced by the
@@ -647,6 +672,11 @@ impl AgentRuntime {
             &self.provider_routing.provider_routes,
             config.spawn_override.model.as_deref(),
         );
+        let provider: Arc<dyn AiProvider> =
+            match self.workflow.as_ref().and_then(|guard| guard.effort) {
+                Some(level) => Arc::new(crate::providers::ThinkLevelProvider::new(provider, level)),
+                None => provider,
+            };
         let base = SpawnerBase {
             sandbox_factory: self.sandbox_factory.clone(),
             session: self.session.clone(),
@@ -711,14 +741,21 @@ impl AgentRuntime {
                 .map_err(|_| "sub-agent failed: cancelled".to_owned())?;
             let permit = child
                 .lease
-                .enter_child(&child.scope, &req.cancel)
+                .enter_child(
+                    &child.scope,
+                    &req.cancel,
+                    child.workflow.as_ref(),
+                    req.timeout_secs,
+                )
                 .await
-                .map_err(|_| "sub-agent failed: cancelled".to_owned())?;
+                .map_err(|fault| {
+                    crate::agents::subagent_spawner::terminal_error(fault, req.timeout_secs)
+                })?;
             Some((scope, permit))
         } else {
             None
         };
-        spawn_with_provider(&base, req, remote).await
+        spawn_with_provider(&base, req, remote, self.archive_parent.as_deref()).await
     }
 }
 

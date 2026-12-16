@@ -273,6 +273,98 @@ async fn shell_send_rechecks_between_partial_writes_and_closes_on_revocation() {
 }
 
 #[tokio::test]
+async fn cancelled_shell_snapshot_releases_an_unwritten_frame_without_closing_ipc() {
+    let (reader, _reader_peer) = duplex(128);
+    let (parked, waiting) = oneshot::channel();
+    let (mut writer_peer, writer) = duplex(1024);
+    let writer = ParkFirstIo {
+        inner: writer,
+        write: Some(parked),
+        flush: None,
+    };
+    let (core, _incoming) =
+        Duplex::start(reader, writer, Role::Core, BindingId::fresh(), GENERATION);
+    let FrameBody::CoreRequest(update) = snapshot(1) else {
+        unreachable!()
+    };
+    let mut stream = Box::pin(core.call_guarded_reply(
+        update,
+        deadline(),
+        Arc::new(TestWriteAdmission(Mutex::new(true))),
+    ));
+    assert!(std::future::poll_fn(|cx| Poll::Ready(stream.as_mut().poll(cx).is_pending())).await);
+    timeout_at(deadline(), waiting).await.unwrap().unwrap();
+    drop(stream);
+
+    let ordinary = core.call(snapshot(2), deadline());
+    let mut ordinary = std::pin::pin!(ordinary);
+    let frame = tokio::select! {
+        _ = &mut ordinary => panic!("ordinary call returned before writing"),
+        frame = timeout_at(deadline(), read_frame(&mut writer_peer, FRAME_LIMIT)) => frame.unwrap().unwrap(),
+    };
+    assert_eq!(frame.id, RequestId(4));
+}
+
+#[tokio::test]
+async fn cancelled_shell_send_during_flush_closes_ipc_without_resuming_flush() {
+    let (reader, _reader_peer) = duplex(128);
+    let (parked, waiting) = oneshot::channel();
+    let (_writer_peer, writer) = duplex(1024);
+    let writer = ParkFirstIo {
+        inner: writer,
+        write: None,
+        flush: Some(parked),
+    };
+    let (core, _incoming) =
+        Duplex::start(reader, writer, Role::Core, BindingId::fresh(), GENERATION);
+    let mut send = Box::pin(core.call_guarded_send(
+        send_request("cancelled during flush"),
+        deadline(),
+        Arc::new(TestWriteAdmission(Mutex::new(true))),
+    ));
+    assert!(std::future::poll_fn(|cx| Poll::Ready(send.as_mut().poll(cx).is_pending())).await);
+    timeout_at(deadline(), waiting).await.unwrap().unwrap();
+    drop(send);
+    timeout_at(deadline(), core.closed()).await.unwrap();
+    assert!(matches!(
+        core.call(snapshot(2), deadline()).await,
+        Err(CallError::Unwritten)
+    ));
+}
+
+struct ParkFirstIo {
+    inner: tokio::io::DuplexStream,
+    write: Option<oneshot::Sender<()>>,
+    flush: Option<oneshot::Sender<()>>,
+}
+
+impl AsyncWrite for ParkFirstIo {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if let Some(parked) = self.write.take() {
+            let _ = parked.send(());
+            return Poll::Pending;
+        }
+        Pin::new(&mut self.inner).poll_write(cx, bytes)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if let Some(parked) = self.flush.take() {
+            let _ = parked.send(());
+            return Poll::Pending;
+        }
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+#[tokio::test]
 async fn disconnect_resolves_every_waiter_once() {
     let (reader, peer) = duplex(128);
     let (sent, first_byte) = oneshot::channel();

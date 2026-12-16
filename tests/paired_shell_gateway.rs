@@ -257,6 +257,7 @@ async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
         )
         .unwrap();
     let host = ProjectionHost::mount(registry.as_ref().clone(), Arc::new(OwnershipTree::new()));
+    host.mount_gateway_resources().unwrap();
     assert!(host.wait_until_ready().await);
     set_mcp_tool_registry(registry.clone());
     set_projection_host(host.clone());
@@ -660,7 +661,7 @@ async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
         .unwrap();
     let connected = rpc(&mut socket, 1, "connect", json!({"device_token": token})).await;
     assert_eq!(connected["result"]["authorized"], true, "{connected}");
-    let sent = rpc(&mut socket, 2, "chat.send", json!({"input":"inspect a record", "agent_id":"main", "idempotency_key":"paired-native-shell"})).await;
+    let sent = rpc(&mut socket, 2, "chat.send", json!({"input":"inspect a record", "agent_id":"main", "mode":"work", "idempotency_key":"paired-native-shell"})).await;
     let run = sent["result"]["run_id"]
         .as_str()
         .unwrap_or_else(|| panic!("chat.send failed: {sent}"));

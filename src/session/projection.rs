@@ -292,6 +292,7 @@ pub fn project_row(event: &SessionEvent) -> Option<ProjectedRow> {
         // must pick its own wording rather than inherit this one's.
         SessionEvent::Error { kind, message, .. } => {
             let label = match kind {
+                ErrorKind::Subagent => "Sub-agent failed",
                 ErrorKind::Guardrail => "Input blocked",
                 // §5.4: a pre-seed hook seam stopped the run before it started
                 // (the set of seams is derived by `run_loop::hook_stop_tests::

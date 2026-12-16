@@ -220,7 +220,7 @@ impl AdapterRegistry {
         let root = dir.canonicalize()?;
         let cache = super::global_manifest_cache();
         if self.shared_cache {
-            if let Some(package) = cache.get_package(dir) {
+            if let Some(package) = cache.get_package_under(dir, Some(&root)) {
                 anyhow::ensure!(
                     package.inputs.confined_to(&root),
                     "Project package input escapes its root"
@@ -230,7 +230,7 @@ impl AdapterRegistry {
         }
         let (result, inputs) = super::inputs::capture_under(Some(&root), || self.read_package(dir));
         let output = result?;
-        inputs.verify()?;
+        inputs.verify_under(Some(&root))?;
         anyhow::ensure!(
             inputs.confined_to(&root),
             "Project package input escapes its root"
@@ -640,8 +640,9 @@ mod tests {
             assert_eq!(output.plugin_id, "pi-once");
             assert_eq!(output.capabilities.len(), 1);
         });
-        // One read for the package descriptor and one for the prompt body.
+        // Parsing reads the descriptor and prompt body once each. Verification reopens both inputs.
         assert_eq!(measurement["operations"]["content_reads"], 2);
+        assert_eq!(measurement["operations"]["content_verifications"], 2);
     }
 
     #[test]

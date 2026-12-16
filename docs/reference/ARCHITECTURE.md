@@ -123,6 +123,18 @@ Discovery can read the provider registry more than once. Voice needs a live sour
 
 [Round six](../superpowers/runs/2026-12-13-zahir-provider-incremental.md) separates patch preflight from persisted apply. Both can build changed providers. Only apply publishes. Even a fully reused registry validates retained bindings on direct apply. Changing max_results can replace routes without advancing the backend catalog. Successful edits advance it once per batch. Failed refresh can withdraw items separately.
 
+[第七轮](../superpowers/runs/2026-12-14-zahir-staggered-reads.md)区分三种时间。客户端在途包含排队和传输。Search 过滤查询跳过 Channel 实例发布确认，仍可能在最终映射之前或映射时等待目录。允许查看实例的全量查询会复核发布代次，代次变化可触发重读。special cursor 与资源行版本独立，校验批次须核对完整行集和版本向量。
+
+[Round seven](../superpowers/runs/2026-12-14-zahir-staggered-reads.md) separates client time, publication confirmation and catalog acquisition. Client time includes queues and transport. Search-scoped reads skip Channel instance confirmation but can wait on the catalog before or during mapping. Eligible full reads recheck publication generations and may retry. The special cursor is independent of resource revisions. Check all rows and their version vector to identify a batch.
+
+[第九轮实服测量](../superpowers/runs/2026-12-15-zahir-gateway-value-reuse-r9.md)保留上述响应契约。生产 Channel 服务和类型在零实例时仍然挂载。核验配置写入时，按发布者与目标序列检查 [Channel 确认](../../src/gateway/channel_registry/publication.rs)，独立检查 [Search 提交](../../src/search/handle.rs) 和有序读回。目录 cursor 不能标识 Search 批次。
+
+[Round 9](../superpowers/runs/2026-12-15-zahir-gateway-value-reuse-r9.md) keeps the response contract. Channel service and types remain mounted with zero instances. Match publication acknowledgements to the publisher and target sequence. Check Search commits and ordered reads independently. The directory cursor does not identify a Search batch.
+
+[Gateway 响应出口](../superpowers/runs/2026-12-15-zahir-gateway-response.md)位于中间件返回之后。常规路径将响应重新序列化为 JSON 值，插入同级的 traceparent，再编码发送。提前拒绝和普通幂等命中可直接编码。即使没有 Channel 实例，生产宿主也注册 Channel 服务并连接发布确认。比较发现成本时须核对完整挂载、可见域和写入确认，单看 Search 行无法证明等价。
+
+The [Gateway response path](../superpowers/runs/2026-12-15-zahir-gateway-response.md) rebuilds a JSON value after middleware, adds a sibling traceparent and encodes it. Early rejections and ordinary idempotency hits can encode directly. Even with zero Channel instances, production registers the Channel service and connects publication receipts. Match the full bindings, visibility and write acknowledgments before comparing discovery costs. Identical Search rows alone cannot establish equivalence.
+
 Start with the independent consumer, then identify the production source that owns publication and revocation. Reuse its descriptor and lease when adding an adapter. An eligible WASM plugin publishes its Tool declaration to `ToolHandlerRegistry`. Agent and MCP derive their visible catalogs from that publication. A permitted call can start an eligible cold provider through existing execution gates. A replaced publication invalidates captures for its previous generation. / 开发时先找出独立消费者，再定位负责发布和撤销的生产来源，增加适配器时复用来源的描述符和租约。符合条件的 WASM 插件把 Tool 声明发布到 `ToolHandlerRegistry`，Agent 和 MCP 从这份发布各自派生可见目录。获准调用可通过现有执行准入启动符合条件的冷态 Provider，发布被替换后旧代次的执行凭据失效。 [Plugin Tool convergence / 插件 Tool 收敛](../superpowers/runs/2026-12-09-plugin-capability-convergence.md)
 
 Source owners handle startup and shutdown at their typed entry points. For example, the admitted Tool call reaches the WASM owner, and `mcp_config.provider_start` reaches the outbound MCP supervisor. Durable Tool attempt settlement and recovery use the execution journal and session event store. [Tool dispatch](../../src/tools/scoped/dispatch.rs) · [MCP lifecycle](MCP_CAPABILITY.md) · [Execution journal](../../src/tools/execution_journal.rs)

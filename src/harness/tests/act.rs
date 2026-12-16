@@ -3272,6 +3272,198 @@ async fn spilled_result_text(
     text
 }
 
+#[tokio::test]
+async fn workflow_spill_replays_full_redacted_output_while_model_gets_footer() {
+    use crate::tools::runtime::{LoopTool, LoopToolRegistry, ToolResult as LoopToolResult};
+    struct LongResult(String);
+    #[async_trait]
+    impl LoopTool for LongResult {
+        fn name(&self) -> &str {
+            "chatty"
+        }
+        fn description(&self) -> &str {
+            "Long output"
+        }
+        fn schema(&self) -> serde_json::Value {
+            serde_json::json!({"type":"object"})
+        }
+        async fn execute(
+            &self,
+            _: serde_json::Value,
+            _: tokio_util::sync::CancellationToken,
+        ) -> LoopToolResult {
+            LoopToolResult::Success {
+                output: serde_json::Value::String(self.0.clone()),
+            }
+        }
+    }
+    let long = format!("{}🚀final token=PRIVATE", "记录".repeat(16384));
+    let tools = ScriptedTools::with_recovery(
+        vec![Ok(ok_output(serde_json::Value::String(long.clone())))],
+        RecoveryTools::ALL,
+    );
+    check_workflow_spill(tools.clone(), &long).await;
+    assert_eq!(tools.calls().await.len(), 1);
+    // Exercise Layer 2 with no recovery tool. The final turn spill must not
+    // overwrite the original from the scoped service with a truncated preview.
+    let mut registry = LoopToolRegistry::new();
+    registry.register(Box::new(LongResult(long.clone())));
+    let scoped = crate::tools::ScopedToolService::new(Arc::new(registry), Default::default());
+    check_workflow_spill(Arc::new(scoped), &long).await;
+}
+
+async fn check_workflow_spill(tools: Arc<dyn ToolService>, long: &str) {
+    use crate::memory::extensions::MemoryExtensionRegistry;
+    use crate::memory::store::{markdown::MarkdownSessionStore, raw_memory::RawMemoryStore};
+    use crate::session::in_process::InProcessActorSessionService;
+    use crate::session::store::{migrate_add_session_events, SqliteEventStore};
+    use crate::tasks::coordination::store::archive as store;
+    use crate::workflow::archive::{
+        bind_dispatch, original, ArchiveState, ArchiveTarget, WorkflowArchive,
+    };
+    use rusqlite::Connection;
+    use serde_json::Value;
+    use uuid::Uuid;
+
+    let dir = tempfile::tempdir().unwrap();
+    let raw = Arc::new(MarkdownSessionStore::new(dir.path()).await.unwrap());
+    let events = Connection::open_in_memory().unwrap();
+    migrate_add_session_events(&events).unwrap();
+    let session: Arc<dyn SessionService> = Arc::new(
+        InProcessActorSessionService::new(Arc::new(SqliteEventStore::new(events)))
+            .with_raw_memory_writer(raw.clone()),
+    );
+    let db = Connection::open_in_memory().unwrap();
+    store::migrate(&db).unwrap();
+    let dispatch = Uuid::new_v4().to_string();
+    ArchiveTarget::admit(&db, "run", "root", "owner", true).unwrap();
+    bind_dispatch(&db, "run", "step", 1, &dispatch).unwrap();
+    let enabled = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let policy = enabled.clone();
+    WorkflowArchive::start(
+        &session,
+        Arc::new(Mutex::new(db)),
+        Arc::new(move || {
+            Box::pin(std::future::ready(
+                policy.load(std::sync::atomic::Ordering::SeqCst),
+            ))
+        }),
+        Arc::new(MemoryExtensionRegistry::new()),
+        None,
+    )
+    .await
+    .unwrap();
+    let archive = WorkflowArchive::get(session.as_ref()).unwrap();
+    let child = SessionId::ephemeral("reviewer");
+    let turn = Uuid::new_v4();
+    assert!(archive
+        .register("root", Some(&dispatch), None, &child, &turn)
+        .await
+        .unwrap());
+    archive.task_range(&child, 0, 4).await.unwrap();
+    session.attach(child.clone()).await.unwrap();
+    let SessionEvent::UserMessage { content, .. } = user_message_event("task") else {
+        unreachable!()
+    };
+    session
+        .emit_batch(
+            &child,
+            SessionEvent::user_turn(turn, content, None, now_ms()).to_vec(),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let mut deps = scoped_deps(session.clone(), tools);
+    let mut calls = one_call("c1", "chatty");
+    calls.extend(one_call("c2", "chatty"));
+    deps.llm = CapturingProvider::with_tool_calls("calling", calls);
+    deps.turn_budget = Some(Arc::new(crate::tools::turn_budget::TurnResultBudget::new(
+        10,
+    )));
+    let results = crate::tools::result_store::install_test_tool_result_store();
+    deps.result_store = Some(crate::tools::result_store::ToolResultStore::for_session(
+        &results, dispatch,
+    ));
+    let state = AgentHarness::new(deps)
+        .run_turn(&child, &mut NoopHarnessCallback)
+        .await
+        .unwrap();
+    assert_eq!(state, TurnState::Continue);
+    let events = session.get_events(&child, None, None).await.unwrap();
+    let outputs: Vec<_> = events
+        .iter()
+        .filter_map(|row| match &row.event {
+            SessionEvent::ToolResult {
+                call_id, output, ..
+            } => {
+                let reply =
+                    crate::session::projection::model_tool_reply(&row.event, "chatty", &events)
+                        .unwrap();
+                let UnifiedMessage::ToolResult { content, .. } = reply else {
+                    panic!("expected tool result")
+                };
+                assert!(
+                    matches!(&content[..], [ContentBlock::Json { value }] if value == &output.value)
+                );
+                assert!(output.value.as_str().unwrap().len() < long.len() / 2);
+                let reference = output.metadata.workflow_result.as_deref().unwrap();
+                assert_eq!(reference.len(), 64);
+                Some((call_id.as_str(), output, reference))
+            }
+            _ => None,
+        })
+        .collect();
+    let [(first_id, first, receipt), (second_id, second, replay)] = outputs[..] else {
+        panic!("expected both tool results, got {}", outputs.len())
+    };
+    assert_eq!((first_id, second_id), ("c1", "c2"));
+    assert_eq!(first.value, second.value);
+    assert_eq!(second.metadata.latency_ms, 0);
+    assert_ne!(receipt, replay);
+    let scoped =
+        crate::tools::result_store::ToolResultStore::for_session(&results, child.to_key_string());
+    let redacted = long.replace("token=PRIVATE", "***");
+    for reference in [receipt, replay] {
+        let path = scoped.blob_path(reference, "workflow");
+        assert_eq!(scoped.read_call_blob(&path, reference).unwrap(), redacted);
+    }
+    assert_eq!(archive.flush(&child).await.unwrap(), ArchiveState::Saved);
+    let ids = raw
+        .get_raw_ids_by_session("owner", "root", 100)
+        .await
+        .unwrap();
+    let rows = raw.get_raws_by_ids("owner", &ids).await.unwrap();
+    let mut parts: Vec<Value> = rows
+        .iter()
+        .map(|r| serde_json::from_str::<Value>(&r.content).unwrap())
+        .filter(|r| r["kind"] == "result")
+        .collect();
+    parts.sort_by_key(|r| (r["seq"].as_u64(), r["part"].as_u64()));
+    let mut groups = parts.chunk_by(|a, b| a["seq"] == b["seq"]);
+    for id in [first_id, second_id] {
+        let chunks = groups.next().unwrap();
+        let body: String = chunks.iter().map(|r| r["body"].as_str().unwrap()).collect();
+        let result: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(result["id"], id);
+        assert_eq!(result["output"], redacted);
+    }
+    assert!(groups.next().is_none());
+    // A receipt from another call must not turn into a valid inline preview.
+    let service = session.as_ref();
+    let invalid = original::rebind(service, &child, turn, second_id, "c3", Some(receipt)).await;
+    assert_eq!(invalid.as_deref(), Some("unavailable"));
+    enabled.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        original::rebind(service, &child, turn, first_id, "c3", Some(receipt))
+            .await
+            .is_none()
+    );
+    assert!(original::retain(service, &child, turn, "c3", long)
+        .await
+        .is_none());
+}
+
 /// The Layer-3 footer is an instruction to the model, so it may name only the
 /// retrieval tools the turn's tool service says it can call — the positive
 /// half included, so a footer that never names anything cannot pass.

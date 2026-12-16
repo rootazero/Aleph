@@ -11,10 +11,10 @@ use crate::gateway::channel::{
     SendResult, UserId,
 };
 use crate::gateway::formatter::{MarkupFormat, MessageFormatter};
+pub use crate::gateway::interfaces::queued_write::WriteCommand;
+use crate::gateway::interfaces::queued_write::{write_command, QueuedWrite};
 use chrono::Utc;
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock};
 use tokio::sync::oneshot;
 
 use super::config::IrcConfig;
@@ -37,79 +37,6 @@ const MAX_IRC_LINE: usize = 8192;
 /// sender handled within the same millisecond collide, and the Core dedup
 /// (`channel_id:message_id`) then drops the second one.
 static INBOUND_SEQ: AtomicU64 = AtomicU64::new(0);
-
-// ---------------------------------------------------------------------------
-// Queued write completion
-// ---------------------------------------------------------------------------
-
-/// Separator between the completion token and the raw command inside a queued
-/// write payload. Payloads are internal: the write worker strips the envelope
-/// before the command reaches the socket.
-const WRITE_TOKEN_SEP: char = '\u{1f}';
-
-/// Completion slots for queued writes: token -> waiter.
-type WriteCompletions = HashMap<u64, oneshot::Sender<Result<(), String>>>;
-
-static WRITE_COMPLETIONS: OnceLock<Mutex<WriteCompletions>> = OnceLock::new();
-static WRITE_TOKEN_SEQ: AtomicU64 = AtomicU64::new(0);
-
-fn write_completions() -> MutexGuard<'static, WriteCompletions> {
-    WRITE_COMPLETIONS
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-}
-
-/// Drops the completion slot of a write whose waiter went away (cancelled
-/// send), so the registry does not grow without bound.
-struct WriteCompletionGuard(u64);
-
-impl Drop for WriteCompletionGuard {
-    fn drop(&mut self) {
-        write_completions().remove(&self.0);
-    }
-}
-
-/// Register a completion slot for one queued write.
-fn register_write() -> (u64, oneshot::Receiver<Result<(), String>>) {
-    let token = WRITE_TOKEN_SEQ.fetch_add(1, Ordering::Relaxed);
-    let (tx, rx) = oneshot::channel();
-    write_completions().insert(token, tx);
-    (token, rx)
-}
-
-/// Hand the local write result back to the sender that queued the command.
-fn complete_write(token: u64, result: Result<(), String>) {
-    if let Some(tx) = write_completions().remove(&token) {
-        let _ = tx.send(result);
-    }
-}
-
-/// Wrap a raw command into the internal queued-write envelope.
-fn encode_write(token: u64, raw: &str) -> String {
-    format!("{token}{WRITE_TOKEN_SEP}{raw}")
-}
-
-/// Split a queued payload back into its completion token and raw command. A
-/// payload without an envelope is treated as a raw command.
-fn decode_write(payload: &str) -> (Option<u64>, &str) {
-    match payload.split_once(WRITE_TOKEN_SEP) {
-        Some((token, raw)) => (token.parse().ok(), raw),
-        None => (None, payload),
-    }
-}
-
-/// Fail every queued write that is still waiting for its completion.
-///
-/// The writer stops on a broken connection, so the callers waiting on those
-/// writes must learn about it instead of waiting for a completion that can no
-/// longer arrive.
-fn fail_pending_writes(reason: &str) {
-    let mut completions = write_completions();
-    for (_, tx) in completions.drain() {
-        let _ = tx.send(Err(reason.to_string()));
-    }
-}
 
 /// Read inbound frames from the IRC socket.
 ///
@@ -334,7 +261,7 @@ impl IrcMessageOps {
     ///
     /// Formats text using IRC formatting codes and splits long messages.
     pub async fn send_message(
-        write_tx: &tokio::sync::mpsc::Sender<String>,
+        write_tx: &tokio::sync::mpsc::Sender<WriteCommand>,
         target: &str,
         text: &str,
     ) -> Result<SendResult, ChannelError> {
@@ -367,12 +294,9 @@ impl IrcMessageOps {
                     continue;
                 }
                 let raw = format!("PRIVMSG {target} :{line}\r\n");
-                let (token, completion) = register_write();
-                // The guard drops the slot when this call is cancelled before
-                // the completion arrives.
-                let _guard = WriteCompletionGuard(token);
+                let (ack, completion) = oneshot::channel();
                 write_tx
-                    .send(encode_write(token, &raw))
+                    .send((QueuedWrite::new(raw), ack))
                     .await
                     .map_err(|e| {
                         ChannelError::SendFailed(format!("IRC write channel closed: {e}"))
@@ -412,7 +336,7 @@ impl IrcMessageOps {
         config: IrcConfig,
         channel_id: ChannelId,
         inbound_tx: InboundMessageSender,
-        mut write_cmd_rx: tokio::sync::mpsc::Receiver<String>,
+        mut write_cmd_rx: tokio::sync::mpsc::Receiver<WriteCommand>,
         mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
     ) {
         use tokio::io::AsyncWriteExt;
@@ -594,17 +518,11 @@ impl IrcMessageOps {
 
                     // Outbound message requests from send()
                     Some(payload) = write_cmd_rx.recv() => {
-                        let (token, raw_cmd) = decode_write(&payload);
-                        if let Err(e) = writer.write_all(raw_cmd.as_bytes()).await {
+                        if let Err(e) = write_command(payload, &mut writer).await {
                             tracing::warn!("IRC write failed: {e}");
-                            if let Some(token) = token {
-                                complete_write(token, Err(e.to_string()));
-                            }
-                            fail_pending_writes("IRC write failed");
+                            let queued = write_cmd_rx.len();
+                            for _ in 0..queued { let _ = write_cmd_rx.try_recv(); }
                             break 'inner true;
-                        }
-                        if let Some(token) = token {
-                            complete_write(token, Ok(()));
                         }
                     }
 
@@ -614,7 +532,6 @@ impl IrcMessageOps {
                             let _ = writer
                                 .write_all(b"QUIT :Aleph shutting down\r\n")
                                 .await;
-                            fail_pending_writes("IRC adapter shutting down");
                             reader_task.abort();
                             return;
                         }

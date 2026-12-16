@@ -11,8 +11,12 @@ pub mod runtime;
 pub mod sync_buf;
 pub mod types;
 
+#[cfg(test)]
+mod delivery_tests;
+
 use std::time::Duration;
 
+use crate::event::global_bus::delivery_requires_source;
 use crate::sync_primitives::Arc;
 use async_trait::async_trait;
 
@@ -174,6 +178,7 @@ impl Channel for WeChatChannel {
                 .as_ref()
                 .ok_or_else(|| ChannelError::NotConnected("Runtime not initialized".to_string()))?;
 
+            let guarded = delivery_requires_source();
             let context_token = runtime
                 .get_context_token(&account_id, message.conversation_id.as_str())
                 .await;
@@ -220,6 +225,13 @@ impl Channel for WeChatChannel {
 
                     match runtime.send_message(&token, payload).await {
                         Ok(()) => break,
+                        // A transport or response error can follow a committed POST.
+                        Err(
+                            api::WeChatApiError::Http(_)
+                            | api::WeChatApiError::DeliveryIndeterminate,
+                        ) if guarded => {
+                            return Err(ChannelError::DeliveryIndeterminate);
+                        }
                         Err(e) if attempt < chunk_retries => {
                             attempt += 1;
                             tracing::warn!(
