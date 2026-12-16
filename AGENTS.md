@@ -4,4 +4,5 @@
 - 需要被动态发现、调用或替换的能力走 Capability 契约。模型负责推理和恢复决策，Harness 提供工具与可见错误。
 - 修改子系统前按路由找到适用的约束和验证入口。跨层设计遵循架构红线。 [Subsystem routing / 子系统路由](docs/reference/SUBSYSTEM_ROUTING.md) · [Architecture redlines / 架构红线](docs/reference/REDLINES.md)
 - 重大变更和不可逆操作先与用户确认。对可逆的实现选择，说明影响并用最小实验验证。文档路径相对仓库，验证以当前检出为准。
-- 回复用中文，代码注释用英文，文档中英双语。
+- 不要在用户目录~/下拉屎，乱建文件夹和文件。
+- 回复用中文，代码注释用英文，文档使用中文。
