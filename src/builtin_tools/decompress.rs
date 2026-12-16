@@ -1316,7 +1316,11 @@ mod tests {
     async fn view_tool_contract_retired_child_at_fold_tail() {
         use crate::session::tool_execution::ToolExecutionKey;
         for cut in [None, Some(4), Some(3)] {
-            let store = test_store();
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("tail.sqlite");
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            migrate_add_session_events(&conn).unwrap();
+            let store = Arc::new(SqliteEventStore::new(conn));
             let key = "agent:main:peer:legacy-tail";
             let id = session(key);
             let result = tool_result_ev("child", serde_json::json!("private result"));
@@ -1356,19 +1360,67 @@ mod tests {
                 .unwrap();
             let evidence =
                 crate::session::store::projection_events(store.as_ref(), &id, &raw.revision).await;
-            if cut == Some(3) {
-                assert!(evidence.is_err());
-                continue;
+            let live = evidence.unwrap();
+            let children = crate::context::compact::event_snap::child_calls(&live);
+            let request = raw.events.iter().find(|r| r.seq == 2).unwrap();
+            assert!(children
+                .contains(&crate::session::tool_execution::call_key(&request.event).unwrap()));
+            if cut.is_none() {
+                let conn = rusqlite::Connection::open(&path).unwrap();
+                for sql in [
+                    "UPDATE session_events SET payload_json='{}' WHERE seq=3",
+                    "DELETE FROM session_events WHERE seq=3",
+                ] {
+                    assert_eq!(conn.execute(sql, []).unwrap(), 1);
+                    let current = crate::session::raw_view::load(store.as_ref(), &id)
+                        .await
+                        .unwrap();
+                    assert!(crate::session::store::projection_events(
+                        store.as_ref(),
+                        &id,
+                        &current.revision
+                    )
+                    .await
+                    .is_err());
+                }
             }
-            assert!(evidence.unwrap().iter().any(|row| row.seq == 3
-                && matches!(
-                    row.event,
-                    SessionEvent::ToolExecutionTracked {
-                        parent: Some(_),
-                        ..
-                    }
-                )));
         }
+    }
+
+    #[tokio::test]
+    async fn view_tool_contract_legacy_fold_skips_ignorable_physical_row() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("legacy.sqlite");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        migrate_add_session_events(&conn).unwrap();
+        let store = Arc::new(SqliteEventStore::new(conn));
+        let key = "agent:main:peer:legacy-ignorable";
+        let id = session(key);
+        compacted_session(
+            &store,
+            key,
+            vec![user_ev("first"), user_ev("placeholder"), user_ev("last")],
+            3,
+            true,
+        )
+        .await;
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute("DELETE FROM session_events_fts WHERE seq=2", [])
+            .unwrap();
+        assert_eq!(db.execute("UPDATE session_events SET event_type='from_the_future',payload_json=?1 WHERE seq=2", [r#"{"type":"from_the_future","ignorable":true}"#]).unwrap(), 1);
+        let raw = crate::session::raw_view::load(store.as_ref(), &id)
+            .await
+            .unwrap();
+        assert_eq!(
+            raw.events.iter().map(|row| row.seq).collect::<Vec<_>>(),
+            [1, 3]
+        );
+        crate::session::store::projection_events(store.as_ref(), &id, &raw.revision)
+            .await
+            .unwrap();
+        let page = decompress(&store, key, &args_all()).await.unwrap();
+        assert!(page.rendered.contains("first") && page.rendered.contains("last"));
+        assert!(!page.rendered.contains("placeholder"));
     }
 
     #[tokio::test]

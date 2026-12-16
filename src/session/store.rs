@@ -812,13 +812,8 @@ fn include_retired_children(
         let needs_successor =
             matches!(last.event, SessionEvent::ToolCallRequested { .. }) && last.seq < fold.to_seq;
         let through = last.seq + u64::from(needs_successor);
-        let mut expected = fold.from_seq;
         let span = FoldRestoreSpan::new(fold.from_seq, through).ok_or(SessionError::FoldChanged)?;
         let status = snapshot.visit_verified_span(span, &mut |mut row| {
-            if row.seq != expected {
-                return std::ops::ControlFlow::Break(());
-            }
-            expected += 1;
             if let SessionEvent::ToolExecutionTracked {
                 parent: Some(_),
                 operation_owner_user_id,
@@ -832,7 +827,7 @@ fn include_retired_children(
             }
             std::ops::ControlFlow::Continue(())
         })?;
-        if expected <= through || !matches!(status, FoldSpanStatus::Readable) {
+        if !matches!(status, FoldSpanStatus::Readable) {
             return Err(SessionError::FoldChanged);
         }
     }
@@ -3774,14 +3769,25 @@ impl FoldRecoverySnapshot for SqliteFoldRecovery<'_> {
         let mut rows = stmt
             .query(params![self.session_key, span.start, span.end])
             .map_err(recovery_sql_error)?;
+        // Check physical continuity before decoding. An ignorable event occupies
+        // a sequence number but deliberately does not reach the visitor.
+        let mut previous = None;
         let mut status = FoldSpanStatus::Empty;
         while let Some(row) = rows.next().map_err(recovery_sql_error)? {
+            let seq: i64 = row.get(0).map_err(recovery_sql_error)?;
+            if seq != previous.map_or(span.start, |last: i64| last + 1) {
+                return Ok(FoldSpanStatus::Denied);
+            }
+            previous = Some(seq);
             if let Some(record) = recovery_record(row)? {
                 status = FoldSpanStatus::Readable;
                 if visit(record).is_break() {
-                    break;
+                    return Ok(status);
                 }
             }
+        }
+        if previous.is_some_and(|seq| seq != span.end) {
+            return Ok(FoldSpanStatus::Denied);
         }
         Ok(status)
     }
