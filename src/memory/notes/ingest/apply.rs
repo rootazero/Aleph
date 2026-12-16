@@ -190,6 +190,63 @@ struct StagedWrite {
     op_label: &'static str,
 }
 
+/// The same admitted inputs govern immediate writes and deferred candidates.
+#[derive(Default)]
+pub(super) struct BatchEvidence<'a> {
+    batch_source_ids: Vec<String>,
+    authorized_batch: &'a [RawMemory],
+}
+
+impl<'a> BatchEvidence<'a> {
+    pub(super) fn new(raws: &'a [RawMemory]) -> Self {
+        Self {
+            batch_source_ids: raws.iter().map(|raw| raw.id.clone()).collect(),
+            authorized_batch: raws,
+        }
+    }
+
+    pub(super) fn resolve_sources(&self, op_ids: &[String]) -> Vec<String> {
+        let mut ids = Vec::new();
+        for id in op_ids {
+            if self.batch_source_ids.contains(id) && !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+        if ids.is_empty() {
+            self.batch_source_ids.clone()
+        } else {
+            ids
+        }
+    }
+
+    /// A model may cite only a verbatim passage in a supplied raw. A broader
+    /// inference retains the page's batch relation, never a fabricated marker.
+    pub(super) fn verified_fact(&self, line: &str) -> String {
+        let text = strip_provenance_marker(line);
+        let marker = fact_provenance_for(line);
+        if marker.origin == ProvenanceOrigin::RawSource && !marker.inferred && !text.is_empty() {
+            if let Some(raw) = self.authorized_batch.iter().find(|r| {
+                marker.source_id.as_ref() == Some(&r.id)
+                    && (r.content.contains(&text)
+                        || r.attachment_text
+                            .as_deref()
+                            .is_some_and(|a| a.contains(&text)))
+            }) {
+                return format!(
+                    "{text} <!-- src: {}, origin: raw_source, inferred: false -->",
+                    raw.id
+                );
+            }
+        }
+        ensure_origin_marker(&text)
+    }
+}
+
+/// A reviewer has no authority to add an inline source from generated prose.
+pub(crate) fn inferred_review_fact(line: &str) -> String {
+    ensure_origin_marker(&strip_provenance_marker(line))
+}
+
 pub struct CompoundApplyTx<'a, S: NoteStore + Send + Sync + 'static> {
     // Plain references (not `&Arc<..>`): the tx only calls methods through them,
     // never clones the Arc, so borrowing the inner value keeps the API free of
@@ -206,8 +263,7 @@ pub struct CompoundApplyTx<'a, S: NoteStore + Send + Sync + 'static> {
     staged: Vec<StagedWrite>,
     pending_links: Vec<(String, String)>,
     pending_supersedes: Vec<(String, String)>,
-    batch_source_ids: Vec<String>,
-    authorized_batch: &'a [RawMemory],
+    evidence: BatchEvidence<'a>,
     committed: bool,
 }
 
@@ -231,8 +287,7 @@ impl<'a, S: NoteStore + Send + Sync + 'static> CompoundApplyTx<'a, S> {
             staged: Vec::new(),
             pending_links: Vec::new(),
             pending_supersedes: Vec::new(),
-            batch_source_ids: Vec::new(),
-            authorized_batch: &[],
+            evidence: BatchEvidence::default(),
             committed: false,
         }
     }
@@ -246,55 +301,31 @@ impl<'a, S: NoteStore + Send + Sync + 'static> CompoundApplyTx<'a, S> {
     /// carried no `source_ids` (so the L0→L1 chain is never empty).
     #[must_use]
     pub fn with_batch_sources(mut self, ids: Vec<String>) -> Self {
-        self.batch_source_ids = ids;
+        self.evidence.batch_source_ids = ids;
         self
     }
 
     pub(super) fn with_authorized_batch(mut self, raws: &'a [RawMemory]) -> Self {
-        self.authorized_batch = raws;
-        self.with_batch_sources(raws.iter().map(|raw| raw.id.clone()).collect())
+        self.evidence = BatchEvidence::new(raws);
+        self
     }
 
-    fn resolve_sources(&self, op_ids: &[String]) -> Vec<String> {
-        if self.batch_source_ids.is_empty() {
-            return op_ids.to_vec();
-        }
-        let mut ids = Vec::new();
-        for id in op_ids {
-            if self.batch_source_ids.contains(id) && !ids.contains(id) {
-                ids.push(id.clone());
-            }
-        }
-        if ids.is_empty() {
-            self.batch_source_ids.clone()
+    // Standalone apply callers may supply already materialized Create/Append
+    // operations. Only the ingestion path has an admitted batch to validate.
+    fn materialized_sources(&self, ids: &[String]) -> Vec<String> {
+        if self.evidence.batch_source_ids.is_empty() {
+            ids.to_vec()
         } else {
-            ids
+            self.evidence.resolve_sources(ids)
         }
     }
 
-    /// A model may cite only a verbatim passage in a supplied raw. A broader
-    /// inference retains the page's batch relation, never a fabricated marker.
-    fn verified_fact(&self, line: &str) -> String {
-        if self.authorized_batch.is_empty() {
-            return ensure_origin_marker(line);
+    fn materialized_fact(&self, line: &str) -> String {
+        if self.evidence.authorized_batch.is_empty() {
+            ensure_origin_marker(line)
+        } else {
+            self.evidence.verified_fact(line)
         }
-        let text = strip_provenance_marker(line);
-        let marker = fact_provenance_for(line);
-        if marker.origin == ProvenanceOrigin::RawSource && !marker.inferred && !text.is_empty() {
-            if let Some(raw) = self.authorized_batch.iter().find(|r| {
-                marker.source_id.as_ref() == Some(&r.id)
-                    && (r.content.contains(&text)
-                        || r.attachment_text
-                            .as_deref()
-                            .is_some_and(|a| a.contains(&text)))
-            }) {
-                return format!(
-                    "{text} <!-- src: {}, origin: raw_source, inferred: false -->",
-                    raw.id
-                );
-            }
-        }
-        ensure_origin_marker(&text)
     }
 
     // rust-doctor-disable-next-line high-cyclomatic-complexity
@@ -323,11 +354,11 @@ impl<'a, S: NoteStore + Send + Sync + 'static> CompoundApplyTx<'a, S> {
                     category: category.clone(),
                     // rust-doctor-disable-next-line excessive-clone
                     tags: tags.clone(),
-                    facts: facts.iter().map(|f| self.verified_fact(f)).collect(),
+                    facts: facts.iter().map(|f| self.materialized_fact(f)).collect(),
                     // rust-doctor-disable-next-line excessive-clone
                     links: links.clone(),
                     relations: relations.iter().cloned().map(Relation::clamped).collect(),
-                    source_notes: self.resolve_sources(source_ids),
+                    source_notes: self.materialized_sources(source_ids),
                     // Carry the LLM's self-assessment onto the persisted note so
                     // retrieval re-ranking (severity boost) and the governance
                     // gate see the model's judgement, not a hardcoded default.
@@ -385,7 +416,7 @@ impl<'a, S: NoteStore + Send + Sync + 'static> CompoundApplyTx<'a, S> {
                 // gains the new bullets instead of losing its body on rewrite.
                 let fresh_facts: Vec<String> = new_facts
                     .iter()
-                    .map(|raw| self.verified_fact(raw))
+                    .map(|raw| self.materialized_fact(raw))
                     .filter(|f| !merged.facts.contains(f))
                     .collect();
                 merged.append_facts(&fresh_facts)?;
@@ -401,7 +432,7 @@ impl<'a, S: NoteStore + Send + Sync + 'static> CompoundApplyTx<'a, S> {
                         merged.relations.push(r);
                     }
                 }
-                for s in self.resolve_sources(source_ids) {
+                for s in self.materialized_sources(source_ids) {
                     if !merged.source_notes.contains(&s) {
                         merged.source_notes.push(s);
                     }
@@ -455,7 +486,7 @@ impl<'a, S: NoteStore + Send + Sync + 'static> CompoundApplyTx<'a, S> {
                         if existing.facts.contains(f) {
                             f.clone()
                         } else {
-                            self.verified_fact(f)
+                            self.materialized_fact(f)
                         }
                     })
                     .collect();
@@ -464,7 +495,7 @@ impl<'a, S: NoteStore + Send + Sync + 'static> CompoundApplyTx<'a, S> {
                     .iter()
                     .map(|f| fact_provenance_for(f))
                     .collect();
-                for id in &self.batch_source_ids {
+                for id in &self.evidence.batch_source_ids {
                     if !existing.source_notes.contains(id) {
                         existing.source_notes.push(id.clone());
                     }
@@ -484,7 +515,7 @@ impl<'a, S: NoteStore + Send + Sync + 'static> CompoundApplyTx<'a, S> {
                 let mut existing = self.load_existing_or_default(&category, &safe).await?;
                 let ts = chrono::Utc::now().format("%Y-%m-%d").to_string();
                 let new_claim = strip_provenance_marker(new_claim);
-                let evidence_source_ids = self.resolve_sources(evidence_source_ids);
+                let evidence_source_ids = self.evidence.resolve_sources(evidence_source_ids);
                 for id in &evidence_source_ids {
                     if !existing.source_notes.contains(id) {
                         existing.source_notes.push(id.clone());
@@ -1291,7 +1322,8 @@ mod tests {
         let tx = CompoundApplyTx::new(&indexer, &backend, dir.path().join("note"), "default")
             .with_authorized_batch(&batch);
         assert_eq!(
-            tx.resolve_sources(&["second".into(), "other".into(), "second".into()]),
+            tx.evidence
+                .resolve_sources(&["second".into(), "other".into(), "second".into()]),
             ["second"]
         );
         for (text, id, valid) in [
@@ -1303,7 +1335,7 @@ mod tests {
         ] {
             let proposed =
                 format!("{text} <!-- src: {id}, origin: raw_source, inferred: false -->");
-            let stored = fact_provenance_for(&tx.verified_fact(&proposed));
+            let stored = fact_provenance_for(&tx.evidence.verified_fact(&proposed));
             assert_eq!(stored.source_id.as_deref(), valid.then_some(id));
             assert_eq!(stored.inferred, !valid);
         }

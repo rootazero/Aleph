@@ -4,7 +4,7 @@
 
 use crate::error::AlephError;
 use crate::memory::notes::governance::gate::{CandidateNote, GateOutcome, NoteWriteAction};
-use crate::memory::notes::ingest::apply::{ApplyError, CompoundApplyTx};
+use crate::memory::notes::ingest::apply::{ApplyError, BatchEvidence, CompoundApplyTx};
 use crate::memory::notes::ingest::plan::{ApplyReport, IngestPlan, PageOp};
 use crate::memory::notes::ingest::prompts::PROMPT_LINK_REPAIR;
 use crate::memory::notes::ingest::ref_table::{RefTable, ResolveStats};
@@ -118,14 +118,11 @@ impl<S: NoteStore + Send + Sync + 'static> CompoundIngestor for DefaultCompoundI
             .enforce_link_contract(agent_id, plan.ops, &related)
             .await;
 
-        // Governance gate: scoped to PageOp::Create in this commit. Other
-        // PageOp variants (Append/Update/Contradict/Link/Supersede) pass
-        // through unchanged and will be gated in a follow-up commit. When
-        // `self.gate` is `None` the entire pre-filter is skipped, preserving
-        // backward compatibility for tests and any production wiring that
-        // has not yet installed a gate.
+        // Deferred operations must carry the same verified evidence as immediate writes.
         if self.gate.is_some() {
-            plan.ops = self.filter_ops_through_gate(agent_id, plan.ops).await?;
+            plan.ops = self
+                .filter_ops_through_gate(agent_id, plan.ops, &raws)
+                .await?;
             if plan.ops.is_empty() {
                 // NOT a planner failure: the gate deferred every op and already
                 // enqueued the candidates into `notes_review_queue`, so the
@@ -161,7 +158,9 @@ impl<S: NoteStore + Send + Sync + 'static> CompoundIngestor for DefaultCompoundI
                     .enforce_link_contract(agent_id, plan2.ops, &related)
                     .await;
                 if self.gate.is_some() {
-                    plan2.ops = self.filter_ops_through_gate(agent_id, plan2.ops).await?;
+                    plan2.ops = self
+                        .filter_ops_through_gate(agent_id, plan2.ops, &raws)
+                        .await?;
                     if plan2.ops.is_empty() {
                         // Gate-deferred, not planner-degraded — see above.
                         return Ok(ApplyReport::default());
@@ -752,21 +751,18 @@ impl<S: NoteStore + Send + Sync + 'static> DefaultCompoundIngestor<S> {
         ops
     }
 
-    /// Run each `PageOp::Create` through `self.gate` and drop ops whose outcome
-    /// is `Defer` (already enqueued by the gate into `notes_review_queue`).
-    /// Other op kinds pass through unchanged in this scoped commit; their gating
-    /// ships in a follow-up. Returns the filtered op vector.
-    ///
-    /// Caller must ensure `self.gate.is_some()` before invoking; if it is
-    /// `None` the input vector is returned unchanged.
+    /// Gate Create, Contradict and Supersede before applying any operations.
+    /// The gate persists deferred candidates with their verified sources.
     async fn filter_ops_through_gate(
         &self,
         agent_id: &str,
         ops: Vec<PageOp>,
+        raws: &[crate::memory::store::raw_memory::RawMemory],
     ) -> Result<Vec<PageOp>, AlephError> {
         let Some(gate) = self.gate.as_ref() else {
             return Ok(ops);
         };
+        let evidence = BatchEvidence::new(raws);
         let mut out: Vec<PageOp> = Vec::with_capacity(ops.len());
         for op in ops {
             // `Supersede` is gated on the *superseded* note's existing severity,
@@ -776,7 +772,7 @@ impl<S: NoteStore + Send + Sync + 'static> DefaultCompoundIngestor<S> {
             let candidate = if let PageOp::Supersede { old_path, .. } = &op {
                 self.supersede_candidate(agent_id, &op, old_path).await
             } else {
-                candidate_from_pageop(agent_id, &op)
+                candidate_from_pageop(agent_id, &op, &evidence)
             };
             match candidate {
                 Some(candidate) => match gate.evaluate(&candidate).await? {
@@ -834,6 +830,7 @@ impl<S: NoteStore + Send + Sync + 'static> DefaultCompoundIngestor<S> {
             bypass_review: false,
             contradicts_existing: false,
             replay_op: Some(replay),
+            verified_source_ids: None,
         })
     }
 }
