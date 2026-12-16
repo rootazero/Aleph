@@ -106,6 +106,15 @@ impl ExecutionAdapter for NoReplay {
     }
 }
 
+#[test]
+fn notification_defers_unknown_authority_but_refuses_unattributed_work() {
+    assert!(Binding::resolve_authority(FireAuthority::Unknown("storage offline".into())).is_err());
+    assert!(matches!(
+        Binding::resolve_authority(FireAuthority::Legacy),
+        Ok(None)
+    ));
+}
+
 fn users() -> SecurityStore {
     let users = SecurityStore::in_memory().unwrap();
     users

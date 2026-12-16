@@ -543,7 +543,6 @@ mod store_tests {
             let store = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
             store.migrate().await.unwrap();
             let mut graph = diamond();
-            graph.tasks.truncate(2);
             if routed {
                 graph.snapshot["notification_origin"] = json!(["telegram", "123"]);
             }
@@ -570,7 +569,10 @@ mod store_tests {
                 continue;
             }
             let (generation, failed) = ready.pop().unwrap();
-            assert_eq!(failed.tasks[1].status, CoordTaskStatus::Unsatisfiable);
+            assert_eq!(failed.tasks.len(), 4);
+            assert!(failed.tasks[1..]
+                .iter()
+                .all(|t| t.status == CoordTaskStatus::Unsatisfiable));
             set_status("pending").await;
             assert!(!store.claim_workflow_notification(generation).await.unwrap());
             set_status("failed").await;

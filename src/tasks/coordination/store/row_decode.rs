@@ -195,6 +195,42 @@ pub(super) fn derive_status(
     }
 }
 
+// A blocked session step can be downstream of an unsatisfiable pending step.
+// UNION visits each pending ancestor once, including shared fan-in paths.
+fn has_dead_ancestor(conn: &Connection, task_id: &str) -> rusqlite::Result<bool> {
+    conn.prepare_cached(
+        r#"WITH RECURSIVE pending(id) AS (
+            SELECT d.depends_on FROM coord_scoped_edges d
+            JOIN coord_tasks t ON t.id = d.depends_on
+            WHERE d.task_id = ?1 AND t.status = 'pending'
+            UNION
+            SELECT d.depends_on FROM pending p
+            JOIN coord_scoped_edges d ON d.task_id = p.id
+            JOIN coord_tasks t ON t.id = d.depends_on
+            WHERE t.status = 'pending'
+        )
+        SELECT EXISTS(
+            SELECT 1 FROM pending p
+            JOIN coord_tasks parent ON parent.id = p.id
+            JOIN coord_scoped_edges d ON d.task_id = p.id
+            JOIN coord_tasks upstream ON upstream.id = d.depends_on
+            WHERE upstream.status IN ('failed', 'cancelled')
+              AND json_type(parent.metadata, '$.tolerate_failed_deps') IS NOT 'true'
+        )"#,
+    )?
+    .query_row([task_id], |row| row.get(0))
+}
+
+pub(super) fn refine_blocked(conn: &Connection, task: &mut CoordTask) -> rusqlite::Result<()> {
+    if task.status == CoordTaskStatus::Blocked
+        && matches!(&task.scope, TaskScope::Workflow { .. })
+        && has_dead_ancestor(conn, &task.id)?
+    {
+        task.status = CoordTaskStatus::Unsatisfiable;
+    }
+    Ok(())
+}
+
 /// Fully load a task including dependencies and derived status.
 pub(super) fn load_task(conn: &Connection, task_id: &str) -> rusqlite::Result<Option<CoordTask>> {
     let mut stmt = conn.prepare_cached(
@@ -206,6 +242,7 @@ pub(super) fn load_task(conn: &Connection, task_id: &str) -> rusqlite::Result<Op
         Some(mut task) => {
             task.dependencies = load_dependencies(conn, &task.id)?;
             task.status = derive_status(conn, &task.id, task.status, &task.metadata)?;
+            refine_blocked(conn, &mut task)?;
             Ok(Some(task))
         }
         None => Ok(None),

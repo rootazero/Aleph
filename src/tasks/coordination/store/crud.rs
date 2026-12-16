@@ -1066,7 +1066,8 @@ fn list_tasks_in_window(
     let having_sql = if filter_blocked {
         "HAVING unresolved_parents > 0".to_string()
     } else if filter_unsatisfiable {
-        "HAVING dead_parents > 0".to_string()
+        "HAVING dead_parents > 0 OR (t.scope_run IS NOT NULL AND unresolved_parents > 0)"
+            .to_string()
     } else if filter_pending {
         format!("HAVING (unresolved_parents = 0 OR {tolerate_expr})")
     } else {
@@ -1165,6 +1166,7 @@ fn list_tasks_in_window(
             } else {
                 task.status
             };
+            super::row_decode::refine_blocked(conn, &mut task)?;
             Ok(task)
         })
         .map_err(db_err)?;
