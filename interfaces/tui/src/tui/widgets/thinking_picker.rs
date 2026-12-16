@@ -468,7 +468,19 @@ pub(crate) fn render(frame: &mut Frame, s: &mut AppState, input: Rect) {
                 "max" => ("最高强度", "Maximum"),
                 _ => ("", ""),
             };
-            format!("{level}{default}{budget} · {}", if zh { cn } else { en })
+            let effective = if Some(level) == v.effective.as_ref() && level != &v.requested {
+                if zh {
+                    " 生效"
+                } else {
+                    " effective"
+                }
+            } else {
+                ""
+            };
+            format!(
+                "{level}{effective}{default}{budget} · {}",
+                if zh { cn } else { en }
+            )
         };
         let mut line = Line::from(format!("{cursor} {check} {text}"));
         if i == p.cursor {
@@ -827,6 +839,28 @@ mod tests {
     }
 
     #[test]
+    fn thinking_picker_marks_effective_without_replacing_intent() {
+        let mut s = state();
+        let view = s.thinking.view.as_mut().unwrap();
+        view.requested = "max".into();
+        view.reason = Some("level_unavailable".into());
+        open_or_apply(&mut s, "", false);
+        let mut term = Terminal::new(TestBackend::new(38, 20)).unwrap();
+        term.draw(|f| render(f, &mut s, Rect::new(0, 17, 38, 3)))
+            .unwrap();
+        let contents = term
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect::<String>();
+        assert!(contents.contains("Follow default"));
+        assert!(contents.contains("high effective"));
+        assert!(!contents.contains('✓'));
+    }
+
+    #[test]
     fn thinking_picker_renders_real_frame_and_mouse_selects() {
         let mut s = state();
         open_or_apply(&mut s, "", false);
@@ -844,7 +878,11 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n");
             assert!(
-                lines.contains("8192 tokens") && lines.contains("▸") && lines.contains("✓"),
+                lines.contains("Follow default")
+                    && lines.contains("high")
+                    && lines.contains("8192 tokens")
+                    && lines.contains("▸")
+                    && lines.contains("✓"),
                 "{lines}"
             );
         }
