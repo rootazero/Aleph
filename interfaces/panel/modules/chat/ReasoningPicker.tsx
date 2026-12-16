@@ -253,7 +253,9 @@ export function ReasoningPicker(props: {
           <Each of={t.levels()} key={(level) => level}>{(level) => (
             <View ref={node => rows.set(level(), node)} onMouseEnter={() => { if (!t.busy()) t.cursor.set(t.levels().indexOf(level()) + 1); }}>
               <ComposerChoice accessibilityLabel={`${title()} ${label(level())}`} disabled={t.busy()}
-                title={marker(t.levels().indexOf(level()) + 1) + label(level()) + (level() === t.view()?.default_level ? copy(" · 默认", " · Default") : "")}
+                title={marker(t.levels().indexOf(level()) + 1) + label(level()) +
+                  (level() === t.view()?.effective && level() !== t.view()?.requested ? copy(" · 生效", " · Effective") : "") +
+                  (level() === t.view()?.default_level ? copy(" · 默认", " · Default") : "")}
                 description={detail(level())} selected={t.view()?.source === "session" && t.view()?.requested === level()}
                 onPress={() => void t.pick(level())} />
             </View>

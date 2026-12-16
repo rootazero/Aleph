@@ -302,7 +302,7 @@ def instrument_panel(directory):
     for name in ["theme.json", "App.tsx"]:
         shutil.copy(PANEL / name, directory)
     config = json.loads((PANEL / "nsh.json").read_text())
-    config["rust"] = ".."
+    config["rust"] = os.path.relpath(PANEL, directory)
     (directory / "nsh.json").write_text(json.dumps(config))
     path = directory / "modules/Chat.tsx"
     text = path.read_text()
@@ -351,12 +351,10 @@ def exercise_panel(snapshot, output, limit=None):
         "CASES", json.dumps(cases)
     )
     # NSH resolves test imports and host declarations relative to the module.
-    with tempfile.NamedTemporaryFile(
-        mode="w", dir=PANEL, prefix="ActionFixture", suffix=".test.tsx"
-    ) as temp, tempfile.TemporaryDirectory(dir=PANEL, prefix="ActionProbe") as stage:
+    with tempfile.TemporaryDirectory(dir=PANEL.parent, prefix="ActionProbe") as stage:
         directory = Path(stage)
         instrument_panel(directory)
-        source = (PANEL / "App.test.tsx").read_text().replace('open("./App.tsx"', f'open("./{directory.name}/App.tsx"')
+        source = (PANEL / "App.test.tsx").read_text()
         source = source.replace("action_parity ", "action_dispatch action_parity ")
         # Run the established host scenarios as well as the catalog-driven calls.
         for title in [
@@ -406,13 +404,13 @@ def exercise_panel(snapshot, output, limit=None):
             )
             spec += '\ntest("action_dispatch rebound ' + title + case + "\n});\n"
         trace_keys(directory)
-        temp.write(source + spec + BYPASS_TESTS + unknown_tests(directory, snapshot))
-        temp.flush()
+        fixture = directory / "ActionFixture.test.tsx"
+        fixture.write_text(source + spec + BYPASS_TESTS + unknown_tests(directory, snapshot))
         log = output / "panel-dispatch.log"
         with log.open("w") as stream:
             env = {k: v for k, v in os.environ.items() if k != "CARGO_TARGET_DIR"}
             subprocess.run(
-                ["nsh", "test", temp.name, "--filter", "action_dispatch"],
+                ["nsh", "test", str(fixture), "--filter", "action_dispatch"],
                 env=env,
                 stdout=stream,
                 stderr=subprocess.STDOUT,
