@@ -49,6 +49,7 @@ pub(crate) async fn with_tool_admission<F: Future>(
 /// frame as well as a valid one. Only the caller owns the TurnEnd notification.
 pub(crate) fn carry_tool_admission<F: Future>(future: F) -> impl Future<Output = F::Output> {
     let admission = TOOL_ADMISSION.try_with(Clone::clone).ok();
+    let future = crate::context::compact::progress::carry(future);
     async move {
         match admission {
             Some(frame) => TOOL_ADMISSION.scope(frame, future).await,

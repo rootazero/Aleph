@@ -180,6 +180,7 @@ impl HarnessCallback for BroadcastCallback {
     }
 
     fn on_context_usage(&mut self, context_tokens: u32, total_tokens: u64) {
+        crate::context::compact::progress::continued();
         // Both sides must be known for the panel to render a fraction; a
         // zero window (unresolvable model, no override) keeps the gauge on
         // its terminal `run_complete` cadence only.

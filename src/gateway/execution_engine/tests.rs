@@ -2022,18 +2022,49 @@ pub(crate) async fn run_compact_alias(alias: &str, session: &SessionKey) -> u64 
         .await
         .unwrap();
     let run = format!("alias-{}", uuid::Uuid::new_v4());
+    let emitter = Arc::new(TestEmitter::new());
     engine
-        .execute_slash_command_fast_path(
-            &run,
-            &mode,
-            &request,
-            agent,
-            Arc::new(TestEmitter::new()),
-            None,
-        )
+        .execute_slash_command_fast_path(&run, &mode, &request, agent, emitter.clone(), None)
         .await
         .unwrap();
-    *registry.saved.get().unwrap()
+    let frames: Vec<_> = emitter
+        .get_events()
+        .await
+        .into_iter()
+        .map(crate::gateway::events::GatewayEventFrame::from)
+        .filter(|frame| frame.stream_method() == Some("stream.agent_trace"))
+        .map(|frame| serde_json::to_value(frame).unwrap())
+        .collect();
+    let saved = *registry.saved.get().unwrap();
+    let phases: &[&str] = if saved == 0 {
+        &["queued", "skipped"]
+    } else {
+        &["queued", "running", "committed"]
+    };
+    assert_eq!(frames.len(), phases.len());
+    for (frame, &phase) in frames.iter().zip(phases) {
+        assert_eq!(frame["type"], "agent_trace");
+        assert_eq!(frame["run_id"], run);
+        assert_eq!(frame["event"]["kind"], "context_progress");
+        let progress = &frame["event"]["progress"];
+        assert_eq!(progress["session_key"], session.to_key_string());
+        assert_eq!(progress["run_id"], run);
+        assert_eq!(progress["phase"], phase);
+        assert_eq!(progress["continued"], false);
+        assert_eq!(
+            progress["request_id"],
+            frames[0]["event"]["progress"]["request_id"]
+        );
+    }
+    let progress = &frames.last().unwrap()["event"]["progress"];
+    if saved == 0 {
+        assert_eq!(progress["reason"], "disabled");
+        assert!(progress["version"].is_null());
+    } else {
+        assert_eq!(progress["saved_tokens"], saved);
+        assert!(progress["version"].is_u64());
+    }
+    saved
 }
 
 struct CronSlashRegistry(crate::builtin_tools::CronManageTool);
