@@ -247,6 +247,8 @@ pub struct ChatMessage {
 fn history_outcome_without_reply(
     events: &[crate::session::events::SessionEventRecord],
     outcome: &aleph_protocol::SessionOutcome,
+    canonical: &str,
+    rows: &mut [crate::gateway::session_store::types::MessageRecord],
 ) -> Option<bool> {
     let seq = outcome.result.seq.parse::<u64>().ok()?;
     let index = events
@@ -254,7 +256,9 @@ fn history_outcome_without_reply(
         .ok()?;
     let run = &outcome.result.run_id;
     let SessionEvent::RunFinished {
-        run_id, outcome, ..
+        run_id,
+        outcome,
+        at: finished,
     } = &events[index].event
     else {
         return None;
@@ -268,6 +272,65 @@ fn history_outcome_without_reply(
     }
     if crate::session::store::standalone_abandonment(run_id, *outcome, &events[..index]) {
         return Some(true);
+    }
+    // A direct command commits receipt, reply, finish and stamp together.
+    // The page can still be between the row insert and the metadata update.
+    // Complete only an exact, unstamped row in this response from the durable log.
+    if let [.., receipt, reply] = &events[..index] {
+        if let (
+            SessionEvent::ToolResult { turn_id, at, .. }
+            | SessionEvent::ToolError { turn_id, at, .. },
+            SessionEvent::AssistantMessage {
+                turn_id: answer,
+                content,
+                at: written,
+                ..
+            },
+            Some(SessionEvent::AssistantRunMeta {
+                run_id: stamped,
+                at: closed,
+                ..
+            }),
+        ) = (
+            &receipt.event,
+            &reply.event,
+            events.get(index + 1).map(|r| &r.event),
+        ) {
+            if turn_id == answer
+                && at == written
+                && written == closed
+                && stamped == run
+                && !content.text.trim().is_empty()
+            {
+                let opener = events[..index]
+                    .iter()
+                    .rev()
+                    .find_map(|record| match &record.event {
+                        SessionEvent::RunStarted { run_id, .. } => Some(run_id),
+                        _ => None,
+                    });
+                if opener != Some(run)
+                    || finished != written
+                    || !events[index - 2..=index + 1]
+                        .windows(2)
+                        .all(|pair| pair[0].seq.checked_add(1) == Some(pair[1].seq))
+                {
+                    return None;
+                }
+                let row = rows.iter_mut().rev().find(|row| {
+                    row.role == "assistant"
+                        && row.content == content.text
+                        && crate::session::projection::parse_source_seq(&row.id, canonical)
+                            == Some(reply.seq)
+                })?;
+                let fields = row
+                    .metadata
+                    .get_or_insert_with(|| json!({}))
+                    .as_object_mut()?;
+                let stamp = fields.entry("run_id").or_insert_with(|| json!(run));
+                return (stamp.as_str() == Some(run.as_str())).then_some(false);
+            }
+        }
     }
     let mut empty = true;
     for record in events[..index].iter().rev() {
@@ -1075,7 +1138,7 @@ pub async fn handle_history(
     // is no order here to get wrong, and `SessionStore` no longer offers a
     // second call to reach for.
     match session_manager.history_page(&session_key, read).await {
-        Ok(page) => {
+        Ok(mut page) => {
             let total = page.total;
             let scrollback = page.scrollback.map(|state| {
                 let (status, next_before) = match state {
@@ -1186,7 +1249,12 @@ pub async fn handle_history(
                 Some(events_store) => match events_store.load_recovery_events(&session_key).await {
                     Ok(snapshot) => {
                         without_reply = outcome.as_ref().and_then(|value| {
-                            history_outcome_without_reply(&snapshot.events, value)
+                            history_outcome_without_reply(
+                                &snapshot.events,
+                                value,
+                                &canonical,
+                                &mut page.rows,
+                            )
                         });
                         if !page_tool_rows.is_empty() {
                             tool_calls = history_tool_calls(&snapshot, &page_tool_rows);
@@ -2291,6 +2359,185 @@ mod tests {
     }
 
     #[test]
+    fn activity_waits_for_the_exact_stamped_reply_on_the_page() {
+        use crate::session::events::{MessageContent, RunOutcome, SessionEventRecord};
+        let turn_id = uuid::Uuid::new_v4();
+        let events = [
+            SessionEvent::RunStarted {
+                workspace_evidence: None,
+                run_id: "rename".into(),
+                at: 1,
+                project_root: None,
+                envelope: None,
+                telecom_provenance: Default::default(),
+            },
+            SessionEvent::ToolError {
+                turn_id,
+                call_id: "command".into(),
+                error: "failed".into(),
+                delivery_unavailable: false,
+                at: 2,
+            },
+            SessionEvent::AssistantMessage {
+                turn_id,
+                content: MessageContent {
+                    text: "Activity".into(),
+                    blocks: vec![],
+                    thinking: None,
+                    thinking_signature: None,
+                },
+                usage: None,
+                at: 2,
+                model: None,
+                model_provider: None,
+                model_generation: None,
+            },
+            SessionEvent::RunFinished {
+                run_id: "rename".into(),
+                outcome: RunOutcome::Errored,
+                at: 2,
+            },
+            SessionEvent::AssistantRunMeta {
+                turn_id: uuid::Uuid::new_v4(),
+                run_id: "rename".into(),
+                context_tokens: None,
+                context_window: None,
+                total_tokens: None,
+                cost_usd: None,
+                cost_coverage: None,
+                model: None,
+                model_provider: None,
+                at: 2,
+            },
+        ];
+        let log: Vec<_> = events
+            .into_iter()
+            .enumerate()
+            .map(|(i, event)| SessionEventRecord {
+                seq: i as u64 + 1,
+                created_at_ms: 2,
+                event,
+            })
+            .collect();
+        let result = aleph_protocol::SessionOutcome {
+            kind: aleph_protocol::OutcomeKind::Failed,
+            result: aleph_protocol::OutcomeRef {
+                generation: "live".into(),
+                run_id: "rename".into(),
+                seq: "4".into(),
+            },
+        };
+        use crate::gateway::session_store::types::MessageRecord;
+        for (key, seq, role, text, metadata, visible) in [
+            ("s", 3, "assistant", "Activity", None, true),
+            (
+                "s",
+                3,
+                "assistant",
+                "Activity",
+                Some(json!({"run_id":"rename"})),
+                true,
+            ),
+            (
+                "s",
+                3,
+                "assistant",
+                "Activity",
+                Some(json!({"run_id":"other"})),
+                false,
+            ),
+            (
+                "s",
+                3,
+                "assistant",
+                "Activity",
+                Some(json!({"run_id":null})),
+                false,
+            ),
+            ("s", 3, "assistant", "Other", None, false),
+            ("s", 3, "user", "Activity", None, false),
+            ("s", 1, "assistant", "Activity", None, false),
+            ("t", 3, "assistant", "Activity", None, false),
+        ] {
+            let mut rows = [MessageRecord {
+                id: crate::session::projection::row_id(key, seq),
+                role: role.into(),
+                content: text.into(),
+                timestamp: 2,
+                metadata: metadata.clone(),
+                input_tokens: 0,
+                output_tokens: 0,
+                tool_call_id: None,
+                tool_name: None,
+            }];
+            if visible && metadata.is_none() {
+                for fault in 0..3 {
+                    let mut bad = log.clone();
+                    match fault {
+                        0 => bad[4].seq += 1,
+                        1 => {
+                            if let SessionEvent::RunStarted { run_id, .. } = &mut bad[0].event {
+                                *run_id = "other".into();
+                            }
+                        }
+                        _ => {
+                            if let SessionEvent::RunFinished { at, .. } = &mut bad[3].event {
+                                *at += 1;
+                            }
+                        }
+                    }
+                    assert_eq!(
+                        history_outcome_without_reply(&bad, &result, "s", &mut rows),
+                        None
+                    );
+                    assert!(rows[0].metadata.is_none());
+                }
+                let mut success = log.clone();
+                success[1].event = SessionEvent::ToolResult {
+                    turn_id,
+                    call_id: "command".into(),
+                    at: 2,
+                    output: ToolOutput {
+                        value: json!({}),
+                        metadata: Default::default(),
+                    },
+                };
+                if let SessionEvent::RunFinished { outcome, .. } = &mut success[3].event {
+                    *outcome = RunOutcome::Completed;
+                }
+                let mut done = result.clone();
+                done.kind = aleph_protocol::OutcomeKind::Completed;
+                let mut first = rows.clone();
+                assert_eq!(
+                    history_outcome_without_reply(&success, &done, "s", &mut first),
+                    Some(false)
+                );
+                assert_eq!(first[0].metadata, Some(json!({"run_id":"rename"})));
+            }
+            assert_eq!(
+                history_outcome_without_reply(&log, &result, "s", &mut rows),
+                visible.then_some(false)
+            );
+            assert_eq!(
+                rows[0].metadata,
+                if visible {
+                    Some(json!({"run_id":"rename"}))
+                } else {
+                    metadata
+                }
+            );
+        }
+        assert_eq!(
+            history_outcome_without_reply(&log, &result, "s", &mut []),
+            None
+        );
+        assert_eq!(
+            history_outcome_without_reply(&log[..4], &result, "s", &mut []),
+            Some(false)
+        );
+    }
+
+    #[test]
     fn activity_only_standalone_abandonment_proves_no_reply_without_an_opener() {
         use crate::session::events::{RunOutcome, SessionEventRecord};
         let run_id = format!("abandoned-{}", uuid::Uuid::new_v4());
@@ -2313,7 +2560,7 @@ mod tests {
                 },
             };
             assert_eq!(
-                history_outcome_without_reply(&[end], &result),
+                history_outcome_without_reply(&[end], &result, "s", &mut []),
                 Some(expected)
             );
         }
