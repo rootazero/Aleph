@@ -807,6 +807,206 @@ fn user_event(text: impl Into<String>) -> SessionEvent {
     }
 }
 
+struct BlockSteering;
+
+#[async_trait::async_trait]
+impl crate::guardrails::traits::InputGuardrail for BlockSteering {
+    fn name(&self) -> &str {
+        "block-steering"
+    }
+    async fn evaluate_input(&self, text: &str) -> crate::guardrails::GuardrailDecision {
+        use crate::guardrails::GuardrailDecision;
+        if text == "correction" {
+            GuardrailDecision::Block {
+                reason: "blocked steering".into(),
+                class: crate::error::ErrorClass::Fixable,
+            }
+        } else {
+            GuardrailDecision::Allow
+        }
+    }
+}
+
+#[derive(Default)]
+struct SafetyBlocks(Vec<String>);
+impl HarnessCallback for SafetyBlocks {
+    fn on_safety_block(&mut self, reason: &str) {
+        self.0.push(reason.to_owned());
+    }
+}
+
+#[tokio::test]
+async fn view_continue_same_run_blocked_steering_settles_only_the_screened_snapshot() {
+    use super::stability::OneShotToolProvider;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (session, id) = fresh_session("blocked-steering").await;
+    let mut registry = LoopToolRegistry::new();
+    let executed = Arc::new(Mutex::new(vec![]));
+    registry.register(Box::new(Effect {
+        name: "first",
+        executed: executed.clone(),
+        steer: Some((session.clone(), id.clone())),
+    }));
+    let tools = Arc::new(crate::tools::ScopedToolService::new(
+        Arc::new(registry),
+        Default::default(),
+    ));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let llm = Arc::new(OneShotToolProvider {
+        name: "first".into(),
+        calls: calls.clone(),
+    });
+    let mut deps = minimal_deps(session.clone(), tools, llm);
+    deps.guardrails = Some(Arc::new(
+        crate::guardrails::GuardrailRegistry::builder()
+            .with_input(Arc::new(BlockSteering))
+            .build(),
+    ));
+    let harness = AgentHarness::new(deps);
+    let mut blocks = SafetyBlocks::default();
+    harness
+        .run(&id, &mut blocks, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(blocks.0, ["blocked steering"]);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(*executed.lock().unwrap(), ["first"]);
+    assert!(!harness.has_unanswered_user_message(&id).await);
+    session
+        .emit_event(&id, user_event("new allowed steering"))
+        .await
+        .unwrap();
+    assert!(harness.has_unanswered_user_message(&id).await);
+}
+
+struct WindowGuard(Mutex<Option<(Arc<dyn SessionService>, SessionId)>>);
+
+#[async_trait::async_trait]
+impl crate::guardrails::traits::InputGuardrail for WindowGuard {
+    fn name(&self) -> &str {
+        "window-guard"
+    }
+    async fn evaluate_input(&self, text: &str) -> crate::guardrails::GuardrailDecision {
+        use crate::guardrails::decision::{GuardrailDecision, Replacement};
+        if text.starts_with("sensitive-") {
+            return GuardrailDecision::Sanitize(Replacement {
+                text: "screened-target".into(),
+                source: "test".into(),
+            });
+        }
+        if text.starts_with("previous-target-") {
+            // At the old revision this row is required. The new correction makes it pageable.
+            let pending = self.0.lock().unwrap().take();
+            if let Some((session, id)) = pending {
+                session
+                    .emit_event(&id, user_event("new-target"))
+                    .await
+                    .unwrap();
+            }
+        }
+        GuardrailDecision::Allow
+    }
+}
+
+#[tokio::test]
+async fn view_continue_same_run_window_charges_screened_rows_and_keeps_paging_notice() {
+    for grace in [false, true] {
+        check_screened_window(grace, false).await;
+    }
+}
+
+#[tokio::test]
+async fn view_continue_same_run_stale_capacity_error_reloads_for_first_and_grace() {
+    for grace in [false, true] {
+        check_screened_window(grace, true).await;
+    }
+}
+
+async fn check_screened_window(grace: bool, stale: bool) {
+    use crate::context::budget::{ContextBudget, ContextBudgetConfig};
+    let (session, id) = fresh_session("screened-window").await;
+    session
+        .emit_event(&id, user_event("omitted-original-".repeat(1500)))
+        .await
+        .unwrap();
+    let text = if stale {
+        "previous-target-"
+    } else {
+        "sensitive-"
+    };
+    session
+        .emit_event(&id, user_event(text.repeat(1500)))
+        .await
+        .unwrap();
+    let llm = Arc::new(RequestProbe {
+        retry: RetryProbe::First,
+        append: (session.clone(), id.clone()),
+        reply: "done",
+        payloads: Mutex::new(vec![]),
+    });
+    let mut deps = minimal_deps(
+        session.clone(),
+        super::stability::hanging_tool_service(),
+        llm.clone(),
+    );
+    let guard = WindowGuard(Mutex::new(stale.then(|| (session.clone(), id.clone()))));
+    deps.guardrails = Some(Arc::new(
+        crate::guardrails::GuardrailRegistry::builder()
+            .with_input(Arc::new(guard))
+            .build(),
+    ));
+    deps.context_budget = Some(Arc::new(tokio::sync::Mutex::new(ContextBudget::new(
+        &ContextBudgetConfig {
+            token_budget: 600,
+            warning_threshold: 0.7,
+            critical_threshold: 0.85,
+            token_estimate_ratio: 3.5,
+            fresh_tail_count: 1,
+            summarizer_input_budget: 48000,
+            circuit_breaker_max: 2,
+            max_splits: 3,
+            fold_nudge_growth_tokens: 50000,
+        },
+    ))));
+    let harness = AgentHarness::new(deps);
+    let cancel = CancellationToken::new();
+    if grace {
+        harness
+            .fire_boundary_grace_turn(
+                &id,
+                &mut ReceiptCallback(None),
+                2,
+                crate::harness::agent::think::GraceReason::MaxIterations,
+                &cancel,
+            )
+            .await;
+    } else {
+        harness
+            .run_turn_internal(
+                &id,
+                &mut ReceiptCallback(None),
+                0,
+                0,
+                &mut Default::default(),
+                &cancel,
+            )
+            .await
+            .unwrap();
+    }
+    let calls = llm.payloads.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    let payload = &calls[0];
+    let target = if stale {
+        "new-target"
+    } else {
+        "screened-target"
+    };
+    assert_eq!(payload.matches(target).count(), 1);
+    assert_eq!(payload.matches("session_decompress").count(), 1);
+    assert!(!payload.contains("omitted-original-"));
+    assert!(!payload.contains(text));
+}
+
 #[tokio::test]
 async fn view_continue_same_run_real_control_and_boundary_grace() {
     for (steer, grace) in [(false, false), (true, false), (false, true)] {

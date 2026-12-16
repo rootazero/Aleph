@@ -13,7 +13,7 @@ use crate::harness::trait_def::{HarnessError, TurnStep};
 use crate::providers::adapter::{NativeToolCall, ProviderResponse, RequestPayload, StopReason};
 use crate::providers::message::UnifiedMessage;
 use crate::session::events::{EventSeq, SessionEvent, SessionEventRecord, TurnId};
-use crate::session::service::SessionId;
+use crate::session::service::{SessionError, SessionId};
 use crate::thinker::nudges::{
     compact_growth_nudge, MAX_OUTPUT_TOKENS_RESUME_NUDGE, MAX_STEPS_HINT,
 };
@@ -653,28 +653,20 @@ impl AgentHarness {
                 }
                 let mut history = match RequestHistory::load(service, fabric, session_id).await {
                     Ok(history) => history,
-                    Err(error)
-                        if matches!(
-                            error.downcast_ref(),
-                            Some(crate::session::service::SessionError::FoldChanged)
-                        ) =>
-                    {
-                        continue
-                    }
-                    Err(error) => {
-                        return Err(
-                            match error.downcast::<crate::session::service::SessionError>() {
-                                Ok(error) => HarnessError::Session(error),
-                                Err(error) => failed(error),
-                            },
-                        )
-                    }
+                    Err(error) => match error.downcast::<SessionError>() {
+                        Ok(SessionError::FoldChanged) => continue,
+                        Ok(error) => return Err(HarnessError::Session(error)),
+                        Err(error) => return Err(failed(error)),
+                    },
                 };
+                let watermark = history.events.last().map_or(0, |r| r.seq);
                 if let Some(registry) = self.deps.guardrails.as_deref() {
                     if let Err(reason) = history.screen(registry).await {
                         if !history.current(service, session_id).await.map_err(failed)? {
                             continue;
                         }
+                        // The follow-up scan must skip this blocked input but see later arrivals.
+                        self.last_prompt_seq.store(watermark, Ordering::Relaxed);
                         callback.on_safety_block(&reason);
                         return Ok(None);
                     }
@@ -775,15 +767,23 @@ impl AgentHarness {
                     }
                     if pressure.used_tokens > pressure.budget_tokens {
                         let tail = &messages[messages.len() - transient_tail..];
-                        messages = history
-                            .window(
-                                &guard,
-                                system_prompt,
-                                budget_tool_tokens,
-                                tail,
-                                pressure.budget_tokens,
-                            )
-                            .map_err(failed)?;
+                        let candidate = history.window(
+                            &guard,
+                            system_prompt,
+                            budget_tool_tokens,
+                            tail,
+                            pressure.budget_tokens,
+                        );
+                        match candidate {
+                            Ok(fitted) => messages = fitted,
+                            Err(error) => {
+                                drop(guard);
+                                if !history.current(service, session_id).await.map_err(failed)? {
+                                    continue;
+                                }
+                                return Err(failed(error));
+                            }
+                        }
                     }
                     if compacted || pressure.used_tokens > pressure.budget_tokens {
                         guard.note_compaction_effect(&messages, system_prompt, budget_tool_tokens);
@@ -799,8 +799,7 @@ impl AgentHarness {
                     }
                     admitted = true;
                 }
-                // User input, edits and policy changes can race the summary or
-                // phase gate. Only publish the watermark of the request we send.
+                // The summary and phase gate can both race input or policy changes.
                 if !history.current(service, session_id).await.map_err(failed)? {
                     continue;
                 }
@@ -808,10 +807,7 @@ impl AgentHarness {
                     .fold_nudge_tracker
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()) = tracker;
-                self.last_prompt_seq.store(
-                    history.events.last().map_or(0, |r| r.seq),
-                    Ordering::Relaxed,
-                );
+                self.last_prompt_seq.store(watermark, Ordering::Relaxed);
                 let suffix = messages[messages.len() - (transient_tail - notices)..].to_vec();
                 return Ok(Some((
                     super::current_turn_id(&history.events),
@@ -1494,12 +1490,7 @@ impl AgentHarness {
             let fabric = self.deps.context_fabric.as_deref();
             loop {
                 let mut history = match RequestHistory::load(service, fabric, session_id).await {
-                    Err(e)
-                        if matches!(
-                            e.downcast_ref(),
-                            Some(crate::session::service::SessionError::FoldChanged)
-                        ) =>
-                    {
+                    Err(e) if matches!(e.downcast_ref(), Some(SessionError::FoldChanged)) => {
                         continue
                     }
                     result => result?,
@@ -1518,24 +1509,18 @@ impl AgentHarness {
                     .await?;
                 let (mut messages, tail) = history.render();
                 messages.push(UnifiedMessage::user(reason.nudge()));
-                if let Some(budget) = &self.deps.context_budget {
+                let candidate = if let Some(budget) = &self.deps.context_budget {
                     let guard = budget.lock().await;
                     let system = self.budget_system_prompt();
                     let tools =
                         estimate_tool_schema_tokens(&grace_tools, guard.token_estimate_ratio());
-                    let pressure = guard.peek_pressure(&messages, &system, tools);
-                    if pressure.used_tokens > pressure.budget_tokens {
-                        messages = history.window(
-                            &guard,
-                            &system,
-                            tools,
-                            &messages[messages.len() - tail - 1..],
-                            pressure.budget_tokens,
-                        )?;
-                    }
-                }
+                    let persisted = messages.len() - tail - 1;
+                    history.fit_retry(&guard, &system, tools, messages, persisted, usize::MAX)
+                } else {
+                    Ok(messages)
+                };
                 if history.current(service, session_id).await? {
-                    return Ok(Some((super::current_turn_id(&history.events), messages)));
+                    return Ok(Some((super::current_turn_id(&history.events), candidate?)));
                 }
             }
         };

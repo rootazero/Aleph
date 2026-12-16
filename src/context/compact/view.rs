@@ -777,12 +777,43 @@ pub(crate) fn project(
     folds: &[ViewFold],
     budget: &ViewBudget,
 ) -> Result<ProjectedView, ViewError> {
-    let groups = apply_folds(raw, exchanges(&raw.raw, budget)?, folds)?;
+    project_screened(raw, folds, budget, None)
+}
+
+pub(super) fn project_screened(
+    raw: &HydratedSnapshot,
+    folds: &[ViewFold],
+    budget: &ViewBudget,
+    screened: Option<&[SessionEventRecord]>,
+) -> Result<ProjectedView, ViewError> {
+    let mut groups = apply_folds(raw, exchanges(&raw.raw, budget)?, folds)?;
     if groups
         .iter()
         .any(|g| !g.folded && raw.withheld.range(g.span.0..=g.span.1).next().is_some())
     {
         return Err(ViewError::InvalidFold);
+    }
+    // Validate sources and pins against originals, then charge and render the
+    // same screened groups. Paging notices reuse a source seq but are created
+    // only after this step, so they can never be replaced by that source.
+    if let Some(screened) = screened {
+        use SessionEvent::{SystemMessage, UserMessage};
+        for group in &mut groups {
+            for i in 0..group.rows.len() {
+                let row = &group.rows[i];
+                let input = matches!(row.event, UserMessage { .. } | SystemMessage { .. });
+                if group.folded || input {
+                    let index = screened
+                        .binary_search_by_key(&row.seq, |r| r.seq)
+                        .map_err(|_| ViewError::MissingPin(row.seq))?;
+                    if group.rows.len() == 1 {
+                        group.rows = std::borrow::Cow::Borrowed(&screened[index..=index]);
+                    } else {
+                        group.rows.to_mut()[i].clone_from(&screened[index]);
+                    }
+                }
+            }
+        }
     }
     let (cut, usage) = window(&groups, budget)?;
     let mut view = ProjectedView {
