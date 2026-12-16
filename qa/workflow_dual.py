@@ -899,6 +899,47 @@ def exercise_parallel(binary, output, evidence):
             row['archived'] = asyncio.run(archived(home, run, sent['session_key'], 3))
 
 
+def exercise_collect(binary, output, evidence):
+    model = ParallelScript()
+    with profile(output, model, memory=True, candidate=True) as (home, _), \
+            evidence.case('collect_dependencies', 'ipc') as row:
+        row['graph'] = 'collect'
+        sources = [{'id': side.lower(), 'agent': 'explore', 'prompt': f'QA_START_{side}'}
+                   for side in ('LEFT', 'RIGHT')]
+        collect = {'id': 'join', 'kind': 'collect', 'agent': '', 'prompt': '',
+                   'collectFrom': ['right', 'left'], 'dependsOn': ['left']}
+        for name, first in [('qa-cycle', dict(sources[0], dependsOn=['join'])), ('qa-collect', sources[0])]:
+            join = dict(collect, dependsOn=[]) if name == 'qa-cycle' else collect
+            (home / 'workflows' / f'{name}.json').write_text(json.dumps({
+                'name': name, 'steps': [first, sources[1], join]}))
+        with start_desktop(binary, home, output, name='collect') as (rpc, _):
+            async def call(method, params):
+                return await asyncio.to_thread(rpc, method, params)
+
+            for name in ('qa-cycle', 'qa-collect'):
+                sent = rpc('chat.send', {'message': f'/workflow run {name} graph', 'mode': 'work', 'stream': True})
+                asyncio.run(finished(call, sent))
+                if name == 'qa-cycle':
+                    row['cycle_tasks'] = len(snapshot(home)['tasks'])
+                    assert row['cycle_tasks'] == 0, row
+            deadline = time.monotonic() + 30
+            while True:
+                tasks = snapshot(home)['tasks']
+                if len(tasks) == 3 and all(t['status'] == 'completed' for t in tasks):
+                    break
+                assert time.monotonic() < deadline, tasks
+                time.sleep(.1)
+            ids = {task['step']: task['id'] for task in tasks}
+            with closing(sqlite3.connect((home / 'data' / 'coord.db').as_uri() + '?mode=ro', uri=True)) as db:
+                deps = db.execute('SELECT depends_on FROM coord_task_dependencies WHERE task_id=?',
+                                  (ids['join'],)).fetchall()
+                row['edges'] = len(deps)
+                assert sorted(d[0] for d in deps) == sorted([ids['left'], ids['right']]), deps
+                result, = db.execute('SELECT result FROM coord_tasks WHERE id=?', (ids['join'],)).fetchone()
+                assert result == 'QA_RESULT_RIGHT\n\nQA_RESULT_LEFT', result
+                row['result'] = result
+
+
 def exercise_interruption(binary, output, model, evidence):
     value = INPUT + '-interrupted'
     with profile(output, model, memory=True, candidate=True) as (home, _), \
@@ -951,6 +992,7 @@ def run(binary, output, baseline):
                 verify_restart(home, rpc, prior, audit, row)
             exercise_interruption(binary, output, Script(), evidence)
             exercise_parallel(binary, output, evidence)
+            exercise_collect(binary, output, evidence)
             exercise_review(binary, output, evidence)
     print(path)
 
