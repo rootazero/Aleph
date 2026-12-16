@@ -26,7 +26,7 @@ pub struct WorkflowDef {
     /// Human-facing summary of what the workflow does.
     #[serde(default)]
     pub description: String,
-    /// Ordered list of steps. Execution order is derived from `depends_on`
+    /// Ordered list of steps. Execution order is derived from `depends_on` and `collect_from`
     /// edges, not list position — list order is only a human convenience.
     pub steps: Vec<WorkflowStepDef>,
 }
@@ -126,7 +126,7 @@ pub struct WorkflowStepDef {
     pub id: String,
     /// Agent that executes this step. Becomes `coord_task.owner`; resolved
     /// against the `AgentRegistry` by the dispatcher at run time. Ignored (and
-    /// may be omitted) for a [`Clarify`](WorkflowStepKind::Clarify) step.
+    /// may be omitted) for clarify and collect steps.
     #[serde(default)]
     pub agent: String,
     /// Concrete Aleph mode for an agent step. Omit for the task default.
@@ -136,7 +136,8 @@ pub struct WorkflowStepDef {
     /// materialisation time. Outputs of upstream (`depends_on`) steps are
     /// injected automatically by `build_handoff_context` at run time, so the
     /// prompt only needs to describe *this* step's job. For a clarify step this
-    /// is the question shown to the user.
+    /// is the question shown to the user. Collect steps omit it.
+    #[serde(default)]
     pub prompt: String,
     /// Step-local ids this step waits for. Maps to `coord_task.blocked_by`.
     #[serde(default)]
@@ -157,6 +158,13 @@ pub struct WorkflowStepDef {
     /// wire for every pre-existing template).
     #[serde(default, skip_serializing_if = "is_false")]
     pub review: bool,
+    /// Restrict this review to the initiating user.
+    #[serde(
+        default,
+        alias = "humanApprovalRequired",
+        skip_serializing_if = "is_false"
+    )]
+    pub human_approval_required: bool,
     /// Require the reviewer to attach real measured evidence before approving
     /// this step (exit code / count / line count — never a self-report).
     ///
@@ -246,6 +254,19 @@ const fn is_false(v: &bool) -> bool {
 }
 
 impl WorkflowStepDef {
+    /// Scheduling edges are unique. Reduction still uses the original input order.
+    pub(super) fn dependencies(&self) -> impl Iterator<Item = &String> {
+        let mut seen = HashSet::new();
+        self.depends_on
+            .iter()
+            .chain(
+                self.collect_from
+                    .iter()
+                    .filter(move |_| self.kind.is_collect()),
+            )
+            .filter(move |id| seen.insert((*id).as_str()))
+    }
+
     /// Whether this step pauses the run to ask the user a question.
     #[must_use]
     pub const fn is_clarify(&self) -> bool {
@@ -279,6 +300,14 @@ impl WorkflowDef {
             if step.id.trim().is_empty() {
                 return Err(AlephError::invalid_input("step id must not be empty"));
             }
+            if !ids.insert(step.id.as_str()) {
+                return Err(AlephError::invalid_input(format!(
+                    "duplicate step id '{}'",
+                    step.id
+                )));
+            }
+        }
+        for step in &self.steps {
             if let Some(mode) = step.execution_mode {
                 if step.kind.runs_no_agent() {
                     return Err(AlephError::invalid_input(format!(
@@ -414,6 +443,12 @@ impl WorkflowDef {
             // Grounding is enforced at the review gate, so demanding it without
             // one means nobody is ever asked for the evidence: the flag would
             // read as a guarantee while doing nothing at all.
+            if step.human_approval_required && !step.review {
+                return Err(AlephError::invalid_input(format!(
+                    "step '{}' requires review: true for human_approval_required",
+                    step.id
+                )));
+            }
             if step.require_grounding && !step.review {
                 return Err(AlephError::invalid_input(format!(
                     "step '{}' sets require_grounding without review — the evidence is \
@@ -421,15 +456,6 @@ impl WorkflowDef {
                     step.id
                 )));
             }
-            if !ids.insert(step.id.as_str()) {
-                return Err(AlephError::invalid_input(format!(
-                    "duplicate step id '{}'",
-                    step.id
-                )));
-            }
-        }
-
-        for step in &self.steps {
             for dep in &step.depends_on {
                 if dep == &step.id {
                     return Err(AlephError::invalid_input(format!(
@@ -529,7 +555,7 @@ impl WorkflowDef {
     }
 
     /// Return step indices in dependency order: every step appears after all
-    /// the steps it `depends_on`. Kahn's algorithm — `O(V + E)`.
+    /// its dependencies, including collect inputs. Kahn's algorithm — `O(V + E)`.
     ///
     /// Errors with a cycle message if the graph is not acyclic, or with an
     /// unknown-dependency message if a `depends_on` references a step that does
@@ -547,7 +573,7 @@ impl WorkflowDef {
         // dependents[i] = steps that wait for step i.
         let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); self.steps.len()];
         for (i, step) in self.steps.iter().enumerate() {
-            for dep in &step.depends_on {
+            for dep in step.dependencies() {
                 let Some(&j) = index_of.get(dep.as_str()) else {
                     return Err(AlephError::invalid_input(format!(
                         "step '{}' depends on unknown step '{dep}'",
@@ -697,6 +723,7 @@ mod tests {
             kind: WorkflowStepKind::Agent,
             choices: vec![],
             review: false,
+            human_approval_required: false,
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_seconds: None,
@@ -717,6 +744,7 @@ mod tests {
             kind: WorkflowStepKind::Clarify,
             choices: choices.iter().map(|s| s.to_string()).collect(),
             review: false,
+            human_approval_required: false,
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_seconds: None,
@@ -741,6 +769,7 @@ mod tests {
             kind: WorkflowStepKind::Collect,
             choices: Vec::new(),
             review: false,
+            human_approval_required: false,
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_seconds: None,
@@ -1240,6 +1269,9 @@ mod tests {
             "no reduce on agent: {plain}"
         );
 
+        let minimal: WorkflowStepDef =
+            serde_json::from_str(r#"{"id":"join","kind":"collect","collect_from":["a"]}"#).unwrap();
+        def(vec![step("a", &[]), minimal]).validate().unwrap();
         let c = collect_step("synth", &["a", "b"], Some(CollectReduce::Concat));
         let json = serde_json::to_string(&c).unwrap();
         assert!(json.contains(r#""kind":"collect""#));

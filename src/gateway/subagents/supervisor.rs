@@ -408,8 +408,17 @@ impl Lease {
         &self,
         scope: &aleph_protocol::subagents_provider::ChildScope,
         owner: &CancellationToken,
+        workflow: Option<&crate::workflow::scheduler::DispatchGuard>,
+        timeout: u64,
     ) -> Result<super::admission::ChildPermit, ProviderFault> {
-        self.admission.acquire(scope, owner, &self.stop).await
+        let permit = self.admission.acquire(scope, owner, &self.stop).await?;
+        if let Some(guard) = workflow {
+            guard.check_start(owner, timeout).await?;
+            if !self.accepting() {
+                return Err(ProviderFault::Cancelled);
+            }
+        }
+        Ok(permit)
     }
 
     pub(crate) fn available_child_slots(&self, session: &str) -> usize {
@@ -480,6 +489,8 @@ impl Lease {
         &self,
         start: StartChild,
         owner: &CancellationToken,
+        workflow: Option<&crate::workflow::scheduler::DispatchGuard>,
+        timeout: u64,
     ) -> Result<RunningChild, ProviderFault> {
         let cancel = owner.child_token();
         let (effects, effect_rx) = mpsc::channel(HOST_QUEUE);
@@ -499,7 +510,19 @@ impl Lease {
             biased;
             _ = owner.cancelled() => Err(ProviderFault::Cancelled),
             _ = self.stop.cancelled() => Err(unavailable("Subagents generation was revoked")),
-            result = self.commands.send(request) => result.map(|_| running).map_err(|_| unavailable("Subagents dispatcher closed")),
+            slot = self.commands.reserve() => {
+                let slot = slot.map_err(|_| unavailable("Subagents dispatcher closed"))?;
+                // The bounded queue can wait after sandbox/session setup. Do
+                // not yield between the final check and publishing StartChild.
+                if let Some(guard) = workflow {
+                    guard.check_start(owner, timeout).await?;
+                }
+                if owner.is_cancelled() || !self.accepting() {
+                    return Err(ProviderFault::Cancelled);
+                }
+                slot.send(request);
+                Ok(running)
+            },
         }
     }
 }
@@ -795,15 +818,12 @@ fn clamp_limit(value: u32) -> u32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn terminal_commit_and_revoke_are_fenced() {
+impl Lease {
+    pub(crate) fn for_test() -> (Self, impl FnMut() -> Option<StartChild>) {
         let (_health, observed) = watch::channel(Health::Ready);
-        let (commands, _requests) = mpsc::channel(1);
+        let (commands, mut requests) = mpsc::channel(1);
         let (concurrency, _limits) = watch::channel(1);
-        let lease = Lease {
+        let lease = Self {
             id: GenerationId {
                 core_instance: Uuid::new_v4(),
                 sequence: 1,
@@ -814,8 +834,19 @@ mod tests {
             stop: CancellationToken::new(),
             commands,
             concurrency,
-            admission: Arc::new(super::super::admission::Admission::new(1)),
+            admission: Arc::new(super::admission::Admission::new(1)),
         };
+        (lease, move || requests.try_recv().ok().map(|r| r.start))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_commit_and_revoke_are_fenced() {
+        let (lease, _) = Lease::for_test();
         let (entered, committed) = std::sync::mpsc::channel();
         let (release, finish) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {

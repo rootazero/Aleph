@@ -22,11 +22,13 @@ use crate::builtin_tools::acting_agent::acting_agent_id;
 use crate::error::{AlephError, Result};
 use crate::sync_primitives::Arc;
 use crate::tasks::coordination::acceptance::read_acceptance_criteria;
+use crate::tasks::coordination::TaskScope;
 use crate::tasks::coordination::{
     verdict_admissible, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, ReviewerKind,
     TaskReviewDecision, TaskReviewVerdict,
 };
 use crate::tools::AlephTool;
+use crate::workflow::control::{self, WorkflowAction};
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "action")]
@@ -192,9 +194,10 @@ impl WorkflowStepReviewTool {
 impl AlephTool for WorkflowStepReviewTool {
     const NAME: &'static str = "workflow_step_review";
     const DESCRIPTION: &'static str =
-        "Approve / reject / retry / skip a single workflow step. The leader \
-         agent invokes this to resolve tasks the dispatcher parked in \
-         waiting_review (steps declared with `review: true`); downstream \
+        "Approve, reject or retry a workflow step. Skip is limited to historical team tasks. \
+         For human_approval_required, wait for the initiating user's exact message \
+         'approve <run_id> <task_id>' or 'reject <run_id> <task_id>'. Otherwise the \
+         parent agent can review steps in waiting_review. Downstream \
          dependents unblock only when an upstream step is Completed or \
          Skipped. When the task declares acceptance_criteria, judge approval \
          against every item — the response echoes the checklist for \
@@ -255,13 +258,12 @@ impl AlephTool for WorkflowStepReviewTool {
             };
             let reachable = match task_snapshot.as_ref() {
                 None => false,
-                Some(t) => {
-                    crate::teams::task_team_reachable(
-                        self.team_store.as_ref(),
-                        t.team_id.as_deref(),
-                    )
-                    .await
+                Some(t) if matches!(t.scope, TaskScope::Workflow { .. }) => {
+                    control::authorize_step(self.coord_store.as_ref(), t)
+                        .await
+                        .is_ok()
                 }
+                Some(t) => super::team_task_reachable(self.team_store.as_ref(), t).await,
             };
             if !reachable {
                 return Err(AlephError::invalid_input(format!(
@@ -273,6 +275,48 @@ impl AlephTool for WorkflowStepReviewTool {
             .as_ref()
             .ok_or_else(|| AlephError::invalid_input("task not found"))?;
         let criteria = read_acceptance_criteria(&snapshot.metadata);
+        if matches!(snapshot.scope, TaskScope::Workflow { .. }) {
+            let store = self.coord_store.as_ref();
+            let status = match &args {
+                WorkflowStepReviewArgs::Approve {
+                    comment, grounding, ..
+                } => {
+                    control::review(
+                        store,
+                        snapshot,
+                        true,
+                        comment.as_deref(),
+                        grounding.as_ref(),
+                    )
+                    .await?;
+                    "completed"
+                }
+                WorkflowStepReviewArgs::Reject { comment, .. } => {
+                    control::review(store, snapshot, false, comment.as_deref(), None).await?;
+                    "failed"
+                }
+                WorkflowStepReviewArgs::Retry { .. } => {
+                    if !control::apply_step(store, snapshot, WorkflowAction::Retry).await? {
+                        return Err(AlephError::invalid_input("Workflow step is not retryable"));
+                    }
+                    "pending"
+                }
+                WorkflowStepReviewArgs::Skip { .. } => {
+                    return Err(AlephError::invalid_input(
+                        "Workflow success dependencies cannot be waived",
+                    ))
+                }
+            };
+            return Ok(WorkflowStepReviewOutput {
+                task_id: snapshot.id.clone(),
+                status: status.into(),
+                acceptance_criteria: criteria,
+                now_stale: Vec::new(),
+            });
+        }
+        if matches!(args, WorkflowStepReviewArgs::Retry { .. }) {
+            control::legacy_direction(snapshot, WorkflowAction::Retry)?;
+        }
 
         // Validate the transition before writing anything (the discipline
         // `team_task_control` already applies to all five of its arms).
@@ -438,14 +482,15 @@ impl AlephTool for WorkflowStepReviewTool {
             WorkflowStepReviewArgs::Skip { task_id, comment } => {
                 debug!(task_id = %task_id, "workflow_step_review: skip");
                 self.coord_store
-                    .update_task(
-                        &task_id,
+                    .update_task_if_current(
+                        snapshot,
                         CoordTaskUpdate {
                             status: Some(CoordTaskStatus::Skipped),
                             ..Default::default()
                         },
                     )
-                    .await?;
+                    .await?
+                    .ok_or_else(|| AlephError::invalid_input("Task changed before skip"))?;
                 if let Some(c) = comment.as_deref().filter(|c| !c.trim().is_empty()) {
                     let _ = self
                         .coord_store

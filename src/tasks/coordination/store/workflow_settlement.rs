@@ -52,7 +52,7 @@ pub(super) async fn list_run_ids(
     let run_id = run_id_sql("metadata");
     let sql = format!(
         "SELECT DISTINCT ({run_id}) AS run_id FROM coord_tasks
-         WHERE ({run_id}) > ?1 ORDER BY run_id LIMIT ?2"
+         WHERE team_id IS NOT NULL AND trim(team_id) <> '' AND ({run_id}) > ?1 ORDER BY run_id LIMIT ?2"
     );
     let mut stmt = conn.prepare_cached(&sql).map_err(db_err)?;
     let limit = i64::try_from(limit.get()).unwrap_or(i64::MAX);

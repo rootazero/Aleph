@@ -424,6 +424,17 @@ impl PaletteState {
     pub fn selected_command(&self) -> Option<String> {
         let entry = self.filtered.get(self.selected)?;
         let command = entry.full_command.trim();
+        // Keep the exact input when the user typed the complete command.
+        // A fuzzy selection still expands to the chosen catalogue entry.
+        if command == "/workflow"
+            && self
+                .input
+                .split_whitespace()
+                .next()
+                .is_some_and(|word| word.eq_ignore_ascii_case("workflow"))
+        {
+            return Some(format!("/{}", self.input));
+        }
         Some(if self.args.is_empty() {
             command.to_string()
         } else {
@@ -755,6 +766,8 @@ struct SubmittedMode {
 pub struct AppState {
     // -- Chat --
     pub messages: Transcript,
+    /// Only an accepted local message can be retried across a legacy gateway.
+    pub(super) user_receipt: Option<(String, super::commands::RetryBinding)>,
     /// Recovery is deferred while a run has no replay/live watermark.
     pub transcript_needs_resync: bool,
     /// Incremented on a session replacement to reject late hydration.
@@ -1067,6 +1080,8 @@ impl AppState {
         Self {
             messages: Transcript::new(),
             transcript_needs_resync: false,
+            user_receipt: None,
+
             transcript_generation: 0,
             scroll_offset: 0,
             mouse: false,
@@ -1285,6 +1300,9 @@ impl AppState {
             return false;
         }
         self.sticky_user.clear();
+        // Hydration regenerates local entry IDs. An identical ID and text
+        // cannot prove that a restored row is the original accepted turn.
+        self.user_receipt = None;
         self.messages = result.transcript;
         self.transcript_needs_resync = false;
         if self.plan.needs_retry() {
@@ -2500,6 +2518,7 @@ impl AppState {
     /// Switch to a different session and reset transient chat/run UI state.
     /// The caller then appends the fetched `chat.history` transcript.
     pub fn switch_session(&mut self, session_key: &str) {
+        self.user_receipt = None;
         self.sticky_user.clear();
         self.tool_output = None;
         if session_key != self.session_key {
@@ -2639,6 +2658,7 @@ impl AppState {
         // Keep the reducer's active run and de-duplication cursors: a display
         // reset is neither a cancellation nor proof that a run has finished.
         self.messages.clear_display();
+        self.user_receipt = None;
         self.transcript_generation = self.transcript_generation.wrapping_add(1);
         self.invalidate_rendered_lines();
         self.step_overrides.clear();

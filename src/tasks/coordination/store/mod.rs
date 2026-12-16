@@ -17,11 +17,15 @@
 //! - this module — `SqliteCoordTaskStore` + the thin `CoordTaskStore` trait
 //!   impl that delegates to the topic submodules above
 
+pub(crate) mod archive;
+mod clarify;
 mod comments;
 mod crud;
 mod deps;
+pub mod dispatch;
 mod helpers;
 mod journal;
+pub(super) mod launch;
 mod locks;
 mod observation;
 mod row_decode;
@@ -30,6 +34,8 @@ mod schema;
 mod settlement;
 mod workflow_settlement;
 
+#[cfg(test)]
+pub(crate) mod launch_tests;
 #[cfg(test)]
 mod tests;
 
@@ -42,7 +48,7 @@ use tokio::sync::Mutex;
 use super::{
     CoordTask, CoordTaskComment, CoordTaskFilter, CoordTaskId, CoordTaskRun, CoordTaskStore,
     CoordTaskUpdate, NewCoordTask, ScheduledClaim, TaskControl, TaskObservation,
-    TaskObservationCut, TaskSettlementSnapshot,
+    TaskObservationCut, TaskScope, TaskSettlementSnapshot,
 };
 
 use helpers::{now_epoch, summarize};
@@ -52,6 +58,7 @@ use helpers::{now_epoch, summarize};
 // ---------------------------------------------------------------------------
 
 pub struct SqliteCoordTaskStore {
+    workflow_changed: tokio::sync::Notify,
     conn: Arc<Mutex<Connection>>,
     bus: Option<Arc<crate::gateway::event_bus::GatewayEventBus>>,
 }
@@ -61,6 +68,7 @@ impl SqliteCoordTaskStore {
     /// Call `migrate` before using the store.
     pub fn new(conn: Connection) -> Self {
         Self {
+            workflow_changed: tokio::sync::Notify::new(),
             conn: Arc::new(Mutex::new(conn)),
             bus: None,
         }
@@ -92,6 +100,12 @@ impl SqliteCoordTaskStore {
     ///
     /// No-op when the task has no `team_id` (`CoordTasks` can be orphan-scoped).
     async fn emit_task_topic(&self, task: &CoordTask, previous: Option<&CoordTask>, verb: &str) {
+        if matches!(&task.scope, super::TaskScope::Workflow { .. }) {
+            self.notify_workflows();
+        }
+        if !matches!(&task.scope, TaskScope::Team { team } if Some(team) == task.team_id.as_ref()) {
+            return;
+        }
         // --- 1. Gateway WS topic (existing path, fire-and-forget) ----------
         if let Some(bus) = &self.bus {
             if let Some(team_id) = task.team_id.as_deref() {
@@ -203,6 +217,7 @@ impl SqliteCoordTaskStore {
         let conn = self.conn.lock().await;
         schema::migrate(&conn)?;
         observation::migrate(&conn)?;
+        dispatch::migrate(&conn)?;
         settlement::migrate(&conn)
     }
 }
@@ -213,10 +228,69 @@ impl SqliteCoordTaskStore {
 
 #[async_trait]
 impl CoordTaskStore for SqliteCoordTaskStore {
+    async fn workflow_questions(
+        &self,
+        root: &str,
+        principal: &str,
+        scope: &str,
+        session_created_at: i64,
+    ) -> crate::error::Result<Vec<CoordTask>> {
+        clarify::questions(self, root, principal, scope, session_created_at).await
+    }
+
+    async fn workflow_dispatch(
+        &self,
+        id: &str,
+    ) -> crate::error::Result<Option<dispatch::DispatchRef>> {
+        SqliteCoordTaskStore::workflow_dispatch(self, id).await
+    }
+
     // --- Task CRUD ---
 
     async fn create_task(&self, input: NewCoordTask) -> crate::error::Result<CoordTask> {
-        crud::create_task(self, input).await
+        let scope = TaskScope::legacy(input.team_id.as_deref());
+        crud::create_task(self, &scope, input).await
+    }
+
+    async fn create_scoped(
+        &self,
+        scope: &TaskScope,
+        input: NewCoordTask,
+    ) -> crate::error::Result<CoordTask> {
+        if matches!(scope, TaskScope::Unattributed) {
+            return Err(crate::error::AlephError::invalid_input(
+                "Task scope required",
+            ));
+        }
+        crud::create_task(self, scope, input).await
+    }
+
+    async fn list_scoped(
+        &self,
+        scope: &TaskScope,
+        filter: CoordTaskFilter,
+    ) -> crate::error::Result<Vec<CoordTask>> {
+        crud::list_scoped(self, filter, crud::TaskListWindow::Exact(scope)).await
+    }
+
+    async fn list_team_tasks(
+        &self,
+        filter: CoordTaskFilter,
+    ) -> crate::error::Result<Vec<CoordTask>> {
+        crud::list_scoped(self, filter, crud::TaskListWindow::Teams).await
+    }
+
+    async fn list_workflow_tasks(
+        &self,
+        root: &str,
+        run: &str,
+    ) -> crate::error::Result<Vec<CoordTask>> {
+        crud::list_scoped(
+            self,
+            CoordTaskFilter::default(),
+            crud::TaskListWindow::Run(root, run),
+        )
+        .await
     }
 
     async fn create_workflow_tasks(
@@ -225,6 +299,75 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         tasks: Vec<NewCoordTask>,
     ) -> crate::error::Result<Vec<CoordTask>> {
         crud::create_workflow_tasks(self, run_id, tasks).await
+    }
+
+    async fn replay_launch(
+        &self,
+        root: &str,
+        principal: &str,
+        scope: &str,
+        message_id: &str,
+        created_at: i64,
+        plan_digest: &str,
+    ) -> crate::error::Result<Option<launch::MaterializedWorkflow>> {
+        launch::replay(
+            &*self.conn.lock().await,
+            root,
+            principal,
+            scope,
+            message_id,
+            created_at,
+            plan_digest,
+        )
+    }
+
+    async fn commit_launch(
+        &self,
+        graph: &launch::CompiledLaunch,
+    ) -> crate::error::Result<launch::MaterializedWorkflow> {
+        launch::commit(self, graph).await
+    }
+
+    async fn archive_state(
+        &self,
+        run: &str,
+    ) -> crate::error::Result<crate::workflow::archive::ArchiveState> {
+        archive::run_state(&*self.conn.lock().await, run)
+    }
+
+    async fn launch_history(
+        &self,
+        root: &str,
+        principal: &str,
+        scope: &str,
+    ) -> crate::error::Result<Vec<CoordTask>> {
+        launch::rows(self, root, Some((principal, scope)), None).await
+    }
+
+    async fn activate_loop_launch(&self, root: &str, run: &str) -> crate::error::Result<()> {
+        let changed = self.conn.lock().await.execute(
+            "UPDATE coord_workflow_runs SET awaiting_loop=0 WHERE root=?1 AND run_id=?2 AND awaiting_loop=1",
+            rusqlite::params![root,run],
+        ).map_err(helpers::db_err)?;
+        if changed > 0 {
+            self.notify_workflows();
+        }
+        Ok(())
+    }
+
+    /// Poll an already authorized loop subscription without a live user turn.
+    async fn observe_launch(&self, root: &str, run: &str) -> crate::error::Result<Vec<CoordTask>> {
+        launch::rows(self, root, None, Some(run)).await
+    }
+
+    async fn launch_tasks(
+        &self,
+        root: &str,
+        principal: &str,
+        scope: &str,
+        run: &str,
+    ) -> crate::error::Result<Vec<CoordTask>> {
+        launch::rows(self, root, Some((principal, scope)), Some(run)).await
     }
 
     async fn get_task(&self, id: &str) -> crate::error::Result<Option<CoordTask>> {
@@ -311,12 +454,13 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         crud::control_task(self, id, control).await
     }
 
-    async fn claim_scheduled_task(
+    async fn claim_scoped(
         &self,
+        scope: &TaskScope,
         selected: &CoordTask,
         claim: ScheduledClaim,
     ) -> crate::error::Result<Option<super::ClaimedTask>> {
-        crud::claim_scheduled_task(self, selected, claim).await
+        crud::claim_scoped_at(self, scope, selected, claim, now_epoch()).await
     }
 
     async fn settle_scheduled_run(

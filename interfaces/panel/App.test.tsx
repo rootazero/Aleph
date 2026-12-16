@@ -11858,6 +11858,51 @@ test("team mentions match authorized member names and complete by keyboard", asy
   expect(rpcCalls(app, "teams.chat.send")).toBe(0);
 });
 
+test("workflow_command_roundtrip discovers the template command and echoes the receipt only on retry", async () => {
+  const text = "/workflow run MixedCase  原文  ";
+  let settled = false;
+  const { handlers } = chatGateway({
+    "commands.list": () => ({ commands: [{ name: "workflow", hint: "Workflow", is_namespace: false }] }),
+    "chat.send": () => ({ session_key: "s-1", run_id: "r-1", message_id: "opaque.receipt" }),
+    "chat.history": () => ({ session_key: "s-1", active_run: null, messages: settled ? [
+      { role: "user", content: text, timestamp: "t0", run_id: "r-1" },
+      { role: "assistant", content: "Step check · attempt 1 · child c1 · execution complete · archive pending", timestamp: "t1", run_id: "r-1" },
+    ] : [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
+  });
+  const app = await openChat(handlers);
+  await app.setViewport(1280, 800);
+  await app.type("label:Message", "/workf");
+  await app.waitFor("label:/workflow run");
+  const command = app.layout("label:/workflow run")!;
+  expect(command.clipped).toBe(false);
+  expect(command.x >= 0 && command.x + command.width <= 1280).toBe(true);
+  await app.press("label:/workflow run");
+  await app.type("label:Message", "MixedCase  原文  ");
+  await app.setViewport(390, 600);
+  expect(app.value("label:Message")).toBe(text);
+  const input = app.layout("label:Message")!;
+  expect(input.clipped).toBe(false);
+  expect(input.width).toBeGreaterThan(160);
+  const send = app.layout("label:Send")!;
+  expect(send.clipped).toBe(false);
+  expect(send.x >= 0 && send.x + send.width <= 390).toBe(true);
+  expect(send.y >= input.y + input.height && send.y + send.height <= 600).toBe(true);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  await app.press("Send");
+  settled = true;
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { type: "run_complete", run_id: "r-1" } });
+  await app.waitFor("Step check · attempt 1 · child c1 · execution complete · archive pending");
+  await app.press("label:Retry last prompt");
+  const calls = rpcParams(app, "chat.send");
+  expect(calls.map(params => params.message)).toEqual([text, text]);
+  expect(calls[0].retry_message_id).toBe(undefined);
+  expect(calls[1].retry_message_id).toBe("opaque.receipt");
+  for (const call of calls) {
+    expect(call.team_id).toBe(undefined);
+    expect(call.workflow).toBe(undefined);
+  }
+});
+
 test("desktop slash suggestions refresh the selected agent's command catalogue", async () => {
   let noteCommand = "find";
   const { handlers } = chatGateway({

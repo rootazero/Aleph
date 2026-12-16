@@ -376,6 +376,7 @@ fn scan_bare(raw: &str) -> Result<ImportOutcome> {
                     isolation: call.opts.isolation,
                     agent_type: call.opts.agent_type,
                     effort: call.opts.effort,
+                    human_approval_required: call.opts.human_approval_required,
                     require_grounding: call.opts.require_grounding,
                     tolerate_failed_deps: call.opts.tolerate_failed_deps,
                     kind: crate::workflow::def::WorkflowStepKind::Agent,
@@ -440,6 +441,7 @@ fn scan_bare(raw: &str) -> Result<ImportOutcome> {
                     kind: crate::workflow::def::WorkflowStepKind::Clarify,
                     choices: call.choices,
                     review: false,
+                    human_approval_required: false,
                     require_grounding: false,
                     tolerate_failed_deps: false,
                     timeout_secs: None,
@@ -668,6 +670,7 @@ await agent('deploy to prod', { "phase": "Ship", review: true, timeoutSecs: 900 
                     kind: crate::workflow::def::WorkflowStepKind::Agent,
                     choices: vec![],
                     review: false,
+                    human_approval_required: false,
                     require_grounding: false,
                     tolerate_failed_deps: false,
                     timeout_secs: None,
@@ -692,6 +695,7 @@ await agent('deploy to prod', { "phase": "Ship", review: true, timeoutSecs: 900 
                     kind: crate::workflow::def::WorkflowStepKind::Agent,
                     choices: vec![],
                     review: false,
+                    human_approval_required: false,
                     require_grounding: false,
                     tolerate_failed_deps: false,
                     timeout_secs: None,
@@ -794,6 +798,7 @@ const r = await pipeline(items, s1, s2)
                 kind: crate::workflow::def::WorkflowStepKind::Agent,
                 choices: vec![],
                 review: false,
+                human_approval_required: false,
                 require_grounding: false,
                 tolerate_failed_deps: false,
                 timeout_secs: None,
@@ -878,10 +883,13 @@ const r = await pipeline(items, s1, s2)
         // survive a header-STRIPPED export → import — losing a human-review
         // safety gate silently is the wrong side to fail on.
         let src = "export const meta = { name: 'wf' }\n\
-                   await agent('do it', { review: true, timeoutSecs: 1800, maxRetries: 0 })";
+                   await agent('do it', { review: true, humanApprovalRequired: true, timeoutSecs: 1800, maxRetries: 0 })";
         let outcome = parse_workflow_js(src).expect("scan bare js");
         let step = &outcome.manifest.steps[0];
         assert!(step.review, "review flag parsed from bare literal");
+        assert!(step.human_approval_required);
+        assert!(outcome.manifest.to_def().steps[0].human_approval_required);
+        assert!(render_workflow_js(&outcome.manifest).contains("humanApprovalRequired: true"));
         assert_eq!(step.timeout_secs, Some(1800));
         assert_eq!(step.max_retries, Some(0));
     }
@@ -1046,6 +1054,7 @@ await agent('fix more')
                 kind: crate::workflow::def::WorkflowStepKind::Agent,
                 choices: vec![],
                 review: false,
+                human_approval_required: false,
                 require_grounding: false,
                 tolerate_failed_deps: false,
                 timeout_secs: None,
@@ -1145,6 +1154,7 @@ await agent('fix more')
                 kind: crate::workflow::def::WorkflowStepKind::Agent,
                 choices: vec![],
                 review: true,
+                human_approval_required: false,
                 require_grounding: false,
                 tolerate_failed_deps: true,
                 timeout_secs: None,
@@ -1450,6 +1460,7 @@ await agent('fix more')
                 kind: crate::workflow::def::WorkflowStepKind::Agent,
                 choices: vec![],
                 review: false,
+                human_approval_required: false,
                 require_grounding: false,
                 tolerate_failed_deps: false,
                 timeout_secs: None,
@@ -1494,6 +1505,7 @@ await agent('fix more')
                 kind: crate::workflow::def::WorkflowStepKind::Agent,
                 choices: vec![],
                 review: false,
+                human_approval_required: false,
                 require_grounding: false,
                 tolerate_failed_deps: false,
                 timeout_secs: None,
@@ -1544,6 +1556,7 @@ await agent('fix more')
             kind: crate::workflow::def::WorkflowStepKind::Agent,
             choices: vec![],
             review: false,
+            human_approval_required: false,
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_secs: None,
@@ -1762,6 +1775,7 @@ await agent('fix more')
                     kind: crate::workflow::def::WorkflowStepKind::Clarify,
                     choices: vec!["staging".into(), "prod".into()],
                     review: false,
+                    human_approval_required: false,
                     require_grounding: false,
                     tolerate_failed_deps: false,
                     timeout_secs: None,
@@ -1786,6 +1800,7 @@ await agent('fix more')
                     kind: crate::workflow::def::WorkflowStepKind::Agent,
                     choices: vec![],
                     review: false,
+                    human_approval_required: false,
                     require_grounding: false,
                     tolerate_failed_deps: false,
                     timeout_secs: None,
@@ -1883,6 +1898,7 @@ await agent('write it up')
                 kind: crate::workflow::def::WorkflowStepKind::Agent,
                 choices: vec![],
                 review: false,
+                human_approval_required: false,
                 require_grounding: false,
                 tolerate_failed_deps: false,
                 timeout_secs: None,
