@@ -26,8 +26,12 @@ import { TeamRosterPopover } from "./chat/TeamRosterPopover";
 import { recoverDraft } from "./chat/recoverDraft";
 import { ContextSheet } from "./chat/ContextSheet";
 import { ContextVial } from "./chat/ContextVial";
+import {
+  acceptContextProgress, contextDetail, endContextProgress, pendingContextFrame, restoreContextProgress,
+  type ContextState, type PendingContextFrame,
+} from "./chat/contextProgress";
 import { VoiceOrb } from "./chat/VoiceOrb";
-import { vialLevel, vialShort, vialState, vialStatus } from "./chat/vialLevel";
+import { vialLevel, vialShort, vialStatus } from "./chat/vialLevel";
 import { CanvasLibrary } from "./chat/CanvasLibrary";
 import { BrowserWorkspace } from "./chat/BrowserWorkspace";
 import { DesignPreview, type DesignCapture } from "./chat/DesignPreview";
@@ -73,6 +77,7 @@ function isRecoverableDraft(value: Partial<RecoverableDraft> | null): value is R
 }
 
 type History = {
+  context_progress?: unknown;
   outcome?: SessionOutcome | null;
   outcome_without_reply?: boolean;
   session_key: string;
@@ -195,6 +200,8 @@ export function Chat(props: {
     contextTrigger?.focus();
   };
   const occupancy = signal<Occupancy | null>(null);
+  const contextProgress = signal<ContextState | null>(null);
+  const currentProgress = () => contextProgress()?.current ?? null;
   const turnTokens = signal<number | null>(null);
   const cachePercentage = signal<number | null>(null);
   const haltLabel = signal<string | null>(null);
@@ -219,7 +226,15 @@ export function Chat(props: {
   type CanvasReveal = { run: string; session?: string; seq: number; id: string };
   let dismissedCanvasRun: string | null = null;
   let lastCanvasEvent: CanvasReveal | null = null;
-  let pendingCanvasEvents: Map<string, CanvasReveal> | null = null;
+  type SendEvents = { canvas?: CanvasReveal; context?: PendingContextFrame };
+  let pendingSendEvents: Map<string, SendEvents> | null = null;
+  const holdSendEvent = (run: string, event: SendEvents) => {
+    if (!pendingSendEvents) return;
+    const prior = pendingSendEvents.get(run);
+    pendingSendEvents.delete(run);
+    if (pendingSendEvents.size >= 16) pendingSendEvents.delete(pendingSendEvents.keys().next().value!);
+    pendingSendEvents.set(run, { ...prior, ...event });
+  };
   const workspaceOpeners = new Map<WorkspaceView, ViewRef>();
   let workspaceToggle: ViewRef | undefined;
   const workspaceButtonRef = (node: ViewRef) => { workspaceToggle = node; };
@@ -254,7 +269,7 @@ export function Chat(props: {
     unreadFiles.set(0);
     dismissedCanvasRun = null;
     lastCanvasEvent = null;
-    pendingCanvasEvents = null;
+    pendingSendEvents = null;
   };
   const closeWorkspace = () => {
     dismissedCanvasRun = activeRun();
@@ -551,6 +566,7 @@ export function Chat(props: {
   };
   const runState = (state: RunState) => {
     if (state.activeRun) latestRun.set(state.activeRun);
+    if (activeRun() !== state.activeRun) contextProgress.update(endContextProgress);
     activeRun.set(state.activeRun);
     missingPrefix.set(state.missingPrefix);
     unconfirmed.set(state.unconfirmed);
@@ -679,6 +695,7 @@ export function Chat(props: {
       draftTier.set(null);
       tierPickerOpen.set(false);
       occupancy.set(null);
+      contextProgress.set(null);
       turnTokens.set(null);
       waitingForAdmission.set(true);
       historyReady.set(false);
@@ -725,7 +742,7 @@ export function Chat(props: {
 
   const readLatestHistory = async (key: string, room: string | null, cursor: string | null) => {
     const history = (await sdk.invoke("chat.history", {
-      session_key: key, limit: HISTORY_LIMIT, scrollback: {},
+      session_key: key, limit: HISTORY_LIMIT, scrollback: {}, context_progress: true,
       ...(room ? { room_project_id: room } : {}),
       run_observation: cursor ? { cursor } : {},
     })) as History;
@@ -745,6 +762,7 @@ export function Chat(props: {
     if (firstMode && firstMode.key === key && firstMode.run === terminalRun) firstMode.finished = true;
     const optionRequest = ++sessionOptionRead;
     const revision = liveRevision;
+    const progressAtRead = contextProgress();
     const currentQueueRevision = queueRevision;
     const currentRecoveryRevision = recoveryRevision;
     const planRequest = correction ?? startPlanRead(key);
@@ -812,6 +830,7 @@ export function Chat(props: {
         historyFailed.set(false);
         recovering.set(false);
         replace(snapshot);
+        contextProgress.update((prior) => restoreContextProgress(prior, history.context_progress, key, progressAtRead));
         const terminal = liveRevision === revision ? readOutcome(history.outcome) : null;
         if (terminal) {
           const row = snapshot.rows.find((row) => row.kind === "text" && row.settled_run_id === terminal.result.run_id && row.text.trim());
@@ -930,7 +949,7 @@ export function Chat(props: {
 
   const onStream = (event: PanelEvent) => {
     const data = event.data as { run_id?: string; session_key?: string; seq?: number; ahead?: number; error_code?: string; error?: string; summary?: { total_tokens?: number; token_breakdown?: object }; event?: {
-      kind?: string; call?: { tool_name?: string }; result?: { Success?: { output?: unknown } };
+      kind?: string; progress?: unknown; call?: { tool_name?: string }; result?: { Success?: { output?: unknown } };
     } } | undefined;
     const run = activeRun();
     if (event.topic === "stream.session_receipt_changed" && data?.session_key === sessionKey()) {
@@ -956,7 +975,7 @@ export function Chat(props: {
     const halt = terminal && data?.summary ? model.haltLabel(data.summary) ?? null : null;
     if (event.topic === "stream.agent_trace" && data?.run_id && data.event?.kind === "tool_call_completed" &&
         data.event.call?.tool_name === "canvas" && typeof data.seq === "number" && Number.isSafeInteger(data.seq) &&
-        (data.run_id === run || pendingCanvasEvents) && (!data.session_key || !sessionKey() || data.session_key === sessionKey())) {
+        (data.run_id === run || pendingSendEvents) && (!data.session_key || !sessionKey() || data.session_key === sessionKey())) {
       let output = data.event.result?.Success?.output;
       if (typeof output === "string") {
         try { output = JSON.parse(output) as unknown; } catch { output = null; }
@@ -965,11 +984,17 @@ export function Chat(props: {
       if (typeof id === "string" && id.trim()) {
         const canvas = { run: data.run_id, session: data.session_key, seq: data.seq, id };
         if (data.run_id === run) revealCanvas(canvas);
-        else if (pendingCanvasEvents && (pendingCanvasEvents.get(canvas.run)?.seq ?? -1) < canvas.seq) {
-          pendingCanvasEvents.delete(canvas.run);
-          if (pendingCanvasEvents.size >= 16) pendingCanvasEvents.delete(pendingCanvasEvents.keys().next().value!);
-          pendingCanvasEvents.set(canvas.run, canvas);
+        else if ((pendingSendEvents?.get(canvas.run)?.canvas?.seq ?? -1) < canvas.seq) {
+          holdSendEvent(canvas.run, { canvas });
         }
+      }
+    }
+    if (event.topic === "stream.agent_trace" && data?.event?.kind === "context_progress" && data.run_id) {
+      if (data.run_id === run) {
+        contextProgress.update((prior) => acceptContextProgress(prior, data, sessionKey() ?? "", run, recovering()));
+      } else if (pendingSendEvents && !recovering()) {
+        const context = pendingContextFrame(pendingSendEvents.get(data.run_id)?.context, data, sessionKey());
+        if (context) holdSendEvent(data.run_id, { context });
       }
     }
     if (run && data?.run_id === run) {
@@ -979,6 +1004,7 @@ export function Chat(props: {
         const total = data.summary?.total_tokens;
         turnTokens.set(typeof total === "number" && (total > 0 || data.summary?.token_breakdown) ? total : null);
       }
+      if (terminal || failed) contextProgress.update(endContextProgress);
       if (event.topic === "stream.agent_trace" && data.event?.kind === "provider_usage") {
         const percentage = model.cachePercentage(data.event);
         if (percentage != null) cachePercentage.set(percentage);
@@ -1027,6 +1053,8 @@ export function Chat(props: {
       childRequest = null;
       ++childNavigation;
       recovering.set(true);
+      pendingSendEvents?.forEach((events) => { delete events.context; });
+      contextProgress.update(endContextProgress);
       queueControls.set(false);
       void refreshTitle();
       flushReveal();
@@ -1088,6 +1116,7 @@ export function Chat(props: {
       settling.set(null);
       immediateRow.set(null);
       occupancy.set(null);
+      contextProgress.set(null);
       turnTokens.set(null);
       cachePercentage.set(null);
       haltLabel.set(null);
@@ -1542,7 +1571,7 @@ export function Chat(props: {
       apply(model.beginSend(message, Date.now()) as Patch);
     }
     if (!canvasAttachments && !preserveDraft) draft.set("");
-    pendingCanvasEvents = new Map();
+    pendingSendEvents = new Map();
     try {
       submittingFollowUp = queueMode !== undefined;
       const result = await sdk.sendChat(params, lease);
@@ -1569,6 +1598,7 @@ export function Chat(props: {
             attachments.replace(retained.files as DraftFile[]);
           }
         }
+        if (key !== result.session_key) contextProgress.set(null);
         sessionKey.set(result.session_key);
         if (typeof params.exec_tier === "string") draftTier.set({ value: params.exec_tier, submitted: true });
       });
@@ -1589,9 +1619,16 @@ export function Chat(props: {
         }
       }
       apply(patch);
-      const canvas = pendingCanvasEvents?.get(result.run_id);
-      pendingCanvasEvents = null;
-      if (canvas) revealCanvas(canvas);
+      const pending = pendingSendEvents?.get(result.run_id);
+      pendingSendEvents = null;
+      if (pending?.canvas) revealCanvas(pending.canvas);
+      const early = pending?.context;
+      if (early) {
+        contextProgress.update((prior) => {
+          const next = acceptContextProgress(prior, early, result.session_key, result.run_id);
+          return activeRun() === result.run_id ? next : endContextProgress(next);
+        });
+      }
       followRequest.update((revision) => revision + 1);
       if (key === null) void loadChildren(result.session_key);
       if (recovering()) void load();
@@ -1619,7 +1656,7 @@ export function Chat(props: {
     } finally {
       if (!sendIsStale()) {
         submittingFollowUp = false;
-        pendingCanvasEvents = null;
+        pendingSendEvents = null;
       }
     }
   };
@@ -1792,6 +1829,8 @@ export function Chat(props: {
   const conversationName = () => sessionTitle() ?? sessionKey() ?? "New conversation";
   const contextLevel = () => vialLevel(occupancy());
   const contextStatus = () => vialStatus(occupancy(), props.chinese());
+  const progressDetail = () => contextDetail(currentProgress(), props.chinese());
+  const contextDescription = () => [contextStatus(), progressDetail()].filter(Boolean).join(" · ");
 
   const desktop = () => props.desktop !== undefined && horizontalSizeClass() !== "compact";
   const wideComposer = () => horizontalSizeClass() !== "compact" && (props.desktop !== undefined || platform.os === "web");
@@ -2320,13 +2359,9 @@ export function Chat(props: {
                 </If>
                 <If when={showHistoryTools()}>
                   <PanelAction ref={(node) => { contextTrigger = node; }} class="shrink-0 flex-row gap-1.5"
-                    accessibilityLabel={chinese() ? "上下文" : "Context"} accessibilityDescription={contextStatus()} tooltip={contextStatus()}
+                    accessibilityLabel={chinese() ? "上下文" : "Context"} accessibilityDescription={contextDescription()} tooltip={contextDescription()}
                     expanded={showContext()} onPress={() => showContext.set(!showContext())}>
-                    <ContextVial level={contextLevel} />
-                    <Text class="text-sm font-medium text-foreground">{chinese() ? "上下文" : "Context"}</Text>
-                    <If when={vialState(contextLevel()) === "overflow"}>
-                      <Text class="text-xs font-semibold text-destructive" style={{ fontVariant: ["tabular-nums"] }}>{">100%"}</Text>
-                    </If>
+                    <ContextVial level={contextLevel} progress={currentProgress} chinese={chinese} />
                   </PanelAction>
                   <PanelAction tone="quiet" ref={rememberOpener("files")}
                     onPress={() => openWorkspaceFrom("files")} accessibilityLabel={chinese() ? "打开会话文件" : "Open conversation files"}
@@ -2358,6 +2393,9 @@ export function Chat(props: {
                 </Text>
               </If>
             </View>
+            <If when={currentProgress()}>
+              <Text class="text-xs text-foreground" style={{ fontVariant: ["tabular-nums"] }}>{progressDetail()}</Text>
+            </If>
             <ContextSheet session={sessionKey} turnTokens={turnTokens} sdk={sdk} chinese={chinese}
               project={(raw) => model.contextView(raw)} close={closeContext} />
           </View>
