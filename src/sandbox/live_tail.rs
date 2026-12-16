@@ -63,10 +63,7 @@ impl LiveSnapshot {
 
 /// Fixed-capacity byte ring plus a monotonic total.
 struct Ring {
-    /// Backing store. Grows to `cap` and then never reallocates; once full,
-    /// `head` is the index of the OLDEST byte and also the next write slot.
-    buf: Vec<u8>,
-    head: usize,
+    buf: std::collections::VecDeque<u8>,
     cap: usize,
     total: u64,
     withhold: bool,
@@ -75,8 +72,7 @@ struct Ring {
 impl Ring {
     fn new(cap: usize) -> Self {
         Self {
-            buf: Vec::new(),
-            head: 0,
+            buf: Default::default(),
             cap,
             total: 0,
             withhold: false,
@@ -87,50 +83,31 @@ impl Ring {
     /// `total` always counts the full input, evicted or not.
     fn push(&mut self, bytes: &[u8]) {
         self.total = self.total.saturating_add(bytes.len() as u64);
-        if self.cap == 0 {
-            return;
-        }
-        // Only the last `cap` bytes of a big chunk can possibly survive, so
-        // skip straight to them instead of writing each byte over the last.
-        let bytes = if bytes.len() > self.cap {
-            let offset = bytes.len().saturating_sub(self.cap);
-            bytes.get(offset..).unwrap_or(bytes)
-        } else {
-            bytes
-        };
-        for &b in bytes {
-            if self.buf.len() < self.cap {
-                self.buf.push(b);
-            } else if let Some(slot) = self.buf.get_mut(self.head) {
-                *slot = b;
-            }
-            self.head = (self.head + 1) % self.cap;
-        }
+        let keep = self.cap.saturating_sub(bytes.len());
+        self.buf.drain(..self.buf.len().saturating_sub(keep));
+        self.buf
+            .extend(&bytes[bytes.len().saturating_sub(self.cap)..]);
     }
 
-    /// Copy the retained bytes out, oldest first, trimmed so the result never
-    /// starts or ends mid-codepoint.
-    ///
-    /// The ring cuts at an arbitrary byte offset by construction, so the FRONT
-    /// can begin on a UTF-8 continuation byte (`0b10xx_xxxx`) — we advance past
-    /// those, the same forward walk `common::truncate_output` does at its tail
-    /// cut. The BACK can hold a truncated lead byte for a codepoint whose
-    /// remaining bytes simply have not been read yet — we drop that partial
-    /// sequence rather than let a lossy conversion stamp a U+FFFD onto a
-    /// character that is about to arrive intact.
     fn retained(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.buf.len());
-        if self.buf.len() < self.cap {
-            out.extend_from_slice(&self.buf);
-        } else {
-            if let Some(tail) = self.buf.get(self.head..) {
-                out.extend_from_slice(tail);
-            }
-            if let Some(head) = self.buf.get(..self.head) {
-                out.extend_from_slice(head);
-            }
+        let (front, back) = self.buf.as_slices();
+        [front, back].concat()
+    }
+
+    // Only the final unterminated line can span the next chunk.
+    fn unfinished_line(&self) -> std::borrow::Cow<'_, [u8]> {
+        let (front, back) = self.buf.as_slices();
+        if let Some(i) = back.iter().rposition(|&byte| byte == b'\n') {
+            return std::borrow::Cow::Borrowed(&back[i + 1..]);
         }
-        out
+        let start = front
+            .iter()
+            .rposition(|&byte| byte == b'\n')
+            .map_or(0, |i| i + 1);
+        if back.is_empty() {
+            return std::borrow::Cow::Borrowed(&front[start..]);
+        }
+        std::borrow::Cow::Owned([&front[start..], back].concat())
     }
 
     /// Check the overlap before eviction, including lines that no caller ever
@@ -141,13 +118,9 @@ impl Ring {
             return;
         }
         use crate::secrets::leak_detector::{default_patterns_bytes, is_block_class_secret};
-        let retained = self.retained();
-        let trailing = retained
-            .rsplit(|&byte| byte == b'\n')
-            .next()
-            .unwrap_or_default();
+        let trailing = self.unfinished_line();
         for (index, line) in bytes.split_inclusive(|&byte| byte == b'\n').enumerate() {
-            let prefix = if index == 0 { trailing } else { &[] };
+            let prefix = if index == 0 { trailing.as_ref() } else { &[] };
             let content_len = line.len() - usize::from(line.ends_with(b"\n"));
             if prefix.len().saturating_add(content_len) > self.cap {
                 self.withhold = true;
@@ -385,6 +358,38 @@ impl Default for LiveTail {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ring_matches_linear_tail_and_unfinished_line_across_wraps() {
+        for cap in [0, 1, 2, 7, 31, 512, LIVE_TAIL_BYTES] {
+            let mut ring = Ring::new(cap);
+            let mut all = Vec::new();
+            for size in [0, 1, cap, 3, cap + 1, 0, 2, cap / 2, cap + 5, 1, 11] {
+                let block = (0..size).map(|i| (i % 251) as u8).collect::<Vec<_>>();
+                ring.push(&block);
+                all.extend(block);
+                let expected = &all[all.len().saturating_sub(cap)..];
+                assert_eq!(ring.total, all.len() as u64);
+                assert_eq!(ring.retained(), expected);
+                assert_eq!(
+                    ring.unfinished_line().as_ref(),
+                    expected.rsplit(|b| *b == b'\n').next().unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn split_block_marker_is_withheld_across_physical_wrap_and_eviction() {
+        let mut tail = LiveTail::with_capacity(64);
+        tail.check_before_eviction = true;
+        tail.push(LiveStream::Stdout, &[b'\n'; 60]);
+        tail.push(LiveStream::Stdout, b"-----BEGIN RSA ");
+        assert!(!tail.snapshot().withhold);
+        tail.push(LiveStream::Stdout, b"PRIVATE KEY-----\n");
+        tail.push(LiveStream::Stdout, &[b'\n'; 65]);
+        assert!(tail.snapshot().withhold);
+    }
 
     #[test]
     fn short_writes_are_returned_whole() {
