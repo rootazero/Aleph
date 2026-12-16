@@ -1,3 +1,4 @@
+import { defaultKey } from "../../shell/commands";
 import { batch, cleanup, effect, keymap, Scroll, signal, Text, untracked, View, type ViewRef } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
 import { PanelAction, PanelStatus } from "../../ui";
@@ -195,10 +196,10 @@ export function createThinking(opts: {
         const count = levels().length + 1;
         cursor.update(i => (i + step + count) % count);
       };
-      cleanup(keymap.bind({ arrowup: () => move(-1), arrowdown: () => move(1), escape: close, "ctrl+c": close,
-        enter: () => { void pick(selected()); }, "ctrl+s": save }, { when: "always", forFocus: true }));
+      cleanup(keymap.bind({ arrowup: () => move(-1), arrowdown: () => move(1), escape: close, [defaultKey("chat.cancel")!]: close,
+        enter: () => { void pick(selected()); }, [defaultKey("chat.save-default")!]: save }, { when: "always", forFocus: true }));
     } else if (focused() && opts.shortcut() && levels().length) {
-      cleanup(keymap.bind("shift+tab", () => {
+      cleanup(keymap.bind(defaultKey("chat.cycle")!, () => {
         const i = levels().indexOf(view()?.effective ?? "");
         void pick(levels()[(i + 1) % levels().length]);
       }, { when: "always" }));

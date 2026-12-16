@@ -56,6 +56,7 @@ use super::widgets::sticky_user::StickyUserState;
 pub enum Action {
     /// No-op, nothing to do
     None,
+    Reconnect,
     /// Quit the application
     Quit,
     /// Tick event (drives spinner animation, etc.)
@@ -983,6 +984,7 @@ pub struct AppState {
     pub tool_progress_mode: ToolProgressMode,
 
     // -- Gateway commands (fetched at startup, tree-structured) --
+    pub known_gateway_names: HashSet<String>,
     pub gateway_commands: Vec<CommandEntry>,
     pub(super) thinking: super::widgets::thinking_picker::Picker,
 
@@ -1034,6 +1036,7 @@ pub struct AppState {
     pub btw: BtwOverlay,
 
     // -- Control --
+    pub(super) shortcuts: super::shortcuts::Shortcuts,
     pub ctrl_c_count: u8,
     pub spinner_frame: usize,
     pub should_quit: bool,
@@ -1122,6 +1125,7 @@ impl AppState {
             step_overrides: HashSet::new(),
             verbose: false,
             tool_progress_mode: ToolProgressMode::default(),
+            known_gateway_names: HashSet::new(),
             gateway_commands: Vec::new(),
             thinking: Default::default(),
 
@@ -1144,6 +1148,7 @@ impl AppState {
             approval: None,
             btw: BtwOverlay::default(),
 
+            shortcuts: super::shortcuts::Shortcuts::load(),
             ctrl_c_count: 0,
             spinner_frame: 0,
             should_quit: false,
@@ -1513,6 +1518,15 @@ impl AppState {
     }
 
     /// Open the command palette, pre-populated with root-level commands.
+    pub fn replace_commands(&mut self, commands: Vec<CommandEntry>) {
+        self.known_gateway_names.extend(
+            self.gateway_commands
+                .iter()
+                .map(|c| c.name.to_ascii_lowercase()),
+        );
+        self.gateway_commands = commands;
+    }
+
     pub fn open_command_palette(&mut self) {
         let all = self.palette_display_entries(&[]);
         self.palette = Some(PaletteState {
@@ -1675,6 +1689,8 @@ impl AppState {
             _ => None,
         }) {
             self.sticky_user.jump_to_entry(&self.session_key, id);
+        } else {
+            self.add_system_message("No matching message in this conversation.".into());
         }
     }
 

@@ -442,6 +442,12 @@ export function Shell() {
   }
 
   const access: ShellAccess = {
+    quitClient: async () => {
+      if ([...chatComposers.values()].some(c => !c.transferred && (c.text.trim() || c.files.length)) || layoutDrafts.size) {
+        throw new Error(chinese() ? "请先保存或清空草稿。" : "Save or clear drafts before disconnecting.");
+      }
+      await disconnect(true);
+    },
     runAppearanceCommand: (input) => appearance.run(input),
     rpc,
     generation: () => generation(),
@@ -864,7 +870,7 @@ export function Shell() {
   const reconnect = () => {
     if (host.available()) void host.call("aleph.connect", null);
   };
-  const disconnect = async () => {
+  const disconnect = async (propagate = false) => {
     const current = generation();
     try {
       const answer = await host.call("aleph.disconnect", null) as { error?: { message?: string } } | null;
@@ -874,6 +880,7 @@ export function Shell() {
         const message = chinese() ? "无法断开 Gateway 连接" : "Could not disconnect from Gateway";
         notice.set(error instanceof Error && error.message ? `${message} · ${error.message}` : message);
       }
+      if (propagate === true) throw error;
     }
   };
   const commands = computed<CommandSpec[]>(() => [

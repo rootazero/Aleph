@@ -1,0 +1,114 @@
+import type { CommandGroup } from "./ChatCommands";
+
+export type ChatAction = {
+  id: string;
+  names: string[];
+  argument_hint: string | null;
+  contexts: string[];
+  default_keys: string[];
+  target: "local" | { authorized: { source: string; internal_id: string } };
+};
+
+/** Keep Core's tree for namespace navigation and the mode and thinking metadata. */
+export function mergeActions(tree: CommandGroup[], actions?: ChatAction[]): CommandGroup[] {
+  if (!actions) return tree;
+  const result = new Map<string, CommandGroup>();
+  for (const action of actions) {
+    if (!action.contexts.includes("chat") || action.target !== "local") continue;
+    for (const name of action.names) {
+      const mode = name === "mode" ? tree.find(c => c.name === name && c.mode_action?.kind === "configure") : undefined;
+      result.set(name, { name, is_namespace: false, action, mode_action: mode?.mode_action,
+        hint: mode?.hint ?? `/${action.names[0]}`, param_hint: action.argument_hint ?? undefined });
+    }
+  }
+  const dynamic = tree.filter(entry => !result.has(entry.name.toLowerCase()));
+  return [...result.values(), ...dynamic];
+}
+
+type History = { total?: number; messages?: { role?: string; content?: unknown; text?: unknown; attachments?: unknown[] }[] };
+export function lastTurn(history: History) {
+  const rows = history.messages ?? [];
+  let index = rows.length - 1;
+  while (index >= 0 && rows[index].role !== "user") index--;
+  if (index < 0) throw new Error("Nothing to undo.");
+  const total = history.total ?? rows.length;
+  if (!Number.isSafeInteger(total) || total < rows.length) throw new Error("Invalid history window");
+  const row = rows[index];
+  const text = row.text ?? row.content;
+  return { keep_count: total - rows.length + index, text: typeof text === "string" && !row.attachments?.length ? text : null };
+}
+
+export type ActionHost = {
+  session: string | null;
+  current(): boolean;
+  invoke(method: string, params: Record<string, unknown>): Promise<unknown>;
+  reload(): Promise<void>;
+  select(session: string): void;
+  retry(text: string): Promise<void>;
+  stop(): Promise<void>;
+  quit(): Promise<void>;
+  view(name: string, arg: string): void;
+};
+
+/** The host owns the view, Core owns the session and validates every mutation. */
+export async function dispatchAction(host: ActionHost, action: ChatAction, arg: string): Promise<string | void> {
+  if (action.target !== "local" || !host.current()) throw new Error("Action unavailable");
+  const name = action.names[0];
+  if (action.id !== `chat.${name}` || (!action.argument_hint && arg)) throw new Error(`Invalid /${name} arguments`);
+  const session_key = host.session;
+  function session() {
+    if (!session_key) throw new Error("No session attached.");
+    return { session_key };
+  }
+  const invoke = async (method: string, params: Record<string, unknown>) => {
+    if (!host.current()) throw new Error("Conversation changed");
+    const result = await host.invoke(method, params);
+    if (!host.current()) throw new Error("Conversation changed");
+    return result;
+  };
+  switch (name) {
+    case "quit": return host.quit();
+    case "stop": return host.stop();
+    case "new": {
+      if (arg === "--help") return "/new [closing topic]";
+      if (!session_key && !arg) return host.view(name, arg);
+      const reply = await invoke("sessions.new", { ...session(), topic: arg || null }) as { new_session_key?: string };
+      if (!reply?.new_session_key || reply.new_session_key === session_key) throw new Error("Missing new session");
+      return host.select(reply.new_session_key);
+    }
+    case "usage": return JSON.stringify(await invoke("session.usage", session()));
+    case "compress": {
+      const result = await invoke("session.compact", { ...session(), ...(arg ? { instructions: arg } : {}) });
+      await host.reload();
+      return JSON.stringify(result);
+    }
+    case "undo": case "retry": {
+      const turn = lastTurn(await invoke("chat.history", session()) as History);
+      if (name === "retry" && !turn.text?.trim()) throw new Error("Cannot resend this turn safely.");
+      await invoke("session.truncate", { ...session(), keep_count: turn.keep_count });
+      await host.reload();
+      if (name === "retry" && host.current()) return host.retry(turn.text!);
+      return "Reverted last turn.";
+    }
+    case "memory-mode": {
+      if (!arg) {
+        const history = await invoke("chat.history", { ...session(), limit: 1 }) as { session?: { metadata?: { memory_mode?: string } } };
+        return history.session?.metadata?.memory_mode ?? "default";
+      }
+      if (!["on", "off", "default"].includes(arg)) throw new Error("/memory-mode on|off|default");
+      await invoke("sessions.patch", { ...session(), metadata: { memory_mode: arg === "default" ? null : arg } });
+      return `memory-mode ${arg}`;
+    }
+    case "replays": return JSON.stringify(await invoke("trace.list", { limit: 10 }));
+    case "replay":
+      if (!arg) return JSON.stringify(await invoke("trace.list", { limit: 10 }));
+      return JSON.stringify(await invoke("trace.get", { task_id: arg }));
+    case "providers": {
+      const data = await invoke("providers.catalog", { view: "all" }) as { items?: { id: string; display_name: string }[] };
+      const names = data.items?.filter(p => `${p.id} ${p.display_name}`.toLowerCase().includes(arg.toLowerCase())).map(p => p.id);
+      if (!names?.length) throw new Error("No matching providers");
+      return names.join(" · ");
+    }
+    default: return host.view(name, arg);
+  }
+}

@@ -14377,6 +14377,241 @@ test("Chat honors permanent approvals and reuses the retry key", async () => {
   expect(typeof decisions[0]?.idempotency_key).toBe("string");
 });
 
+for (const command of ["agents", "context"]) test(`action_parity /${command} opens the session view`, async () => {
+  const app = await openChat(chatGateway({ "context.breakdown": () => new FixtureRefusal("no measurement") }).handlers);
+  const before = rpcCalls(app, "context.breakdown");
+  await app.type("label:Message", `/${command}`);
+  await app.press("Send");
+  if (command === "agents") await app.waitFor("Conversation activity");
+  else await app.waitUntil(() => rpcCalls(app, "context.breakdown") === before + 1);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("action_parity keyboard cancels only the active question", async () => {
+  let pending = [pendingQuestionnaire()];
+  const app = await openChat(chatGateway({
+    "clarification.pending": () => ({ pending }),
+    "clarification.resolve": () => { pending = []; return { status: "cancelled" }; },
+  }).handlers);
+  await app.waitFor("Select deployment?");
+  await app.keyboard.press("ctrl+x");
+  await app.waitFor("Select deployment?", { state: "gone" });
+  expect(questionnaireWrites(app)).toHaveLength(1);
+  expect(rpcCalls(app, "chat.abort")).toBe(0);
+});
+
+test("action_parity keyboard composer newline does not send", async () => {
+  const app = await openChat(chatGateway().handlers);
+  await app.type("label:Message", "multi");
+  await app.keyboard.press("ctrl+j");
+  expect(app.value("label:Message")).toBe("multi\n");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("action_parity keyboard model refresh retains filtering", async () => {
+  const app = await openChat(chatGateway({ "chat.models.list": () => ({ items: [{ provider: "local", model: "a", provider_label: "Local", model_label: "Model" }] }) }).handlers);
+  await app.type("label:Message", "/pick-model missing");
+  await app.press("Send");
+  await app.waitFor("No model choices are available.");
+  await app.keyboard.press("ctrl+r");
+  await app.waitUntil(() => rpcCalls(app, "chat.models.list") === 2);
+  await app.waitFor("No model choices are available.");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("action_parity keyboard preserves drafts and disconnects only on an empty composer", async () => {
+  const handlers = { ...chatGateway().handlers, "aleph.disconnect": () => null };
+  const app = await openChat(handlers);
+  await app.type("label:Message", "unsaved");
+  await app.keyboard.press("ctrl+d");
+  expect(app.value("label:Message")).toBe("unsaved");
+  expect(app.host.calls().filter(c => c.name === "aleph.disconnect")).toHaveLength(0);
+  await app.clear("label:Message");
+  await app.keyboard.press("ctrl+d");
+  await app.waitUntil(() => app.host.calls().filter(c => c.name === "aleph.disconnect").length === 1);
+  expect(rpcCalls(app, "chat.abort")).toBe(0);
+});
+
+test("action_parity keyboard request and help invoke their active handlers", async () => {
+  const app = await openChat(chatGateway({ "commands.list": () => ({commands: []}) }).handlers);
+  await app.keyboard.press("ctrl+p");
+  await app.waitFor("No pending requests.");
+  await app.clear("label:Message");
+  await app.keyboard.press("f1");
+  await app.waitUntil(() => rpcCalls(app, "commands.list") > 0);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+for (const revoked of [false, true]) test(`action_parity plugin shortcut rechecks current grants revoked=${revoked}`, async () => {
+  let visible = true;
+  const app = await openChat(chatGateway({
+    "commands.list": () => ({ commands: visible ? [{ name: "sample-plugin", source_type: "plugin", internal_id: "fixture.run", hint: "Example" }] : [] }),
+  }).handlers, { storage: { [PREFS_KEY]: JSON.stringify({ version: 1, keybindings: { "aleph:chat/rpc:plugin:fixture.run": { key: "mod+j" } } }) } });
+  await app.type("label:Message", "/sample");
+  await app.waitFor("label:/sample-plugin");
+  await app.clear("label:Message");
+  visible = !revoked;
+  await app.keyboard.press("mod+j");
+  await app.waitUntil(() => rpcCalls(app, "commands.list") >= 2);
+  if (revoked) {
+    await app.keyboard.press("mod+j");
+    expect(rpcCalls(app, "chat.send")).toBe(0);
+    expect(app.value("label:Message")).toBe("");
+  } else {
+    await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
+    expect(rpcParams(app, "chat.send")[0].message).toBe("/sample-plugin");
+  }
+});
+
+test("action_parity revoked plugin completions cannot become chat messages", async () => {
+  let visible = true;
+  const app = await openChat(chatGateway({
+    "commands.list": () => ({ commands: visible ? [{ name: "sample-plugin", source_type: "plugin", internal_id: "fixture.run", hint: "Example" }] : [] }),
+  }).handlers);
+  await app.type("label:Message", "/sample");
+  await app.press("label:/sample-plugin");
+  visible = false;
+  await app.submit("label:Message");
+  await app.waitFor("Unavailable command /sample-plugin");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("action_parity retry truncates and resends the previous turn once", async () => {
+  const app = await openChat(chatGateway({
+    "chat.history": () => ({ session_key: "s-1", total: 8, messages: [
+      { role: "user", content: "last question", timestamp: "t0" },
+      { role: "assistant", content: "Earlier answer", timestamp: "t1" },
+    ] }),
+    "session.truncate": () => ({ messages_removed: 2 }),
+  }).handlers);
+  await app.type("label:Message", "/jump-user");
+  await app.press("Send");
+  await app.waitUntil(() => app.value("label:Message") === "");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  await app.type("label:Message", "/retry");
+  await app.press("Send");
+  await app.waitFor("Aleph · replying");
+  expect(rpcParams(app, "session.truncate")).toEqual([{ session_key: "s-1", keep_count: 6 }]);
+  expect(rpcCalls(app, "chat.send")).toBe(1);
+  expect(rpcParams(app, "chat.send")[0].message).toBe("last question");
+});
+
+test("action_parity undo uses server ordinals and never falls through to chat", async () => {
+  const app = await openChat(chatGateway({
+    "chat.history": () => ({ session_key: "s-1", total: 14, messages: [
+      { role: "user", content: "last question", timestamp: "t0" },
+      { role: "tool", content: "tool answer", timestamp: "t1" },
+      { role: "assistant", content: "Earlier answer", timestamp: "t2" },
+    ] }),
+    "session.truncate": () => ({ messages_removed: 3 }),
+  }).handlers);
+  await app.type("label:Message", "/undo");
+  await app.press("Send");
+  await app.waitFor("Reverted last turn.");
+  expect(rpcParams(app, "session.truncate")).toEqual([{ session_key: "s-1", keep_count: 11 }]);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+for (const word of ["sessions", "resume"]) test(`action_parity /${word} opens session search`, async () => {
+  const app = await openChat(chatGateway().handlers);
+  await app.type("label:Message", `/${word}`);
+  await app.press("Send");
+  await app.waitFor("label:Search conversations");
+  await app.keyboard.press("r");
+  expect(app.value("label:Search conversations")).toBe("r");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+for (const word of ["abort", "stop"]) test(`action_parity /${word} targets only the live reply`, async () => {
+  const app = await openChat(chatGateway().handlers);
+  await app.type("label:Message", "slow question");
+  await app.press("Send");
+  await app.type("label:Message", `/${word}`);
+  await app.submit("label:Message");
+  await app.waitUntil(() => rpcCalls(app, "chat.abort") === 1);
+  expect(rpcParams(app, "chat.abort")[0].run_id).toBe("r-1");
+  expect(rpcCalls(app, "chat.send")).toBe(1);
+});
+
+test("action_parity local failures keep the command without leaking a chat turn", async () => {
+  const app = await openChat(chatGateway({
+    "providers.catalog": () => ({ items: [{ id: "chat", display_name: "Default" }] }),
+    "sessions.new": () => ({ new_session_key: "s-1" }),
+  }).handlers);
+  for (const [text, expected] of [
+    ["/tool-output missing", "No matching message in this conversation."],
+    ["/jump-user", "No matching message in this conversation."],
+    ["/requests", "No pending requests."], ["/retry", "Nothing to undo."],
+    ["/todo next", "No tasks in this session."], ["/browser", "Browser workspace unavailable on this host"],
+    ["/providers missing", "No matching providers"], ["/new topic", "Missing new session"],
+    ["/quit ignored", "Invalid /quit arguments"], ["/memory-mode maybe", "/memory-mode on|off|default"],
+  ]) {
+    await app.type("label:Message", text);
+    await app.press("Send");
+    await app.waitFor(expected);
+    expect(app.value("label:Message")).toBe(text);
+    await app.clear("label:Message");
+  }
+  expect(rpcParams(app, "sessions.new")).toEqual([{ session_key: "s-1", topic: "topic" }]);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  expect(rpcCalls(app, "session.truncate")).toBe(0);
+});
+
+test("action_parity presentation commands clear only the visible transcript", async () => {
+  const app = await openChat(chatGateway().handlers);
+  for (const text of ["/tools off", "/detail full", "/verbose", "/diff unified", "/clear"]) {
+    await app.type("label:Message", text);
+    await app.press("Send");
+    await app.waitUntil(() => app.value("label:Message") === "");
+  }
+  await app.waitUntil(() => !app.shows("Earlier answer"));
+  expect(rpcCalls(app, "session.truncate")).toBe(0);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("action_parity local aliases invoke session RPCs and keep invalid input", async () => {
+  const app = await openChat(chatGateway({
+    "session.compact": () => ({ compacted: true }), "session.usage": () => ({ tokens: 7 }),
+    "sessions.patch": () => ({ ok: true }), "trace.get": () => ({ task_id: "abc" }), "trace.list": () => ({ items: [] }),
+  }).handlers);
+  for (const text of ["/compact a topic", "/compress another", "/usage", "/memory-mode off", "/replays", "/replay abc"]) {
+    await app.type("label:Message", text);
+    await app.press("Send");
+    await app.wait(30);
+  }
+  expect(rpcParams(app, "session.compact")).toEqual([{ session_key: "s-1", instructions: "a topic" }, { session_key: "s-1", instructions: "another" }]);
+  expect(rpcParams(app, "session.usage")).toEqual([{ session_key: "s-1" }]);
+  expect(rpcParams(app, "sessions.patch")).toEqual([{ session_key: "s-1", metadata: { memory_mode: "off" } }]);
+  expect(rpcParams(app, "trace.get")).toEqual([{ task_id: "abc" }]);
+  expect(rpcParams(app, "trace.list")).toEqual([{ limit: 10 }]);
+  await app.type("label:Message", "/memory-mode bogus");
+  await app.press("Send");
+  await app.waitFor("/memory-mode on|off|default");
+  expect(rpcCalls(app, "sessions.patch")).toBe(1);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("action_parity rejected disconnect preserves the command", async () => {
+  const handlers = { ...chatGateway().handlers, "aleph.disconnect": () => ({ error: { message: "fixture denied" } }) };
+  const app = await openChat(handlers);
+  await app.type("label:Message", "/exit");
+  await app.press("Send");
+  await app.waitFor("fixture denied");
+  expect(app.value("label:Message")).toBe("/exit");
+  expect(rpcCalls(app, "chat.abort")).toBe(0);
+});
+
+for (const word of ["quit", "q", "exit"]) test(`action_parity /${word} disconnects only the local client`, async () => {
+  const handlers = { ...chatGateway().handlers, "aleph.disconnect": () => null };
+  const app = await openChat(handlers);
+  await app.type("label:Message", `/${word}`);
+  await app.press("Send");
+  await app.wait(30);
+  expect(app.host.calls().filter(call => call.name === "aleph.disconnect").length).toBe(1);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  expect(rpcCalls(app, "chat.abort")).toBe(0);
+});
+
 function thinkingFixture() {
   let view = { choices: ["low", "high"], legacy_choices: ["2", "4", "low", "high", "default"], requested: "low", effective: "low", source: "builtin", default_level: null as string | null,
     can_save: true, revision: "1", model_key: "target", budgets: {}, reason: null };

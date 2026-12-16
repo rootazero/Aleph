@@ -428,10 +428,19 @@ pub async fn handle_list_from_registry(
         }));
     }
 
+    let actions = interface
+        .filter(|name| {
+            matches!(
+                name.trim().to_ascii_lowercase().as_str(),
+                "panel" | "webchat" | "web" | "tui"
+            )
+        })
+        .map(|_| aleph_protocol::chat_actions::catalog(&tree));
     JsonRpcResponse::success(
         request.id,
         json!({
-            "commands": tree
+            "commands": tree,
+            "actions": actions
         }),
     )
 }

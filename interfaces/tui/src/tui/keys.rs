@@ -212,7 +212,16 @@ fn handle_key_event(state: &mut AppState, textarea: &mut TextArea, key: KeyEvent
     if super::widgets::thinking_picker::key(state, key) {
         return Action::None;
     }
-    // Global keys (work in all focus modes)
+    // Overlays own their keys, including cancellation. A closing event must not
+    // fall through and cancel an unrelated run or exit the client.
+    if !matches!(
+        state.focus,
+        Focus::Input | Focus::Chat | Focus::Dialog | Focus::Approval
+    ) && key.code == KeyCode::Char('c')
+        && key.modifiers == KeyModifiers::CONTROL
+    {
+        return Action::CloseOverlay;
+    }
     if let Some(action) = handle_global_key(state, textarea, &key) {
         return action;
     }
@@ -467,16 +476,63 @@ fn handle_global_key(
         state.ctrl_c_count = 0;
     }
 
-    // Ctrl+D: quit immediately
-    if key.code == KeyCode::Char('d') && key.modifiers.contains(KeyModifiers::CONTROL) {
-        return Some(Action::Quit);
+    let binding = state.shortcuts.lookup(*key);
+    if binding.is_some()
+        && (!matches!(state.focus, Focus::Chat | Focus::Input)
+            || key.kind != crossterm::event::KeyEventKind::Press)
+    {
+        return None;
+    }
+    match binding {
+        Some("chat.quit") => {
+            if textarea.lines().iter().any(|line| !line.is_empty()) {
+                state.add_system_message("Save or clear the draft before quitting.".into());
+                return Some(Action::None);
+            }
+            return Some(Action::Quit);
+        }
+        Some("shell.palette") => return Some(Action::OpenCommandPalette),
+        Some("shell.settings") => {
+            return Some(Action::LocalCommand(LocalCommand::Config("/config".into())))
+        }
+        Some("shell.scheme") => {
+            return Some(Action::LocalCommand(LocalCommand::Theme { name: None }))
+        }
+        Some("shell.reconnect") => return Some(Action::Reconnect),
+        Some("chat.expand") => return Some(Action::ToggleExpandAll),
+        Some("chat.bottom") => return Some(Action::ScrollToBottom),
+        Some(id) if id.starts_with("rpc:") => {
+            if textarea.lines().iter().any(|line| !line.is_empty()) || state.current_run.is_some() {
+                return Some(Action::None);
+            }
+            return Some(
+                command_tree::CommandEntry::bound_command(&state.gateway_commands, id)
+                    .map_or(Action::None, Action::GatewayCommand),
+            );
+        }
+        Some(id) if id != "chat.requests" => {
+            if textarea.lines().iter().any(|line| !line.is_empty())
+                && matches!(
+                    id,
+                    "chat.new" | "chat.clear" | "chat.retry" | "chat.undo" | "chat.sessions"
+                )
+            {
+                return Some(Action::None);
+            }
+            if let Some(word) = id.strip_prefix("chat.") {
+                if let ParsedInput::Local(command) = slash::parse_input(&format!("/{word}")) {
+                    return Some(Action::LocalCommand(command));
+                }
+            }
+        }
+        _ => {}
     }
 
     // Esc: close the command palette (a purely local overlay). Do NOT dismiss an
     // AskUser dialog — it is backed by a server run parked on a oneshot, so
     // silently closing it would orphan that run with no response. Keep the
     // dialog on screen and force the user to answer (or /stop / Ctrl+C to abort).
-    if key.code == KeyCode::Char('p') && key.modifiers.contains(KeyModifiers::CONTROL) {
+    if binding == Some("chat.requests") {
         if let Some(owner) = state
             .interaction
             .hidden_owners()
@@ -528,28 +584,6 @@ fn handle_global_key(
         if state.focus == Focus::Chat {
             return Some(Action::FocusInput);
         }
-    }
-
-    // Ctrl+O: the keyboard half of the fold affordance. Global rather than
-    // chat-focus-only because the hint that advertises it (`tool_row`'s
-    // `KEY_MODALITY`) is painted in the transcript while the composer has
-    // focus, which is where the user is nearly always standing when they read
-    // it — a binding they had to press Tab to reach would be a label for
-    // something that does not work from where it is shown (判据 §17).
-    if key.code == KeyCode::Char('o') && key.modifiers.contains(KeyModifiers::CONTROL) {
-        return Some(Action::ToggleExpandAll);
-    }
-
-    // Ctrl+End: back to the bottom, the key the docked button names. Global
-    // for the same reason: the button says `ctrl+end`, and it is visible from
-    // the composer.
-    if key.code == KeyCode::End && key.modifiers.contains(KeyModifiers::CONTROL) {
-        return Some(Action::ScrollToBottom);
-    }
-
-    // F1: help
-    if key.code == KeyCode::F(1) {
-        return Some(Action::LocalCommand(LocalCommand::Help));
     }
 
     None
@@ -841,7 +875,7 @@ fn handle_palette_key(state: &mut AppState, key: KeyEvent) -> Action {
 /// or an argument. The confirm path reads the answer off `palette.args` rather
 /// than splitting the input a second time, so the list on screen and the
 /// command that runs can never disagree about it.
-fn recompute_palette_filter(state: &mut AppState) {
+pub(super) fn recompute_palette_filter(state: &mut AppState) {
     let (stack, input) = match &state.palette {
         Some(p) => (p.namespace_stack.clone(), p.input.clone()),
         None => return,
@@ -1262,6 +1296,153 @@ mod palette_key_tests {
     }
 
     #[test]
+    fn action_parity_palette_dispatches_every_local_alias() {
+        for (word, _) in slash::local_commands() {
+            let line = word.trim_start_matches('/');
+            let mut state = palette_with(line);
+            let action = handle_palette_key(
+                &mut state,
+                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            );
+            let expected = slash::parse_input(&format!(
+                "/{}",
+                aleph_protocol::chat_actions::canonical(line).unwrap()
+            ));
+            let actual = match action {
+                Action::LocalCommand(cmd) => ParsedInput::Local(cmd),
+                Action::PaletteConfirm => {
+                    slash::parse_input(&state.palette.take().unwrap().selected_command().unwrap())
+                }
+                other => panic!("{word}: {other:?}"),
+            };
+            assert!(matches!(actual, ParsedInput::Local(_)), "{word}");
+            assert_eq!(actual, expected, "{word}");
+            eprintln!(
+                "TUI_LOCAL {} {line}",
+                aleph_protocol::chat_actions::canonical(line).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn action_parity_default_shortcuts_reach_their_handlers() {
+        use crossterm::event::KeyModifiers as M;
+        let mut s = AppState::new("s".into(), "m".into());
+        let mut input = TextArea::default();
+        for (code, mods, expected) in [
+            (KeyCode::F(1), M::NONE, "chat.help"),
+            (KeyCode::Char('d'), M::CONTROL, "chat.quit"),
+            (KeyCode::Char('k'), M::CONTROL, "shell.palette"),
+            (KeyCode::Char(','), M::CONTROL, "shell.settings"),
+            (KeyCode::Char('k'), M::CONTROL | M::SHIFT, "chat.sessions"),
+            (KeyCode::Char('o'), M::CONTROL, "chat.expand"),
+            (KeyCode::End, M::CONTROL, "chat.bottom"),
+            (KeyCode::Char('j'), M::CONTROL, "chat.newline"),
+        ] {
+            let event = KeyEvent::new(code, mods);
+            let actual = match handle_key_event(&mut s, &mut input, event) {
+                Action::LocalCommand(LocalCommand::Help) => "chat.help",
+                Action::LocalCommand(LocalCommand::Sessions) => "chat.sessions",
+                Action::LocalCommand(LocalCommand::Config(_)) => "shell.settings",
+                Action::OpenCommandPalette => "shell.palette",
+                Action::ToggleExpandAll => "chat.expand",
+                Action::ScrollToBottom => "chat.bottom",
+                Action::Quit => "chat.quit",
+                Action::None if input.lines().len() == 2 => "chat.newline",
+                other => panic!("{expected}: {other:?}"),
+            };
+            assert_eq!(actual, expected);
+        }
+        s.current_run = Some("r-1".into());
+        assert!(
+            matches!(handle_key_event(&mut s, &mut input, KeyEvent::new(KeyCode::Char('c'), M::CONTROL)), Action::CancelRun(id) if id == "r-1")
+        );
+    }
+
+    #[test]
+    fn action_parity_rebound_shell_commands_use_terminal_views() {
+        use shared_ui_logic::prefs::Binding;
+        let mut state = AppState::new("s".into(), "m".into());
+        let mut input = TextArea::default();
+        state.shortcuts = crate::tui::shortcuts::Shortcuts::resolve(
+            &[
+                ("shell.scheme".into(), Binding::Key("alt+g".into())),
+                ("shell.reconnect".into(), Binding::Key("alt+r".into())),
+            ]
+            .into(),
+        );
+        let event = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::ALT);
+        assert!(matches!(
+            handle_key_event(&mut state, &mut input, event('g')),
+            Action::LocalCommand(LocalCommand::Theme { name: None })
+        ));
+        assert!(matches!(
+            handle_key_event(&mut state, &mut input, event('r')),
+            Action::Reconnect
+        ));
+        assert_eq!(input.lines(), [""]);
+    }
+
+    #[test]
+    fn action_parity_saved_plugin_key_needs_the_original_authorized_target() {
+        use shared_ui_logic::prefs::Binding;
+        let mut state = AppState::new("s".into(), "m".into());
+        let mut textarea = TextArea::default();
+        let chord = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL);
+        state.shortcuts = crate::tui::shortcuts::Shortcuts::resolve(
+            &[("rpc:plugin:demo.run".into(), Binding::Key("ctrl+g".into()))].into(),
+        );
+        for id in [Some("demo.run"), None, Some("replacement")] {
+            let entries = id.map(|id| serde_json::json!({"name":"demo", "source_type":"plugin", "internal_id":id})).into_iter().collect::<Vec<_>>();
+            state.replace_commands(command_tree::CommandEntry::parse_from_json(
+                &serde_json::json!({"commands":entries}),
+            ));
+            let action = handle_key_event(&mut state, &mut textarea, chord);
+            assert_eq!(
+                matches!(action, Action::GatewayCommand(ref line) if line == "/demo"),
+                id == Some("demo.run")
+            );
+        }
+    }
+
+    #[test]
+    fn action_parity_rebind_conflict_restore_focus_and_quit() {
+        use shared_ui_logic::prefs::Binding;
+        let mut state = AppState::new("s".into(), "m".into());
+        let mut textarea = TextArea::default();
+        let chord = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL);
+        state.shortcuts = crate::tui::shortcuts::Shortcuts::resolve(
+            &[
+                ("chat.help".into(), Binding::Key("ctrl+g".into())),
+                ("chat.quit".into(), Binding::Key("ctrl+g".into())),
+            ]
+            .into(),
+        );
+        assert!(matches!(
+            handle_key_event(&mut state, &mut textarea, chord),
+            Action::LocalCommand(LocalCommand::Help)
+        ));
+        state.open_command_palette();
+        assert!(!matches!(
+            handle_key_event(&mut state, &mut textarea, chord),
+            Action::Quit | Action::LocalCommand(_)
+        ));
+        state.close_overlay();
+        state.shortcuts = crate::tui::shortcuts::Shortcuts::resolve(&Default::default());
+        let quit = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+        textarea.insert_str("draft");
+        assert!(matches!(
+            handle_key_event(&mut state, &mut textarea, quit),
+            Action::None
+        ));
+        assert_eq!(textarea.lines()[0], "draft");
+        assert!(matches!(
+            handle_key_event(&mut state, &mut TextArea::default(), quit),
+            Action::Quit
+        ));
+    }
+
+    #[test]
     fn thinking_picker_routes_bare_and_parameter_commands_locally() {
         for line in [
             "/thinking",
@@ -1305,6 +1486,7 @@ mod palette_key_tests {
     fn appearance_config_palette_keeps_arguments_even_with_a_gateway_namespace() {
         let mut state = AppState::new("s".into(), "m".into());
         state.gateway_commands.push(command_tree::CommandEntry {
+            identity: Default::default(),
             name: "config".into(),
             hint: String::new(),
             is_namespace: true,

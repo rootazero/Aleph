@@ -48,6 +48,7 @@ impl ToolProgressMode {
 /// All other slash commands are forwarded to Gateway as chat messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocalCommand {
+    InvalidArguments(String),
     /// Clear the chat screen without replacing the server session.
     Clear,
     /// Inspect or change the Core session's working directory.
@@ -236,85 +237,7 @@ impl SessionKnob {
     pub const ALL: [Self; 4] = [Self::ExecTier, Self::Mode, Self::Think, Self::Memory];
 }
 
-/// Local command catalog: (name, description) pairs.
-const LOCAL_COMMAND_CATALOG: &[(&str, &str)] = &[
-    ("/clear", "Restore the startup view (keeps server history)"),
-    (
-        "/new",
-        "Start a new session (/new [closing topic]; --help for usage)",
-    ),
-    ("/detail", "Step detail level: brief|full"),
-    (
-        "/cwd",
-        "Core directory / 工作目录 · [path | --reset | --create | --cancel]",
-    ),
-    ("/diff", "Diff layout: auto|unified|split"),
-    ("/verbose", "Toggle verbose/debug output"),
-    (
-        "/usage",
-        "Show token usage + cost estimate for this session",
-    ),
-    (
-        "/compress",
-        "Summarize older turns and drop them from context (/compress [instructions])",
-    ),
-    ("/stop", "Abort the currently active run"),
-    ("/undo", "Remove the last user+assistant turn from history"),
-    ("/retry", "Undo + re-send the previous user message"),
-    ("/tools", "Tool progress mode: off|new|all|verbose"),
-    (
-        "/tier",
-        "Set exec tier (tool-approval prompts): plan|ask|auto|full|default",
-    ),
-    (
-        "/mode",
-        "Show session mode or set it with /mode <id|default>",
-    ),
-    (
-        "/memory-mode",
-        "Inject curated memory + notes + recall: on|off|default",
-    ),
-    ("/sessions", "Browse & switch session (alias: /resume)"),
-    (
-        "/providers",
-        "Browse and refresh provider catalogs (admin: /providers [query])",
-    ),
-    ("/pick-model", "Choose a chat model (/pick-model [query])"),
-    (
-        "/agents",
-        "Browse this session's sub-agents; Enter opens an agent's run view",
-    ),
-    ("/todo", "Toggle tasks or expand|collapse|next|prev|retry"),
-    (
-        "/context",
-        "Break down what is filling the context window right now",
-    ),
-    (
-        "/requests",
-        "Reopen a dismissed pending question or approval",
-    ),
-    (
-        "/tool-output",
-        "Inspect tool output (/tool-output <tool_call_id>)",
-    ),
-    ("/config", "Show or change local font and theme settings"),
-    (
-        "/theme",
-        "Themes: amber|tide|jade|iris|paper; list, reload, or a community name",
-    ),
-    (
-        "/browser",
-        "List browser resource IDs (/browser), or open one in the viewer (/browser <resource_id>)",
-    ),
-    (
-        "/jump-user",
-        "Jump the chat view back to your most recent message",
-    ),
-    ("/replays", "List recent persisted trace replays"),
-    ("/replay", "Load a persisted trace replay by task ID"),
-    ("/help", "Show available commands"),
-    ("/quit", "Exit the application (aliases: /q, /exit)"),
-];
+use aleph_protocol::chat_actions::{canonical, LOCAL_COMMAND_CATALOG};
 
 /// Result of parsing a slash command input.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -352,7 +275,14 @@ pub fn parse_input(input: &str) -> ParsedInput {
     }
 
     // Normalize command to lowercase
-    let cmd_lower = cmd.to_lowercase();
+    let mut cmd_lower = cmd.to_lowercase();
+    if let Some(name) = canonical(&cmd_lower[1..]) {
+        cmd_lower.replace_range(1.., name);
+        // A pasted argument must never trigger a destructive shortcut.
+        if !args.is_empty() && matches!(name, "quit" | "stop" | "clear" | "undo" | "retry") {
+            return ParsedInput::Local(LocalCommand::InvalidArguments(name.to_owned()));
+        }
+    }
 
     match cmd_lower.as_str() {
         "/cwd" => ParsedInput::Local(LocalCommand::Cwd(args.to_owned())),
@@ -369,10 +299,10 @@ pub fn parse_input(input: &str) -> ParsedInput {
         }),
         "/verbose" => ParsedInput::Local(LocalCommand::Verbose),
         "/usage" => ParsedInput::Local(LocalCommand::Usage),
-        "/compress" | "/compact" => ParsedInput::Local(LocalCommand::Compress {
+        "/compress" => ParsedInput::Local(LocalCommand::Compress {
             instructions: args.to_string(),
         }),
-        "/stop" | "/abort" => ParsedInput::Local(LocalCommand::Stop),
+        "/stop" => ParsedInput::Local(LocalCommand::Stop),
         "/undo" => ParsedInput::Local(LocalCommand::Undo),
         "/retry" => ParsedInput::Local(LocalCommand::Retry),
         "/tools" => {
@@ -404,7 +334,7 @@ pub fn parse_input(input: &str) -> ParsedInput {
             });
             ParsedInput::Local(LocalCommand::Knob { knob, value })
         }
-        "/sessions" | "/resume" => ParsedInput::Local(LocalCommand::Sessions),
+        "/sessions" => ParsedInput::Local(LocalCommand::Sessions),
         // Deliberately no `/models` alias: gateway commands come from the live
         // tool catalog, which grows with every installed skill / MCP server, and
         // a local word that matches one makes it UNREACHABLE rather than merely
@@ -461,7 +391,7 @@ pub fn parse_input(input: &str) -> ParsedInput {
             }
         }
         "/help" => ParsedInput::Local(LocalCommand::Help),
-        "/quit" | "/q" | "/exit" => ParsedInput::Local(LocalCommand::Quit),
+        "/quit" => ParsedInput::Local(LocalCommand::Quit),
         _ => ParsedInput::Gateway(trimmed.to_string()),
     }
 }

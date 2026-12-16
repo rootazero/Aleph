@@ -26,6 +26,7 @@ mod markdown;
 mod regions;
 mod render;
 mod rpc_jobs;
+mod shortcuts;
 mod slash;
 pub mod terminal_font;
 mod text_selection;
@@ -847,8 +848,12 @@ async fn main_loop<'c>(
                         "commands.list" if state.is_connected
                             && catalog_request.as_ref() == Some(&completed.tag)
                             && state.directory.catalog_revision().map(|n| n.to_string()).unwrap_or_default() == completed.tag.identity => {
-                            if let Ok(value) = completed.result {
-                                state.gateway_commands = command_tree::CommandEntry::parse_from_json(&value);
+                            let previous = state.palette.as_ref().and_then(|p| p.selected_command());
+                            state.replace_commands(completed.result.as_ref().ok().map(command_tree::CommandEntry::parse_from_json).unwrap_or_default());
+                            keys::recompute_palette_filter(state);
+                            if previous.is_some() && previous != state.palette.as_ref().and_then(|p| p.selected_command()) {
+                                state.close_overlay();
+                                state.add_system_message("Commands changed. Reopen the palette.".into());
                             }
                             if !state.gateway_commands.iter().any(|c| c.name == "thinking") {
                                 state.thinking = Default::default();
@@ -1409,7 +1414,13 @@ async fn main_loop<'c>(
             }
 
             // -- Overlays --
+            Action::Reconnect => {
+                if reconnecting.is_none() && state.current_run.is_none() {
+                    reconnecting = Some(reconnect_after(client, config, Duration::ZERO));
+                }
+            }
             Action::OpenCommandPalette => {
+                catalog_request = None;
                 state.open_command_palette();
             }
             Action::CloseOverlay => {

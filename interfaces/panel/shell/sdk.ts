@@ -175,6 +175,7 @@ export type CommandSpec = {
 
 /** What the shell lends a module's SDK; read at call time, never cached. */
 export type ShellAccess = {
+  quitClient?(): Promise<void>;
   rpc(method: string, params: Record<string, unknown>, voiceBinding?: string): Promise<unknown>;
   generation(): number;
   chatForeground?(): boolean;
@@ -280,6 +281,7 @@ type VoiceRpcParams = {
 };
 
 export type PanelSdk = {
+  quitClient?(): Promise<void>;
   readonly key: string;
   readonly generation: number;
   chatForeground(): boolean;
@@ -378,6 +380,10 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     runAppearanceCommand: key === CHAT_TAB && runAppearanceCommand ? async (input) => {
       if (!ownsChat()) throw new Error("disposed");
       return runAppearanceCommand(input);
+    } : undefined,
+    quitClient: key === CHAT_TAB && shell.quitClient ? async () => {
+      if (!ownsChat() || !shell.quitClient) throw new Error("disposed");
+      await shell.quitClient();
     } : undefined,
     connectionScope: () => scopeForConnection(shell, generation),
     async invoke(method, params = {}) {

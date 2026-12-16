@@ -4,6 +4,7 @@
 // `shared_ui_logic::prefs::commands`); this file binds the outcome.
 import { keymap, type KeyEvent } from "nsh";
 import { PanelModel } from "aleph/panel";
+import type { ChatAction } from "../modules/chat/chatActions";
 import type { CommandSpec } from "./sdk";
 import type { PanelView } from "./view";
 
@@ -59,7 +60,9 @@ export function validateBinding(id: string, text: string, resolved: ResolvedKey[
   }
 }
 
-const SLOT_SHORTCUTS = 9;
+export const deviceActions = PanelModel.chatActions() as ChatAction[];
+export const defaultKey = (id: string) => deviceActions.find(action => action.id === id)?.default_keys[0];
+const SLOT_SHORTCUTS = deviceActions.filter(action => action.id.startsWith("shell.slot.")).length;
 
 /**
  * The shell's own commands. `web` drops the default `mod+1…9`: browsers keep
@@ -78,8 +81,8 @@ export function shellCommands(
 ): CommandSpec[] {
   const commands: CommandSpec[] = [
     // Keep the key used by existing device preferences.
-    { id: "shell.palette", label: chinese ? "聚焦过滤框" : "Focus filter", defaultKey: "mod+k", run: actions.focusFilter },
-    { id: "shell.settings", label: "Settings", defaultKey: "mod+,", run: actions.settings },
+    { id: "shell.palette", label: chinese ? "聚焦过滤框" : "Focus filter", defaultKey: defaultKey("shell.palette"), run: actions.focusFilter },
+    { id: "shell.settings", label: "Settings", defaultKey: defaultKey("shell.settings"), run: actions.settings },
     { id: "shell.scheme", label: "Toggle light and dark", run: actions.toggleScheme },
     { id: "shell.reconnect", label: "Reconnect to Aleph", run: actions.reconnect },
   ];
@@ -87,7 +90,7 @@ export function shellCommands(
     commands.push({
       id: `shell.slot.${index + 1}`,
       label: `Open menu entry ${index + 1}`,
-      defaultKey: web ? undefined : `mod+${index + 1}`,
+      defaultKey: web ? undefined : defaultKey(`shell.slot.${index + 1}`),
       run: () => actions.openSlot(index),
     });
   }
@@ -119,6 +122,7 @@ export function resolveKeys(commands: KeyedCommand[], stored: string): ResolvedK
  * `failures` maps such a command to the platform's message.
  */
 export function bindCommands(commands: CommandSpec[], resolved: ResolvedKey[]): { unbind(): void; failures: Map<string, string> } {
+  let active = true;
   const byId = new Map(commands.map((command) => [command.id, command]));
   const unbinders: (() => void)[] = [];
   const failures = new Map<string, string>();
@@ -126,13 +130,14 @@ export function bindCommands(commands: CommandSpec[], resolved: ResolvedKey[]): 
     const command = byId.get(entry.id);
     if (!command || !entry.key || entry.problem) continue;
     try {
-      unbinders.push(keymap.bind(entry.key, () => command.run()));
+      unbinders.push(keymap.bind(entry.key, () => { if (active) command.run(); }));
     } catch (error) {
       failures.set(entry.id, (error as Error).message);
     }
   }
   return {
     unbind() {
+      active = false;
       for (const unbind of unbinders) unbind();
     },
     failures,
