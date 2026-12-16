@@ -408,7 +408,12 @@ pub(super) async fn review_task_attempt(
         decision.reviewer_id,
     );
     Ok(match update_task(store, &id, update, write).await? {
-        Some(_) => ReviewDisposition::Applied,
+        Some(task) => {
+            if let Some(team_id) = task.team_id {
+                crate::capability::collaboration::review_committed(team_id);
+            }
+            ReviewDisposition::Applied
+        }
         None => ReviewDisposition::Stale,
     })
 }

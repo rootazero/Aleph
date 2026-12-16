@@ -118,3 +118,16 @@ test("member state and outcome read in both languages", () => {
   expect(memberOutcomeLabel(failed, false)).toBe("Failed");
   expect(memberOutcomeLabel({ ...ready, outcome: undefined }, false)).toBeUndefined();
 });
+
+test("execution switches retain their identity and show the observed state", () => {
+  for (const kind of ["tasks", "subagents", "group_chat", "teams", "workflow"]) {
+    const id = `${kind}:native`;
+    const item = row({ id, kind, category: "execution", group: undefined, aliases: [], runtime_state: "cold" });
+    expect(matchesQuery(item, id)).toBe(true);
+    expect(matchesQuery(item, "group:group_chat")).toBe(false);
+    expect(capabilityBadge(item)).toBe("enabled");
+    expect(capabilityBadge({ ...item, runtime_state: "failed" })).toBe("failed");
+    expect(capabilityBadge({ ...item, effective_enabled: false, blocked_reason: "handler unavailable" })).toBe("blocked");
+    expect(lockReason(item, true)).toBe(undefined);
+  }
+});

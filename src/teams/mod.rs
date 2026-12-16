@@ -172,3 +172,5 @@ mod agent_axis_census {
         }
     }
 }
+
+pub(crate) mod capability;

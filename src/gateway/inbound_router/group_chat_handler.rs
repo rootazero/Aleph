@@ -71,6 +71,16 @@ impl InboundMessageRouter {
         &self,
         msg: &InboundMessage,
     ) -> Option<Result<(), String>> {
+        if let Some(config) = &self.app_config {
+            let config = config.read().await;
+            if !config.execution.group_chat_enabled
+                || !config.commands.builtin_is_enabled("builtin:groupchat")
+            {
+                return DefaultGroupChatCommandParser
+                    .parse_group_chat_command(&msg.text)
+                    .map(|_| Err("Group chat is disabled".to_owned()));
+            }
+        }
         let orch = self.group_chat_orch.as_ref()?;
         let executor = self.group_chat_executor.as_ref()?;
 

@@ -21,3 +21,5 @@ pub use orchestrator::{GroupChatOrchestrator, SharedSession};
 pub use persona::PersonaRegistry;
 pub use protocol::*;
 pub use session::GroupChatSession;
+
+pub(crate) mod capability;

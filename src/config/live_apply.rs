@@ -31,6 +31,16 @@
 //! (every write surface re-implementing the poke) is the arrangement that
 //! produced the bug.
 
+pub(crate) const TASKS_TARGET: &str = "execution.tasks_enabled";
+pub(crate) const GROUP_CHAT_TARGET: &str = "execution.group_chat_enabled";
+pub(crate) const TEAMS_TARGET: &str = "execution.teams_enabled";
+pub(crate) const WORKFLOW_TARGET: &str = "execution.workflow_enabled";
+pub(crate) const COLLABORATION_TARGETS: [&str; 4] = [
+    TASKS_TARGET,
+    GROUP_CHAT_TARGET,
+    TEAMS_TARGET,
+    WORKFLOW_TARGET,
+];
 pub(crate) const SUBAGENTS_TARGET: &str = "execution.subagents_enabled";
 
 use super::reload_impact::{

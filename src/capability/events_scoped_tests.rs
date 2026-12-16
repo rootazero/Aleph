@@ -109,6 +109,7 @@ impl CapabilityEventAccess for GatewayAccess {
             return false;
         };
         match record.audience() {
+            EventAudience::Team { .. } => false,
             EventAudience::OperatorOnly => {
                 crate::tools::turn_context::role_is_operator(Some(&role))
             }

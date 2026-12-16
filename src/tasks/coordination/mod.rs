@@ -1395,3 +1395,5 @@ mod tests {
         assert_eq!(CoordTaskStatus::from_filter_str("bogus"), None);
     }
 }
+
+pub(crate) mod capability;

@@ -1191,6 +1191,7 @@ async fn start_server_body(
                 .with_mcp_provider(mcp_runtime.clone())
                 .with_mcp_manager(mcp_handle.clone())
                 .with_subagents(subagents.clone())
+                .with_collaboration(&projection_host.facade())
                 .with_sandbox_provider(sandbox_provider.clone())
                 .with_memory_runtime(memory_runtime.clone())
                 .with_group_runtime(group_runtime.clone()),
@@ -1573,10 +1574,6 @@ async fn start_server_body(
     );
     alephcore::install_computer_use_provider(computer_use_provider.clone());
     startup_resources.install_computer_use(computer_use_provider.clone());
-    projection_host
-        .facade()
-        .register_subagents_provider(&subagents)
-        .map_err(std::io::Error::other)?;
     server.set_subagents(subagents.clone());
     {
         let config = app_config.read().await;
@@ -3434,6 +3431,14 @@ async fn start_server_body(
 
         (shared_orch, gc_executor)
     };
+
+    projection_host
+        .mount_collaboration(
+            server.handlers_mut(),
+            &subagents,
+            &app_config.read().await.execution,
+        )
+        .map_err(std::io::Error::other)?;
 
     // The pairing store was constructed up with the `users.*` registrations,
     // because `users.update`'s deactivation path revokes channel credentials

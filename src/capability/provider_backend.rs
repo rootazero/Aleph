@@ -132,9 +132,24 @@ impl ProviderBackendAdapter {
             && scope.facet.is_none_or(|facet| descriptor.supports(facet))
     }
 
+    pub(super) fn source_available(entry: &ProviderEntry) -> bool {
+        entry.collaboration.as_ref().is_none_or(|binding| {
+            entry.provider.is_ready()
+                && !binding.retired.is_cancelled()
+                && binding
+                    .operations
+                    .iter()
+                    .any(super::collaboration::Operation::visible)
+        })
+    }
+
     fn descriptors(&self, scope: &Scope) -> Vec<CapabilityDescriptor> {
         self.entries()
             .into_iter()
+            .filter(|entry| {
+                Self::source_available(entry)
+                    && (entry.collaboration.is_none() || entry.visibility == scope.visibility)
+            })
             .map(|entry| {
                 // The provider's DECLARED visibility, not the requested
                 // scope's. Fabricating the scope's visibility made every
@@ -151,7 +166,9 @@ impl ProviderBackendAdapter {
 
 impl CapabilityBackend for ProviderBackendAdapter {
     fn lookup(&self, id: &CapabilityId) -> Option<CapabilityDescriptor> {
-        self.entry(id).map(|entry| entry.descriptor)
+        self.entry(id)
+            .filter(Self::source_available)
+            .map(|entry| entry.descriptor)
     }
 
     fn enumerate(&self, scope: &Scope) -> Vec<CapabilityDescriptor> {

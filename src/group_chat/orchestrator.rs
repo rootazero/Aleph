@@ -217,6 +217,7 @@ impl GroupChatOrchestrator {
             "group chat session created"
         );
 
+        crate::capability::collaboration::roundtable_committed(owner_user_id, "session_created");
         Ok((session_id, handle))
     }
 
@@ -262,10 +263,12 @@ impl GroupChatOrchestrator {
         cancel.cancel();
 
         // Authoritatively end the session under its own mutex.
-        {
+        let owner_user_id = {
             let mut session = handle.lock().await;
             session.end();
-        }
+            session.owner_user_id.clone()
+        };
+        crate::capability::collaboration::roundtable_committed(owner_user_id, "session_ended");
 
         // Persist status change to database
         if let Some(db) = &self.db {

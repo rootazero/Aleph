@@ -1,0 +1,562 @@
+//! Runtime collaboration sources. RPC handlers stay owned by the Gateway.
+use super::descriptor::{
+    CapabilityDescriptor, CapabilityFacet, CapabilityFacets, CapabilityId, CapabilityKind,
+    CapabilityRevision, SchemaRef,
+};
+use super::event_audience::EventAudience;
+use super::events::{CapabilityEvent, CapabilityEventEmitter, HandlerResult};
+use super::facade::{BackendLease, BackendSourceEvidence, Reference, ResolveError, Zahir};
+use super::ownership::{LifetimeScope, OwnerRef, RegistrationToken};
+use super::policy_runtime::CapabilityCallContext;
+use super::provider::{
+    ProviderHandle, ProviderId, ProviderLifecycle, ProviderState, ProviderTransport,
+};
+use super::provider_registry::{ProviderEntry, ProviderRegistration, ProviderRegistryError};
+use super::zahir_facade::ZahirFacade;
+use crate::config::{live_apply, types::ExecutionConfig};
+use crate::gateway::{
+    caller_identity,
+    handlers::{HandlerFn, HandlerRegistry},
+    protocol::{JsonRpcRequest, JsonRpcResponse},
+};
+use sha2::{Digest, Sha256};
+use std::sync::{Arc, Weak};
+use tokio_util::sync::CancellationToken;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Contract {
+    pub owns: fn(&str) -> bool,
+    pub event: &'static str,
+    pub dependencies: &'static [&'static str],
+}
+
+pub(crate) struct Operation {
+    pub method: String,
+    pub handler: Weak<crate::gateway::handlers::RpcHandler>,
+}
+impl Operation {
+    pub fn visible(&self) -> bool {
+        self.handler.strong_count() > 0
+            && match caller_identity::current_caller_role().as_deref() {
+                None | Some("operator") => true,
+                Some("member") => {
+                    !crate::gateway::method_admin::method_requires_admin(&self.method)
+                }
+                _ => false,
+            }
+    }
+}
+
+pub(crate) struct Binding {
+    pub contract: Contract,
+    pub operations: Vec<Operation>,
+    pub token: RegistrationToken,
+    pub retired: CancellationToken,
+}
+
+pub(crate) fn id(name: &str) -> CapabilityId {
+    CapabilityId {
+        namespace: "aleph/agents".into(),
+        name: name.into(),
+    }
+}
+
+pub(crate) fn source_registration(
+    name: &str,
+    provider: ProviderHandle,
+    owns: fn(&str) -> bool,
+    event: &'static str,
+    dependencies: &'static [&'static str],
+) -> ProviderRegistration {
+    let mut registration = ProviderRegistration::new(
+        CapabilityDescriptor {
+            id: id(name),
+            kind: CapabilityKind::Agent,
+            schema: SchemaRef {
+                version: 1,
+                fingerprint: Sha256::digest(format!("aleph.agents.{name}.v1")).into(),
+            },
+            revision: CapabilityRevision(0),
+            lifetime: LifetimeScope::Runtime,
+            visibility: Default::default(),
+            owner: OwnerRef::Runtime,
+            services: vec![],
+            metadata: Default::default(),
+            facets: CapabilityFacets::new()
+                .with(CapabilityFacet::ProviderLifecycle)
+                .with(CapabilityFacet::Callable)
+                .with(CapabilityFacet::EventSource)
+                .with(CapabilityFacet::Subscription),
+        },
+        provider,
+    );
+    registration.collaboration = Some(Contract {
+        owns,
+        event,
+        dependencies,
+    });
+    registration
+}
+
+pub(crate) fn ingress(name: &str) -> ProviderHandle {
+    ProviderHandle::new(ProviderLifecycle::ready(
+        ProviderId::new(format!("aleph-{name}-ingress")).expect("native provider id"),
+        ProviderTransport::InProcess,
+    ))
+}
+
+// Only used for the in-process ingress, never for worker process state.
+pub(crate) fn set_enabled(handle: &ProviderHandle, enabled: bool) {
+    use ProviderState::*;
+    let transitions: &[_] = match (handle.state(), enabled) {
+        (Ready, false) => &[Stopping, Stopped, Disabled],
+        (Disabled, true) => &[Starting, Ready],
+        _ => return,
+    };
+    for state in transitions {
+        if handle.transition(*state).is_err() {
+            return;
+        }
+    }
+}
+
+impl ZahirFacade {
+    pub(crate) fn publish_collaboration(
+        &self,
+        handlers: &HandlerRegistry,
+        mut registration: ProviderRegistration,
+    ) -> Result<(), ProviderRegistryError> {
+        let contract = registration
+            .collaboration
+            .expect("native collaboration source");
+        let operations = handlers.collaboration_operations(contract.owns);
+        if operations.is_empty() {
+            return Ok(());
+        }
+        let mut fingerprint = Sha256::new();
+        fingerprint.update(registration.descriptor.schema.fingerprint);
+        for operation in &operations {
+            fingerprint.update(operation.method.as_bytes());
+            fingerprint.update([0]);
+        }
+        fingerprint.update(contract.event);
+        for dependency in contract.dependencies {
+            fingerprint.update(dependency);
+        }
+        registration.descriptor.schema.fingerprint = fingerprint.finalize().into();
+        self.provider_adapter
+            .registry
+            .publish_collaboration(&self.tree, registration, operations)
+    }
+
+    pub(crate) fn collaboration_visible(&self, entry: &ProviderEntry) -> bool {
+        entry.collaboration.as_ref().is_some_and(|binding| {
+            super::provider_backend::ProviderBackendAdapter::source_available(entry)
+                && self.tree.registration_generation(&binding.token).is_some()
+        })
+    }
+
+    pub(crate) fn collaboration_enabled(&self, name: &str) -> Option<bool> {
+        let entry = self.provider_adapter.entry(&id(name))?;
+        let binding = entry.collaboration.as_ref()?;
+        self.tree.registration_generation(&binding.token)?;
+        Some(entry.provider.is_ready())
+    }
+
+    pub(crate) fn apply_collaboration(
+        &self,
+        config: &ExecutionConfig,
+        applied: &mut Vec<&'static str>,
+    ) {
+        for (name, enabled, target) in [
+            ("tasks", config.tasks_enabled, live_apply::TASKS_TARGET),
+            (
+                "group_chat",
+                config.group_chat_enabled,
+                live_apply::GROUP_CHAT_TARGET,
+            ),
+            ("teams", config.teams_enabled, live_apply::TEAMS_TARGET),
+            (
+                "workflow",
+                config.workflow_enabled,
+                live_apply::WORKFLOW_TARGET,
+            ),
+        ] {
+            self.provider_adapter
+                .registry
+                .with_entry(&id(name), |entry| {
+                    if let Some(entry) = entry.filter(|entry| entry.collaboration.is_some()) {
+                        set_enabled(&entry.provider, enabled);
+                        if entry.provider.is_ready() == enabled {
+                            applied.push(target);
+                        }
+                    }
+                });
+        }
+    }
+
+    pub(super) fn close_collaboration(&self) {
+        for entry in self.provider_adapter.entries() {
+            if let Some(binding) = entry.collaboration {
+                self.provider_adapter.registry.withdraw_collaboration(
+                    &self.tree,
+                    &entry.descriptor.id,
+                    &binding.token,
+                );
+            }
+        }
+    }
+
+    pub(crate) fn withdraw_operation(&self, method: &str, handler: &HandlerFn) {
+        for entry in self.provider_adapter.entries() {
+            let Some(binding) = entry.collaboration else {
+                continue;
+            };
+            if binding
+                .operations
+                .iter()
+                .any(|op| op.method == method && op.handler.ptr_eq(&Arc::downgrade(handler)))
+                && !binding
+                    .operations
+                    .iter()
+                    .any(|op| op.method != method && op.handler.strong_count() > 0)
+            {
+                self.provider_adapter.registry.withdraw_collaboration(
+                    &self.tree,
+                    &entry.descriptor.id,
+                    &binding.token,
+                );
+            }
+        }
+    }
+
+    pub(crate) fn bind_collaboration(
+        &self,
+        method: &str,
+        handler: &HandlerFn,
+    ) -> Result<BoundOperation, ResolveError> {
+        let (entry, binding, index) = self
+            .provider_adapter
+            .entries()
+            .into_iter()
+            .find_map(|entry| {
+                let binding = entry.collaboration.clone()?;
+                let index = binding.operations.iter().position(|op| {
+                    op.method == method && op.handler.ptr_eq(&Arc::downgrade(handler))
+                })?;
+                Some((entry, binding, index))
+            })
+            .ok_or(ResolveError::Unknown)?;
+        if !binding.operations[index].visible() {
+            return Err(ResolveError::NotVisible);
+        }
+        let lease = self.resolve(Reference {
+            id: entry.descriptor.id,
+            visibility: entry.visibility,
+        })?;
+        if self.tree.registration_generation(&binding.token) != Some(lease.owner_generation) {
+            return Err(ResolveError::StaleOwner);
+        }
+        let dependencies = binding
+            .contract
+            .dependencies
+            .iter()
+            .map(|name| {
+                self.resolve(Reference {
+                    id: id(name),
+                    visibility: Default::default(),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(BoundOperation {
+            caller: (
+                caller_identity::current_caller_role(),
+                caller_identity::current_caller_user(),
+                caller_identity::current_caller_conn_id(),
+            ),
+            lease,
+            binding,
+            index,
+            provider: entry.provider,
+            dependencies,
+        })
+    }
+}
+
+pub(crate) struct BoundOperation {
+    caller: (Option<String>, Option<String>, Option<String>),
+    lease: BackendLease,
+    provider: ProviderHandle,
+    binding: Arc<Binding>,
+    index: usize,
+    dependencies: Vec<BackendLease>,
+}
+impl BoundOperation {
+    fn validate(&self, facade: &ZahirFacade) -> Result<(), ResolveError> {
+        if self.caller
+            != (
+                caller_identity::current_caller_role(),
+                caller_identity::current_caller_user(),
+                caller_identity::current_caller_conn_id(),
+            )
+        {
+            return Err(ResolveError::NotVisible);
+        }
+        facade.validate_lease(&self.lease)?;
+        for dependency in &self.dependencies {
+            facade.validate_lease(dependency)?;
+        }
+        if !self.binding.operations[self.index].visible() {
+            return Err(ResolveError::NotVisible);
+        }
+        Ok(())
+    }
+    pub(crate) async fn invoke(
+        self,
+        facade: &Arc<ZahirFacade>,
+        request: JsonRpcRequest,
+    ) -> Result<JsonRpcResponse, ResolveError> {
+        let operation = &self.binding.operations[self.index];
+        if operation.method != request.method {
+            return Err(ResolveError::NotVisible);
+        }
+        let handler = operation.handler.upgrade().ok_or(ResolveError::Unknown)?;
+        let call = CapabilityCallContext::from_trusted_parts(
+            OwnerRef::Runtime,
+            caller_identity::current_caller_user(),
+            None,
+            None,
+            caller_identity::current_caller_conn_id(),
+            uuid::Uuid::new_v4().to_string(),
+        );
+        let BackendSourceEvidence::Provider {
+            provider_generation,
+            ..
+        } = self.lease.source
+        else {
+            return Err(ResolveError::Unknown);
+        };
+        self.validate(facade)?;
+        let _running = facade
+            .admit_provider_policy_for_call(&self.lease, &self.provider, provider_generation, &call)
+            .map_err(|_| ResolveError::NotVisible)?;
+        self.validate(facade)?;
+        let source = ChangeSource {
+            lease: self.lease.clone(),
+            facade: Arc::downgrade(facade),
+            operation: operation.method.clone(),
+        };
+        let response = CHANGE_SOURCE.scope(source, handler(request)).await;
+        self.validate(facade)?;
+        let event = CapabilityEvent::CapabilityInvoked {
+            id: self.lease.descriptor.id.clone(),
+            operation: operation.method.clone(),
+            handler_result: if response.error.is_none() {
+                HandlerResult::Success
+            } else {
+                HandlerResult::ExecutionFailed
+            },
+        };
+        CapabilityEventEmitter::new(facade.event_stream()).emit_scoped(
+            call.actor().clone(),
+            EventAudience::from_call(&call, None),
+            event,
+        );
+        Ok(response)
+    }
+}
+
+use super::events::EventError;
+
+pub(crate) struct SubscriptionLease {
+    pub retired: CancellationToken,
+    pub changes: tokio::sync::broadcast::Receiver<super::provider::ProviderTransition>,
+    provider: ProviderHandle,
+    generation: u64,
+    tree: Arc<super::ownership::OwnershipTree>,
+    token: RegistrationToken,
+    owner_generation: super::ownership::OwnerGeneration,
+}
+impl SubscriptionLease {
+    pub fn validate(&self) -> Result<(), EventError> {
+        if self.retired.is_cancelled()
+            || self.provider.acquire_call(self.generation).is_err()
+            || self.tree.registration_generation(&self.token) != Some(self.owner_generation)
+        {
+            return Err(EventError::Closed);
+        }
+        Ok(())
+    }
+}
+impl ZahirFacade {
+    pub(super) fn collaboration_subscription(
+        &self,
+        id: CapabilityId,
+    ) -> Result<SubscriptionLease, EventError> {
+        let entry = self.provider_adapter.entry(&id).ok_or(EventError::Closed)?;
+        let binding = entry.collaboration.ok_or(EventError::Unsupported)?;
+        let changes = entry.provider.subscribe_changes();
+        let lease = self
+            .resolve(Reference {
+                id,
+                visibility: entry.visibility,
+            })
+            .map_err(|_| EventError::Closed)?;
+        let BackendSourceEvidence::Provider {
+            provider_generation,
+            ..
+        } = lease.source
+        else {
+            return Err(EventError::Closed);
+        };
+        let guard = SubscriptionLease {
+            retired: binding.retired.clone(),
+            changes,
+            provider: entry.provider,
+            generation: provider_generation,
+            tree: self.tree.clone(),
+            token: binding.token.clone(),
+            owner_generation: lease.owner_generation,
+        };
+        guard.validate()?;
+        Ok(guard)
+    }
+
+    pub(crate) fn describe_collaboration(
+        &self,
+        scope: &super::facade::Scope,
+    ) -> Vec<(CapabilityDescriptor, serde_json::Value)> {
+        use serde_json::json;
+        if scope
+            .namespace
+            .as_deref()
+            .is_some_and(|ns| ns != "aleph/agents")
+        {
+            return Vec::new();
+        }
+        let mut descriptions = Vec::new();
+        for entry in self.provider_adapter.entries() {
+            let Some(binding) = &entry.collaboration else {
+                continue;
+            };
+            if entry.visibility != scope.visibility
+                || !super::backend::ToolBackendAdapter::descriptor_in_scope(
+                    &entry.descriptor,
+                    scope,
+                )
+                || !self.collaboration_visible(&entry)
+            {
+                continue;
+            }
+            let depends = binding.contract.dependencies;
+            let blocked: Vec<_> = depends
+                .iter()
+                .filter(|name| self.collaboration_enabled(name) != Some(true))
+                .collect();
+            let mut operations = Vec::new();
+            let mut events = vec![json!({"type":"invoked","subject":binding.contract.event})];
+            for operation in binding.operations.iter().filter(|op| op.visible()) {
+                let method = &operation.method;
+                let permission = if crate::gateway::method_admin::method_requires_admin(method) {
+                    "operator"
+                } else {
+                    "member"
+                };
+                operations.push(json!({
+                    "method":method, "permission":permission, "params":{"type":"object"},
+                    "returns":"JsonRpcResponse", "requires":depends, "blocked_by":blocked,
+                }));
+                let change = match method.as_str() {
+                    "group_chat.start" => "session_created",
+                    "group_chat.end" => "session_ended",
+                    "teams.workflow.approve_step" | "teams.workflow.reject_step" => "step_reviewed",
+                    _ => continue,
+                };
+                events
+                    .push(json!({"type":"collaboration_changed","change":change,"method":method}));
+            }
+            let schema = json!({"contract_version":1,"scope":"caller","operations":operations,"events":events});
+            descriptions.push((entry.descriptor, schema));
+        }
+        descriptions.sort_by(|a, b| a.0.id.name.cmp(&b.0.id.name));
+        descriptions
+    }
+}
+
+// The operation captures its source before dispatch. A delayed commit must not
+// obtain a fresh lease from a different provider with the same public name.
+struct ChangeSource {
+    lease: BackendLease,
+    facade: Weak<ZahirFacade>,
+    operation: String,
+}
+tokio::task_local! { static CHANGE_SOURCE: ChangeSource; }
+
+impl ChangeSource {
+    fn committed(&self, name: &str, audience: EventAudience, change: &str) {
+        let Some(facade) = self.facade.upgrade() else {
+            return;
+        };
+        if self.lease.descriptor.id != id(name) || facade.validate_lease(&self.lease).is_err() {
+            return;
+        }
+        CapabilityEventEmitter::new(facade.event_stream()).emit_scoped(
+            OwnerRef::Runtime,
+            audience,
+            CapabilityEvent::CollaborationChanged {
+                id: self.lease.descriptor.id.clone(),
+                operation: self.operation.clone(),
+                change: change.to_owned(),
+            },
+        );
+    }
+}
+
+pub(crate) fn review_committed(team_id: String) {
+    if team_id.trim().is_empty() {
+        return;
+    }
+    let _ = CHANGE_SOURCE.try_with(|source| {
+        source.committed("workflow", EventAudience::Team { team_id }, "step_reviewed")
+    });
+}
+
+pub(crate) fn roundtable_committed(owner: Option<String>, change: &str) {
+    let Some(owner) = owner.filter(|owner| !owner.trim().is_empty()) else {
+        return;
+    };
+    let _ = CHANGE_SOURCE.try_with(|source| {
+        let call = CapabilityCallContext::from_trusted_parts(
+            OwnerRef::Runtime,
+            Some(owner),
+            None,
+            None,
+            None,
+            source.operation.clone(),
+        );
+        source.committed("group_chat", EventAudience::from_call(&call, None), change);
+    });
+}
+
+pub(crate) async fn with_workflow_review<F: std::future::Future>(work: F) -> F::Output {
+    let Some(host) = super::projection_host::projection_host() else {
+        return work.await;
+    };
+    let facade = host.facade();
+    let Ok(lease) = facade.resolve(Reference {
+        id: id("workflow"),
+        visibility: Default::default(),
+    }) else {
+        return work.await;
+    };
+    CHANGE_SOURCE
+        .scope(
+            ChangeSource {
+                lease,
+                facade: Arc::downgrade(&facade),
+                operation: "workflow_step_review".into(),
+            },
+            work,
+        )
+        .await
+}

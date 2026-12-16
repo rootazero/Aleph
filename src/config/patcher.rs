@@ -295,6 +295,7 @@ pub struct ConfigPatcher {
     browser_source: Option<Arc<BrowserCapabilitySource>>,
     mcp_provider: Option<McpProviderRuntime>,
     mcp_manager: Option<crate::mcp::McpManagerHandle>,
+    collaboration: Option<std::sync::Weak<crate::capability::zahir_facade::ZahirFacade>>,
     subagents: Option<Arc<crate::gateway::subagents::SubagentsCapability>>,
     memory_runtime: Option<Arc<crate::memory::runtime::MemoryRuntime>>,
     sandbox_owner: Option<Arc<crate::sandbox::provider::SandboxProvider>>,
@@ -321,6 +322,7 @@ impl ConfigPatcher {
             browser_source: None,
             mcp_provider: None,
             mcp_manager: None,
+            collaboration: None,
             subagents: None,
             memory_runtime: None,
             sandbox_owner: None,
@@ -393,6 +395,33 @@ impl ConfigPatcher {
     }
 
     #[must_use]
+    pub fn with_collaboration(
+        mut self,
+        facade: &Arc<crate::capability::zahir_facade::ZahirFacade>,
+    ) -> Self {
+        self.collaboration = Some(Arc::downgrade(facade));
+        self
+    }
+
+    pub(crate) fn collaboration_enabled(&self, name: &str) -> Option<bool> {
+        self.collaboration
+            .as_ref()?
+            .upgrade()?
+            .collaboration_enabled(name)
+    }
+
+    async fn apply_collaboration(&self, applied: &mut Vec<&'static str>) {
+        if let Some(facade) = self
+            .collaboration
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+        {
+            let config = self.config.read().await;
+            facade.apply_collaboration(&config.execution, applied);
+        }
+    }
+
+    #[must_use]
     pub fn with_subagents(
         mut self,
         capability: Arc<crate::gateway::subagents::SubagentsCapability>,
@@ -402,6 +431,7 @@ impl ConfigPatcher {
     }
 
     async fn apply_subagents(&self, applied: &mut Vec<&'static str>, warnings: &mut Vec<String>) {
+        self.apply_collaboration(applied).await;
         use crate::config::live_apply::SUBAGENTS_TARGET;
         if let Some(capability) = &self.subagents {
             match capability.sync_provider_config(&self.config).await {
@@ -794,6 +824,12 @@ impl ConfigPatcher {
         self.memory_runtime.as_ref().map(|owner| owner.status())
     }
 
+    pub(crate) fn subagents_worker_state(
+        &self,
+    ) -> Option<crate::capability::provider::ProviderState> {
+        self.subagents.as_ref().map(|owner| owner.worker_state())
+    }
+
     pub(crate) fn subagents_setting_enabled(&self) -> Option<bool> {
         self.subagents
             .as_ref()
@@ -983,6 +1019,9 @@ impl ConfigPatcher {
             if dotted_prefix_matches(&request.path, crate::config::live_apply::SUBAGENTS_TARGET) {
                 self.apply_subagents(&mut result.live_applied, &mut result.warnings)
                     .await;
+            }
+            if crate::config::live_apply::COLLABORATION_TARGETS.contains(&request.path.as_str()) {
+                self.apply_collaboration(&mut result.live_applied).await;
             }
             // Retry an unapplied terminal lifecycle intent without rewriting disk.
             if retry_terminal_intent {

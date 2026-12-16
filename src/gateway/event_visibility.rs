@@ -1106,6 +1106,8 @@ impl EventVisibilityIndex {
             return false;
         }
         match audience {
+            // A subscriber without a TeamStore cannot establish team visibility.
+            EventAudience::Team { .. } => false,
             EventAudience::OperatorOnly => caller_role == Some("operator"),
             EventAudience::Principal(principal) => {
                 if principal.user_id() != user {
@@ -1147,6 +1149,16 @@ impl EventVisibilityIndex {
                 ) else {
                     return false;
                 };
+                if let crate::capability::event_audience::EventAudience::Team { team_id } =
+                    &audience
+                {
+                    let Some(user) = caller_user.filter(|u| !u.trim().is_empty()) else {
+                        return false;
+                    };
+                    return matches!(caller_role, Some("member" | "operator"))
+                        && teams.is_some()
+                        && self.team_admits(team_id, user, teams).await;
+                }
                 self.capability_audience_admits(&audience, caller_user, caller_role, store)
                     .await
             }
@@ -2554,6 +2566,36 @@ mod tests {
         .await
         .unwrap()
         .id
+    }
+
+    #[tokio::test]
+    async fn collaboration_sources_follow_registration_team_audience_requires_current_visibility() {
+        let (sessions, _dir) = test_store();
+        let sessions: Arc<dyn SessionStore> = Arc::new(sessions);
+        let teams = team_store().await;
+        let team_id = create_team(&teams, Some("u-alice"), "Alice team").await;
+        let data = serde_json::json!({"audience":crate::capability::event_audience::EventAudience::Team{team_id}});
+        let index = EventVisibilityIndex::new();
+        for (user, role, stores, expected) in [
+            ("u-alice", "member", Some(&teams), true),
+            ("u-bob", "operator", Some(&teams), false),
+            ("u-alice", "guest", Some(&teams), false),
+            ("u-alice", "member", None, false),
+        ] {
+            assert_eq!(
+                index
+                    .event_admits_for(
+                        "capability.event",
+                        Some(&data),
+                        Some(user),
+                        Some(role),
+                        &sessions,
+                        stores
+                    )
+                    .await,
+                expected
+            );
+        }
     }
 
     /// The leak this arm closes: `team.<id>.message` carries a member agent's

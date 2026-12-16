@@ -104,6 +104,49 @@ impl ToolRegistry for BuiltinToolRegistry {
         tool_name: &str,
         arguments: Value,
     ) -> Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send + '_>> {
+        if let Some(config) = self.config.as_ref() {
+            if matches!(
+                tool_name,
+                "scratchpad" | "workflow" | "workflow_step_review" | "subagent" | "groupchat"
+            ) || tool_name.starts_with("task_")
+                || tool_name.starts_with("team_")
+            {
+                let tool_name = tool_name.to_owned();
+                return Box::pin(async move {
+                    {
+                        let config = config.read().await;
+                        let action = arguments.get("action").and_then(Value::as_str);
+                        if config
+                            .execution
+                            .collaboration_tool_enabled(&tool_name, action)
+                            == Some(false)
+                            || !config
+                                .commands
+                                .builtin_is_enabled(&format!("builtin:{tool_name}"))
+                        {
+                            return Err(AlephError::tool(format!(
+                                "{tool_name}: disabled by capability settings"
+                            )));
+                        }
+                    }
+                    let work = self.dispatch_builtin(&tool_name, arguments);
+                    if tool_name == "workflow_step_review" {
+                        return crate::capability::collaboration::with_workflow_review(work).await;
+                    }
+                    work.await
+                });
+            }
+        }
+        self.dispatch_builtin(tool_name, arguments)
+    }
+}
+
+impl BuiltinToolRegistry {
+    fn dispatch_builtin(
+        &self,
+        tool_name: &str,
+        arguments: Value,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send + '_>> {
         debug!(tool = tool_name, "Executing builtin tool");
 
         // Authorization belongs to the caller: agent turns use the profile

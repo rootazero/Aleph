@@ -355,9 +355,9 @@ pub(crate) fn parse_params<T: serde::de::DeserializeOwned>(
 }
 
 /// Type alias for async handler functions
-pub type HandlerFn = Arc<
-    dyn Fn(JsonRpcRequest) -> Pin<Box<dyn Future<Output = JsonRpcResponse> + Send>> + Send + Sync,
->;
+pub type RpcHandler =
+    dyn Fn(JsonRpcRequest) -> Pin<Box<dyn Future<Output = JsonRpcResponse> + Send>> + Send + Sync;
+pub type HandlerFn = Arc<RpcHandler>;
 
 type VoiceHandlerFn = Arc<
     dyn Fn(
@@ -370,6 +370,7 @@ type VoiceHandlerFn = Arc<
 
 enum RegisteredHandler {
     Plain(HandlerFn),
+    Placeholder(HandlerFn),
     Voice(VoiceHandlerFn),
     Fallback(&'static str),
 }
@@ -379,6 +380,7 @@ enum RegisteredHandler {
 /// Maps method names to their handler functions. Handlers are invoked
 /// asynchronously when a request with a matching method is received.
 pub struct HandlerRegistry {
+    collaboration: Option<std::sync::Weak<crate::capability::zahir_facade::ZahirFacade>>,
     handlers: HashMap<String, RegisteredHandler>,
     voice: Option<Arc<VoiceProviderSupervisor>>,
     plugin_sessions: Option<plugins::PluginSessions>,
@@ -1296,7 +1298,62 @@ impl HandlerRegistry {
             });
         }
 
+        // Phase-one placeholders must never become callable capabilities.
+        for (method, handler) in &mut registry.handlers {
+            if is_collaboration_method(method) {
+                if let RegisteredHandler::Plain(stub) = handler {
+                    *handler = RegisteredHandler::Placeholder(stub.clone());
+                }
+            }
+        }
         registry
+    }
+
+    pub(crate) fn collaboration_operations(
+        &self,
+        owns: fn(&str) -> bool,
+    ) -> Vec<crate::capability::collaboration::Operation> {
+        let mut operations: Vec<_> = self
+            .handlers
+            .iter()
+            .filter_map(|(method, handler)| match handler {
+                RegisteredHandler::Plain(handler) if owns(method) => {
+                    Some(crate::capability::collaboration::Operation {
+                        method: method.clone(),
+                        handler: Arc::downgrade(handler),
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        operations.sort_by(|a, b| a.method.cmp(&b.method));
+        operations
+    }
+
+    pub(crate) fn bind_operation(
+        &self,
+        method: &str,
+    ) -> Result<
+        crate::capability::collaboration::BoundOperation,
+        crate::capability::facade::ResolveError,
+    > {
+        use crate::capability::facade::ResolveError;
+        let Some(RegisteredHandler::Plain(handler)) = self.handlers.get(method) else {
+            return Err(ResolveError::Unknown);
+        };
+        let facade = self
+            .collaboration
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .ok_or(ResolveError::Unknown)?;
+        facade.bind_collaboration(method, handler)
+    }
+
+    pub(crate) fn bind_collaboration_facade(
+        &mut self,
+        facade: &Arc<crate::capability::zahir_facade::ZahirFacade>,
+    ) {
+        self.collaboration = Some(Arc::downgrade(facade));
     }
 
     /// Overlay real wizard handlers — call from the boot path once the
@@ -1315,6 +1372,7 @@ impl HandlerRegistry {
     #[must_use]
     pub fn empty() -> Self {
         Self {
+            collaboration: None,
             handlers: HashMap::new(),
             voice: None,
             plugin_sessions: None,
@@ -1361,7 +1419,17 @@ impl HandlerRegistry {
     ///
     /// `true` if a handler was removed
     pub fn unregister(&mut self, method: &str) -> bool {
-        self.handlers.remove(method).is_some()
+        let removed = self.handlers.remove(method);
+        if let Some(RegisteredHandler::Plain(handler)) = &removed {
+            if let Some(facade) = self
+                .collaboration
+                .as_ref()
+                .and_then(std::sync::Weak::upgrade)
+            {
+                facade.withdraw_operation(method, handler);
+            }
+        }
+        removed.is_some()
     }
 
     /// Handle a request by dispatching to the appropriate handler
@@ -1409,6 +1477,31 @@ impl HandlerRegistry {
         };
         let dispatch = async {
             match handler {
+                Some(RegisteredHandler::Placeholder(handler)) => handler(request.clone()).await,
+                Some(RegisteredHandler::Plain(_))
+                    if self.collaboration.is_some() && is_collaboration_method(&request.method) =>
+                {
+                    let unavailable = || {
+                        service_unavailable(
+                            request.clone(),
+                            "Collaboration source or dependency unavailable",
+                        )
+                    };
+                    let Some(facade) = self
+                        .collaboration
+                        .as_ref()
+                        .and_then(std::sync::Weak::upgrade)
+                    else {
+                        return unavailable();
+                    };
+                    match self.bind_operation(&request.method) {
+                        Ok(bound) => bound
+                            .invoke(&facade, request.clone())
+                            .await
+                            .unwrap_or_else(|_| unavailable()),
+                        Err(_) => unavailable(),
+                    }
+                }
                 Some(RegisteredHandler::Plain(handler)) => match panel_context {
                     Some(context) if panel_capabilities::is_context_method(&request.method) => {
                         panel_capabilities::handle_with_context(request.clone(), context).await
@@ -1577,6 +1670,14 @@ impl HandlerRegistry {
     pub fn is_empty(&self) -> bool {
         self.handlers.is_empty()
     }
+}
+
+fn is_collaboration_method(method: &str) -> bool {
+    crate::tasks::coordination::capability::owns(method)
+        || crate::group_chat::capability::owns(method)
+        || crate::teams::capability::owns(method)
+        || crate::workflow::capability::owns(method)
+        || crate::gateway::subagents::registration::owns(method)
 }
 
 fn is_voice_work_method(method: &str) -> bool {

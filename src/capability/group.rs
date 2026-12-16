@@ -706,6 +706,20 @@ fn effective_enabled(config: &Config, member: GroupMember) -> bool {
 }
 
 #[cfg(test)]
+pub(crate) fn provider_group_fixture() -> aleph_protocol::capability_settings::CapabilitySetting {
+    GroupView {
+        id: GroupId::new("group_chat").unwrap(),
+        enabled: true,
+        revision: GroupRevision {
+            incarnation: uuid::Uuid::nil(),
+            sequence: 1,
+        },
+        members: Vec::new(),
+    }
+    .capability_setting()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

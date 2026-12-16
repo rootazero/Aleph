@@ -377,6 +377,10 @@ async fn reload_with_sources_inner(
                     Err(error) => failed.push((SUBAGENTS_TARGET.into(), format!("{error:?}"))),
                 }
             }
+            if let Some(host) = crate::capability::projection_host::projection_host() {
+                host.facade()
+                    .apply_collaboration(&app_config.read().await.execution, &mut live_applied);
+            }
             let desired = app_config.read().await.policies.computer_use.clone();
             match crate::config::live_apply::reconcile_computer_use(&desired).await {
                 Ok(true) => live_applied.push(crate::config::live_apply::COMPUTER_USE_TARGET),

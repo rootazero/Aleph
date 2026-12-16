@@ -87,8 +87,20 @@ pub struct ExecutionConfig {
     pub max_concurrent_subagents: usize,
 
     /// Allow authorized child runs to start the Subagents companion on demand.
-    #[serde(default = "default_subagents_enabled")]
+    #[serde(default = "default_collaboration_enabled")]
     pub subagents_enabled: bool,
+
+    #[serde(default = "default_collaboration_enabled")]
+    pub tasks_enabled: bool,
+
+    #[serde(default = "default_collaboration_enabled")]
+    pub group_chat_enabled: bool,
+
+    #[serde(default = "default_collaboration_enabled")]
+    pub teams_enabled: bool,
+
+    #[serde(default = "default_collaboration_enabled")]
+    pub workflow_enabled: bool,
 
     /// Pin the companion to an installed revision. Omit to select the
     /// installation's default revision on the next authorized activation.
@@ -159,13 +171,13 @@ const fn default_max_runs_per_agent() -> usize {
     3
 }
 
-/// Bound to the enforcement point's own default rather than a second literal
-/// `4`: the two must agree or a config-less deployment and a config-with-
-/// defaults deployment get different fan-out widths.
-const fn default_subagents_enabled() -> bool {
+const fn default_collaboration_enabled() -> bool {
     true
 }
 
+/// Bound to the enforcement point's own default rather than a second literal
+/// `4`: the two must agree or a config-less deployment and a config-with-
+/// defaults deployment get different fan-out widths.
 const fn default_max_concurrent_subagents() -> usize {
     crate::agents::subagent_tool::DEFAULT_MAX_CONCURRENT_SUBAGENTS
 }
@@ -197,13 +209,50 @@ impl Default for ExecutionConfig {
             max_runs_global: default_max_runs_global(),
             max_runs_per_agent: default_max_runs_per_agent(),
             max_concurrent_subagents: default_max_concurrent_subagents(),
-            subagents_enabled: default_subagents_enabled(),
+            subagents_enabled: default_collaboration_enabled(),
+            tasks_enabled: default_collaboration_enabled(),
+            group_chat_enabled: default_collaboration_enabled(),
+            teams_enabled: default_collaboration_enabled(),
+            workflow_enabled: default_collaboration_enabled(),
             subagents_provider_revision: None,
             busy_queue_max_per_session: default_busy_queue_max_per_session(),
             busy_queue_max_wait_secs: default_busy_queue_max_wait_secs(),
             busy_queue_wake_fallback_secs: default_busy_queue_wake_fallback_secs(),
             max_pending_steering: default_max_pending_steering(),
         }
+    }
+}
+
+impl ExecutionConfig {
+    /// The root switch never overrides a disabled child command.
+    pub(crate) fn collaboration_tool_enabled(
+        &self,
+        name: &str,
+        action: Option<&str>,
+    ) -> Option<bool> {
+        Some(match name {
+            "scratchpad" => self.tasks_enabled,
+            "subagent" => self.subagents_enabled,
+            "groupchat" => self.group_chat_enabled,
+            "workflow" => {
+                self.workflow_enabled
+                    && match action {
+                        Some(
+                            "run" | "status" | "cancel" | "pause" | "resume" | "runs"
+                            | "rerun_failed",
+                        ) => self.tasks_enabled && self.teams_enabled,
+                        _ => true,
+                    }
+            }
+            "workflow_step_review" => {
+                self.workflow_enabled && self.tasks_enabled && self.teams_enabled
+            }
+            "team_workflow_canvas" => self.workflow_enabled && self.teams_enabled,
+            "team_task_control" | "team_delegate" => self.tasks_enabled && self.teams_enabled,
+            name if name.starts_with("task_") => self.tasks_enabled,
+            name if name.starts_with("team_") => self.teams_enabled,
+            _ => return None,
+        })
     }
 }
 
