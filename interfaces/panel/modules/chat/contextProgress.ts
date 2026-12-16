@@ -17,7 +17,8 @@ export type ContextProgress = {
 
 // Only one operation is displayed. Keep ordering across an interruption or a later request.
 export type ContextState = {
-  current: ContextProgress | null; run: string | null; seq: number; version: number | null;
+  session: string; current: ContextProgress | null; run: string | null; seq: number; ended: boolean;
+  version: number | null; receiptRequest: string | null; revokedRequests: readonly string[];
 };
 type Frame = { run_id?: string; session_key?: string; seq?: number; event?: { kind?: string; progress?: unknown } };
 const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -55,7 +56,7 @@ export function reduceContextProgress(previous: ContextProgress | null, next: Co
       saved_tokens: prior.saved_tokens ?? next.saved_tokens };
   }
   if (next.request_id === prior.request_id && (!prior.run_id || prior.run_id === next.run_id)) {
-    if (!contextActive(prior) || (prior.phase === "running" && next.phase === "queued")) return prior;
+    if (next.phase !== "committed" && (!contextActive(prior) || (prior.phase === "running" && next.phase === "queued"))) return prior;
   }
   return next;
 }
@@ -69,7 +70,7 @@ export function pendingContextFrame(previous: PendingContextFrame | undefined, f
   const run = frame.run_id;
   const key = session ?? (frame.event?.progress as Partial<ContextProgress> | null)?.session_key;
   if (!run || typeof key !== "string") return previous;
-  const prior = previous ? { run, seq: previous.seq, current: previous.event.progress, version: previous.event.progress.version } : null;
+  const prior = previous ? acceptContextProgress(null, previous, key, run) : null;
   const next = acceptContextProgress(prior, frame, key, run);
   if (!next?.current || next === prior) return previous;
   return { run_id: run, seq: next.seq, event: { kind: "context_progress", progress: next.current } };
@@ -78,36 +79,67 @@ export function pendingContextFrame(previous: PendingContextFrame | undefined, f
 export function acceptContextProgress(
   previous: ContextState | null, frame: Frame, session: string, run: string | null, recovering = false,
 ): ContextState | null {
+  if (previous && previous.session !== session) return previous;
   const seq = count(frame.seq);
   if (typeof run !== "string" || !run || frame.run_id !== run || (frame.session_key != null && frame.session_key !== session) ||
       frame.event?.kind !== "context_progress" || seq === null || (previous?.run === run && seq <= previous.seq)) return previous;
   const next = readProgress(frame.event.progress, session, run);
-  if (!next) return previous;
+  if (!next || previous?.revokedRequests.includes(next.request_id)) return previous;
+  const ended = previous?.run === run && previous.ended;
+  if (ended && contextActive(next)) return previous;
   const version = previous?.version ?? null;
-  if (next.version !== null && version !== null && (next.version < version ||
-      (next.version === version && previous?.current?.version !== version))) return previous;
+  if (next.version !== null && version !== null) {
+    if (next.version < version) return previous;
+    if (next.version === version && previous?.receiptRequest === next.request_id && previous.current?.version !== version) return previous;
+  }
   const current = reduceContextProgress(previous?.current ?? null, next, session);
-  const state = { current, run, seq, version: next.version ?? version };
-  return recovering ? endContextProgress(state) : state;
+  const state = {
+    session, current, run, seq, ended, version: current?.version ?? version,
+    receiptRequest: current?.version != null ? current.request_id : previous?.receiptRequest ?? null,
+    revokedRequests: previous?.revokedRequests ?? [],
+  };
+  return recovering ? interruptContextProgress(state) : state;
+}
+
+export function interruptContextProgress(state: ContextState | null): ContextState | null {
+  return state && contextActive(state.current) ? { ...state, current: null } : state;
 }
 
 export function endContextProgress(state: ContextState | null): ContextState | null {
-  return state && contextActive(state.current) ? { ...state, current: null } : state;
+  const stopped = interruptContextProgress(state);
+  return stopped && !stopped.ended ? { ...stopped, ended: true } : stopped;
 }
 
 export function restoreContextProgress(
   previous: ContextState | null, raw: unknown, session: string, atRead = previous,
 ): ContextState | null {
+  if ((previous && previous.session !== session) || (atRead && atRead.session !== session)) return previous;
   const prior = previous?.current ?? null;
-  if (raw === null) return prior?.phase === "committed" && prior === atRead?.current ? null : previous;
+  // A run ending during the read doesn't change the identity of its terminal frame.
+  const changed = prior !== (atRead?.current ?? null);
+  if (raw === null) {
+    if (!previous?.receiptRequest || changed) return previous;
+    // Retain only request IDs, never the withdrawn usage or continuation flag.
+    return {
+      ...previous, current: prior?.phase === "committed" ? null : prior, receiptRequest: null,
+      revokedRequests: [...previous.revokedRequests, previous.receiptRequest],
+    };
+  }
   const next = readProgress(raw, session, null);
   if (!next || next.version === null) return previous;
-  if (previous?.version != null && (previous.version > next.version || (prior && previous.version === next.version))) return previous;
-  // A latest-page read may race a more recent live request that has no version yet.
-  const newerRequest = prior && prior.version === null && prior.request_id !== next.request_id &&
-    (contextActive(prior) || previous !== atRead || previous?.version == null);
-  const current = newerRequest ? prior : next;
-  return { current, run: previous?.run ?? null, seq: previous?.seq ?? -1, version: next.version };
+  const revoked = previous?.revokedRequests ?? [];
+  if (revoked.includes(next.request_id) && !atRead?.revokedRequests.includes(next.request_id)) return previous;
+  if (previous?.version != null) {
+    if (previous.version > next.version) return previous;
+    if (previous.version === next.version && prior && (prior.version !== null || previous.receiptRequest === next.request_id)) return previous;
+  }
+  // A receipt can correct its own failed request. An unrelated one must not
+  // displace a newer frame or consume its version while this run is active.
+  if (prior && prior.request_id !== next.request_id && (changed || (prior.version === null && !previous?.ended))) return previous;
+  return {
+    session, current: next, run: previous?.run ?? null, seq: previous?.seq ?? -1, ended: previous?.ended ?? false,
+    version: next.version, receiptRequest: next.request_id, revokedRequests: revoked.filter((id) => id !== next.request_id),
+  };
 }
 
 export function contextLabel(p: ContextProgress | null | undefined, chinese: boolean): string {
