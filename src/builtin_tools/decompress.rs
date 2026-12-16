@@ -153,6 +153,11 @@ impl AlephTool for SessionDecompressTool {
     }
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static BEFORE_DELIVERY: (std::sync::Arc<tokio::sync::Notify>, std::sync::Arc<tokio::sync::Notify>);
+}
+
 /// Revalidate the projection before delivery and after lifecycle observers.
 async fn restore(host: &Host, args: &SessionDecompressArgs) -> Result<SessionDecompressResult> {
     let history = args.source == Some(RestoreSource::History);
@@ -238,6 +243,11 @@ async fn restore(host: &Host, args: &SessionDecompressArgs) -> Result<SessionDec
             crate::context::fabric::ContextLifecycleEvent::RestoreRequested,
         )
         .await;
+        #[cfg(test)]
+        if let Ok((ready, resume)) = BEFORE_DELIVERY.try_with(Clone::clone) {
+            ready.notify_one();
+            resume.notified().await;
+        }
         view.check().await?;
     }
     Ok(page)
@@ -1280,6 +1290,7 @@ mod tests {
             assert!(matches!(page.next_from_seq, Some(1 | 4)));
             cursor.from_seq = page.next_from_seq;
             cursor.from_byte = page.next_from_byte;
+            cursor.fold_id = Some(page.fold_id);
             cursor.to_seq = Some(4);
         }
         assert_eq!(recovered.matches('λ').count(), 2000);
@@ -1301,6 +1312,65 @@ mod tests {
         .unwrap();
         assert!(restore(&host, &args_all()).await.is_err());
     }
+    #[tokio::test]
+    async fn view_tool_contract_retired_child_at_fold_tail() {
+        use crate::session::tool_execution::ToolExecutionKey;
+        for cut in [None, Some(4), Some(3)] {
+            let store = test_store();
+            let key = "agent:main:peer:legacy-tail";
+            let id = session(key);
+            let result = tool_result_ev("child", serde_json::json!("private result"));
+            let SessionEvent::ToolResult { turn_id, .. } = &result else {
+                unreachable!()
+            };
+            let identity = |call: &str| ToolExecutionKey {
+                turn_id: *turn_id,
+                call_id: call.into(),
+            };
+            let mut rows = vec![
+                user_ev("public"),
+                SessionEvent::tool_call_requested(
+                    *turn_id,
+                    "child".into(),
+                    "search".into(),
+                    serde_json::json!({"query":"private request"}),
+                    None,
+                ),
+                SessionEvent::ToolExecutionTracked {
+                    key: identity("child"),
+                    parent: Some(identity("parent")),
+                    operation_owner_user_id: None,
+                    at: 1,
+                },
+            ];
+            if cut.is_some() {
+                rows.push(result);
+            }
+            let end = rows.len() as u64;
+            compacted_session(&store, key, rows, end, true).await;
+            if let Some(seq) = cut {
+                store.retire_from(&id, seq).await.unwrap();
+            }
+            let raw = crate::session::raw_view::load(store.as_ref(), &id)
+                .await
+                .unwrap();
+            let evidence =
+                crate::session::store::projection_events(store.as_ref(), &id, &raw.revision).await;
+            if cut == Some(3) {
+                assert!(evidence.is_err());
+                continue;
+            }
+            assert!(evidence.unwrap().iter().any(|row| row.seq == 3
+                && matches!(
+                    row.event,
+                    SessionEvent::ToolExecutionTracked {
+                        parent: Some(_),
+                        ..
+                    }
+                )));
+        }
+    }
+
     #[tokio::test]
     async fn view_tool_contract_erased_legacy_branch_does_not_block_new_input() {
         for cut in [1, 2] {

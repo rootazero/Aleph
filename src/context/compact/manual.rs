@@ -1087,9 +1087,19 @@ mod tests {
         std::sync::Arc<SqliteEventStore>,
         SessionId,
     ) {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        seed_connection(turns, rusqlite::Connection::open_in_memory().unwrap()).await
+    }
+
+    async fn seed_connection(
+        turns: usize,
+        conn: rusqlite::Connection,
+    ) -> (
+        InProcessActorSessionService,
+        Arc<SqliteEventStore>,
+        SessionId,
+    ) {
         migrate_add_session_events(&conn).unwrap();
-        let store = std::sync::Arc::new(SqliteEventStore::new(conn));
+        let store = Arc::new(SqliteEventStore::new(conn));
         let service = InProcessActorSessionService::new(store.clone());
         let sid: SessionId = crate::routing::session_key::SessionKey::ephemeral("manual-compact");
         for i in 0..turns {
@@ -1266,22 +1276,11 @@ mod tests {
                         assert!(response.error.is_none(), "{:?}", response.error);
                         response.result.unwrap()["tokens_saved"].as_u64().unwrap()
                     } else {
-                        let args = if entry == "session_compact" {
-                            SessionCompactArgs::default()
-                        } else {
-                            let target =
-                                crate::tool_metadata::aliases::resolve_shorthand(entry).unwrap();
-                            assert_eq!(target, SessionCompactTool::NAME);
-                            serde_json::from_value(
-                                crate::gateway::execution_engine::build_tool_arguments(
-                                    target,
-                                    "",
-                                    &format!("/{entry}"),
-                                )
-                                .unwrap(),
-                            )
-                            .unwrap()
-                        };
+                        if entry != "session_compact" {
+                            return crate::gateway::execution_engine::run_compact_alias(entry, &id)
+                                .await;
+                        }
+                        let args = SessionCompactArgs::default();
                         crate::context::fabric::tool_admission::with_tool_admission(
                             Some(fabric.clone()),
                             id.to_key_string(),
@@ -1444,6 +1443,66 @@ mod tests {
         assert_eq!(service.raw_snapshot(&sid).await.unwrap().revision, current);
     }
     #[tokio::test]
+    async fn view_tool_contract_rechecks_delivery_and_branch() {
+        use crate::builtin_tools::{
+            decompress::BEFORE_DELIVERY, ContextStatusTool, SessionDecompressTool,
+        };
+        use crate::context::fabric::tool_admission::with_tool_admission;
+        use crate::tools::AlephTool;
+        use serde_json::json;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("events.sqlite");
+        let (service, store, id) =
+            seed_connection(12, rusqlite::Connection::open(&path).unwrap()).await;
+        let fabric = Arc::new(test_fabric(&store));
+        let key = id.to_key_string();
+        let caller = AuthenticatedCaller::from_host_boundary(key.clone()).unwrap();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        assert!(
+            compact_ranges(
+                &caller,
+                &service,
+                Some(&ready_compactor("private summary".into())),
+                Some(&fabric),
+                &id,
+                &tail_budget_opts(),
+                Some(&[(3, 5)]),
+                None,
+                &cancel
+            )
+            .await
+            .unwrap()
+            .compacted
+        );
+        with_tool_admission(Some(fabric.clone()), key.clone(), cancel.clone(), async {
+            let status = ContextStatusTool.call(serde_json::from_value(json!({})).unwrap()).await.unwrap();
+            let fold = status["folds"][0]["fold_id"].as_str().unwrap();
+            let args = || serde_json::from_value(json!({"fold_id": fold})).unwrap();
+            let tool = SessionDecompressTool::new();
+            assert!(tool.call(args()).await.is_ok());
+            let other = SessionId::main("copied-marker");
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            assert_eq!(conn.execute("INSERT INTO session_events(session_id,seq,event_type,payload_json,created_at) SELECT ?1,1,event_type,payload_json,created_at FROM session_events WHERE event_type='view_folds_v1'", [serde_json::to_string(&other).unwrap()]).unwrap(), 1);
+            drop(conn);
+            with_tool_admission(Some(fabric.clone()), other.to_key_string(), cancel.clone(), async {
+                let copied = ContextStatusTool.call(serde_json::from_value(json!({})).unwrap()).await.unwrap();
+                assert_eq!(copied["folds"], json!([]));
+                assert!(tool.call(args()).await.is_err());
+            }).await;
+            let ready = Arc::new(tokio::sync::Notify::new());
+            let resume = Arc::new(tokio::sync::Notify::new());
+            let read = BEFORE_DELIVERY.scope((ready.clone(), resume.clone()), tool.call(args()));
+            let revoke = async {
+                ready.notified().await;
+                store.set_context_mode(&caller, ContextMode::Off).await.unwrap();
+                resume.notify_one();
+            };
+            let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async { tokio::join!(read, revoke) }).await.unwrap();
+            assert!(result.is_err());
+        }).await;
+    }
+
+    #[tokio::test]
     async fn view_tool_contract_nested_expansion_is_read_only() {
         use crate::builtin_tools::{ContextStatusTool, SessionDecompressTool};
         use crate::tools::AlephTool;
@@ -1516,6 +1575,23 @@ mod tests {
                     .is_err());
                 assert!(SessionDecompressTool::new()
                     .call(serde_json::from_value(json!({"fold_id":parent})).unwrap())
+                    .await
+                    .is_err());
+            },
+        )
+        .await;
+        store.retire_from(&id, 3).await.unwrap();
+        crate::context::fabric::tool_admission::with_tool_admission(
+            Some(fabric.clone()),
+            key.clone(),
+            cancel.clone(),
+            async {
+                assert!(ContextStatusTool
+                    .call(serde_json::from_value(json!({"fold_id": parent})).unwrap())
+                    .await
+                    .is_err());
+                assert!(SessionDecompressTool::new()
+                    .call(serde_json::from_value(json!({"fold_id": parent})).unwrap())
                     .await
                     .is_err());
             },

@@ -63,7 +63,7 @@ mod btw_wire_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::assert_exact_chat_worker_origin;
+pub(crate) use tests::{assert_exact_chat_worker_origin, run_compact_alias};
 
 pub(crate) use agent_trace_emit_sink::AgentTraceEmitSink;
 pub use concurrency::{AgentSlotUsage, ConcurrencySnapshot};

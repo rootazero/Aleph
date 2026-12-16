@@ -807,9 +807,18 @@ fn include_retired_children(
         let Some(last) = raw.events[..end].last().filter(|r| r.seq >= fold.from_seq) else {
             continue;
         };
-        let span =
-            FoldRestoreSpan::new(fold.from_seq, last.seq).ok_or(SessionError::FoldChanged)?;
+        // The journal writes a tracking marker immediately after its request.
+        // It is absent from raw.events even when the request survives erasure.
+        let needs_successor =
+            matches!(last.event, SessionEvent::ToolCallRequested { .. }) && last.seq < fold.to_seq;
+        let through = last.seq + u64::from(needs_successor);
+        let mut expected = fold.from_seq;
+        let span = FoldRestoreSpan::new(fold.from_seq, through).ok_or(SessionError::FoldChanged)?;
         let status = snapshot.visit_verified_span(span, &mut |mut row| {
+            if row.seq != expected {
+                return std::ops::ControlFlow::Break(());
+            }
+            expected += 1;
             if let SessionEvent::ToolExecutionTracked {
                 parent: Some(_),
                 operation_owner_user_id,
@@ -823,7 +832,7 @@ fn include_retired_children(
             }
             std::ops::ControlFlow::Continue(())
         })?;
-        if !matches!(status, FoldSpanStatus::Readable) {
+        if expected <= through || !matches!(status, FoldSpanStatus::Readable) {
             return Err(SessionError::FoldChanged);
         }
     }
