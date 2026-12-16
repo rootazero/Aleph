@@ -83,10 +83,10 @@ Graph RAG/多跳图检索（记忆检索议题）；Neo4j 等图数据库（红�
 | 容错重启 | `src/tasks/coordination/retry.rs` 有界重试 + 指数退避 + jitter + recovery context 续做 | **SKIP（Aleph 更强）** |
 | Time-travel / fork（回到任意检查点重放、分叉） | 无（只有逐 step retry） | **SKIP（YAGNI）**：`workflow(action='run')` 重跑一次即可；fork 的消费者不存在 |
 | **Conditional edges / router** | 无（`depends_on` 静态 DAG，`topo_order` 硬拒环） | **DECIDE（人来定，勿自行开工）**：缺口属实，但**不是红线可清的**——spec §10 item 3 「LangGraph 式控制流图…把认知编进图结构 = fat harness，违 R10」是**通则**，并未把 `src/workflow/` 列为豁免地。今天可用的替代：`workflow_step_review{action:'skip'}` 手动剪枝（`Skipped` 已满足下游依赖） |
-| **运行时宽度扇出/扇入** | 协调任务的依赖集在插入时确定，不在执行中追加。 | 对照的是运行时增添分支。 | 不引入运行时重写依赖图；任务内并发由子代理承担。 |
+| 运行时扇出与扇入 | 协调任务在写入时确定依赖。任务内可并行委派子代理 | 当前模板不在执行时改写依赖图 |
 | **过期传播**（重跑上游使下游失效） | ~~无~~ → **已连线**：`workflow_step_review{retry}` 对已结算步骤返回 `now_stale`（`get_dependents` 的第一个消费者） | **DONE（2026-08-03，报告不代劳——是否重做归 LLM 判断，R7）** |
 | 声明式路径要求锚点 | ~~`require_grounding` 只有 `task_create` 能设~~ → **已连线**：`WorkflowStepDef.require_grounding` | **DONE（2026-08-03）** |
-| 子图嵌套（sub-workflow） | 无（`WorkflowStepKind` 只有 `Agent|Clarify`；运行时 `run` 另铸 run_id，status/cancel/settle 看不见子 run） | **DEFER**：正解是 `materialize` **编译期**展开（前缀化子 step id、重接边），不是运行时嵌套。等真有共享形状再做 |
+| 子图嵌套 | [步骤定义](../../src/workflow/def.rs)有 `Agent`、`Clarify` 和 `Collect` 三种。另行调用 `run` 会生成独立运行编号 | 暂无子工作流步骤。父运行的状态、取消和结算不追踪另一次调用。[汇总步骤的运行限制](WORKFLOW_TEMPLATES.md#步骤与运行限制) |
 
 ### 历史记录：参考项目对照（codex Multi-agent V2，2026-08-02）
 

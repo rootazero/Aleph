@@ -37,6 +37,16 @@ The parent Run owns foreground children. The root Session owns background childr
 
 `subagent.tree` retains its session visibility rules. Panel subscriptions use `run.subagent_tree`. Background results retain the `sub-bg-<request_id>` and sidecar read contracts. Cancellation, connection loss, and unconfirmed external effects feed settlement or recovery. Explicit `team_delegate` checks Subagents admission before creating a task. Teams still owns ordinary member fanout.
 
+## 角色与执行结果
+
+[角色注册表](../../src/agents/registry.rs)内置 `default`（通用）、`coder`（编程）、`explore`（探索）、`researcher`（调研）、`plan`（规划）、`verify`（验证）和 `loop-auditor`（独立测量）。`main` 是主代理。`team_delegate` 是团队委派工具。两者都不在内置子代理角色列表内。
+
+[加载器](../../src/agents/loader.rs)读取用户目录 `~/.aleph/data/agents/` 和项目目录 `.aleph/agents/`。[执行入口](../../src/agents/subagent_tool/loop_tool.rs)用 `resolve_spawnable` 解析当前项目可以委派的角色。检查模型可见的候选项时，另看[提示词构建](../../src/orchestrator/harness_bridge/prompt_build.rs)使用的目录。
+
+[每次委派](../../src/agents/subagent_spawner/mod.rs)拥有独立执行会话。父会话收到结果或摘要。接通记忆写入后，[委派记录](../../src/a2a/sub_agent.rs)按父代理和父会话记录任务与结果，子会话全文不会通过这条路径复制到父会话。
+
+同步批次到达时限时返回 `batch_partial`，保留已完成项并终止未完成项。后台批次返回 `request_ids`，可用 `wait` 等待首个结果。见[批次测试](../../src/agents/subagent_tool/tests.rs)。
+
 子代理 fork 与 `/btw` 用同一选择器从父会话复制提示词历史。选择器用带 parent 的 Tool 执行键识别内部子调用，在分组与预算计算前排除该调用的请求和结果。父调用及没有执行标记的旧日志仍参与投影。`/btw` 增量补种只保留在本次已完成区间内有会话回合记录或同一调用键请求的 Tool 回复，避免把已复制回合的迟到结果带入下一轮。
 
 Subagent forks and `/btw` select prompt history from the parent session with the same planner. It identifies internal tool executions by their parent-bearing execution keys and excludes their requests and replies before grouping and budgeting. Root calls and legacy records without execution markers still contribute to the projection. An incremental `/btw` seed keeps a tool reply only when the newly settled slice contains a conversation record for its turn or a request for its call key. This keeps late replies from already seeded turns out of later prompts.

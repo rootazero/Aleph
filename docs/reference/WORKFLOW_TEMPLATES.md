@@ -81,8 +81,19 @@ workflow(action='save', definition={...})     # author once
 workflow(action='run', name='...', team_id='...', input='...', args={...})
 ```
 
-Each step's `agent` resolves to a team member at dispatch time; the team is
-just the execution namespace.
+### 步骤与运行限制
+
+`workflow(action='run', …)` 要求 `team_id`。装配团队存储后，[工作流工具](../../src/builtin_tools/workflow_tool.rs)在创建任务前检查成员。调度器派发时再次查找名册，决定交给注册 Agent 还是外部执行器。只保存模板不会启动运行。
+
+| 步骤 | 模板要求 | 实际执行路径 |
+| --- | --- | --- |
+| `Agent` | 填写 `agent` 和 `prompt` | [调度器](../../src/teams/dispatcher/schedule/mod.rs)按团队成员执行 |
+| `Clarify` | 在 `prompt` 中填写问题，可省略执行者 | 跳过成员预检，调度器投递问题并等待回答 |
+| `Collect` | `agent` 和 `prompt` 留空，`collect_from` 指定来源 | [编译器](../../src/workflow/compile.rs)写入 `__collect__` 和汇总参数。当前成员预检仅跳过 `Clarify`，会用空标识查找成员。调度器也没有处理 `__collect__` 的汇总分支 |
+
+**当前限制**　普通团队工作流需要汇总时，可用显式依赖上游任务的 `Agent` 步骤。`Collect` 目前只在[定义校验](../../src/workflow/def.rs)、导入导出和任务生成等环节有支持。`collect_from` 单独不会生成 `blocked_by` 依赖。[有序工作流](../../src/looping/workflow.rs)新建流程时执行 `validate_ordered()`，明确拒绝 `Collect`。
+
+**模板往返**　[导出器](../../src/workflow/interop/export.rs)在脚本头部嵌入完整清单。[导入器](../../src/workflow/interop/import/mod.rs)优先读取清单。仅修改脚本正文不会覆盖嵌入的清单。无清单时仅识别受支持的语法，应检查 `dropped` 和重建后的依赖。某个步骤只依赖上一层的部分任务时，只靠正文可能引入额外依赖。
 
 ### Run args — `{{name}}` placeholders (2026-09-03)
 
@@ -194,23 +205,8 @@ Tokio semaphore (`max_concurrent`, default 4) — true parallel fan-out that the
 single-agent OpenHands design cannot express. Rust's type-safe schema rejects
 malformed templates before they ever reach disk.
 
-## Deliberately deferred (not dead-coded now)
+## 团队任务审核与界面入口
 
-These are pure I/O wiring with no logic; left for follow-up PRs so this change
-stays a tight, fully-wired vertical slice:
+`review: true` 让成功的 Agent 步骤进入 `WaitingReview`，等待审核结论。通过 `workflow_step_review` 或 [Panel 团队工作台](../../interfaces/panel/modules/Teams.tsx)审核。下游依赖继续等待。`Clarify` 和 `Collect` 在模板校验时拒绝该标记。
 
-- **Gateway RPC family** `workflow.{save,list,describe,delete,run}` (R4/R6
-  panel + CLI surface). The tool already gives the LLM full control; the RPC
-  family is for direct UI access. Mirror `gateway/handlers/teams.rs`.
-- **Panel UI** for browsing/editing templates and watching a run's canvas.
-- ~~**`lead_review_required` per-step gate**~~ — **wired** (2026-06). A step
-  declared with `review: true` stamps `lead_review_required` into its task
-  metadata at materialisation; the dispatcher parks a successful run in
-  `WaitingReview` instead of `Completed`, the `TeamNotifier` alerts the
-  leader, and `workflow_step_review` (approve/reject/retry/skip) resolves the
-  gate. Downstream steps stay blocked until the verdict. Clarify steps reject
-  the flag at `validate()` time (no agent run to review).
-- **Immediate dispatcher signal on a team that does not exist yet**: `run`
-  requires the caller to `team_create` first; auto-provisioning a throwaway
-  team from the template's distinct agents is a possible convenience but adds
-  coupling — deferred until there's a real consumer.
+当前需要先有团队。直接面向模板的 `workflow.{save,list,describe,delete,run}` RPC 和模板编辑器尚未提供。已有的 [Gateway 团队接口](../../src/gateway/handlers/teams/mod.rs)提供任务查看和审核。[群聊输入框](../../interfaces/panel/modules/chat/TeamConversation.tsx)处理外观命令后，将其余文本作为群聊消息发送。

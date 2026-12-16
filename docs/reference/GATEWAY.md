@@ -1622,6 +1622,12 @@ Panel 首次进入看板、计划或回放时可从 `teams.list` 返回的目录
 
 `teams.chat.thread` 返回已授权团队的任务和持久化交付物。Chat 右栏和独立工作区共用这个只读方法。 / `teams.chat.thread` returns tasks and committed deliverables for an authorized team. The Chat right pane and the standalone workspace share this read method.
 
+#### 团队群聊收发与回放
+
+- [发送与取消](../../src/gateway/handlers/teams/canvas.rs)按 `team_id` 保存发言。多位真人已经发言时，没有提及成员或全体的普通消息只记录并广播给人类参与者，返回 `observed: true` 和 `run_id: null`。触发成员回复时，`teams.chat.send` 返回本轮广播的 `run_id`。`teams.chat.cancel` 用它停止这轮回复。任务暂停和步骤审核使用各自的任务接口。
+- [聊天记录](../../src/gateway/handlers/teams/tasks.rs)经 `teams.chat.history` 返回最近至多 200 条可见发言，保留普通消息和无指定收件人的记录，按时间从早到晚排列。`teams.chat.thread` 提供任务和交付物，两个读取接口用途不同。
+- [V1 事件投递](../../src/gateway/server/connection/mod.rs)允许团队的消息、系统通知、广播状态和指定任务事件，过滤 `activity`。[群聊窗口](../../interfaces/panel/modules/chat/TeamConversation.tsx)收到 `message`、`system` 或广播结束事件时重新读取历史。仅发布实时事件无法保证窗口显示或回放该内容。
+
 [V1 admission](../../src/gateway/server/connection/mod.rs) · [Team creation Capability adapter](../../src/gateway/handlers/tools_invoke.rs) · [Team thread](../../src/gateway/handlers/teams/tasks.rs) · [Task observation](../../src/gateway/handlers/observation.rs)
 
 `teams.task.pause`、`teams.task.resume` 和 `team_task_control` 使用协调任务库中的同一状态转换。Core 先校验任务可达性，再基于当前存储状态提交。任务调度领取也验证当前状态。暂停已暂停任务返回成功。恢复旧评审挂起任务时沿用持久标记回到 `waiting_review`，普通恢复返回 `pending`。看板继续派生依赖阻塞状态。 / `teams.task.pause`, `teams.task.resume`, and `team_task_control` share the coordination store's transition. Core checks task reachability, then commits against the current task. Dispatcher claim also checks current state. Repeating pause succeeds. A legacy review marker restores `waiting_review`. Ordinary resume returns `pending`, and the board still derives blocked states from dependencies. [Core transition](../../src/tasks/coordination/store/crud.rs)
