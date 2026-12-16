@@ -1,0 +1,1072 @@
+diff --git a/src/capability/ownership.rs b/src/capability/ownership.rs
+--- a/src/capability/ownership.rs
++++ b/src/capability/ownership.rs
+@@ -496,7 +496,8 @@
+         lifetime: LifetimeScope,
+         visibility: VisibilityScope,
+     ) -> Result<(), RegisterError> {
+-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++let r6_a=crate::r6::now();        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++crate::r6::wait("tree",r6_a);
+         Self::guard(&inner, &capability, lifetime)?;
+         let key = Self::key(&capability, &visibility);
+         if let Some(binding) = inner.bindings.get(&key) {
+@@ -555,7 +556,8 @@
+         &self,
+         capabilities: impl IntoIterator<Item = CapabilityId>,
+     ) -> Result<Vec<RegistrationToken>, RuntimeGroupBindingError> {
+-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++let r6_a=crate::r6::now();        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++crate::r6::wait("tree",r6_a);
+         let mut pending = Vec::new();
+         let mut seen = HashSet::new();
+         for capability in capabilities {
+@@ -623,7 +625,8 @@
+         >,
+     ) -> Result<Vec<RegistrationToken>, RegisterError> {
+         let registrations: Vec<_> = registrations.into_iter().collect();
+-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++let r6_a=crate::r6::now();        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++crate::r6::wait("tree",r6_a);
+         let mut pending = Vec::new();
+         let mut seen = std::collections::HashSet::new();
+         for (capability, owner, lifetime, visibility) in &registrations {
+@@ -743,8 +746,10 @@
+         if let Some(before_lock) = BEFORE_SOURCE_LOCK.take() {
+             before_lock();
+         }
+-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+-        for token in required {
++        crate::r6::mark("tree_request");
++let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++        crate::r6::mark("tree_acquired");
++for token in required {
+             if Self::source_binding(&inner, token).is_none() {
+                 return Err(SourceBindingError::Conflict(token.capability.clone()));
+             }
+@@ -782,7 +787,8 @@
+                 .binding_nonce
+                 .checked_add(pending.len() as u64)
+                 .ok_or(SourceBindingError::Exhausted)?;
+-            inner.generation_nonce = generation;
++            crate::r6::mark("tree_checked");crate::r6::add("gen",1);
++inner.generation_nonce = generation;
+         }
+         for key in retiring {
+             inner.bindings.remove(&key);
+@@ -792,6 +798,7 @@
+         for (key, (owner, lifetime)) in pending {
+             let binding_nonce = inner.binding_nonce;
+             inner.binding_nonce += 1;
++crate::r6::add("tokens",1);
+             tokens.push(RegistrationToken {
+                 tree: inner.identity.clone(),
+                 capability: key.capability.clone(),
+@@ -812,7 +819,9 @@
+                 },
+             );
+         }
+-        commit(&tokens);
++        crate::r6::mark("bound");
++commit(&tokens);
++crate::r6::mark("tree_done");
+         Ok((tokens, withdrew))
+     }
+
+@@ -825,6 +834,7 @@
+             .changes
+             .clone();
+         let _ = changes.send(OwnershipChange::SourceBindingsChanged);
++crate::r6::add("notify",1);
+     }
+
+     /// Read the live generation of an exact source binding, provided its
+@@ -834,7 +844,8 @@
+         token: &RegistrationToken,
+         lifecycle: &RegistrationToken,
+     ) -> Option<OwnerGeneration> {
+-        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++let r6_a=crate::r6::now();        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++crate::r6::wait("tree",r6_a);
+         Self::source_binding(&inner, lifecycle)?;
+         Self::source_binding(&inner, token).map(|binding| binding.generation)
+     }
+@@ -844,8 +855,9 @@
+         &self,
+         token: &RegistrationToken,
+     ) -> Option<OwnerGeneration> {
+-        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+-        Self::source_binding(&inner, token).map(|binding| binding.generation)
++        let r6_before=crate::r6::now();
++let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++        let dt=crate::r6::now()-r6_before;let result=Self::source_binding(&inner, token).map(|binding| binding.generation);drop(inner);crate::r6::add("tree_read_ns",dt);crate::r6::add("tree_reads",1);result
+     }
+
+     /// Commit admission against the exact registration under the tree lock.
+@@ -856,14 +868,16 @@
+         generation: OwnerGeneration,
+         commit: impl FnOnce() -> R,
+     ) -> Option<R> {
+-        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++let r6_a=crate::r6::now();        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++crate::r6::wait("tree",r6_a);
+         let binding = Self::source_binding(&inner, token)?;
+         (binding.generation == generation).then(commit)
+     }
+
+     /// Revoke a source-owned registration without revoking a replacement binding.
+     pub(crate) fn revoke_registration(&self, token: &RegistrationToken) -> BoundRevoke {
+-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++let r6_a=crate::r6::now();        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++crate::r6::wait("tree",r6_a);
+         if inner.revoked.contains(&token.capability) {
+             return BoundRevoke::AlreadyRevoked;
+         }
+@@ -899,7 +913,8 @@
+     /// Remove one binding only when the exact registration incarnation remains
+     /// unclaimed and unrotated. Claims, replacement, and rotation all fail safe.
+     pub(crate) fn rollback_if_matches(&self, token: &RegistrationToken) -> bool {
+-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++let r6_a=crate::r6::now();        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++crate::r6::wait("tree",r6_a);
+         let key = Self::key(&token.capability, &token.visibility);
+         let matches = Self::matching_binding(&inner, &key, token).is_some_and(|binding| {
+             binding.owner == token.owner
+@@ -914,7 +929,8 @@
+     }
+
+     pub fn resolve(&self, capability: &CapabilityId, visibility: &VisibilityScope) -> Option<()> {
+-        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++let r6_a=crate::r6::now();        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++crate::r6::wait("tree",r6_a);
+         let key = Self::key(capability, visibility);
+         inner.bindings.get(&key).map(|_| ())
+     }
+@@ -935,7 +951,8 @@
+         capability: &CapabilityId,
+         visibility: &VisibilityScope,
+     ) -> Option<OwnerGeneration> {
+-        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++let r6_a=crate::r6::now();        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++crate::r6::wait("tree",r6_a);
+         let key = Self::key(capability, visibility);
+         inner.bindings.get(&key).map(|binding| binding.generation)
+     }
+@@ -960,7 +977,8 @@
+         capability: &CapabilityId,
+         visibility: &VisibilityScope,
+     ) -> Option<OwnerRef> {
+-        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++let r6_a=crate::r6::now();        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++crate::r6::wait("tree",r6_a);
+         let key = Self::key(capability, visibility);
+         inner
+             .bindings
+@@ -989,7 +1007,8 @@
+         lifetime: &LifetimeScope,
+         commit: impl FnOnce() -> R,
+     ) -> Result<R, BindingValidationError> {
+-        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++let r6_a=crate::r6::now();        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++crate::r6::wait("tree",r6_a);
+         Self::validate_binding(&inner, capability, visibility, expected, owner, *lifetime)?;
+         Ok(commit())
+     }
+@@ -1004,7 +1023,8 @@
+         if captures.is_empty() {
+             return Err(BindingValidationError::MissingBinding);
+         }
+-        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++let r6_a=crate::r6::now();        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++crate::r6::wait("tree",r6_a);
+         for capture in captures {
+             Self::validate_binding(
+                 &inner,
+@@ -1071,7 +1091,8 @@
+     /// Invalidate only one capability's bindings across all visibility scopes.
+     /// Revoked ids and disposed lifetimes remain terminal.
+     pub fn rotate_capability(&self, id: &CapabilityId) -> Result<(), OwnershipError> {
+-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++let r6_a=crate::r6::now();        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++crate::r6::wait("tree",r6_a);
+         let next = inner
+             .generation_nonce
+             .checked_add(1)
+@@ -1105,7 +1126,8 @@
+         capabilities: impl IntoIterator<Item = CapabilityId>,
+         visibility: &VisibilityScope,
+     ) -> HashMap<CapabilityId, OwnerGeneration> {
+-        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++let r6_a=crate::r6::now();        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++crate::r6::wait("tree",r6_a);
+         capabilities
+             .into_iter()
+             .filter_map(|capability| {
+@@ -1125,7 +1147,8 @@
+         owner: OwnerRef,
+         request_id: String,
+     ) -> Option<EffectClaim> {
+-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++let r6_a=crate::r6::now();        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++crate::r6::wait("tree",r6_a);
+         if inner.revoked.contains(capability) {
+             return None;
+         }
+@@ -1156,7 +1179,8 @@
+         capability: &CapabilityId,
+         visibility: &VisibilityScope,
+     ) -> ClaimState {
+-        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++let r6_a=crate::r6::now();        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++crate::r6::wait("tree",r6_a);
+         let Some(binding) = inner.bindings.get(&Self::key(capability, visibility)) else {
+             return ClaimState::Unknown;
+         };
+@@ -1176,17 +1200,20 @@
+     }
+
+     pub fn is_revoked(&self, capability: &CapabilityId) -> bool {
+-        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++let r6_a=crate::r6::now();        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++crate::r6::wait("tree",r6_a);
+         inner.revoked.contains(capability)
+     }
+
+     pub fn is_disposed(&self, scope: LifetimeScope) -> bool {
+-        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++let r6_a=crate::r6::now();        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++crate::r6::wait("tree",r6_a);
+         Self::lifetime_disposed(&inner, scope)
+     }
+
+     pub fn bump(&self, scope: LifetimeScope) -> Result<OwnerGeneration, OwnershipError> {
+-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++let r6_a=crate::r6::now();        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++crate::r6::wait("tree",r6_a);
+         let next_nonce = inner
+             .generation_nonce
+             .checked_add(1)
+@@ -1214,7 +1241,8 @@
+     /// tombstone was created. Use [`revoke_bound`](Self::revoke_bound) when an
+     /// unbound id must remain registerable.
+     pub fn revoke(&self, capability: &CapabilityId) -> bool {
+-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++let r6_a=crate::r6::now();        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++crate::r6::wait("tree",r6_a);
+         Self::revoke_locked(&mut inner, capability)
+     }
+
+@@ -1238,7 +1266,8 @@
+         &self,
+         capability: &CapabilityId,
+     ) -> (BoundRevoke, Vec<CapturedBinding>) {
+-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++let r6_a=crate::r6::now();        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++crate::r6::wait("tree",r6_a);
+         if inner.revoked.contains(capability) {
+             return (BoundRevoke::AlreadyRevoked, Vec::new());
+         }
+@@ -1294,7 +1323,8 @@
+     /// Return precisely the facts removed by this dispose, including replacements
+     /// that won before its lock. Empty Runtime dispose still creates a tombstone.
+     pub(crate) fn dispose_with_receipt(&self, scope: LifetimeScope) -> Vec<CapturedBinding> {
+-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++let r6_a=crate::r6::now();        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++crate::r6::wait("tree",r6_a);
+         let mut removed = Vec::new();
+         inner.bindings.retain(|key, binding| {
+             if rank(binding.lifetime) > rank(scope) {
+diff --git a/src/capability/provider_registry.rs b/src/capability/provider_registry.rs
+--- a/src/capability/provider_registry.rs
++++ b/src/capability/provider_registry.rs
+@@ -249,7 +249,8 @@
+         delta: OwnedDelta<'_>,
+         publish: impl FnOnce(&[RegistrationToken]),
+     ) -> Result<Vec<RegistrationToken>, String> {
+-        let OwnedDelta {
++        crate::r6::mark("delta");
++let OwnedDelta {
+             retained,
+             retiring,
+             installing,
+@@ -282,8 +283,10 @@
+         // Late cleanup is idempotent. A mixed publication must prove ownership
+         // of every input, including entries it intends to replace or remove.
+         let cleanup = retained.is_empty() && pending.is_empty();
+-        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+-        let current = |token: &RegistrationToken| {
++        crate::r6::mark("request");
++let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
++        crate::r6::mark("acquired");crate::r6::wake();crate::r6::add("prev",state.revision);crate::r6::add("retained",retained.len() as u64);
++let current = |token: &RegistrationToken| {
+             state
+                 .entries
+                 .get(&ProviderKey::global(token.capability()))
+@@ -339,7 +342,8 @@
+         if next.is_none() && !pending.is_empty() {
+             return Err("Resource revision exhausted".into());
+         }
+-        let (bindings, withdrew) = tree
++        crate::r6::mark("checked");
++let (bindings, withdrew) = tree
+             .replace_source_bindings_checked(
+                 previous.values().copied(),
+                 SourcePrerequisites::Retained(retained, &expiries),
+@@ -349,6 +353,7 @@
+                         // At the revision ceiling only the authority withdrawal can commit.
+                         let Some(revision) = next else { return };
+                         state.revision = revision;
++crate::r6::add("commits",1);crate::r6::mark("commit");crate::r6::add("remove",previous.len() as u64);
+                         for id in previous.keys() {
+                             if !ids.contains(*id) {
+                                 state.entries.remove(&ProviderKey::global(id));
+@@ -366,19 +371,25 @@
+                             state
+                                 .entries
+                                 .insert(ProviderKey::global(token.capability()), entry);
++crate::r6::add("install",1);
+                         }
+                     } else if !retiring.is_empty() {
+                         return;
+                     }
+-                    publish(bindings);
++                    crate::r6::mark("callback");
++publish(bindings);
++crate::r6::mark("published");
+                 },
+             )
+             .map_err(|error| error.to_string())?;
+-        drop(state);
++        crate::r6::add("rev",state.revision);crate::r6::mark("release");
++drop(state);
++crate::r6::mark("released");
+         if changed && (next.is_some() || withdrew) {
+             tree.notify_source_bindings_changed();
+         }
+-        Ok(bindings)
++        crate::r6::mark("notified");
++Ok(bindings)
+     }
+
+     pub(crate) fn entry(&self, id: &CapabilityId) -> Option<ProviderEntry> {
+@@ -390,7 +401,7 @@
+         id: &CapabilityId,
+         read: impl FnOnce(Option<&ProviderEntry>) -> T,
+     ) -> T {
+-        let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
++        let r6_a=crate::r6::now();let state = self.state.read().unwrap_or_else(PoisonError::into_inner);crate::r6::wait("entry",r6_a);
+         read(state.entries.get(&ProviderKey::global(id)))
+     }
+
+@@ -399,7 +410,7 @@
+         id: &CapabilityId,
+         visibility: &VisibilityScope,
+     ) -> Result<ProviderEntry, ResolveError> {
+-        let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
++        let r6_a=crate::r6::now();let state = self.state.read().unwrap_or_else(PoisonError::into_inner);crate::r6::wait("entry",r6_a);
+         let key = if *id == skill_catalog_id() && *visibility == VisibilityScope::default() {
+             ProviderKey::global(id)
+         } else {
+@@ -420,14 +431,12 @@
+
+     /// Observe one provider catalogue cut while checking its owned bindings.
+     pub(crate) fn map_entries<T>(&self, map: impl FnMut(&ProviderEntry) -> Option<T>) -> Vec<T> {
+-        self.state
+-            .read()
+-            .unwrap_or_else(PoisonError::into_inner)
+-            .entries
++        crate::r6::mark("request");let state=self.state.read().unwrap_or_else(PoisonError::into_inner);crate::r6::mark("acquired");crate::r6::add("rev",state.revision);let rows=state.entries
+             .values()
+             .filter(|entry| entry.skill_binding.is_none())
+             .filter_map(map)
+             .collect()
++;drop(state);crate::r6::mark("mapped");rows
+     }
+
+     pub(crate) fn map_skill_entries<T>(
+diff --git a/src/capability/zahir_facade.rs b/src/capability/zahir_facade.rs
+--- a/src/capability/zahir_facade.rs
++++ b/src/capability/zahir_facade.rs
+@@ -2044,13 +2044,15 @@
+                 status: None,
+             })
+         });
+-        rows.sort_unstable_by(|a, b| {
++        crate::r6::mark("sort");
++rows.sort_unstable_by(|a, b| {
+             a.contract
+                 .order
+                 .cmp(&b.contract.order)
+                 .then_with(|| a.descriptor.id.name.cmp(&b.descriptor.id.name))
+                 .then_with(|| a.descriptor.id.namespace.cmp(&b.descriptor.id.namespace))
+-        });
++        });crate::r6::mark("sorted");
++
+         rows
+     }
+
+@@ -3942,3 +3944,5 @@
+         assert_eq!(snap.owner_generations, cloned.owner_generations);
+     }
+ }
++
++#[cfg(test)] impl ZahirFacade { pub(crate) fn r6_tree(&self)->&OwnershipTree{&self.tree} }
+diff --git a/src/gateway/handlers/capabilities/resource_probe/discovery/round6.rs b/src/gateway/handlers/capabilities/resource_probe/discovery/round6.rs
+new file mode 100644
+--- /dev/null
++++ b/src/gateway/handlers/capabilities/resource_probe/discovery/round6.rs
+@@ -0,0 +1,324 @@
++use super::*;
++use crate::capability::facade::{Reference, Zahir};
++use crate::gateway::security::{SecurityStore, SharedTokenManager};
++use crate::search::{SearchHandle, SEARCH_PROVIDER_NAMESPACE as NS};
++use crate::Config;
++use sha2::{Digest, Sha256};
++use std::sync::Barrier;
++
++
++fn name(i: usize) -> String { format!("test-{i:04}") }
++fn reference(i:usize)->Reference { Reference{id:CapabilityId{namespace:NS.into(),name:name(i)},visibility:Default::default()} }
++fn config(size:usize) -> Config {
++    let mut cfg=Config::default();
++    cfg.ssrf.allow_private_network=false;
++    let search=cfg.search.get_or_insert_default();
++    search.enabled=true;
++    search.default_provider=name(0);
++    search.web_fetch_fallback=false;
++    search.backends.clear();
++    for i in 0..size {
++        search.backends.insert(name(i),serde_json::from_value(json!({"provider_type":"searxng","base_url":"https://search.invalid","min_request_interval_ms":10})).unwrap());
++    }
++    cfg
++}
++fn handle(cfg:&Config,host:&ProjectionHost,root:&std::path::Path)->SearchHandle{
++    let vault=Arc::new(SharedTokenManager::new(Arc::new(SecurityStore::in_memory().unwrap()),root.join("fixture.vault")));
++    vault.generate_token().unwrap();
++    SearchHandle::from_config(cfg,vault,host.facade()).unwrap()
++}
++async fn read_batch(host:&ProjectionHost,n:usize,reader:usize,i:usize)->Value {
++    let scope=Scope{namespace:Some(NS.into()),..Default::default()};
++    crate::r6::reset();
++    crate::r6::begin();let start=crate::r6::now();
++    let response=describe_mounted(None,scope,host).await;
++    let mapped=crate::r6::now();
++    let bytes=serde_json::to_vec(&response).unwrap().len();
++    let end=crate::r6::now();
++    let trace=crate::r6::take();
++    let mut data=response.result.unwrap();
++    let cursor=data["cursor"].as_u64().unwrap();
++    let rows=data["capabilities"].as_array_mut().unwrap();
++    assert_eq!(rows.len(),n);
++    let mut versions=Vec::with_capacity(n);
++    for (j,row) in rows.iter_mut().enumerate(){
++        let d=&mut row["descriptor"];
++        assert_eq!(d["id"],format!("{NS}/{}",name(j)));
++        assert!(d["schema"]["fingerprint"].is_string() && !d["provider_status"].is_null());
++        versions.push(d["revision"].take().as_u64().unwrap());
++    }
++    let digest=hex::encode(Sha256::digest(serde_json::to_vec(rows).unwrap()));
++    json!({"pid":std::process::id(),"reader":reader,"seq":i,"start":start,"mapped":mapped,"end":end,"v":versions,"cursor":cursor,"rows":n,"bytes":bytes,"digest":digest,"trace":trace,"waits":crate::r6::finish(),"error":response.error.is_some(),"timeout":end-start>5_000_000_000})
++}
++fn update(handle:&SearchHandle,cfg:&Config,writer:usize)->Value{
++    crate::r6::reset();
++    let start=crate::r6::now();
++    let ok=handle.apply_config(cfg);
++    let end=crate::r6::now();
++    let trace=crate::r6::take();
++    assert!(ok);
++    json!({"writer":writer,"start":start,"end":end,"ok":ok,"trace":trace})
++}
++fn mutate(cfg:&mut Config,mode:&str,i:usize,writer:usize,n:usize){
++    let s=cfg.search.as_mut().unwrap();
++    match mode {
++        "noop"=>return,
++        "equiv"=>{for b in s.backends.values_mut(){b.verified=!b.verified;}return;},
++        "other"=>{cfg.gateway.network_enabled=Some(i%2==0);return;},
++        "route"=>{s.max_results=8+i%2;return;},
++        _=>{}
++    }
++    let idx=[0,n/2,n-1][i%3];
++    for (id,b) in &mut s.backends {
++        if mode!="single" || id==&name(idx) {b.min_request_interval_ms=Some((100+i*2+writer) as u64);}
++    }
++}
++pub(crate) async fn r6_patches(){
++    use crate::config::{backup::ConfigBackup,patcher::{ConfigPatcher,PatchRequest}};
++    let host=ProjectionHost::mount(Default::default(),Arc::new(OwnershipTree::new()));
++    let root=tempfile::tempdir().unwrap();
++    let cfg=config(1000);
++    let h=Arc::new(handle(&cfg,&host,root.path()));
++    assert!(crate::search::install_global_search_handle(h.clone()));
++    let path=root.path().join("config.toml");
++    cfg.save_to_file(&path).unwrap();
++    let arc=Arc::new(tokio::sync::RwLock::new(cfg));
++    let patcher=ConfigPatcher::new(arc.clone(),path.clone(),ConfigBackup::new(root.path().join("backup"),2));
++    let apply=|patch|patcher.apply(PatchRequest{path:"search".into(),patch,health_check:false,dry_run:false});
++    for mode in ["noop","route","single","all","bad"] {
++        let patch=match mode {
++            "noop"=>json!({"default_provider":name(0)}),
++            "route"=>json!({"max_results":17}),
++            "single"=>json!({"backends":{(name(1)):{"min_request_interval_ms":99}}}),
++            "all"=>json!({"backends":(0..1000).map(|i|(name(i),json!({"min_request_interval_ms":77}))).collect::<serde_json::Map<_,_>>()}),
++            _=>json!({"backends":{(name(3)):{"base_url":"invalid"},(name(4)):{"min_request_interval_ms":88}}}),
++        };
++        let before=std::fs::read(&path).unwrap();
++        let cut=read_batch(&host,1000,0,0).await;
++        crate::r6::reset();
++        let result=apply(patch).await;
++        let trace=crate::r6::take();
++        let after=read_batch(&host,1000,0,0).await;
++        println!("PATCH {}",json!({"mode":mode,"ok":result.is_ok(),"trace":trace,"changes":cut["v"].as_array().unwrap().iter().zip(after["v"].as_array().unwrap()).filter(|(a,b)|a!=b).count()}));
++        assert_eq!(result.is_err(),mode=="bad");
++        if mode=="bad" || mode=="noop" {assert_eq!(before,std::fs::read(&path).unwrap());assert_eq!(cut["v"],after["v"]);}
++    }
++    for (i,second) in [1,0,1].into_iter().enumerate(){
++        let patch=|j,v|json!({"backends":{(name(j)):{"min_request_interval_ms":v}}});
++        let a=100+2*i as u64;
++        let (x,y)=tokio::join!(apply(patch(0,a)),apply(patch(second,a+1)));
++        let records=arc.read().await;
++        let s=&records.search.as_ref().unwrap().backends;
++        let values=[s[&name(0)].min_request_interval_ms,s[&name(second)].min_request_interval_ms];
++        println!("PATCH_PAIR {}",json!({"i":i,"first":x.is_ok(),"second":y.is_ok(),"same":second==0,"values":values}));
++        if second!=0 && x.is_ok() && y.is_ok(){assert_eq!(values,[Some(a),Some(a+1)]);}
++        drop(records);
++        if x.is_err(){apply(patch(0,a)).await.unwrap();}
++        if y.is_err(){apply(patch(second,a+1)).await.unwrap();}
++    }
++    host.close_and_await().await;
++}
++
++pub(crate) async fn r6_phases(){
++    let host=ProjectionHost::mount(Default::default(),Arc::new(OwnershipTree::new()));
++    let root=tempfile::tempdir().unwrap();
++    let mut cfg=config(1000);
++    crate::r6::reset();
++    let h=Arc::new(handle(&cfg,&host,root.path()));
++    println!("PHASE startup {:?}",crate::r6::take());
++    assert!(crate::search::install_global_search_handle(h.clone()));
++    for mode in ["noop","equiv","route","single","all"]{
++        for i in 0..35 {
++            mutate(&mut cfg,mode,i,0,1000);
++            let raw=serde_json::to_vec(cfg.search.as_ref().unwrap()).unwrap();
++            let t=crate::r6::now();
++            cfg.search=Some(serde_json::from_slice(&raw).unwrap());
++            let parse=crate::r6::now()-t;
++            crate::r6::reset();
++            let t=crate::r6::now();
++            SearchHandle::preflight_patch(&cfg,None).unwrap();
++            let pre=crate::r6::now()-t;
++            let first=crate::r6::take();
++            let t=crate::r6::now();
++            assert!(h.apply_persisted(&cfg));
++            let apply=crate::r6::now()-t;
++            println!("PHASE {}",json!({"i":i,"mode":mode,"parse":parse,"pre":pre,"apply":apply,"first":first,"second":crate::r6::take()}));
++        }
++    }
++    for n in [1,100,1000] {
++        for keyed in [false,true] {
++            let mut input=config(n);
++            if keyed {for b in input.search.as_mut().unwrap().backends.values_mut(){b.api_key=Some("fixture-only".to_owned());}}
++            let tmp=ProjectionHost::mount(Default::default(),Arc::new(OwnershipTree::new()));
++            let local=handle(&input,&tmp,root.path());
++            let raw=serde_json::to_vec(input.search.as_ref().unwrap()).unwrap();
++            for i in 0..35 {
++                let t=crate::r6::now();
++                let parsed:crate::config::types::SearchConfigInternal=serde_json::from_slice(&raw).unwrap();
++                let parse=crate::r6::now()-t;
++                input.search=Some(parsed);
++                if keyed {for b in input.search.as_mut().unwrap().backends.values_mut(){b.api_key=Some("fixture-only".to_owned());}}
++                let update=update(&local,&input,0);
++                println!("INPUT {}",json!({"n":n,"keyed":keyed,"i":i,"parse":parse,"update":update}));
++            }
++            drop(local);
++            tmp.close_and_await().await;
++        }
++    }
++    for mode in ["private","remove","add","kind","key","bad","retry","disable","restore"]{
++        let before=h.snapshot();
++        let lease=host.facade().resolve(reference(0));
++        let s=cfg.search.as_mut().unwrap();
++        match mode {
++            "private"=>cfg.ssrf.allow_private_network=!cfg.ssrf.allow_private_network,
++            "remove"=>{s.backends.remove(&name(0));s.default_provider=name(1);},
++            "add"=>{s.backends.insert(name(0),s.backends[&name(1)].clone());},
++            "kind"=>{let b=s.backends.get_mut(&name(0)).unwrap();b.provider_type="tavily".into();b.api_key=Some("fictional-a".into());},
++            "key"=>s.backends.get_mut(&name(0)).unwrap().api_key=Some("fictional-b".into()),
++            "bad"=>s.backends.get_mut(&name(2)).unwrap().base_url=None,
++            "retry"=>s.backends.get_mut(&name(2)).unwrap().base_url=Some("https://retry.invalid".into()),
++            "disable"=>s.enabled=false,
++            _=>s.enabled=true,
++        }
++        crate::r6::reset();
++        let ok=h.apply_config(&cfg);
++        assert_eq!(ok,mode!="bad");
++        if !ok {assert!(Arc::ptr_eq(&before,&h.snapshot()));}
++        if let Ok(old)=lease {assert_eq!(host.facade().validate_lease(&old).is_ok(),matches!(mode,"bad"|"retry"));}
++        drop(before);
++        println!("EDGE {}",json!({"mode":mode,"ok":ok,"trace":crate::r6::take()}));
++    }
++    host.close_and_await().await;
++}
++
++pub(crate) async fn r6_matrix(){
++    let mounted=std::env::var("R6_MOUNT").unwrap()=="extra";
++    let runtime=tokio::runtime::Handle::current();
++    let reverse=std::env::var_os("R6_REVERSE").is_some();
++    let mut sizes=[1000];
++    if reverse {sizes.reverse();}
++    for n in sizes{
++        let extra=if mounted{Some(mounted::fixture().await)}else{None};
++        let host=extra.as_ref().map(|x|x.0.clone()).unwrap_or_else(||ProjectionHost::mount(Default::default(),Arc::new(OwnershipTree::new())));
++        let facade=host.facade();
++        let dir=tempfile::tempdir().unwrap();
++        let mut cfg=config(n);
++        let h=handle(&cfg,&host,dir.path());
++        let mut events=facade.r6_tree().subscribe_changes();
++        let mut modes=["noop","single","all"];
++        if reverse {modes.reverse();}
++        for mode in modes{
++            for i in 0..35 {
++                let before=read_batch(&host,n,9,i).await;
++                let old=h.snapshot();
++                for j in 0..n {old.r6_degrade(&name(j));}
++                let weak:Vec<_>=(0..n).map(|j|Arc::downgrade(old.get_provider(&name(j)).unwrap())).collect();
++                drop(old);
++                let leases:Vec<_>=(0..n).map(|j|facade.resolve(reference(j)).unwrap()).collect();
++                let nr=if mode=="one"{1}else{3};
++                let nw=if mode=="multi"{2}else{1};
++                let configs:Vec<_>=(0..nw).map(|k|{let mut c=cfg.clone();mutate(&mut c,mode,i,k,n);c}).collect();
++                let gate=Barrier::new(nr+nw);
++        let (tx,rx):(Vec<_>,Vec<_>)=(0..nr).map(|_|std::sync::mpsc::channel::<()>()).unzip();
++                let (mut reads,writes)=std::thread::scope(|scope|{
++                    let readers:Vec<_>=rx.into_iter().enumerate().map(|(r,rx)|scope.spawn({let host=&host;let runtime=&runtime;let gate=&gate;move||{gate.wait();rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();runtime.block_on(read_batch(host,n,r,i))}})).collect();
++                    let writers:Vec<_>=configs.iter().enumerate().map(|(k,c)|scope.spawn({let tx=tx.clone();let h=&h;let gate=&gate;move||{crate::r6::SEND.with(|v| v.replace(tx));gate.wait();update(h,c,k)}})).collect();
++                    (readers.into_iter().map(|r|r.join().unwrap()).collect::<Vec<_>>(),writers.into_iter().map(|w|w.join().unwrap()).collect::<Vec<_>>())
++                });
++                cfg=configs.into_iter().next().unwrap();
++                let after=read_batch(&host,n,10,i).await;
++                let current=h.snapshot();
++                let (mut changed,mut leaked,mut stale_accepted)=(0,0,0);
++                for (j,(weak,lease)) in weak.iter().zip(leases).enumerate(){
++                    let same=weak.ptr_eq(&Arc::downgrade(current.get_provider(&name(j)).unwrap()));
++                    assert_eq!(same,current.r6_degraded(&name(j)));
++                    changed+=usize::from(!same);
++                    leaked+=usize::from(!same && weak.upgrade().is_some());
++                    let valid=facade.validate_lease(&lease).is_ok();
++                    stale_accepted+=usize::from(!same && valid);
++                    assert_eq!(same,valid);
++                    if same {assert_eq!(lease,facade.resolve(reference(j)).unwrap());}
++                }
++                let mut sent=0;
++                loop {match events.try_recv(){Ok(crate::capability::ownership::OwnershipChange::SourceBindingsChanged)=>sent+=1,Ok(_)=>{},Err(tokio::sync::broadcast::error::TryRecvError::Empty)=>break,Err(e)=>panic!("{e}")}}
++                for r in &mut reads {r["overlap"]=json!(writes.iter().any(|w|r["start"].as_u64().unwrap()<w["end"].as_u64().unwrap() && w["start"].as_u64().unwrap()<r["end"].as_u64().unwrap()));}
++                println!("R6 {}",json!({"trigger":true,"schema":1,"reverse":reverse,"warm":i<5,"diag":writes[0]["trace"]["acquired"].is_number(),"pid":std::process::id(),"mount":mounted,"n":n,"mode":mode,"i":i,"reads":reads,"writes":writes,"before":before,"after":after,"events":sent,"changed":changed,"leaked":leaked,"stale_accepted":stale_accepted}));
++            }
++        }
++        drop(h);
++        if let Some((_,_,memory,_))=&extra{memory.stop().await.unwrap();}
++        host.close_and_await().await;
++    }
++}
++
++pub(crate) async fn r6_mixed() {
++    let dir=tempfile::tempdir().unwrap();
++    let runtime=tokio::runtime::Handle::current();
++    for mode in ["lease","same","disjoint","noop","full","remove","close"] {
++        for i in 0..35 {
++            let host=ProjectionHost::mount(Default::default(),Arc::new(OwnershipTree::new()));
++            let facade=host.facade();
++            let cfg=config(3);
++            let h=handle(&cfg,&host,dir.path());
++            let lease=facade.resolve(reference(0)).unwrap();
++            if mode=="lease" {
++                let other=ProjectionHost::mount(Default::default(),Arc::new(OwnershipTree::new()));
++                let other_h=handle(&cfg,&other,dir.path());
++                let foreign=other.facade().validate_lease(&lease).is_ok();
++                let mut change=cfg.clone();
++                mutate(&mut change,"all",0,0,3);
++                assert!(h.apply_config(&change));
++                assert!(facade.validate_lease(&lease).is_err());
++                let active=other.facade().resolve(reference(0)).unwrap();
++                drop(other_h);
++                assert!(other.facade().validate_lease(&active).is_err());
++                println!("LEASE {}",json!({"foreign":foreign,"i":i}));
++                other.close_and_await().await;
++            }else{
++                let mut a=cfg.clone();
++                let mut b=cfg.clone();
++                mutate(&mut a,"single",0,0,3);
++                match mode {
++                    "same"=>mutate(&mut b,"single",0,1,3),
++                    "disjoint"=>mutate(&mut b,"single",1,1,3),
++                    "full"=>mutate(&mut b,"all",0,1,3),
++                    "remove"=>{b.search.as_mut().unwrap().backends.remove(&name(2));},
++                    _=>{}
++                }
++                let snapshot=||{
++                    crate::r6::reset();
++                    let start=crate::r6::now();
++                    let rows=facade.describe_owned_resources(&Scope{namespace:Some(NS.into()),..Default::default()},crate::capability::owned_resource::ResourceAudience::Operator);
++                    let end=crate::r6::now();
++                    let versions=rows.into_iter().map(|r|(r.descriptor.id.name,r.descriptor.revision.0)).collect::<Vec<_>>();
++                    json!({"v":versions,"start":start,"end":end,"trace":crate::r6::take()})
++                };
++                let before=snapshot();
++                let gate=Barrier::new(5);
++                let run=|cfg:&Config|{
++                    gate.wait();
++                    crate::r6::reset();
++                    let start=crate::r6::now();
++                    let ok=h.apply_config(cfg);
++                    json!({"ok":ok,"start":start,"end":crate::r6::now(),"trace":crate::r6::take()})
++                };
++                let (x,y,reads)=std::thread::scope(|s|{
++                    let readers:Vec<_>=(0..3).map(|_|s.spawn(||{gate.wait();snapshot()})).collect();
++                    let x=s.spawn(||run(&a));
++                    let y=s.spawn(||if mode=="close" {
++                        gate.wait();
++                        let start=crate::r6::now();
++                        runtime.block_on(host.clone().close_and_await());
++                        json!({"start":start,"end":crate::r6::now()})
++                    } else {run(&b)});
++                    (x.join().unwrap(),y.join().unwrap(),readers.into_iter().map(|r|r.join().unwrap()).collect::<Vec<_>>())
++                });
++                let after=snapshot();
++                println!("MIX {}",json!({"i":i,"mode":mode,"before":before,"x":x,"y":y,"reads":reads,"after":after,"old_valid":facade.validate_lease(&lease).is_ok()}));
++            }
++            drop(h);
++            host.close_and_await().await;
++        }
++    }
++}
++
+diff --git a/src/gateway/handlers/capabilities/resource_probe/discovery.rs b/src/gateway/handlers/capabilities/resource_probe/discovery.rs
+--- a/src/gateway/handlers/capabilities/resource_probe/discovery.rs
++++ b/src/gateway/handlers/capabilities/resource_probe/discovery.rs
+@@ -360,3 +360,5 @@
+     }
+     host.close_and_await().await;
+ }
++
++pub(crate) mod round6;
+diff --git a/src/gateway/handlers/capabilities/resource_probe.rs b/src/gateway/handlers/capabilities/resource_probe.rs
+--- a/src/gateway/handlers/capabilities/resource_probe.rs
++++ b/src/gateway/handlers/capabilities/resource_probe.rs
+@@ -11,7 +11,7 @@
+ use crate::capability::owned_resource::{
+     OwnedDelta, OwnedResource, ResourceContract, ResourceOrder, ResourceSource,
+ };
+-mod discovery;
++pub(crate) mod discovery;
+ mod provider_delta;
+
+ fn static_resource(id: CapabilityId) -> OwnedResource {
+diff --git a/src/gateway/handlers/capabilities.rs b/src/gateway/handlers/capabilities.rs
+--- a/src/gateway/handlers/capabilities.rs
++++ b/src/gateway/handlers/capabilities.rs
+@@ -193,7 +193,7 @@
+ }
+
+ #[cfg(test)]
+-mod resource_probe;
++pub(crate) mod resource_probe;
+
+ #[cfg(test)]
+ mod discovery_tests {
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -278,3 +278,17 @@
+
+ // Event handler types (for backward compatibility)
+ pub use crate::event_handler::{ErrorType, McpServerError, McpStartupReport, ProcessingState};
++
++#[cfg(test)] pub(crate) mod r6;
++
++fn main() {
++ use crate::gateway::handlers::capabilities::resource_probe::discovery::round6;
++ tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap().block_on(async {
++ match std::env::args().nth(1).as_deref() {
++ Some("mixed")=>round6::r6_mixed().await,
++ Some("patches")=>round6::r6_patches().await,
++ Some("phases")=>round6::r6_phases().await,
++ _=>round6::r6_matrix().await,
++ }
++ });
++}
+diff --git a/src/r6.rs b/src/r6.rs
+new file mode 100644
+--- /dev/null
++++ b/src/r6.rs
+@@ -0,0 +1,27 @@
++use std::time::Instant;
++use std::sync::LazyLock;
++use std::collections::BTreeMap;
++use std::cell::RefCell;
++static ZERO:LazyLock<Instant>=LazyLock::new(Instant::now);
++pub fn now()->u64 {ZERO.elapsed().as_nanos() as u64}
++type Trace=BTreeMap<&'static str,u64>;
++thread_local!{static EVENTS:RefCell<Trace>=RefCell::new(Trace::new());}
++pub fn take()->Trace{ EVENTS.with(|t|t.take()) }
++pub fn reset(){drop(take());}
++pub fn add(key:&'static str,n:u64){EVENTS.with(|t|*t.borrow_mut().entry(key).or_default()+=n);}
++pub fn mark(key:&'static str){let t=now();EVENTS.with(|v|{v.borrow_mut().insert(key,t);});}
++
++thread_local!{pub static SEND:RefCell<Vec<std::sync::mpsc::Sender<()>>>=RefCell::new(Vec::new());}
++pub fn wake(){
++    mark("wake");
++    SEND.with(|v|{for tx in v.borrow().iter(){tx.send(()).unwrap();}});
++    mark("awake");
++}
++
++thread_local!{static WAITS:RefCell<Option<Vec<(&'static str,u64,u64)>>> = const {RefCell::new(None)};}
++pub fn begin(){WAITS.with(|v|v.replace(Some(Vec::with_capacity(12))));}
++pub fn wait(kind:&'static str,t:u64){
++    let b=now();
++    WAITS.with(|v|{if let Some(intervals)=v.borrow_mut().as_mut(){intervals.push((kind,t,b));}});
++}
++pub fn finish()->Vec<(&'static str,u64,u64)>{WAITS.with(|v|v.take().unwrap())}
+diff --git a/src/search/factory.rs b/src/search/factory.rs
+--- a/src/search/factory.rs
++++ b/src/search/factory.rs
+@@ -138,7 +138,7 @@
+             );
+             return Ok(None);
+         };
+-        factory.build(name, backend, allow_private_network)
++        crate::r6::add("calls",1);let t=crate::r6::now();let result=factory.build(name, backend, allow_private_network);crate::r6::add("factory_ns",crate::r6::now()-t);if matches!(result,Ok(Some(_))){crate::r6::add("built",1);}else{crate::r6::add("empty_or_error",1);} result
+     }
+
+     /// A saved backend may wait for a credential. Other factory skips must
+@@ -153,7 +153,8 @@
+         let waiting_for_key = backend.api_key.as_deref().is_none_or(str::is_empty)
+             && aleph_protocol::search::preset(&backend.provider_type)
+                 .is_some_and(|preset| preset.needs_api_key);
+-        if provider.is_none() && !waiting_for_key {
++        crate::r6::mark("last_factory");
++if provider.is_none() && !waiting_for_key {
+             return Err(crate::error::AlephError::invalid_config(
+                 "Search backend construction failed",
+             ));
+diff --git a/src/search/handle.rs b/src/search/handle.rs
+--- a/src/search/handle.rs
++++ b/src/search/handle.rs
+@@ -71,13 +71,16 @@
+         use hmac::{digest::KeyInit, Hmac, Mac};
+         static KEY: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(rand::random);
+         let mut config = config.clone();
++crate::r6::mark("inputs_clone");
+         let mut credentials = std::collections::HashMap::new();
+         for (name, b) in &mut config.backends {
+             b.verified = false;
+-            if let Some(secret) = b.api_key.take() {
++            crate::r6::add("input_rows",1);
++if let Some(secret) = b.api_key.take() {
+                 let mut mac =
+                     <Hmac<sha2::Sha256> as KeyInit>::new_from_slice(&*KEY).expect("fixed HMAC key");
+-                mac.update(secret.as_bytes());
++                crate::r6::add("hmacs",1);
++mac.update(secret.as_bytes());
+                 credentials.insert(name.clone(), mac.finalize().into_bytes().into());
+             }
+         }
+@@ -88,7 +91,8 @@
+         }
+     }
+     fn agrees(&self, old: &Self, name: &str) -> bool {
+-        self.config.backends.get(name).is_some_and(|b| {
++        crate::r6::add("agrees",1);
++self.config.backends.get(name).is_some_and(|b| {
+             old.config.backends.get(name) == Some(b)
+                 && self.credentials.get(name) == old.credentials.get(name)
+                 && (self.private == old.private
+@@ -171,7 +175,8 @@
+             return Ok(());
+         };
+         let previous = self.registry.load_full();
+-        let (mut retained, retiring): (Vec<_>, Vec<_>) =
++        crate::r6::mark("partition");
++let (mut retained, retiring): (Vec<_>, Vec<_>) =
+             state.tokens.iter().cloned().partition(|token| {
+                 let id = token.capability();
+                 match id.namespace.as_str() {
+@@ -187,23 +192,27 @@
+                         .is_some_and(|(a, b)| Arc::ptr_eq(a, b)),
+                 }
+             });
+-        registry.health.inherit(
++        crate::r6::mark("inherit");
++registry.health.inherit(
+             &previous.health,
+             retained
+                 .iter()
+                 .filter(|t| t.capability().namespace != TYPES)
+                 .map(|t| t.capability().name.clone()),
+         );
+-        let installing = registrations(&registry, &retained, types);
++        crate::r6::mark("register");
++let installing = registrations(&registry, &retained, types);
+         let providers: Vec<_> = installing
+             .iter()
+             .map(|item| item.registration().provider.clone())
+             .collect();
+-        let _commit = self
++        crate::r6::mark("gate");
++let _commit = self
+             .publication_gate
+             .lock()
+             .unwrap_or_else(PoisonError::into_inner);
+-        registry.publication = Some(SearchPublication::new(self.publication_gate.clone()));
++        crate::r6::mark("gate_acquired");
++registry.publication = Some(SearchPublication::new(self.publication_gate.clone()));
+         let mut pending = Some(registry);
+         let swap = |routes| {
+             if let Some(publication) = &previous.publication {
+@@ -302,8 +311,10 @@
+     }
+
+     fn reload(&self, cfg: &Config, startup: bool) -> Result<(), SearchApplyError> {
+-        let mut state = self.bindings.lock().unwrap_or_else(PoisonError::into_inner);
+-        let mut search = cfg.search.clone().filter(|s| s.enabled).unwrap_or_default();
++        crate::r6::mark("handle_request");
++let mut state = self.bindings.lock().unwrap_or_else(PoisonError::into_inner);
++        crate::r6::mark("handle_acquired");
++let mut search = cfg.search.clone().filter(|s| s.enabled).unwrap_or_default();
+         self.rebuild(
+             &mut state,
+             &mut search,
+@@ -388,7 +399,8 @@
+         private: bool,
+         startup: bool,
+     ) -> Result<(), SearchApplyError> {
+-        let old = self.registry.load_full();
++        crate::r6::mark("rebuild");
++let old = self.registry.load_full();
+         // Re-read the vault and current bindings after persistence. A preview
+         // cannot authorize publishing a credential that has since changed.
+         if let Some((registry, inputs)) = Self::prepare(
+@@ -401,6 +413,7 @@
+             self.publish(registry, state, startup)?;
+             state.inputs = Some(inputs);
+             state.needs_republish = false;
++crate::r6::mark("stored");
+         } else if let Some(facade) = &self.facade {
+             facade
+                 .replace_owned_resources(
+@@ -413,7 +426,8 @@
+                 )
+                 .map_err(SearchApplyError::Publication)?;
+         }
+-        Ok(())
++        drop(old);crate::r6::mark("cleaned");
++Ok(())
+     }
+
+     fn prepare(
+@@ -425,7 +439,8 @@
+     ) -> Result<Option<(SearchRegistry, Inputs)>, SearchApplyError> {
+         // Finish hydration for every name so failure handling can compare
+         // credentials independently of hash map iteration order.
+-        let mut failure = None;
++        crate::r6::mark("prepare");
++let mut failure = None;
+         for (name, backend) in &mut search.backends {
+             if name.trim().is_empty() {
+                 failure = Some(SearchApplyError::Publication(
+@@ -436,13 +451,15 @@
+             if backend.api_key.is_none() {
+                 let Some(vault) = vault else { continue };
+                 let key = crate::gateway::handlers::search_config::dto::vault_key(name);
+-                match vault.get_secret(&key) {
++                crate::r6::add("vault",1);
++match vault.get_secret(&key) {
+                     Ok(Some(secret)) => backend.api_key = Some(secret.expose().to_owned()),
+                     Ok(None) => {}
+                     Err(_) if startup => {
+                         tracing::warn!(backend=%name,"Search credential unavailable at startup")
+                     }
+                     Err(_) => {
++crate::r6::add("vault_failed",1);
+                         failure = Some(SearchApplyError::VaultRead {
+                             backend: name.clone(),
+                             message: "credential unavailable".into(),
+@@ -454,14 +471,19 @@
+         if let Some(error) = failure {
+             return Err(error);
+         }
+-        let inputs = Inputs::capture(search, private);
++        crate::r6::mark("capture");
++let inputs = Inputs::capture(search, private);
++crate::r6::mark("captured");
+         if previous.is_some_and(|(state, _)| {
+             !state.needs_republish && state.inputs.as_ref() == Some(&inputs)
+         }) {
+-            return Ok(None);
+-        }
+-        let fallback = previous.and_then(|(_, old)| old.web_fetch_fallback.clone());
++            crate::r6::mark("compared");
++return Ok(None);
++        }
++        crate::r6::mark("compared");
++let fallback = previous.and_then(|(_, old)| old.web_fetch_fallback.clone());
+         let factories = super::ProviderFactoryRegistry::with_defaults();
++crate::r6::mark("factories");crate::r6::add("registry",1);
+         let mut failed = false;
+         let registry = SearchRegistry::build_with(Some(search), fallback, |name, b| {
+             if let Some((state, old)) = previous {
+@@ -471,19 +493,22 @@
+                     .is_some_and(|prior| inputs.agrees(prior, name))
+                 {
+                     if let Some(provider) = old.get_provider(name) {
+-                        return Some(provider.clone());
++                        crate::r6::add("reuse",1);
++return Some(provider.clone());
+                     }
+                 }
+             }
+             match factories.build_for_reload(name, b, private) {
+                 Ok(provider) => provider,
+                 Err(_) => {
+-                    failed = true;
++                    crate::r6::add("failed",1);
++failed = true;
+                     None
+                 }
+             }
+         });
+-        if failed && !startup {
++        crate::r6::mark("prepared");
++if failed && !startup {
+             return Err(SearchApplyError::Publication(
+                 "Search backend construction failed".into(),
+             ));
+diff --git a/src/search/providers/searxng.rs b/src/search/providers/searxng.rs
+--- a/src/search/providers/searxng.rs
++++ b/src/search/providers/searxng.rs
+@@ -511,3 +511,5 @@
+         assert!(parsed.unresponsive_engines.is_empty());
+     }
+ }
++
++impl Drop for SearxngProvider {fn drop(&mut self){crate::r6::add("drops",1);}}
+diff --git a/src/search/providers/tavily.rs b/src/search/providers/tavily.rs
+--- a/src/search/providers/tavily.rs
++++ b/src/search/providers/tavily.rs
+@@ -259,3 +259,5 @@
+         assert_eq!(results[0].provider.as_ref().unwrap(), "tavily");
+     }
+ }
++
++impl Drop for TavilyProvider {fn drop(&mut self){crate::r6::add("drops",1);}}
+diff --git a/src/search/registry.rs b/src/search/registry.rs
+--- a/src/search/registry.rs
++++ b/src/search/registry.rs
+@@ -3064,3 +3064,8 @@
+         assert!(multi.results.iter().all(|(q, _)| *q == 0));
+     }
+ }
++
++#[cfg(test)] impl SearchRegistry {
++    pub(crate) fn r6_degrade(&self,id:&str) {self.health.note_failure(id,&crate::error::AlephError::network("fixture"));}
++    pub(crate) fn r6_degraded(&self,id:&str)->bool {self.health.is_degraded(id)}
++}
