@@ -36,6 +36,14 @@ pub(super) use job::SandboxJob;
 // The driver still refuses managed spawns until the confinement capabilities
 // are verified (see `managed_launch::CURRENT_CAPABILITIES`).
 mod launcher;
+
+#[cfg(windows)]
+pub(crate) fn is_pwsh(program: &str) -> bool {
+    std::path::Path::new(program)
+        .file_name()
+        .is_some_and(|file| file.eq_ignore_ascii_case("pwsh.exe"))
+}
+pub(crate) use launcher::environment_block;
 mod managed_launch;
 mod wfp;
 // Read-only process-token elevation probe (no state changes).

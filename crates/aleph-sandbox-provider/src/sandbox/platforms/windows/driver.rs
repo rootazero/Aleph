@@ -411,6 +411,23 @@ impl OsSandboxDriverTrait for WindowsSandboxDriver {
                 // guarantee for descendant processes when enabled.
                 .kill_on_drop(true);
 
+            // Cancellation kills the init process too. Keep ownership of the
+            // private drive's parent outside the job so forced exits clean up.
+            let _temp_parent = if self.options.use_app_container
+                && profile.windows_init_policy.is_some()
+                && super::is_pwsh(program)
+            {
+                let parent = tempfile::tempdir().map_err(|e| {
+                    SandboxError::ExecutionFailed(format!(
+                        "cannot prepare private temporary root: {e}"
+                    ))
+                })?;
+                cmd.env("TEMP", parent.path()).env("TMP", parent.path());
+                Some(parent)
+            } else {
+                None
+            };
+
             // Job Object is optional — honors
             // WindowsSandboxConfig.use_job_object. When enabled, the
             // active-process ceiling is the configured maximum for a
