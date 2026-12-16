@@ -16,16 +16,14 @@
 
 use std::collections::HashMap;
 
-use futures::future::join_all;
 use serde_json::json;
-use tracing::warn;
 
 use crate::error::{AlephError, Result};
 use crate::json_canvas_io::sanitise_name;
 use crate::strategy::{render_workflow_global_frame, Strategy};
 use crate::tasks::coordination::{
-    CoordTaskId, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, NewCoordTask, Priority,
-    TaskMetadataUpdate,
+    run::{RunKind, RunOrigin, RunSpec, RunTarget, StepDraft},
+    CoordTaskId, CoordTaskStore, NewCoordTask, Priority,
 };
 use crate::teams::dispatcher::{MANAGED_BY_DISPATCHER, MANAGED_BY_KEY};
 use crate::workflow::clarify::{ClarifyContext, ClarifyTaskMeta, CLARIFY_META_KEY, CLARIFY_OWNER};
@@ -117,8 +115,7 @@ pub const WORKFLOW_NOTIFIED_BY_KEY: &str = "workflow_notified_by";
 /// after observing the run fully settled. Any later unsettled task is therefore
 /// a genuine reopen, with no window to protect.
 pub const NOTIFIED_BY_SETTLE: &str = "settle";
-/// Stamped by the `workflow` tool's `cancel` (and by `materialize`'s partial
-/// rollback) BEFORE / INSTEAD OF the status writes, so unsettled tasks may
+/// Stamped by the `workflow` tool's `cancel` before status writes, so unsettled tasks may
 /// legitimately linger for a moment. This is the marker the grace is for.
 pub const NOTIFIED_BY_CANCEL: &str = "cancel";
 /// Metadata key carrying a step's parallel-group label (the manifest's
@@ -485,15 +482,10 @@ pub async fn materialize(
 ) -> Result<MaterializedWorkflow> {
     let order = def.validated_order()?;
 
-    // One identity per materialisation: stamped into every task so the run
-    // can be observed and cancelled as a unit after the launching turn ends.
-    let run_id = uuid::Uuid::new_v4().to_string();
-
     let lowering = WorkflowLowering {
         name: &def.name,
         inputs,
         team_id,
-        run_id: &run_id,
         clarify_ctx,
         notification_origin: clarify_ctx,
         pins,
@@ -502,50 +494,56 @@ pub async fn materialize(
         parallel_assignments: compute_parallel_assignments(def),
     };
 
-    // step-local id → freshly-minted coord_task id.
-    let mut id_map: std::collections::HashMap<&str, CoordTaskId> =
-        std::collections::HashMap::with_capacity(def.steps.len());
-    let mut task_ids = Vec::with_capacity(def.steps.len());
-
-    for &idx in &order {
-        let step = &def.steps[idx];
-
-        // depends_on resolves to already-created task ids because we iterate
-        // in topological order — a dependency is always materialised first.
-        // De-duplicate: a step listing the same dependency twice would emit a
-        // duplicate `(task_id, depends_on)` edge, which violates the dependency
-        // table's PRIMARY KEY and aborts `create_task`. `validate()` permits
-        // duplicate `depends_on` (semantically a no-op), so collapse them here.
-        let mut blocked_by: Vec<CoordTaskId> = Vec::with_capacity(step.depends_on.len());
-        for dep in &step.depends_on {
-            let Some(dep_id) = id_map.get(dep.as_str()).cloned() else {
-                cancel_partial(store, &task_ids).await;
-                return Err(crate::error::AlephError::invalid_input(format!(
-                    "internal: dependency '{dep}' of step '{}' not yet materialised",
-                    step.id
-                )));
-            };
-            if !blocked_by.contains(&dep_id) {
-                blocked_by.push(dep_id);
+    let steps = order
+        .into_iter()
+        .map(|index| {
+            let step = &def.steps[index];
+            StepDraft {
+                step_id: step.id.clone(),
+                task: lowering.task(step, Vec::new()),
+                depends_on: step.depends_on.clone(),
             }
-        }
-
-        let created = match store.create_task(lowering.task(step, blocked_by)).await {
-            Ok(created) => created,
-            Err(e) => {
-                // A mid-loop failure leaves the steps created so far as live,
-                // dispatcher-managed tasks. Cancel them best-effort so a failed
-                // run does not execute a half-materialised workflow.
-                cancel_partial(store, &task_ids).await;
-                return Err(e);
-            }
-        };
-
-        id_map.insert(step.id.as_str(), created.id.clone());
-        task_ids.push(created.id);
-    }
-
-    Ok(MaterializedWorkflow { run_id, task_ids })
+        })
+        .collect();
+    let members = def
+        .steps
+        .iter()
+        .filter(|step| !step.is_clarify() && !step.kind.is_collect())
+        .map(|step| (step.id.clone(), step.agent.clone()))
+        .collect();
+    let spec = RunSpec {
+        kind: RunKind::Workflow,
+        target: RunTarget::Team {
+            team_id: team_id.to_owned(),
+            members,
+        },
+        origin: RunOrigin {
+            user: crate::gateway::visibility::ambient_principal().unwrap_or_default(),
+            session: origin_session
+                .or_else(|| clarify_ctx.map(|ctx| ctx.session_key.as_str()))
+                .unwrap_or_default()
+                .to_owned(),
+            project: None,
+            reply_to: clarify_ctx.map(|ctx| {
+                json!({
+                    "channel_id": ctx.channel_id,
+                    "conversation_id": ctx.conversation_id,
+                    "session_key": ctx.session_key,
+                })
+            }),
+        },
+        // Legacy launches have no caller-supplied retry key or authorization proof.
+        request_id: uuid::Uuid::new_v4().to_string(),
+        authorization_digest: String::new(),
+        snapshot: json!({"definition": def, "input": inputs.input, "args": inputs.args}),
+        parent_run: None,
+        parent_step: None,
+    };
+    let receipt = store.commit_run(&spec, steps).await?;
+    Ok(MaterializedWorkflow {
+        run_id: receipt.run_id,
+        task_ids: receipt.task_ids,
+    })
 }
 
 /// Stable launch identity and routing information for an ordered workflow.
@@ -592,7 +590,6 @@ pub async fn materialize_ordered(
         name: &def.name,
         inputs,
         team_id: target.team_id,
-        run_id: target.run_id,
         clarify_ctx: target.clarify_ctx,
         notification_origin: None,
         pins: target.pins,
@@ -605,6 +602,7 @@ pub async fn materialize_ordered(
         .map(|index| {
             let step = &def.steps[index];
             let mut task = lowering.task(step, step.depends_on.clone());
+            task.metadata[WORKFLOW_RUN_ID_KEY] = json!(target.run_id);
             task.metadata[WORKFLOW_DEFINITION_REVISION_KEY] = json!(target.definition_revision);
             task
         })
@@ -620,7 +618,6 @@ struct WorkflowLowering<'a> {
     name: &'a str,
     inputs: &'a RunInputs,
     team_id: &'a str,
-    run_id: &'a str,
     clarify_ctx: Option<&'a ClarifyContext>,
     // Ordered runs use Loop for terminal delivery and keep the existing
     // embedded clarification route for the dispatcher's human gate.
@@ -657,7 +654,6 @@ impl WorkflowLowering<'_> {
                     MANAGED_BY_KEY: MANAGED_BY_DISPATCHER,
                     WORKFLOW_NAME_KEY: self.name,
                     WORKFLOW_STEP_KEY: step.id,
-                    WORKFLOW_RUN_ID_KEY: self.run_id,
                     CLARIFY_META_KEY: clarify_meta.to_value(),
                 }),
             )
@@ -670,7 +666,6 @@ impl WorkflowLowering<'_> {
                 MANAGED_BY_KEY: MANAGED_BY_DISPATCHER,
                 WORKFLOW_NAME_KEY: self.name,
                 WORKFLOW_STEP_KEY: step.id,
-                WORKFLOW_RUN_ID_KEY: self.run_id,
                 crate::workflow::collect::COLLECT_META_KEY: collect_meta.to_value(),
             });
             // Parallel-group stamp: a collect step can still be a member of
@@ -684,7 +679,6 @@ impl WorkflowLowering<'_> {
                 MANAGED_BY_KEY: MANAGED_BY_DISPATCHER,
                 WORKFLOW_NAME_KEY: self.name,
                 WORKFLOW_STEP_KEY: step.id,
-                WORKFLOW_RUN_ID_KEY: self.run_id,
             });
             // Review-gated step: stamp the flag the dispatcher reads at
             // completion time to park the run in WaitingReview instead of
@@ -809,71 +803,7 @@ impl WorkflowLowering<'_> {
     }
 }
 
-/// Best-effort rollback: mark already-created tasks `Cancelled` so a failed
-/// partial materialisation leaves no live dispatcher-managed orphans. Errors
-/// are swallowed — we are already on an error path and a terminal status is the
-/// most we can guarantee when creating tasks one at a time.
-async fn cancel_partial(store: &dyn CoordTaskStore, ids: &[CoordTaskId]) {
-    // Stamp the once-only marker FIRST, on the same anchor rule the other two
-    // stampers use (smallest id). Cancelled is a settled status, and these rows
-    // already carry `WORKFLOW_RUN_ID_KEY` + `WORKFLOW_ORIGIN_KEY` — so without
-    // this the settle sweep sees a fully-settled interactive run and pushes
-    // "⚠️ Workflow 'x' finished … cancelled" to the user, seconds after the tool
-    // already returned an error saying the run could not be started. Two
-    // contradictory messages about a run that never executed a step.
-    //
-    // Marked `cancel` for the same reason the `cancel` action is: the status
-    // writes below are not atomic with it.
-    if let Some(anchor) = ids.iter().min() {
-        let patch = serde_json::json!({
-            WORKFLOW_NOTIFIED_KEY: now_epoch_secs(),
-            WORKFLOW_NOTIFIED_BY_KEY: NOTIFIED_BY_CANCEL,
-        });
-        if let Err(e) = store
-            .update_task(
-                anchor,
-                CoordTaskUpdate {
-                    metadata: Some(TaskMetadataUpdate(patch)),
-                    ..Default::default()
-                },
-            )
-            .await
-        {
-            warn!(anchor = %anchor, error = %e, "cancel_partial: anchor notified-stamp failed");
-        }
-    }
-    // Concurrent status updates: the per-task write is independent (no shared
-    // metadata between these rows), so the N sequential round-trips collapse
-    // to one wall-clock round-trip via `join_all`. We are already on the
-    // error path of `materialise` and these are best-effort cancellations, so
-    // concurrent execution costs nothing and lets the dispatcher observe a
-    // fully-cancelled partial run in a single window instead of a sweep that
-    // may straddle a follow-up user prompt.
-    join_all(ids.iter().map(|id| async move {
-        if let Err(e) = store
-            .update_task(
-                id,
-                CoordTaskUpdate {
-                    status: Some(CoordTaskStatus::Cancelled),
-                    ..Default::default()
-                },
-            )
-            .await
-        {
-            warn!(task = %id, error = %e, "cancel_partial: status cancel failed");
-        }
-    }))
-    .await;
-}
-
-/// Epoch seconds, the unit [`WORKFLOW_NOTIFIED_KEY`] is stored in.
-///
-/// `pub(crate)` because the key has more than one stamper: `materialize`'s
-/// partial rollback (below) and the `workflow` tool's `cancel` arm both write
-/// it, and the settle sweep then subtracts one from `now` to grace-gate the
-/// re-arm. A unit derived independently at each write site is one edit away
-/// from a comparison between two different units, so the derivation lives with
-/// the key it is the unit of.
+/// Shared timestamp unit for workflow cancellation and settlement.
 pub(crate) fn now_epoch_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -883,7 +813,9 @@ pub(crate) fn now_epoch_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tasks::coordination::{store::SqliteCoordTaskStore, CoordTaskStatus};
+    use crate::tasks::coordination::{
+        store::SqliteCoordTaskStore, CoordTaskStatus, CoordTaskUpdate,
+    };
     use crate::workflow::def::WorkflowStepDef;
     use rusqlite::Connection;
 
@@ -963,6 +895,119 @@ mod tests {
                 step("write", "writer", &["gather"]),
             ],
         }
+    }
+
+    #[tokio::test]
+    async fn same_template_on_another_team_keeps_output_work_and_review_separate() {
+        let store = setup_store().await;
+        let mut def = linear_def();
+        def.steps.push(step("review", "editor", &["gather"]));
+        let inputs = RunInputs::default();
+        let old = materialize(&def, &inputs, "team-a", &store, None, None, None, None)
+            .await
+            .unwrap();
+        let states = [
+            CoordTaskStatus::Completed,
+            CoordTaskStatus::InProgress,
+            CoordTaskStatus::WaitingReview,
+        ];
+        for (id, status) in old.task_ids.iter().zip(&states) {
+            store
+                .update_task(
+                    id,
+                    CoordTaskUpdate {
+                        status: Some(status.clone()),
+                        result: (*status == CoordTaskStatus::Completed)
+                            .then(|| "old output".into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let fresh = materialize(&def, &inputs, "team-b", &store, None, None, None, None)
+            .await
+            .unwrap();
+        assert_ne!(old.run_id, fresh.run_id);
+        for (id, status) in old.task_ids.iter().zip(states) {
+            let task = store.get_task(id).await.unwrap().unwrap();
+            assert_eq!(task.team_id.as_deref(), Some("team-a"));
+            assert_eq!(task.status, status);
+            if status == CoordTaskStatus::Completed {
+                assert_eq!(task.result.as_deref(), Some("old output"));
+            }
+        }
+        for (index, id) in fresh.task_ids.iter().enumerate() {
+            let task = store.get_task(id).await.unwrap().unwrap();
+            assert_eq!(task.team_id.as_deref(), Some("team-b"));
+            assert_eq!(
+                task.status,
+                if index == 0 {
+                    CoordTaskStatus::Pending
+                } else {
+                    CoordTaskStatus::Blocked
+                }
+            );
+            assert!(task.result.is_none());
+            assert!(task
+                .dependencies
+                .iter()
+                .all(|dep| fresh.task_ids.contains(dep)));
+        }
+    }
+
+    #[tokio::test]
+    async fn commit_run_is_atomic_across_connections() {
+        let db = tempfile::NamedTempFile::new().unwrap();
+        let bus = std::sync::Arc::new(crate::gateway::event_bus::GatewayEventBus::new());
+        let store = SqliteCoordTaskStore::new(Connection::open(db.path()).unwrap())
+            .with_event_bus(bus.clone());
+        store.migrate().await.unwrap();
+        let reader = Connection::open(db.path()).unwrap();
+        reader
+            .execute_batch(
+                "CREATE TRIGGER fail_second BEFORE INSERT ON coord_tasks
+            WHEN (SELECT count(*) FROM coord_tasks) = 1
+            BEGIN SELECT RAISE(ABORT, 'second step failed'); END;",
+            )
+            .unwrap();
+        let mut rx = bus.subscribe();
+        let err = materialize(
+            &linear_def(),
+            &RunInputs::default(),
+            "team",
+            &store,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(err.to_string().contains("second step failed"), "{err}");
+        let (runs, tasks, edges): (i64, i64, i64) = reader
+            .query_row(
+                "SELECT (SELECT count(*) FROM coord_workflow_runs),
+                    (SELECT count(*) FROM coord_tasks),
+                    (SELECT count(*) FROM coord_task_dependencies)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        let mut events = 0;
+        while rx.try_recv().is_ok() {
+            events += 1;
+        }
+        assert_eq!((runs, tasks, edges, events), (0, 0, 0, 0));
+        let bindings: i64 = reader
+            .query_row(
+                "SELECT (SELECT count(*) FROM coord_runs) + (SELECT count(*) FROM coord_run_steps)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(bindings, 0);
     }
 
     #[tokio::test]

@@ -2387,3 +2387,178 @@ async fn create_task_without_an_ambient_person_leaves_metadata_untouched() {
         .unwrap();
     assert_eq!(task.metadata, json!({ "tag": "x" }));
 }
+
+mod run_graph {
+    use super::*;
+    use crate::gateway::{
+        caller_identity::CALLER_USER, event_bus::GatewayEventBus, execution_engine::AUTHOR_USER_KEY,
+    };
+    use crate::tasks::coordination::run::*;
+
+    fn request(team: &str, request_id: &str) -> (RunSpec, Vec<StepDraft>) {
+        let spec = RunSpec {
+            kind: RunKind::Workflow,
+            target: RunTarget::Team {
+                team_id: team.into(),
+                members: [("writer".into(), "agent".into())].into(),
+            },
+            origin: RunOrigin {
+                user: "user".into(),
+                session: "session".into(),
+                project: Some("project".into()),
+                reply_to: None,
+            },
+            request_id: request_id.into(),
+            authorization_digest: "scope".into(),
+            snapshot: json!({"template":"same"}),
+            parent_run: None,
+            parent_step: None,
+        };
+        let drafts = [
+            ("join", vec!["left", "right"]),
+            ("left", vec!["start", "start"]),
+            ("right", vec!["start"]),
+            ("start", vec![]),
+        ]
+        .into_iter()
+        .map(|(id, deps)| StepDraft {
+            step_id: id.into(),
+            depends_on: deps.into_iter().map(String::from).collect(),
+            task: NewCoordTask {
+                team_id: Some(team.into()),
+                subject: id.into(),
+                description: "work".into(),
+                owner: Some("agent".into()),
+                priority: Priority::Normal,
+                blocked_by: vec![],
+                metadata: json!({}),
+            },
+        })
+        .collect();
+        (spec, drafts)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn commit_run_concurrent_diamond_replays_after_restart_without_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("tasks.sqlite");
+        let bus = Arc::new(GatewayEventBus::new());
+        let mut events = bus.subscribe();
+        let open = || {
+            SqliteCoordTaskStore::new(Connection::open(&db).unwrap()).with_event_bus(bus.clone())
+        };
+        let a = open();
+        a.migrate().await.unwrap();
+        let b = open();
+        b.migrate().await.unwrap();
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let launch = |store: SqliteCoordTaskStore| {
+            let barrier = barrier.clone();
+            tokio::spawn(async move {
+                let (spec, drafts) = request("team", "one");
+                barrier.wait().await;
+                CALLER_USER
+                    .scope(Some("user".into()), store.commit_run(&spec, drafts))
+                    .await
+                    .unwrap()
+            })
+        };
+        let (first, second) = tokio::join!(launch(a), launch(b));
+        let receipt = first.unwrap();
+        assert_eq!(receipt, second.unwrap());
+        let store = open();
+        store.migrate().await.unwrap();
+        let (mut spec, drafts) = request("team", "one");
+        assert_eq!(
+            receipt,
+            store.commit_run(&spec, drafts.clone()).await.unwrap()
+        );
+        let ids = &receipt.task_ids;
+        assert_eq!(ids.len(), 4);
+        for (index, id) in ids.iter().enumerate() {
+            let task = store.get_task(id).await.unwrap().unwrap();
+            assert_eq!(task.subject, drafts[index].step_id);
+            assert_eq!(task.metadata[AUTHOR_USER_KEY], "user");
+            let mut expected = match index {
+                0 => ids[1..3].to_vec(),
+                1 | 2 => vec![ids[3].clone()],
+                _ => vec![],
+            };
+            let mut actual = task.dependencies;
+            expected.sort();
+            actual.sort();
+            assert_eq!(actual, expected);
+            assert!(events.try_recv().unwrap().contains(".task.created"));
+        }
+        let mut changed = drafts.clone();
+        changed[0].task.description.push('!');
+        assert!(store.commit_run(&spec, changed).await.is_err());
+        spec.authorization_digest.push('!');
+        assert!(store.commit_run(&spec, drafts.clone()).await.is_err());
+        assert!(events.try_recv().is_err());
+        let (repeat, drafts) = request("team", "two");
+        let fresh = store.commit_run(&repeat, drafts).await.unwrap();
+        assert_ne!(fresh.run_id, receipt.run_id);
+        store.delete_team_tasks("team").await.unwrap();
+        assert!(store
+            .commit_run(&repeat, request("team", "two").1)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn personal_and_invalid_graphs_leave_no_binding_or_tasks() {
+        let bus = Arc::new(GatewayEventBus::new());
+        let mut events = bus.subscribe();
+        let store = setup_store().await.with_event_bus(bus);
+        let (mut spec, drafts) = request("team", "one");
+        let mut cycle = drafts.clone();
+        cycle[3].depends_on.push("join".into());
+        let mut missing = drafts.clone();
+        missing[0].depends_on.push("missing".into());
+        let mut duplicate = drafts.clone();
+        duplicate.push(drafts[1].clone());
+        let mut external = drafts.clone();
+        external[0].task.blocked_by.push("external".into());
+        for invalid in [
+            cycle,
+            missing,
+            duplicate,
+            external,
+            request("other", "one").1,
+            vec![],
+        ] {
+            assert!(store.commit_run(&spec, invalid).await.is_err());
+        }
+        spec.kind = RunKind::Swarm;
+        let mut personal = spec.clone();
+        personal.target = RunTarget::Personal {
+            parent_agent: "parent".into(),
+        };
+        let mut unowned = drafts;
+        for draft in &mut unowned {
+            draft.task.team_id = None;
+        }
+        for steps in [unowned, vec![]] {
+            assert!(store.commit_run(&personal, steps).await.is_err());
+        }
+        let counts: (i64, i64, i64) = store
+            .conn
+            .lock()
+            .await
+            .query_row(
+                "SELECT (SELECT count(*) FROM coord_workflow_runs),
+                    (SELECT count(*) FROM coord_runs),
+                    (SELECT count(*) FROM coord_tasks)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (0, 0, 0));
+        let empty = store.commit_run(&spec, vec![]).await.unwrap();
+        assert!(empty.task_ids.is_empty());
+        assert_eq!(empty, store.commit_run(&spec, vec![]).await.unwrap());
+        assert!(store.commit_run(&personal, vec![]).await.is_err());
+        assert!(events.try_recv().is_err());
+    }
+}

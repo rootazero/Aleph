@@ -145,6 +145,26 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
             request_digest BLOB NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS coord_runs (
+            run_id TEXT PRIMARY KEY NOT NULL REFERENCES coord_workflow_runs(run_id),
+            principal TEXT NOT NULL,
+            session TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            spec TEXT NOT NULL,
+            UNIQUE(principal, session, request_id)
+        );
+
+        -- Retain the original receipt even after task deletion. A replay
+        -- must fail on a missing task instead of starting it again.
+        CREATE TABLE IF NOT EXISTS coord_run_steps (
+            run_id TEXT NOT NULL REFERENCES coord_runs(run_id),
+            step_id TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            task_id TEXT NOT NULL UNIQUE,
+            PRIMARY KEY(run_id, step_id),
+            UNIQUE(run_id, position)
+        );
+
         CREATE TABLE IF NOT EXISTS coord_task_dependencies (
             task_id TEXT NOT NULL,
             depends_on TEXT NOT NULL,

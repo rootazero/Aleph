@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 pub mod acceptance;
 pub mod dag;
 pub mod retry;
+pub mod run;
 pub mod runtime;
 pub mod store;
 pub mod timeout;
@@ -334,7 +335,7 @@ pub enum TaskObservation {
     ResyncRequired,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct NewCoordTask {
     pub team_id: Option<String>,
     pub subject: String,
@@ -854,6 +855,13 @@ pub trait CoordTaskStore: Send + Sync {
     // --- Task CRUD ---
 
     async fn create_task(&self, task: NewCoordTask) -> crate::error::Result<CoordTask>;
+
+    /// Bind a request to one graph. Exact replays return the original receipt.
+    async fn commit_run(
+        &self,
+        spec: &run::RunSpec,
+        steps: Vec<run::StepDraft>,
+    ) -> crate::error::Result<run::RunReceipt>;
 
     /// Atomically create one ordered run or return its current canonical rows
     /// in chain order on an exact replay. A changed request for the same run

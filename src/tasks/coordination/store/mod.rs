@@ -27,6 +27,7 @@ mod locks;
 mod observation;
 mod row_decode;
 mod runs;
+mod runs_graph;
 mod schema;
 mod settlement;
 mod workflow_settlement;
@@ -218,6 +219,14 @@ impl CoordTaskStore for SqliteCoordTaskStore {
 
     async fn create_task(&self, input: NewCoordTask) -> crate::error::Result<CoordTask> {
         crud::create_task(self, input).await
+    }
+
+    async fn commit_run(
+        &self,
+        spec: &super::run::RunSpec,
+        steps: Vec<super::run::StepDraft>,
+    ) -> crate::error::Result<super::run::RunReceipt> {
+        runs_graph::commit_run(self, spec, steps).await
     }
 
     async fn create_workflow_tasks(
