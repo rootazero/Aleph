@@ -7,6 +7,9 @@ const pressed: KeyEvent = {
   code: "KeyK",
   modifiers: { control: true, alt: false, shift: false, platform: false, altGraph: false },
   repeat: false,
+  timestamp: 0,
+  cancelled: false,
+  isComposing: false,
   defaultPrevented: true,
 };
 
