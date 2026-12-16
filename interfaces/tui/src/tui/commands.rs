@@ -3584,6 +3584,110 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn action_parity_local_success_and_state() {
+            let h = scripted_gateway(|method, _| match method {
+                "connect" => Ok(json!({"role":"operator"})),
+                "sessions.new" => Ok(json!({"new_session_key":"s-2"})),
+                "providers.catalog" => Ok(json!({"items":[
+                    app::sample_catalog_entry("local", &["fixture-match"]),
+                    app::sample_catalog_entry("other", &["elsewhere"])
+                ]})),
+                "subagent.tree" => Ok(json!({"nodes":[{"node_id":"c-1", "depth":1,
+                    "root_session":"s-1", "task":"review", "lifecycle":"running",
+                    "started_at_ms":1, "elapsed_ms":0, "tool_count":0}]})),
+                _ => Err("unplanned call"),
+            })
+            .await;
+            let mut state = AppState::new("s-1".into(), "m".into());
+            let mut draft = TextArea::default();
+            macro_rules! submit {
+                ($line:expr) => {{
+                    let slash::ParsedInput::Local(cmd) = slash::parse_input($line) else {
+                        panic!("{}", $line)
+                    };
+                    execute_local_command(&mut state, &mut draft, &h.client, cmd).await
+                }};
+            }
+            submit!("/providers fixture-MATCH");
+            assert_eq!(rpcs(&h.log, "providers.catalog"), [json!({"view":"all"})]);
+            assert_eq!(state.provider_picker.as_ref().unwrap().rows.len(), 1);
+            assert_eq!(
+                state.provider_picker_refresh_target().as_deref(),
+                Some("local")
+            );
+            state.close_overlay();
+            submit!("/agents");
+            assert_eq!(
+                rpcs(&h.log, "subagent.tree"),
+                [json!({"root_session":"s-1"})]
+            );
+            assert_eq!(state.selected_agent().unwrap().node_id, "c-1");
+            state.close_overlay();
+            submit!("/tool-output call-1");
+            let output = state.tool_output.as_ref().unwrap();
+            assert!(
+                output.load_due && output.session_key == "s-1" && output.tool_call_id == "call-1"
+            );
+            state.close_overlay();
+            state.plan_subscribed(true);
+            let initial = state.plan_request().unwrap();
+            state.finish_plan_request(initial, Some(&json!({
+                "session_key":"s-1", "plan_stamp":{"instance_id":"c","revision":"1"},
+                "plan":{"complete":false,"items":[{"number":1,"text":"first","status":"pending"},
+                    {"number":2,"text":"second","status":"pending"}]}
+            })));
+            submit!("/todo expand");
+            assert!(state.tasks_panel_visible && state.tasks_panel.expanded);
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 2)).unwrap();
+            terminal
+                .draw(|frame| {
+                    crate::tui::widgets::tasks_panel::render_tasks_panel(
+                        frame,
+                        &state.plan,
+                        &mut state.tasks_panel,
+                        frame.area(),
+                    )
+                })
+                .unwrap();
+            submit!("/todo next");
+            assert_eq!(state.tasks_panel.offset, 1);
+            submit!("/todo prev");
+            assert_eq!(state.tasks_panel.offset, 0);
+            submit!("/todo collapse");
+            assert!(!state.tasks_panel.expanded);
+            submit!("/todo");
+            assert!(!state.tasks_panel_visible);
+            assert_eq!(
+                submit!("/replay abc"),
+                Some(("trace.get", json!({"task_id":"abc"})))
+            );
+            state.current_run = Some("busy".into());
+            assert!(submit!("/replay abc").is_none());
+            state.current_run = None;
+            submit!("/new closing topic");
+            assert_eq!(
+                rpcs(&h.log, "sessions.new"),
+                [json!({"session_key":"s-1", "topic":"closing topic"})]
+            );
+            assert_eq!(state.session_key, "s-2");
+            assert!(rpcs(&h.log, "agent.run").is_empty());
+            if std::env::var_os("ALEPH_PARITY_ISOLATED_HOME").is_some() {
+                assert_eq!(
+                    std::env::var("ALEPH_HOME").unwrap(),
+                    std::env::var("ALEPH_PARITY_ISOLATED_HOME").unwrap()
+                );
+                submit!("/detail full");
+                let was_verbose = state.verbose;
+                submit!("/verbose");
+                assert_ne!(state.verbose, was_verbose);
+                assert_eq!(state.detail.as_str(), "full");
+                submit!("/detail brief");
+                assert_eq!(state.detail.as_str(), "brief");
+            }
+        }
+
+        #[tokio::test]
         async fn action_parity_local_calls_and_rejections() {
             let h = scripted_gateway(|method, _| match method {
                 "connect" => Ok(json!({"role":"operator"})),
@@ -3683,7 +3787,18 @@ mod tests {
                     _ => assert!(!s.messages.is_empty(), "{line}"),
                 }
             }
-            for line in ["/q no", "/quit no", "/exit no", "/clear no", "/abort no"] {
+            for line in [
+                "/q no",
+                "/quit no",
+                "/exit no",
+                "/clear no",
+                "/abort no",
+                "/verbose no",
+                "/agents no",
+                "/resume no",
+                "/requests no",
+                "/replays no",
+            ] {
                 assert!(matches!(
                     slash::parse_input(line),
                     slash::ParsedInput::Local(LocalCommand::InvalidArguments(_))
@@ -4018,7 +4133,8 @@ mod tests {
         // ---- tests ----
 
         #[tokio::test]
-        async fn launches_only_after_real_issue_for_exact_id_and_never_revokes_on_success() {
+        async fn action_parity_launches_only_after_real_issue_for_exact_id_and_never_revokes_on_success(
+        ) {
             let gw = harness(granting()).await;
             let mut state = live_state();
             let runner = RecordingRunner::default();
@@ -4192,7 +4308,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn denied_issue_never_reaches_the_launcher_or_revoke() {
+        async fn action_parity_denied_issue_never_reaches_the_launcher_or_revoke() {
             let gw = harness(Script {
                 issue: None,
                 revoke_ok: true,
@@ -4218,7 +4334,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn preflight_refusals_issue_nothing_and_never_launch() {
+        async fn action_parity_preflight_refusals_issue_nothing_and_never_launch() {
             // (viewer enabled, catalog, argument)
             let cases = vec![
                 (false, vec![("res_live_1", FAR_FUTURE_MS)], "res_live_1"), // disabled

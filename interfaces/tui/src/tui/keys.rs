@@ -434,7 +434,7 @@ fn handle_global_key(
     key: &KeyEvent,
 ) -> Option<Action> {
     // Ctrl+C: smart cascade
-    if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+    if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL {
         if matches!(
             state.displayed_interaction(),
             Some(ModalOwner::Clarification { .. })
@@ -472,7 +472,7 @@ fn handle_global_key(
     }
 
     // Reset Ctrl+C counter on any other key
-    if key.code != KeyCode::Char('c') || !key.modifiers.contains(KeyModifiers::CONTROL) {
+    if key.code != KeyCode::Char('c') || key.modifiers != KeyModifiers::CONTROL {
         state.ctrl_c_count = 0;
     }
 
@@ -596,7 +596,7 @@ fn handle_input_key(state: &mut AppState, textarea: &mut TextArea, key: KeyEvent
         // distinct Char('j')+CONTROL; on terminals that collapse it to a bare
         // Enter it simply behaves like Enter (harmless). The always-works
         // newline is the `\`+Enter continuation handled in the Enter arm below.
-        KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+        KeyCode::Char('j') if key.modifiers == KeyModifiers::CONTROL => {
             textarea.insert_newline();
             Action::None
         }
@@ -948,7 +948,7 @@ fn handle_dialog_key(state: &mut AppState, key: KeyEvent) -> Action {
     // Discarding the request is a chord of its own, and it is the only key
     // that can throw an answer away: `Esc` hides the overlay, it never
     // discards anything.
-    if key.code == KeyCode::Char('x') && key.modifiers.contains(KeyModifiers::CONTROL) {
+    if key.code == KeyCode::Char('x') && key.modifiers == KeyModifiers::CONTROL {
         return Action::CancelQuestion { session_key };
     }
     // The review step has no live buffer: it shows the staged answers.
@@ -1216,7 +1216,7 @@ fn handle_provider_picker_key(state: &mut AppState, key: KeyEvent) -> Action {
         // Ctrl+R, not a bare letter: every unmodified character is filter text
         // here, and stealing one would make a provider whose id contains it
         // unreachable by typing.
-        KeyCode::Char('r' | 'R') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+        KeyCode::Char('r' | 'R') if key.modifiers == KeyModifiers::CONTROL => {
             Action::ProviderPickerRefresh
         }
         KeyCode::Backspace => {
@@ -1329,6 +1329,9 @@ mod palette_key_tests {
         use crossterm::event::KeyModifiers as M;
         let mut s = AppState::new("s".into(), "m".into());
         let mut input = TextArea::default();
+        for (chord, id) in s.shortcuts.registered() {
+            eprintln!("TUI_REGISTER {id} {chord}");
+        }
         for (code, mods, expected) in [
             (KeyCode::F(1), M::NONE, "chat.help"),
             (KeyCode::Char('d'), M::CONTROL, "chat.quit"),
@@ -1352,11 +1355,23 @@ mod palette_key_tests {
                 other => panic!("{expected}: {other:?}"),
             };
             assert_eq!(actual, expected);
+            let chord = if actual == "chat.newline" {
+                "ctrl+j"
+            } else {
+                assert_eq!(s.shortcuts.lookup(event), Some(actual));
+                s.shortcuts
+                    .registered()
+                    .find(|(_, id)| *id == actual)
+                    .unwrap()
+                    .0
+            };
+            eprintln!("TUI_KEY {actual} {chord}");
         }
         s.current_run = Some("r-1".into());
         assert!(
             matches!(handle_key_event(&mut s, &mut input, KeyEvent::new(KeyCode::Char('c'), M::CONTROL)), Action::CancelRun(id) if id == "r-1")
         );
+        eprintln!("TUI_KEY chat.cancel ctrl+c");
     }
 
     #[test]
@@ -1381,6 +1396,128 @@ mod palette_key_tests {
             Action::Reconnect
         ));
         assert_eq!(input.lines(), [""]);
+        eprintln!("TUI_KEY shell.scheme alt+g");
+        eprintln!("TUI_KEY shell.reconnect alt+r");
+    }
+
+    #[test]
+    fn action_parity_probe_unregistered_composer_shortcuts() {
+        let mut state = AppState::new("s".into(), "m".into());
+        state.current_run = Some("r-1".into());
+        let mut input = TextArea::default();
+        for modifiers in [
+            KeyModifiers::CONTROL,
+            KeyModifiers::ALT,
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        ] {
+            for c in ('a'..='z').chain('0'..='9') {
+                let event = KeyEvent::new(KeyCode::Char(c), modifiers);
+                if state.shortcuts.lookup(event).is_some()
+                    || (modifiers == KeyModifiers::CONTROL && matches!(c, 'c' | 'j'))
+                {
+                    continue;
+                }
+                let result = handle_key_event(&mut state, &mut input, event);
+                assert!(
+                    matches!(result, Action::None),
+                    "unregistered {event:?} dispatched {result:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn action_parity_rebind_conflict_clear_restore_and_modal_focus() {
+        use crate::tui::shortcuts::Shortcuts;
+        use shared_ui_logic::prefs::Binding;
+        let event = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::ALT);
+        for spec in aleph_protocol::chat_actions::catalog(&[]) {
+            if spec.id.starts_with("shell.slot.") {
+                continue;
+            }
+            let id = spec.id;
+            let binding = Binding::Key("alt+g".into());
+            let custom = Shortcuts::resolve(&[(id.clone(), binding.clone())].into());
+            if custom.lookup(event).is_none() {
+                // Context-only controls never participate in the global keymap.
+                assert!(spec.names.is_empty() && !spec.default_keys.is_empty());
+                eprintln!("TUI_CONTEXT {id} {}", spec.default_keys[0]);
+                continue;
+            }
+            assert_eq!(custom.lookup(event), Some(id.as_str()));
+            let mut state = AppState::new("s".into(), "m".into());
+            state.shortcuts = custom;
+            let mut input = TextArea::default();
+            state.open_command_palette();
+            assert!(
+                !matches!(
+                    handle_key_event(&mut state, &mut input, event),
+                    Action::LocalCommand(_)
+                        | Action::Quit
+                        | Action::Reconnect
+                        | Action::ScrollToBottom
+                        | Action::ToggleExpandAll
+                        | Action::OpenCommandPalette
+                ),
+                "{id}"
+            );
+            state.close_overlay();
+            if id != "chat.requests" {
+                let dispatched = handle_key_event(&mut state, &mut input, event);
+                match id.as_str() {
+                    "chat.quit" => assert!(matches!(dispatched, Action::Quit)),
+                    "shell.palette" => assert!(matches!(dispatched, Action::OpenCommandPalette)),
+                    "shell.settings" => assert!(matches!(
+                        dispatched,
+                        Action::LocalCommand(LocalCommand::Config(_))
+                    )),
+                    "shell.scheme" => assert!(matches!(
+                        dispatched,
+                        Action::LocalCommand(LocalCommand::Theme { name: None })
+                    )),
+                    "shell.reconnect" => assert!(matches!(dispatched, Action::Reconnect)),
+                    "chat.expand" => assert!(matches!(dispatched, Action::ToggleExpandAll)),
+                    "chat.bottom" => assert!(matches!(dispatched, Action::ScrollToBottom)),
+                    _ => {
+                        let expected = slash::parse_input(&format!("/{}", spec.names[0]));
+                        let Action::LocalCommand(cmd) = dispatched else {
+                            panic!("{id}: {dispatched:?}")
+                        };
+                        assert_eq!(ParsedInput::Local(cmd), expected, "{id}");
+                    }
+                }
+            }
+            let other = if id == "chat.help" {
+                "chat.quit"
+            } else {
+                "chat.help"
+            };
+            let conflict = Shortcuts::resolve(
+                &[(id.clone(), binding.clone()), (other.to_string(), binding)].into(),
+            );
+            assert_eq!(
+                conflict
+                    .registered()
+                    .filter(|(key, _)| key.as_str() == "alt+g")
+                    .count(),
+                1
+            );
+            let cleared = Shortcuts::resolve(&[(id.clone(), Binding::Cleared)].into());
+            assert!(cleared.registered().all(|(_, owner)| owner != &id));
+            let restored = Shortcuts::resolve(&Default::default());
+            let chord = restored
+                .registered()
+                .find(|(_, owner)| *owner == &id)
+                .map(|(key, _)| key.clone());
+            assert_eq!(
+                chord,
+                spec.default_keys
+                    .first()
+                    .map(|s| s.replace("mod+", "ctrl+")),
+                "{id}"
+            );
+            eprintln!("TUI_BINDABLE {id}");
+        }
     }
 
     #[test]
@@ -1866,15 +2003,42 @@ mod dialog_key_tests {
     /// Discarding the request is a chord of its own, and it is the only key
     /// that throws an answer away: `Esc` only hides the overlay.
     #[test]
-    fn ctrl_x_cancels_the_questionnaire() {
+    fn action_parity_ctrl_x_cancels_the_questionnaire() {
         let mut state = state_with(menu());
-        match handle_dialog_key(
+        let owner = state.interaction.hide_active().unwrap();
+        state.sync_modal_focus();
+        let mut input = TextArea::default();
+        let request = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
+        assert_eq!(state.shortcuts.lookup(request), Some("chat.requests"));
+        handle_key_event(&mut state, &mut input, request);
+        assert_eq!(state.interaction.active_owner(), Some(&owner));
+        eprintln!("TUI_KEY chat.requests ctrl+p");
+        state.interaction.hide_active().unwrap();
+        state.sync_modal_focus();
+        state.shortcuts = crate::tui::shortcuts::Shortcuts::resolve(
+            &[(
+                "chat.requests".into(),
+                shared_ui_logic::prefs::Binding::Key("alt+g".into()),
+            )]
+            .into(),
+        );
+        handle_key_event(&mut state, &mut input, request);
+        assert!(state.interaction.active_owner().is_none());
+        handle_key_event(
             &mut state,
+            &mut input,
+            KeyEvent::new(KeyCode::Char('g'), KeyModifiers::ALT),
+        );
+        assert_eq!(state.interaction.active_owner(), Some(&owner));
+        match handle_key_event(
+            &mut state,
+            &mut input,
             KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
         ) {
             Action::CancelQuestion { session_key } => assert_eq!(session_key, SESSION),
             other => panic!("the cancel chord must be routed, got {other:?}"),
         }
+        eprintln!("TUI_KEY chat.dismiss-request ctrl+x");
     }
 
     /// The review step is the only place a questionnaire is sent: `Enter`
@@ -1948,12 +2112,13 @@ mod provider_key_tests {
     /// one would make a provider whose id contains it unreachable by typing —
     /// and `openrouter`, `openrouter`'s roster and `cerebras` all contain `r`.
     #[test]
-    fn only_the_modified_r_refreshes() {
+    fn action_parity_only_the_modified_r_refreshes() {
         let mut state = opened();
 
         assert!(matches!(
-            handle_provider_picker_key(
+            handle_key_event(
                 &mut state,
+                &mut TextArea::default(),
                 KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL)
             ),
             Action::ProviderPickerRefresh
@@ -1968,6 +2133,7 @@ mod provider_key_tests {
             Action::None
         ));
         assert_eq!(state.provider_picker.as_ref().unwrap().input, "r");
+        eprintln!("TUI_KEY chat.refresh-provider ctrl+r");
     }
 
     /// The refresh target is the row under the cursor at the provider level,

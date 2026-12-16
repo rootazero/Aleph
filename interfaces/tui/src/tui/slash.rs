@@ -279,7 +279,7 @@ pub fn parse_input(input: &str) -> ParsedInput {
     if let Some(name) = canonical(&cmd_lower[1..]) {
         cmd_lower.replace_range(1.., name);
         // A pasted argument must never trigger a destructive shortcut.
-        if !args.is_empty() && matches!(name, "quit" | "stop" | "clear" | "undo" | "retry") {
+        if !args.is_empty() && !aleph_protocol::chat_actions::accepts_arguments(name) {
             return ParsedInput::Local(LocalCommand::InvalidArguments(name.to_owned()));
         }
     }
@@ -492,11 +492,10 @@ mod tests {
             parse_input("/JUMP-USER"),
             ParsedInput::Local(LocalCommand::JumpUser)
         );
-        // An argument is meaningless to a navigation command; the word alone
-        // is the command, like /clear.
+        // Like /clear, navigation commands reject extra arguments locally.
         assert_eq!(
             parse_input("/jump-user now"),
-            ParsedInput::Local(LocalCommand::JumpUser)
+            ParsedInput::Local(LocalCommand::InvalidArguments("jump-user".into()))
         );
     }
 

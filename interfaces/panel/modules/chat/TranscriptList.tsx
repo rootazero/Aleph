@@ -9,11 +9,15 @@ import { MessageBody, type Diagram } from "./MessageBody";
 import type { RevealPhase } from "./liveTextReveal";
 import { outputReader } from "./output";
 import { ToolCard } from "./ToolCard";
+import { readThoughtBlocks } from "./ThoughtReader";
 import { createTranscriptFollow } from "./transcriptFollow";
 
 type Reader = ReturnType<typeof outputReader>;
 
 function TranscriptItem(props: {
+  sdk: PanelSdk;
+  session: () => string | null;
+  verbose?: () => boolean;
   row: () => ChatRow | undefined;
   bindBody: (key: string, ref?: ViewRef) => void;
   layoutBody: (key: string) => void;
@@ -36,6 +40,19 @@ function TranscriptItem(props: {
     const row = props.row();
     return row?.kind === "text" ? row : null;
   };
+  const thoughts = signal("");
+  effect(() => {
+    thoughts.set("");
+    if (!props.verbose?.()) return;
+    const session = props.session();
+    const run = body()?.settled_run_id;
+    if (!session || !run || props.sdk.connection().state !== "connected") return;
+    let active = true;
+    cleanup(() => { active = false; });
+    void readThoughtBlocks(props.sdk, { session, run }).then(blocks => {
+      if (active && props.sdk.active()) thoughts.set(blocks.map(block => block.text).join("\n"));
+    }, () => { if (active) thoughts.set("Thought blocks unavailable."); });
+  });
   const tool = () => props.row() as ToolRow;
   const bodyRef = signal<ViewRef | undefined>(undefined);
   effect(() => {
@@ -75,8 +92,10 @@ function TranscriptItem(props: {
                 typingSpeed={props.typingSpeed} onRevealPending={props.onRevealPending} layout={props.diagram} />
             </View>
             <If when={body()?.settled_run_id}>
-              {(run) => <PanelAction tone="quiet" class="self-start"
-                onPress={() => props.onThoughts(run())} label="Thought blocks" />}
+              {(run) => <View class="gap-1">
+                <If when={thoughts()}><Text class="text-xs text-muted-foreground">{thoughts()}</Text></If>
+                <PanelAction tone="quiet" class="self-start" onPress={() => props.onThoughts(run())} label="Thought blocks" />
+              </View>}
             </If>
           </If>
         </View>
@@ -124,6 +143,7 @@ export function TranscriptList(props: {
   reloadLatest: () => void;
   canLoadOlder: () => boolean;
   jumpUser?: () => { key: string } | null;
+  verbose?: () => boolean;
   expandedTools?: () => { value: boolean } | null;
   diagram: (source: string) => Diagram;
   diff: DiffSource;
@@ -367,7 +387,7 @@ export function TranscriptList(props: {
     reveal={() => following() && !reduceMotion() ? props.revealPhase(key()) : "immediate"} typingSpeed={props.typingSpeed}
     onRevealPending={(pending) => props.onRevealPending(key(), pending)}
     reader={(call) => open().get(call)} diff={props.diff} diagram={props.diagram} fullscreen={props.fullscreen}
-    bindLauncher={bindLauncher} onToggle={toggle} onFullscreen={toggleFullscreen} onThoughts={props.onThoughts}
+    sdk={props.sdk} session={props.session} verbose={props.verbose} bindLauncher={bindLauncher} onToggle={toggle} onFullscreen={toggleFullscreen} onThoughts={props.onThoughts}
     retryLastPrompt={props.retryLastPrompt} canRetryLastPrompt={key() === tail()} />;
   cleanup(() => {
     stop();

@@ -94,6 +94,10 @@ impl Shortcuts {
                 .collect(),
         )
     }
+    #[cfg(test)]
+    pub(super) fn registered(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.0.iter()
+    }
     pub(super) fn lookup(&self, key: KeyEvent) -> Option<&str> {
         if key.modifiers.is_empty() && key.code != KeyCode::F(1) {
             return None;
@@ -117,6 +121,7 @@ impl Shortcuts {
         match key.code {
             KeyCode::F(1) => chord.push_str("f1"),
             KeyCode::End => chord.push_str("end"),
+            KeyCode::Tab => chord.push_str("tab"),
             KeyCode::Char(c) => chord.push(c.to_ascii_lowercase()),
             _ => return None,
         }

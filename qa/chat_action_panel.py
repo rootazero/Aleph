@@ -9,8 +9,104 @@ from pathlib import Path
 PANEL = Path("interfaces/panel")
 
 SPEC = """
-import { shellCommands, menuCommands, deviceActions } from "./shell/commands";
+import { shellCommands, menuCommands, deviceActions, resolveKeys } from "./shell/commands";
 const liveCatalog = CATALOG;
+test("action_dispatch observed registered commands in Shortcuts", async () => {
+  const app = await openChat(chatGateway().handlers);
+  await app.keyboard.press("mod+,");
+  await app.press("label:Settings page: Shortcuts");
+  await app.waitFor("label:Shortcut for Stop reply");
+  const labels = app.texts().flatMap((text, i, rows) => text === "Record shortcut" ? [rows[i - 2]] : []);
+  const expected = deviceActions.filter(a => a.names.length).map(a => a.id === "chat.sessions" ? "Find conversation" : a.id === "chat.stop" ? "Stop reply" : `/${a.names[0]}`);
+  const shell = shellCommands({focusFilter() {}, settings() {}, toggleScheme() {}, reconnect() {}, openSlot() {}}, false, false);
+  expect(labels.filter(label => !label.startsWith("Open ") || label.startsWith("Open menu entry ")).sort()).toEqual(
+    [...expected, ...shell.map(c => c.label), "Toggle tool groups"].sort());
+  expect(labels.includes("Open Chat")).toBe(true);
+  expect(labels.includes("Open Notes")).toBe(true);
+  const editable = [ ...shell.map(c => [c.id,c.label]),
+    ...deviceActions.filter(a => a.names.length && a.default_keys.length).map(a => a.id === "chat.sessions"
+      ? ["aleph:chat/find-conversation", "Find conversation"] : [`aleph:chat/${a.names[0]}`,`/${a.names[0]}`]),
+    ["aleph:chat/expand", "Toggle tool groups"] ];
+  for (const [id,label] of editable) {
+    const saved = async () => JSON.parse((await app.storage())[PREFS_KEY] ?? "{}").keybindings?.[id];
+    const editor = `label:Shortcut for ${label}`;
+    await app.press(`label:Record shortcut for ${label}`);
+    await app.keyboard.press("escape");
+    expect(await saved()).toBeUndefined();
+    await app.type(editor, id === "shell.palette" ? "mod+," : "mod+k");
+    await app.submit(editor);
+    expect(await saved()).toBeUndefined();
+    await app.clear(editor);
+    await app.type(editor,"alt+g");
+    await app.submit(editor);
+    expect(await saved()).toEqual({key:"alt+g"});
+    await app.press(`label:Clear shortcut for ${label}`);
+    expect(await saved()).toBe("cleared");
+    await app.press(`label:Reset shortcut for ${label}`);
+    expect(await saved()).toBeUndefined();
+  }
+  for (const c of shell) {
+    const resolve = (binding?: "cleared" | {key: string}) => resolveKeys(shell, JSON.stringify({version:1, keybindings:binding ? {[c.id]:binding} : {}})).find(r => r.id === c.id)!;
+    const original = resolve();
+    expect(resolve({key:"alt+g"}).source).toBe("user");
+    expect(resolve("cleared").key).toBe(null);
+    expect(resolve()).toEqual(original);
+  }
+});
+test("action_dispatch stale alias and rebound key reject same-name plugin replacement", async () => {
+  let target = "plugin.first";
+  const app = await openChat(chatGateway({
+    "commands.list": () => ({ commands: ["sample-plugin", "alias-plugin"].map(name => ({name, source_type:"plugin", internal_id:target, hint:"Example"})) }),
+  }).handlers, { storage: { [PREFS_KEY]: JSON.stringify({version:1,keybindings:{"aleph:chat/rpc:plugin:plugin.first":{key:"mod+j"}}}) } });
+  await app.type("label:Message", "/alias-p");
+  await app.press("label:/alias-plugin");
+  target = "plugin.replacement";
+  await app.submit("label:Message");
+  await app.waitFor("Unavailable command /alias-plugin");
+  await app.clear("label:Message");
+  await app.keyboard.press("mod+j");
+  expect(rpcCalls(app,"chat.send")).toBe(0);
+});
+test("action_dispatch keyboard and IME ownership exclude global handlers", async () => {
+  const app = await openChat(chatGateway(thinkingFixture()).handlers);
+  await app.compose("label:Message", "nihao");
+  for (const key of ["ctrl+d", "ctrl+p", "ctrl+j", "f1", "shift+tab"]) await app.keyboard.press(key);
+  await app.compose("label:Message", "");
+  expect(rpcCalls(app,"sessions.patch")).toBe(0);
+  expect(rpcCalls(app,"chat.send")).toBe(0);
+  expect(app.host.calls().filter(c => c.name === "aleph.disconnect")).toHaveLength(0);
+  await app.press("label:Choose reasoning depth");
+  await app.waitFor("label:Reasoning High");
+  for (const key of ["ctrl+d", "ctrl+p", "ctrl+j", "f1"]) await app.keyboard.press(key);
+  await app.keyboard.press("escape");
+  expect(app.value("label:Message")).toBe("");
+  expect(app.host.calls().filter(c => c.name === "aleph.disconnect")).toHaveLength(0);
+  expect(rpcCalls(app,"chat.abort")).toBe(0);
+});
+test("action_dispatch macOS focused input owns printable Option chords", async () => {
+  const app = await openChat({ ...chatGateway().handlers, "aleph.disconnect": () => null }, {
+    platform: "macos", storage: { [PREFS_KEY]: JSON.stringify({version:1, keybindings:{"aleph:chat/quit":{key:"alt+g"}}}) },
+  });
+  await app.type("label:Message", "x");
+  await app.clear("label:Message");
+  await app.keyboard.press("alt+g");
+  expect(app.host.calls().filter(c => c.name === "aleph.disconnect")).toHaveLength(0);
+  await app.clear("label:Message");
+  await app.type("label:Message", "/quit");
+  await app.submit("label:Message");
+  await app.waitUntil(() => app.host.calls().filter(c => c.name === "aleph.disconnect").length === 1);
+});
+test("action_dispatch rebound scheme and reconnect", async () => {
+  const app = await openPanel({ host: { handlers: { ...gateway(), "aleph.windowScheme": () => null } },
+    storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: JSON.stringify({version:1,keybindings:{"shell.scheme":{key:"alt+g"},"shell.reconnect":{key:"alt+r"}}}) } });
+  await app.waitFor("Gateway: healthy");
+  const calls = (name: string) => app.host.calls().filter(c => c.name === name);
+  const before = calls("aleph.windowScheme").length;
+  await app.keyboard.press("alt+g");
+  await app.waitUntil(() => calls("aleph.windowScheme").length === before + 1);
+  await app.keyboard.press("alt+r");
+  await app.waitUntil(() => calls("aleph.connect").length === 1);
+});
 for (const web of [false, true]) test(`action_dispatch shell callbacks web=${web}`, () => {
   const seen: string[] = [];
   const commands = shellCommands({
@@ -26,12 +122,16 @@ for (const web of [false, true]) test(`action_dispatch shell callbacks web=${web
     command.run();
     expect(seen.pop()).toBe(command.id);
   }
-  const menu = menuCommands({ slots: [{ state: "live", key: "chat", renderer: "tsx" }, { state: "unavailable", key: "removed", renderer: "tsx" }],
-    tabs: [], revision: 1, projectGeneration: 0, voiceAvailable: false, layout: { order: ["chat"], hidden: [], active: "chat" },
+  const available = Array.from({length:9}, (_,index) => `module${index + 1}`);
+  const menu = menuCommands({ slots: [{ state: "unavailable", key: "removed", renderer: "tsx" },
+    ...available.map(key => ({state:"live" as const, key, renderer:"tsx" as const}))],
+    tabs: [], revision: 1, projectGeneration: 0, voiceAvailable: false, layout: { order: available, hidden: [], active: available[0] },
     stored: "", repair: null, projectionError: null }, key => seen.push(key));
-  expect(menu.map(c => c.id)).toEqual(["open:chat"]);
-  menu[0].run();
-  expect(seen).toEqual(["chat"]);
+  expect(menu.map(c => c.id)).toEqual(available.map(key => `open:${key}`));
+  for (const [n,entry] of menu.entries()) {
+    entry.run();
+    expect(seen.pop()).toBe(available[n]);
+  }
   expect(deviceActions.map(a => a.id).sort()).toEqual(liveCatalog.actions.filter(a => a.target === "local").map(a => a.id).sort());
 });
 test("action_dispatch grouped tools respond to the registered chord", async () => {
@@ -125,12 +225,40 @@ def exercise_panel(snapshot, output, limit=None):
             "conflicting shortcuts are shown",
             "find conversation keeps its desktop shortcut",
             "a module command can be rebound in Settings",
+            "palette replacement focuses the visible pane on wide Web",
+            "Web opens a DOM-ABI community tab in its isolated frame",
             "saved focus-filter shortcuts keep their identifier",
             "Chat activity visible receipt keeps offscreen and unmatched results unread",
             "Dashboard disconnect uses the current Host and can reconnect",
         ]:
             assert source.count(title) == 1, title
             source = source.replace(title, "action_dispatch " + title)
+        # Replay the same assertions through user bindings in a fresh Panel.
+        for title, bindings in [
+            (
+                "keyboard request and help",
+                [("requests", "ctrl+p", "mod+g"), ("help", "f1", "mod+h")],
+            ),
+            ("keyboard preserves drafts", [("quit", "ctrl+d", "mod+g")]),
+            ("grouped tools respond", [("expand", "ctrl+o", "alt+g")]),
+        ]:
+            case = (source + spec).split(title, 1)[1].split("\n});", 1)[0]
+            prefs = {}
+            for action, original, replacement in bindings:
+                assert f'keyboard.press("{original}")' in case
+                case = case.replace(
+                    f'keyboard.press("{original}")', f'keyboard.press("{replacement}")'
+                )
+                prefs["aleph:chat/" + action] = {"key": replacement}
+            case = case.replace("await openChat(", "await reboundChat(")
+            case = case.replace(
+                "const app =",
+                "const reboundChat = (h: Parameters<typeof openChat>[0]) => openChat(h, {storage:{[PREFS_KEY]:JSON.stringify({version:1,keybindings:"
+                + json.dumps(prefs)
+                + "})}});\n  const app =",
+                1,
+            )
+            spec += '\ntest("action_dispatch rebound ' + title + case + "\n});\n"
         temp.write(source + spec)
         temp.flush()
         log = output / "panel-dispatch.log"

@@ -34,6 +34,44 @@ def exercise_tui(binary, output):
         with launch(binary, home, output, "desktop") as local:
             toggle(local, port, True)
             methods = []
+            dispatched = []
+
+            def trace_fixture(method, params):
+                dispatched.append((method, params))
+                if method == "trace.tool_output" and params["tool_call_id"] == "call-1":
+                    return dict(
+                        tool_call_id="call-1",
+                        offset=0,
+                        text="PTY-output",
+                        total_bytes=10,
+                        truncated=False,
+                        source="inline",
+                    )
+                if method == "trace.get" and params["task_id"] == "abc":
+                    return dict(
+                        task=dict(
+                            task_id="abc",
+                            session_id="s-1",
+                            agent_id="test",
+                            status="completed",
+                            prompt_preview="Test",
+                            created_at=1,
+                            updated_at=2,
+                            trace_count=1,
+                        ),
+                        traces=[
+                            dict(
+                                step=0,
+                                event=dict(
+                                    kind="text_emitted",
+                                    iteration=1,
+                                    stream="final",
+                                    text="PTY-replay",
+                                ),
+                            )
+                        ],
+                    )
+                return None
 
             def bridge(ws):
                 with connect(f"ws://127.0.0.1:{port}/ws", proxy=None) as remote:
@@ -50,6 +88,18 @@ def exercise_tui(binary, output):
                         for data in ws:
                             msg = json.loads(data)
                             methods.append(msg.get("method"))
+                            if msg.get("method") in {"trace.tool_output", "trace.get"}:
+                                result = trace_fixture(msg["method"], msg["params"])
+                                response = {"jsonrpc": "2.0", "id": msg["id"]}
+                                if result is None:
+                                    response["error"] = {
+                                        "code": -32001,
+                                        "message": "fixture denied",
+                                    }
+                                else:
+                                    response["result"] = result
+                                ws.send(json.dumps(response))
+                                continue
                             if msg.get("method") == "connect":
                                 msg["params"].update(
                                     bootstrap_ticket=local("gateway.ticket.create", {})[
@@ -82,7 +132,8 @@ def exercise_tui(binary, output):
                 assert expected in text, (label, expected, text[-500:])
 
             env = f"HOME={shlex.quote(str(home))} ALEPH_HOME={shlex.quote(str(home))}"
-            cmd = f"{env} {shlex.quote(str(executable))} --server ws://127.0.0.1:{proxy.socket.getsockname()[1]}/ws 2>>{shlex.quote(str(output / 'stderr'))}; echo EXITED-$?; sleep 10"
+            session = new(local)
+            cmd = f"{env} {shlex.quote(str(executable))} --session {shlex.quote(session)} --server ws://127.0.0.1:{proxy.socket.getsockname()[1]}/ws 2>>{shlex.quote(str(output / 'stderr'))}; echo EXITED-$?; sleep 10"
             try:
                 for word in ["quit", "exit", "q"]:
                     tm("new-session", "-d", "-x", "130", "-y", "40", "-s", "test", cmd)
@@ -95,6 +146,27 @@ def exercise_tui(binary, output):
                         assert "trace.list" in methods, methods
                         send("/tool-output", "Enter")
                         screen("output-error", "Usage: /tool-output")
+                        send("/tool-output call-1", "Enter")
+                        screen("output-success", "PTY-output")
+                        method, params = dispatched[-1]
+                        assert (
+                            method == "trace.tool_output"
+                            and params["session_key"] == session
+                        )
+                        assert params["offset"] == 0 and params["limit"] > 0
+                        send("Escape")
+                        time.sleep(0.3)
+                        send("/tool-output denied", "Enter")
+                        screen("output-denied", "Tool output unavailable")
+                        send("Escape")
+                        time.sleep(0.3)
+                        send("/replay abc", "Enter")
+                        screen("replay-success", "PTY-replay")
+                        send("/replay denied", "Enter")
+                        screen("replay-denied", "Replay could not be loaded")
+                        assert (
+                            "PTY-replay" in (output / "replay-denied.txt").read_text()
+                        )
                         send("/resume", "Enter")
                         time.sleep(1)
                         assert "sessions.list" in methods
@@ -106,6 +178,7 @@ def exercise_tui(binary, output):
                     tm("kill-session", "-t", "test")
                 assert not set(methods) & {"chat.abort", "agent.run", "chat.send"}
             finally:
+                (output / "trace-requests.json").write_text(json.dumps(dispatched))
                 (output / "methods.json").write_text(json.dumps(methods))
                 subprocess.run(
                     ["tmux", "-S", str(home.parent / "tmux.sock"), "kill-server"],

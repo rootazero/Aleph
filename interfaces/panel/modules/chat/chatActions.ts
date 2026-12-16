@@ -1,3 +1,4 @@
+import { PanelModel } from "aleph/panel";
 import type { CommandGroup } from "./ChatCommands";
 
 export type ChatAction = {
@@ -55,6 +56,7 @@ export async function dispatchAction(host: ActionHost, action: ChatAction, arg: 
   if (action.target !== "local" || !host.current()) throw new Error("Action unavailable");
   const name = action.names[0];
   if (action.id !== `chat.${name}` || (!action.argument_hint && arg)) throw new Error(`Invalid /${name} arguments`);
+  if (["detail", "diff", "tools", "todo", "memory-mode"].includes(name)) arg = arg.toLowerCase();
   const session_key = host.session;
   function session() {
     if (!session_key) throw new Error("No session attached.");
@@ -70,10 +72,10 @@ export async function dispatchAction(host: ActionHost, action: ChatAction, arg: 
     case "quit": return host.quit();
     case "stop": return host.stop();
     case "new": {
-      if (arg === "--help") return "/new [closing topic]";
+      if (arg === "--help" || arg === "-h") return "/new [closing topic]";
       if (!session_key && !arg) return host.view(name, arg);
       const reply = await invoke("sessions.new", { ...session(), topic: arg || null }) as { new_session_key?: string };
-      if (!reply?.new_session_key || reply.new_session_key === session_key) throw new Error("Missing new session");
+      if (!reply?.new_session_key?.trim() || reply.new_session_key === session_key) throw new Error("Missing new session");
       return host.select(reply.new_session_key);
     }
     case "usage": return JSON.stringify(await invoke("session.usage", session()));
@@ -99,14 +101,23 @@ export async function dispatchAction(host: ActionHost, action: ChatAction, arg: 
       await invoke("sessions.patch", { ...session(), metadata: { memory_mode: arg === "default" ? null : arg } });
       return `memory-mode ${arg}`;
     }
-    case "replays": return JSON.stringify(await invoke("trace.list", { limit: 10 }));
-    case "replay":
-      if (!arg) return JSON.stringify(await invoke("trace.list", { limit: 10 }));
-      return JSON.stringify(await invoke("trace.get", { task_id: arg }));
+    case "replays": case "replay": {
+      if (!arg) {
+        const page = await invoke("trace.list", { limit: 10 }) as { traces?: { task_id: string; status: string; event_count: number }[] };
+        if (!Array.isArray(page?.traces)) throw new Error("Replay list could not be loaded.");
+        return page.traces.map(row => `${row.task_id} · ${row.status} · ${row.event_count}`).join("\n") || "No replays.";
+      }
+      const replay = await invoke("trace.get", { task_id: arg }) as { task?: { task_id: string }; traces?: unknown[] };
+      const rows = replay?.task?.task_id === arg && Array.isArray(replay.traces)
+        ? PanelModel.traceRows(replay.traces) as { step: number; row: { content: string } }[] | null : null;
+      if (!rows) throw new Error("Replay could not be loaded; the conversation is retained.");
+      return [`Replay ${arg}`, ...rows.map(entry => `${entry.step}. ${entry.row.content}`)].join("\n");
+    }
     case "providers": {
-      const data = await invoke("providers.catalog", { view: "all" }) as { items?: { id: string; display_name: string }[] };
-      const names = data.items?.filter(p => `${p.id} ${p.display_name}`.toLowerCase().includes(arg.toLowerCase())).map(p => p.id);
-      if (!names?.length) throw new Error("No matching providers");
+      const data = await invoke("providers.catalog", { view: "all" });
+      const names = PanelModel.matchingChatProviders(data, arg) as string[] | null;
+      if (!names) throw new Error("Provider catalogue unreadable");
+      if (!names.length) throw new Error("No matching providers");
       return names.join(" · ");
     }
     default: return host.view(name, arg);

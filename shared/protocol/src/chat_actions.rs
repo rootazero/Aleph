@@ -33,6 +33,12 @@ macro_rules! local {
                 _ => None,
             }
         }
+        pub fn accepts_arguments(word: &str) -> bool {
+            match word {
+                $($name $(| $alias)* => !$args.is_empty(),)*
+                _ => false,
+            }
+        }
         pub fn local_actions() -> Vec<ChatActionSpec> {
             vec![$(ChatActionSpec {
                 id: concat!("chat.", $name).into(), names: vec![$name.into() $(, $alias.into())*],
