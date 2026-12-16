@@ -45,6 +45,10 @@ Agent steps accept the four modes above. Omission follows task mode precedence. 
 
 ## 依赖与审核 / Dependencies and review
 
+汇合步骤的依赖来自 `dependsOn` 与 `collectFrom` 的并集。两处都写了同一来源时只创建一条依赖。两类引用共同成环会在创建任务前被拒绝。归并结果仍按 `collectFrom` 的顺序排列，仅在 `dependsOn` 中出现的步骤只约束执行顺序。
+
+A collect step waits for the union of `dependsOn` and `collectFrom`. A shared source creates one edge. Cycles across both sets are rejected before task creation. The reducer reads results in `collectFrom` order. Entries exclusive to `dependsOn` only constrain execution order.
+
 默认情况下，失败或取消的上游使后续任务无法满足依赖。`tolerate_failed_deps: true` 仅对该步骤的直接失败或取消依赖生效，交接上下文标明缺失输入。该选项不向下继承，Clarify 不支持它。`review: true` 使成功步骤停在 `WaitingReview`。主会话代理或发起用户可以审核，执行子代理不能自审，明确要求人工的关卡只接受用户操作。
 
 A failed or cancelled dependency normally blocks its consumers. Tolerance applies only to that consumer's direct failed or cancelled dependencies. Handoff identifies missing inputs. Clarify rejects tolerance. Review holds a successful attempt in `WaitingReview` until the parent agent or initiating user reviews it. Children cannot approve themselves. Human-only decisions wait for the user.
