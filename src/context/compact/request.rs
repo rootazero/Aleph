@@ -340,6 +340,24 @@ impl<'a> RequestHistory<'a> {
         Ok(outcome.compacted)
     }
 
+    /// Fit the full rendered retry, preserving the entire transient suffix.
+    pub(super) fn fit_retry(
+        &self,
+        budget: &ContextBudget,
+        system: &str,
+        tools: usize,
+        messages: Vec<UnifiedMessage>,
+        persisted: usize,
+        ceiling: usize,
+    ) -> anyhow::Result<Vec<UnifiedMessage>> {
+        let pressure = budget.peek_pressure(&messages, system, tools);
+        let ceiling = ceiling.min(pressure.budget_tokens);
+        if pressure.used_tokens <= ceiling {
+            return Ok(messages);
+        }
+        self.window(budget, system, tools, &messages[persisted..], ceiling)
+    }
+
     /// Total input ceiling, including system, schema and the caller's entire
     /// transient suffix. Overflow recovery can lower it on the same snapshot.
     pub(crate) fn window(

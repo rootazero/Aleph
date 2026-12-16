@@ -682,6 +682,7 @@ impl AgentHarness {
                     }
                 }
                 let (mut messages, mut transient_tail) = history.render();
+                let notices = transient_tail;
                 if let Some(recall) = self.deps.recall_context.as_deref() {
                     messages.push(UnifiedMessage::user(recall));
                     transient_tail += 1;
@@ -813,7 +814,12 @@ impl AgentHarness {
                     history.events.last().map_or(0, |r| r.seq),
                     Ordering::Relaxed,
                 );
-                return Ok(Some((history.events, messages, transient_tail)));
+                let suffix = messages[messages.len() - (transient_tail - notices)..].to_vec();
+                return Ok(Some((
+                    super::current_turn_id(&history.events),
+                    messages,
+                    suffix,
+                )));
             }
         };
         let prepared = tokio::select! {
@@ -824,7 +830,7 @@ impl AgentHarness {
         if parent_cancel.is_cancelled() {
             return Err(HarnessError::Cancelled);
         }
-        let Some((events, mut messages, transient_tail)) = prepared else {
+        let Some((turn_id, mut messages, suffix)) = prepared else {
             return Ok(TurnStep::done());
         };
         // 3. Call the LLM, racing against cancel + turn-timeout. Provider-tier
@@ -836,12 +842,18 @@ impl AgentHarness {
         // Built AFTER `started` so the rescue's retries race the SAME turn budget
         // as the primary call rather than a fresh one. Cache invalidation of
         // the tool schema is owned by `ToolService` impls; see `to_metadata_form`.
-        let rescue_cx = RescueCx {
+        let mut rescue_cx = RescueCx {
             session_id,
+            service,
+            guardrails: self.deps.guardrails.as_deref(),
+            compactor: self.deps.context_compactor.as_deref(),
+            turn_id,
+            watermark: &self.last_prompt_seq,
             system_prompt,
             tools: (!metadata_tools.is_empty()).then(|| metadata_tools.as_ref()),
             budget_tool_tokens,
-            transient_tail,
+            suffix,
+            overflow_ceiling: usize::MAX,
             started,
             fabric: self.deps.context_fabric.as_deref(),
             budget: self.deps.context_budget.as_ref(),
@@ -852,7 +864,7 @@ impl AgentHarness {
             mut carried,
             max_tokens_retries,
         } = self
-            .call_model(&rescue_cx, &mut messages, callback, parent_cancel)
+            .call_model(&mut rescue_cx, &mut messages, callback, parent_cancel)
             .await?;
         // Provenance of the ONE LLM call that produced the surviving response:
         // read the live wrapper's last-request target NOW, immediately after the
@@ -938,7 +950,7 @@ impl AgentHarness {
         // `prompt_tokens_total` no longer measures the prompt the estimate was
         // taken on, and the mismatched ratio would inject a spurious
         // inflationary correction into the EWMA. (Empty-response retries
-        // re-issue the identical `messages` — still valid samples, not excluded.)
+        // refresh the measurement before resending, so remain valid samples.)
         if max_tokens_retries == 0 {
             if let (Some(budget), Some(usage)) =
                 (self.deps.context_budget.as_ref(), response.usage.as_ref())
@@ -953,7 +965,7 @@ impl AgentHarness {
             .map_err(|e| HarnessError::Llm(crate::error::AlephError::Validation(e)))?;
 
         // 4. Emit AssistantMessage preserving any tool_use intent in `blocks`.
-        let turn_id = super::current_turn_id(&events);
+        let turn_id = rescue_cx.turn_id;
 
         // 4a. Stage 5a (#9): Output guardrail. `Block` aborts the turn with a
         // terminal `HarnessError::Llm`. The decision's `class` is preserved
@@ -1243,7 +1255,7 @@ impl AgentHarness {
     /// `max_output_tokens` resume) until one response survives.
     async fn call_model(
         &self,
-        rescue_cx: &RescueCx<'_>,
+        rescue_cx: &mut RescueCx<'_>,
         messages: &mut Vec<UnifiedMessage>,
         callback: &mut dyn HarnessCallback,
         parent_cancel: &CancellationToken,
@@ -1286,28 +1298,9 @@ impl AgentHarness {
         // recovered text silently never reaches live stream consumers
         // (BroadcastCallback → FlowStreamEvent::Delta has no other source).
         let mut response_was_streamed = provider_streams && call.is_ok();
-        let mut response = match call {
-            Ok(response) => response,
-            Err(error) => {
-                rescue::try_reactive_compact_and_retry(
-                    self,
-                    error,
-                    rescue_cx,
-                    messages,
-                    parent_cancel,
-                )
-                .await?
-            }
-        };
-
-        // Overflow drain (claude-code parity; explicit ContextWindowExceeded +
-        // pi-Case-3 silent truncated overflow). Runs BEFORE the empty-response
-        // and resume-nudge loops: those append/re-issue against an already-full
-        // prompt, while the drain compacts first. Bounded by the rescue's
-        // one-shot cap. See `rescue::drain_context_overflow`.
-        rescue::drain_context_overflow(
+        let mut response = rescue::drain_context_overflow(
             self,
-            &mut response,
+            call,
             &mut response_was_streamed,
             rescue_cx,
             messages,
@@ -1335,9 +1328,7 @@ impl AgentHarness {
                 empty_retries,
                 "provider returned an empty response; retrying",
             );
-            response = self
-                .call_with_rescue(rescue_cx, messages, parent_cancel)
-                .await?;
+            response = rescue::retry_after_output(self, rescue_cx, messages, parent_cancel).await?;
         }
         // 3b. max_output_tokens recovery (claude-code parity, query.ts:1188).
         // When the provider hits its output-token cap mid-stream we get
@@ -1349,7 +1340,7 @@ impl AgentHarness {
         // times. The nudge text mirrors claude-code's wording so model
         // behaviour transfers across harnesses. R10-safe: pure round
         // scheduling around a specific provider failure mode, no policy.
-        // `messages` is local (never persisted), so each partial is ALSO kept in
+        // The retry suffix is local, so each partial is ALSO kept in
         // `carried` and concatenated with the continuation BEFORE the output
         // guardrail below — else the persisted answer, and the next turn's prompt
         // rebuilt from it, both start mid-sentence.
@@ -1375,7 +1366,7 @@ impl AgentHarness {
             // The once-per-turn accounting sees only the surviving response.
             self.account_intermediate_tokens(&response);
             if carried.len() != carried_len {
-                messages.push(UnifiedMessage::assistant(partial));
+                rescue_cx.suffix.push(UnifiedMessage::assistant(partial));
             }
             // Nothing is emitted here — a delta would bypass the Stage-5a output
             // guardrail. A streaming primary call already sent this partial live.
@@ -1388,32 +1379,13 @@ impl AgentHarness {
                 max_tokens_retries,
                 "provider hit max_output_tokens; retrying with resume nudge",
             );
-            messages.push(UnifiedMessage::user(MAX_OUTPUT_TOKENS_RESUME_NUDGE));
+            rescue_cx
+                .suffix
+                .push(UnifiedMessage::user(MAX_OUTPUT_TOKENS_RESUME_NUDGE));
             // Even mid-recovery, a `prompt_too_long` may slip through after
             // the resume nudge; the rescue applies the same way.
-            response = self
-                .call_with_rescue(rescue_cx, messages, parent_cancel)
-                .await?;
+            response = rescue::retry_after_output(self, rescue_cx, messages, parent_cancel).await?;
         }
-        // 3b-post. The 3b resume loop appends a partial + nudge to `messages`
-        // and re-issues; that larger request can itself overflow the *context
-        // window*, yielding a `ContextWindowExceeded` (or silent-overflow)
-        // response that the pre-3a drain already passed. Drain it again here so
-        // a post-resume overflow is recovered instead of slipping through as a
-        // degraded terminal turn. The same one-shot reactive-compact cap bounds
-        // both drains jointly — a second overflow after the cap is spent
-        // surfaces the error rather than spinning. No-op (zero LLM cost) on the
-        // common path where 3b did not run or left a non-overflow response.
-        rescue::drain_context_overflow(
-            self,
-            &mut response,
-            &mut response_was_streamed,
-            rescue_cx,
-            messages,
-            parent_cancel,
-        )
-        .await?;
-
         let streamed_bytes = if response_was_streamed {
             preview_bytes
         } else {
@@ -1425,30 +1397,6 @@ impl AgentHarness {
             carried,
             max_tokens_retries,
         })
-    }
-
-    /// Issue the turn's request without streaming. On a context overflow the
-    /// reactive-compaction rescue summarises `messages` and retries once; any
-    /// other error passes through unchanged.
-    async fn call_with_rescue(
-        &self,
-        rescue_cx: &RescueCx<'_>,
-        messages: &mut Vec<UnifiedMessage>,
-        parent_cancel: &CancellationToken,
-    ) -> Result<ProviderResponse, HarnessError> {
-        match self.call_llm(rescue_cx, messages, parent_cancel).await? {
-            Ok(response) => Ok(response),
-            Err(error) => {
-                rescue::try_reactive_compact_and_retry(
-                    self,
-                    error,
-                    rescue_cx,
-                    messages,
-                    parent_cancel,
-                )
-                .await
-            }
-        }
     }
 
     /// Race a single LLM call against `parent_cancel` and the optional
