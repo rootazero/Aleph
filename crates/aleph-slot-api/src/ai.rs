@@ -290,6 +290,58 @@ impl std::str::FromStr for ThinkLevel {
     }
 }
 
+/// Accepted compatibility spellings, shared by normalization and read-only previews.
+pub const THINK_LEVEL_ALIASES: &[(ThinkLevel, &[&str])] = &[
+    (
+        ThinkLevel::Off,
+        &["off", "none", "disable", "disabled", "0", "false", "no"],
+    ),
+    (
+        ThinkLevel::Minimal,
+        &[
+            "minimal", "min", "think", "on", "enable", "enabled", "1", "true", "yes",
+        ],
+    ),
+    (
+        ThinkLevel::Low,
+        &["low", "thinkhard", "think-hard", "think_hard", "2"],
+    ),
+    (
+        ThinkLevel::Medium,
+        &[
+            "medium",
+            "med",
+            "mid",
+            "thinkharder",
+            "think-harder",
+            "think_harder",
+            "harder",
+            "3",
+        ],
+    ),
+    (
+        ThinkLevel::High,
+        &[
+            "high",
+            "ultra",
+            "ultrathink",
+            "ultra-think",
+            "ultra_think",
+            "thinkhardest",
+            "think-hardest",
+            "highest",
+            "4",
+        ],
+    ),
+    (ThinkLevel::Max, &["max"]),
+    (
+        ThinkLevel::XHigh,
+        &[
+            "xhigh", "x-high", "x_high", "extended", "ext", "5", "extreme",
+        ],
+    ),
+];
+
 /// Normalize user-provided thinking level strings to the canonical enum.
 ///
 /// Aliases exist because people type what they mean, not what the enum is
@@ -319,35 +371,9 @@ impl std::str::FromStr for ThinkLevel {
 pub fn normalize_think_level(raw: &str) -> Option<ThinkLevel> {
     let key = raw.trim().to_lowercase();
 
-    match key.as_str() {
-        // Off
-        "off" | "none" | "disable" | "disabled" | "0" | "false" | "no" => Some(ThinkLevel::Off),
-
-        // Minimal
-        "minimal" | "min" | "think" | "on" | "enable" | "enabled" | "1" | "true" | "yes" => {
-            Some(ThinkLevel::Minimal)
-        }
-
-        // Low
-        "low" | "thinkhard" | "think-hard" | "think_hard" | "2" => Some(ThinkLevel::Low),
-
-        // Medium
-        "medium" | "med" | "mid" | "thinkharder" | "think-harder" | "think_harder" | "harder"
-        | "3" => Some(ThinkLevel::Medium),
-
-        // High
-        "high" | "ultra" | "ultrathink" | "ultra-think" | "ultra_think" | "thinkhardest"
-        | "think-hardest" | "highest" | "4" => Some(ThinkLevel::High),
-
-        "max" => Some(ThinkLevel::Max),
-
-        // XHigh
-        "xhigh" | "x-high" | "x_high" | "extended" | "ext" | "5" | "extreme" => {
-            Some(ThinkLevel::XHigh)
-        }
-
-        _ => None,
-    }
+    THINK_LEVEL_ALIASES
+        .iter()
+        .find_map(|(level, aliases)| aliases.contains(&key.as_str()).then_some(*level))
 }
 
 // =============================================================================

@@ -50,6 +50,17 @@ export function createSessionDirectory(sdk: PanelSdk, session: () => string | nu
   let lastRead = 0;
   const failed = () => chinese() ? "无法读取或更改工作目录，请重试。" : "Could not read or change the working directory. Try again.";
 
+  async function prepareSession(session_key: string, path: string, current: () => boolean) {
+    const before = await sdk.invoke("sessions.directory", { session_key, action: "inspect" }) as Reply;
+    if (!current()) return;
+    if (before?.error || before?.state !== "default" || !Number.isSafeInteger(before.revision)) throw new Error(failed());
+    const reply = await sdk.invoke("sessions.directory", {
+      session_key, action: "switch", path, expected_revision: before.revision,
+    }) as Reply;
+    if (reply?.error) throw new Error(errors[reply.error]?.[chinese() ? 1 : 0] ?? failed());
+    if (reply?.state !== "selected" || !reply.cwd || !Number.isSafeInteger(reply.revision)) throw new Error(failed());
+  }
+
   function guardSubmission() {
     const epoch = generation;
     const revision = minimumRevision;
@@ -127,5 +138,5 @@ export function createSessionDirectory(sdk: PanelSdk, session: () => string | nu
     void request({ action: "inspect" }, undefined, true);
   }));
   const recentsFailed = () => snapshot()?.state === "selected" && registrationFailure() === snapshot()?.revision;
-  return { snapshot, busy, correction, recentsFailed, request, guardSubmission };
+  return { snapshot, busy, correction, recentsFailed, request, guardSubmission, prepareSession };
 }

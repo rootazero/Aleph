@@ -1881,6 +1881,12 @@ export function Chat(props: {
   const thinking = createThinking({ sdk, session: sessionKey, model: selectedModel, agent: newChatAgent, chinese,
     focus: focusComposer, notice: text => notice.set(text), disabled: () => composersBlocked() || savingSessionOption(),
     shortcut: () => canSend() && !showCommands() && !voiceOpen() && !workspaceOpen() && !team() && !thoughtTarget() && !appearanceMenu(),
+    prepareSession: async (key, current) => {
+      const path = initialDirectory();
+      if (!path || projectConversation()) return;
+      await directory.prepareSession(key, path, current);
+      if (initialDirectory() !== path) throw new Error(chinese() ? "工作目录已变更，请重试。" : "Working directory changed. Try again.");
+    },
     bind: key => {
       if (!sdk.rememberChat(key)) throw new Error("Could not bind the new session");
       ++conversationEpoch;

@@ -14378,7 +14378,7 @@ test("Chat honors permanent approvals and reuses the retry key", async () => {
 });
 
 function thinkingFixture() {
-  let view = { choices: ["low", "high"], requested: "low", effective: "low", source: "builtin", default_level: null as string | null,
+  let view = { choices: ["low", "high"], legacy_choices: ["2", "4", "low", "high", "default"], requested: "low", effective: "low", source: "builtin", default_level: null as string | null,
     can_save: true, revision: "1", model_key: "target", budgets: {}, reason: null };
   const write = (params: unknown) => {
     const { operation } = params as { operation: "clear_session" | { set_session?: string; save_default?: string; legacy_session?: string } };
@@ -14535,6 +14535,57 @@ test("thinking_picker stale read cannot overwrite a newer session", async () => 
   expect(app.shows("Reasoning · Low")).toBe(true);
 });
 
+for (const refuse of [true, false]) test(`thinking_picker preserves first directory, refusal=${refuse}`, async () => {
+  const path = "/Volumes/Project X";
+  const directory = directoryFixture();
+  const app = await openChat(chatGateway({ ...thinkingFixture(),
+    "sessions.directory": params => refuse && (params as {action: string}).action === "switch"
+      ? { revision: 0, state: "default", error: "permission_denied" } : directory(params),
+    "chat.send": () => new FixtureRefusal("Stop after capture"),
+  }).handlers);
+  await app.press("label:Start new conversation");
+  await app.type("label:Message", `/cwd '${path}'`);
+  await app.press("Send");
+  await app.waitFor(path);
+  await app.type("label:Message", "/thinking HIGH");
+  await app.press("Send");
+  expect(rpcParams(app, "sessions.directory").filter(p => p.action === "switch")).toEqual([
+    { session_key: "s-2", action: "switch", expected_revision: 0, path },
+  ]);
+  if (refuse) {
+    expect(app.value("label:Message")).toBe("/thinking HIGH");
+    expect(rpcCalls(app, "sessions.patch")).toBe(0);
+    await app.clear("label:Message");
+  } else await app.waitFor("Reasoning · High");
+  await app.waitFor(path);
+  await app.type("label:Message", "Do the work");
+  await app.press("Send");
+  const sent = rpcParams(app, "chat.send")[0];
+  expect(sent.initial_directory).toBe(refuse ? path : undefined);
+  if (!refuse) expect(sent.session_key).toBe("s-2");
+});
+
+for (const change of ["none", "during", "target", "choices"]) test(`thinking_picker delayed background refresh ${change}`, async () => {
+  const fixture = thinkingFixture();
+  const held = deferredReply<unknown>();
+  let delay = false;
+  const app = await openChat(chatGateway({ ...fixture, "thinking.get": () => delay ? held.wait() : fixture["thinking.get"]() }).handlers);
+  await app.press("label:Choose reasoning depth");
+  await app.keyboard.press("down");
+  delay = true;
+  const refresh = app.host.send("aleph.event", { topic: "stream.session_updated", data: { session_key: "s-1" } });
+  await held.started;
+  const confirm = change === "during" ? app.keyboard.press("ctrl+s") : null;
+  held.resolve({ ...fixture["thinking.get"](), revision: "2", model_key: change === "target" ? "new" : "target",
+    choices: change === "choices" ? ["low"] : ["low", "high"] });
+  await refresh;
+  await (confirm ?? app.keyboard.press("ctrl+s"));
+  expect(rpcParams(app, "thinking.set")).toEqual(change === "none" || change === "during" ? [
+    { session_key: "s-1", revision: "2", model_key: "target", operation: { save_default: "high" } },
+  ] : []);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
 test("thinking_picker binds a new session, rereads the revision and preserves legacy arguments", async () => {
   const fixture = thinkingFixture();
   const app = await openChat(chatGateway({ ...fixture,
@@ -14544,12 +14595,23 @@ test("thinking_picker binds a new session, rereads the revision and preserves le
   await app.type("label:Message", "/thinking bogus");
   await app.press("Send");
   expect(rpcCalls(app, "session.create")).toBe(0);
+  for (const value of ["bogus", "3"]) {
+    await app.clear("label:Message");
+    await app.type("label:Message", `/think ${value}`);
+    await app.press("Send");
+    expect(rpcCalls(app, "session.create")).toBe(0);
+    expect(rpcCalls(app, "sessions.patch")).toBe(0);
+    expect(rpcCalls(app, "chat.send")).toBe(0);
+  }
   await app.clear("label:Message");
   await app.type("label:Message", "/think 2");
   await app.press("Send");
   await app.waitFor("Reasoning · High");
   expect(rpcCalls(app, "session.create")).toBe(1);
   expect(rpcParams(app, "sessions.patch")).toEqual([{ session_key: "s-2", revision: "bound", model_key: "target", operation: { legacy_session: "2" } }]);
+  await app.type("label:Message", "/think DEFAULT");
+  await app.press("Send");
+  expect(rpcParams(app, "sessions.patch")[1].operation).toEqual({ legacy_session: "default" });
   expect(rpcCalls(app, "chat.send")).toBe(0);
 });
 
@@ -14562,10 +14624,13 @@ test("thinking_picker pending save is single and refusal preserves the confirmed
   const save = app.keyboard.press("ctrl+s");
   await held.started;
   await app.keyboard.press("ctrl+s");
+  fixture["thinking.get"]().revision = "changed";
   held.resolve(new FixtureRefusal("Revision changed", -32031));
   await save;
   await app.waitFor("Revision changed");
   expect(app.shows("Reasoning · Low")).toBe(true);
+  await app.keyboard.press("enter");
+  expect(rpcParams(app, "sessions.patch")[0].revision).toBe("changed");
   expect(rpcCalls(app, "thinking.set")).toBe(1);
   expect(rpcCalls(app, "chat.send")).toBe(0);
 });

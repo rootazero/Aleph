@@ -31,7 +31,8 @@ pub(crate) struct Picker {
     save_button: Rect,
     first: usize,
     error: Option<String>,
-    preview: Option<String>,
+    preview: Option<ThinkingView>,
+    stale: bool,
 }
 
 impl Picker {
@@ -44,16 +45,33 @@ impl Picker {
     fn selected(&self) -> Option<&str> {
         self.cursor
             .checked_sub(1)
-            .and_then(|i| self.available()?.choices.get(i))
+            .and_then(|i| self.view.as_ref().or(self.preview.as_ref())?.choices.get(i))
             .map(String::as_str)
     }
+    fn compatible(&self, next: &ThinkingView) -> bool {
+        self.preview
+            .as_ref()
+            .or(self.view.as_ref())
+            .is_none_or(|old| {
+                old.model_key == next.model_key
+                    && old.choices.len() == next.choices.len()
+                    && old.choices.iter().all(|level| next.choices.contains(level))
+            })
+    }
     fn accept(&mut self, view: ThinkingView) {
+        self.open &= !view.choices.is_empty() && self.compatible(&view);
+        let highlight = if self.open {
+            self.selected()
+        } else {
+            view.effective.as_deref()
+        };
         self.cursor = view
             .choices
             .iter()
-            .position(|v| Some(v) == view.effective.as_ref())
+            .position(|v| Some(v.as_str()) == highlight)
             .map_or(0, |i| i + 1);
-        self.open &= !view.choices.is_empty();
+        self.stale = false;
+        self.preview = None;
         self.view = Some(view);
     }
     fn request(&self, key: &str) -> Option<(&'static str, Value)> {
@@ -167,10 +185,23 @@ pub(crate) fn finish(s: &mut AppState, completed: RpcResult) {
                     scope.session_key = key.into();
                     scope.generation = scope.generation.wrapping_add(1);
                 }
-                s.thinking.preview = s.thinking.view.take().map(|v| v.model_key);
+                s.thinking.preview = s.thinking.view.take();
                 s.thinking.refresh = true;
                 return;
             }
+        }
+    }
+    if let Err(aleph_client::CliError::Rpc {
+        code: -32031,
+        data: Some(data),
+        ..
+    }) = &completed.result
+    {
+        if let Some(current) = data
+            .get("current")
+            .and_then(|v| serde_json::from_value::<ThinkingView>(v.clone()).ok())
+        {
+            p.accept(current);
         }
     }
     match completed
@@ -179,18 +210,20 @@ pub(crate) fn finish(s: &mut AppState, completed: RpcResult) {
         .and_then(|v| serde_json::from_value::<ThinkingView>(v).map_err(|e| e.to_string()))
     {
         Ok(v) => {
+            p.error = None;
             if method != "thinking.get" {
                 p.pending = None;
                 p.open = false;
-                p.error = None;
             }
-            if p.pending.is_some()
-                && (v.revision.is_none()
-                    || v.choices.is_empty()
-                    || p.preview.take().is_some_and(|key| key != v.model_key)
-                    || (matches!(p.pending, Some(Op::SaveDefault(_))) && !v.can_save))
+            let changed = (p.open || p.pending.is_some()) && !p.compatible(&v);
+            if changed
+                || (p.pending.is_some()
+                    && ((!completed.tag.scope.session_key.is_empty() && v.revision.is_none())
+                        || v.choices.is_empty()
+                        || (matches!(p.pending, Some(Op::SaveDefault(_))) && !v.can_save)))
             {
                 p.pending = None;
+                p.resume = None;
                 p.accept(v);
                 s.add_system_message(
                     "/thinking: model or permissions changed. Confirm again.".into(),
@@ -205,13 +238,19 @@ pub(crate) fn finish(s: &mut AppState, completed: RpcResult) {
         Err(err) => {
             p.pending = None;
             let requested = p.resume.take().is_some();
+            p.preview = None;
             p.refresh = method != "thinking.get";
-            if !p.refresh {
-                p.view = None;
+            // A confirmed level is still useful for display, but only a successful
+            // re-read can restore write access after an uncertain result.
+            p.stale = true;
+            if let Some(view) = &mut p.view {
+                view.revision = None;
+                view.can_save = false;
+            } else {
                 p.open = false;
             }
-            if p.refresh || requested {
-                let msg = format!("/thinking: {err}");
+            if p.refresh || requested || p.view.is_some() {
+                let msg = format!("/thinking: {err}. Refresh required (/thinking)");
                 p.error = Some(msg.clone());
                 s.add_system_message(msg);
             }
@@ -247,9 +286,13 @@ fn open_or_apply(s: &mut AppState, value: &str, legacy: bool) {
         p.open = true;
         p.error = None;
         s.ctrl_c_count = 0;
-    } else if legacy {
+    } else if legacy
+        && v.legacy_choices
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case(value))
+    {
         p.pending = Some(Op::LegacySession(value.into()));
-    } else if v.choices.iter().any(|c| c == value) {
+    } else if !legacy && v.choices.iter().any(|c| c == value) {
         p.pending = Some(Op::SetSession(value.into()));
     } else {
         let msg = format!("Available levels: {}", v.choices.join(", "));
@@ -258,7 +301,11 @@ fn open_or_apply(s: &mut AppState, value: &str, legacy: bool) {
 }
 
 fn select(p: &mut Picker, save: bool) {
-    if p.pending.is_some() || p.inflight.is_some() {
+    if p.stale {
+        p.refresh = true;
+        return;
+    }
+    if p.pending.is_some() {
         return;
     }
     let value = p.selected().map(str::to_owned);
@@ -297,7 +344,9 @@ pub(crate) fn key(s: &mut AppState, k: KeyEvent) -> bool {
             && (k.modifiers.is_empty() || k.modifiers == KeyModifiers::SHIFT))
             || (k.code == KeyCode::Tab && k.modifiers == KeyModifiers::SHIFT)
         {
-            if p.pending.is_none() && p.inflight.is_none() {
+            if p.stale {
+                p.refresh = true;
+            } else if p.pending.is_none() {
                 let i = v
                     .choices
                     .iter()
@@ -468,14 +517,160 @@ mod tests {
     fn state() -> AppState {
         let mut s = AppState::new("s".into(), "model".into());
         s.gateway_commands = crate::tui::command_tree::CommandEntry::parse_from_json(
-            &json!({"commands":[{"name":"thinking","source_type":"builtin","internal_id":"thinking.select"}]}),
+            &json!({"commands":[{"name":"thinking","source_type":"builtin","internal_id":"thinking.select"},{"name":"think","source_type":"builtin","internal_id":"thinking.select"}]}),
         );
-        s.thinking.accept(serde_json::from_value(json!({"choices":["low","high"],"requested":"high","effective":"high","source":"session","default_level":"low","can_save":true,"revision":"r","model_key":"m","budgets":{"high":8192}})).unwrap());
+        s.thinking.accept(serde_json::from_value(json!({"choices":["low","high"],"legacy_choices":["2","4","default","low","high"],"requested":"high","effective":"high","source":"session","default_level":"low","can_save":true,"revision":"r","model_key":"m","budgets":{"high":8192}})).unwrap());
         s
     }
     fn press(s: &mut AppState, code: KeyCode, mods: KeyModifiers) -> bool {
         key(s, KeyEvent::new(code, mods))
     }
+    fn start(s: &mut AppState, key: &str) -> RpcTag {
+        let tag = RpcTag {
+            scope: RpcScope {
+                session_key: key.into(),
+                generation: 1,
+            },
+            method: s.thinking.request(key).unwrap().0,
+            identity: "test".into(),
+        };
+        s.thinking.refresh = false;
+        s.thinking.inflight = Some(tag.clone());
+        tag
+    }
+
+    #[test]
+    fn thinking_picker_legacy_preview_checks_before_creating() {
+        for value in ["bogus", "3", "2", "default"] {
+            let mut s = state();
+            s.session_key.clear();
+            use crate::tui::slash::{parse_input, LocalCommand, ParsedInput, SessionKnob};
+            let ParsedInput::Local(LocalCommand::Knob {
+                knob: SessionKnob::Think,
+                value: Some(arg),
+            }) = parse_input(&format!("/think {value}"))
+            else {
+                panic!("legacy argument must stay local");
+            };
+            command(&mut s, &arg, true);
+            let tag = start(&mut s, "");
+            assert_eq!(tag.method, "thinking.get");
+            let mut preview = json!(s.thinking.view);
+            preview["revision"] = Value::Null;
+            finish(
+                &mut s,
+                RpcResult {
+                    tag,
+                    result: Ok(preview),
+                },
+            );
+            let method = s.thinking.request("").map(|r| r.0);
+            assert_eq!(
+                method,
+                matches!(value, "2" | "default").then_some("session.create"),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn thinking_picker_background_confirmation_uses_highlight_or_cancels() {
+        for change in ["same", "during", "reordered", "model", "choices"] {
+            let mut s = state();
+            open_or_apply(&mut s, "", false);
+            press(&mut s, KeyCode::Up, KeyModifiers::NONE);
+            s.thinking.invalidate();
+            let tag = start(&mut s, "s");
+            let mut next = json!(s.thinking.view);
+            next["revision"] = json!("new");
+            if change == "reordered" {
+                next["choices"] = json!(["high", "low"]);
+            }
+            if change == "model" {
+                next["model_key"] = json!("new model");
+            }
+            if change == "choices" {
+                next["choices"] = json!(["high"]);
+            }
+            if matches!(change, "during" | "model" | "choices") {
+                press(&mut s, KeyCode::Char('s'), KeyModifiers::CONTROL);
+            }
+            finish(
+                &mut s,
+                RpcResult {
+                    tag,
+                    result: Ok(next),
+                },
+            );
+            if matches!(change, "same" | "reordered") {
+                press(&mut s, KeyCode::Char('s'), KeyModifiers::CONTROL);
+            }
+            if matches!(change, "same" | "during" | "reordered") {
+                let (method, params) = s.thinking.request("s").unwrap();
+                assert_eq!(method, "thinking.set");
+                assert_eq!(params["operation"], json!({"save_default":"low"}));
+                assert_eq!(params["revision"], "new");
+            } else {
+                assert!(!s.thinking.open && s.thinking.request("s").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn thinking_picker_conflict_and_timeout_keep_confirmation_without_write_access() {
+        use aleph_client::CliError;
+        for current in [true, false] {
+            let mut s = state();
+            open_or_apply(&mut s, "", false);
+            press(&mut s, KeyCode::Enter, KeyModifiers::NONE);
+            let tag = start(&mut s, "s");
+            let mut next = json!(s.thinking.view);
+            next["revision"] = json!("fresh");
+            next["effective"] = json!("low");
+            finish(
+                &mut s,
+                RpcResult {
+                    tag,
+                    result: Err(CliError::Rpc {
+                        code: -32031,
+                        message: "changed".into(),
+                        data: current.then(|| json!({"current":next})),
+                    }),
+                },
+            );
+            let tag = start(&mut s, "s");
+            assert_eq!(tag.method, "thinking.get");
+            finish(
+                &mut s,
+                RpcResult {
+                    tag,
+                    result: Err(CliError::Timeout("refresh".into())),
+                },
+            );
+            let v = s.thinking.available().unwrap();
+            assert_eq!(
+                v.effective.as_deref(),
+                Some(if current { "low" } else { "high" })
+            );
+            assert!(v.revision.is_none() && !v.can_save);
+            assert!(s.thinking.error.as_ref().unwrap().contains("refresh"));
+            press(&mut s, KeyCode::Enter, KeyModifiers::NONE);
+            assert!(s.thinking.pending.is_none());
+            command(&mut s, "", false);
+            let tag = start(&mut s, "s");
+            assert_eq!(tag.method, "thinking.get");
+            finish(
+                &mut s,
+                RpcResult {
+                    tag,
+                    result: Ok(next),
+                },
+            );
+            press(&mut s, KeyCode::Enter, KeyModifiers::NONE);
+            assert_eq!(s.thinking.request("s").unwrap().1["revision"], "fresh");
+        }
+    }
+
     #[test]
     fn thinking_picker_commands_and_wrap() {
         let mut s = state();

@@ -374,7 +374,13 @@ def turn(call, captures, text, name=None):
 def exercise(binary, home, output, port, captures, endpoints):
     proof = {}
     with launch(binary, home, output, "desktop") as local:
-        assert read(local)["revision"] is None
+        preview = read(local)
+        assert preview["revision"] is None
+        aliases = preview["legacy_choices"]
+        assert {"default", "2", "think-hard", "high"} <= set(aliases)
+        assert "bogus" not in aliases and ("5" in aliases) == (
+            "xhigh" in preview["choices"]
+        )
         key = new(local)
         initial = read(local, key)
         print("initial", initial, flush=True)
