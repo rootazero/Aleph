@@ -752,6 +752,185 @@ async fn check_projection(retry: RetryProbe) {
     }
 }
 
+struct AppendAfterPreflight {
+    session: Arc<dyn SessionService>,
+    id: SessionId,
+    append_on: usize,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl crate::context::fabric::ContextHandler for AppendAfterPreflight {
+    async fn invoke(
+        &self,
+        request: crate::context::fabric::ContextCapabilityRequest,
+    ) -> Result<crate::context::fabric::ContextTransformResult, String> {
+        use crate::context::fabric::{ContextPhase, ContextQuality, ContextTransformResult};
+        assert_eq!(request.phase, ContextPhase::Lifecycle);
+        let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        assert!(call <= self.append_on + 2, "unbounded snapshot reload");
+        if call == self.append_on {
+            self.session
+                .emit_event(&self.id, user_event("latest-after-preflight"))
+                .await
+                .unwrap();
+        }
+        Ok(ContextTransformResult {
+            input_fingerprint: request.input_fingerprint.unwrap(),
+            output: serde_json::json!(null),
+            output_bytes: 4,
+            output_tokens: 4,
+            strategy: "observe".into(),
+            continuation: None,
+            quality: ContextQuality::Exact,
+            degraded: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn view_continue_same_run_stale_fold_after_preflight_recomputes_first_and_overflow() {
+    use crate::context::budget::{ContextBudget, ContextBudgetConfig};
+    use crate::context::compact::{compactor::ContextCompactor, request::RequestHistory};
+    use crate::context::fabric::{
+        runtime_task3_tests::{descriptor, registry_for},
+        AuthenticatedCaller, ContextCapabilityMode, ContextFabric, ContextLifecycleEvent,
+        ContextPhase,
+    };
+    for overflow in [false, true] {
+        let (session, id) = fresh_session("stale-fold").await;
+        let store = session
+            .raw_store(crate::session::service::RawStoreAccess(()))
+            .unwrap();
+        let caller = AuthenticatedCaller::from_host_boundary(id.to_key_string()).unwrap();
+        let mut observer = descriptor(
+            "append",
+            ContextPhase::Lifecycle,
+            ContextCapabilityMode::Observer,
+        );
+        observer.lifecycle = vec![ContextLifecycleEvent::AfterPreflight];
+        let hook = Arc::new(AppendAfterPreflight {
+            session: session.clone(),
+            id: id.clone(),
+            append_on: if overflow { 2 } else { 1 },
+            calls: Default::default(),
+        });
+        let fabric = Arc::new(
+            ContextFabric::builder(registry_for(&caller, vec![("race", observer)]))
+                .policy_store(store)
+                .handler("race:append", hook.clone())
+                .build(),
+        );
+        let probe = |reply, retry| {
+            Arc::new(RequestProbe {
+                reply,
+                retry,
+                append: (session.clone(), id.clone()),
+                payloads: Mutex::new(vec![]),
+            })
+        };
+        let cancel = CancellationToken::new();
+        session
+            .emit_event(&id, user_event("earlier-original ".repeat(350)))
+            .await
+            .unwrap();
+        session
+            .emit_event(&id, user_event("prior-target"))
+            .await
+            .unwrap();
+        let seed = ContextCompactor::new(
+            probe("<summary>earlier-fold</summary>", RetryProbe::First),
+            Default::default(),
+        );
+        let history = RequestHistory::load(session.as_ref(), Some(&fabric), &id)
+            .await
+            .unwrap();
+        assert!(history
+            .compact(session.as_ref(), &id, Some(&seed), &cancel)
+            .await
+            .unwrap());
+        session
+            .emit_event(&id, user_event("recent-original ".repeat(850)))
+            .await
+            .unwrap();
+        session
+            .emit_event(&id, user_event("current-target"))
+            .await
+            .unwrap();
+        let llm = probe(
+            "finished",
+            if overflow {
+                RetryProbe::Overflow
+            } else {
+                RetryProbe::First
+            },
+        );
+        let summary = probe("<summary>recomputed-fold</summary>", RetryProbe::First);
+        let mut deps = minimal_deps(
+            session.clone(),
+            super::stability::hanging_tool_service(),
+            llm.clone(),
+        );
+        deps.context_budget = Some(Arc::new(tokio::sync::Mutex::new(ContextBudget::new(
+            &ContextBudgetConfig {
+                token_budget: if overflow { 20000 } else { 1200 },
+                warning_threshold: 0.7,
+                critical_threshold: 0.85,
+                token_estimate_ratio: 3.5,
+                fresh_tail_count: 1,
+                summarizer_input_budget: 48000,
+                circuit_breaker_max: 3,
+                max_splits: 3,
+                fold_nudge_growth_tokens: 50000,
+            },
+        ))));
+        deps.context_compactor = Some(Arc::new(ContextCompactor::new(
+            summary.clone(),
+            Default::default(),
+        )));
+        deps.context_fabric = Some(fabric);
+        let harness = AgentHarness::new(deps);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            harness.run(&id, &mut ReceiptCallback(None), &cancel),
+        )
+        .await
+        .expect("bounded snapshot reload")
+        .unwrap();
+        assert_eq!(harness.final_session_id(), Some(id.clone()));
+        assert!(!harness.has_unanswered_user_message(&id).await);
+        let events = session.get_events(&id, None, None).await.unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|r| matches!(r.event, SessionEvent::ViewFoldsCommitted { .. }))
+                .count(),
+            2
+        );
+        assert_eq!(
+            hook.calls.load(std::sync::atomic::Ordering::SeqCst),
+            hook.append_on + 2
+        );
+        let summaries = summary.payloads.lock().unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert!(summaries[0].contains("recent-original"));
+        assert!(summaries[0].contains("current-target"));
+        let calls = llm.payloads.lock().unwrap();
+        assert_eq!(calls.len(), 1 + usize::from(overflow));
+        if overflow {
+            assert!(calls[0].contains("earlier-fold"));
+            assert!(calls[0].contains("recent-original"));
+            assert!(!calls[0].contains("latest-after-preflight"));
+        }
+        let sent = calls.last().unwrap();
+        for marker in ["earlier-fold", "recomputed-fold", "latest-after-preflight"] {
+            assert_eq!(sent.matches(marker).count(), 1, "{marker}");
+        }
+        assert!(!sent.contains("earlier-original"));
+        assert!(!sent.contains("recent-original"));
+    }
+}
+
 #[tokio::test]
 async fn view_continue_same_run_failed_plugin_uses_authorized_fallback() {
     use crate::context::fabric::ContextMode;
