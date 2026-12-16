@@ -90,7 +90,15 @@ pub(crate) async fn recover(
         return None;
     }
     let store = fabric.session_store()?;
-    let revision = raw_view::load(store.as_ref(), id).await.ok()?.revision;
+    let mut candidate = None;
+    store
+        .with_fold_recovery(id, &mut |snapshot| {
+            candidate = snapshot.fold_revision(policy.session_epoch)?;
+            Ok(())
+        })
+        .await
+        .ok()?;
+    let revision = candidate?;
     let current = super::commit::read_folds(fabric, &caller, id, &policy, &revision)
         .await
         .ok()?;

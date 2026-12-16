@@ -1961,9 +1961,16 @@ impl crate::executor::ToolRegistry for CountingToolRegistry {
     }
 }
 
-pub(crate) async fn run_compact_alias(alias: &str, session: &SessionKey) -> u64 {
+pub(crate) async fn run_compact_alias(
+    alias: &str,
+    session: &SessionKey,
+    stop: Option<aleph_protocol::events::ContextProgressPhase>,
+) -> u64 {
     use crate::builtin_tools::sessions::compact_tool::{SessionCompactTool, FIXTURE};
+    use crate::gateway::execution_adapter::ChatRunCancellation;
+    use aleph_protocol::events::ContextProgressPhase as Phase;
     struct Registry {
+        stop_after_commit: Option<ChatRunCancellation>,
         service: Arc<dyn crate::session::SessionService>,
         fabric: Arc<crate::context::fabric::ContextFabric>,
         make: fn() -> crate::context::compact::compactor::ContextCompactor,
@@ -1997,12 +2004,17 @@ pub(crate) async fn run_compact_alias(alias: &str, session: &SessionKey) -> u64 
                     )
                     .await?;
                 self.saved.set(output.tokens_saved as u64).unwrap();
+                if let Some(stop) = &self.stop_after_commit {
+                    assert!(stop.request().await.unwrap());
+                }
                 Ok(serde_json::to_value(output).unwrap())
             })
         }
     }
     let (service, fabric, make) = FIXTURE.with(Clone::clone);
+    let cancellation = ChatRunCancellation::default();
     let registry = Arc::new(Registry {
+        stop_after_commit: (stop == Some(Phase::Committed)).then(|| cancellation.clone()),
         service,
         fabric,
         make,
@@ -2023,10 +2035,35 @@ pub(crate) async fn run_compact_alias(alias: &str, session: &SessionKey) -> u64 
         .unwrap();
     let run = format!("alias-{}", uuid::Uuid::new_v4());
     let emitter = Arc::new(TestEmitter::new());
-    engine
-        .execute_slash_command_fast_path(&run, &mode, &request, agent, emitter.clone(), None)
-        .await
-        .unwrap();
+    // The journal and the handler must share the same admitted service instance.
+    let parsed = serde_json::from_str(&mode).unwrap();
+    let dispatch = engine.execute_direct_tool(
+        &run,
+        &parsed,
+        &request,
+        &agent,
+        emitter.clone(),
+        Some(registry.service.clone()),
+        stop.map(|_| &cancellation),
+    );
+    tokio::pin!(dispatch);
+    if stop == Some(Phase::Running) {
+        tokio::select! {
+            result = &mut dispatch => panic!("owner stopped before cancellation: {result:?}"),
+            _ = async {
+                while !emitter.get_events().await.iter().any(|event| matches!(event,
+                    StreamEvent::AgentTrace {event: aleph_protocol::AgentTraceEvent::ContextProgress {progress}, ..}
+                    if progress.phase == Phase::Running)) {
+                    tokio::task::yield_now().await;
+                }
+            } => assert!(cancellation.request().await.unwrap()),
+        }
+    }
+    if stop.is_some() {
+        assert!(matches!(dispatch.await, Err(ExecutionError::Cancelled)));
+    } else {
+        dispatch.await.unwrap();
+    }
     let frames: Vec<_> = emitter
         .get_events()
         .await
@@ -2035,8 +2072,18 @@ pub(crate) async fn run_compact_alias(alias: &str, session: &SessionKey) -> u64 
         .filter(|frame| frame.stream_method() == Some("stream.agent_trace"))
         .map(|frame| serde_json::to_value(frame).unwrap())
         .collect();
-    let saved = *registry.saved.get().unwrap();
-    let phases: &[&str] = if saved == 0 {
+    let saved = if stop == Some(Phase::Running) {
+        assert!(registry.saved.get().is_none());
+        0
+    } else {
+        *registry
+            .saved
+            .get()
+            .expect("handler returned a tool result")
+    };
+    let phases: &[&str] = if stop == Some(Phase::Running) {
+        &["queued", "running", "cancelled"]
+    } else if saved == 0 {
         &["queued", "skipped"]
     } else {
         &["queued", "running", "committed"]
@@ -2058,7 +2105,12 @@ pub(crate) async fn run_compact_alias(alias: &str, session: &SessionKey) -> u64 
     }
     let progress = &frames.last().unwrap()["event"]["progress"];
     if saved == 0 {
-        assert_eq!(progress["reason"], "disabled");
+        let reason = if stop.is_some() {
+            "cancelled"
+        } else {
+            "disabled"
+        };
+        assert_eq!(progress["reason"], reason);
         assert!(progress["version"].is_null());
     } else {
         assert_eq!(progress["saved_tokens"], saved);
