@@ -19,7 +19,7 @@ use core_foundation::url::CFURL;
 use super::unix;
 use super::{fingerprint, IdentityError, Observation, PeerRole, VerifiedRelease};
 
-mod keys;
+pub(super) mod keys;
 pub(super) use keys::Key;
 
 const NO_NETWORK: u32 = 1 << 29;
@@ -28,7 +28,7 @@ const NESTED: u32 = 1 << 3;
 const STRICT: u32 = 1 << 4;
 const SIGNING_INFO: u32 = 1 << 1;
 const AUDIT_PID: usize = 5;
-pub(super) const INSTALL_ROOT: &str = "/Applications";
+pub(super) const INSTALL_ROOTS: [&str; 2] = ["/Applications", "/Library/Application Support/Aleph"];
 const AUDIT_SESSION: usize = 6;
 const EUID: usize = 1;
 const RUID: usize = 3;
@@ -51,6 +51,10 @@ impl Endpoint {
                 .try_clone()
                 .map_err(|_| IdentityError::EndpointUnverified)?,
         ))
+    }
+
+    pub(super) fn connected(&self) -> bool {
+        unix::check_socket(&self.0).is_ok()
     }
 
     pub(super) fn observe(
@@ -78,7 +82,11 @@ impl Endpoint {
             verified_process(release, local, std::process::id() as i32, uid, None)?;
         let (peer_process, remote_root) =
             verified_process(release, remote, pid, uid, Some(&token))?;
-        if install_root != remote_root || install_root != Path::new(INSTALL_ROOT) {
+        if install_root != remote_root
+            || !INSTALL_ROOTS
+                .iter()
+                .any(|root| install_root == Path::new(root))
+        {
             return Err(IdentityError::InstallUntrusted);
         }
         unix::check_socket(&self.0)?;

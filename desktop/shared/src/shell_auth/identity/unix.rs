@@ -30,9 +30,8 @@ pub(super) fn socket_option<T: Copy>(
     Ok(unsafe { value.assume_init() })
 }
 
-pub(super) fn check_socket(socket: &UnixStream) -> Result<(), IdentityError> {
+pub(in crate::shell_auth) fn check_socket(socket: &UnixStream) -> Result<(), IdentityError> {
     let invalid = IdentityError::EndpointUnverified;
-    socket.peer_addr().map_err(|_| invalid)?;
     if socket_option::<i32>(socket, libc::SOL_SOCKET, libc::SO_TYPE)? != libc::SOCK_STREAM {
         return Err(invalid);
     }
@@ -44,28 +43,35 @@ pub(super) fn check_socket(socket: &UnixStream) -> Result<(), IdentityError> {
         events: libc::POLLIN | closing,
         revents: 0,
     };
-    if unsafe { libc::poll(&mut fd, 1, 0) } < 0 || fd.revents & closing != 0 {
+    if unsafe { libc::poll(&mut fd, 1, 0) } < 0
+        || fd.revents & (libc::POLLERR | libc::POLLNVAL) != 0
+    {
         return Err(invalid);
     }
-    if fd.revents & libc::POLLIN != 0 {
-        // EOF can appear as readable before POLLHUP, including a half-closed peer.
-        let mut byte = 0u8;
-        let read = unsafe {
-            libc::recv(
-                socket.as_raw_fd(),
-                std::ptr::addr_of_mut!(byte).cast(),
-                1,
-                libc::MSG_PEEK | libc::MSG_DONTWAIT,
-            )
-        };
-        if read == 0
-            || (read < 0
-                && std::io::Error::last_os_error().kind() != std::io::ErrorKind::WouldBlock)
-        {
-            return Err(invalid);
-        }
+    if fd.revents & (libc::POLLIN | closing) != 0 && peer_eof(socket)? {
+        return Err(IdentityError::PeerClosed);
     }
-    Ok(())
+    if fd.revents & closing != 0 {
+        return Err(invalid);
+    }
+    socket.peer_addr().map(|_| ()).map_err(|_| invalid)
+}
+
+// EOF can appear as readable before POLLHUP, including a half-closed peer.
+fn peer_eof(socket: &UnixStream) -> Result<bool, IdentityError> {
+    let mut byte = 0u8;
+    let read = unsafe {
+        libc::recv(
+            socket.as_raw_fd(),
+            std::ptr::addr_of_mut!(byte).cast(),
+            1,
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        )
+    };
+    if read < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::WouldBlock {
+        return Err(IdentityError::EndpointUnverified);
+    }
+    Ok(read == 0)
 }
 
 /// Walk every component without traversing symlinks or accepting writable ancestors.
@@ -152,10 +158,7 @@ mod tests {
         let (server, client) = UnixStream::pair().unwrap();
         assert!(check_socket(&server).is_ok());
         drop(client);
-        assert_eq!(
-            check_socket(&server),
-            Err(IdentityError::EndpointUnverified)
-        );
+        assert_eq!(check_socket(&server), Err(IdentityError::PeerClosed));
     }
 
     #[test]
@@ -166,9 +169,6 @@ mod tests {
         assert!(check_socket(&server).is_ok());
         assert_eq!(server.read(&mut [0]).unwrap(), 1);
         client.shutdown(std::net::Shutdown::Write).unwrap();
-        assert_eq!(
-            check_socket(&server),
-            Err(IdentityError::EndpointUnverified)
-        );
+        assert_eq!(check_socket(&server), Err(IdentityError::PeerClosed));
     }
 }

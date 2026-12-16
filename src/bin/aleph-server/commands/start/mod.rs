@@ -4805,8 +4805,9 @@ mod tests {
             .split_once(");")
             .expect("the canonical mount call must terminate")
             .0;
-        assert!(
-            mount_call.trim_end().ends_with("diagnostics_enabled,"),
+        assert_eq!(
+            mount_call.split(',').nth(6).map(str::trim),
+            Some("diagnostics_enabled"),
             "the canonical mount must receive the single diagnostics decision"
         );
         let registration = production

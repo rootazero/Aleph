@@ -22,7 +22,7 @@ fn device_and_inode(_meta: &std::fs::Metadata) -> (u64, u64) {
     (0, 0)
 }
 
-// The inode change time detects writes that restore the original mtime.
+// The inode change time can detect writes that restore the original mtime.
 #[cfg(unix)]
 fn inode_change_time(meta: &std::fs::Metadata) -> Option<SystemTime> {
     use std::os::unix::fs::MetadataExt;
@@ -82,13 +82,21 @@ impl ManifestCache {
     }
 
     pub(super) fn get_package(&self, dir: &Path) -> Option<Arc<CachedPackage>> {
+        self.get_package_under(dir, None)
+    }
+
+    pub(super) fn get_package_under(
+        &self,
+        dir: &Path,
+        root: Option<&Path>,
+    ) -> Option<Arc<CachedPackage>> {
         let entry = self
             .packages
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(dir)
             .cloned()?;
-        entry.inputs.verify().ok()?;
+        entry.inputs.verify_under(root).ok()?;
         Some(entry)
     }
 
