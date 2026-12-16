@@ -387,7 +387,38 @@ async fn view_continue_same_run_ephemeral_uses_own_store_without_fabric() {
         .is_err());
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum RetryProbe {
+    First,
+    Empty,
+    Resume,
+    Overflow,
+    EmptyAfterOverflow,
+}
+
+struct RetryRedaction;
+
+#[async_trait::async_trait]
+impl crate::guardrails::traits::InputGuardrail for RetryRedaction {
+    fn name(&self) -> &str {
+        "retry-redaction"
+    }
+    async fn evaluate_input(&self, text: &str) -> crate::guardrails::GuardrailDecision {
+        use crate::guardrails::decision::{GuardrailDecision, Replacement};
+        if text.contains("late-secret") {
+            GuardrailDecision::Sanitize(Replacement {
+                text: text.replace("late-secret", "late-correction"),
+                source: "test".into(),
+            })
+        } else {
+            GuardrailDecision::Allow
+        }
+    }
+}
+
 struct RequestProbe {
+    retry: RetryProbe,
+    append: (Arc<dyn SessionService>, SessionId),
     reply: &'static str,
     payloads: Mutex<Vec<String>>,
 }
@@ -404,7 +435,9 @@ impl crate::providers::AiProvider for RequestProbe {
                 + 'a,
         >,
     > {
-        self.payloads.lock().unwrap().push(
+        let mut payloads = self.payloads.lock().unwrap();
+        let attempt = payloads.len();
+        payloads.push(
             payload
                 .messages
                 .iter()
@@ -412,7 +445,58 @@ impl crate::providers::AiProvider for RequestProbe {
                 .collect::<Vec<_>>()
                 .join("\n"),
         );
+        drop(payloads);
         Box::pin(async move {
+            use crate::providers::adapter::{ProviderResponse, StopReason};
+            if attempt == 0 && self.retry != RetryProbe::First {
+                let (session, id) = &self.append;
+                session
+                    .emit_event(
+                        id,
+                        SessionEvent::UserMessage {
+                            turn_id: uuid::Uuid::new_v4(),
+                            content: MessageContent {
+                                text: if self.retry == RetryProbe::Empty {
+                                    "late-secret"
+                                } else {
+                                    "late-correction"
+                                }
+                                .into(),
+                                blocks: vec![],
+                                thinking: None,
+                                thinking_signature: None,
+                            },
+                            synthetic: false,
+                            author_user_id: None,
+                            at: now_ms(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                match self.retry {
+                    RetryProbe::Empty => return Ok(ProviderResponse::default()),
+                    RetryProbe::Resume => {
+                        return Ok(ProviderResponse {
+                            stop_reason: StopReason::MaxTokens,
+                            ..ProviderResponse::text_only("partial-marker".to_owned())
+                        })
+                    }
+                    _ => (),
+                }
+            }
+            if self.retry == RetryProbe::EmptyAfterOverflow && attempt == 1 {
+                return Ok(ProviderResponse::default());
+            }
+            if matches!(
+                (self.retry, attempt),
+                (RetryProbe::Overflow | RetryProbe::EmptyAfterOverflow, 0)
+                    | (RetryProbe::Resume, 1)
+                    | (RetryProbe::Empty, 1)
+            ) {
+                return Err(crate::error::AlephError::provider(
+                    "prompt is too long: 20001 tokens > 20000 maximum",
+                ));
+            }
             Ok(crate::providers::adapter::ProviderResponse::text_only(
                 self.reply.to_string(),
             ))
@@ -428,6 +512,22 @@ impl crate::providers::AiProvider for RequestProbe {
 
 #[tokio::test]
 async fn view_continue_same_run_pressure_commits_and_rebuilds_the_first_payload() {
+    check_projection(RetryProbe::First).await;
+}
+
+#[tokio::test]
+async fn view_continue_same_run_reprojects_overflow_after_empty_and_resume() {
+    for retry in [
+        RetryProbe::Overflow,
+        RetryProbe::Empty,
+        RetryProbe::Resume,
+        RetryProbe::EmptyAfterOverflow,
+    ] {
+        check_projection(retry).await;
+    }
+}
+
+async fn check_projection(retry: RetryProbe) {
     use crate::context::budget::{ContextBudget, ContextBudgetConfig};
     use crate::context::compact::compactor::ContextCompactor;
     use crate::context::fabric::{AuthenticatedCaller, ContextFabric, ContextMode};
@@ -470,14 +570,19 @@ async fn view_continue_same_run_pressure_commits_and_rebuilds_the_first_payload(
                 .await
                 .unwrap();
         }
-        let probe = |reply: &'static str| {
+        let probe = |reply: &'static str, retry| {
             Arc::new(RequestProbe {
                 reply,
+                retry,
+                append: (session.clone(), id.clone()),
                 payloads: Mutex::new(vec![]),
             })
         };
-        let llm = probe("done");
-        let summary = probe("<summary>completed-work-marker</summary>");
+        let llm = probe("done", retry);
+        let summary = probe(
+            "<summary>completed-work-marker</summary>",
+            RetryProbe::First,
+        );
         let mut deps = minimal_deps(
             session.clone(),
             super::stability::hanging_tool_service(),
@@ -485,7 +590,11 @@ async fn view_continue_same_run_pressure_commits_and_rebuilds_the_first_payload(
         );
         deps.context_budget = Some(Arc::new(tokio::sync::Mutex::new(ContextBudget::new(
             &ContextBudgetConfig {
-                token_budget: 2000,
+                token_budget: if retry == RetryProbe::First {
+                    2000
+                } else {
+                    20000
+                },
                 warning_threshold: 0.7,
                 critical_threshold: 0.85,
                 token_estimate_ratio: 3.5,
@@ -496,13 +605,21 @@ async fn view_continue_same_run_pressure_commits_and_rebuilds_the_first_payload(
                 fold_nudge_growth_tokens: 50000,
             },
         ))));
+        if retry == RetryProbe::Empty {
+            deps.guardrails = Some(Arc::new(
+                crate::guardrails::GuardrailRegistry::builder()
+                    .with_input(Arc::new(RetryRedaction))
+                    .build(),
+            ));
+        }
         deps.recall_context = Some("run-recall-marker".into());
         deps.context_fabric = Some(Arc::new(fabric));
         deps.context_compactor = Some(Arc::new(ContextCompactor::new(
             summary.clone(),
             Default::default(),
         )));
-        AgentHarness::new(deps)
+        let harness = AgentHarness::new(deps);
+        harness
             .run_turn_internal(
                 &id,
                 &mut ReceiptCallback(None),
@@ -513,7 +630,8 @@ async fn view_continue_same_run_pressure_commits_and_rebuilds_the_first_payload(
             )
             .await
             .unwrap();
-        let automatic = mode == ContextMode::BuiltinAllowed;
+        assert!(!harness.has_unanswered_user_message(&id).await);
+        let automatic = mode == ContextMode::BuiltinAllowed && retry != RetryProbe::Empty;
         let live = session.get_events(&id, None, None).await.unwrap();
         assert_eq!(
             live.iter()
@@ -526,8 +644,39 @@ async fn view_continue_same_run_pressure_commits_and_rebuilds_the_first_payload(
             usize::from(automatic)
         );
         let calls = llm.payloads.lock().unwrap();
-        assert_eq!(calls.len(), 1);
-        let sent = &calls[0];
+        assert_eq!(
+            calls.len(),
+            match retry {
+                RetryProbe::First => 1,
+                RetryProbe::Overflow => 2,
+                _ => 3,
+            }
+        );
+        let sent = calls.last().unwrap();
+        if retry != RetryProbe::First {
+            assert!(calls[0].contains("old-only-detail"));
+            if retry == RetryProbe::EmptyAfterOverflow {
+                assert!(calls[1].len() < calls[0].len());
+                assert_eq!(calls[1], calls[2]);
+            } else {
+                assert!(sent.len() < calls[calls.len() - 2].len());
+            }
+            for payload in &calls[1..] {
+                assert!(!payload.contains("late-secret"));
+                assert_eq!(payload.matches("late-correction").count(), 1);
+                assert_eq!(
+                    payload.matches("partial-marker").count(),
+                    usize::from(retry == RetryProbe::Resume)
+                );
+                assert_eq!(
+                    payload
+                        .matches(crate::thinker::nudges::MAX_OUTPUT_TOKENS_RESUME_NUDGE)
+                        .count(),
+                    usize::from(retry == RetryProbe::Resume)
+                );
+                assert_eq!(payload.matches("run-recall-marker").count(), 1);
+            }
+        }
         assert_eq!(
             sent.matches("completed-work-marker").count(),
             usize::from(automatic)
@@ -538,7 +687,9 @@ async fn view_continue_same_run_pressure_commits_and_rebuilds_the_first_payload(
         );
         assert!(!sent.contains("old-only-detail"));
         assert!(!sent.contains("at the user's request"));
-        assert_eq!(sent.matches("corrected-target").count(), 1);
+        if retry == RetryProbe::First {
+            assert_eq!(sent.matches("corrected-target").count(), 1);
+        }
         assert_eq!(sent.matches("run-recall-marker").count(), 1);
     }
 }

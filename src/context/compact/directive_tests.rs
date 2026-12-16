@@ -1,6 +1,7 @@
 use super::*;
-use crate::context::budget::ContextBudgetConfig;
+use crate::context::budget::{ContextBudget, ContextBudgetConfig};
 use crate::context::compact::compactor::ContextCompactor;
+use crate::context::compact::fit::compact_to_fit;
 use crate::context::fabric::{
     ContextBudget as WireBudget, ContextCapabilityDescriptor, ContextCapabilityMode,
     ContextCapabilityRequest, ContextHandler, ContextNamespace, ContextPersistencePolicy,
@@ -10,7 +11,9 @@ use crate::context::fabric::{
 use crate::extension::capability::{ContextGrant, ContextGrantApproval};
 use crate::extension::registry::{ContextRegistration, PluginRegistry};
 use crate::extension::{PluginKind, PluginOrigin, PluginRecord};
+use crate::sync_primitives::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::sync::Mutex;
 use tokio::sync::RwLock;
 
 fn config() -> ContextBudgetConfig {
@@ -35,15 +38,14 @@ async fn cancelled_request_never_becomes_fit_success() {
     let mut messages = vec![UnifiedMessage::user("keep")];
     let before = serde_json::to_value(&messages).unwrap();
     assert!(matches!(
-        compact_to_fit_and_note(
+        compact_to_fit(
             None,
-            None,
-            &session,
+            &Arc::new(Mutex::new(ContextBudget::new(&config()))),
             &mut messages,
             "",
             0,
             0,
-            false,
+            &session,
             &cancel
         )
         .await,
@@ -166,15 +168,14 @@ async fn compact_to_fit_reaches_plugin_with_host_identity_and_keeps_transient_ta
     messages.push(UnifiedMessage::user("transient"));
     // Production takes its initial gauge before deciding to compact.
     let _ = budget.lock().await.before_turn(&messages, "", 0);
-    compact_to_fit_and_note(
-        Some(&budget),
+    compact_to_fit(
         Some(&fabric),
-        &session,
+        &budget,
         &mut messages,
         "",
         0,
         1,
-        true,
+        &session,
         &CancellationToken::new(),
     )
     .await
@@ -191,16 +192,15 @@ async fn compact_to_fit_reaches_plugin_with_host_identity_and_keeps_transient_ta
     );
     assert!(budget.lock().await.last_pressure().is_some());
 
-    // A reactive-cap fallback must apply only the floor, never a second plugin call.
-    compact_to_fit_and_note(
-        Some(&budget),
-        Some(&fabric),
-        &session,
+    // A fit without a fabric must not invoke a plugin.
+    compact_to_fit(
+        None,
+        &budget,
         &mut messages,
         "",
         0,
         1,
-        false,
+        &session,
         &CancellationToken::new(),
     )
     .await

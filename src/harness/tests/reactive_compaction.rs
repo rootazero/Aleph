@@ -1,14 +1,5 @@
-//! Tests for the reactive-compaction rescue path (Phase A — see
-//! `context::compact::rescue::try_reactive_compact_and_retry`, reached from the
-//! loop through `RescueHost`/`RescueCx`; these tests drive the whole turn, so
-//! they pin the seam end-to-end, not the algorithm in isolation).
-//!
-//! Mirrors claude-code's query.ts:1092 single-shot reactive compaction
-//! pattern. The wire was previously dead: `RetryVerdict::CompactAndRetry`
-//! was produced by `providers::llm_retry::classify` but no harness path
-//! consumed it (the failover layer says "the harness context-compactor
-//! owns this recovery path"). These tests pin the new behaviour so
-//! future churn cannot silently regress the connection.
+//! Full-turn tests for authorized request retries, measured input reduction,
+//! and the per-run overflow cap, including silent provider truncation.
 
 use crate::sync_primitives::Arc;
 use std::future::Future;
@@ -293,8 +284,7 @@ impl AiProvider for StubCompactorProvider {
 }
 
 /// Returns `prompt_too_long` on the first two calls, then clean text. Drives
-/// exit #4's I1 fallback: the post-compaction retry (#2) still overflows, so it
-/// is the deterministic-floor retry (#3) that recovers.
+/// two independent reductions of the authorized history.
 struct OverflowTwiceThenTextProvider {
     calls: AtomicUsize,
     success_text: String,
@@ -464,7 +454,7 @@ fn turn_started_event() -> SessionEvent {
 }
 
 fn build_deps(
-    session: Arc<MockSession>,
+    session: Arc<dyn SessionService>,
     llm: Arc<dyn AiProvider>,
     context_compactor: Option<Arc<ContextCompactor>>,
 ) -> HarnessDeps {
@@ -513,9 +503,7 @@ fn stub_compactor() -> Arc<ContextCompactor> {
     ))
 }
 
-/// A permissive budget so the reactive floor actually runs, while the large
-/// window + high thresholds keep the proactive `before_turn` path at `Continue`
-/// (it must not interfere with the reactive path under test).
+/// Keep the initial request below proactive pressure to isolate provider retries.
 fn budget_config() -> ContextBudgetConfig {
     ContextBudgetConfig {
         token_budget: 200_000,
@@ -530,12 +518,12 @@ fn budget_config() -> ContextBudgetConfig {
     }
 }
 
-/// A near-full budget: `token_budget` small and 1 char ≈ 1 token, so the seeded
+/// A near-full budget with space for a paging notice: `token_budget` small and 1 char ≈ 1 token, so the seeded
 /// history is critically over budget on turn 0 — exactly what reloading a
 /// near-full conversation looks like to `before_turn`.
 fn near_full_budget_config() -> ContextBudgetConfig {
     ContextBudgetConfig {
-        token_budget: 100,
+        token_budget: 400,
         warning_threshold: 0.40,
         critical_threshold: 0.85,
         token_estimate_ratio: 1.0,
@@ -651,47 +639,138 @@ async fn cancelling_from_after_preflight_skips_the_provider_and_budget_publicati
     assert!(budget.lock().await.last_pressure().is_none());
 }
 
-/// Happy path: provider returns `prompt_too_long` once, then succeeds.
-/// The harness consults the classifier, runs the compactor, and retries
-/// once. The user sees a clean completion. The rescue counter advances
-/// from 0 to 1.
-#[tokio::test]
-async fn rescue_succeeds_when_compactor_wired_and_retry_returns_clean() {
-    let session = MockSession::new(vec![
-        turn_started_event(),
-        user_message_event("oversized input"),
-    ]);
-    let llm = RecoverableOverflowProvider::new("rescued response");
-    let deps = build_deps(session.clone(), llm.clone(), Some(stub_compactor()));
-    let harness = AgentHarness::new(deps);
-
-    let state = harness
-        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
+// Use an actual event store. Each old exchange can be omitted independently.
+async fn overflow_session(groups: usize) -> (Arc<dyn SessionService>, SessionId) {
+    let (session, id) = super::stability::fresh_session("overflow").await;
+    for n in 0..groups {
+        session
+            .emit_event(
+                &id,
+                user_message_event(&format!("old-{n} {}", "detail ".repeat(500))),
+            )
+            .await
+            .unwrap();
+    }
+    session
+        .emit_event(&id, user_message_event("latest input"))
         .await
-        .expect("rescue should turn the overflow into a clean turn");
+        .unwrap();
+    (session, id)
+}
 
-    assert_eq!(state, TurnState::Done);
+async fn overflow_deps(llm: Arc<dyn AiProvider>, groups: usize) -> (HarnessDeps, SessionId) {
+    let (session, id) = overflow_session(groups).await;
+    let mut deps = build_deps(session, llm, None);
+    deps.context_budget = Some(Arc::new(Mutex::new(ContextBudget::new(&budget_config()))));
+    (deps, id)
+}
+
+enum Interruption {
+    Answer(Arc<dyn SessionService>, SessionId),
+    UnresolvedTool,
+    Cancel(tokio_util::sync::CancellationToken),
+}
+
+struct InterruptedOverflow {
+    action: Interruption,
+    calls: AtomicUsize,
+}
+
+impl AiProvider for InterruptedOverflow {
+    fn process<'a>(
+        &'a self,
+        _: RequestPayload<'a>,
+    ) -> Pin<Box<dyn Future<Output = AlephResult<ProviderResponse>> + Send + 'a>> {
+        Box::pin(async move {
+            assert_eq!(self.calls.fetch_add(1, Ordering::SeqCst), 0);
+            match &self.action {
+                Interruption::Answer(session, id) => {
+                    session
+                        .emit_event(id, assistant_message_event("already answered"))
+                        .await
+                        .unwrap();
+                }
+                Interruption::UnresolvedTool => {
+                    return Ok(ProviderResponse {
+                        stop_reason: crate::providers::adapter::StopReason::ContextWindowExceeded,
+                        tool_calls: vec![crate::providers::adapter::NativeToolCall {
+                            name: "unresolved".into(),
+                            id: "tool-1".into(),
+                            arguments: serde_json::json!({}),
+                            thought_signature: None,
+                        }],
+                        ..Default::default()
+                    });
+                }
+                Interruption::Cancel(cancel) => cancel.cancel(),
+            }
+            Err(AlephError::provider(
+                "prompt is too long: 20001 tokens > 20000 maximum",
+            ))
+        })
+    }
+    fn name(&self) -> &str {
+        "interrupted-overflow"
+    }
+    fn color(&self) -> &str {
+        "#000000"
+    }
+}
+
+#[tokio::test]
+async fn overflow_does_not_reissue_completed_cancelled_or_unresolved_work() {
+    use crate::harness::HarnessError;
+    use tokio_util::sync::CancellationToken;
+    let (session, id) = overflow_session(2).await;
+    let cancel = CancellationToken::new();
+    for action in [
+        Interruption::UnresolvedTool,
+        Interruption::Answer(session.clone(), id.clone()),
+        Interruption::Cancel(cancel.clone()),
+    ] {
+        let llm = Arc::new(InterruptedOverflow {
+            action,
+            calls: AtomicUsize::new(0),
+        });
+        let mut deps = build_deps(session.clone(), llm.clone(), None);
+        deps.context_budget = Some(Arc::new(Mutex::new(ContextBudget::new(&budget_config()))));
+        let harness = AgentHarness::new(deps);
+        let result = harness
+            .run_turn_internal(
+                &id,
+                &mut NoopHarnessCallback,
+                0,
+                0,
+                &mut Default::default(),
+                &cancel,
+            )
+            .await;
+        assert!(result.is_err());
+        assert_eq!(
+            matches!(result, Err(HarnessError::Cancelled)),
+            cancel.is_cancelled()
+        );
+        assert_eq!(llm.calls.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
+async fn rescue_retries_only_a_smaller_window_without_a_compactor() {
+    let llm = RecoverableOverflowProvider::new("rescued response");
+    let (deps, id) = overflow_deps(llm.clone(), 1).await;
+    let harness = AgentHarness::new(deps);
     assert_eq!(
-        llm.call_count(),
-        2,
-        "provider should be called twice: initial overflow + post-compaction retry",
+        harness
+            .run_turn(&id, &mut NoopHarnessCallback)
+            .await
+            .unwrap(),
+        TurnState::Done
     );
-    assert_eq!(
-        harness.reactive_compact_attempts_for_tests(),
-        1,
-        "exactly one rescue slot should have been consumed",
-    );
-    // Terminate reason stays Completed on the happy path — the rescue is
-    // observable only via the trace event + counter.
+    assert_eq!(llm.call_count(), 2);
+    assert_eq!(harness.reactive_compact_attempts_for_tests(), 1);
     assert_eq!(harness.terminate_reason(), TerminateReason::Completed);
 }
 
-/// Exhaustion path: provider ALWAYS returns `prompt_too_long`. Flow: primary
-/// call (#1) → LLM compact → retry (#2, still overflow error) → exit #4's I1
-/// fallback floors deterministically and retries once more (#3, still overflow)
-/// → surfaces `HarnessError::Llm` + `ReactiveCompactExhausted`. Bounded: floor +
-/// a single extra retry, then honest surface — the helper cannot loop forever
-/// even when nothing can shrink the prompt enough.
 /// The cap lives in the Context layer (it is the rescue *policy*); the slot
 /// lives in the harness (it is per-run *state*). The seam only means something
 /// if the slot actually reads the cap — a `compare_exchange(0, 1)` hardcoding
@@ -715,7 +794,7 @@ fn the_rescue_slot_is_bounded_by_the_context_layers_cap_not_a_hardcoded_one() {
     }
     assert!(
         !harness.try_reserve_reactive_compact(),
-        "the run's LLM-compaction budget is spent; the caller must fall back to the floor",
+        "the run has no remaining overflow retries",
     );
     assert_eq!(
         harness.reactive_compact_attempts_for_tests(),
@@ -725,172 +804,72 @@ fn the_rescue_slot_is_bounded_by_the_context_layers_cap_not_a_hardcoded_one() {
 
 #[tokio::test]
 async fn rescue_exhausts_when_retry_still_overflows() {
-    let session = MockSession::new(vec![
-        turn_started_event(),
-        user_message_event("permanently oversized input"),
-    ]);
     let llm = PersistentOverflowProvider::new();
-    let deps = build_deps(session.clone(), llm.clone(), Some(stub_compactor()));
+    let (deps, id) = overflow_deps(llm.clone(), 5).await;
     let harness = AgentHarness::new(deps);
-
-    let result = harness
-        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
-        .await;
-
-    assert!(
-        result.is_err(),
-        "persistent overflow should surface as error"
+    assert!(harness
+        .run_turn(&id, &mut NoopHarnessCallback)
+        .await
+        .is_err());
+    assert_eq!(llm.call_count(), 1 + MAX_REACTIVE_COMPACT_ATTEMPTS as usize);
+    assert_eq!(
+        harness.reactive_compact_attempts_for_tests(),
+        MAX_REACTIVE_COMPACT_ATTEMPTS
     );
-    // #1 primary + #2 post-compact retry + #3 post-floor retry (I1) = 3 calls,
-    // then honest surface. The rescue slot is still reserved exactly once (the
-    // deterministic floor fallback consumes no additional LLM-compaction slot).
+    assert_eq!(
+        harness.terminate_reason(),
+        TerminateReason::ReactiveCompactExhausted
+    );
+}
+
+#[tokio::test]
+async fn second_overflow_needs_a_second_reduction_and_slot() {
+    let llm = OverflowTwiceThenTextProvider::new("recovered");
+    let (deps, id) = overflow_deps(llm.clone(), 3).await;
+    let harness = AgentHarness::new(deps);
+    assert_eq!(
+        harness
+            .run_turn(&id, &mut NoopHarnessCallback)
+            .await
+            .unwrap(),
+        TurnState::Done
+    );
     assert_eq!(llm.call_count(), 3);
-    assert_eq!(harness.reactive_compact_attempts_for_tests(), 1);
-    assert_eq!(
-        harness.terminate_reason(),
-        TerminateReason::ReactiveCompactExhausted,
-    );
+    assert_eq!(harness.reactive_compact_attempts_for_tests(), 2);
+    assert_eq!(harness.terminate_reason(), TerminateReason::Completed);
 }
 
-/// I1 recovery: the post-compaction retry ALSO overflows (error-style, as
-/// OpenAI-compatible proxies report it), so exit #4 no longer hard-stops — it
-/// floors deterministically and retries once more, which recovers. Calls: #1
-/// primary + #2 post-compact retry (overflow) + #3 post-floor retry (clean).
 #[tokio::test]
-async fn exit4_still_overflow_error_floors_and_recovers() {
-    let session = MockSession::new(vec![
-        turn_started_event(),
-        user_message_event("oversized input that still overflows after the summary"),
-    ]);
-    let llm = OverflowTwiceThenTextProvider::new("recovered after the floor");
-    let deps = build_deps(session.clone(), llm.clone(), Some(stub_compactor()));
-    let harness = AgentHarness::new(deps);
-
-    let state = harness
-        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
-        .await
-        .expect("exit #4 must floor + retry, not hard-stop, when the retry still overflows");
-
-    assert_eq!(state, TurnState::Done);
-    assert_eq!(
-        llm.call_count(),
-        3,
-        "primary + post-compact retry (overflow) + post-floor retry (I1) = 3 calls",
-    );
-    assert_ne!(
-        harness.terminate_reason(),
-        TerminateReason::ReactiveCompactExhausted,
-        "a recovered exit-#4 overflow must NOT hard-stop",
-    );
-    assert_eq!(
-        harness.reactive_compact_attempts_for_tests(),
-        1,
-        "the deterministic-floor fallback consumes no additional rescue slot",
-    );
+async fn no_budget_or_no_reduction_never_resends_the_same_request() {
+    for budget in [true, false] {
+        let llm = RecoverableOverflowProvider::new("must not be called again");
+        let (mut deps, id) = overflow_deps(llm.clone(), usize::from(!budget)).await;
+        if !budget {
+            deps.context_budget = None;
+        }
+        let harness = AgentHarness::new(deps);
+        assert!(harness
+            .run_turn(&id, &mut NoopHarnessCallback)
+            .await
+            .is_err());
+        assert_eq!(llm.call_count(), 1);
+        assert_eq!(
+            harness.terminate_reason(),
+            TerminateReason::ReactiveCompactExhausted
+        );
+    }
 }
 
-/// No LLM compactor wired: a `prompt_too_long` error no longer hard-stops
-/// immediately. The reactive fallback floors to fit (a no-op here — no budget
-/// wired) and retries the provider ONCE; the retry still overflows, so the
-/// helper surfaces `HarnessError::Llm` with `ReactiveCompactExhausted`. The
-/// never-break contract: always attempt recovery before giving up.
-#[tokio::test]
-async fn overflow_floor_retries_then_propagates_when_no_compactor() {
-    let session = MockSession::new(vec![turn_started_event(), user_message_event("oversized")]);
-    let llm = PersistentOverflowProvider::new();
-    let deps = build_deps(session.clone(), llm.clone(), None);
-    let harness = AgentHarness::new(deps);
-
-    let result = harness
-        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
-        .await;
-
-    assert!(result.is_err());
-    assert_eq!(
-        llm.call_count(),
-        2,
-        "no compactor → floor (no-op) + exactly one retry before propagating",
-    );
-    assert_eq!(
-        harness.reactive_compact_attempts_for_tests(),
-        0,
-        "the no-compactor exit does not consume an LLM-compaction rescue slot",
-    );
-    assert_eq!(
-        harness.terminate_reason(),
-        TerminateReason::ReactiveCompactExhausted,
-    );
-}
-
-/// Never-break recovery: an overflow with no compactor wired but a budget
-/// present floors the prompt to fit and retries ONCE; the retry succeeds, so the
-/// run completes cleanly and does NOT stamp `ReactiveCompactExhausted`. This is
-/// the core Task-5 behaviour: a full context window recovers instead of ending
-/// the run.
-#[tokio::test]
-async fn overflow_floor_retry_recovers_to_clean_completion() {
-    let session = MockSession::new(vec![
-        turn_started_event(),
-        user_message_event("oversized input"),
-    ]);
-    let llm = RecoverableOverflowProvider::new("recovered after floor");
-    let mut deps = build_deps(session.clone(), llm.clone(), None);
-    // Wire a budget so the deterministic floor in `compact_to_fit` actually runs.
-    deps.context_budget = Some(Arc::new(Mutex::new(ContextBudget::new(&budget_config()))));
-    let harness = AgentHarness::new(deps);
-
-    let state = harness
-        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
-        .await
-        .expect("floor + retry must turn the overflow into a clean turn");
-
-    assert_eq!(state, TurnState::Done);
-    assert_eq!(
-        llm.call_count(),
-        2,
-        "provider called twice: initial overflow + post-floor retry",
-    );
-    assert_ne!(
-        harness.terminate_reason(),
-        TerminateReason::ReactiveCompactExhausted,
-        "a recovered overflow must NOT hard-stop as ReactiveCompactExhausted",
-    );
-    assert_eq!(
-        harness.reactive_compact_attempts_for_tests(),
-        0,
-        "the no-compactor floor path does not consume an LLM-compaction rescue slot",
-    );
-}
-
-/// The still-overflow response `reactive_fit_and_retry` discards is a real
-/// billed round-trip and must be accounted before it is dropped — every other
-/// discard point in the harness (empty-response loop, max_output_tokens loop,
-/// overflow drain, grace turn) already does. It never becomes an
-/// `AssistantMessage`, so `total_tokens()` / `token_breakdown()` (→ FlowOutcome)
-/// are the only places those tokens can ever surface.
 #[tokio::test]
 async fn still_overflow_response_is_accounted_before_being_discarded() {
-    let session = MockSession::new(vec![turn_started_event(), user_message_event("oversized")]);
     let llm = BilledStillOverflowProvider::new();
-    // No compactor + a budget → the overflow error routes straight to
-    // `reactive_fit_and_retry`, whose retry returns the billed still-overflow.
-    let mut deps = build_deps(session.clone(), llm.clone(), None);
-    deps.context_budget = Some(Arc::new(Mutex::new(ContextBudget::new(&budget_config()))));
+    let (deps, id) = overflow_deps(llm.clone(), 1).await;
     let harness = AgentHarness::new(deps);
-
-    let result = harness
-        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
-        .await;
-
-    assert!(
-        result.is_err(),
-        "a prompt that still overflows after the floor must surface honestly",
-    );
-    assert_eq!(
-        llm.call_count(),
-        2,
-        "primary overflow error + one post-floor retry",
-    );
+    assert!(harness
+        .run_turn(&id, &mut NoopHarnessCallback)
+        .await
+        .is_err());
+    assert_eq!(llm.call_count(), 2);
     assert_eq!(
         harness.terminate_reason(),
         TerminateReason::ReactiveCompactExhausted,
@@ -942,16 +921,31 @@ async fn non_overflow_errors_bypass_rescue() {
 // continue, never hard-stopping on ContextBudgetExhausted / ReactiveCompactExhausted.
 // ---------------------------------------------------------------------------
 
+#[tokio::test]
+async fn required_rows_and_paging_notice_must_fit_before_calling_the_provider() {
+    let llm = PlainTextProvider::new("must not be issued");
+    let (mut deps, id) = overflow_deps(llm.clone(), 1).await;
+    let config = ContextBudgetConfig {
+        token_budget: 100,
+        ..near_full_budget_config()
+    };
+    deps.context_budget = Some(Arc::new(Mutex::new(ContextBudget::new(&config))));
+    let harness = AgentHarness::new(deps);
+    let result = harness.run_turn(&id, &mut NoopHarnessCallback).await;
+    assert!(matches!(result, Err(e) if e.to_string().contains("session_decompress")));
+    assert_eq!(llm.call_count(), 0);
+}
+
 /// Reloading a near-full conversation and typing one more message must CONTINUE
 /// to a normal answer, not brick the session. A large seeded history + a small
 /// budget makes turn 0 critically over budget → `before_turn` returns
-/// `CompactToFit` → the harness floors to fit and falls through to the LLM,
+/// `CompactToFit` → the harness selects a whole-exchange window for the LLM,
 /// which answers cleanly. Neither the proactive (`ContextBudgetExhausted`) nor
 /// the reactive (`ReactiveCompactExhausted`) hard-stop may fire.
 #[tokio::test]
 async fn reloaded_near_full_session_continues_not_bricked() {
     // Seed a realistic near-full history: alternating user/assistant turns whose
-    // combined length (~850 chars ≈ 850 tokens at ratio 1.0) dwarfs the 100-token
+    // combined length (~850 chars ≈ 850 tokens at ratio 1.0) dwarfs the 400-token
     // budget, so turn 0 is critical.
     let mut events = vec![turn_started_event()];
     for i in 0..6 {
@@ -964,18 +958,21 @@ async fn reloaded_near_full_session_continues_not_bricked() {
     }
     // The freshly-typed message on the reloaded session.
     events.push(user_message_event("open the html"));
-    let session = MockSession::new(events);
+    let (session, id) = super::stability::fresh_session("near-full").await;
+    for event in events {
+        session.emit_event(&id, event).await.unwrap();
+    }
 
     let llm = PlainTextProvider::new("here is the opened html");
     let mut deps = build_deps(session.clone(), llm.clone(), None);
-    // Budget wired so turn 0 is critical and the proactive floor runs.
+    // Budget wired so turn 0 is critical and the proactive window runs.
     deps.context_budget = Some(Arc::new(Mutex::new(ContextBudget::new(
         &near_full_budget_config(),
     ))));
     let harness = AgentHarness::new(deps);
 
     let state = harness
-        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
+        .run_turn(&id, &mut NoopHarnessCallback)
         .await
         .expect("a reloaded near-full session must continue, not error out");
 
@@ -998,7 +995,7 @@ async fn reloaded_near_full_session_continues_not_bricked() {
     );
     // The user gets a real, non-empty answer.
     let recorded = session
-        .get_events(&sample_session_id(), None, None)
+        .get_events(&id, None, None)
         .await
         .expect("get_events");
     let answered = recorded.iter().any(|r| {
@@ -1011,12 +1008,22 @@ async fn reloaded_near_full_session_continues_not_bricked() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Silent truncated-overflow guard (pi `overflow.ts` Case 3 parity): a provider
-// that reports stop_reason=length with ZERO output once the INPUT alone fills
-// the window — no error, no ContextWindowExceeded. The guard must route this
-// to reactive compaction instead of the empty-retry / resume-nudge loops.
-// ---------------------------------------------------------------------------
+#[tokio::test]
+async fn repeated_silent_overflow_cannot_escape_into_empty_or_resume_retries() {
+    let llm = SilentTruncatedOverflowProvider::new(250_000, usize::MAX, "unused");
+    let (deps, id) = overflow_deps(llm.clone(), 5).await;
+    let harness = AgentHarness::new(deps);
+    assert!(harness
+        .run_turn(&id, &mut NoopHarnessCallback)
+        .await
+        .is_err());
+    assert_eq!(llm.call_count(), 1 + MAX_REACTIVE_COMPACT_ATTEMPTS as usize);
+    assert_eq!(harness.total_tokens(), 250_000 * llm.call_count() as u64);
+    assert_eq!(
+        harness.terminate_reason(),
+        TerminateReason::ReactiveCompactExhausted
+    );
+}
 
 /// Provider emulating the z.ai / MiMo silent-overflow shape: the first
 /// `silent_calls` calls return `stop_reason == MaxTokens` with no content and
@@ -1118,40 +1125,20 @@ impl AiProvider for GenuineOutputCapProvider {
     }
 }
 
-/// The core fix: `MaxTokens` + zero output + prompt alone ≥ budget IS a
-/// context overflow. The guard routes it to the reactive-compaction rescue —
-/// the stub compactor's LLM call fails, so the deterministic floor runs and
-/// the single retry recovers. Before the guard, this shape burned the
-/// empty-retry and resume-nudge budgets and died as EmptyResponseExhausted
-/// without ever compacting.
 #[tokio::test]
 async fn silent_truncated_overflow_routes_to_reactive_compaction() {
-    let session = MockSession::new(vec![
-        turn_started_event(),
-        user_message_event("oversized input"),
-    ]);
-    // Prompt alone (250k) exceeds the 200k budget; recovers on the 2nd call.
     let llm = SilentTruncatedOverflowProvider::new(250_000, 1, "rescued from silent overflow");
-    let mut deps = build_deps(session.clone(), llm.clone(), Some(stub_compactor()));
-    deps.context_budget = Some(Arc::new(Mutex::new(ContextBudget::new(&budget_config()))));
+    let (deps, id) = overflow_deps(llm.clone(), 1).await;
     let harness = AgentHarness::new(deps);
-
-    let state = harness
-        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
-        .await
-        .expect("the silent overflow must be rescued into a clean turn");
-
-    assert_eq!(state, TurnState::Done);
     assert_eq!(
-        llm.call_count(),
-        2,
-        "guard fires on the first response; the compactor's LLM fails, so the floor + one retry recovers",
+        harness
+            .run_turn(&id, &mut NoopHarnessCallback)
+            .await
+            .unwrap(),
+        TurnState::Done
     );
-    assert_eq!(
-        harness.reactive_compact_attempts_for_tests(),
-        1,
-        "the rescue consumes exactly one LLM-compaction slot",
-    );
+    assert_eq!(llm.call_count(), 2);
+    assert_eq!(harness.reactive_compact_attempts_for_tests(), 1);
     // The truncated first call billed the full 250k prompt; it was discarded
     // by the rescue, so its tokens must be in the run total.
     assert!(
