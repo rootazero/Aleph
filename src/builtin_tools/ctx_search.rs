@@ -215,7 +215,9 @@ fn search_visible(
     let bindings = store
         .as_ref()
         .filter(|_| source == SearchSource::Indexed)
-        .map(|s| s.indexed_sources());
+        .map(|s| s.indexed_sources())
+        .transpose()
+        .map_err(failure)?;
     for row in rows {
         if let SessionEvent::ToolResult {
             output, call_id, ..

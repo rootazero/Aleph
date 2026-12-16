@@ -88,10 +88,8 @@ impl Host {
         self.check()?;
         let store = self.store()?;
         // Reads go directly to the same store as policy and immutable bodies.
-        let revision = load(store.as_ref(), &self.id)
-            .await
-            .map_err(failure)?
-            .revision;
+        let snapshot = load(store.as_ref(), &self.id).await.map_err(failure)?;
+        let revision = snapshot.revision.clone();
         self.check()?;
         let live = crate::session::store::projection_events(store.as_ref(), &self.id, &revision)
             .await
@@ -112,7 +110,13 @@ impl Host {
         } else {
             None
         };
+        let token = policy
+            .as_ref()
+            .map(|p| view_revision(p, &snapshot, &committed.folds, revision.head))
+            .transpose()
+            .map_err(failure)?;
         let view = ReadView {
+            token,
             host: self,
             store,
             revision,
@@ -129,6 +133,7 @@ pub(crate) struct ReadView<'a> {
     pub host: &'a Host,
     pub store: Arc<dyn SessionEventStore>,
     pub revision: RawRevision,
+    token: Option<String>,
     pub live: Vec<SessionEventRecord>,
     pub policy: Option<PolicySnapshot>,
     pub committed: CommittedFolds,
@@ -218,7 +223,7 @@ impl AlephTool for ContextStatusTool {
             "mode": policy.mode,
             "usage": projected.usage,
             "estimated": true,
-            "revision": view_revision(policy,&view.revision),
+            "revision": view.token,
             "ranges": if off {vec![]} else {projected.eligible},
             "excluded": projected.excluded,
             "gaps": projected.gaps,

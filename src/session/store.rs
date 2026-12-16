@@ -791,17 +791,24 @@ pub trait FoldRecoverySnapshot {
 /// only child identity evidence, never retired execution inputs or results.
 fn include_retired_children(
     snapshot: &dyn FoldRecoverySnapshot,
-    key: &str,
+    raw: &super::RawSnapshot,
     live: &mut Vec<SessionEventRecord>,
 ) -> Result<(), SessionError> {
-    let folds = crate::context::compact::folds::list_folds(key, &snapshot.fold_events()?);
+    let folds =
+        crate::context::compact::folds::list_folds(&raw.revision.branch, &snapshot.fold_events()?);
     let mut seen = live
         .iter()
         .map(|row| row.seq)
         .collect::<std::collections::HashSet<_>>();
     for fold in folds {
+        // A hard retirement can erase the tail or all of a legacy fold.
+        // Validate the whole surviving prefix, including its child markers.
+        let end = raw.events.partition_point(|row| row.seq <= fold.to_seq);
+        let Some(last) = raw.events[..end].last().filter(|r| r.seq >= fold.from_seq) else {
+            continue;
+        };
         let span =
-            FoldRestoreSpan::new(fold.from_seq, fold.to_seq).ok_or(SessionError::FoldChanged)?;
+            FoldRestoreSpan::new(fold.from_seq, last.seq).ok_or(SessionError::FoldChanged)?;
         let status = snapshot.visit_verified_span(span, &mut |mut row| {
             if let SessionEvent::ToolExecutionTracked {
                 parent: Some(_),
@@ -836,10 +843,11 @@ pub(crate) async fn projection_events(
     let mut verified = false;
     store
         .with_fold_recovery(id, &mut |snapshot| {
-            if snapshot.raw_snapshot()?.revision != *revision {
+            let raw = snapshot.raw_snapshot()?;
+            if raw.revision != *revision {
                 return Err(SessionError::FoldChanged);
             }
-            include_retired_children(snapshot, &revision.branch, &mut live)?;
+            include_retired_children(snapshot, &raw, &mut live)?;
             verified = true;
             Ok(())
         })
@@ -2198,7 +2206,7 @@ fn finish_legacy_projection(
             conn,
             session_key: key,
         },
-        &raw.revision.branch,
+        &raw,
         &mut live,
     )?;
     if HydratedSnapshot::legacy_attachment_conflict(raw, &live, &result.folds)? {
@@ -2388,7 +2396,7 @@ fn validate_view_sources(
             conn,
             session_key: key,
         },
-        &raw.revision.branch,
+        &raw,
         &mut live,
     )?;
     let pinned = write.map(|w| w.proposal.pinned.clone()).unwrap_or_default();

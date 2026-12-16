@@ -925,13 +925,17 @@ impl ToolResultStore {
     }
 
     /// Snapshot witnesses once, without retaining the index lock while rendering.
-    pub(crate) fn indexed_sources(&self) -> impl Fn(&str, &str, &str) -> bool {
+    pub(crate) fn indexed_sources(
+        &self,
+    ) -> std::result::Result<impl Fn(&str, &str, &str) -> bool, String> {
         let bindings = self
             .index()
             .as_ref()
-            .and_then(|idx| idx.tool_bindings(&self.session).ok())
+            .map(|idx| idx.tool_bindings(&self.session))
+            .transpose()
+            .map_err(|e| format!("tool index unavailable: {e}"))?
             .unwrap_or_default();
-        move |call, tool, text| {
+        Ok(move |call: &str, tool: &str, text: &str| {
             use sha2::{Digest, Sha256};
             bindings
                 .get(&(source_label(tool, call), blob_file_name(call, tool)))
@@ -939,7 +943,7 @@ impl ToolResultStore {
                     *bytes == text.len() as u64
                         && digest == &hex::encode(Sha256::digest(text.as_bytes()))
                 })
-        }
+        })
     }
 
     /// Session keys this handle reads under: its own key plus every earlier

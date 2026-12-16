@@ -441,13 +441,15 @@ fn build_page(
         max_bytes: chars_for_result_token_budget(cap).saturating_mul(4),
     };
     let mut render_error = None;
+    let mut boundary = false;
     let mut pending = None;
     let status = snapshot
         .visit_verified_span(span, &mut |record| {
             if crate::session::tool_execution::call_key(&record.event)
                 .is_some_and(|key| children.contains(&key))
             {
-                if args.from_seq.is_some() || args.to_seq.is_some() {
+                boundary = !page.rendered.is_empty();
+                if args.from_seq == Some(record.seq) || args.to_seq == Some(record.seq) {
                     render_error = Some(failure("segmented original range"));
                     return ControlFlow::Break(());
                 }
@@ -470,6 +472,10 @@ fn build_page(
                     if finish_line(&mut page, line, Some(record.seq), cap)?.is_break() {
                         return Ok(ControlFlow::Break(()));
                     }
+                }
+                if boundary {
+                    page.set_next(Some(record.seq), None);
+                    return Ok(ControlFlow::Break(()));
                 }
                 let mut window = BodyWindow::new(byte, budget.window_bytes());
                 let text = window.body(&body)?;
@@ -1231,8 +1237,13 @@ mod tests {
         compacted_session(
             &store,
             key,
-            vec![user_ev("visible text"), tracked, child],
-            3,
+            vec![
+                user_ev(&format!("visible text{}", "λ".repeat(2000))),
+                tracked,
+                child,
+                user_ev("last visible"),
+            ],
+            4,
             true,
         )
         .await;
@@ -1254,6 +1265,25 @@ mod tests {
         let page = restore(&host, &args_all()).await.unwrap();
         assert!(page.rendered.contains("visible text"));
         assert!(!page.rendered.contains("private child"));
+        let mut cursor = SessionDecompressArgs {
+            max_tokens: Some(256),
+            ..args_all()
+        };
+        let mut recovered = String::new();
+        for _ in 0..100 {
+            let page = restore(&host, &cursor).await.unwrap();
+            assert!(!page.rendered.contains("private child"));
+            recovered.push_str(&page.rendered);
+            if !page.truncated {
+                break;
+            }
+            assert!(matches!(page.next_from_seq, Some(1 | 4)));
+            cursor.from_seq = page.next_from_seq;
+            cursor.from_byte = page.next_from_byte;
+            cursor.to_seq = Some(4);
+        }
+        assert_eq!(recovered.matches('λ').count(), 2000);
+        assert!(recovered.trim_end().ends_with("last visible"));
         assert!(restore(
             &host,
             &SessionDecompressArgs {
@@ -1270,6 +1300,40 @@ mod tests {
         )
         .unwrap();
         assert!(restore(&host, &args_all()).await.is_err());
+    }
+    #[tokio::test]
+    async fn view_tool_contract_erased_legacy_branch_does_not_block_new_input() {
+        for cut in [1, 2] {
+            let conn = rusqlite::Connection::open_in_memory().unwrap();
+            migrate_add_session_events(&conn).unwrap();
+            let store = Arc::new(SqliteEventStore::new(conn));
+            let key = "agent:main:peer:legacy-clear";
+            let id = session(key);
+            compacted_session(
+                &store,
+                key,
+                vec![user_ev("first"), user_ev("removed")],
+                2,
+                true,
+            )
+            .await;
+            store.retire_from(&id, cut).await.unwrap();
+            store
+                .append(&id, 6, &user_ev("fresh"), now_ms())
+                .await
+                .unwrap();
+            let raw = crate::session::raw_view::load(store.as_ref(), &id)
+                .await
+                .unwrap();
+            assert_eq!(
+                raw.events.iter().map(|r| r.seq).collect::<Vec<_>>(),
+                if cut == 1 { vec![6] } else { vec![1, 6] }
+            );
+            let live = crate::session::store::projection_events(store.as_ref(), &id, &raw.revision)
+                .await
+                .unwrap();
+            assert_eq!(live.last().unwrap().seq, 6);
+        }
     }
     #[tokio::test]
     async fn witnessed_corrupt_suffix_fails_only_when_needed() {
