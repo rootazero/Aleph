@@ -27,7 +27,7 @@ Panel 和 TUI 在聊天区输入 `/thinking` 打开浮动列表。输入 `/think
 
 ## 协议映射
 
-[模型解析器](../../src/providers/model_catalog/thinking.rs)按 `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` 排序。只有明确支持且实际效果不同的档位可选。继承意图不可用时向下找最近可用档，无更低档时取最低可用值。端点禁用优先于模型名，未知兼容端点需有效声明。未指定、关闭和不支持分别处理。
+[模型解析器](../../src/providers/model_catalog/thinking.rs)按 `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` 排序。只有明确支持且实际效果不同的档位可选。继承正档时先在正档中向下找最近可用值，找不到时取最低可用正档。仅支持 `off` 时，正档请求得到 `unsupported`。OpenAI 兼容端点提供原生 `max` 且没有 `xhigh` 时，继承的 `xhigh` 映射为 `max`，包括 Kimi K3。列表勾选保留原意图或跟随默认，降档后实际使用的行另标「生效」。端点禁用优先于模型名，未知兼容端点需有效声明。未指定、关闭和不支持分别处理。
 
 | 协议 | 实际字段和限制 |
 |---|---|
@@ -35,18 +35,22 @@ Panel 和 TUI 在聊天区输入 `/thinking` 打开浮动列表。输入 `/think
 | Claude 自适应 | 端点须允许 `output_config.effort`。型号决定 `xhigh`、`max` 和能否关闭。 |
 | Claude 预算 | 使用 `thinking.budget_tokens`，可关闭时省略 `thinking`。原生 `minimal`、`low`、`medium`、`high` 分别为 1024、2048、8192、16384。请求输出上限可进一步收紧预算。 |
 | Gemini 档位 | `generationConfig.thinkingConfig.thinkingLevel`。例如 3 Pro 支持 `LOW`、`HIGH`，3.1 Pro 还支持 `MEDIUM`。 |
-| Gemini 预算 | `generationConfig.thinkingConfig.thinkingBudget` 与 `thinkingLevel` 互斥。2.5 Pro 最低 128、最高 32768，不能关闭。2.5 Flash 和 Flash Lite 可用 0 关闭，最高 24576。 |
+| Gemini 预算 | `generationConfig.thinkingConfig.thinkingBudget` 与 `thinkingLevel` 互斥。2.5 Pro 最低 128、最高 32768，不能关闭。2.5 Flash 和 Flash Lite 可用 0 关闭，最高 24576。声明预算超过型号上限时，即使输出余量充足、有效档位未变，仍返回 `output_limit`。 |
 
 ## 动作与快捷键冲突
 
 `commands.list` 按权限返回命令树与[动作目录](../../shared/protocol/src/chat_actions.rs)。本地命令保留名称优先，动态命令绑定来源与内部目标。插件撤销或同名替换后，旧补全、别名和改绑不能继续调用原目标。`/quit`、`/q`、`/exit` 保护未发送草稿，只退出或断开发起客户端。Web 可重连，共享服务继续运行。
+
+`/retry` 先核对本端已接受的纯文字输入与最新历史中的会话、运行、文字和截断位置，再撤销并重发。历史中缺少附件字段本身无法证明输入完整。来源未知、带附件、总数未知或仍有运行时，保留原记录。撤销和重发是两次调用，撤销成功后重发仍可能失败。Panel 的 `/stop` 或 `/abort` 失败时保留输入。
+
+`/tools off` 隐藏工具行，`new` 显示开始与结束，`all` 还显示中间进度，`verbose` 默认展开详情。Panel 使用已授权的工作中标记和结果读取接口，TUI 使用工具进度和完成事件。按 Ctrl+O 或改绑键可展开或折叠工具详情，工具分组一并响应。
 
 `mod` 在 macOS Panel 表示 Command，在其他常见桌面和 TUI 表示 Ctrl。默认键与改绑按上下文处理。冲突键不能同时触发两个动作。TUI 还保留编辑、导航与弹层按键。按键被宿主截获时可用下表入口。设备动作的界面和最终效果取决于宿主。
 
 | 按键 | 作用和限制 |
 |---|---|
 | F1、Ctrl+D、Ctrl+P、mod+Shift+K | 系统帮助、收藏、打印或终端丢失 Shift 时，分别用 `/help`、`/quit`、`/requests`、`/sessions`。 |
-| Ctrl+O、Ctrl+End | 展开工具组、回到底部。浏览器可能打开文件或滚动页面，可改绑。 |
+| Ctrl+O、Ctrl+End | 展开或折叠工具详情、回到底部。浏览器可能打开文件或滚动页面，可改绑。 |
 | Shift+Tab、Ctrl+S | 焦点导航或终端流控可能截获。可用 `/thinking` 和列表内的保存按钮。 |
 | Ctrl+C | 浮层优先。Panel 保留文本复制，TUI 空闲时清输入或连续两次退出。停止运行可用 `/stop`、`/abort`。 |
 | Ctrl+J | 编辑器换行。终端与 Enter 合并时可用反斜杠加 Enter 续行。 |
