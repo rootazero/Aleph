@@ -395,6 +395,14 @@ fn segment_records(
 pub(crate) mod tests {
     use super::*;
     use crate::session::events::{MessageContent, RunEnvelopeSnapshot, RunOutcome, TurnId};
+    pub(crate) async fn project_tail(
+        key: &SessionKey,
+        rows: Vec<(String, String, String)>,
+        journal: &dyn crate::session::service::SessionService,
+    ) -> RawMemory {
+        verified_tail(key, rows, false, false, Some(journal)).await
+    }
+
     pub(crate) fn run(
         partition: &str,
         text: &str,

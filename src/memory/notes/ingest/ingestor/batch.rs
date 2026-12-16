@@ -37,6 +37,9 @@ impl<S: NoteStore + Send + Sync + 'static> CompoundIngestor for DefaultCompoundI
         if raws.is_empty() {
             return Ok(ApplyReport::default());
         }
+        if raws.iter().any(|raw| raw.agent_id != agent_id) {
+            return Err(AlephError::other("ingest batch crosses memory partitions"));
+        }
         // G2 fix: ensure the agent's orientation files (SCHEMA.md, index.md,
         // log.md) exist before we touch any notes. Dynamically-created agents
         // never get the startup-time bootstrap that the default agent gets.
@@ -52,8 +55,6 @@ impl<S: NoteStore + Send + Sync + 'static> CompoundIngestor for DefaultCompoundI
         };
         // rust-doctor-disable-next-line excessive-clone
         let source = first_raw.source.clone();
-        // rust-doctor-disable-next-line excessive-clone
-        let batch_ids: Vec<String> = raws.iter().map(|r| r.id.clone()).collect();
         // Related-page gathering is best-effort context enrichment for the
         // planning LLM: it needs an embedding round-trip to hybrid-search for
         // related notes. When the embedding endpoint is unavailable
@@ -133,7 +134,7 @@ impl<S: NoteStore + Send + Sync + 'static> CompoundIngestor for DefaultCompoundI
             }
         }
 
-        let report = match self.try_apply(agent_id, &plan, &batch_ids).await {
+        let report = match self.try_apply(agent_id, &plan, &raws).await {
             Ok(r) => r,
             Err(ApplyError::HashConflict { path, actual, .. }) => {
                 warn!("compound ingest: hash conflict on {path}; re-planning");
@@ -166,7 +167,7 @@ impl<S: NoteStore + Send + Sync + 'static> CompoundIngestor for DefaultCompoundI
                         return Ok(ApplyReport::default());
                     }
                 }
-                self.try_apply(agent_id, &plan2, &batch_ids)
+                self.try_apply(agent_id, &plan2, &raws)
                     .await
                     .map_err(|e| match e {
                         ApplyError::Other(inner) => inner,
@@ -270,7 +271,7 @@ impl<S: NoteStore + Send + Sync + 'static> DefaultCompoundIngestor<S> {
         &self,
         agent_id: &str,
         plan: &IngestPlan,
-        batch_ids: &[String],
+        raws: &[crate::memory::store::raw_memory::RawMemory],
     ) -> Result<ApplyReport, ApplyError> {
         // Clear abandoned sibling staging trees before adding one of our own.
         //
@@ -304,7 +305,7 @@ impl<S: NoteStore + Send + Sync + 'static> DefaultCompoundIngestor<S> {
             self.memory_dir.clone(),
             agent_id,
         )
-        .with_batch_sources(batch_ids.to_vec());
+        .with_authorized_batch(raws);
         for op in &plan.ops {
             tx.stage(op).await?;
         }

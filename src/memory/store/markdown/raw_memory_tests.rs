@@ -1012,6 +1012,11 @@ async fn view_memory_sources_atomic_overlap_survives_processing_restart_and_remo
         assert_eq!(store.count_unprocessed("a").await.unwrap(), 0);
         assert!(!store.remove_raw(&first.id, "b").await.unwrap());
         assert!(store.remove_raw(&first.id, "a").await.unwrap());
+        assert!(store
+            .source_keys_for_raw_ids("a", std::slice::from_ref(&first.id))
+            .await
+            .unwrap()
+            .is_empty());
     }
     let store = MarkdownSessionStore::new(dir.path()).await.unwrap();
     store
@@ -1122,6 +1127,16 @@ async fn view_memory_sources_ignored_index_conflict_and_queue_cleanup() {
         .unwrap();
     drop(store);
     let store = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    let retained = store
+        .source_keys_for_raw_ids("a", std::slice::from_ref(&first.id))
+        .await
+        .unwrap();
+    assert_eq!(retained[&first.id], first.source_keys);
+    assert!(store
+        .source_keys_for_raw_ids("b", std::slice::from_ref(&first.id))
+        .await
+        .unwrap()
+        .is_empty());
     store
         .insert_raw_memory(&session_batch("a", &[1, 2]))
         .await
