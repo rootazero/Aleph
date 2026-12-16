@@ -195,6 +195,15 @@ impl RawMemorySource {
     }
 }
 
+/// Identity of a projected event already admitted by the capture policy.
+/// This is provenance only and grants no access to the session archive.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RawSourceKey {
+    pub session: String,
+    pub branch: String,
+    pub seq: u64,
+}
+
 /// A raw memory record — ephemeral data consumed by `CompressionService`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawMemory {
@@ -205,6 +214,9 @@ pub struct RawMemory {
     pub session_id: Option<String>,
     pub path: Option<String>,
     pub attachment_text: Option<String>,
+    /// Ordered within the captured partition. Legacy records have no keys.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_keys: Vec<RawSourceKey>,
     pub is_processed: bool,
     pub created_at: i64,
 }
@@ -220,6 +232,7 @@ impl RawMemory {
             session_id: None,
             path: None,
             attachment_text: None,
+            source_keys: Vec::new(),
             is_processed: false,
             created_at: chrono::Utc::now().timestamp(),
         }

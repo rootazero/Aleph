@@ -505,6 +505,7 @@ mod tests {
             session_id: Some(format!("sess-{id}")),
             path: None,
             attachment_text: None,
+            source_keys: Vec::new(),
             is_processed: false,
             created_at,
         }
@@ -573,6 +574,7 @@ mod tests {
             session_id: Some("sess-x".into()),
             path: None,
             attachment_text: None,
+            source_keys: Vec::new(),
             is_processed: false,
             created_at: 100,
         });

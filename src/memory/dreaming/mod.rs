@@ -1905,6 +1905,23 @@ mod lifecycle_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn view_memory_sources_legacy_corrections_keep_wire_format() {
+        use crate::memory::store::raw_memory::{RawMemory, RawMemorySource};
+        let raw = RawMemory::new(
+            "corrected".into(),
+            RawMemorySource::Correction {
+                severity: "high".into(),
+                suggested_rule: None,
+            },
+        );
+        let legacy = serde_json::to_value(raw).unwrap();
+        assert!(legacy.get("source_keys").is_none());
+        let restored: RawMemory = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(restored.source_keys.is_empty());
+        assert_eq!(serde_json::to_value(restored).unwrap(), legacy);
+    }
+
     use super::*;
 
     // -----------------------------------------------------------------------

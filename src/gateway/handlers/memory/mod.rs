@@ -1807,6 +1807,7 @@ mod search_tests {
             session_id: Some("s-77".to_string()),
             path: None,
             attachment_text: None,
+            source_keys: Vec::new(),
             is_processed: false,
             created_at: 1_700_000_000,
         };
@@ -1936,6 +1937,7 @@ mod search_tests {
                 session_id: None,
                 path: None,
                 attachment_text: None,
+                source_keys: Vec::new(),
                 is_processed: false,
                 created_at: 1_700_000_000 + i as i64,
             };
@@ -1993,6 +1995,7 @@ mod search_tests {
             session_id: None,
             path: None,
             attachment_text: None,
+            source_keys: Vec::new(),
             is_processed: false,
             created_at: 1_700_000_000,
         };
@@ -2054,6 +2057,7 @@ mod search_tests {
             session_id: None,
             path: Some("aleph://correction/alice-correction".to_string()),
             attachment_text: None,
+            source_keys: Vec::new(),
             is_processed: false,
             created_at: 1_700_000_000,
         };
@@ -2145,6 +2149,7 @@ mod stats_tests {
             session_id: None,
             path: None,
             attachment_text: None,
+            source_keys: Vec::new(),
             is_processed: false,
             created_at: 1_700_000_000,
         }
