@@ -611,19 +611,7 @@ pub async fn handle_patch_db(
 
 /// Handle session.compact RPC request.
 ///
-/// Drives the SAME `context::compact::manual::compact_session` the
-/// `session_compact` tool does (via the shared `run_manual_compaction`), so
-/// TUI `/compress`, CLI `aleph session compact`, Panel `/compact` and a model's
-/// own tool call are one behaviour (R6).
-///
-/// The compaction operation itself still takes no `SessionStore`: it operates
-/// on the session **event log** (the single source of truth the prompt is
-/// rebuilt from), not on the `messages` read projection — that part of the
-/// original doc still holds. `manager` here is ONLY the P1 visibility gate:
-/// this RPC returns a summary of the addressed session's real conversation in
-/// its response AND irreversibly rewrites that session's event log, so a
-/// caller-supplied `session_key` belonging to someone else must be refused
-/// before either happens.
+/// Verify caller visibility before resolving any history or accepting a range.
 pub async fn handle_compact_db(
     request: JsonRpcRequest,
     manager: Arc<dyn SessionStore>,
@@ -660,45 +648,52 @@ pub async fn handle_compact_db(
         return visibility::not_found_response(request.id);
     }
 
-    // `/compact <instructions>` (codex / pi / kimi-cli parity). The TUI passes
-    // whatever followed the command; absent/blank keeps the default summary.
-    let instructions = request
-        .params
-        .as_ref()
-        .and_then(|p| p.get("instructions"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    // No per-call keep-budget override: the verbatim tail budget is an operator
-    // setting (`[context_budget] manual_compact_keep_tokens`), and a knob with
-    // no caller is a knob that drifts. Deliberately absent, not forgotten.
-    match crate::builtin_tools::sessions::run_manual_compaction(
-        &session_key,
-        crate::context::compact::manual::ManualCompactOptions {
-            instructions,
-            keep_tokens: None,
-        },
-    )
-    .await
-    {
-        Ok(outcome) => {
-            let rendered = crate::builtin_tools::sessions::render_manual_compaction(&outcome);
-            JsonRpcResponse::success(
+    let args = match serde_json::from_value::<crate::builtin_tools::sessions::SessionCompactArgs>(
+        request.params.unwrap_or_default(),
+    ) {
+        Ok(args) => args,
+        Err(_) => {
+            return JsonRpcResponse::error(
                 request.id,
-                json!({
-                    "message": rendered.message,
-                    "compacted": outcome.events_compacted,
-                    "kept": outcome.events_kept,
-                    "tokens_before": outcome.tokens_before,
-                    "tokens_after": outcome.tokens_after,
-                    "tokens_saved": outcome.tokens_saved(),
-                    "summary": outcome.summary,
-                }),
+                INVALID_PARAMS,
+                "Invalid compaction arguments",
             )
         }
+    };
+    match crate::builtin_tools::sessions::compact_tool::compact_rpc(session_key_typed, args).await {
+        Ok(outcome) => JsonRpcResponse::success(request.id, compact_response(&outcome)),
         Err(e) => {
             JsonRpcResponse::error(request.id, INTERNAL_ERROR, format!("Compact failed: {e}"))
         }
     }
+}
+
+fn compact_response(
+    outcome: &crate::context::compact::manual::ManualCompactOutcome,
+) -> serde_json::Value {
+    let rendered = crate::builtin_tools::sessions::render_manual_compaction(outcome);
+    json!({"message":rendered.message,"compacted":rendered.compacted,"kept":rendered.kept,"tokens_before":outcome.tokens_before,"tokens_after":outcome.tokens_after,"tokens_saved":rendered.tokens_saved,"summary":outcome.summary})
+}
+
+#[cfg(test)]
+#[test]
+fn view_tool_contract_rpc_and_tool_share_measurement() {
+    let fixture = || crate::context::compact::manual::ManualCompactOutcome {
+        compacted: true,
+        events_compacted: 3,
+        events_kept: 4,
+        tokens_before: 504,
+        tokens_after: 117,
+        summary: "history".into(),
+        skipped_reason: None,
+    };
+    let rpc_savings = compact_response(&fixture())["tokens_saved"]
+        .as_u64()
+        .unwrap() as usize;
+    let tool_savings =
+        crate::builtin_tools::sessions::render_manual_compaction(&fixture()).tokens_saved;
+    assert_eq!(rpc_savings, tool_savings);
+    assert_eq!(rpc_savings, 387);
 }
 
 /// Handle session.truncate RPC request with database backend.

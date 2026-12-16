@@ -46,8 +46,10 @@ pub(crate) fn host_caller() -> Result<AuthenticatedCaller> {
             suggestion: None,
         });
     }
-    if let Some(caller) = crate::context::fabric::tool_admission::current_context_caller() {
-        return Ok(caller);
+    if let Some(frame) = crate::context::fabric::tool_admission::context_access()
+        .map_err(|e| AlephError::config(e.to_string()))?
+    {
+        return Ok(frame.caller);
     }
     // A delegated service may retain its parent's TurnContext; absent an
     // actual harness frame it cannot use that parent's context authority.

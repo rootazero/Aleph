@@ -23,6 +23,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::sessions::context_view::{failure, Host};
 use super::{notify_tool_result, notify_tool_start};
 use crate::context::budget::pressure::{chars_for_result_token_budget, estimate_tokens_smart};
 use crate::context::retrieval::SearchHit;
@@ -30,9 +31,9 @@ use crate::error::{AlephError, Result};
 use crate::security::content_sanitizer::{
     sanitize_external_text, wrap_external_content, ContentSource,
 };
+use crate::session::events::{SessionEvent, SessionEventRecord};
 use crate::tools::result_processing::{resolve_result_budget, DEFAULT_RESULT_BUDGET_TOKENS};
-use crate::tools::result_store::{global_tool_result_store, tool_of_source_label, ToolResultStore};
-use crate::tools::turn_context::current_session_key;
+use crate::tools::result_store::{source_label, tool_of_source_label};
 use crate::tools::AlephTool;
 
 /// Sections returned per query when `limit` is omitted.
@@ -60,6 +61,8 @@ const UNKNOWN_TOOL: &str = "unknown";
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CtxSearchArgs {
+    /// Search indexed offloads (default), full outputs, or all visible history.
+    pub source: Option<SearchSource>,
     /// Keywords, one query per thing to find (e.g. "failing test assertion");
     /// punctuation is ignored.
     #[serde(default)]
@@ -70,6 +73,15 @@ pub struct CtxSearchArgs {
     /// Sections per query (default 3, max 5).
     #[serde(default)]
     pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchSource {
+    #[default]
+    Indexed,
+    Outputs,
+    History,
 }
 
 /// One matching section from the offloaded-output index.
@@ -144,7 +156,7 @@ impl CtxSearchTool {
 #[async_trait]
 impl AlephTool for CtxSearchTool {
     const NAME: &'static str = "ctx_search";
-    const DESCRIPTION: &'static str = "Search tool output that was offloaded out of the context window (a result showing '[Full output persisted: …]'). Pass several `queries` in one call; each returns its best-matching sections of the original as text, cut to fit one result. A section already shown earlier in the same result is marked `repeat` instead of repeated.";
+    const DESCRIPTION: &'static str = "Search this session by query or queries. source=indexed (default) finds offloaded sections, outputs searches authorized tool results and history includes original messages. limit is per query (default 3, max 5).";
 
     type Args = CtxSearchArgs;
     type Output = CtxSearchOutput;
@@ -154,29 +166,24 @@ impl AlephTool for CtxSearchTool {
         notify_tool_start(Self::NAME, &queries.join(" | "));
         let limit = args.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
 
-        // The installed store is the process-wide, unscoped handle. Narrow it to
-        // the session running this tool — the same key the two *write* seams
-        // (`build_request_tool_service`, the harness bridge) scoped their handles
-        // with, so the search looks where the offload actually landed. Reading
-        // the raw handle here would search the empty unscoped scope and silently
-        // return zero hits; searching it *unfiltered* would surface another
-        // agent's tool output. `None` (direct call outside a dispatched turn:
-        // tests, non-gateway paths) keeps the unscoped handle.
-        let store = global_tool_result_store().map(|store| match current_session_key() {
-            Some(session) => ToolResultStore::for_session(&store, session),
-            None => store,
+        let host = Host::current()?;
+        let view = host.read(false).await?;
+        let projected = view.project(&[]).await?;
+        let mut rows = projected.rows;
+        rows.retain(|r| {
+            !projected
+                .gaps
+                .iter()
+                .any(|&(a, b)| a <= r.seq && r.seq <= b)
         });
-        let indexed_sections = store.as_ref().map_or(0, |s| s.indexed_sections());
-        let found: Vec<(String, Vec<SearchHit>)> = queries
-            .into_iter()
-            .map(|q| {
-                let hits = store
-                    .as_ref()
-                    .map(|s| s.search(&q, limit))
-                    .unwrap_or_default();
-                (q, hits)
-            })
-            .collect();
+        let (indexed_sections, found) = search_visible(
+            &rows,
+            host.caller.session_id(),
+            args.source.unwrap_or_default(),
+            queries,
+            limit,
+        )?;
+        view.check().await?;
 
         let output = fit_to_budget(
             indexed_sections,
@@ -191,6 +198,108 @@ impl AlephTool for CtxSearchTool {
         );
         Ok(output)
     }
+}
+
+/// The persistent FTS label contains only a call-id suffix. Rebuild the
+/// candidate corpus from verified visible originals before BM25 and LIMIT.
+fn search_visible(
+    rows: &[SessionEventRecord],
+    session: &str,
+    source: SearchSource,
+    queries: Vec<String>,
+    limit: usize,
+) -> Result<(usize, Vec<(String, Vec<SearchHit>)>)> {
+    let index = crate::context::retrieval::ContentIndex::open_in_memory().map_err(failure)?;
+    let store = crate::tools::result_store::global_tool_result_store()
+        .map(|s| crate::tools::result_store::ToolResultStore::for_session(&s, session));
+    let bindings = store
+        .as_ref()
+        .filter(|_| source == SearchSource::Indexed)
+        .map(|s| s.indexed_sources());
+    for row in rows {
+        if let SessionEvent::ToolResult {
+            output, call_id, ..
+        } = &row.event
+        {
+            let Some(crate::session::events::ToolResultSource::Archived(primary)) =
+                &output.metadata.source
+            else {
+                continue;
+            };
+            let text = output
+                .value
+                .as_str()
+                .or_else(|| output.value.get("primary").and_then(|v| v.as_str()))
+                .ok_or_else(|| failure("invalid original"))?;
+            let rendered = crate::tool_output::render::line_preserving(text);
+            let indexed = bindings
+                .as_ref()
+                .is_some_and(|verified| verified(call_id, &primary.tool, &rendered.text));
+            if source != SearchSource::Indexed || indexed {
+                index
+                    .index_text(
+                        session,
+                        &format!("{}@{}", source_label(&primary.tool, call_id), row.seq),
+                        &primary.tool,
+                        if indexed { &rendered.text } else { text },
+                    )
+                    .map_err(failure)?;
+            }
+            if let Some(linked) = output.value.get("linked").and_then(|v| v.as_array()) {
+                for item in linked {
+                    let ordinal = item[0]
+                        .as_u64()
+                        .ok_or_else(|| failure("invalid linked source"))?;
+                    let text = item[1]
+                        .as_str()
+                        .ok_or_else(|| failure("invalid linked body"))?;
+                    let tool = if primary.tool == "browser_exec" {
+                        format!("browser_exec-step-{ordinal}")
+                    } else {
+                        primary.tool.clone()
+                    };
+                    if (indexed && text == rendered.text.as_ref())
+                        || (source == SearchSource::Indexed
+                            && !bindings
+                                .as_ref()
+                                .is_some_and(|verified| verified(call_id, &tool, text)))
+                    {
+                        continue;
+                    }
+                    index
+                        .index_text(
+                            session,
+                            &format!("{}@{}.{}", source_label(&tool, call_id), row.seq, ordinal),
+                            &tool,
+                            text,
+                        )
+                        .map_err(failure)?;
+                }
+            }
+        } else if source == SearchSource::History {
+            if let Some((label, content)) = crate::session::store::event_content_text(&row.event) {
+                let mut text = Vec::new();
+                content.write_to(&mut text).map_err(failure)?;
+                index
+                    .index_text(
+                        session,
+                        &format!("{label}:{}", row.seq),
+                        label,
+                        std::str::from_utf8(&text).map_err(failure)?,
+                    )
+                    .map_err(failure)?;
+            }
+        }
+    }
+    let count = index.len(session).map_err(failure)?;
+    let hits = queries
+        .into_iter()
+        .map(|query| {
+            let hits = index.search(session, &query, limit).map_err(failure)?;
+            Ok((query, hits))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok((count, hits))
 }
 
 /// `queries` plus the legacy single `query`, trimmed, de-duplicated, capped.
@@ -714,21 +823,20 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn an_empty_index_is_a_note_not_an_error() {
-        // In unit-test context the global store is typically uninstalled, or
-        // installed by another test; either way the call must succeed.
-        let out = CtxSearchTool::new()
-            .call(CtxSearchArgs {
-                queries: Some(vec!["anything".to_string()]),
-                query: None,
-                limit: None,
-            })
-            .await
-            .expect("call should not error");
+    #[test]
+    fn an_empty_index_is_a_note_not_an_error() {
+        let (count, hits) = search_visible(
+            &[],
+            "session",
+            SearchSource::Indexed,
+            vec!["anything".into()],
+            DEFAULT_LIMIT,
+        )
+        .unwrap();
+        let out = fit_to_budget(count, &prepare(hits), CtxSearchTool::result_budget_tokens());
         assert_eq!(out.results.len(), 1);
-        assert_eq!(out.results[0].query, "anything");
-        assert!(out.results[0].hits.len() <= DEFAULT_LIMIT);
+        assert!(out.results[0].hits.is_empty());
+        assert!(out.note.is_some());
     }
 
     #[test]

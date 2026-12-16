@@ -787,6 +787,69 @@ pub trait FoldRecoverySnapshot {
     ) -> Result<FoldSpanStatus, SessionError>;
 }
 
+/// Through-retirement removes tracking markers from normal replay. Recover
+/// only child identity evidence, never retired execution inputs or results.
+fn include_retired_children(
+    snapshot: &dyn FoldRecoverySnapshot,
+    key: &str,
+    live: &mut Vec<SessionEventRecord>,
+) -> Result<(), SessionError> {
+    let folds = crate::context::compact::folds::list_folds(key, &snapshot.fold_events()?);
+    let mut seen = live
+        .iter()
+        .map(|row| row.seq)
+        .collect::<std::collections::HashSet<_>>();
+    for fold in folds {
+        let span =
+            FoldRestoreSpan::new(fold.from_seq, fold.to_seq).ok_or(SessionError::FoldChanged)?;
+        let status = snapshot.visit_verified_span(span, &mut |mut row| {
+            if let SessionEvent::ToolExecutionTracked {
+                parent: Some(_),
+                operation_owner_user_id,
+                ..
+            } = &mut row.event
+            {
+                if seen.insert(row.seq) {
+                    *operation_owner_user_id = None;
+                    live.push(row);
+                }
+            }
+            std::ops::ControlFlow::Continue(())
+        })?;
+        if !matches!(status, FoldSpanStatus::Readable) {
+            return Err(SessionError::FoldChanged);
+        }
+    }
+    Ok(())
+}
+
+/// Private projection facts only. Keep control-flow replay on the live journal.
+pub(crate) async fn projection_events(
+    store: &dyn SessionEventStore,
+    id: &SessionId,
+    revision: &super::RawRevision,
+) -> Result<Vec<SessionEventRecord>, SessionError> {
+    if revision.branch != id.to_key_string() {
+        return Err(SessionError::FoldChanged);
+    }
+    let mut live = store.load_events_range(id, None, None).await?;
+    let mut verified = false;
+    store
+        .with_fold_recovery(id, &mut |snapshot| {
+            if snapshot.raw_snapshot()?.revision != *revision {
+                return Err(SessionError::FoldChanged);
+            }
+            include_retired_children(snapshot, &revision.branch, &mut live)?;
+            verified = true;
+            Ok(())
+        })
+        .await?;
+    if !verified {
+        return Err(SessionError::FoldChanged);
+    }
+    Ok(live)
+}
+
 /// One BM25 hit from [`SessionEventStore::search_events`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionEventHit {
@@ -2128,8 +2191,16 @@ fn finish_legacy_projection(
         session_key: key,
     }
     .raw_snapshot()?;
-    let live = fold_strict(query_rows(conn, key, 0, i64::MAX)?)
+    let mut live = fold_strict(query_rows(conn, key, 0, i64::MAX)?)
         .map_err(SessionError::UndecodableRecord)?;
+    include_retired_children(
+        &SqliteFoldRecovery {
+            conn,
+            session_key: key,
+        },
+        &raw.revision.branch,
+        &mut live,
+    )?;
     if HydratedSnapshot::legacy_attachment_conflict(raw, &live, &result.folds)? {
         *result = CommittedFolds::default();
         return Ok(());
@@ -2310,8 +2381,16 @@ fn validate_view_sources(
     {
         return Err(SessionError::FoldChanged);
     }
-    let live = fold_strict(query_rows(conn, key, 0, i64::MAX)?)
+    let mut live = fold_strict(query_rows(conn, key, 0, i64::MAX)?)
         .map_err(SessionError::UndecodableRecord)?;
+    include_retired_children(
+        &SqliteFoldRecovery {
+            conn,
+            session_key: key,
+        },
+        &raw.revision.branch,
+        &mut live,
+    )?;
     let pinned = write.map(|w| w.proposal.pinned.clone()).unwrap_or_default();
     HydratedSnapshot::validate_committed(raw, &live, &committed.folds, pinned)
 }
@@ -4053,9 +4132,8 @@ pub(crate) const SESSION_EVENT_STORE_READERS: &[(&str, &str)] = &[
         "`Ok(empty)` plus a note to the model (\"not available in this deployment\")",
     ),
     (
-        "src/builtin_tools/decompress.rs",
-        "`Err` (\"session event log not available\") — without the log there are no folds to \
-         restore, and an empty answer would read as \"nothing was ever compacted\"",
+        "src/builtin_tools/sessions/context_view.rs",
+        "`Err` when neither the host fabric nor a session store can serve authorized reads",
     ),
     (
         "src/diagnostics/mod.rs",

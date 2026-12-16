@@ -134,10 +134,7 @@ impl ContentIndex {
         Self::from_conn(conn)
     }
 
-    /// Open an ephemeral in-memory index.
-    ///
-    /// Test-only: production opens the on-disk index through [`Self::open`].
-    #[cfg(test)]
+    /// Index only the authorized corpus for the lifetime of a request.
     pub fn open_in_memory() -> Result<Self, IndexError> {
         let conn = Connection::open_in_memory()?;
         Self::from_conn(conn)
@@ -204,6 +201,23 @@ impl ContentIndex {
         text: &str,
     ) -> Result<IndexOutcome, IndexError> {
         self.replace_text(session_id, source, title_hint, text, CacheBinding::Generic)
+    }
+
+    /// Exact-session metadata only. The caller supplies its own authorized bodies.
+    pub(crate) fn tool_bindings(
+        &self,
+        session: &str,
+    ) -> Result<std::collections::HashMap<(String, String), (u64, String)>, IndexError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT source,file_name,bytes,digest FROM tool_cache_sources_v1 WHERE session_id=?1",
+        )?;
+        let bindings = stmt
+            .query_map([session], |row| {
+                Ok(((row.get(0)?, row.get(1)?), (row.get(2)?, row.get(3)?)))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(bindings)
     }
 
     /// Tool-result caches alone tie FTS rows to the exact original file.
@@ -375,7 +389,6 @@ impl ContentIndex {
     /// near-ties without letting proximity override a decisive RRF lead.
     /// Single-term queries skip the pass entirely, leaving RRF order byte-for-
     /// byte unchanged.
-    #[cfg(test)]
     pub fn search(
         &self,
         session_id: &str,
@@ -460,7 +473,6 @@ impl ContentIndex {
     /// `ctx_search` tool asks the result store, which scopes the count to the
     /// session's own key set (a global count would leak the existence of other
     /// sessions' output).
-    #[cfg(test)]
     pub fn len(&self, session_id: &str) -> Result<usize, IndexError> {
         self.len_sessions(&[session_id])
     }
