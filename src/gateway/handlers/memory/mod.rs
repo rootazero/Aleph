@@ -1808,6 +1808,7 @@ mod search_tests {
             path: None,
             attachment_text: None,
             source_keys: Vec::new(),
+            source_spans: Vec::new(),
             is_processed: false,
             created_at: 1_700_000_000,
         };
@@ -1938,6 +1939,7 @@ mod search_tests {
                 path: None,
                 attachment_text: None,
                 source_keys: Vec::new(),
+                source_spans: Vec::new(),
                 is_processed: false,
                 created_at: 1_700_000_000 + i as i64,
             };
@@ -1996,6 +1998,7 @@ mod search_tests {
             path: None,
             attachment_text: None,
             source_keys: Vec::new(),
+            source_spans: Vec::new(),
             is_processed: false,
             created_at: 1_700_000_000,
         };
@@ -2058,6 +2061,7 @@ mod search_tests {
             path: Some("aleph://correction/alice-correction".to_string()),
             attachment_text: None,
             source_keys: Vec::new(),
+            source_spans: Vec::new(),
             is_processed: false,
             created_at: 1_700_000_000,
         };
@@ -2150,6 +2154,7 @@ mod stats_tests {
             path: None,
             attachment_text: None,
             source_keys: Vec::new(),
+            source_spans: Vec::new(),
             is_processed: false,
             created_at: 1_700_000_000,
         }
