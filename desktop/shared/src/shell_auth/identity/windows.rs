@@ -28,7 +28,7 @@ use super::{fingerprint, IdentityError, LocalEndpoint, Observation, PeerRole, Ve
 mod keys;
 #[cfg(test)]
 mod peer_tests;
-mod trust;
+pub(super) mod trust;
 pub(super) use keys::Key;
 
 const ENDPOINT: IdentityError = IdentityError::EndpointUnverified;
