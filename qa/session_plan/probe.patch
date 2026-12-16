@@ -282,7 +282,7 @@ index 9d8a3452fb..f92b7d4adb 100644
      // second call to reach for.
 +    let _page = crate::plan_probe::span("page", 0);
      match session_manager.history_page(&session_key, read).await {
-         Ok(page) => {
+         Ok(mut page) => {
 +            drop(_page);
              let total = page.total;
              let scrollback = page.scrollback.map(|state| {
