@@ -1,5 +1,6 @@
 //! Authorized, request-local projection. Never feed projected records to execution or storage.
 use super::{
+    commit::ModelReceipts,
     event_snap::{child_calls, replies_for},
     folds::FoldRecord,
 };
@@ -34,6 +35,36 @@ fn row_hash(row: &SessionEventRecord) -> Result<[u8; 32], SessionError> {
     Ok(Sha256::digest(bytes).into())
 }
 
+// Rebuild only the public counters, never source text. Match the entire
+// delivered event, including its call identity and empty source metadata.
+fn model_receipt(
+    row: &SessionEventRecord,
+    receipts: &ModelReceipts,
+) -> Result<Option<serde_json::Value>, SessionError> {
+    let Some((key, metrics)) = receipts.get(&row.seq) else {
+        return Ok(None);
+    };
+    let SessionEvent::ToolResult {
+        turn_id,
+        call_id,
+        output,
+        at,
+    } = &row.event
+    else {
+        return Ok(None);
+    };
+    if *turn_id != key.turn_id || call_id != &key.call_id {
+        return Ok(None);
+    }
+    let SessionEvent::ToolResult {
+        output: expected, ..
+    } = crate::session::boundary_repair::compact_result(key, *metrics, *at)?
+    else {
+        return Ok(None);
+    };
+    Ok((output == &expected).then_some(expected.value))
+}
+
 impl HydratedSnapshot {
     /// The revision is an optimistic read fence, never a grant.
     pub(crate) async fn hydrate(
@@ -42,6 +73,25 @@ impl HydratedSnapshot {
         id: &SessionId,
         revision: &RawRevision,
         folds: &[ViewFold],
+    ) -> Result<Self, SessionError> {
+        Self::hydrate_model(
+            store,
+            caller,
+            id,
+            revision,
+            folds,
+            &ModelReceipts::default(),
+        )
+        .await
+    }
+
+    pub(super) async fn hydrate_model(
+        store: &dyn SessionEventStore,
+        caller: &AuthenticatedCaller,
+        id: &SessionId,
+        revision: &RawRevision,
+        folds: &[ViewFold],
+        receipts: &ModelReceipts,
     ) -> Result<Self, SessionError> {
         let mut result_hashes = BTreeMap::new();
         let mut withheld = BTreeSet::new();
@@ -55,6 +105,11 @@ impl HydratedSnapshot {
             while let Some((_, end)) = spans.next_if(|&(start, _)| start <= row.seq) {
                 covered = covered.max(Some(end));
             }
+            let receipt = if body.is_none() {
+                model_receipt(row, receipts)?
+            } else {
+                None
+            };
             let SessionEvent::ToolResult { output, .. } = &mut row.event else {
                 unreachable!()
             };
@@ -62,10 +117,9 @@ impl HydratedSnapshot {
                 None => {
                     output.metadata.images.clear();
                     output.metadata.presentation = None;
-                    serde_json::Value::String(
-                        "[Execution receipt only. Original unavailable. Do not repeat the action.]"
-                            .into(),
-                    )
+                    const UNAVAILABLE: &str =
+                        "[Execution receipt only. Original unavailable. Do not repeat the action.]";
+                    receipt.unwrap_or_else(|| serde_json::Value::String(UNAVAILABLE.into()))
                 }
                 Some(_) if covered.is_some_and(|end| row.seq <= end) => {
                     withheld.insert(row.seq);

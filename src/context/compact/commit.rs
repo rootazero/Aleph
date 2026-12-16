@@ -32,6 +32,7 @@ pub struct FoldAccess {
     pub(crate) policy: PolicySnapshot,
     pub(crate) registry: Arc<RwLock<PluginRegistry>>,
     pub(crate) revision: RawRevision,
+    pub(crate) for_model: bool,
 }
 impl FoldAccess {
     fn new(
@@ -54,6 +55,7 @@ impl FoldAccess {
             policy,
             registry: fabric.fold_registry(),
             revision,
+            for_model: false,
         })
     }
     pub(crate) fn check(
@@ -297,10 +299,31 @@ pub struct FoldReceipt {
     /// Incremental savings relative to the preceding projection. Count once per request.
     pub saved: u64,
 }
+pub(crate) type ModelReceipts =
+    std::collections::HashMap<u64, (crate::session::ToolExecutionKey, ToolFoldMetrics)>;
+
 #[derive(Default)]
 pub struct CommittedFolds {
     pub(crate) folds: Vec<ViewFold>,
     pub(crate) receipts: Vec<FoldReceipt>,
+    // Ephemeral projection witnesses. Never serialize these as original bodies.
+    pub(crate) model_receipts: ModelReceipts,
+}
+
+pub(super) async fn read_model_folds(
+    fabric: &ContextFabric,
+    caller: &AuthenticatedCaller,
+    id: &SessionId,
+    policy: &PolicySnapshot,
+    revision: &RawRevision,
+) -> Result<CommittedFolds, SessionError> {
+    let mut access = FoldAccess::new(fabric, caller, id, policy.clone(), revision.clone())?;
+    access.for_model = true;
+    fabric
+        .session_store()
+        .ok_or_else(rejected)?
+        .committed_folds(&access)
+        .await
 }
 
 /// Recover only the current producer set, bound to this precise authorized snapshot.

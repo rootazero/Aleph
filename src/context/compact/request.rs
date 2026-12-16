@@ -1,6 +1,6 @@
 //! Request-local history. Execution and follow-up detection always use the live log.
 use super::{
-    commit::read_folds,
+    commit::{read_model_folds, CommittedFolds},
     compactor::ContextCompactor,
     folds::FoldTrigger,
     manual::{compact_ranges_with_trigger, view_cost, view_revision, ManualCompactOptions},
@@ -144,20 +144,27 @@ impl<'a> RequestHistory<'a> {
         let snapshot = authorized_snapshot(service, &caller, id).await?;
         let revision = snapshot.revision.clone();
         let read = async {
-            let (folds, token) = match (fabric, policy.as_ref()) {
+            let (committed, token) = match (fabric, policy.as_ref()) {
                 (Some(f), Some(p)) if enabled(p) => {
-                    let folds = read_folds(f, &caller, id, p, &revision).await?.folds;
-                    let token = view_revision(p, &snapshot, &folds, revision.head)?;
-                    (folds, Some(token))
+                    let committed = read_model_folds(f, &caller, id, p, &revision).await?;
+                    let token = view_revision(p, &snapshot, &committed.folds, revision.head)?;
+                    (committed, Some(token))
                 }
-                _ => (Vec::new(), None),
+                _ => (CommittedFolds::default(), None),
             };
             drop(snapshot);
-            let raw =
-                HydratedSnapshot::hydrate(store.as_ref(), &caller, id, &revision, &folds).await?;
+            let raw = HydratedSnapshot::hydrate_model(
+                store.as_ref(),
+                &caller,
+                id,
+                &revision,
+                &committed.folds,
+                &committed.model_receipts,
+            )
+            .await?;
             let live = projection_events(store.as_ref(), id, &revision).await?;
             let events = service.get_events(id, None, None).await?;
-            anyhow::Ok((raw, live, events, folds, token))
+            anyhow::Ok((raw, live, events, committed.folds, token))
         }
         .await;
         // A concurrent append may surface as an unavailable body or fold. Retry

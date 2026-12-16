@@ -1585,6 +1585,41 @@ mod tests {
             committed.receipts[0].saved,
             expected["tokens_saved"].as_u64().unwrap()
         );
+        assert!(committed.model_receipts.is_empty());
+        let delivery = rows
+            .iter()
+            .find(|r| {
+                matches!(
+                    &r.event,
+                    SessionEvent::ToolResult { call_id, .. } if call_id == "session_compact"
+                )
+            })
+            .unwrap();
+        let raw = service.raw_snapshot(&id).await.unwrap();
+        assert!(raw.gaps.contains(&(delivery.seq, delivery.seq)));
+        assert!(crate::session::raw_view::read_body(
+            &*store,
+            &caller,
+            &id,
+            &revision,
+            delivery.seq
+        )
+        .await
+        .is_err());
+        let render = || async {
+            crate::context::compact::request::RequestHistory::load(&*service, Some(&fabric), &id)
+                .await
+                .unwrap()
+                .render()
+                .0
+        };
+        let messages = render().await;
+        assert_eq!(projected_result(&messages, "session_compact"), &expected);
+        let placeholder = projected_result(&messages, "first").clone();
+        assert!(placeholder
+            .as_str()
+            .unwrap()
+            .contains("Original unavailable"));
         assert_eq!(*effects.lock().unwrap(), ["first"]);
         ordinary(service.clone(), id.clone(), "last").await;
         assert_eq!(*effects.lock().unwrap(), ["first", "last"]);
@@ -1592,6 +1627,119 @@ mod tests {
             service.repair_tool_calls(&id, turn_id, &ids).await.unwrap(),
             0
         );
+        assert_eq!(
+            projected_result(&render().await, "session_compact"),
+            &expected
+        );
+        if actor && settled {
+            // Keep a real fold and a live request. Neither a substituted result
+            // nor a different admitted target can borrow its model receipt.
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            let change = |seq, event: &SessionEvent| {
+                let body = crate::session::store::encode_row(event).unwrap();
+                assert_eq!(
+                    conn.execute(
+                        "UPDATE session_events SET payload_json=?1 WHERE seq=?2",
+                        rusqlite::params![body, seq]
+                    )
+                    .unwrap(),
+                    1
+                );
+            };
+            let first = rows
+                .iter()
+                .find(|row| {
+                    matches!(
+                        &row.event,
+                        SessionEvent::ToolResult { call_id, .. } if call_id == "first"
+                    )
+                })
+                .unwrap();
+            let mut copied = delivery.event.clone();
+            if let SessionEvent::ToolResult { call_id, .. } = &mut copied {
+                *call_id = "first".into();
+            }
+            change(first.seq, &copied);
+            assert_eq!(projected_result(&render().await, "first"), &placeholder);
+            change(first.seq, &first.event);
+            let mut altered = delivery.event.clone();
+            if let SessionEvent::ToolResult { output, .. } = &mut altered {
+                output.value["tokens_saved"] = serde_json::json!(0);
+            }
+            change(delivery.seq, &altered);
+            assert_eq!(
+                projected_result(&render().await, "session_compact"),
+                &placeholder
+            );
+            change(delivery.seq, &delivery.event);
+            let admission = rows
+                .iter()
+                .find(|r| {
+                    matches!(
+                        &r.event,
+                        SessionEvent::ToolExecutionAdmitted { key, .. } if key.call_id == "session_compact"
+                    )
+                })
+                .unwrap();
+            let mut altered = admission.event.clone();
+            if let SessionEvent::ToolExecutionAdmitted { attempt, .. } = &mut altered {
+                attempt.target.name = "other".into();
+            }
+            change(admission.seq, &altered);
+            assert_eq!(
+                projected_result(&render().await, "session_compact"),
+                &placeholder
+            );
+            change(admission.seq, &admission.event);
+            assert_eq!(
+                projected_result(&render().await, "session_compact"),
+                &expected
+            );
+        }
+        if !actor && settled {
+            // A live journal and a bare public marker cannot replace a deleted fold.
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            assert_eq!(
+                conn.execute("UPDATE session_view_folds SET payload=NULL", [])
+                    .unwrap(),
+                1
+            );
+            assert_eq!(
+                projected_result(&render().await, "session_compact"),
+                &placeholder
+            );
+        }
+        let active =
+            crate::context::compact::request::RequestHistory::load(&*service, Some(&fabric), &id)
+                .await
+                .unwrap();
+        store
+            .set_context_mode(&caller, ContextMode::Off)
+            .await
+            .unwrap();
+        assert!(!active.current(&*service, &id).await.unwrap());
+        assert_eq!(
+            projected_result(&render().await, "session_compact"),
+            &placeholder
+        );
+    }
+
+    fn projected_result<'a>(messages: &'a [UnifiedMessage], call: &str) -> &'a serde_json::Value {
+        use crate::providers::message::ContentBlock;
+        let mut results = messages.iter().filter_map(|message| match message {
+            UnifiedMessage::ToolResult {
+                tool_call_id,
+                content,
+                is_error: false,
+                ..
+            } if tool_call_id == call => Some(content.as_slice()),
+            _ => None,
+        });
+        let [ContentBlock::Json { value }] = results.next().unwrap() else {
+            panic!("expected one JSON receipt for {call}")
+        };
+        assert!(results.next().is_none());
+        value
     }
 
     #[tokio::test]
