@@ -127,6 +127,8 @@ Discovery can read the provider registry more than once. Voice needs a live sour
 
 [Round seven](../superpowers/runs/2026-12-14-zahir-staggered-reads.md) separates client time, publication confirmation and catalog acquisition. Client time includes queues and transport. Search-scoped reads skip Channel instance confirmation but can wait on the catalog before or during mapping. Eligible full reads recheck publication generations and may retry. The special cursor is independent of resource revisions. Check all rows and their version vector to identify a batch.
 
+[第十轮原版实验](../superpowers/runs/2026-12-16-zahir-arrival-distribution.md)沿用同一生产路径。测量工具排空后才用同进程锚点、完整快照与可行历史归属读取。预排时点不能证明提交时间，辅助同步与无写对照不能替代独立验证。首个选参进程因系统换出增加被排除，未改变生产协议。
+
 [第九轮实服测量](../superpowers/runs/2026-12-15-zahir-gateway-value-reuse-r9.md)保留上述响应契约。生产 Channel 服务和类型在零实例时仍然挂载。核验配置写入时，按发布者与目标序列检查 [Channel 确认](../../src/gateway/channel_registry/publication.rs)，独立检查 [Search 提交](../../src/search/handle.rs) 和有序读回。目录 cursor 不能标识 Search 批次。
 
 [Round 9](../superpowers/runs/2026-12-15-zahir-gateway-value-reuse-r9.md) keeps the response contract. Channel service and types remain mounted with zero instances. Match publication acknowledgements to the publisher and target sequence. Check Search commits and ordered reads independently. The directory cursor does not identify a Search batch.
