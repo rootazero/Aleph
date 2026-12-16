@@ -17,20 +17,9 @@ use crate::session::events::{RunOutcome, SessionEvent, SessionEventRecord};
 use crate::session::projection::{model_tool_reply, resolve_tool_name};
 use crate::thinker::nudges::{orphan_tool_result_note, user_turn_text, INTERRUPTION_NOTE};
 
-/// Build the per-turn message vector handed to the provider. Walks the
-/// session log slice and:
-///   * Reconstructs the preceding assistant turn (reasoning as facts)
-///     when `tail_start > 0`, dropping orphan `tool_use` blocks whose
-///     matching `ToolResult` / `ToolError` is missing — Anthropic-compatible
-///     backends reject orphans with HTTP 400.
-///   * Walks the tail emitting `UserMessage` / `ToolResult` / `ToolError`.
-///
-/// G2 (opencode parity): wraps real mid-loop user messages in
-/// `<system-reminder>` so the model recognises them as genuine user
-/// interjections rather than synthetic harness chatter. Synthetic user
-/// messages (verifier vetoes, `MAX_STEPS` hints) pass through unwrapped, and
-/// the conversation-opening user message (`tail_start == 0`) is never
-/// wrapped.
+/// Pair provider tool blocks with replies, dropping orphans rejected by strict
+/// backends. Wrap real mid-loop interjections as reminders. Synthetic messages
+/// and the opening request pass through unchanged.
 pub(crate) fn build_prompt(
     events: &[SessionEventRecord],
     tail_start: usize,
@@ -38,17 +27,22 @@ pub(crate) fn build_prompt(
     build_prompt_with_transient_tail(events, tail_start).0
 }
 
-/// As [`build_prompt`], plus how many of the trailing messages are **transient**
-/// — the `<system-reminder>` nudges below, recomputed every Think and never
-/// persisted. Consumed by the preflight protected-tail boundary (see the
-/// `transient_tail` comment in `think.rs`).
-///
-/// Derived here rather than recomputed by the caller: each nudge fires on its
-/// own condition, so a second evaluation would be a second source of truth for
-/// "did this one speak" and the two would drift.
+/// Count trailing reminders at emission so window selection can preserve
+/// the exact suffix without evaluating the individual conditions twice.
 pub(crate) fn build_prompt_with_transient_tail(
     events: &[SessionEventRecord],
     tail_start: usize,
+) -> (Vec<UnifiedMessage>, usize) {
+    build_projected_prompt(events, tail_start, events, super::latest_turn_id(events))
+}
+
+/// Projected rows omit turn markers and settlement evidence. Resolve these
+/// from the same live revision, without replaying live message bodies.
+pub(crate) fn build_projected_prompt(
+    events: &[SessionEventRecord],
+    tail_start: usize,
+    live: &[SessionEventRecord],
+    current_turn: Option<crate::session::events::TurnId>,
 ) -> (Vec<UnifiedMessage>, usize) {
     let mut messages = Vec::new();
     // Whether an assistant turn has already been emitted. Drives the G2
@@ -61,18 +55,10 @@ pub(crate) fn build_prompt_with_transient_tail(
     // after their assistant message in the assistant's original call order.
     let mut consumed_replies = HashSet::new();
     let child_calls = child_calls(events);
-    let current_turn = super::latest_turn_id(events);
 
-    // Walk the FULL conversation in order, emitting one message per event.
-    //
-    // History must be complete: in an autonomous tool loop (cron / subagent),
-    // the turn after a tool round has NO new user message — the loop continues
-    // on tool results alone. Emitting only a window from the last assistant
-    // turn would drop the original user task, so the model would see only its
-    // own tool_use + results with no instruction (Claude replies "you didn't
-    // send anything"; weaker models loop and re-invent inputs). Token pressure
-    // on long histories is handled downstream by the context compactor, not by
-    // truncating the prompt here.
+    // A tool-only continuation may have no new user message. Walk all selected
+    // rows, including the pinned goal. The tail boundary scopes reminders only.
+    // The caller owns history selection and rechecks the fully rendered cost.
     for (idx, record) in events.iter().enumerate() {
         match &record.event {
             SessionEvent::AssistantMessage {
@@ -87,7 +73,7 @@ pub(crate) fn build_prompt_with_transient_tail(
                         if let ContentBlock::ToolCall { id, name, .. } = block {
                             if let Some((reply_idx, event)) = replies.remove(id.as_str()) {
                                 consumed_replies.insert(reply_idx);
-                                ordered_replies.extend(model_tool_reply(event, name, events));
+                                ordered_replies.extend(model_tool_reply(event, name, live));
                             }
                         }
                     }

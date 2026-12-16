@@ -6,9 +6,8 @@ use tokio_util::sync::CancellationToken;
 use super::phases::{PhaseGate, TurnPhase};
 use super::AgentHarness;
 use crate::context::budget::{pressure::estimate_tokens_aware, LoopDirective};
-use crate::context::compact::directive::{self, DirectiveOutcome};
+use crate::context::compact::request::RequestHistory;
 use crate::context::compact::rescue::{self, RescueCx, RescueHost};
-use crate::guardrails::SessionInputScreen;
 use crate::harness::callback::HarnessCallback;
 use crate::harness::trait_def::{HarnessError, TurnStep};
 use crate::providers::adapter::{NativeToolCall, ProviderResponse, RequestPayload, StopReason};
@@ -194,6 +193,7 @@ fn last_assistant_has_text(events: &[SessionEventRecord]) -> bool {
 /// was already part of the post-fold prompt and belongs to the baseline.
 fn last_fold_event(events: &[SessionEventRecord]) -> Option<(EventSeq, EventSeq)> {
     events.iter().rev().find_map(|r| match &r.event {
+        SessionEvent::ViewFoldsCommitted { .. } => Some((r.seq, r.seq)),
         SessionEvent::FoldRecorded { to_seq, .. }
         | SessionEvent::CompactionPerformed { to_seq, .. } => Some((r.seq, *to_seq)),
         _ => None,
@@ -282,6 +282,7 @@ fn estimate_prompt_tokens_after_seq(
 /// `last_fold_to_seq` acts as the fold marker: when it changes, a fold landed
 /// since the previous observation (manual, emergency, or trigger-style) and
 /// the baseline is rebased to the current (post-fold, smaller) prompt size.
+#[derive(Clone)]
 pub(crate) struct GrowthNudgeTracker {
     /// Prompt size at the last baseline-setting event (run start, last fold,
     /// last fired nudge, or the cross-run seed). `None` until the first
@@ -612,206 +613,220 @@ impl AgentHarness {
             iteration: iterations,
         });
 
-        // 1. Fetch full event log and compute the tail boundary.
-        let events = self.deps.session.get_events(session_id, None, None).await?;
-        // Record the persisted-log boundary this turn's prompt is built from
-        // (seq of the last event the prompt covers), so the outer loop's
-        // follow-up check and the consecutive-failure watchdog can tell events
-        // that arrived *during* this turn (seq > watermark) from input the
-        // prompt already covered — and fetch only that tail. An empty log
-        // stores 0, which the consumers treat as the cold "no prompt yet"
-        // sentinel (the store assigns seqs from 1). Captured on the raw log
-        // before the guardrail's in-memory rewrite, which never mutates the
-        // persisted events.
-        self.last_prompt_seq
-            .store(events.last().map_or(0, |r| r.seq), Ordering::Relaxed);
-        let tail_start = super::tail_start_index(&events);
-
-        // 1a. Stage 5a (#9): input guardrail. The registry screens every
-        // replayed user message, not just this turn's — `build_prompt` below
-        // walks the log from index 0, so rewriting only the tail put the
-        // original text back on the wire from turn 2 onwards. Rewrites land on
-        // the in-memory clone; the session log keeps the original for audit.
-        // Only this turn's own message can `Block` (older ones are redacted
-        // instead — see `screen_session_input`).
-        let events = match self.deps.guardrails.as_ref() {
-            Some(registry) => match registry.screen_session_input(events, tail_start).await {
-                SessionInputScreen::Pass(events) => events,
-                SessionInputScreen::Blocked(reason) => {
-                    callback.on_safety_block(&reason);
-                    return Ok(TurnStep::done());
-                }
-            },
-            None => events,
-        };
-
-        // 2. Build the LLM request. `build_prompt` has access to the full log
-        //    so it can reconstruct the preceding assistant tool_use turn and
-        //    resolve tool names for tool_result messages.
-        let (mut messages, mut transient_tail) =
-            super::prompt::build_prompt_with_transient_tail(&events, tail_start);
-
-        // 2+. Append the per-run recall context (memory retrieval + routing
-        //     experience) as a transient trailing user message. Mechanical
-        //     placement, no cognition (R10): the bridge rendered the text
-        //     pre-loop; the tail position keeps per-query recall bytes out of
-        //     the system prompt so they never re-key the conversation-prefix
-        //     cache, and puts the recalled facts adjacent to the read head.
-        //     Recomputed into the vec fresh each Think, never persisted.
-        if let Some(recall) = self.deps.recall_context.as_deref() {
-            messages.push(crate::providers::message::UnifiedMessage::user(recall));
-            transient_tail += 1;
-        }
-
-        // Fetch the cached metadata-form tool schema once (O(1) `Arc::clone` on
-        // the steady-state path) and estimate its token cost once — the preflight
-        // pressure gate (2a) and the budget check (2b) consume the same value.
         let metadata_tools = self.deps.tools.metadata_schema();
-        let system_prompt = self.deps.system_prompt.as_deref().unwrap_or("");
+        // Providers choose one system representation. Charge it only once.
+        let system_parts;
+        let system_prompt = if let Some(prompt) = self.deps.system_prompt.as_deref() {
+            prompt
+        } else {
+            system_parts = self
+                .deps
+                .system_prompt_parts
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|part| part.content.as_str())
+                .collect::<String>();
+            system_parts.as_str()
+        };
         let budget_tool_tokens = if let Some(budget) = self.deps.context_budget.as_ref() {
-            let ratio = budget.lock().await.token_estimate_ratio();
+            let ratio = tokio::select! {
+                biased;
+                _ = parent_cancel.cancelled() => return Err(HarnessError::Cancelled),
+                guard = budget.lock() => guard.token_estimate_ratio(),
+            };
             estimate_tool_schema_tokens(&metadata_tools, ratio)
         } else {
             0
         };
-
-        let prepared_budget = directive::prepare_turn(
-            self.deps.context_fabric.as_deref(),
-            self.deps.context_budget.as_ref(),
-            &mut messages,
-            system_prompt,
-            budget_tool_tokens,
-            transient_tail,
-            session_id,
-            parent_cancel,
-        )
-        .await
-        .map_err(|e| match e {
-            crate::context::fabric::runtime::ContextFabricError::Cancelled => {
-                HarnessError::Cancelled
-            }
-            other => HarnessError::Llm(crate::error::AlephError::other(format!(
-                "context fabric preflight failed: {other}"
-            ))),
-        })?;
-
-        // Applying a directive can rewrite the prompt. Reuse the estimate only
-        // when the directive is Continue and no subsequent hint changes it.
-        let mut measurement = None;
-        if let Some((budget_directive, measured)) = prepared_budget {
-            if budget_directive == LoopDirective::Continue {
-                measurement = Some(measured);
-            }
-            match directive::apply_budget_directive(
-                &budget_directive,
-                self.deps.context_compactor.as_deref(),
-                self.deps.context_fabric.as_deref(),
-                self.deps.context_budget.as_ref(),
-                self.deps.session_epoch_registrar.as_ref(),
-                self.deps.session.as_ref(),
-                session_id,
-                &mut messages,
-                &events,
-                tail_start,
-                system_prompt,
-                budget_tool_tokens,
-                transient_tail,
-                parent_cancel,
-            )
-            .await
-            {
-                DirectiveOutcome::Cancelled => return Err(HarnessError::Cancelled),
-                DirectiveOutcome::SplitTo(child) => {
-                    return Ok(TurnStep {
-                        split_child: Some(child),
-                        ..TurnStep::cont(0)
-                    });
+        let service = self.deps.session.as_ref();
+        let fabric = self.deps.context_fabric.as_deref();
+        let failed = |error: anyhow::Error| {
+            HarnessError::Llm(crate::error::AlephError::other(format!(
+                "context request failed: {error}"
+            )))
+        };
+        let assemble = async {
+            let mut admitted = false;
+            let mut compacted = false;
+            loop {
+                if parent_cancel.is_cancelled() {
+                    return Err(HarnessError::Cancelled);
                 }
-                DirectiveOutcome::FellThrough => {}
-            }
-        }
-
-        // 2d-G1. Last-step soft hint (opencode parity). When the iteration
-        // cap is set AND this is the LAST allowed turn, append a synthetic
-        // `<system-reminder>` user message warning the model to respond with
-        // text only. Saves the post-hoc C1 grace-turn LLM round-trip in the
-        // common case; C1 remains as fail-safe if the model still emits a
-        // tool_use. R10-safe: static text, no reasoning, no policy.
-        // `transient_tail` is bumped with the push so it keeps describing this
-        // vector — the rescue below compacts the same list.
-        let hint_cap = self.deps.max_iterations.filter(|cap| *cap > 0);
-        if hint_cap.is_some_and(|cap| iterations.saturating_add(1) >= cap) {
-            messages.push(UnifiedMessage::user(MAX_STEPS_HINT));
-            measurement = None;
-            transient_tail += 1;
-            tracing::debug!(iterations, ?hint_cap, "max-steps hint injected (G1)");
-        }
-
-        // 2d-G2. Growth-step fold nudge (Context Fabric §1d). When the prompt
-        // has grown by the configured `fold_nudge_growth_tokens` since the
-        // last fold (or run start), ask the model to fold the conversation
-        // itself via `session_compact`, before pressure forces an emergency
-        // compaction it cannot steer. A run resuming an already-folded
-        // session first seeds the baseline from the estimated post-fold
-        // size, so growth earned by earlier runs counts toward this run's
-        // first nudge. Injected into the transient tail only — never emitted
-        // to the session log, and outside every cache breakpoint (the nudge
-        // is classified synthetic, so the cache layer never places a
-        // breakpoint on it). Suppressed while the circuit breaker counts
-        // ineffective compactions: urging a fold that just proved useless is
-        // pure nagging. `peek_pressure` is a read-only snapshot, so this
-        // never perturbs the budget state machine (before_turn owns
-        // mutation).
-        if let Some(budget) = self.deps.context_budget.as_ref() {
-            let nudge = {
-                let guard = budget.lock().await;
-                let measured = guard.reuse_measurement(
-                    measurement,
-                    &messages,
-                    system_prompt,
-                    budget_tool_tokens,
-                );
-                let used_tokens = guard.pressure_from(&measured).used_tokens as u64;
-                let breaker_engaged = guard.ineffective_compaction_streak() > 0;
-                let threshold = guard.fold_nudge_growth_tokens();
-                let ratio = guard.token_estimate_ratio();
-                drop(guard);
+                let mut history = match RequestHistory::load(service, fabric, session_id).await {
+                    Ok(history) => history,
+                    Err(error)
+                        if matches!(
+                            error.downcast_ref(),
+                            Some(crate::session::service::SessionError::FoldChanged)
+                        ) =>
+                    {
+                        continue
+                    }
+                    Err(error) => {
+                        return Err(
+                            match error.downcast::<crate::session::service::SessionError>() {
+                                Ok(error) => HarnessError::Session(error),
+                                Err(error) => failed(error),
+                            },
+                        )
+                    }
+                };
+                if let Some(registry) = self.deps.guardrails.as_deref() {
+                    if let Err(reason) = history.screen(registry).await {
+                        if !history.current(service, session_id).await.map_err(failed)? {
+                            continue;
+                        }
+                        callback.on_safety_block(&reason);
+                        return Ok(None);
+                    }
+                }
+                let (mut messages, mut transient_tail) = history.render();
+                if let Some(recall) = self.deps.recall_context.as_deref() {
+                    messages.push(UnifiedMessage::user(recall));
+                    transient_tail += 1;
+                }
+                if self
+                    .deps
+                    .max_iterations
+                    .is_some_and(|cap| cap > 0 && iterations.saturating_add(1) >= cap)
+                {
+                    messages.push(UnifiedMessage::user(MAX_STEPS_HINT));
+                    transient_tail += 1;
+                }
+                history
+                    .notify_prepared(fabric, session_id, parent_cancel)
+                    .await
+                    .map_err(failed)?;
+                if parent_cancel.is_cancelled() {
+                    return Err(HarnessError::Cancelled);
+                }
                 let mut tracker = self
                     .fold_nudge_tracker
                     .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                // Cross-run resume: with a fold already on record, continue
-                // the ledger from the estimated post-fold size instead of
-                // restarting at the current prompt size.
-                if tracker.is_unseeded() {
-                    if let Some((fold_seq, to_seq)) = last_fold_event(&events) {
-                        let growth = estimate_prompt_tokens_after_seq(&events, fold_seq, ratio);
-                        tracker.seed_cross_run(used_tokens.saturating_sub(growth), to_seq);
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                if let Some(budget) = self.deps.context_budget.as_ref() {
+                    let mut guard = budget.lock().await;
+                    let mut measured =
+                        guard.measure_prompt(&messages, system_prompt, budget_tool_tokens);
+                    if history.can_fold() {
+                        let used = guard.pressure_from(&measured).used_tokens as u64;
+                        if tracker.is_unseeded() {
+                            if let Some((seq, marker)) = last_fold_event(&history.events) {
+                                let growth = estimate_prompt_tokens_after_seq(
+                                    &history.events,
+                                    seq,
+                                    guard.token_estimate_ratio(),
+                                );
+                                tracker.seed_cross_run(used.saturating_sub(growth), marker);
+                            }
+                        }
+                        if let Some(nudge) = tracker.consider(
+                            used,
+                            last_fold_to_seq(&history.events),
+                            guard.ineffective_compaction_streak() > 0,
+                            guard.fold_nudge_growth_tokens(),
+                        ) {
+                            messages.push(UnifiedMessage::user(nudge));
+                            transient_tail += 1;
+                            measured =
+                                guard.measure_prompt(&messages, system_prompt, budget_tool_tokens);
+                        }
+                    }
+                    let pressure = guard.pressure_from(&measured);
+                    let directive = if compacted {
+                        LoopDirective::Continue
+                    } else {
+                        guard.before_turn_measured(&measured)
+                    };
+                    // SplitSession means the breaker has tripped. Keep this run
+                    // and use only the recoverable window until pressure drops.
+                    if matches!(
+                        directive,
+                        LoopDirective::CompactAndContinue | LoopDirective::CompactToFit
+                    ) && history.can_fold()
+                    {
+                        drop(guard);
+                        let result = history
+                            .compact(
+                                service,
+                                session_id,
+                                self.deps.context_compactor.as_deref(),
+                                parent_cancel,
+                            )
+                            .await;
+                        if parent_cancel.is_cancelled() {
+                            return Err(HarnessError::Cancelled);
+                        }
+                        match result {
+                            Ok(true) => {
+                                compacted = true;
+                                continue;
+                            }
+                            Ok(false) => {}
+                            Err(_) => tracing::warn!(
+                                "automatic context fold unavailable; using authorized window"
+                            ),
+                        }
+                        if !history.current(service, session_id).await.map_err(failed)? {
+                            continue;
+                        }
+                        guard = budget.lock().await;
+                    }
+                    if pressure.used_tokens > pressure.budget_tokens {
+                        let tail = &messages[messages.len() - transient_tail..];
+                        messages = history
+                            .window(
+                                &guard,
+                                system_prompt,
+                                budget_tool_tokens,
+                                tail,
+                                pressure.budget_tokens,
+                            )
+                            .map_err(failed)?;
+                    }
+                    if compacted || pressure.used_tokens > pressure.budget_tokens {
+                        guard.note_compaction_effect(&messages, system_prompt, budget_tool_tokens);
                     }
                 }
-                tracker.consider(
-                    used_tokens,
-                    last_fold_to_seq(&events),
-                    breaker_engaged,
-                    threshold,
-                )
-            };
-            if let Some(nudge) = nudge {
-                messages.push(UnifiedMessage::user(nudge));
-                transient_tail += 1;
-                tracing::debug!("fold-growth nudge injected (G2)");
+                if !admitted {
+                    self.emit(|| crate::harness::trace::LoopTraceEvent::TurnStateEntered {
+                        iteration: iterations,
+                        state: crate::harness::trace::LoopTraceState::Think,
+                    });
+                    if let Some(gate) = gate {
+                        gate.wait(TurnPhase::Model, parent_cancel).await?;
+                    }
+                    admitted = true;
+                }
+                // User input, edits and policy changes can race the summary or
+                // phase gate. Only publish the watermark of the request we send.
+                if !history.current(service, session_id).await.map_err(failed)? {
+                    continue;
+                }
+                *self
+                    .fold_nudge_tracker
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = tracker;
+                self.last_prompt_seq.store(
+                    history.events.last().map_or(0, |r| r.seq),
+                    Ordering::Relaxed,
+                );
+                return Ok(Some((history.events, messages, transient_tail)));
             }
+        };
+        let prepared = tokio::select! {
+            biased;
+            _ = parent_cancel.cancelled() => return Err(HarnessError::Cancelled),
+            result = assemble => result?,
+        };
+        if parent_cancel.is_cancelled() {
+            return Err(HarnessError::Cancelled);
         }
-
-        self.emit(|| crate::harness::trace::LoopTraceEvent::TurnStateEntered {
-            iteration: iterations,
-            state: crate::harness::trace::LoopTraceState::Think,
-        });
-
-        // Keep native prompt state local until the worker admits the model phase.
-        if let Some(gate) = gate {
-            gate.wait(TurnPhase::Model, parent_cancel).await?;
-        }
+        let Some((events, mut messages, transient_tail)) = prepared else {
+            return Ok(TurnStep::done());
+        };
         // 3. Call the LLM, racing against cancel + turn-timeout. Provider-tier
         // failover — the ordered chain, model-level fallback, and the circuit
         // breaker — lives inside `deps.llm` itself (`providers::FailoverProvider`),
