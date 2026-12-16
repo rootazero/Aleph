@@ -139,6 +139,7 @@ pub mod event {
 }
 
 pub mod workflow {
+    pub const WORKFLOW_NOTIFIED_KEY: &str = "workflow_notified";
     #[cfg(session_workflows)]
     pub mod archive {
         pub use crate::tasks::coordination::store::archive::ArchiveState;

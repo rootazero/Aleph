@@ -84,30 +84,30 @@ fn notification_requires_a_real_matching_session_route() {
         key: "root".into(),
         ..Default::default()
     };
-    assert!(!verified_route(&session, "telegram", "123"));
+    assert_eq!(notification_origin(&session), None);
     let mut identity = crate::gateway::session_manager::SessionIdentityMeta::owner("telegram");
     identity
         .custom
         .insert(ORIGIN_CONVERSATION_KEY.into(), serde_json::json!("123"));
     session.identity_meta = Some(identity);
-    assert!(verified_route(&session, "telegram", "123"));
-    assert!(!verified_route(&session, "other", "123"));
-    assert!(!verified_route(&session, "telegram", "456"));
+    assert_eq!(
+        notification_origin(&session),
+        Some(("telegram".into(), "123".into()))
+    );
     session.key = "123".into();
-    assert!(!verified_route(&session, "telegram", "123"));
+    assert_eq!(notification_origin(&session), None);
+    session.key = "root".into();
+    session.identity_meta.as_mut().unwrap().source_channel = "gui:chat".into();
+    assert_eq!(notification_origin(&session), None);
 }
 
 /// Panel requests may supply a channel name and use the session key as a
 /// synthetic conversation. Neither confers authority to send outside Core.
-pub(super) fn verified_route(
+pub(super) fn notification_origin(
     session: &crate::gateway::session_store::types::SessionMetadata,
-    channel: &str,
-    conversation: &str,
-) -> bool {
-    conversation != session.key
-        && !conversation.trim().is_empty()
-        && session.origin_channel().as_deref() == Some(channel)
-        && session.origin_conversation().as_deref() == Some(conversation)
+) -> Option<(String, String)> {
+    crate::gateway::agent_instance::bound_origin(session)
+        .filter(|(_, conversation)| conversation != &session.key && !conversation.trim().is_empty())
 }
 
 fn verify_origin(
@@ -296,12 +296,10 @@ where
     let session = ctx
         .verified_session(&turn, Some(session_created_at))
         .await?;
-    if !plan.ordered
-        && routing.session_key.to_key_string() == turn.root()
-        && verified_route(&session, &routing.channel_id, &routing.conversation_id)
-    {
-        graph.snapshot["notification_origin"] =
-            serde_json::json!([routing.channel_id, routing.conversation_id]);
+    if !plan.ordered && routing.session_key.to_key_string() == turn.root() {
+        if let Some(route) = notification_origin(&session) {
+            graph.snapshot["notification_origin"] = serde_json::json!(route);
+        }
     }
     if !current_user_turn().is_some_and(|live| Arc::ptr_eq(&live, &turn)) {
         return Err(unavailable());
