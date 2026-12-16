@@ -2,36 +2,29 @@ diff --git a/src/builtin_tools/scratchpad.rs b/src/builtin_tools/scratchpad.rs
 index 455105844f..cafbfe1e21 100644
 --- a/src/builtin_tools/scratchpad.rs
 +++ b/src/builtin_tools/scratchpad.rs
-@@ -185,6 +185,7 @@ pub use aleph_protocol::plan::PlanSnapshot as PlanSnapshotDto;
- /// `From<Local> for Foreign` is legal here (the parameter type is local) and
+@@ -186,4 +186,5 @@ pub use aleph_protocol::plan::PlanSnapshot as PlanSnapshotDto;
  /// keeps the conversion next to the thing being converted.
  pub fn plan_snapshot_dto(s: &ScratchpadSnapshot) -> PlanSnapshotDto {
 +    let _dto = crate::plan_probe::span("dto", 0);
      PlanSnapshotDto {
          objective: s.objective.clone(),
-         items: s
 diff --git a/src/builtin_tools/scratchpad/commit.rs b/src/builtin_tools/scratchpad/commit.rs
 index b0e556645e..3fceb37caa 100644
 --- a/src/builtin_tools/scratchpad/commit.rs
 +++ b/src/builtin_tools/scratchpad/commit.rs
-@@ -7,6 +7,7 @@ use super::version::{record, visible};
-
+@@ -8,4 +8,5 @@ use super::version::{record, visible};
  impl ScratchpadTool {
      pub(super) async fn commit(&self, args: ScratchpadArgs) -> Result<ScratchpadOutput> {
 +        let _commit = crate::plan_probe::span("commit", 0);
          use ScratchpadAction::*;
          let session = if matches!(args.action, Read) {
-             self.current_session_key().await
-@@ -29,6 +30,7 @@ impl ScratchpadTool {
-         };
+@@ -30,4 +31,5 @@ impl ScratchpadTool {
          let manager = ScratchpadManager::new(&project, &session);
          let guards = scratchpad_registry::lock(&session, Some(&project)).await;
 +        let _write_hold = crate::plan_probe::span("write_hold", 0);
          if matches!(args.action, RequestApproval) {
              let snapshot = manager.snapshot().await?;
-             let binding = scratchpad_registry::active(&session);
-@@ -67,7 +69,9 @@ impl ScratchpadTool {
-             });
+@@ -68,5 +70,7 @@ impl ScratchpadTool {
          }
          let old = manager.read_optional().await?;
 +        let _decode_old = crate::plan_probe::span("decode_old", 0);
@@ -39,9 +32,7 @@ index b0e556645e..3fceb37caa 100644
 +        drop(_decode_old);
          let mut output = ScratchpadOutput {
              success: true,
-             message: String::new(),
-@@ -108,8 +112,10 @@ impl ScratchpadTool {
-                 manager.with_objective(old.as_deref(), value)?,
+@@ -109,6 +113,8 @@ impl ScratchpadTool {
              ),
              SetPlan => {
 +                let _resolve = crate::plan_probe::span("resolve", 0);
@@ -50,9 +41,7 @@ index b0e556645e..3fceb37caa 100644
 +                drop(_resolve);
                  let objective = args
                      .value
-                     .as_deref()
-@@ -144,18 +150,22 @@ impl ScratchpadTool {
-             RequestApproval => unreachable!("handled before locking"),
+@@ -145,5 +151,7 @@ impl ScratchpadTool {
          };
          output.message = message;
 +        let _decode_new = crate::plan_probe::span("decode_new", document.len());
@@ -60,22 +49,19 @@ index b0e556645e..3fceb37caa 100644
 +        drop(_decode_new);
          match args.action {
              Initialize => {
-                 output.content = Some(document.clone());
-                 output.snapshot = visible(&after);
+@@ -152,4 +160,5 @@ impl ScratchpadTool {
              }
              SetObjective | SetPlan | StartItem | CompleteItem => {
 +                let _progress = crate::plan_probe::span("progress", 0);
                  output.progress = Some(if after.is_objective_complete() {
                      after.render_completion()
-                 } else {
+@@ -157,4 +166,5 @@ impl ScratchpadTool {
                      after.render_progress()
                  });
 +                drop(_progress);
                  output.snapshot = Some(plan_snapshot_dto(&after));
              }
-             _ => {}
-@@ -168,9 +178,11 @@ impl ScratchpadTool {
-         let bus = self.event_bus.clone();
+@@ -169,7 +179,9 @@ impl ScratchpadTool {
          // The owned guards stay with the commit even when the caller drops its future.
          tokio::spawn(async move {
 +            let _write_hold = _write_hold;
@@ -85,21 +71,17 @@ index b0e556645e..3fceb37caa 100644
 +            let _bind = crate::plan_probe::span("bind", 0);
              if let Err(error) = scratchpad_registry::try_bind(&session, (!clear).then_some(project.as_str())) {
                  if changed {
-                     let path = manager.scratchpad_path();
-@@ -190,6 +202,7 @@ impl ScratchpadTool {
-                 }
+@@ -191,4 +203,5 @@ impl ScratchpadTool {
                  return Err(AlephError::other(format!("Failed to persist scratchpad binding: {error}")));
              }
 +            drop(_bind);
              if visible_change || rebound {
                  let current = visible(&after);
-                 if rebound || (visible_change && !clear) {
 diff --git a/src/builtin_tools/scratchpad/version.rs b/src/builtin_tools/scratchpad/version.rs
 index 43169ea322..6d6f85f49b 100644
 --- a/src/builtin_tools/scratchpad/version.rs
 +++ b/src/builtin_tools/scratchpad/version.rs
-@@ -63,7 +63,9 @@ pub(crate) fn forget(session: &str) {
- }
+@@ -64,5 +64,7 @@ pub(crate) fn forget(session: &str) {
 
  pub(crate) async fn read_committed(session: &str) -> Result<PlanChanged> {
 +    let _read_committed = crate::plan_probe::span("read_committed", 0);
@@ -107,21 +89,17 @@ index 43169ea322..6d6f85f49b 100644
 +    let _read_hold = crate::plan_probe::span("read_hold", 0);
      let plan = super::read_bound(session).await?.as_ref().and_then(visible);
      Ok(PlanChanged {
-         session_key: session.into(),
-@@ -78,6 +80,7 @@ pub(super) fn record(
-     session: &str,
+@@ -79,4 +81,5 @@ pub(super) fn record(
      plan: Option<&PlanSnapshot>,
  ) -> Result<()> {
 +    let _record = crate::plan_probe::span("record", 0);
      let revision = {
          let mut revisions = REVISIONS.lock().unwrap_or_else(|e| e.into_inner());
-         let floor = revisions.floor;
 diff --git a/src/builtin_tools/scratchpad_registry.rs b/src/builtin_tools/scratchpad_registry.rs
 index 7a30b8d75f..7d2ad90ddb 100644
 --- a/src/builtin_tools/scratchpad_registry.rs
 +++ b/src/builtin_tools/scratchpad_registry.rs
-@@ -60,7 +60,9 @@ pub(crate) async fn lock(
-     session: &str,
+@@ -61,5 +61,7 @@ pub(crate) async fn lock(
      target: Option<&str>,
  ) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
 +    let _session_wait = crate::plan_probe::span("session_wait", 0);
@@ -129,29 +107,122 @@ index 7a30b8d75f..7d2ad90ddb 100644
 +    drop(_session_wait);
      loop {
          let old = active_lock().get(session).cloned();
-         let mut paths: Vec<_> = old
-@@ -72,6 +74,7 @@ pub(crate) async fn lock(
-         paths.sort_unstable();
+@@ -73,4 +75,5 @@ pub(crate) async fn lock(
          paths.dedup();
          for path in paths {
 +            let _path_wait = crate::plan_probe::span("path_wait", 0);
              guards.push(LOCKS.slot(&path).lock_owned().await);
          }
-         if active_lock().get(session) == old.as_ref() {
-@@ -82,6 +85,7 @@ pub(crate) async fn lock(
- }
+@@ -83,4 +86,5 @@ pub(crate) async fn lock(
 
  pub(crate) fn sharing(project: &str) -> Vec<String> {
 +    let _owners = crate::plan_probe::span("owners", 0);
      let map = active_lock().clone();
      owners(project, map)
- }
+diff --git a/src/context/retrieval/content_index.rs b/src/context/retrieval/content_index.rs
+index a04a7a242a..f5256efcec 100644
+--- a/src/context/retrieval/content_index.rs
++++ b/src/context/retrieval/content_index.rs
+@@ -199,4 +199,6 @@ impl ContentIndex {
+         text: &str,
+     ) -> Result<IndexOutcome, IndexError> {
++        let _index_text = crate::plan_probe::span("index_text", text.len());
++        let limits = crate::plan_probe::span("limits", text.len());
+         if text.len() > MAX_INPUT_BYTES {
+             return Err(IndexError::InputTooLarge {
+@@ -209,5 +211,8 @@ impl ContentIndex {
+             });
+         }
++        drop(limits);
++        let chunking = crate::plan_probe::span("chunk_lines", text.len());
+         let chunks = chunk_lines(text, DEFAULT_CHUNK_LINES);
++        drop(chunking);
+         if chunks.len() > MAX_SECTIONS {
+             return Err(IndexError::TooManySections {
+@@ -216,5 +221,9 @@ impl ContentIndex {
+         }
+
++        let waiting = crate::plan_probe::span("index_wait", 0);
+         let mut conn = self.lock();
++        drop(waiting);
++        let _hold = crate::plan_probe::span("index_hold", 0);
++        let source_size = crate::plan_probe::span("source_size", 0);
+         let existing_source_bytes: usize = conn
+             .query_row(
+@@ -225,4 +234,6 @@ impl ContentIndex {
+             .try_into()
+             .unwrap_or(usize::MAX);
++        drop(source_size);
++        let session_size = crate::plan_probe::span("session_size", 0);
+         let existing_session_bytes: usize = conn
+             .query_row(
+@@ -233,4 +244,6 @@ impl ContentIndex {
+             .try_into()
+             .unwrap_or(usize::MAX);
++        drop(session_size);
++        let quota = crate::plan_probe::span("quota", 0);
+         let new_bytes = chunks.iter().map(String::len).sum::<usize>();
+         let retained_bytes = existing_session_bytes.saturating_sub(existing_source_bytes);
+@@ -241,5 +254,8 @@ impl ContentIndex {
+         }
+
++        drop(quota);
++        let begin = crate::plan_probe::span("begin_tx", 0);
+         let tx = conn.transaction()?;
++        drop(begin);
+         let mut previews = Vec::new();
+         {
+@@ -257,4 +273,5 @@ impl ContentIndex {
+             // stale rows instead of leaving the previous content reachable
+             // via `search()`.
++            let delete = crate::plan_probe::span("delete_source", 0);
+             tx.execute(
+                 "DELETE FROM chunks WHERE source = ?1 AND session_id = ?2",
+@@ -265,5 +282,7 @@ impl ContentIndex {
+                 params![source, session_id],
+             )?;
++            drop(delete);
+             if chunks.is_empty() {
++                let _tx = crate::plan_probe::span("commit_tx", 0);
+                 tx.commit()?;
+                 return Ok(IndexOutcome {
+@@ -272,4 +291,5 @@ impl ContentIndex {
+                 });
+             }
++            let prepare = crate::plan_probe::span("prepare", 0);
+             let mut stmt = tx.prepare(
+                 "INSERT INTO chunks (title, body, source, chunk_no, session_id) \
+@@ -280,10 +300,17 @@ impl ContentIndex {
+                  VALUES (?1, ?2, ?3, ?4, ?5)",
+             )?;
++            drop(prepare);
+             for (i, chunk) in chunks.iter().enumerate() {
++                let title_timer = crate::plan_probe::span("chunk_title", chunk.len());
+                 let title = chunk_title(chunk, title_hint, i);
++                drop(title_timer);
+                 // Same chunk into both indexes; the (source, chunk_no) pair is
+                 // the logical identity used to fuse the two result lists.
++                let porter = crate::plan_probe::span("porter", chunk.len());
+                 stmt.execute(params![title, chunk, source, i as i64, session_id])?;
++                drop(porter);
++                let trigram = crate::plan_probe::span("trigram", chunk.len());
+                 stmt_tri.execute(params![title, chunk, source, i as i64, session_id])?;
++                drop(trigram);
+                 // The writes above only borrow `title`, so the preview list
+                 // can take ownership — no per-chunk clone.
+@@ -293,5 +320,7 @@ impl ContentIndex {
+             }
+         }
++        let commit = crate::plan_probe::span("commit_tx", 0);
+         tx.commit()?;
++        drop(commit);
+
+         Ok(IndexOutcome {
 diff --git a/src/gateway/event_bus.rs b/src/gateway/event_bus.rs
 index 8a16475c35..0de35158b8 100644
 --- a/src/gateway/event_bus.rs
 +++ b/src/gateway/event_bus.rs
-@@ -483,8 +483,10 @@ impl GatewayEventBus {
-     ) -> Result<usize, serde_json::Error> {
+@@ -484,6 +484,8 @@ impl GatewayEventBus {
          // Truncate on a char boundary (frame Debug embeds user/model text which
          // is frequently multibyte UTF-8); byte-slicing would panic mid-char.
 +        let _publish = crate::plan_probe::span("publish", 0); let _preview = crate::plan_probe::span("preview", 0);
@@ -160,9 +231,7 @@ index 8a16475c35..0de35158b8 100644
 +        drop(_preview); let _event_value = crate::plan_probe::span("event_value", 0);
          let frame_value = serde_json::to_value(frame)?;
          let mut wire_json = if let Some(method) = frame.stream_method() {
-             // Streaming events → JSON-RPC notification format.
-@@ -516,7 +518,9 @@ impl GatewayEventBus {
-         if let Some(user) = receipt_user {
+@@ -517,5 +519,7 @@ impl GatewayEventBus {
              wire_json[RECEIPT_USER] = user.into();
          }
 +        drop(_event_value); let _event_json = crate::plan_probe::span("event_json", 0);
@@ -170,57 +239,45 @@ index 8a16475c35..0de35158b8 100644
 +        drop(_event_json); let _event_typed = crate::plan_probe::span("event_typed", json.len());
          let typed_count = self.typed_sender.send(frame.clone()).unwrap_or_else(|e| {
              // A `SendError` here means there are zero subscribers OR every
-             // subscriber lagged behind the broadcast ring (capacity 1024 by
-@@ -537,6 +541,7 @@ impl GatewayEventBus {
-             // Best-effort: still try to deliver via the string channel.
+@@ -538,4 +542,5 @@ impl GatewayEventBus {
              0
          });
 +        drop(_event_typed); let _event_send = crate::plan_probe::span("event_send", json.len());
          let str_count = self.sender.send(json).unwrap_or_else(|e| {
              let lag = e.0;
-             if self.sender.receiver_count() == 0 {
 diff --git a/src/gateway/execution_engine/event_drain.rs b/src/gateway/execution_engine/event_drain.rs
 index c97a4672fc..78b611e2bb 100644
 --- a/src/gateway/execution_engine/event_drain.rs
 +++ b/src/gateway/execution_engine/event_drain.rs
-@@ -163,6 +163,7 @@ pub(crate) async fn emit_flow_event(
-                 let mut s = state.lock().await;
+@@ -164,4 +164,5 @@ pub(crate) async fn emit_flow_event(
                  // A failed call changed nothing on disk, so it must not move
                  // the latch either — a rejected `clear` used to blank the strip.
 +                let _latch = crate::plan_probe::span("latch", 0);
                  if let Some(clears) = s.scratchpad_calls.remove(&id) {
                      if error.is_none() {
-                         let receipt = result.as_ref().and_then(plan_receipt).unwrap_or_default();
 diff --git a/src/gateway/handlers/chat.rs b/src/gateway/handlers/chat.rs
-index 9d8a3452fb..92a229b51a 100644
+index 9d8a3452fb..f92b7d4adb 100644
 --- a/src/gateway/handlers/chat.rs
 +++ b/src/gateway/handlers/chat.rs
-@@ -941,6 +941,7 @@ pub async fn handle_history(
-         }
+@@ -942,4 +942,5 @@ pub async fn handle_history(
      };
 
 +    let _history = crate::plan_probe::span("history", 0);
      let canonical = session_key.to_key_string();
      let room_scope = if let Some(project_id) = &params.room_project_id {
-         let store = crate::projects::ProjectStore::shared();
-@@ -1050,6 +1051,7 @@ pub async fn handle_history(
-     // Pin the result before the page read. A finish racing the page must wait
+@@ -1051,4 +1052,5 @@ pub async fn handle_history(
      // for the next refresh, even if it already appears in the event log below.
      let events = crate::session::store::global_session_event_store();
 +    let _activity = crate::plan_probe::span("activity", 0);
      let outcome = match (
          events.as_ref(),
-         crate::gateway::caller_identity::current_session_control_user(),
-@@ -1066,6 +1068,7 @@ pub async fn handle_history(
-
+@@ -1067,4 +1069,5 @@ pub async fn handle_history(
      // ONE call for both answers. This used to be two — a `history_len` and
      // then the window — against a store a live run appends to, so the count
 +    drop(_activity);
      // and the transcript described two different sessions and the client's
      // `total - received` was wrong by whatever landed in between. It was
-     // managed with a comment arguing which ORDER made the skew fall the safer
-@@ -1074,8 +1077,10 @@ pub async fn handle_history(
-     // (move the count into a helper, call the helper after the window). There
+@@ -1075,6 +1078,8 @@ pub async fn handle_history(
      // is no order here to get wrong, and `SessionStore` no longer offers a
      // second call to reach for.
 +    let _page = crate::plan_probe::span("page", 0);
@@ -229,62 +286,82 @@ index 9d8a3452fb..92a229b51a 100644
 +            drop(_page);
              let total = page.total;
              let scrollback = page.scrollback.map(|state| {
-                 let (status, next_before) = match state {
-@@ -1181,6 +1186,7 @@ pub async fn handle_history(
-             // (criterion #8). A row this build cannot decode is not an
+@@ -1182,4 +1187,5 @@ pub async fn handle_history(
              // absence: the log was opened and refused, and the refusal is
              // named under its own tag, as the list face and the doctor name it.
 +            let _recovery = crate::plan_probe::span("recovery", 0);
              let mut without_reply = None;
              session_snapshot.last_run = match events {
-                 Some(events_store) => match events_store.load_recovery_events(&session_key).await {
-@@ -1223,6 +1229,8 @@ pub async fn handle_history(
-                 },
+@@ -1224,4 +1230,6 @@ pub async fn handle_history(
                  None => None,
              };
 +            drop(_recovery);
 +            let _messages = crate::plan_probe::span("messages", 0);
              let chat_messages: Vec<ChatMessage> = page
                  .rows
-                 .into_iter()
-@@ -1268,6 +1276,7 @@ pub async fn handle_history(
-                 })
+@@ -1269,4 +1277,5 @@ pub async fn handle_history(
                  .collect();
 
 +            drop(_messages);
              let count = chat_messages.len();
              // The lane's waiting messages, by the SAME canonical key and at
-             // the same post-gate position as `active_run` and `plan` above,
-@@ -1283,6 +1292,7 @@ pub async fn handle_history(
-                         crate::gateway::busy_queue::recovery::summaries(&canonical, &owner)
+@@ -1284,4 +1293,5 @@ pub async fn handle_history(
                      })
                      .unwrap_or_default();
 +            let _history_json = crate::plan_probe::span("history_json", 0);
              let mut result = json!({
                      "session_key": params.session_key,
-                     "messages": chat_messages,
-@@ -1307,6 +1317,7 @@ pub async fn handle_history(
-                     "plan_stamp": change.plan_stamp,
+@@ -1308,4 +1318,11 @@ pub async fn handle_history(
                      "session": session_snapshot,
              });
 +            drop(_history_json);
++            if std::env::var_os("PLAN_CAPTURE_FILE").is_some() {
++                let timer = crate::plan_probe::span("plan_encode_diagnostic", 0);
++                let encoded = serde_json::to_vec(&(&result["plan"], &result["plan_stamp"])).unwrap();
++                drop(timer);
++                std::hint::black_box(encoded);
++            }
              if let Some(empty) = without_reply {
                  result["outcome"] = json!(outcome);
-                 if empty {
+diff --git a/src/gateway/server/connection/dispatch.rs b/src/gateway/server/connection/dispatch.rs
+index 9b51a799d7..1d82fa0a84 100644
+--- a/src/gateway/server/connection/dispatch.rs
++++ b/src/gateway/server/connection/dispatch.rs
+@@ -936,4 +936,5 @@ async fn process_request_with_context(
+     }
+
++    let history = request.method == "chat.history";
+     let response = {
+         use tracing::Instrument;
+@@ -948,5 +949,7 @@ async fn process_request_with_context(
+     // sibling of the JSON-RPC envelope fields; serde clients ignore unknown
+     // fields, so this stays backward-compatible.
++    let envelope = history.then(|| crate::plan_probe::span("envelope_value", 0));
+     let mut value = serde_json::to_value(&response).unwrap_or(serde_json::Value::Null);
++    drop(envelope);
+     if let Some(obj) = value.as_object_mut() {
+         obj.insert(
+@@ -955,4 +958,8 @@ async fn process_request_with_context(
+         );
+     }
+-    serde_json::to_string(&value).unwrap_or_default()
++    let encode = history.then(|| crate::plan_probe::span("history_wire", 0));
++    let result = serde_json::to_string(&value).unwrap_or_default();
++    drop(encode);
++    if history { crate::plan_probe::capture("history", &result); }
++    result
+ }
 diff --git a/src/gateway/server/connection/event_admission.rs b/src/gateway/server/connection/event_admission.rs
 index 4d730d6379..8605dc4b8d 100644
 --- a/src/gateway/server/connection/event_admission.rs
 +++ b/src/gateway/server/connection/event_admission.rs
-@@ -63,6 +63,7 @@ async fn admit_with_presentation(
-     chat_transcript: bool,
+@@ -64,4 +64,5 @@ async fn admit_with_presentation(
      desktop_ipc: bool,
  ) -> EventVerdict {
 +    let _admit = crate::plan_probe::span("admit", event_json.len());
      // Shared-token rotation closes remote network sessions. Desktop IPC
      // continues to derive its identity from the OS and the local owner.
-     if is_token_rotated_frame(&event_json) {
-@@ -93,7 +94,9 @@ async fn admit_with_presentation(
-     // it used to be parsed a second time purely to decide
+@@ -94,5 +95,7 @@ async fn admit_with_presentation(
      // whether to wrap, which is what paid for the payload
      // projection now folded in here.
 +    let _event_parse = crate::plan_probe::span("event_parse", event_json.len());
@@ -292,41 +369,33 @@ index 4d730d6379..8605dc4b8d 100644
 +    drop(_event_parse);
      let receipt_user = parsed
          .as_mut()
-         .and_then(Value::as_object_mut)
 diff --git a/src/lib.rs b/src/lib.rs
 index 54a8e2b5ea..db57da9abe 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -54,6 +54,7 @@
- // Module Declarations
+@@ -55,4 +55,5 @@
  // =============================================================================
 
 +mod plan_probe;
  pub mod agents;
  pub mod approval;
- pub mod artifacts;
 diff --git a/src/memory/scratchpad/manager.rs b/src/memory/scratchpad/manager.rs
-index d4a7dbfc4c..ac6dbb6ba2 100644
+index 6d920cf46e..1838834ece 100644
 --- a/src/memory/scratchpad/manager.rs
 +++ b/src/memory/scratchpad/manager.rs
-@@ -429,6 +429,7 @@ impl ScratchpadManager {
-     }
+@@ -430,4 +430,5 @@ impl ScratchpadManager {
 
      pub(crate) async fn read_optional(&self) -> Result<Option<String>, AlephError> {
 +        let _disk_read = crate::plan_probe::span("disk_read", 0);
          match fs::read_to_string(self.scratchpad_path()).await {
              Ok(content) => Ok(Some(content)),
-             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-@@ -438,6 +439,7 @@ impl ScratchpadManager {
-
+@@ -439,4 +440,5 @@ impl ScratchpadManager {
      /// Read scratchpad content
      pub async fn read(&self) -> Result<String, AlephError> {
 +        let _disk_read = crate::plan_probe::span("disk_read", 0);
          fs::read_to_string(self.scratchpad_path())
              .await
-             .map_err(|e| AlephError::other(format!("Failed to read scratchpad: {e}")))
-@@ -454,9 +456,11 @@ impl ScratchpadManager {
-         previous: Option<&str>,
+@@ -455,7 +457,9 @@ impl ScratchpadManager {
          content: &str,
      ) -> Result<(), AlephError> {
 +        let _replace = crate::plan_probe::span("replace", content.len());
@@ -336,29 +405,23 @@ index d4a7dbfc4c..ac6dbb6ba2 100644
 +            let _backup = crate::plan_probe::span("backup", existing.len());
              let backup_path = live_path.with_extension("md.bak");
              if let Err(e) =
-                 crate::utils::atomic_write::atomic_write_file(&backup_path, existing).await
-@@ -465,6 +469,7 @@ impl ScratchpadManager {
-             }
+@@ -466,4 +470,5 @@ impl ScratchpadManager {
          }
 
 +        let _live_write = crate::plan_probe::span("live_write", content.len());
          crate::utils::atomic_write::atomic_write_file(&live_path, content).await
      }
-
-@@ -646,6 +651,7 @@ impl ScratchpadManager {
-         before: &ScratchpadSnapshot,
+@@ -647,4 +652,5 @@ impl ScratchpadManager {
          last: u32,
      ) -> Result<String, AlephError> {
 +        let _format = crate::plan_probe::span("format", 0);
          let objective = objective.map(str::trim).filter(|o| !o.is_empty());
          let normalized = normalize_single_in_progress(items);
-         if let Some(original) = old {
 diff --git a/src/memory/scratchpad/manager/numbering.rs b/src/memory/scratchpad/manager/numbering.rs
 index 09030eb618..01288e119e 100644
 --- a/src/memory/scratchpad/manager/numbering.rs
 +++ b/src/memory/scratchpad/manager/numbering.rs
-@@ -18,7 +18,9 @@ fn invalid() -> AlephError {
- }
+@@ -19,5 +19,7 @@ fn invalid() -> AlephError {
 
  pub(super) fn decode(content: &str) -> Result<(ScratchpadSnapshot, u32), AlephError> {
 +    let _decode = crate::plan_probe::span("decode", content.len()); let _markdown = crate::plan_probe::span("markdown", 0);
@@ -366,26 +429,29 @@ index 09030eb618..01288e119e 100644
 +    drop(_markdown); let _decode_numbers = crate::plan_probe::span("decode_numbers", 0);
      let mut marked = extract_section(content, PLAN_HEADER)
          .unwrap_or_default()
-         .lines()
-@@ -74,6 +76,7 @@ pub(super) fn persist_legacy(content: &mut String) -> Result<(), AlephError> {
- }
+@@ -75,4 +77,5 @@ pub(super) fn persist_legacy(content: &mut String) -> Result<(), AlephError> {
 
  pub(super) fn header(mut last: u32, items: &[PlanItem]) -> Result<String, AlephError> {
 +    let _encode_numbers = crate::plan_probe::span("encode_numbers", items.len());
      let mut numbers = Vec::with_capacity(items.len());
      for item in items {
-         let text = item.text.trim();
 diff --git a/src/plan_probe.rs b/src/plan_probe.rs
 new file mode 100644
-index 0000000000..d07cd355b1
+index 0000000000..4346182dbd
 --- /dev/null
 +++ b/src/plan_probe.rs
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,85 @@
++#[cfg(test)]
++mod replay;
++
 +use std::alloc::{GlobalAlloc, Layout, System};
 +use std::io::Write;
 +use std::sync::{Mutex, OnceLock};
 +use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-+use std::time::{SystemTime, UNIX_EPOCH};
++#[cfg(target_os = "macos")]
++const CLOCK: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
++#[cfg(not(target_os = "macos"))]
++const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
 +
 +static CALLS: AtomicU64 = AtomicU64::new(0);
 +static BYTES: AtomicU64 = AtomicU64::new(0);
@@ -420,7 +486,24 @@ index 0000000000..d07cd355b1
 +}
 +
 +fn now() -> u128 {
-+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
++    // Match Python monotonic_ns on the same host, including macOS sleep semantics.
++    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
++    // SAFETY: ts is writable for the duration of the call.
++    assert_eq!(unsafe { libc::clock_gettime(CLOCK, &mut ts) }, 0);
++    (ts.tv_sec as u128) * 1_000_000_000 + ts.tv_nsec as u128
++}
++
++// Capture only explicitly enabled, isolated fixture data. Never reuse a process file.
++pub fn capture(kind: &str, value: &impl serde::Serialize) {
++    static CAPTURE: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
++    if let Some(file) = CAPTURE.get_or_init(|| std::env::var_os("PLAN_CAPTURE_FILE").map(|p| {
++        Mutex::new(std::fs::OpenOptions::new().create_new(true).write(true).open(p).unwrap())
++    })) {
++        let bytes = serde_json::to_vec(&(std::process::id(), now(), kind, value)).unwrap();
++        let mut sink = file.lock().unwrap();
++        sink.write_all(&bytes).unwrap();
++        sink.write_all(b"\n").unwrap();
++    }
 +}
 +
 +pub struct Span(&'static str, u128, u64, u64, usize);
@@ -438,40 +521,449 @@ index 0000000000..d07cd355b1
 +        let calls = CALLS.load(Relaxed) - self.2;
 +        let bytes = BYTES.load(Relaxed) - self.3;
 +        if let Some(Some(file)) = FILE.get() {
-+            writeln!(file.lock().unwrap(), "{} {} {} {} {} {}", self.0, self.1, end, calls, bytes, self.4).unwrap();
++            let line = format!("{} {} {} {} {} {}\n", self.0, self.1, end, calls, bytes, self.4);
++            file.lock().unwrap().write_all(line.as_bytes()).unwrap();
 +        }
 +    }
 +}
+diff --git a/src/plan_probe/replay.rs b/src/plan_probe/replay.rs
+new file mode 100644
+index 0000000000..468af406ac
+--- /dev/null
++++ b/src/plan_probe/replay.rs
+@@ -0,0 +1,344 @@
++//! One process per cell. No changes to a live protocol or persistent user data.
++use super::span;
++use crate::builtin_tools::ScratchpadOutput;
++use crate::context::budget::pressure::estimate_tokens_smart;
++use crate::tool_output::{ingress::clean_for_ingress_of, render::line_preserving};
++use crate::tools::{
++    result_processing::{apply_result_budget, resolve_result_budget, RecoveryTools},
++    result_store::{source_label, ToolResultStore},
++};
++use aleph_protocol::plan::{PlanChanged, PlanSnapshot};
++use rusqlite::{ffi, Connection};
++use serde_json::{json, Value};
++use std::{
++    collections::BTreeMap,
++    ffi::{c_char, c_void},
++    fs,
++    path::PathBuf,
++    ptr,
++    sync::Arc,
++};
++
++macro_rules! timed {
++    ($name:literal,$expr:expr) => {{
++        let _watch = span($name, 0);
++        std::hint::black_box($expr)
++    }};
++}
++
++// A null output map selects the low-overhead counting pass. The validation
++// pass collects the actual terms separately from timing.
++#[derive(Default)]
++struct Terms {
++    n: u64,
++    map: Option<BTreeMap<Vec<u8>, u64>>,
++}
++unsafe extern "C" fn token(
++    ctx: *mut c_void,
++    _flags: i32,
++    p: *const c_char,
++    n: i32,
++    _start: i32,
++    _end: i32,
++) -> i32 {
++    // SAFETY: xTokenize invokes this callback synchronously, with a valid byte range.
++    let out = unsafe { &mut *ctx.cast::<Terms>() };
++    out.n += 1;
++    if let Some(map) = &mut out.map {
++        let term = unsafe { std::slice::from_raw_parts(p.cast::<u8>(), n as usize) };
++        *map.entry(term.to_vec()).or_default() += 1;
++    }
++    ffi::SQLITE_OK
++}
++
++fn tokenizer(db: &Connection, columns: &[String], tri: bool, audit: bool) -> u64 {
++    // SAFETY: use SQLite's documented SELECT fts5(?1) pointer interface. The
++    // connection and strings outlive the statements, tokenizer and callbacks.
++    unsafe {
++        let mut api: *mut ffi::fts5_api = ptr::null_mut();
++        let mut stmt = ptr::null_mut();
++        assert_eq!(
++            ffi::sqlite3_prepare_v2(
++                db.handle(),
++                c"SELECT fts5(?1)".as_ptr(),
++                -1,
++                &mut stmt,
++                ptr::null_mut()
++            ),
++            0
++        );
++        assert_eq!(
++            ffi::sqlite3_bind_pointer(
++                stmt,
++                1,
++                ptr::addr_of_mut!(api).cast(),
++                c"fts5_api_ptr".as_ptr(),
++                None
++            ),
++            0
++        );
++        assert_eq!(ffi::sqlite3_step(stmt), ffi::SQLITE_ROW);
++        assert_eq!(ffi::sqlite3_finalize(stmt), 0);
++        assert!(!api.is_null());
++        let mut ctx = ptr::null_mut();
++        let mut vtable: ffi::fts5_tokenizer = std::mem::zeroed();
++        let name = if tri { c"trigram" } else { c"porter" };
++        assert_eq!(
++            ((*api).xFindTokenizer.unwrap())(api, name.as_ptr(), &mut ctx, &mut vtable),
++            0
++        );
++        let mut arg = c"unicode61".as_ptr();
++        let mut handle = ptr::null_mut();
++        assert_eq!(
++            (vtable.xCreate.unwrap())(ctx, &mut arg, if tri { 0 } else { 1 }, &mut handle),
++            0
++        );
++        let mut result = Terms::default();
++        let run = |out: &mut Terms| {
++            for s in columns {
++                assert_eq!(
++                    (vtable.xTokenize.unwrap())(
++                        handle,
++                        ptr::from_mut(out).cast(),
++                        ffi::FTS5_TOKENIZE_DOCUMENT as i32,
++                        s.as_ptr().cast(),
++                        s.len().try_into().unwrap(),
++                        Some(token)
++                    ),
++                    0
++                );
++            }
++        };
++        {
++            let _watch = span(
++                if tri {
++                    "tokenize_tri"
++                } else {
++                    "tokenize_porter"
++                },
++                columns.len(),
++            );
++            run(&mut result);
++        }
++        if audit {
++            let mut checked = Terms {
++                map: Some(BTreeMap::new()),
++                n: 0,
++            };
++            run(&mut checked);
++            assert_eq!(checked.n, result.n);
++            let table = if tri { "chunks_tri" } else { "chunks" };
++            db.execute_batch(&format!(
++                "CREATE VIRTUAL TABLE temp.v_{table} USING fts5vocab(main,{table},row)"
++            ))
++            .unwrap();
++            let mut q = db
++                .prepare(&format!("SELECT CAST(term AS BLOB),cnt FROM v_{table}"))
++                .unwrap();
++            let actual: BTreeMap<Vec<u8>, u64> = q
++                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
++                .unwrap()
++                .collect::<Result<_, _>>()
++                .unwrap();
++            assert_eq!(actual, checked.map.unwrap());
++        }
++        (vtable.xDelete.unwrap())(handle);
++        result.n
++    }
++}
++
++fn envelope(mut history: Value, mut event: Value, dto: &ScratchpadOutput, out: &std::path::Path) {
++    let plan = timed!("plan_value", serde_json::to_value(&dto.snapshot).unwrap());
++    let stamp = timed!(
++        "stamp_value",
++        serde_json::to_value(&dto.plan_stamp).unwrap()
++    );
++    {
++        let _build = span("history_build", 0);
++        let h = history["result"].as_object_mut().unwrap();
++        h.insert("plan".into(), plan.clone());
++        if dto.plan_stamp.is_some() {
++            h.insert("plan_stamp".into(), stamp.clone());
++        } else {
++            h.remove("plan_stamp");
++        }
++    }
++    let wire = timed!("history_wire", serde_json::to_vec(&history).unwrap());
++    let decoded: Value = timed!("decode_wire", serde_json::from_slice(&wire).unwrap());
++    let snap: PlanSnapshot = timed!(
++        "decode_snapshot",
++        serde_json::from_value(decoded["result"]["plan"].clone()).unwrap()
++    );
++    assert_eq!(Some(&snap), dto.snapshot.as_ref());
++    let data = &mut event["params"]["data"];
++    data["plan"] = plan;
++    if let Some(version) = dto.plan_stamp.as_ref() {
++        data["plan_stamp"] = stamp;
++        let typed = timed!(
++            "event_dto",
++            PlanChanged {
++                session_key: data["session_key"].as_str().unwrap().into(),
++                plan: dto.snapshot.clone(),
++                plan_stamp: version.clone()
++            }
++        );
++        let encoded = timed!("event_typed", serde_json::to_value(&typed).unwrap());
++        for (key, v) in encoded.as_object().unwrap() {
++            assert_eq!(&data[key], v);
++        }
++    } else {
++        data.as_object_mut().unwrap().remove("plan_stamp");
++    }
++    let event_wire = timed!("event_wire", serde_json::to_vec(&event).unwrap());
++    fs::write(out.join("history.json"), wire).unwrap();
++    fs::write(out.join("event.json"), event_wire).unwrap();
++}
++
++fn output(v: &Value) -> ScratchpadOutput {
++    ScratchpadOutput {
++        success: v["success"].as_bool().unwrap(),
++        message: v["message"].as_str().unwrap().into(),
++        progress: v["progress"].as_str().map(String::from),
++        snapshot: serde_json::from_value(v["snapshot"].clone()).unwrap(),
++        plan_stamp: serde_json::from_value(v["plan_stamp"].clone()).unwrap(),
++        content: None,
++        decision: None,
++        feedback: None,
++    }
++}
++
++#[test]
++#[ignore = "Offline synthetic input only"]
++fn replay_session_plan() {
++    let input = PathBuf::from(std::env::var_os("PLAN_REPLAY_INPUT").unwrap());
++    let dir = PathBuf::from(std::env::var_os("PLAN_REPLAY_OUT").unwrap());
++    let req: Value = serde_json::from_slice(&fs::read(input).unwrap()).unwrap();
++    let session = req["session"].as_str().unwrap();
++    let call = req["call"].as_str().unwrap();
++    let tool = "scratchpad";
++    let store = ToolResultStore::for_session(
++        &Arc::new(ToolResultStore::with_dir_for_tests(dir.clone())),
++        session,
++    );
++    let path = dir.join("index.db");
++    if let Some(seed) = req["seed"].as_u64() {
++        assert!(!path.exists());
++        assert_eq!(store.indexed_sections(), 0);
++        for i in 0..seed {
++            let id = if i == 0 && req["replace"] == true {
++                call.to_string()
++            } else {
++                format!("pre{i:08}")
++            };
++            assert!(
++                store
++                    .index_output(&id, tool, req["text"].as_str().unwrap())
++                    .unwrap()
++                    .sections
++                    > 0
++            );
++        }
++        drop(store);
++        assert!(path.is_file());
++        return;
++    }
++    if req["warm"] == true {
++        assert_eq!(
++            store.indexed_sections(),
++            req["sections"].as_u64().unwrap() as usize
++        );
++    }
++    let budget = resolve_result_budget(tool, None).unwrap();
++    let receipt = &req["receipt"];
++    let dto = receipt.get("snapshot").map(|_| output(receipt));
++    let through = span("through", 0);
++    // Independent of trace output. Include child logging, exclude this span's flush.
++    let start = super::now();
++    let calls = super::CALLS.load(super::Relaxed);
++    let bytes = super::BYTES.load(super::Relaxed);
++    let mut value = match dto.as_ref() {
++        Some(d) => timed!("receipt_value", serde_json::to_value(d).unwrap()),
++        None => receipt.clone(),
++    };
++    let clean = clean_for_ingress_of(tool, &mut value, Some(budget), Some(call));
++    let model = &clean.model_facing;
++    let original = clean.reduced_from.as_deref();
++    let (saved, preview) = if req["force"] == true {
++        let r = line_preserving(original.unwrap_or(model));
++        let marker = timed!("persist", store.persist(call, tool, &r.text).unwrap());
++        let indexed = timed!("index", store.index_output(call, tool, &r.text).unwrap());
++        assert!(indexed.sections > 0);
++        (true, marker)
++    } else {
++        let result = apply_result_budget(
++            call,
++            tool,
++            model,
++            Some(&store),
++            Some(budget),
++            original,
++            RecoveryTools::ALL,
++        );
++        (result.persisted_path.is_some(), result.text)
++    };
++    let window_ns = u64::try_from(super::now() - start).unwrap();
++    let window_calls = super::CALLS.load(super::Relaxed) - calls;
++    let window_bytes = super::BYTES.load(super::Relaxed) - bytes;
++    drop(through);
++    let sizes: Vec<_> = [
++        "index.db",
++        "index.db-wal",
++        "index.db-journal",
++        "index.db-shm",
++    ]
++    .into_iter()
++    .map(|name| fs::metadata(dir.join(name)).map_or(0, |m| m.len()))
++    .collect();
++    drop(store);
++    if let Some(d) = dto {
++        assert_eq!(&serde_json::to_value(&d).unwrap(), receipt);
++        envelope(req["history"].clone(), req["event"].clone(), &d, &dir);
++    }
++    fs::write(dir.join("gate.txt"), model).unwrap();
++    fs::write(dir.join("source.txt"), original.unwrap_or(model)).unwrap();
++    fs::write(dir.join("preview.txt"), preview).unwrap();
++    let mut columns = Vec::new();
++    let mut tokens = vec![];
++    if saved {
++        let db =
++            Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
++        for table in ["chunks", "chunks_tri"] {
++            let mut q=db.prepare(&format!("SELECT title,body FROM {table} WHERE source=? AND session_id=? ORDER BY chunk_no")).unwrap();
++            let mut bodies = vec![];
++            for pair in q
++                .query_map([source_label(tool, call), session.to_owned()], |row| {
++                    Ok([row.get::<_, String>(0)?, row.get(1)?])
++                })
++                .unwrap()
++            {
++                bodies.extend(pair.unwrap());
++            }
++            assert!(!bodies.is_empty());
++            if columns.is_empty() {
++                columns = bodies;
++            } else {
++                assert_eq!(columns, bodies);
++            }
++        }
++        for tri in [false, true] {
++            tokens.push(tokenizer(&db, &columns, tri, req["audit"] == true));
++        }
++    }
++    let summary = json!({
++        "pid":std::process::id(), "sqlite":rusqlite::version(), "tokens":tokens,
++        "sizes":sizes, "columns":columns, "budget":budget,
++        "gate_tokens":estimate_tokens_smart(model), "saved":saved, "reduced":original.is_some(),
++        "window_ns":window_ns, "window_calls":window_calls, "window_bytes":window_bytes,
++        "audited":req["audit"] == true,
++    });
++    fs::write(
++        dir.join("summary.json"),
++        serde_json::to_vec(&summary).unwrap(),
++    )
++    .unwrap();
++}
+diff --git a/src/tool_output/ingress.rs b/src/tool_output/ingress.rs
+index 737090cbdb..27afd10b71 100644
+--- a/src/tool_output/ingress.rs
++++ b/src/tool_output/ingress.rs
+@@ -100,5 +100,7 @@ pub(crate) fn clean_for_ingress_of(
+     call_id: Option<&str>,
+ ) -> IngressOutcome {
++    let _clean = crate::plan_probe::span("clean", 0);
+     let raw = flatten(value);
++    if tool_name == "scratchpad" { crate::plan_probe::capture("raw", &(call_id, &raw)); }
+     if call_id.is_some_and(|id| {
+         crate::tools::result_processing::carries_own_persisted_marker(&raw, id, tool_name)
+@@ -126,10 +128,14 @@ pub(crate) fn clean_for_ingress_of(
+         // One estimate, two uses: the over-budget gate and the "must not grow"
+         // comparison below. The previous shape estimated the same string twice.
++        let timer = crate::plan_probe::span("ingress_tokens", model_facing.len());
+         let before = estimate_tokens_smart(&model_facing);
++        drop(timer);
+         if before > limit {
+             // The tool's own declared budget sizes the reduction — a tool that
+             // declares 6 000 tokens gets a reduction sized for 6 000 tokens,
+             // not a fixed-cap reduction finished off by a blind truncator.
++            let timer = crate::plan_probe::span("hygiene", 0);
+             let rs = hygiene::clean_result_value(value, Some(limit));
++            drop(timer);
+             if !rs.is_empty() {
+                 let flattened = flatten(value);
+@@ -167,4 +173,5 @@ pub(crate) fn clean_for_ingress_of(
+ /// newlines and all); anything else is compact JSON via `Value::to_string()`.
+ fn flatten(value: &Value) -> String {
++    let _flatten = crate::plan_probe::span("flatten", 0);
+     match value {
+         Value::String(s) => s.clone(),
+diff --git a/src/tool_output/render.rs b/src/tool_output/render.rs
+index 23eddf9835..d455a64ed6 100644
+--- a/src/tool_output/render.rs
++++ b/src/tool_output/render.rs
+@@ -72,5 +72,8 @@ pub(crate) fn line_preserving(text: &str) -> Rendered<'_> {
+         return as_is(text);
+     }
+-    match serde_json::from_str::<Value>(text) {
++    let parse = crate::plan_probe::span("parse_json", text.len());
++    let parsed = serde_json::from_str::<Value>(text);
++    drop(parse);
++    match parsed {
+         Ok(value @ (Value::Object(_) | Value::Array(_))) => render(&value),
+         _ => as_is(text),
+@@ -86,4 +89,5 @@ struct Renderer {
+
+ fn render(value: &Value) -> Rendered<'static> {
++    let _render = crate::plan_probe::span("render", 0);
+     let mut out = Renderer::default();
+     out.visit(value, &mut Vec::new(), 0);
 diff --git a/src/tools/result_processing.rs b/src/tools/result_processing.rs
-index 2af552a1ab..43e868bf9a 100644
+index 2af552a1ab..4f97ad32c0 100644
 --- a/src/tools/result_processing.rs
 +++ b/src/tools/result_processing.rs
-@@ -350,6 +350,7 @@ pub fn apply_result_budget(
-     reduced_from: Option<&str>,
+@@ -351,5 +351,9 @@ pub fn apply_result_budget(
      recovery: RecoveryTools,
  ) -> ProcessedResult {
++    if tool_name == "scratchpad" { crate::plan_probe::capture("budget", &(tool_call_id, text, reduced_from)); }
 +    let _budget = crate::plan_probe::span("budget", text.len());
++    let estimate = crate::plan_probe::span("tokens", text.len());
      let tokens = estimate_tokens_smart(text);
++    drop(estimate);
      let Some(budget) = budget else {
          // Budget = None ⟺ the read-file family (see `resolve_result_budget`).
-@@ -747,6 +748,7 @@ pub(crate) fn spill_replacement(
-     text: &str,
+@@ -748,4 +752,5 @@ pub(crate) fn spill_replacement(
      recovery: RecoveryTools,
  ) -> String {
 +    let _spill = crate::plan_probe::span("spill", text.len());
      let tokens = estimate_tokens_smart(text);
      if let Some(store) = store {
-         if tokens <= offload_floor_tokens(store, tool_call_id, tool_name, tokens) {
-@@ -774,6 +776,7 @@ fn offload(
-     threshold: usize,
+@@ -775,4 +780,5 @@ fn offload(
      recovery: RecoveryTools,
  ) -> Option<Offloaded> {
 +    let _offload = crate::plan_probe::span("offload", gate.len());
      let store = store?;
      // A blob nothing can read back is a fail-dead handle: the caller cuts
-     // instead, and says so.
-@@ -788,10 +791,14 @@ fn offload(
-     {
+@@ -781,5 +787,7 @@ fn offload(
+         return None;
+     }
++    let gate_timer = crate::plan_probe::span("gate_tokens", gate.len());
+     let gate_tokens = estimate_tokens_smart(gate);
++    drop(gate_timer);
+     // Never replace a result with a footer at least as large as the result —
+     // measured by the one floor the turn budget also uses.
+@@ -789,8 +797,13 @@ fn offload(
          return None;
      }
 +    let _persist = crate::plan_probe::span("persist", rendered.text.len());
@@ -482,6 +974,44 @@ index 2af552a1ab..43e868bf9a 100644
 +    let _index = crate::plan_probe::span("index", rendered.text.len());
      let indexed = store.index_output(tool_call_id, tool_name, &rendered.text);
 +    drop(_index);
++    let _hint = crate::plan_probe::span("hint", 0);
      let sections = indexed.as_ref().map(|o| o.sections);
      let hint = match indexed.as_ref().filter(|o| o.sections > 0) {
-         Some(outcome) if recovery.ctx_search => search_hint(outcome, !rendered.fenced),
+diff --git a/src/tools/result_store.rs b/src/tools/result_store.rs
+index c84015952b..bad6684748 100644
+--- a/src/tools/result_store.rs
++++ b/src/tools/result_store.rs
+@@ -200,4 +200,10 @@ struct StoreInner {
+ impl Drop for StoreInner {
+     fn drop(&mut self) {
++        // A replay owns this exact directory. Close SQLite normally but retain
++        // the seed, evidence and any failure logs after the last handle drops.
++        #[cfg(test)]
++        if std::env::var_os("PLAN_REPLAY_OUT").as_deref() == Some(self.base_dir.as_os_str()) {
++            return;
++        }
+         // Cleanup hangs off the *inner*, not the handle: a session-scoped
+         // handle going out of scope must not delete the root every other live
+@@ -532,4 +538,5 @@ impl ToolResultStore {
+             .index
+             .get_or_init(|| {
++                let _open = crate::plan_probe::span("index_open", 0);
+                 let db_path = self.inner.base_dir.join(INDEX_DB_NAME);
+                 match ContentIndex::open(&db_path) {
+diff --git a/src/tools/traits.rs b/src/tools/traits.rs
+index f3246aa823..9b94244cdd 100644
+--- a/src/tools/traits.rs
++++ b/src/tools/traits.rs
+@@ -221,5 +221,11 @@ pub trait AlephTool: Clone + Send + Sync + 'static {
+         };
+         let output = self.call(typed).await?;
+-        Ok(serde_json::to_value(&output)?)
++        let plan = Self::NAME == "scratchpad";
++        if plan { crate::plan_probe::capture("output", &output); }
++        let timer = plan.then(|| crate::plan_probe::span("to_value", 0));
++        let value = serde_json::to_value(&output)?;
++        drop(timer);
++        if plan { crate::plan_probe::capture("value", &value); }
++        Ok(value)
+     }
+ }
