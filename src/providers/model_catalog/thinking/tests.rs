@@ -242,6 +242,13 @@ fn thinking_wire_matrix_declared_budget_limits() {
     assert!(p.choices(32768).contains(&Max));
     assert!(!p.choices(8192).contains(&Max));
 
+    config.model_defs[0].max_output_tokens = Some(65536);
+    let wide = ThinkingProfile::for_protocol("gemini", config.default_model(), &config);
+    let capped = wide.resolve(Max, 65536).unwrap();
+    assert_eq!(capped.wire, ThinkingWire::GeminiBudget(24576));
+    assert_eq!(capped.reason, Some(Adjustment::OutputLimit));
+    config.model_defs[0].max_output_tokens = Some(22000);
+
     config.model_defs[0]
         .thinking_level_map
         .as_mut()

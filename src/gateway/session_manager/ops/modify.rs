@@ -258,7 +258,7 @@ impl SessionManager {
                     .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?
                     .flatten();
 
-                let (mut identity_meta, hidden) = SessionIdentityMeta::for_update(existing_json.as_deref());
+                let (mut identity_meta, hidden) = SessionIdentityMeta::for_update(existing_json.as_deref())?;
                 identity_meta
                     .custom
                     .insert("status".to_string(), serde_json::json!("closed"));
@@ -329,7 +329,7 @@ impl SessionManager {
                     .flatten();
 
                 let (mut identity_meta, hidden) =
-                    SessionIdentityMeta::for_update(existing_json.as_deref());
+                    SessionIdentityMeta::for_update(existing_json.as_deref())?;
                 identity_meta
                     .custom
                     .insert("topic".to_string(), serde_json::json!(topic));
@@ -466,7 +466,7 @@ impl SessionManager {
                 .flatten();
 
             let (mut identity_meta, hidden) =
-                SessionIdentityMeta::for_update(existing_json.as_deref());
+                SessionIdentityMeta::for_update(existing_json.as_deref())?;
             let current = identity_meta.source_channel.trim();
             // Never clobber an already-recorded real origin.
             if !current.is_empty() && current != "unknown" {
@@ -565,7 +565,7 @@ impl SessionManager {
                     .flatten();
 
                 let (mut identity_meta, hidden) =
-                    SessionIdentityMeta::for_update(existing_json.as_deref());
+                    SessionIdentityMeta::for_update(existing_json.as_deref())?;
 
                 if let Some(status) = &patch.status {
                     identity_meta

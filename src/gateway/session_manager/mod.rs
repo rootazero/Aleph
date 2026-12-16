@@ -178,6 +178,11 @@ impl SessionIdentityMeta {
         if !object.contains_key(THINK_LEVEL_SESSION_KEY) && !object.contains_key(REVISION) {
             return None;
         }
+        Self::flat_identity(value)
+    }
+
+    fn flat_identity(value: &serde_json::Value) -> Option<Self> {
+        let object = value.as_object()?;
         if ["role", "identity_id", "scope", "source_channel"]
             .iter()
             .any(|key| object.contains_key(*key))
@@ -199,19 +204,26 @@ impl SessionIdentityMeta {
     /// Parse from JSON string (with fallback to default)
     #[must_use]
     pub fn from_json_str(json: Option<&str>) -> Self {
-        Self::for_update(json).0
+        Self::for_update(json)
+            .map(|(identity, _)| identity)
+            .unwrap_or_default()
     }
 
     /// Keep the unprojected flat fields separate throughout a read-modify-write.
-    fn for_update(json: Option<&str>) -> (Self, Option<serde_json::Value>) {
-        json.and_then(|s| {
-            if let Ok(identity) = serde_json::from_str(s) {
-                return Some((identity, None));
-            }
-            let raw = serde_json::from_str(s).ok()?;
-            Some((Self::from_legacy_object(&raw)?, Some(raw)))
-        })
-        .unwrap_or_default()
+    fn for_update(
+        json: Option<&str>,
+    ) -> Result<(Self, Option<serde_json::Value>), SessionManagerError> {
+        let Some(json) = json else {
+            return Ok((Self::default(), None));
+        };
+        let error = match serde_json::from_str(json) {
+            Ok(identity) => return Ok((identity, None)),
+            Err(error) => SessionManagerError::DatabaseError(error.to_string()),
+        };
+        let raw = serde_json::from_str::<serde_json::Value>(json)
+            .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?;
+        let identity = Self::flat_identity(&raw).ok_or(error)?;
+        Ok((identity, Some(raw)))
     }
 
     fn into_updated_json(
@@ -230,7 +242,14 @@ impl SessionIdentityMeta {
             {
                 // Rebuild only the projection, including any explicit removals.
                 hidden.extend(self.custom);
-                return serde_json::to_string(&hidden);
+                let encoded = serde_json::to_string(&hidden)?;
+                let decoded: serde_json::Value = serde_json::from_str(&encoded)?;
+                if decoded.as_object() != Some(&hidden) {
+                    return Err(serde::ser::Error::custom(
+                        "legacy metadata did not round-trip",
+                    ));
+                }
+                return Ok(encoded);
             }
             // A real origin or new custom controls require a modern identity.
             // Archive the old fields together so none become live controls.
@@ -242,7 +261,14 @@ impl SessionIdentityMeta {
                 self.custom.insert(key, serde_json::Value::Object(hidden));
             }
         }
-        self.to_json_string()
+        let encoded = self.to_json_string()?;
+        let decoded: Self = serde_json::from_str(&encoded)?;
+        if decoded.custom != self.custom {
+            return Err(serde::ser::Error::custom(
+                "session metadata did not round-trip",
+            ));
+        }
+        Ok(encoded)
     }
 
     /// Serialize to JSON string

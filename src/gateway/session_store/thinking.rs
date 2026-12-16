@@ -831,6 +831,86 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn thinking_sqlite_archive_depth_and_restart() {
+        use crate::gateway::session_snapshot::snapshot_from_metadata;
+
+        for depth in [126, 127] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path();
+            let key = SessionKey::main("legacy-depth");
+            open(path, false).get_or_create(&key).await.unwrap();
+            let conn = rusqlite::Connection::open(path.join("sessions.db")).unwrap();
+            let extra = (1..depth).fold(json!(42), |v, _| Value::Array(vec![v]));
+            let mut raw = json!({"topic":"旧标题", "think_level":"max", "model_pin":"hidden"});
+            raw["extra"] = extra;
+            let write = |s: &str| {
+                conn.execute(
+                    "UPDATE sessions SET metadata=? WHERE key=?",
+                    rusqlite::params![s, key.to_key_string()],
+                )
+                .unwrap()
+            };
+            let read = || {
+                conn.query_row(
+                    "SELECT metadata FROM sessions WHERE key=?",
+                    [key.to_key_string()],
+                    |r| r.get::<_, String>(0),
+                )
+                .unwrap()
+            };
+            write(&raw.to_string());
+            let store = open(path, false);
+            let before = read();
+            let result = store
+                .set_source_channel(&key, "telegram", Some("chat-42"))
+                .await;
+            if depth == 127 {
+                assert!(result.is_err());
+                assert_eq!(read(), before);
+            } else {
+                result.unwrap();
+            }
+            drop(store);
+            let store = open(path, false);
+            store.set_topic(&key, "新标题").await.unwrap();
+            drop(store);
+            let store = open(path, false);
+            let meta = store.get_metadata(&key).await.unwrap().unwrap();
+            assert_eq!(session_level(&meta), Some(High));
+            assert_eq!(snapshot_from_metadata(&meta).model_pin, None);
+            let updated: Value = serde_json::from_str(&read()).unwrap();
+            assert_eq!(updated["topic"], "新标题");
+            let fields = if depth == 126 {
+                &updated["__aleph_legacy_metadata"]
+            } else {
+                &updated
+            };
+            assert_eq!(fields["extra"], raw["extra"]);
+            assert_eq!(fields["model_pin"], "hidden");
+            if depth == 126 {
+                let before_patch = read();
+                assert!(!store
+                    .patch_session(
+                        &key,
+                        &SessionPatch {
+                            metadata: Some(json!({"__aleph_legacy_metadata": null})),
+                            ..Default::default()
+                        }
+                    )
+                    .await
+                    .unwrap());
+                assert_eq!(read(), before_patch);
+            }
+            let unreadable = format!("{{\"extra\":{before}}}");
+            if depth == 127 {
+                write(&unreadable);
+                assert!(store.set_topic(&key, "拒绝覆盖").await.is_err());
+                assert_eq!(read(), unreadable);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn thinking_sqlite_raw_legacy_row_survives_restarts() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path();
