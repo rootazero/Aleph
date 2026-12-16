@@ -510,6 +510,20 @@ impl MarkdownSessionStore {
     }
 }
 
+// Live documents take precedence. After queue cleanup a bare ID can only
+// authorize deletion if the retained evidence has one unambiguous owner.
+fn deletion_owner(db: &Connection, id: &str) -> Result<Option<String>, AlephError> {
+    db.query_row(
+        "SELECT COALESCE(
+            (SELECT agent_id FROM raw_memory_index WHERE id = ?1),
+            (SELECT MIN(agent_id) FROM raw_source_evidence WHERE raw_id = ?1 HAVING COUNT(*) = 1)
+         )",
+        [id],
+        |r| r.get(0),
+    )
+    .map_err(storage_error)
+}
+
 #[async_trait]
 impl RawMemoryStore for MarkdownSessionStore {
     async fn raw_dashboard_page(
@@ -596,16 +610,7 @@ impl RawMemoryStore for MarkdownSessionStore {
 
     async fn raw_owner(&self, id: &str) -> Result<Option<String>, AlephError> {
         let id = id.to_owned();
-        self.with_raw_db(move |db, _| {
-            db.query_row(
-                "SELECT agent_id FROM raw_memory_index WHERE id = ?1",
-                [id],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(storage_error)
-        })
-        .await
+        self.with_raw_db(move |db, _| deletion_owner(db, &id)).await
     }
 
     async fn remove_raw(&self, id: &str, agent_id: &str) -> Result<bool, AlephError> {
@@ -624,7 +629,17 @@ impl RawMemoryStore for MarkdownSessionStore {
                 .optional()
                 .map_err(storage_error)?;
             let Some(file_id) = file_id else {
-                return Ok(false);
+                // Recheck under the same lock as deletion. A replacement in a
+                // different partition cannot inherit the previous admission.
+                if deletion_owner(&tx, &id)?.as_deref() != Some(agent.as_str()) {
+                    return Ok(false);
+                }
+                let removed = tx.execute(
+                    "DELETE FROM raw_source_evidence WHERE agent_id = ?1 AND raw_id = ?2",
+                    params![agent, id],
+                ).map_err(storage_error)?;
+                tx.commit().map_err(storage_error)?;
+                return Ok(removed == 1);
             };
             let path = memory_file(base, &agent, &file_id)?;
             let backup = recovery_file(base, &file_id)?;

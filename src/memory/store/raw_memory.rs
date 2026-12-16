@@ -430,15 +430,15 @@ pub trait RawMemoryStore: Send + Sync {
         ))
     }
 
-    /// Resolve an id's owning partition without reading its body.
+    /// Resolve the owner of a live raw or its retained evidence after cleanup.
     async fn raw_owner(&self, _id: &str) -> Result<Option<String>, AlephError> {
         Err(AlephError::other(
             "Raw ownership lookup is not supported by this store",
         ))
     }
 
-    /// Delete a raw file and its index entry, only if the owner still matches.
-    /// `Ok(false)` means no matching index entry. Missing/unreadable files and
+    /// Delete a raw and its evidence, or only the retained evidence after cleanup.
+    /// `Ok(false)` means no matching owner. Missing/unreadable indexed files and
     /// failed deletion return errors, not a successful no-op. Implementations
     /// must keep the index unchanged on filesystem failure.
     async fn remove_raw(&self, _id: &str, _agent_id: &str) -> Result<bool, AlephError> {
