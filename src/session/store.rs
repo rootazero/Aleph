@@ -3762,7 +3762,7 @@ impl FoldRecoverySnapshot for SqliteFoldRecovery<'_> {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT seq, created_at, payload_json FROM session_events
+                "SELECT seq, created_at, payload_json, event_type FROM session_events
              WHERE session_id = ?1 AND seq BETWEEN ?2 AND ?3 ORDER BY seq",
             )
             .map_err(recovery_sql_error)?;
@@ -3779,7 +3779,17 @@ impl FoldRecoverySnapshot for SqliteFoldRecovery<'_> {
                 return Ok(FoldSpanStatus::Denied);
             }
             previous = Some(seq);
-            if let Some(record) = recovery_record(row)? {
+            let stored_type: String = row.get(3).map_err(recovery_sql_error)?;
+            let record = recovery_record(row)?;
+            // A skipped or substituted payload must never erase or invent a child marker.
+            let tracked = matches!(
+                record.as_ref().map(|r| &r.event),
+                Some(SessionEvent::ToolExecutionTracked { .. })
+            );
+            if tracked != (stored_type == "tool_execution_tracked") {
+                return Ok(FoldSpanStatus::Denied);
+            }
+            if let Some(record) = record {
                 status = FoldSpanStatus::Readable;
                 if visit(record).is_break() {
                     return Ok(status);
