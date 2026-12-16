@@ -372,6 +372,27 @@ pub(super) async fn compact_ranges_with_trigger(
     cancel: &tokio_util::sync::CancellationToken,
     trigger: FoldTrigger,
 ) -> anyhow::Result<ManualCompactOutcome> {
+    compact_ranges_for_dispatch(
+        caller, service, summarizer, fabric, session_id, opts, ranges, expected, cancel, trigger,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn compact_ranges_for_dispatch(
+    caller: &AuthenticatedCaller,
+    service: &dyn SessionService,
+    summarizer: Option<&ContextCompactor>,
+    fabric: Option<&crate::context::fabric::ContextFabric>,
+    session_id: &SessionId,
+    opts: &ManualCompactOptions,
+    ranges: Option<&[(u64, u64)]>,
+    expected: Option<&str>,
+    cancel: &tokio_util::sync::CancellationToken,
+    trigger: FoldTrigger,
+    dispatch: Option<(crate::session::replay::ReplayDispatch, uuid::Uuid)>,
+) -> anyhow::Result<ManualCompactOutcome> {
     crate::session::raw_view::authorize(caller, session_id)?;
     anyhow::ensure!(!cancel.is_cancelled(), "compaction cancelled");
     let Some(_bracket) = CompactionBracket::try_acquire(session_id) else {
@@ -609,17 +630,40 @@ pub(super) async fn compact_ranges_with_trigger(
         replacements.push(fold);
         bodies.push(body);
     }
-    let proposal = FoldProposal::new(
+    let request_id = dispatch.as_ref().map_or_else(
+        || uuid::Uuid::new_v4().to_string(),
+        |(dispatch, _)| {
+            super::commit::tool_request_id(caller.session_id(), policy.session_epoch, dispatch)
+        },
+    );
+    let mut proposal = FoldProposal::new(
         fabric,
         caller,
         session_id,
         policy,
         revision,
-        uuid::Uuid::new_v4().to_string(),
+        request_id,
         replacements,
         budget.pinned,
         cancel.child_token(),
     )?;
+    if let Some((dispatch, attempt)) = dispatch {
+        anyhow::ensure!(
+            trigger == FoldTrigger::ManualCommand,
+            "invalid control trigger"
+        );
+        let saved = super::fold_ledger::incremental_savings(&prior.folds, &proposal.folds)
+            .ok_or_else(super::commit::rejected)?;
+        proposal.tool = Some(super::commit::ToolFold {
+            dispatch,
+            attempt,
+            metrics: super::commit::ToolFoldMetrics {
+                compacted: count,
+                kept: events.len() - count,
+                saved,
+            },
+        });
+    }
     let receipt = match service.commit_folds(proposal).await {
         Ok(receipt) => receipt,
         Err(SessionError::FoldChanged) => return Ok(skip(CHANGED)),
@@ -1267,6 +1311,287 @@ mod tests {
                 ),
             )
             .await;
+    }
+
+    #[tokio::test]
+    async fn view_continue_same_run_reopen_committed_control_before_delivery() {
+        for actor in [false, true] {
+            for settled in [false, true] {
+                reopen_control(actor, settled).await;
+            }
+        }
+    }
+
+    async fn reopen_control(actor: bool, settled: bool) {
+        use crate::builtin_tools::sessions::{
+            compact_tool::*,
+            context_view::{ContextStatusArgs, ContextStatusTool},
+        };
+        use crate::session::{
+            reduce_recovery_run, repair_boundary,
+            tool_execution::{
+                ToolExecutionInputEvidence, ToolExecutionKey, ToolExecutionSettlement,
+            },
+        };
+        use crate::tools::{execution_journal::ExecutionJournal, AlephTool};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.sqlite");
+        let turn_id = uuid::Uuid::new_v4();
+        let effects = std::sync::Mutex::new(Vec::new());
+        let open = |service: Arc<dyn SessionService>, id: SessionId, name: &'static str| async move {
+            let journal = ExecutionJournal::new(
+                service,
+                id,
+                ToolExecutionKey {
+                    turn_id,
+                    call_id: name.into(),
+                },
+            );
+            journal
+                .open(SessionEvent::ToolCallRequested {
+                    turn_id,
+                    call_id: name.into(),
+                    name: name.into(),
+                    input: serde_json::json!({}),
+                    identity: None,
+                    at: now_ms(),
+                })
+                .await
+                .unwrap();
+            journal
+        };
+        let target = |name: &str| crate::capability::descriptor::CapabilityId {
+            namespace: crate::capability::backend::TOOL_NAMESPACE.into(),
+            name: name.into(),
+        };
+        let ordinary = |service: Arc<dyn SessionService>, id: SessionId, name: &'static str| {
+            let effects = &effects;
+            async move {
+                let journal = open(service.clone(), id.clone(), name).await;
+                ExecutionJournal::invoke(
+                    Some(journal),
+                    target(name),
+                    ToolExecutionInputEvidence::Withheld,
+                    None,
+                    || Ok(()),
+                    async {
+                        effects.lock().unwrap().push(name);
+                        Ok(())
+                    },
+                )
+                .await
+                .unwrap();
+                service
+                    .emit_event(
+                        &id,
+                        SessionEvent::ToolResult {
+                            turn_id,
+                            call_id: name.into(),
+                            output: ToolOutput {
+                                value: serde_json::json!(name),
+                                metadata: Default::default(),
+                            },
+                            at: now_ms(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+        };
+        let (id, expected) = {
+            let (service, store, id) =
+                seed_connection(10, rusqlite::Connection::open(&path).unwrap()).await;
+            let service = Arc::new(service);
+            let fabric = Arc::new(test_fabric(&store));
+            let mut batch = assistant(0, "").event;
+            if let SessionEvent::AssistantMessage {
+                turn_id: turn,
+                content,
+                ..
+            } = &mut batch
+            {
+                *turn = turn_id;
+                for name in ["first", "session_compact", "last"] {
+                    content.blocks.push(
+                        serde_json::json!({"type":"tool_use","id":name,"name":name,"input":{}}),
+                    );
+                }
+            }
+            service.emit_event(&id, batch).await.unwrap();
+            ordinary(service.clone(), id.clone(), "first").await;
+            let journal = open(service.clone(), id.clone(), "session_compact").await;
+            let expected = FIXTURE
+                .scope(
+                    (service.clone(), fabric.clone(), fixture_compactor),
+                    crate::context::fabric::tool_admission::with_tool_admission(
+                        Some(fabric),
+                        id.to_key_string(),
+                        Default::default(),
+                        async {
+                            let status = ContextStatusTool
+                                .call(ContextStatusArgs { fold_id: None })
+                                .await
+                                .unwrap();
+                            let spans: Vec<(u64, u64)> =
+                                serde_json::from_value(status["ranges"].clone()).unwrap();
+                            let args = SessionCompactArgs {
+                                ranges: Some(vec![(spans[0].0, spans[2].1)]),
+                                revision: Some(status["revision"].as_str().unwrap().into()),
+                                ..Default::default()
+                            };
+                            let (tx, rx) = tokio::sync::oneshot::channel();
+                            let invoke = ExecutionJournal::invoke(
+                                Some(journal),
+                                target("session_compact"),
+                                ToolExecutionInputEvidence::Withheld,
+                                None,
+                                || Ok(()),
+                                async move {
+                                    let outcome =
+                                        SessionCompactTool::new().call(args).await.unwrap();
+                                    assert!(outcome.tokens_saved > 0);
+                                    tx.send(serde_json::to_value(outcome).unwrap()).unwrap();
+                                    if !settled {
+                                        std::future::pending::<()>().await;
+                                    }
+                                    Ok(())
+                                },
+                            );
+                            if settled {
+                                invoke.await.unwrap();
+                                rx.await.unwrap()
+                            } else {
+                                // Drop the owning invocation after SQLite commits, before journal settlement.
+                                tokio::select! {
+                                    result = invoke => panic!("unexpected settlement: {result:?}"),
+                                    expected = rx => expected.unwrap(),
+                                }
+                            }
+                        },
+                    ),
+                )
+                .await;
+            service.detach(&id).await.unwrap();
+            (id, expected)
+        };
+        let store = Arc::new(SqliteEventStore::new(
+            rusqlite::Connection::open(&path).unwrap(),
+        ));
+        let service = Arc::new(InProcessActorSessionService::new(store.clone()));
+        let before = reduce_recovery_run(&store.load_recovery_events(&id).await.unwrap()).unwrap();
+        assert_eq!(before.dangling.len(), 1);
+        assert_eq!(before.dangling[0].call_id, "session_compact");
+        let ids = ["first", "session_compact", "last"].map(String::from);
+        if !actor && !settled {
+            // Changing even a non-savings counter breaks the marker binding.
+            // No successful settlement or fallback error may escape the failed transaction.
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            let original: String = conn
+                .query_row("SELECT payload FROM session_view_folds", [], |r| r.get(0))
+                .unwrap();
+            conn.execute(
+                "UPDATE session_view_folds SET payload=json_set(payload,'$[1].tool.kept',9999)",
+                [],
+            )
+            .unwrap();
+            assert!(repair_boundary(&*store, &id, &before, None).await.is_err());
+            assert_eq!(
+                store.load_head_seq(&id).await.unwrap(),
+                before.recovery_cut.unwrap().head
+            );
+            conn.execute("UPDATE session_view_folds SET payload=?1", [original])
+                .unwrap();
+        }
+        if actor {
+            let mut published = service.subscribe(&id).await.unwrap();
+            assert_eq!(
+                service.repair_tool_calls(&id, turn_id, &ids).await.unwrap(),
+                1
+            );
+            if !settled {
+                assert!(matches!(
+                    published.try_recv().unwrap().event,
+                    SessionEvent::ToolExecutionSettled {
+                        settlement: ToolExecutionSettlement::Succeeded,
+                        ..
+                    }
+                ));
+            }
+            assert!(matches!(published.try_recv().unwrap().event,
+                SessionEvent::ToolResult { output, .. } if output.value == expected));
+            assert!(published.try_recv().is_err());
+        } else {
+            assert_eq!(
+                repair_boundary(&*store, &id, &before, None)
+                    .await
+                    .unwrap()
+                    .appended,
+                1
+            );
+        }
+        assert_eq!(
+            repair_boundary(&*store, &id, &before, None)
+                .await
+                .unwrap()
+                .appended,
+            0
+        );
+        assert_eq!(
+            service.repair_tool_calls(&id, turn_id, &ids).await.unwrap(),
+            0
+        );
+        let rows = store.load_all_events(&id).await.unwrap();
+        assert_eq!(
+            rows.iter()
+                .filter(|r| matches!(r.event, SessionEvent::ViewFoldsCommitted { .. }))
+                .count(),
+            1
+        );
+        let successes = rows
+            .iter()
+            .filter_map(|row| match &row.event {
+                SessionEvent::ToolExecutionSettled {
+                    key,
+                    settlement: ToolExecutionSettlement::Succeeded,
+                    ..
+                } => Some(key.call_id.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(successes, ["first", "session_compact"]);
+        assert!(!rows.iter().any(
+            |r| matches!(&r.event, SessionEvent::ToolCallRequested { name, .. } if name == "last")
+                || matches!(r.event, SessionEvent::ToolError { .. })
+        ));
+        let outputs = rows
+            .iter()
+            .filter_map(|r| match &r.event {
+                SessionEvent::ToolResult {
+                    call_id, output, ..
+                } if call_id == "session_compact" => Some(&output.value),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(outputs, [&expected]);
+        let fabric = test_fabric(&store);
+        let caller = AuthenticatedCaller::from_host_boundary(id.to_key_string()).unwrap();
+        let policy = fabric.policy_for(&caller).await.unwrap();
+        let revision = service.raw_snapshot(&id).await.unwrap().revision;
+        let committed = read_folds(&fabric, &caller, &id, &policy, &revision)
+            .await
+            .unwrap();
+        assert_eq!(committed.receipts.len(), 1);
+        assert_eq!(
+            committed.receipts[0].saved,
+            expected["tokens_saved"].as_u64().unwrap()
+        );
+        assert_eq!(*effects.lock().unwrap(), ["first"]);
+        ordinary(service.clone(), id.clone(), "last").await;
+        assert_eq!(*effects.lock().unwrap(), ["first", "last"]);
+        assert_eq!(
+            service.repair_tool_calls(&id, turn_id, &ids).await.unwrap(),
+            0
+        );
     }
 
     #[tokio::test]

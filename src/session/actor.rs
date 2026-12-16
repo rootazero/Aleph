@@ -298,6 +298,12 @@ impl SessionActor {
                     self.finish_emitted(seq, event, at);
                     appended += 1;
                 }
+                Ok(RepairWrite::RecoveredFold(rows)) => {
+                    for row in rows {
+                        self.finish_emitted(row.seq, row.event, row.created_at_ms);
+                    }
+                    appended += 1;
+                }
                 Ok(RepairWrite::AlreadyAnswered) => {}
                 Ok(RepairWrite::Deferred) => {
                     first_error.get_or_insert(SessionError::ReplayInProgress);
