@@ -380,6 +380,58 @@ impl Drop for ProcAttributeList {
     }
 }
 
+// Windows derives the package Temp drive from LOCALAPPDATA even when the
+// launcher uses a disposable profile. Never redirect to the user's real data.
+struct PrivateDrive {
+    _root: tempfile::TempDir,
+    environment: Vec<u16>,
+}
+
+impl AppContainerProfile {
+    fn private_drive(&self, target: &str) -> Result<Option<PrivateDrive>, String> {
+        use std::path::Path;
+        use windows_sys::Win32::{Foundation::GENERIC_READ, Security::Authorization::GRANT_ACCESS};
+        if !crate::sandbox::platforms::windows::is_pwsh(target) {
+            return Ok(None);
+        }
+        let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+            return Ok(None);
+        };
+        let name =
+            String::from_utf16(&self.name_w[..self.name_w.len() - 1]).map_err(|e| e.to_string())?;
+        let relative = Path::new("Packages").join(name).join("AC").join("Temp");
+        if Path::new(&local).join(&relative).is_dir() {
+            return Ok(None);
+        }
+        let root = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let temp = root.path().join(relative);
+        std::fs::create_dir_all(&temp).map_err(|e| e.to_string())?;
+        let path = temp.to_str().ok_or("invalid private drive path")?;
+        // SAFETY: the empty directory belongs to this launch and the profile
+        // owns the SID. Only read access is needed for drive enumeration.
+        unsafe { set_workspace_dacl_entry(path, self.sid, GRANT_ACCESS, GENERIC_READ) }?;
+        let mut env = std::collections::HashMap::new();
+        for (key, value) in std::env::vars_os() {
+            let value = if key.eq_ignore_ascii_case("LOCALAPPDATA") {
+                root.path().as_os_str().to_owned()
+            } else {
+                value
+            };
+            env.insert(
+                key.into_string().map_err(|_| "invalid environment name")?,
+                value
+                    .into_string()
+                    .map_err(|_| "invalid environment value")?,
+            );
+        }
+        let environment = crate::sandbox::platforms::windows::environment_block(&env)?;
+        Ok(Some(PrivateDrive {
+            _root: root,
+            environment,
+        }))
+    }
+}
+
 /// SP-6: launch target inside a per-execution AppContainer profile.
 /// Capability SIDs are derived from the policy's
 /// `app_container_capabilities` name list. The AppContainer profile
@@ -447,7 +499,17 @@ pub(in crate::sandbox::windows_init) fn launch_with_app_container(
     // rust-doctor-disable-next-line unsafe-block-audit
     let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
 
-    // SAFETY: `cmd_line` is a valid mutable NUL-terminated command line; `si` is initialized.
+    let mut drive = profile
+        .private_drive(&parsed.target)
+        .map_err(LaunchError::SetupFailed)?;
+    let (flags, env) = match &mut drive {
+        Some(drive) => (
+            windows_sys::Win32::System::Threading::CREATE_UNICODE_ENVIRONMENT,
+            drive.environment.as_mut_ptr().cast(),
+        ),
+        None => (0, std::ptr::null_mut()),
+    };
+    // SAFETY: the optional environment and all startup buffers live through creation.
     // rust-doctor-disable-next-line unsafe-block-audit
     let spawn_ok = unsafe {
         CreateProcessW(
@@ -456,8 +518,8 @@ pub(in crate::sandbox::windows_init) fn launch_with_app_container(
             std::ptr::null(),
             std::ptr::null(),
             1, // bInheritHandles = TRUE
-            EXTENDED_STARTUPINFO_PRESENT,
-            std::ptr::null_mut(),
+            EXTENDED_STARTUPINFO_PRESENT | flags,
+            env,
             std::ptr::null(),
             &si.StartupInfo,
             &mut pi,

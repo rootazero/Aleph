@@ -2634,6 +2634,73 @@ async function openPolicies(handlers: ReturnType<typeof gateway>) {
 
 const policyUpdate = "config.update_tool_permissions";
 
+test("panel ingress edits are independent", async () => {
+  const desktop = { default: "allow", overrides: { hidden_tool: "ask" } };
+  const web = { default: "deny", overrides: {} };
+  const panel_ingress = {
+    desktop_ipc: { configured: desktop, effective: { default: "deny", overrides: { read_file: "ask" } }, source: "configured", agent_id: "main" },
+    gateway_panel: { configured: web, effective: web, source: "configured", agent_id: "main" },
+  };
+  let refuse = true;
+  const app = await openPolicies(policyGateway({
+    "config.get_tool_permissions": () => ({ ...startingPolicies, panel_ingress }),
+    [policyUpdate]: params => {
+      const { panel_ingress: patch } = params as { panel_ingress?: { desktop_ipc?: typeof desktop } };
+      if (patch && refuse) return new FixtureRefusal("Ingress save refused");
+      if (patch?.desktop_ipc) panel_ingress.desktop_ipc.configured = patch.desktop_ipc;
+      return { ...startingPolicies, mode: "work", panel_ingress };
+    },
+  }));
+  await app.press("label:Default deny");
+  await app.press("label:Desktop IPC");
+  await app.waitFor("Effective default: Deny");
+  await app.waitFor("read_file: Ask");
+  await app.waitFor("Default agent: main");
+  await app.press("label:read_file deny");
+  await app.press("label:Paired Web");
+  await app.press("label:Default allow");
+  await app.press("label:Mode Work");
+  await app.waitFor("Policies saved.");
+  await app.press("label:Desktop IPC");
+  await app.waitFor("read_file: Deny (override)");
+  await app.press("label:Save tool permissions");
+  await app.waitFor("Ingress save refused");
+  refuse = false;
+  await app.press("label:Save tool permissions");
+  await app.waitFor("Policies saved.");
+  await app.press("label:Paired Web");
+  await app.waitFor("Default tool permission: Allow");
+  await app.press("label:Reset tool permissions");
+  await app.waitFor("Default tool permission: Deny");
+  await app.press("label:Global");
+  await app.waitFor("Default tool permission: Deny");
+  const patch = { panel_ingress: { desktop_ipc: { default: "allow", overrides: { hidden_tool: "ask", read_file: "deny" } } } };
+  expect(rpcParams(app, policyUpdate).map(({ idempotency_key, ...rest }) => rest)).toEqual([{ mode: "work" }, patch, patch]);
+});
+
+test("compact Web clears just the selected ingress and shows the inherited Core result", async () => {
+  const entry = { configured: { default: "deny", overrides: {} }, effective: { default: "deny", overrides: {} }, source: "configured", agent_id: null };
+  const inherited = { configured: null, effective: { default: "ask", overrides: {} }, source: "inherited", agent_id: null };
+  const handlers = policyGateway({
+    "config.get_tool_permissions": () => ({ ...startingPolicies, panel_ingress: { desktop_ipc: entry, gateway_panel: entry } }),
+    [policyUpdate]: () => ({ ...startingPolicies, panel_ingress: { desktop_ipc: entry, gateway_panel: inherited } }),
+  });
+  const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers } });
+  await app.press("label:More");
+  await app.press("label:More: Settings");
+  await app.press("label:Settings page: Policies");
+  await app.press("label:Paired Web");
+  await app.press("label:Inherit permissions");
+  await app.press("label:Save tool permissions");
+  await app.waitFor("Effective default: Ask");
+  await app.waitFor("Source: Inherited");
+  expect(rpcParams(app, policyUpdate).map(({ idempotency_key, ...rest }) => rest)).toEqual([{ panel_ingress: { gateway_panel: null } }]);
+  await app.press("label:Default deny");
+  await app.waitFor("Default tool permission: Deny");
+  await app.press("label:Reset tool permissions");
+  await app.waitFor("Default tool permission: Inherited");
+});
+
 test("Policies group editing keeps off-catalog explicit overrides", async () => {
   let refuse = true;
   const app = await openPolicies(policyGateway({
@@ -2700,6 +2767,8 @@ test("Policies Full tier requires confirmation and members cannot change presets
   await member.waitFor("Only administrators can change policies.");
   await member.waitFor("Chat · Current");
   expect(member.shows("label:Save tool permissions")).toBe(false);
+  expect(member.shows("label:Desktop IPC")).toBe(false);
+  expect(member.shows("label:Paired Web")).toBe(false);
   expect(member.shows("label:Tier Full access")).toBe(false);
   expect(rpcCalls(member, "agents.tools_schema")).toBe(0);
   expect(rpcCalls(member, policyUpdate)).toBe(0);

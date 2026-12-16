@@ -26,12 +26,18 @@ use crate::sandbox::{
 const MAX_GIT_RECORD: usize = 64 + b" missing\r\n".len();
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) enum Input {
+    Pipe(io::Result<File>),
+    Terminal(tokio::sync::mpsc::Receiver<aleph_sandbox_provider_ipc::SandboxRequest>),
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) struct Run {
     pub root: PathBuf,
     pub identity: WorkspaceIdentity,
     pub repository: WorkspaceIdentity,
     pub workspace: io::Result<File>,
-    pub stdin: io::Result<File>,
+    pub stdin: Input,
     pub object_id_hex_len: u8,
     pub deadline: Instant,
     pub max_output_bytes: usize,
@@ -76,8 +82,21 @@ pub(super) async fn execute(
         )?;
         #[cfg(target_os = "macos")]
         let _ = config;
-        let stdin = run.stdin.map_err(workspace_error)?;
-        let child = driver.spawn_git_object_type(&run.root, &repository, stdin, control)?;
+        let (stdin, terminal) = match run.stdin {
+            Input::Pipe(pipe) => (pipe.map_err(workspace_error)?, None),
+            Input::Terminal(rx) => {
+                let (slave, terminal) =
+                    super::terminal::Terminal::new(rx).map_err(workspace_error)?;
+                (slave, Some(terminal))
+            }
+        };
+        let child = driver.spawn_git_object_type(
+            &run.root,
+            &repository,
+            stdin,
+            terminal.is_some(),
+            control,
+        )?;
         supervise(
             child,
             output,
@@ -85,6 +104,7 @@ pub(super) async fn execute(
             run.deadline,
             usize::from(run.object_id_hex_len),
             run.max_output_bytes,
+            terminal,
         )
         .await
     }
@@ -121,8 +141,13 @@ async fn supervise(
     deadline: Instant,
     oid_len: usize,
     max_output_bytes: usize,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] terminal: Option<
+        super::terminal::Terminal,
+    >,
 ) -> Result<SandboxOutput, SandboxError> {
     let start = Instant::now();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let pid = child.process.service_pid();
     let pipes = child.process.take_stdio();
     control.ready().await;
 
@@ -162,6 +187,15 @@ async fn supervise(
     let drain = async {
         // Git errors can contain repository paths or configuration text.
         // The fixed operation only emits bounded, normalized type records.
+        let stdout = async {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if let Some(terminal) = terminal {
+                return terminal
+                    .run(output, control, pid, oid_len, max_output_bytes)
+                    .await;
+            }
+            read_output(pipes.stdout, output, oid_len, max_output_bytes).await
+        };
         let stderr = async {
             if let Some(mut stderr) = pipes.stderr {
                 tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await?;
@@ -172,7 +206,7 @@ async fn supervise(
             biased;
             _ = control.cancelled() => None,
             _ = expire() => None,
-            result = async { tokio::try_join!(read_output(pipes.stdout, output, oid_len, max_output_bytes), stderr).map(|_| ()) } => {
+            result = async { tokio::try_join!(stdout, stderr).map(|_| ()) } => {
                 if result.is_err() { control.request_cancel(); }
                 Some(result)
             },
@@ -208,7 +242,7 @@ fn valid_oid(oid: &[u8], oid_len: usize) -> bool {
     oid.len() == oid_len && oid.iter().all(u8::is_ascii_hexdigit)
 }
 
-fn normalize_output(bytes: &[u8], oid_len: usize) -> io::Result<&'static [u8]> {
+pub(super) fn normalize_output(bytes: &[u8], oid_len: usize) -> io::Result<&'static [u8]> {
     let line = bytes
         .strip_suffix(b"\r\n")
         .or_else(|| bytes.strip_suffix(b"\n"))
@@ -437,7 +471,16 @@ mod tests {
         let (child, mut stderr, output, control, mut reader) =
             git_fixture(ready(Ok(ManagedExit { code: Some(17) })), deadline).await;
         let result = {
-            let run = supervise(child, &output, &control, deadline, 40, 128);
+            let run = supervise(
+                child,
+                &output,
+                &control,
+                deadline,
+                40,
+                128,
+                #[cfg(unix)]
+                None,
+            );
             tokio::pin!(run);
             tokio::select! {
                 biased;
@@ -470,7 +513,16 @@ mod tests {
         let (child, stderr, output, control, mut reader) = git_fixture(exit, deadline).await;
         drop(stderr);
         let result = {
-            let run = supervise(child, &output, &control, deadline, 40, 128);
+            let run = supervise(
+                child,
+                &output,
+                &control,
+                deadline,
+                40,
+                128,
+                #[cfg(unix)]
+                None,
+            );
             tokio::pin!(run);
             tokio::select! {
                 biased;
@@ -492,7 +544,16 @@ mod tests {
         let deadline = Instant::now() + Duration::from_millis(50);
         let (child, stderr, output, control, mut reader) =
             git_fixture(ready(Ok(ManagedExit { code: Some(0) })), deadline).await;
-        let run = supervise(child, &output, &control, deadline, 40, 128);
+        let run = supervise(
+            child,
+            &output,
+            &control,
+            deadline,
+            40,
+            128,
+            #[cfg(unix)]
+            None,
+        );
         let output_frames = read_ready_and_blob(&mut reader, output.id);
         let (result, ()) = tokio::join!(run, output_frames);
         let completion = publish_terminal(result, output, control, &mut reader).await;
@@ -510,7 +571,16 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(2);
         let (child, stderr, output, control, mut reader) =
             git_fixture(ready(Ok(ManagedExit { code: Some(0) })), deadline).await;
-        let run = supervise(child, &output, &control, deadline, 40, 128);
+        let run = supervise(
+            child,
+            &output,
+            &control,
+            deadline,
+            40,
+            128,
+            #[cfg(unix)]
+            None,
+        );
         let cancel = async {
             read_ready_and_blob(&mut reader, output.id).await;
             control.request_cancel();
@@ -532,7 +602,16 @@ mod tests {
             Err(io::Error::other("job accounting failed"))
         };
         let (child, _stderr, output, control, mut reader) = git_fixture(exit, deadline).await;
-        let run = supervise(child, &output, &control, deadline, 40, 128);
+        let run = supervise(
+            child,
+            &output,
+            &control,
+            deadline,
+            40,
+            128,
+            #[cfg(unix)]
+            None,
+        );
         let inject_error = async {
             read_ready_and_blob(&mut reader, output.id).await;
             fail_wait.send(()).unwrap();

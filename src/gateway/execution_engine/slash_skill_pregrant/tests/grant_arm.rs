@@ -4,9 +4,9 @@ use super::*;
 // Rulings 3 and 4, the arm that grants.
 // ---------------------------------------------------------------------------
 
-/// An operator's `/skill` from either user-level root pre-grants exactly its
-/// own list: the listed tools run without a card, an unlisted mutating tool
-/// still cards, and the surface stays whole — a skill never narrows.
+/// An operator's `/skill` from either user-level root pre-grants its own list.
+/// Under Ask, `file_write` runs without a card, but a Shell launch and an
+/// unlisted mutating tool still need approval. A skill never narrows the surface.
 #[tokio::test]
 async fn a_user_level_skill_pregrants_its_own_list_for_an_operator() {
     for (root, role) in [
@@ -27,7 +27,10 @@ async fn a_user_level_skill_pregrants_its_own_list_for_an_operator() {
         let case = format!("{root} / {role:?}");
         assert_eq!(t.pregrant(), names(&["bash", "file_write"]), "{case}");
         assert!(t.restriction().is_none(), "{case}: a skill narrowed");
-        assert!(t.runs("bash").await, "{case}: bash still asks");
+        assert!(
+            !t.runs_with("bash", json!({"cmd": "echo probe"})).await,
+            "{case}: a pre-grant bypassed Shell approval under Ask"
+        );
         assert!(t.runs("file_write").await, "{case}: file_write still asks");
         assert!(
             !t.runs("file_edit").await,
@@ -164,7 +167,7 @@ async fn a_plugin_skill_pregrants_only_from_a_global_plugin() {
             _ => w.project.join(".aleph/plugins").join(PLUGIN),
         }
         .join("skills");
-        write_skill(&plugin_skills, SKILL, "[bash]");
+        write_skill(&plugin_skills, SKILL, "[bash, file_write]");
         let scope_key = if case == "project" {
             ScopeKey::project(&w.project)
         } else {
@@ -187,7 +190,8 @@ async fn a_plugin_skill_pregrants_only_from_a_global_plugin() {
             .await
             .map(|m| m.source().clone());
         let t = w.turn(&engine(None), w.skill_request(None).await).await;
-        let bash_runs = t.runs("bash").await;
+        let bash_runs = t.runs_with("bash", json!({"cmd": "echo probe"})).await;
+        let file_write_runs = t.runs("file_write").await;
         publish_plugin_skill_dirs(Vec::new());
 
         assert_eq!(
@@ -195,15 +199,16 @@ async fn a_plugin_skill_pregrants_only_from_a_global_plugin() {
             Some(SkillSource::Plugin(PluginId::new(owner))),
             "{case}"
         );
+        assert!(!bash_runs, "{case}: Shell ran without approval under Ask");
         if matches!(case, "aleph" | "claude cache") {
-            assert_eq!(t.pregrant(), names(&["bash"]), "{case}");
+            assert_eq!(t.pregrant(), names(&["bash", "file_write"]), "{case}");
             assert!(
-                bash_runs,
-                "{case}: a global plugin's skill did not pre-grant"
+                file_write_runs,
+                "{case}: a global plugin's skill did not pre-grant file_write"
             );
         } else {
             assert!(t.pregrant().is_empty(), "{case}: {:?}", t.pregrant());
-            assert!(!bash_runs, "{case}: the skill pre-granted");
+            assert!(!file_write_runs, "{case}: the skill pre-granted file_write");
         }
     }
 }

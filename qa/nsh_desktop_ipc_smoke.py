@@ -2,6 +2,7 @@
 """Exercise supplied Gateway/NSH builds without touching an installed service."""
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -13,6 +14,50 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
+
+
+def desktop_network_listeners(pid):
+    """Count listening TCP sockets owned by the desktop Core at this instant."""
+    if sys.platform == 'win32':
+        from nsh_desktop_ipc_windows import tcp_listener_count
+        return tcp_listener_count(pid)
+    from standalone_desktop_ipc import tcp_listeners
+    return len(tcp_listeners(pid))
+
+
+@contextmanager
+def shell_policy_desktop(server, root, config, env, *, expected):
+    from nsh_s2_shell.desktop_ipc import desktop_rpc
+    endpoint = rf'\\.\pipe\aleph-shell-{uuid.uuid4()}' if os.name == 'nt' else root / 'gw.sock'
+    argv = [str(server), '--config', str(config), '--bundled-content-only', '--desktop-ipc',
+            str(endpoint), '--desktop-ipc-only', '--desktop-shutdown-stdin', 'start']
+    with tempfile.TemporaryFile() as errors, subprocess.Popen(
+            argv, cwd=root, env=env, stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL, stderr=errors) as child:
+        try:
+            deadline = time.monotonic() + 75
+            while child.poll() is None and time.monotonic() < deadline:
+                if os.name == 'nt' or endpoint.exists():
+                    break
+                time.sleep(.05)
+            try:
+                require(child.poll() is None, 'desktop_startup_failed')
+                with desktop_rpc(endpoint, name='shell-policy-qa', child=child, expected=expected) as call:
+                    yield call, child
+            except (OSError, RuntimeError) as error:
+                if child.poll() is not None:
+                    errors.seek(0)
+                    if b'Desktop IPC is unavailable on this platform' in errors.read(4096):
+                        raise RuntimeError('desktop_ipc_unavailable') from error
+                raise
+            child.stdin.write(b'\n')
+            child.stdin.flush()
+            require(child.wait(timeout=15) == 0, 'desktop_shutdown_failed')
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=10)
 
 
 def sha256(path):
@@ -35,7 +80,11 @@ def fixture_port():
 
 
 def check_pipe_child(kernel, handle, child, expected, *, server):
-    """Compare a native pipe peer with the Windows child retained by this fixture."""
+    check_pipe_pid(kernel, handle, child, server=server)
+    check_windows_image(kernel, child, expected)
+
+
+def check_pipe_pid(kernel, handle, child, *, server):
     import ctypes
     from ctypes import wintypes
     require(child.poll() is None, 'IPC child has exited')
@@ -45,6 +94,12 @@ def check_pipe_child(kernel, handle, child, expected, *, server):
     pid = wintypes.ULONG()
     require(identify(handle, ctypes.byref(pid)), 'missing pipe peer PID')
     require(pid.value == child.pid, 'unexpected peer PID')
+    require(child.poll() is None, 'peer exited during measurement')
+
+
+def check_windows_image(kernel, child, expected):
+    import ctypes
+    from ctypes import wintypes
     query = kernel.QueryFullProcessImageNameW
     query.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
     query.restype = wintypes.BOOL
@@ -242,6 +297,9 @@ enabled = false
             require(reply['status'] == 'healthy' and reply['timestamp'], 'invalid health response')
             print('PASS built NSH host received real Gateway health via private UDS', flush=True)
             require(child.poll() is None, 'status must not stop the Gateway')
+            if ipc_only:
+                require(desktop_network_listeners(child.pid) == 0, 'desktop Core unexpectedly listening on TCP')
+                require(child.poll() is None, 'desktop Core exited during listener inspection')
             if rdp_session is not None:
                 rdp_panel(host, root, env, endpoint, log, rdp_session)
             child.send_signal(signal.SIGTERM)

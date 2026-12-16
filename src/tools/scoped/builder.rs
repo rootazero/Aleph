@@ -39,6 +39,14 @@ impl ScopedToolService {
         self
     }
 
+    pub(crate) fn with_panel_submission(
+        mut self,
+        guard: Option<Arc<crate::gateway::execution_engine::shell_authority::PanelShellSubmission>>,
+    ) -> Self {
+        self.panel_submission = guard;
+        self
+    }
+
     pub(crate) fn with_paired_shell(
         mut self,
         route: Option<crate::gateway::execution_engine::shell_authority::PairedShellRoute>,
@@ -70,6 +78,7 @@ impl ScopedToolService {
             desktop_invocation: None,
             remote_clarification: None,
             shell_ingress: None,
+            panel_submission: None,
             paired_shell: None,
             result_store: None,
             result_transport: Default::default(),
