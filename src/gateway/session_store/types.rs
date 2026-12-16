@@ -382,7 +382,9 @@ impl SessionMetadata {
         } else if let Ok(val) = serde_json::from_str::<Value>(s) {
             let topic = val.get("topic").and_then(|v| v.as_str()).map(String::from);
             let status = val.get("status").and_then(|v| v.as_str()).map(String::from);
-            (topic, status, None)
+            let legacy =
+                crate::gateway::session_manager::SessionIdentityMeta::from_legacy_object(&val);
+            (topic, status, legacy)
         } else {
             (None, None, None)
         }
@@ -660,6 +662,9 @@ impl SessionPatch {
                 ]
                 .iter()
                 .any(|key| metadata.contains_key(*key))
+                    || metadata
+                        .keys()
+                        .any(|key| key.trim_end_matches('_') == "__aleph_legacy_metadata")
             })
     }
 

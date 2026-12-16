@@ -16,6 +16,17 @@ fn shell_auth_macos_requires_a_fixed_root_and_exact_role_path() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn shell_auth_identity_rejects_uninstalled_windows_roles() {
+    for role in [PeerRole::Core, PeerRole::Host, PeerRole::Provider] {
+        assert!(matches!(
+            VerifiedRelease::from_windows_installation(role),
+            Err(IdentityError::InstallUntrusted)
+        ));
+    }
+}
+
 #[test]
 fn shell_auth_identity_pins_the_packaged_version() {
     let app: App = serde_json::from_slice(APP_CONFIG).unwrap();

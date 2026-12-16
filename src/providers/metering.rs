@@ -439,6 +439,13 @@ impl AiProvider for MeteringProvider {
         self.inner.behavior_hint()
     }
 
+    fn thinking_target(
+        &self,
+        model: Option<&str>,
+    ) -> Option<crate::providers::model_catalog::ThinkingTarget> {
+        self.inner.thinking_target(model)
+    }
+
     fn serving_model_hint(&self) -> Option<Cow<'_, str>> {
         self.inner.serving_model_hint()
     }

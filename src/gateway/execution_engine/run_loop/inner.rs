@@ -1451,6 +1451,11 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         }
 
         // A provider retry belongs to the original turn and its reply scope.
+        let panel_submission = super::super::shell_authority::PanelShellSubmission::capture(
+            request,
+            &agent,
+            turn_permissions.shell_policy.clone(),
+        );
         let shell_ingress = super::super::shell_authority::ShellIngress::capture(
             turn_permissions.shell_policy.clone(),
             &agent,
@@ -1596,7 +1601,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             .with_user_grant(super::super::LiveUserTurn::grant(request))
             .with_session_mode(session_mode)
             .with_remote_clarification(chat_cancellation);
-            let tool_service = tool_service.with_shell_ingress(shell_ingress.clone());
+            let tool_service = tool_service
+                .with_shell_ingress(shell_ingress.clone())
+                .with_panel_submission(panel_submission.clone());
             let tool_service = tool_service.with_paired_shell(
                 super::super::shell_authority::PairedShellRoute::for_turn(request, agent.clone()),
             );

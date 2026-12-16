@@ -326,6 +326,10 @@ impl Sandbox for WorkspaceSandbox {
         .await
     }
 
+    fn terminal_adapters(&self) -> Vec<aleph_sandbox_provider_ipc::capabilities::TerminalAdapter> {
+        self.os_driver.terminal_adapters()
+    }
+
     fn can_run_git(&self, root: &std::path::Path) -> bool {
         self.os_driver.can_run_git(root)
     }

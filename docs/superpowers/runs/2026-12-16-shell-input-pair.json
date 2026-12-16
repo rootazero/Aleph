@@ -1,0 +1,833 @@
+{
+  "status": "complete",
+  "order": [
+    [
+      "candidate",
+      0
+    ],
+    [
+      "base",
+      0
+    ],
+    [
+      "base",
+      1
+    ],
+    [
+      "candidate",
+      1
+    ],
+    [
+      "candidate",
+      2
+    ],
+    [
+      "base",
+      2
+    ],
+    [
+      "base",
+      3
+    ],
+    [
+      "candidate",
+      3
+    ],
+    [
+      "candidate",
+      4
+    ],
+    [
+      "base",
+      4
+    ],
+    [
+      "base",
+      5
+    ],
+    [
+      "candidate",
+      5
+    ],
+    [
+      "candidate",
+      6
+    ],
+    [
+      "base",
+      6
+    ],
+    [
+      "base",
+      7
+    ],
+    [
+      "candidate",
+      7
+    ],
+    [
+      "candidate",
+      8
+    ],
+    [
+      "base",
+      8
+    ],
+    [
+      "base",
+      9
+    ],
+    [
+      "candidate",
+      9
+    ],
+    [
+      "candidate",
+      10
+    ],
+    [
+      "base",
+      10
+    ],
+    [
+      "base",
+      11
+    ],
+    [
+      "candidate",
+      11
+    ],
+    [
+      "candidate",
+      12
+    ],
+    [
+      "base",
+      12
+    ],
+    [
+      "base",
+      13
+    ],
+    [
+      "candidate",
+      13
+    ],
+    [
+      "candidate",
+      14
+    ],
+    [
+      "base",
+      14
+    ],
+    [
+      "base",
+      15
+    ],
+    [
+      "candidate",
+      15
+    ],
+    [
+      "candidate",
+      16
+    ],
+    [
+      "base",
+      16
+    ],
+    [
+      "base",
+      17
+    ],
+    [
+      "candidate",
+      17
+    ],
+    [
+      "candidate",
+      18
+    ],
+    [
+      "base",
+      18
+    ],
+    [
+      "base",
+      19
+    ],
+    [
+      "candidate",
+      19
+    ],
+    [
+      "candidate",
+      20
+    ],
+    [
+      "base",
+      20
+    ],
+    [
+      "base",
+      21
+    ],
+    [
+      "candidate",
+      21
+    ],
+    [
+      "candidate",
+      22
+    ],
+    [
+      "base",
+      22
+    ],
+    [
+      "base",
+      23
+    ],
+    [
+      "candidate",
+      23
+    ],
+    [
+      "candidate",
+      24
+    ],
+    [
+      "base",
+      24
+    ],
+    [
+      "base",
+      25
+    ],
+    [
+      "candidate",
+      25
+    ],
+    [
+      "candidate",
+      26
+    ],
+    [
+      "base",
+      26
+    ],
+    [
+      "base",
+      27
+    ],
+    [
+      "candidate",
+      27
+    ],
+    [
+      "candidate",
+      28
+    ],
+    [
+      "base",
+      28
+    ],
+    [
+      "base",
+      29
+    ],
+    [
+      "candidate",
+      29
+    ],
+    [
+      "candidate",
+      30
+    ],
+    [
+      "base",
+      30
+    ],
+    [
+      "base",
+      31
+    ],
+    [
+      "candidate",
+      31
+    ],
+    [
+      "candidate",
+      32
+    ],
+    [
+      "base",
+      32
+    ],
+    [
+      "base",
+      33
+    ],
+    [
+      "candidate",
+      33
+    ],
+    [
+      "candidate",
+      34
+    ],
+    [
+      "base",
+      34
+    ]
+  ],
+  "streaming": false,
+  "host": "Linux-6.12.121+deb13-amd64-x86_64-with-glibc2.41",
+  "candidate_read_ms": null,
+  "count": 30,
+  "warmups": 5,
+  "runner_sha256": "4282b815c51c94a93d640ee024ea8ba24b40e7219d2e6947e769541c5937e334",
+  "measure_input": true,
+  "failure_count": 0,
+  "timing": {
+    "completion_ms": "launch tool sent to receipt of validated terminal output from wait",
+    "first_output_ms": "launch tool sent to receipt of validated terminal output from wait",
+    "cancel_to_cleanup_ms": "kill tool sent to wait receipt confirming killed for the same job",
+    "input_ms": "fixed Git input through validated reply including any one-shot approval RPC"
+  },
+  "base": {
+    "samples": [
+      {
+        "trial": 0,
+        "warmup": true,
+        "object_type": "commit",
+        "input_ms": 186.531225
+      },
+      {
+        "trial": 1,
+        "warmup": true,
+        "object_type": "tree",
+        "input_ms": 173.167781
+      },
+      {
+        "trial": 2,
+        "warmup": true,
+        "object_type": "blob",
+        "input_ms": 198.947597
+      },
+      {
+        "trial": 3,
+        "warmup": true,
+        "object_type": "tag",
+        "input_ms": 172.425323
+      },
+      {
+        "trial": 4,
+        "warmup": true,
+        "object_type": "missing",
+        "input_ms": 178.526072
+      },
+      {
+        "trial": 5,
+        "warmup": false,
+        "object_type": "commit",
+        "input_ms": 174.267219
+      },
+      {
+        "trial": 6,
+        "warmup": false,
+        "object_type": "tree",
+        "input_ms": 181.425377
+      },
+      {
+        "trial": 7,
+        "warmup": false,
+        "object_type": "blob",
+        "input_ms": 180.072367
+      },
+      {
+        "trial": 8,
+        "warmup": false,
+        "object_type": "tag",
+        "input_ms": 182.16569
+      },
+      {
+        "trial": 9,
+        "warmup": false,
+        "object_type": "missing",
+        "input_ms": 180.428075
+      },
+      {
+        "trial": 10,
+        "warmup": false,
+        "object_type": "commit",
+        "input_ms": 192.179915
+      },
+      {
+        "trial": 11,
+        "warmup": false,
+        "object_type": "tree",
+        "input_ms": 178.575584
+      },
+      {
+        "trial": 12,
+        "warmup": false,
+        "object_type": "blob",
+        "input_ms": 180.273341
+      },
+      {
+        "trial": 13,
+        "warmup": false,
+        "object_type": "tag",
+        "input_ms": 177.934812
+      },
+      {
+        "trial": 14,
+        "warmup": false,
+        "object_type": "missing",
+        "input_ms": 182.678641
+      },
+      {
+        "trial": 15,
+        "warmup": false,
+        "object_type": "commit",
+        "input_ms": 179.35374
+      },
+      {
+        "trial": 16,
+        "warmup": false,
+        "object_type": "tree",
+        "input_ms": 182.936213
+      },
+      {
+        "trial": 17,
+        "warmup": false,
+        "object_type": "blob",
+        "input_ms": 196.543069
+      },
+      {
+        "trial": 18,
+        "warmup": false,
+        "object_type": "tag",
+        "input_ms": 183.07907
+      },
+      {
+        "trial": 19,
+        "warmup": false,
+        "object_type": "missing",
+        "input_ms": 184.80477
+      },
+      {
+        "trial": 20,
+        "warmup": false,
+        "object_type": "commit",
+        "input_ms": 183.460593
+      },
+      {
+        "trial": 21,
+        "warmup": false,
+        "object_type": "tree",
+        "input_ms": 186.797234
+      },
+      {
+        "trial": 22,
+        "warmup": false,
+        "object_type": "blob",
+        "input_ms": 185.286044
+      },
+      {
+        "trial": 23,
+        "warmup": false,
+        "object_type": "tag",
+        "input_ms": 189.803267
+      },
+      {
+        "trial": 24,
+        "warmup": false,
+        "object_type": "missing",
+        "input_ms": 210.683613
+      },
+      {
+        "trial": 25,
+        "warmup": false,
+        "object_type": "commit",
+        "input_ms": 189.359249
+      },
+      {
+        "trial": 26,
+        "warmup": false,
+        "object_type": "tree",
+        "input_ms": 188.794298
+      },
+      {
+        "trial": 27,
+        "warmup": false,
+        "object_type": "blob",
+        "input_ms": 184.837802
+      },
+      {
+        "trial": 28,
+        "warmup": false,
+        "object_type": "tag",
+        "input_ms": 190.005945
+      },
+      {
+        "trial": 29,
+        "warmup": false,
+        "object_type": "missing",
+        "input_ms": 185.612653
+      },
+      {
+        "trial": 30,
+        "warmup": false,
+        "object_type": "commit",
+        "input_ms": 188.171447
+      },
+      {
+        "trial": 31,
+        "warmup": false,
+        "object_type": "tree",
+        "input_ms": 197.819253
+      },
+      {
+        "trial": 32,
+        "warmup": false,
+        "object_type": "blob",
+        "input_ms": 190.220242
+      },
+      {
+        "trial": 33,
+        "warmup": false,
+        "object_type": "tag",
+        "input_ms": 194.729421
+      },
+      {
+        "trial": 34,
+        "warmup": false,
+        "object_type": "missing",
+        "input_ms": 203.832266
+      }
+    ],
+    "server_sha256": "72a96dfcb165341b327f09da5666baa8e0136348dda36a17d8dd369d41d2e4bc",
+    "provider_sha256": "85396b37fca18e9c5be793b02e349bb86154c28c8e2ba993e3d28d8d78e3c9f9",
+    "provider_manifest_sha256": "02a0d98855076eeebba7222bdd604a988a5d455fd594311deb77a3ad4e64e3b2",
+    "gateway_peak_rss_bytes": null,
+    "memory_error": "input_gateway_pid_unavailable",
+    "input_approvals": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ],
+    "input_ms": {
+      "count": 30,
+      "p50": 184.837802,
+      "p95": 203.832266
+    }
+  },
+  "candidate": {
+    "samples": [
+      {
+        "trial": 0,
+        "warmup": true,
+        "object_type": "commit",
+        "input_ms": 217.061194
+      },
+      {
+        "trial": 1,
+        "warmup": true,
+        "object_type": "tree",
+        "input_ms": 226.109986
+      },
+      {
+        "trial": 2,
+        "warmup": true,
+        "object_type": "blob",
+        "input_ms": 228.001276
+      },
+      {
+        "trial": 3,
+        "warmup": true,
+        "object_type": "tag",
+        "input_ms": 224.089028
+      },
+      {
+        "trial": 4,
+        "warmup": true,
+        "object_type": "missing",
+        "input_ms": 215.82853
+      },
+      {
+        "trial": 5,
+        "warmup": false,
+        "object_type": "commit",
+        "input_ms": 211.164759
+      },
+      {
+        "trial": 6,
+        "warmup": false,
+        "object_type": "tree",
+        "input_ms": 217.752483
+      },
+      {
+        "trial": 7,
+        "warmup": false,
+        "object_type": "blob",
+        "input_ms": 222.271374
+      },
+      {
+        "trial": 8,
+        "warmup": false,
+        "object_type": "tag",
+        "input_ms": 217.311493
+      },
+      {
+        "trial": 9,
+        "warmup": false,
+        "object_type": "missing",
+        "input_ms": 216.837835
+      },
+      {
+        "trial": 10,
+        "warmup": false,
+        "object_type": "commit",
+        "input_ms": 216.735588
+      },
+      {
+        "trial": 11,
+        "warmup": false,
+        "object_type": "tree",
+        "input_ms": 205.723141
+      },
+      {
+        "trial": 12,
+        "warmup": false,
+        "object_type": "blob",
+        "input_ms": 224.38953
+      },
+      {
+        "trial": 13,
+        "warmup": false,
+        "object_type": "tag",
+        "input_ms": 251.531315
+      },
+      {
+        "trial": 14,
+        "warmup": false,
+        "object_type": "missing",
+        "input_ms": 227.092035
+      },
+      {
+        "trial": 15,
+        "warmup": false,
+        "object_type": "commit",
+        "input_ms": 202.556832
+      },
+      {
+        "trial": 16,
+        "warmup": false,
+        "object_type": "tree",
+        "input_ms": 209.687027
+      },
+      {
+        "trial": 17,
+        "warmup": false,
+        "object_type": "blob",
+        "input_ms": 196.429972
+      },
+      {
+        "trial": 18,
+        "warmup": false,
+        "object_type": "tag",
+        "input_ms": 232.341483
+      },
+      {
+        "trial": 19,
+        "warmup": false,
+        "object_type": "missing",
+        "input_ms": 204.747132
+      },
+      {
+        "trial": 20,
+        "warmup": false,
+        "object_type": "commit",
+        "input_ms": 247.783308
+      },
+      {
+        "trial": 21,
+        "warmup": false,
+        "object_type": "tree",
+        "input_ms": 207.854185
+      },
+      {
+        "trial": 22,
+        "warmup": false,
+        "object_type": "blob",
+        "input_ms": 202.788779
+      },
+      {
+        "trial": 23,
+        "warmup": false,
+        "object_type": "tag",
+        "input_ms": 241.412948
+      },
+      {
+        "trial": 24,
+        "warmup": false,
+        "object_type": "missing",
+        "input_ms": 245.63995
+      },
+      {
+        "trial": 25,
+        "warmup": false,
+        "object_type": "commit",
+        "input_ms": 208.888932
+      },
+      {
+        "trial": 26,
+        "warmup": false,
+        "object_type": "tree",
+        "input_ms": 208.495872
+      },
+      {
+        "trial": 27,
+        "warmup": false,
+        "object_type": "blob",
+        "input_ms": 203.631068
+      },
+      {
+        "trial": 28,
+        "warmup": false,
+        "object_type": "tag",
+        "input_ms": 216.81914
+      },
+      {
+        "trial": 29,
+        "warmup": false,
+        "object_type": "missing",
+        "input_ms": 200.447235
+      },
+      {
+        "trial": 30,
+        "warmup": false,
+        "object_type": "commit",
+        "input_ms": 211.95207
+      },
+      {
+        "trial": 31,
+        "warmup": false,
+        "object_type": "tree",
+        "input_ms": 204.138167
+      },
+      {
+        "trial": 32,
+        "warmup": false,
+        "object_type": "blob",
+        "input_ms": 256.366071
+      },
+      {
+        "trial": 33,
+        "warmup": false,
+        "object_type": "tag",
+        "input_ms": 237.589414
+      },
+      {
+        "trial": 34,
+        "warmup": false,
+        "object_type": "missing",
+        "input_ms": 249.158345
+      }
+    ],
+    "server_sha256": "dbcf50067d543d9a927128486c53d30c8b5a4a4d18cab481061e8b4556e6c33d",
+    "provider_sha256": "b1f5c708f2d4c5445608342bfd7a99182e40da05b30673e96103881851f02edd",
+    "provider_manifest_sha256": "6b911299ae536a89f0bd3f5a5118365138aeb4ae2fe8756f25185db3a92820d1",
+    "gateway_peak_rss_bytes": null,
+    "memory_error": "input_gateway_pid_unavailable",
+    "input_approvals": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ],
+    "input_ms": {
+      "count": 30,
+      "p50": 216.735588,
+      "p95": 251.531315
+    }
+  },
+  "pairs": {
+    "short": null,
+    "staged": null,
+    "cancel": null,
+    "git_input": {
+      "input_ms": {
+        "p50_base_over_candidate": 0.8528262649694613,
+        "p95_base_over_candidate": 0.8103653654416747
+      }
+    },
+    "interactive_terminal": null
+  }
+}

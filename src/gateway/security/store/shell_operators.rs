@@ -331,6 +331,15 @@ impl SecurityStore {
         Ok((device, operator))
     }
 
+    pub(crate) fn check_shell_binding(&self, original: &Binding) -> Result<(), BindingError> {
+        let conn = self.conn.lock().map_err(|_| BindingError::Stale)?;
+        require_enrollment_users(&conn, &original.operator_id, &original.key.requester)?;
+        if active_binding(&conn, &original.key)? != *original {
+            return Err(BindingError::Stale);
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_enrollment_device(
         &self,
         device: &EnrollmentDevice,

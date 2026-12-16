@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use std::path::PathBuf;
 use tracing::{debug, info, warn};
 
+use super::thinking::{self, ThinkingChange, ThinkingSnapshot};
 use crate::gateway::event_bus::GatewayEventBus;
 use crate::gateway::router::SessionKey;
 use crate::gateway::session_manager::{SessionIdentityMeta, SessionState};
@@ -185,6 +186,7 @@ impl Default for FileSessionStoreConfig {
 }
 
 pub struct FileSessionStore {
+    thinking: thinking::Cache,
     config: FileSessionStoreConfig,
     event_bus: crate::sync_primitives::RwLock<Option<Arc<GatewayEventBus>>>,
     /// Optional raw-memory writer for the session-end emit (Spec 1 G3-A).
@@ -219,6 +221,7 @@ impl FileSessionStore {
         })?;
         info!("FileSessionStore initialized: {:?}", config.base_dir);
         Ok(Self {
+            thinking: thinking::load_file(&config.base_dir)?,
             config,
             event_bus: crate::sync_primitives::RwLock::new(None),
             raw_memory_writer: None,
@@ -704,6 +707,35 @@ fn new_session_meta(
 
 #[async_trait]
 impl SessionStore for FileSessionStore {
+    fn thinking_default(&self, subject: &str) -> Option<crate::agents::thinking::ThinkLevel> {
+        self.thinking.level(subject)
+    }
+    async fn thinking_snapshot(
+        &self,
+        subject: &str,
+        key: &SessionKey,
+        model: &str,
+    ) -> Result<ThinkingSnapshot, SessionStoreError> {
+        let guard = self.lock_metadata(&key.to_key_string()).await?;
+        let meta = guard
+            .existing()
+            .ok_or_else(|| SessionStoreError::NotFound(key.to_key_string()))?;
+        Ok(self.thinking.snapshot(meta, subject, model))
+    }
+    async fn save_thinking(
+        &self,
+        change: ThinkingChange,
+    ) -> Result<ThinkingSnapshot, SessionStoreError> {
+        #[cfg(test)]
+        thinking::before_save().await;
+        let guard = self.lock_metadata(&change.session.to_key_string()).await?;
+        let cache = self.thinking.clone();
+        let base = self.config.base_dir.clone();
+        tokio::task::spawn_blocking(move || thinking::save_file(&base, &cache, guard, change))
+            .await
+            .map_err(thinking::db)?
+    }
+
     async fn capture_channel_shell_session(
         &self,
         key: &SessionKey,
@@ -853,6 +885,7 @@ impl SessionStore for FileSessionStore {
                     SessionStoreError::DatabaseError(format!("Failed to unbind scratchpad: {e}"))
                 })?;
         let mut permit = self.metadata_locks.acquire_for_removal(&key_str).await;
+        thinking::before_revision_change(&self.config.base_dir, &self.thinking, &key_str)?;
         self.transcript_indexes.invalidate(&key_str);
         let dir = self.session_dir(&key_str);
         if !dir.try_exists().map_err(|e| {
@@ -1652,6 +1685,7 @@ impl SessionStore for FileSessionStore {
                 && meta.created_at < expiry_threshold
             {
                 let _permit = self.metadata_locks.acquire_for_removal(&meta.key).await;
+                thinking::before_revision_change(&self.config.base_dir, &self.thinking, &meta.key)?;
                 self.transcript_indexes.invalidate(&meta.key);
                 let dir = self.session_dir(&meta.key);
                 if tokio::fs::remove_dir_all(&dir).await.is_ok() {
@@ -1694,6 +1728,7 @@ impl SessionStore for FileSessionStore {
             // in `cron_job_runs` is reaped on the same horizon, keeping audit
             // state and transcripts consistent.
             let _permit = self.metadata_locks.acquire_for_removal(&meta.key).await;
+            thinking::before_revision_change(&self.config.base_dir, &self.thinking, &meta.key)?;
             self.transcript_indexes.invalidate(&meta.key);
             let dir = self.session_dir(&meta.key);
             if tokio::fs::remove_dir_all(&dir).await.is_ok() {
@@ -1723,6 +1758,13 @@ impl SessionStore for FileSessionStore {
         }
 
         let mut guard = self.lock_metadata(&key_str).await?;
+        if patch.metadata.as_ref().is_some_and(|m| {
+            m.get(crate::agents::thinking::THINK_LEVEL_SESSION_KEY)
+                .is_some()
+                || m.get(thinking::REVISION).is_some()
+        }) {
+            thinking::before_revision_change(&self.config.base_dir, &self.thinking, &key_str)?;
+        }
         match guard.existing_mut() {
             Some(meta) => {
                 if let Some(label) = &patch.label {
@@ -1752,6 +1794,7 @@ impl SessionStore for FileSessionStore {
                             for (k, v) in extra {
                                 identity.custom.insert(k.clone(), v.clone());
                             }
+                            thinking::record_patch(identity, extra);
                         }
                     });
                 }

@@ -444,9 +444,16 @@ export function Shell() {
   }
 
   const access: ShellAccess = {
+    quitClient: async () => {
+      if ([...chatComposers.values()].some(c => !c.transferred && (c.text.trim() || c.files.length)) || layoutDrafts.size) {
+        throw new Error(chinese() ? "请先保存或清空草稿。" : "Save or clear drafts before disconnecting.");
+      }
+      await disconnect(true);
+    },
     runAppearanceCommand: (input) => appearance.run(input),
     rpc,
     generation: () => generation(),
+    hasBoundChatCommands: () => !!prefs()?.stored.includes('"aleph:chat/rpc:'),
     chatForeground: () => lifecycle() === "active" && webForeground() && !settingsOpen() && !phoneOverlay(),
     connection: () => connection(),
     navigate(key, intent, fromWebRoute) {
@@ -596,7 +603,9 @@ export function Shell() {
             const previous = chatComposers.get(target);
             const sourceText = current.text;
             const targetText = previous?.text ?? "";
-            const text = !sourceText.trim() ? targetText : !targetText.trim() || sourceText === targetText
+            const useSource = !!sourceText.trim();
+            const selectedCommand = useSource ? current.selectedCommand : previous?.selectedCommand;
+            const text = !useSource ? targetText : !targetText.trim() || sourceText === targetText
               ? sourceText : `${sourceText}\n${targetText}`;
             const files = [...current.files, ...(previous?.files ?? []).filter((file) =>
               !current.files.some((item) => (item as { id: number }).id === (file as { id: number }).id))];
@@ -611,7 +620,7 @@ export function Shell() {
               composerSettlements.get(target)?.update((value) => value + 1);
             };
             batch(() => {
-              chatComposers.set(target, { text, files, revision: (previous?.revision ?? 0) + 1 });
+              chatComposers.set(target, { text, selectedCommand, files, revision: (previous?.revision ?? 0) + 1 });
               chatComposers.set(key, { text: "", files: [], transferred: true, transferFiles });
               composerSettlements.get(key)?.update((value) => value + 1);
               composerSettlements.get(target)?.update((value) => value + 1);
@@ -875,7 +884,7 @@ export function Shell() {
   const reconnect = () => {
     if (host.available()) void host.call("aleph.connect", null);
   };
-  const disconnect = async () => {
+  const disconnect = async (propagate = false) => {
     const current = generation();
     try {
       const answer = await host.call("aleph.disconnect", null) as { error?: { message?: string } } | null;
@@ -885,6 +894,7 @@ export function Shell() {
         const message = chinese() ? "无法断开 Gateway 连接" : "Could not disconnect from Gateway";
         notice.set(error instanceof Error && error.message ? `${message} · ${error.message}` : message);
       }
+      if (propagate === true) throw error;
     }
   };
   const commands = computed<CommandSpec[]>(() => [

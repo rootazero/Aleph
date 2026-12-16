@@ -722,6 +722,7 @@ pub(crate) fn collect_project_skills_dirs(
                 dirs.push(skills);
             }
         }
+
     }
     dirs
 }
@@ -2345,6 +2346,24 @@ mod tests {
         std::fs::create_dir_all(&sibling).unwrap();
         std::os::unix::fs::symlink(sibling, child.join(".aleph/skills")).unwrap();
         assert!(collect_project_skills_dirs(&child, Some(root)).is_empty());
+    }
+
+    #[test]
+    fn project_skills_dirs_stop_at_canonical_git_root() {
+        let temp = TempDir::new().unwrap();
+        let project = temp.path().join("project");
+        let child = project.join("child");
+        let skills = project.join(".aleph/skills");
+        std::fs::create_dir_all(temp.path().join(".agents/skills")).unwrap();
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        std::fs::create_dir_all(&skills).unwrap();
+        std::fs::create_dir_all(&child).unwrap();
+
+        let root = find_git_root(&child).unwrap();
+        assert_eq!(
+            collect_project_skills_dirs(&child, Some(&root)),
+            vec![skills.canonicalize().unwrap()]
+        );
     }
 
     /// The user's canonical dedup scenario at project level: `.agents/skills`

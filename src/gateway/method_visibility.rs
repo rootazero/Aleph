@@ -571,6 +571,8 @@ pub const SCOPED_METHODS: &[(&str, Treatment)] = &[
     ("chat.rewind", Treatment::KeyChecked),
     ("sessions.new", Treatment::KeyChecked),
     ("sessions.patch", Treatment::KeyChecked),
+    ("thinking.get", Treatment::KeyChecked),
+    ("thinking.set", Treatment::KeyChecked),
     ("sessions.directory", Treatment::KeyChecked),
     ("sessions.set_project_root", Treatment::KeyChecked),
     // Cross-user WRITE: the topic is the title the victim's own sidebar

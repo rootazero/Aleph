@@ -11,7 +11,10 @@ use tracing::{debug, info};
 
 use crate::capability::browser_source::BrowserCapabilitySource;
 use crate::capability::tool_adapters::TerminalCapabilitySource;
-use crate::config::patcher::{ChannelPatchTarget, ConfigPatcher, PatchRequest};
+use crate::config::patcher::{
+    parse_panel_ingress, ChannelPatchTarget, ConfigPatcher, PatchRequest,
+};
+use crate::config::types::policies::{PanelIngress, PanelIngressPolicies, ToolPermissionsConfig};
 use crate::config::{generate_config_schema_json, Config, ConfigUiHints};
 use crate::gateway::event_bus::{ConfigChangedEvent, GatewayEvent, GatewayEventBus};
 use crate::gateway::handlers::parse_params;
@@ -278,6 +281,9 @@ async fn reload_with_sources_inner(
                         failed.push(("providers".into(), error.to_string()));
                     }
                 }
+                new_app_config
+                    .policies
+                    .inherit_shell_epochs(&config_guard.policies);
                 discovery_authority::replace_config(&mut config_guard, new_app_config);
                 // All sources must see committed revocations before readers or
                 // the RPC response can observe this configuration. Try every
@@ -1167,9 +1173,37 @@ pub fn broadcast_config_changed(
 // Tool Permissions Handlers
 // ============================================================================
 
-/// Serialize the whole execution-permission surface: the tier dial, its
-/// selectable presets, the other session dials a composer offers beside it, and
-/// the advanced per-tool overrides layered on top.
+/// This settings RPC has no session. Only include an unambiguous, accessible
+/// default agent from the same configuration snapshot as the ingress rules.
+fn panel_ingress_value(cfg: &Config) -> Value {
+    let mut defaults = cfg.agents.list.iter().filter(|agent| agent.default);
+    let agent = defaults.next().filter(|agent| {
+        defaults.next().is_none()
+            && crate::gateway::caller_identity::caller_may_act_as_agent(
+                agent.allowed_users.as_deref(),
+            )
+    });
+    let global = &cfg.policies.tool_permissions;
+    let base = match agent.and_then(|agent| agent.tool_permissions.as_ref()) {
+        Some(policy) => ToolPermissionsConfig::merge(global, policy),
+        None => global.clone(),
+    };
+    let ingress = &cfg.policies.panel_ingress;
+    let project = |origin| {
+        let configured = ingress.get(origin);
+        json!({
+            "configured": configured,
+            "effective": ingress.merge_into(base.clone(), origin),
+            "source": if configured.is_some() { "configured" } else { "inherited" },
+            "agent_id": agent.map(|agent| agent.id.as_str()),
+        })
+    };
+    json!({
+        "desktop_ipc": project(PanelIngress::DesktopIpc),
+        "gateway_panel": project(PanelIngress::GatewayPanel),
+    })
+}
+
 /// One shape for both `config.get_tool_permissions` and the result of
 /// `config.update_tool_permissions`, so a UI renders the same state either way.
 ///
@@ -1220,12 +1254,12 @@ fn exec_permissions_value(cfg: &Config) -> Result<Value, serde_json::Error> {
         )?,
         "default": serde_json::to_value(cfg.policies.tool_permissions.default)?,
         "overrides": serde_json::to_value(&cfg.policies.tool_permissions.overrides)?,
+        "panel_ingress": panel_ingress_value(cfg),
     }))
 }
 
-/// The same surface with the two server-global policy axes removed: the
-/// per-tool `overrides` map and its `default`. What remains is the session
-/// dials — where each one currently sits, and which ids it can take.
+/// Keep the session dials and their selectable IDs. Global tool permissions
+/// and per-ingress rules, including their effective values, stay private.
 ///
 /// This is the shape a member receives. `config.` is otherwise an admin family,
 /// and this one read is carved out of it (`method_admin::MEMBER_CARVE_OUTS`)
@@ -1307,7 +1341,14 @@ pub async fn handle_get_tool_permissions(
 
 /// Parameters for `config.update_tool_permissions`
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct UpdateToolPermissionsParams {
+    #[serde(default, rename = "idempotency_key")]
+    _idempotency_key: Option<String>,
+
+    #[serde(default)]
+    panel_ingress: serde_json::Map<String, Value>,
+
     /// Execution tier id (`ask` / `auto` / `full`) — optional partial update.
     #[serde(default)]
     pub exec_tier: Option<String>,
@@ -1325,9 +1366,25 @@ struct UpdateToolPermissionsParams {
     pub overrides: Option<std::collections::HashMap<String, crate::extension::PermissionAction>>,
 }
 
+fn apply_panel_ingress_patch(
+    current: &mut PanelIngressPolicies,
+    patch: serde_json::Map<String, Value>,
+) -> crate::error::Result<()> {
+    let patch = Value::Object(patch);
+    let parsed = parse_panel_ingress(&patch)?;
+    // A missing key preserves the entry. A present null clears it.
+    if patch.get("desktop_ipc").is_some() {
+        current.desktop_ipc = parsed.desktop_ipc;
+    }
+    if patch.get("gateway_panel").is_some() {
+        current.gateway_panel = parsed.gateway_panel;
+    }
+    Ok(())
+}
+
 /// Handle `config.update_tool_permissions` RPC request
 ///
-/// Partial update of `config.policies.exec_tier` + `config.policies.tool_permissions`.
+/// Partial update of the execution tier, mode, global and per-ingress permissions.
 /// Only provided fields are updated; omitted fields remain unchanged.
 pub async fn handle_update_tool_permissions(
     request: JsonRpcRequest,
@@ -1408,6 +1465,18 @@ pub async fn handle_update_tool_permissions(
             candidate.policies.tool_permissions.overrides = overrides;
         }
 
+        let update_ingress = !params.panel_ingress.is_empty();
+        if update_ingress {
+            if let Err(error) = apply_panel_ingress_patch(
+                &mut candidate.policies.panel_ingress,
+                params.panel_ingress,
+            )
+            .and_then(|()| candidate.validate())
+            {
+                return JsonRpcResponse::error(request.id, INVALID_PARAMS, error.to_string());
+            }
+        }
+
         // Persist first: a failed write must not reach the live config.
         if let Err(e) = candidate.save_incremental(&["policies"]) {
             return JsonRpcResponse::error(
@@ -1418,7 +1487,22 @@ pub async fn handle_update_tool_permissions(
         }
 
         // On disk and live now agree.
+        candidate.policies.inherit_shell_epochs(&cfg.policies);
         *cfg = candidate;
+        if update_ingress {
+            use crate::config::live_apply::{
+                apply_live_sections_without_terminal, PANEL_INGRESS_TARGET,
+            };
+            let applied = apply_live_sections_without_terminal(&cfg, &[PANEL_INGRESS_TARGET]);
+            if !applied.contains(&PANEL_INGRESS_TARGET) {
+                return JsonRpcResponse::error(
+                    request.id,
+                    INTERNAL_ERROR,
+                    "Panel permissions saved but live application could not be verified"
+                        .to_string(),
+                );
+            }
+        }
 
         info!(
             exec_tier = cfg.policies.exec_tier.id(),
@@ -2002,6 +2086,59 @@ model = "claude-opus-4-5"
         response.result.expect("permissions read always succeeds")
     }
 
+    #[tokio::test]
+    async fn shell_policy_member_projection() {
+        let member = tool_permissions_as(Some("member")).await;
+        assert!(member.get("panel_ingress").is_none());
+        let owner = tool_permissions_as(Some("operator")).await;
+        assert_eq!(owner["panel_ingress"]["desktop_ipc"]["source"], "inherited");
+    }
+
+    #[test]
+    fn shell_policy_ingress_owner_updates_preserve_siblings() {
+        let mut cfg = Config::default();
+        cfg.agents.ensure_default();
+        let agent = cfg.agents.list.iter_mut().find(|a| a.default).unwrap();
+        agent.tool_permissions = Some(serde_json::from_value(json!({"default":"ask"})).unwrap());
+        let apply = |cfg: &mut Config, patch: Value| {
+            let params = serde_json::from_value::<UpdateToolPermissionsParams>(json!({
+                "panel_ingress": patch
+            }))
+            .unwrap();
+            apply_panel_ingress_patch(&mut cfg.policies.panel_ingress, params.panel_ingress)
+        };
+        apply(&mut cfg, json!({"gateway_panel":{"default":"deny"}})).unwrap();
+        let before = cfg.policies.panel_ingress.clone();
+        apply(&mut cfg, json!({"desktop_ipc":{"default":"allow"}})).unwrap();
+        let after = &cfg.policies.panel_ingress;
+        assert_eq!(before.gateway_panel, after.gateway_panel);
+        let projection = exec_permissions_value(&cfg).unwrap();
+        let ingress = &projection["panel_ingress"];
+        assert_eq!(ingress["desktop_ipc"]["agent_id"], cfg.agents.list[0].id);
+        assert_eq!(ingress["desktop_ipc"]["configured"]["default"], "allow");
+        assert_eq!(ingress["desktop_ipc"]["effective"]["default"], "ask");
+        assert_eq!(ingress["gateway_panel"]["effective"]["default"], "deny");
+        assert!(member_visible_permissions_value(&cfg)
+            .unwrap()
+            .get("panel_ingress")
+            .is_none());
+        let saved = after.clone();
+        for invalid in [
+            json!({"desktop_ipc":null, "misspelled":{}}),
+            json!({"desktop_ipc":{"default":"unknown"}}),
+            json!({"gateway_panel":{"override":{}}}),
+        ] {
+            assert!(apply(&mut cfg, invalid).is_err());
+            assert_eq!(cfg.policies.panel_ingress, saved);
+        }
+        apply(&mut cfg, json!({"desktop_ipc":null})).unwrap();
+        assert_eq!(cfg.policies.panel_ingress, before);
+        cfg.agents.list.clear();
+        let fallback = panel_ingress_value(&cfg);
+        assert!(fallback["desktop_ipc"]["agent_id"].is_null());
+        assert_eq!(fallback["desktop_ipc"]["effective"]["default"], "allow");
+    }
+
     /// The whole point of the carve-out: the composer's pills need the id
     /// enumerations, and a member could always WRITE every one of these dials
     /// for their own session (`sessions.patch`, `chat.send`'s per-request
@@ -2040,9 +2177,7 @@ model = "claude-opus-4-5"
         assert_eq!(exec_permissions_value(&cfg).unwrap()["mode"], "work");
     }
 
-    /// The half that stays withheld. These two are the server-global policy
-    /// axes Settings → Policies edits; the carve-out is a read of the dial
-    /// positions, not a view of the whole policy.
+    /// The member carve-out only exposes session dial positions and choices.
     #[tokio::test]
     async fn a_member_does_not_receive_the_server_global_policy_axes() {
         let value = tool_permissions_as(Some("member")).await;

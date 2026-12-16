@@ -13,9 +13,7 @@ use crate::gateway::execution_engine::{ExecutionError, RunRequest};
 use crate::gateway::handlers::agent::{AgentRunManager, QueuedChatRun};
 use crate::gateway::i18n::Locale;
 use crate::gateway::router::SessionKey;
-use crate::gateway::server::connection::dispatch::{
-    current_paired_shell_origin, PairedShellOrigin,
-};
+use crate::gateway::server::connection::dispatch::{current_panel_shell_origin, PanelShellOrigin};
 use crate::gateway::{EventEmitter, ExecutionEngine, StreamEvent};
 use crate::sync_primitives::Arc;
 
@@ -32,7 +30,7 @@ pub struct PanelShellOwners {
 }
 
 struct PairedShellRun {
-    origin: PairedShellOrigin,
+    origin: PanelShellOrigin,
     owners: PanelShellOwners,
     run_id: String,
     session: SessionKey,
@@ -41,7 +39,7 @@ struct PairedShellRun {
 impl PairedShellRun {
     fn capture(request: &RunRequest, owners: PanelShellOwners) -> Option<Self> {
         Some(Self {
-            origin: current_paired_shell_origin()?,
+            origin: current_panel_shell_origin()?,
             owners,
             run_id: request.run_id.clone(),
             session: request.session_key.clone(),
@@ -55,7 +53,7 @@ tokio::task_local! {
 
 pub(crate) fn paired_shell_owners_for_run(
     request: &RunRequest,
-) -> Option<(PairedShellOrigin, PanelShellOwners)> {
+) -> Option<(PanelShellOrigin, PanelShellOwners)> {
     PAIRED_SHELL_RUN
         .try_with(|binding| {
             let binding = binding.as_ref()?;
@@ -280,6 +278,8 @@ fn spawn_registered_run<P, R, E>(
     }
 
     // The transport grant belongs only to this live submission, never the journal.
+    use crate::gateway::execution_engine::ThinkingOrigin;
+    let origin = ThinkingOrigin::capture(&request);
     let loopback = crate::gateway::caller_identity::current_caller_is_loopback();
     let message = crate::gateway::handlers::agent::AcceptedMessage::capture(&request);
     tokio::spawn(async move {
@@ -345,7 +345,10 @@ fn spawn_registered_run<P, R, E>(
             }
         };
         let outcome = message
-            .scope(PAIRED_SHELL_RUN.scope(paired_run, delivery))
+            .scope(ThinkingOrigin::scope(
+                origin,
+                PAIRED_SHELL_RUN.scope(paired_run, delivery),
+            ))
             .await;
 
         // Executed attempts settle at their own outcome boundary. Only a

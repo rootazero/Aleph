@@ -32,10 +32,23 @@ fn test_build_endpoint_custom_base_url() {
 }
 
 #[test]
-fn test_map_think_level_budget_mode() {
+fn thinking_wire_matrix_gemini_budget_mode() {
     let result = GeminiProtocol::map_think_level(&ThinkLevel::Medium, "gemini-2.5-flash");
     let config = result.unwrap();
-    assert_eq!(config.thinking_budget, Some(2000));
+    assert_eq!(config.thinking_budget, Some(8192));
+    for (level, budget) in [
+        (ThinkLevel::Off, 0),
+        (ThinkLevel::Minimal, 1024),
+        (ThinkLevel::Low, 2048),
+        (ThinkLevel::Medium, 8192),
+        (ThinkLevel::High, 16384),
+        (ThinkLevel::XHigh, 16384),
+        (ThinkLevel::Max, 16384),
+    ] {
+        let wire = GeminiProtocol::map_think_level(&level, "gemini-2.5-flash").unwrap();
+        assert_eq!(wire.thinking_budget, Some(budget));
+        assert!(wire.thinking_level.is_none());
+    }
     assert!(config.thinking_level.is_none());
     assert_eq!(config.include_thoughts, Some(true));
 }
@@ -63,8 +76,8 @@ fn test_map_think_level_off() {
     // its cheapest level rather than inventing an API constant.
     let off_3 = GeminiProtocol::map_think_level(&ThinkLevel::Off, "gemini-3-pro")
         .expect("Off must emit a config, not omit one");
-    assert_eq!(off_3.thinking_level.as_deref(), Some("MINIMAL"));
-    assert_eq!(off_3.include_thoughts, Some(false));
+    assert_eq!(off_3.thinking_level.as_deref(), Some("LOW"));
+    assert_eq!(off_3.include_thoughts, Some(true));
 }
 
 #[test]
@@ -240,22 +253,73 @@ fn test_build_request_basic() {
 }
 
 #[test]
-fn test_build_request_with_thinking() {
-    let client = Client::new();
-    let protocol = GeminiProtocol::new(client);
-
-    let mut config = ProviderConfig::test_config("gemini-pro");
-    config.api_key = Some("test-api-key".to_string());
-
-    let msgs = [UnifiedMessage::user("Solve this problem")];
+fn thinking_wire_matrix_gemini_request_guards() {
+    let protocol = GeminiProtocol::new(Client::new());
+    let msgs = [UnifiedMessage::user("Hi")];
     let payload = RequestPayload::new(&msgs).with_think_level(Some(ThinkLevel::Medium));
+    for model in [
+        "gemini-2.5-flash",
+        "gemini-30-flash",
+        "gemini-2.5-proxy",
+        "gemini-2.5-pro-preview-06-05",
+    ] {
+        let mut config = ProviderConfig::test_config(model);
+        if model == "gemini-2.5-flash" {
+            config.base_url = Some("https://gateway.invalid".into());
+            config.model_defs.push(
+                serde_json::from_value(
+                    serde_json::json!({"id":model,"thinking_level_map":{"medium":"invalid"}}),
+                )
+                .unwrap(),
+            );
+        }
+        let req = protocol
+            .build_request(&payload, &config)
+            .unwrap()
+            .build()
+            .unwrap();
+        let body: serde_json::Value =
+            serde_json::from_slice(req.body().unwrap().as_bytes().unwrap()).unwrap();
+        let generation = &body["generationConfig"];
+        if model == "gemini-2.5-pro-preview-06-05" {
+            assert_eq!(generation["thinkingConfig"]["thinkingBudget"], 8192);
+        } else {
+            assert!(generation.get("thinkingConfig").is_none(), "{model}");
+        }
+    }
+}
 
-    let request = protocol
-        .build_request(&payload, &config)
-        .expect("Failed to build request");
-
-    // We can't easily inspect the request body, but we can verify it builds successfully
-    assert!(request.build().is_ok());
+#[test]
+fn thinking_wire_matrix_gemini_request() {
+    let protocol = GeminiProtocol::new(Client::new());
+    let mut config = ProviderConfig::test_config("gemini-2.5-flash");
+    config.max_tokens = Some(4096);
+    let msgs = [UnifiedMessage::user("Solve this problem")];
+    let body = |model: &str, level| {
+        let payload = RequestPayload::new(&msgs)
+            .with_think_level(Some(level))
+            .with_model(Some(model.to_string()));
+        let req = protocol
+            .build_request(&payload, &config)
+            .unwrap()
+            .build()
+            .unwrap();
+        let body: serde_json::Value =
+            serde_json::from_slice(req.body().unwrap().as_bytes().unwrap()).unwrap();
+        body["generationConfig"].clone()
+    };
+    let flash = body("gemini-2.5-flash", ThinkLevel::Medium);
+    assert_eq!(flash["maxOutputTokens"], 4096);
+    assert_eq!(flash["thinkingConfig"]["thinkingBudget"], 3072);
+    assert!(flash["thinkingConfig"].get("thinkingLevel").is_none());
+    let pro = body("gemini-2.5-pro", ThinkLevel::Off);
+    assert_eq!(pro["thinkingConfig"]["thinkingBudget"], 128);
+    let level = body("gemini-3-flash-preview", ThinkLevel::Medium);
+    assert_eq!(level["thinkingConfig"]["thinkingLevel"], "MEDIUM");
+    assert!(level["thinkingConfig"].get("thinkingBudget").is_none());
+    assert!(body("gemini-pro", ThinkLevel::Medium)
+        .get("thinkingConfig")
+        .is_none());
 }
 
 #[test]

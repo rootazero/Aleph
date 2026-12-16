@@ -109,6 +109,7 @@ export type ObservationPosition = { target: string; cursor: string };
 
 /** Draft state retained across Chat mounts of the same live connection. */
 export type ChatComposerState = {
+  selectedCommand?: { word: string; identity: string } | null;
   text: string;
   files: unknown[];
   firstTurn?: { agent: string | null; mode: string | null; tier: string | null; directory?: string | null };
@@ -176,9 +177,11 @@ export type CommandSpec = {
 
 /** What the shell lends a module's SDK; read at call time, never cached. */
 export type ShellAccess = {
+  quitClient?(): Promise<void>;
   rpc(method: string, params: Record<string, unknown>, voiceBinding?: string): Promise<unknown>;
   generation(): number;
   chatForeground?(): boolean;
+  hasBoundChatCommands?(): boolean;
   runAppearanceCommand?(input: string): Promise<string>;
   connection(): ConnectionState;
   navigate(key: string, intent?: Intent, fromWebRoute?: boolean): boolean;
@@ -282,9 +285,12 @@ type VoiceRpcParams = {
 };
 
 export type PanelSdk = {
+  quitClient?(): Promise<void>;
   readonly key: string;
   readonly generation: number;
   chatForeground(): boolean;
+  hasBoundChatCommands(): boolean;
+  revokeViewerGrant(id: string): Promise<void>;
   /** Local notice for a directly submitted /config command. */
   runAppearanceCommand?(input: string): Promise<string>;
   active(): boolean;
@@ -378,9 +384,17 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     generation,
     active: current,
     chatForeground: () => current() && (shell.chatForeground?.() ?? false),
+    hasBoundChatCommands: () => current() && !!shell.hasBoundChatCommands?.(),
+    async revokeViewerGrant(grant_id) {
+      if (shell.generation() === generation) await shell.rpc("browser.viewer.grant.revoke", { grant_id });
+    },
     runAppearanceCommand: key === CHAT_TAB && runAppearanceCommand ? async (input) => {
       if (!ownsChat()) throw new Error("disposed");
       return runAppearanceCommand(input);
+    } : undefined,
+    quitClient: key === CHAT_TAB && shell.quitClient ? async () => {
+      if (!ownsChat() || !shell.quitClient) throw new Error("disposed");
+      await shell.quitClient();
     } : undefined,
     connectionScope: () => scopeForConnection(shell, generation),
     async invoke(method, params = {}) {

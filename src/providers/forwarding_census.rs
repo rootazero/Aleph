@@ -13,7 +13,11 @@
 use std::collections::BTreeSet;
 
 /// Methods every non-leaf `AiProvider` must override.
-const PROVIDER_FORWARDS: &[&str] = &["reasoning_replay", "clears_tool_results_server_side"];
+const PROVIDER_FORWARDS: &[&str] = &[
+    "reasoning_replay",
+    "clears_tool_results_server_side",
+    "thinking_target",
+];
 /// Methods every non-leaf `ToolService` must override.
 const TOOL_SERVICE_FORWARDS: &[&str] = &["recovery_tools"];
 

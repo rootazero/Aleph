@@ -9,7 +9,7 @@ use super::{
 use chrono::{DateTime, Utc};
 use std::time::{Duration, Instant};
 
-const DEVICE_URL: &str = "https://github.com/login/device";
+pub(super) const DEVICE_URL: &str = "https://github.com/login/device";
 const OBSERVATION_MAX_AGE: Duration = Duration::from_secs(60);
 
 /// Service evidence from the authenticated GitHub response, without a bearer or device code.

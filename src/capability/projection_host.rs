@@ -1242,6 +1242,7 @@ impl ProjectionHost {
                     crate::gateway::security::authorization::registration(),
                     crate::builtin_tools::scratchpad::version::registration(),
                     super::research::registration(),
+                    crate::gateway::thinking::registration(),
                 ],
             },
             |_, _| {},
@@ -3208,7 +3209,7 @@ mod tests {
         };
         for audience in [ResourceAudience::Member, ResourceAudience::Operator] {
             let rows = host.describe_owned_resources(&scope, audience).await;
-            assert_eq!(rows.len(), 2);
+            assert_eq!(rows.len(), 3);
             let research = &rows[1];
             assert_eq!(research.descriptor.id.name, "research");
             assert_eq!(research.contract.schema["topic"], "research.changed");
@@ -3217,6 +3218,7 @@ mod tests {
                 research.contract.schema["contribute"],
                 "research_contribute"
             );
+            assert_eq!(rows[2].descriptor.id.name, "thinking");
             let row = &rows[0];
             assert_eq!(row.descriptor.id.name, "plan");
             assert_eq!(

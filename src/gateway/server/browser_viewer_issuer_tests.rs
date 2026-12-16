@@ -16,7 +16,7 @@ use serde_json::json;
 use std::time::Duration;
 use tower::ServiceExt;
 
-struct NeverPrepared;
+pub(super) struct NeverPrepared;
 impl ViewerBackend for NeverPrepared {
     fn prepare<'a>(
         &'a self,
@@ -50,7 +50,7 @@ async fn issue(server: &GatewayServer, resource_id: &str) -> JsonRpcResponse {
     .await
 }
 
-fn consume(issued: &IssueViewerGrantResponse, origin: &str) -> Request<Body> {
+pub(super) fn consume(issued: &IssueViewerGrantResponse, origin: &str) -> Request<Body> {
     let body = serde_json::to_string(&ConsumeFragmentNonceRequest {
         grant_id: issued.grant_id.clone(),
         nonce: nonce(issued),

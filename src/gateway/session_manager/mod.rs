@@ -160,11 +160,115 @@ impl SessionIdentityMeta {
         }
     }
 
+    const LEGACY_KEYS: [&'static str; 5] = [
+        "topic",
+        "status",
+        crate::agents::thinking::THINK_LEVEL_SESSION_KEY,
+        crate::agents::thinking::THINK_LEVEL_VERSION_KEY,
+        super::session_store::thinking::REVISION,
+    ];
+
+    /// Legacy metadata was a flat object without identity fields. Never
+    /// reinterpret a damaged modern identity as an owner with custom fields.
+    pub(crate) fn from_legacy_object(value: &serde_json::Value) -> Option<Self> {
+        use super::session_store::thinking::REVISION;
+        use crate::agents::thinking::THINK_LEVEL_SESSION_KEY;
+
+        let object = value.as_object()?;
+        if !object.contains_key(THINK_LEVEL_SESSION_KEY) && !object.contains_key(REVISION) {
+            return None;
+        }
+        Self::flat_identity(value)
+    }
+
+    fn flat_identity(value: &serde_json::Value) -> Option<Self> {
+        let object = value.as_object()?;
+        if ["role", "identity_id", "scope", "source_channel"]
+            .iter()
+            .any(|key| object.contains_key(*key))
+        {
+            return None;
+        }
+        // A first thinking write adds a revision. It must not turn unrelated
+        // legacy fields into trusted model pins or other routing controls.
+        let custom = Self::LEGACY_KEYS
+            .into_iter()
+            .filter_map(|key| object.get(key).map(|value| (key.to_owned(), value.clone())))
+            .collect();
+        Some(Self {
+            custom,
+            ..Default::default()
+        })
+    }
+
     /// Parse from JSON string (with fallback to default)
     #[must_use]
     pub fn from_json_str(json: Option<&str>) -> Self {
-        json.and_then(|s| serde_json::from_str(s).ok())
+        Self::for_update(json)
+            .map(|(identity, _)| identity)
             .unwrap_or_default()
+    }
+
+    /// Keep the unprojected flat fields separate throughout a read-modify-write.
+    fn for_update(
+        json: Option<&str>,
+    ) -> Result<(Self, Option<serde_json::Value>), SessionManagerError> {
+        let Some(json) = json else {
+            return Ok((Self::default(), None));
+        };
+        let error = match serde_json::from_str(json) {
+            Ok(identity) => return Ok((identity, None)),
+            Err(error) => SessionManagerError::DatabaseError(error.to_string()),
+        };
+        let raw = serde_json::from_str::<serde_json::Value>(json)
+            .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?;
+        let identity = Self::flat_identity(&raw).ok_or(error)?;
+        Ok((identity, Some(raw)))
+    }
+
+    fn into_updated_json(
+        mut self,
+        legacy: Option<serde_json::Value>,
+    ) -> Result<String, serde_json::Error> {
+        if let Some(serde_json::Value::Object(mut hidden)) = legacy {
+            for key in Self::LEGACY_KEYS {
+                hidden.remove(key);
+            }
+            if self.source_channel == "unknown"
+                && self
+                    .custom
+                    .keys()
+                    .all(|k| Self::LEGACY_KEYS.contains(&k.as_str()))
+            {
+                // Rebuild only the projection, including any explicit removals.
+                hidden.extend(self.custom);
+                let encoded = serde_json::to_string(&hidden)?;
+                let decoded: serde_json::Value = serde_json::from_str(&encoded)?;
+                if decoded.as_object() != Some(&hidden) {
+                    return Err(serde::ser::Error::custom(
+                        "legacy metadata did not round-trip",
+                    ));
+                }
+                return Ok(encoded);
+            }
+            // A real origin or new custom controls require a modern identity.
+            // Archive the old fields together so none become live controls.
+            if !hidden.is_empty() {
+                let mut key = "__aleph_legacy_metadata".to_owned();
+                while self.custom.contains_key(&key) {
+                    key.push('_');
+                }
+                self.custom.insert(key, serde_json::Value::Object(hidden));
+            }
+        }
+        let encoded = self.to_json_string()?;
+        let decoded: Self = serde_json::from_str(&encoded)?;
+        if decoded.custom != self.custom {
+            return Err(serde::ser::Error::custom(
+                "session metadata did not round-trip",
+            ));
+        }
+        Ok(encoded)
     }
 
     /// Serialize to JSON string
@@ -228,6 +332,7 @@ impl Default for SessionManagerConfig {
 #[derive(Clone)]
 pub struct SessionManager {
     pub(super) config: SessionManagerConfig,
+    pub(super) thinking: super::session_store::thinking::Cache,
     pub(super) conn: Arc<Mutex<Connection>>,
     /// Optional writer for Spec 1 memory capture hooks.
     pub(super) raw_memory_writer: Option<Arc<dyn crate::memory::store::raw_memory::RawMemoryStore>>,
@@ -258,6 +363,8 @@ impl SessionManager {
 
         Ok(Self {
             config,
+            thinking: super::session_store::thinking::load_sqlite(&conn)
+                .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?,
             conn: Arc::new(Mutex::new(conn)),
             raw_memory_writer: None,
             memory_runtime: None,
