@@ -30,10 +30,15 @@ pub(super) fn handle_terminal_event(
             }
             handle_key_event(state, textarea, key)
         }
-        event::TermEvent::Resize | event::TermEvent::FocusGained => {
+        event::TermEvent::FocusGained => {
+            state.thinking.invalidate();
+            Action::None
+        }
+        event::TermEvent::Resize => {
             // Terminal resize is handled automatically by ratatui
             Action::None
         }
+        event::TermEvent::Paste(_) if state.thinking.open => Action::None,
         event::TermEvent::Paste(text) => {
             if state.focus == Focus::ThemePicker {
                 super::config_picker::type_value(state, text);
@@ -81,6 +86,9 @@ const WHEEL_LINES: usize = 3;
 /// is not what the user is aiming at, so clicks are ignored rather than
 /// reaching rows the overlay is covering.
 fn handle_mouse_event(state: &mut AppState, m: MouseEvent) -> Action {
+    if super::widgets::thinking_picker::mouse(&mut state.thinking, m) {
+        return Action::None;
+    }
     let point = ratatui::layout::Position::new(m.column, m.row);
     if state.mouse
         && state.tasks_panel_visible
@@ -201,6 +209,9 @@ fn handle_mouse_event(state: &mut AppState, m: MouseEvent) -> Action {
 
 /// Route a key event to an Action based on current focus.
 fn handle_key_event(state: &mut AppState, textarea: &mut TextArea, key: KeyEvent) -> Action {
+    if super::widgets::thinking_picker::key(state, key) {
+        return Action::None;
+    }
     // Global keys (work in all focus modes)
     if let Some(action) = handle_global_key(state, textarea, &key) {
         return action;
@@ -838,6 +849,26 @@ fn recompute_palette_filter(state: &mut AppState) {
     let (head, tail) = command_tree::split_palette_input(&input);
     let mut filtered = state.filter_display_entries(&stack, head);
     let mut args = tail.to_string();
+    if stack.is_empty()
+        && matches!(head, "thinking" | "think")
+        && input.contains(char::is_whitespace)
+        && state.gateway_commands.iter().any(|c| c.name == head)
+    {
+        filtered.truncate(1);
+        if let Some(view) = state.thinking.available() {
+            filtered.extend(
+                view.choices
+                    .iter()
+                    .filter(|v| v.starts_with(&tail.to_ascii_lowercase()))
+                    .map(|level| command_tree::DisplayEntry {
+                        label: format!("/{head} {level}"),
+                        hint: format!("/thinking {level}"),
+                        is_namespace: false,
+                        full_command: format!("/{head} {level}"),
+                    }),
+            );
+        }
+    }
     // Fallback: the head narrowed to nothing, so it was not a command name —
     // treat the whole string as one search term, exactly as before there was
     // a split at all, and carry no arguments.
@@ -1222,9 +1253,27 @@ mod palette_key_tests {
 
     fn palette_with(text: &str) -> AppState {
         let mut state = AppState::new("s".into(), "m".into());
+        state.gateway_commands = command_tree::CommandEntry::parse_from_json(
+            &serde_json::json!({"commands":[{"name":"think","source_type":"builtin","internal_id":"thinking.select"}]}),
+        );
         state.open_command_palette();
         type_into_palette(&mut state, text);
         state
+    }
+
+    #[test]
+    fn thinking_picker_routes_bare_and_parameter_commands_locally() {
+        for line in [
+            "/thinking",
+            "/thinking HIGH ",
+            "/think 2",
+            "/thinking bogus",
+        ] {
+            assert!(
+                matches!(slash::parse_input(line), ParsedInput::Local(_)),
+                "{line}"
+            );
+        }
     }
 
     #[test]

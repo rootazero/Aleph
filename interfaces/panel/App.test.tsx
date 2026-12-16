@@ -14377,39 +14377,197 @@ test("Chat honors permanent approvals and reuses the retry key", async () => {
   expect(typeof decisions[0]?.idempotency_key).toBe("string");
 });
 
-test("Chat saves and clears reasoning from the authorized conversation snapshot", async () => {
-  let thinkLevel: string | null = "low";
-  const { handlers } = chatGateway({
-    "config.get_tool_permissions": () => ({ think_levels: [{ id: "low" }, { id: "high" }] }),
-    "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }],
-      session: { think_level: thinkLevel } }),
-    "sessions.patch": (params) => {
-      const patch = params as { metadata: { think_level: string | null } };
-      thinkLevel = patch.metadata.think_level;
-      return { session_key: "s-1", updated: true };
-    },
-  });
-  const app = await openChat(handlers);
+function thinkingFixture() {
+  let view = { choices: ["low", "high"], requested: "low", effective: "low", source: "builtin", default_level: null as string | null,
+    can_save: true, revision: "1", model_key: "target", budgets: {}, reason: null };
+  const write = (params: unknown) => {
+    const { operation } = params as { operation: "clear_session" | { set_session?: string; save_default?: string; legacy_session?: string } };
+    const save = operation !== "clear_session" && operation.save_default;
+    const follow = operation === "clear_session" || (save && view.source !== "session");
+    const level = operation === "clear_session" ? view.default_level ?? "low" : operation.set_session ?? operation.save_default ?? "high";
+    view = { ...view, requested: level, effective: level, source: follow ? "default" : "session",
+      default_level: save || view.default_level, revision: String(Number(view.revision) + 1) };
+    return view;
+  };
+  return {
+    "commands.list": () => ({ commands: ["thinking", "think"].map(name => ({ name, internal_id: "thinking.select", source_type: "builtin", hint: "Reasoning" })) }),
+    "thinking.get": () => view, "sessions.patch": write, "thinking.set": write, "session.create": () => ({ session_key: "s-2" }),
+  };
+}
+
+for (const width of [1100, 390]) test(`thinking_picker commands and selection at ${width}px`, async () => {
+  const app = await openChat(chatGateway(thinkingFixture()).handlers, { width, platform: width === 390 ? "web" : "macos" });
   await app.waitFor("Reasoning · Low");
-  await app.press("label:Choose reasoning depth");
-  await app.press("label:Reasoning High");
+  await app.type("label:Message", "/thinking HIGH ");
+  await app.press("Send");
   await app.waitFor("Reasoning · High");
   await app.press("label:Choose reasoning depth");
-  await app.press("Default reasoning");
-  await app.waitFor("Reasoning · Default");
+  await app.press("label:Follow default");
+  await app.waitFor("Reasoning · Low");
   expect(rpcParams(app, "sessions.patch")).toEqual([
-    { session_key: "s-1", metadata: { think_level: "high" } },
-    { session_key: "s-1", metadata: { think_level: null } },
+    { session_key: "s-1", revision: "1", model_key: "target", operation: { set_session: "high" } },
+    { session_key: "s-1", revision: "2", model_key: "target", operation: "clear_session" },
   ]);
-  expect(rpcCalls(app, "chat.history")).toBe(3);
-
-  await app.press("label:Start new conversation");
-  await app.press("label:Choose reasoning depth");
-  await app.press("label:Reasoning High");
-  await app.type("label:Message", "Reason about this");
+  await app.type("label:Message", "/thinking bogus");
   await app.press("Send");
-  expect(rpcParams(app, "chat.send")[0]?.thinking).toBe("high");
+  await app.waitFor("Available levels: low, high");
   expect(rpcCalls(app, "sessions.patch")).toBe(2);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("thinking_picker keyboard selects once and restores composer focus", async () => {
+  const app = await openChat(chatGateway(thinkingFixture()).handlers);
+  await app.type("label:Message", "/think");
+  await app.press("Send");
+  await app.waitFor("label:Reasoning High");
+  await app.keyboard.press("down");
+  await app.keyboard.press("ctrl+s");
+  await app.waitFor("Reasoning · High");
+  expect(rpcParams(app, "thinking.set")).toEqual([{ session_key: "s-1", revision: "1", model_key: "target", operation: { save_default: "high" } }]);
+  await app.keyboard.press("shift+tab");
+  await app.waitFor("Reasoning · Low");
+  await app.press("label:Choose reasoning depth");
+  await app.keyboard.press("ctrl+c");
+  expect(app.shows("label:Reasoning High")).toBe(false);
+  expect(rpcCalls(app, "sessions.patch")).toBe(1);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+for (const width of [1100, 390]) test(`thinking_picker floating list and focus at ${width}px`, async () => {
+  const fixture = thinkingFixture();
+  const app = await openChat(chatGateway(fixture).handlers, { width, platform: width === 390 ? "web" : "macos" });
+  await app.type("label:Message", "/thinking");
+  await app.press("Send");
+  await app.waitFor("label:Reasoning High");
+  const box = app.layout("label:Reasoning High")!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(width);
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  await app.waitFor("Reasoning · High");
+  expect(rpcCalls(app, "thinking.set")).toBe(0);
+  expect(rpcCalls(app, "sessions.patch")).toBe(1);
+  await app.compose("label:Message", "nihao");
+  await app.keyboard.press("shift+tab");
+  await app.compose("label:Message", "");
+  expect(rpcCalls(app, "sessions.patch")).toBe(1);
+  await app.press("label:Choose reasoning depth");
+  await app.keyboard.press("escape");
+  expect(app.shows("label:Follow default")).toBe(false);
+  expect(rpcCalls(app, "chat.abort")).toBe(0);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  await app.type("label:Message", "/thinking h");
+  await app.waitFor("label:/thinking high");
+  expect(app.shows("label:/thinking low")).toBe(false);
+});
+
+test("thinking_picker saves highlighted choice for follower and existing override", async () => {
+  const fixture = thinkingFixture();
+  const app = await openChat(chatGateway(fixture).handlers);
+  await app.press("label:Choose reasoning depth");
+  await app.keyboard.press("down");
+  await app.press("Set as default · Ctrl+S");
+  await app.waitFor("Reasoning · High");
+  await app.press("label:Choose reasoning depth");
+  expect(app.accessibility("label:Follow default")?.selected).toBe(true);
+  await app.press("label:Reasoning Low");
+  await app.waitFor("Reasoning · Low");
+  await app.press("label:Choose reasoning depth");
+  await app.keyboard.press("down");
+  await app.keyboard.press("ctrl+s");
+  await app.waitFor("Reasoning · High");
+  await app.press("label:Choose reasoning depth");
+  expect(app.accessibility("label:Reasoning High")?.selected).toBe(true);
+  expect(rpcCalls(app, "sessions.patch")).toBe(1);
+  expect(rpcCalls(app, "thinking.set")).toBe(2);
+});
+
+test("thinking_picker denied default, unsupported model and restored intent", async () => {
+  const fixture = thinkingFixture();
+  const models = ["small", "none", "big"].map(provider => ({ provider, provider_label: provider, model: "m", model_label: "m" }));
+  const app = await openChat(chatGateway({ ...fixture, "chat.models.list": () => ({ items: models }),
+    "thinking.get": (params) => {
+      const target = (params as {model_override?: {provider: string}}).model_override?.provider;
+      const basic = { ...fixture["thinking.get"](), can_save: false, requested: "high", default_level: "high", effective: "high" };
+      if (target === "none") return { ...basic, choices: [], effective: null, reason: "unsupported" };
+      if (target === "small") return { ...basic, choices: ["low"], effective: "low", reason: "level_unavailable", budgets: { low: 2048 } };
+      return basic;
+    },
+  }).handlers);
+  await app.waitFor("Reasoning · High");
+  for (const model of models) {
+    await app.press("label:Choose chat model");
+    await app.press(`label:Choose ${model.provider} m`);
+    if (model.provider === "small") {
+      await app.waitFor("Reasoning · High → Low (level unavailable)");
+      await app.press("label:Choose reasoning depth");
+      await app.waitFor("Light reasoning · 2048 tokens");
+      expect(app.shows("Set as default · Ctrl+S")).toBe(false);
+      await app.keyboard.press("ctrl+s");
+      await app.keyboard.press("escape");
+      expect(rpcCalls(app, "thinking.set")).toBe(0);
+    } else if (model.provider === "none") {
+      expect(app.shows("label:Choose reasoning depth")).toBe(false);
+    } else await app.waitFor("Reasoning · High");
+  }
+});
+
+test("thinking_picker stale read cannot overwrite a newer session", async () => {
+  const fixture = thinkingFixture();
+  const first = deferredReply<unknown>();
+  const app = await openChat(chatGateway({ ...fixture,
+    "chat.models.list": () => ({ items: [{ provider: "old", model: "m", provider_label: "Old", model_label: "M" }] }),
+    "thinking.get": params => (params as {model_override?: unknown}).model_override ? first.wait() : fixture["thinking.get"](),
+  }).handlers);
+  await app.press("label:Choose chat model");
+  const switching = app.press("label:Choose Old M");
+  await first.started;
+  try {
+    await app.press("label:Start new conversation");
+  } finally {
+    first.resolve({ ...fixture["thinking.get"](), effective: "high" });
+  }
+  await switching;
+  await app.waitFor("Reasoning · Low");
+  await app.type("label:Message", "draft");
+  expect(app.shows("Reasoning · High")).toBe(false);
+  expect(app.shows("Reasoning · Low")).toBe(true);
+});
+
+test("thinking_picker binds a new session, rereads the revision and preserves legacy arguments", async () => {
+  const fixture = thinkingFixture();
+  const app = await openChat(chatGateway({ ...fixture,
+    "thinking.get": params => ({ ...fixture["thinking.get"](), revision: (params as { session_key?: string }).session_key ? "bound" : null }),
+  }).handlers);
+  await app.press("label:Start new conversation");
+  await app.type("label:Message", "/thinking bogus");
+  await app.press("Send");
+  expect(rpcCalls(app, "session.create")).toBe(0);
+  await app.clear("label:Message");
+  await app.type("label:Message", "/think 2");
+  await app.press("Send");
+  await app.waitFor("Reasoning · High");
+  expect(rpcCalls(app, "session.create")).toBe(1);
+  expect(rpcParams(app, "sessions.patch")).toEqual([{ session_key: "s-2", revision: "bound", model_key: "target", operation: { legacy_session: "2" } }]);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("thinking_picker pending save is single and refusal preserves the confirmed value", async () => {
+  const fixture = thinkingFixture();
+  const held = deferredReply<unknown>();
+  const app = await openChat(chatGateway({ ...fixture, "thinking.set": () => held.wait() }).handlers);
+  await app.press("label:Choose reasoning depth");
+  await app.keyboard.press("down");
+  const save = app.keyboard.press("ctrl+s");
+  await held.started;
+  await app.keyboard.press("ctrl+s");
+  held.resolve(new FixtureRefusal("Revision changed", -32031));
+  await save;
+  await app.waitFor("Revision changed");
+  expect(app.shows("Reasoning · Low")).toBe(true);
+  expect(rpcCalls(app, "thinking.set")).toBe(1);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
 });
 
 test("desktop Chat preserves session options and leaves memory policy to Core", async () => {
@@ -15333,10 +15491,11 @@ test("desktop composer keeps its draft when the connected Core has no queue cont
 
 for (const platform of ["macos", "web"] as const) test(`${platform === "macos" ? "desktop" : "web"} composer action buttons open selectable menus above the toolbar`, async () => {
   const { handlers } = chatGateway({
+    ...thinkingFixture(),
     "chat.models.list": () => ({ items: [{ provider: "fixture", model: "fast", provider_label: "Fixture", model_label: "Fast" }] }),
     "config.get_tool_permissions": () => ({
       mode: "chat", modes: [{ id: "work" }, { id: "future-mode" }], session_tiers: [{ id: "ask" }],
-      think_levels: [{ id: "high" }], memory_modes: [{ id: "off" }],
+      memory_modes: [{ id: "off" }],
     }),
   });
   const app = await openChat(handlers, { platform, clock: {}, reducedMotion: true });
@@ -15371,7 +15530,7 @@ for (const platform of ["macos", "web"] as const) test(`${platform === "macos" ?
   }
   await app.press("Send");
   expect(rpcParams(app, "chat.send")[0]).toMatchObject({
-    message: "Choose settings and send this attachment", mode: "work", exec_tier: "ask", thinking: "high",
+    message: "Choose settings and send this attachment", mode: "work", exec_tier: "ask",
     attachments: [{ name: "fixture.txt", mime_type: "text/plain", data: "QUI=" }],
   });
 });

@@ -34,7 +34,7 @@ import { DesignPreview, type DesignCapture } from "./chat/DesignPreview";
 import type { CanvasAttachment, CanvasSendResult } from "./chat/CanvasEditor";
 import { ConversationFiles, createConversationFiles, exportConversationArtifact } from "./chat/ConversationFiles";
 import { ModelPicker, type ChatModelChoice } from "./chat/ModelPicker";
-import { ReasoningPicker } from "./chat/ReasoningPicker";
+import { createThinking, ReasoningPicker } from "./chat/ReasoningPicker";
 import { ChatSessionOptions, readExecutionTierCatalog } from "./chat/ChatSessionOptions";
 import { modeLabel, modeRouteLabel, readModeCatalog } from "./chat/modeCommands";
 import { modeRouteForTurn, parseModeCommand, resolveModeValue, type ModeCatalog, type ModeCommand, type ModeRoute } from "./chat/sessionModes";
@@ -84,7 +84,7 @@ type History = {
   recoverable_drafts?: RecoverableDraft[];
   queue_controls?: boolean;
   session?: {
-    agent_id?: string | null; think_level?: string | null; mode?: string | null; fixed_mode?: string | null;
+    agent_id?: string | null; mode?: string | null; fixed_mode?: string | null;
     default_mode?: string | null; mode_route?: ModeRoute | null; exec_tier?: string | null; project_id?: string | null;
     last_run?: { run_id?: string | null } | null;
   };
@@ -474,7 +474,6 @@ export function Chat(props: {
     });
   };
   const selectedModel = signal<ChatModelChoice | null>(null);
-  const reasoning = signal<string | null>(null);
   const inheritedMode = signal<string | null>(null);
   let defaultModeRevision = 0;
   const fixedMode = signal<string | null>(null);
@@ -670,7 +669,6 @@ export function Chat(props: {
     hasSessionRecord = false;
     batch(() => {
       clearActivity();
-      reasoning.set(null);
       sessionMode.set(null);
       fixedMode.set(null);
       modeRoute.set(null);
@@ -785,7 +783,6 @@ export function Chat(props: {
         if (history.session && typeof history.session === "object") {
           hasSessionRecord = true;
           sessionAgent.set(history.session.agent_id ?? null);
-          reasoning.set(history.session.think_level ?? null);
           if (optionRequest === sessionOptionRead) applyModeAndTier(key, history.session);
         } else if (optionRequest === sessionOptionRead) modeRoute.set(null);
         if (!snapshot.activeRun && liveRevision === revision && !snapshot.unconfirmedRuns.length) {
@@ -1113,7 +1110,6 @@ export function Chat(props: {
       modeHelp.set(null);
       draft.set(retained?.text ?? "");
       selectedModel.set(null);
-      reasoning.set(null);
       if (key === null && retained?.firstTurn) newChatAgent.set(retained.firstTurn.agent);
       sessionMode.set(restored?.mode ?? null);
       fixedMode.set(null);
@@ -1206,6 +1202,7 @@ export function Chat(props: {
     const update = data as { session_key?: unknown; origin_run_id?: unknown } | null;
     const key = sessionKey();
     if (!key || update?.session_key !== key) return;
+    thinking.refresh();
     deferredSessionOptionRefresh = { key, epoch: conversationEpoch };
     if (!update.origin_run_id && !roomProjectId()) void refreshTitle(true).finally(flushSessionOptionRefresh);
     else flushSessionOptionRefresh();
@@ -1213,10 +1210,10 @@ export function Chat(props: {
   cleanup(stopSessionUpdates);
   if (sessionTitle() === null) void refreshTitle();
 
-  const selectSessionOption = async (field: "think_level" | "session_mode" | "exec_tier", value: string | null) => {
+  const selectSessionOption = async (field: "session_mode" | "exec_tier", value: string | null) => {
     if (sending() || savingSessionOption() || activeRun() || waitingForAdmission() || recovering() ||
       (field === "session_mode" && fixedMode())) return false;
-    const option = { think_level: reasoning, session_mode: sessionMode, exec_tier: sessionTier }[field];
+    const option = { session_mode: sessionMode, exec_tier: sessionTier }[field];
     const key = sessionKey();
     if (!key || !hasSessionRecord) {
       if (field === "exec_tier") draftTier.set(value === null ? null : { value, submitted: false });
@@ -1246,7 +1243,7 @@ export function Chat(props: {
           denyHistory(key);
           historyFailed.set(true);
         }
-        const label = { think_level: "reasoning depth", session_mode: "mode", exec_tier: "execution permissions" }[field];
+        const label = { session_mode: "mode", exec_tier: "execution permissions" }[field];
         notice.set(failure instanceof RpcError && failure.code === SESSION_BUSY
           ? failure.message : `Could not confirm the conversation’s ${label}.`);
       }
@@ -1470,7 +1467,6 @@ export function Chat(props: {
     const selected = selectedModel();
     if (selected) options.model_override = { kind: "qualified", provider: selected.provider, model: selected.model };
     if (!hasSessionRecord) {
-      if (reasoning() !== null) options.thinking = reasoning();
       if (sessionMode() !== null) options.mode = sessionMode();
       const tier = draftTier();
       if (tier && !tier.submitted) options.exec_tier = tier.value;
@@ -1692,8 +1688,23 @@ export function Chat(props: {
     if (command) draft.set("");
   };
   const send = async (insert?: "force_insert") => {
-    if (!sdk.active() || composing) return;
+    if (!sdk.active() || composing || thinking.open() || thinking.busy()) return;
     const input = draft();
+    const thinkingCommand = /^\/(thinking|think)(?:\s+(.+))?$/is.exec(input.trim());
+    if (thinkingCommand) {
+      if (!canSend()) return;
+      const epoch = conversationEpoch;
+      const selected = selectedModel();
+      const word = thinkingCommand[1].toLowerCase();
+      const entries = await commands().catch(() => []);
+      if (epoch !== conversationEpoch || draft() !== input || selected !== selectedModel() || !sdk.active()) return;
+      if (!entries.some(c => c.name === word && c.internal_id === "thinking.select" && c.source_type === "builtin")) {
+        notice.set(chinese() ? "推理命令不可用。" : "Thinking command unavailable.");
+        return;
+      }
+      if (await thinking.command(thinkingCommand[2]?.trim() ?? "", word === "think") && draft() === input) draft.set("");
+      return;
+    }
     const appearance = dispatchAppearanceCommand(sdk, input, chinese());
     if (appearance) {
       const epoch = conversationEpoch;
@@ -1796,7 +1807,7 @@ export function Chat(props: {
   const desktop = () => props.desktop !== undefined && horizontalSizeClass() !== "compact";
   const wideComposer = () => horizontalSizeClass() !== "compact" && (props.desktop !== undefined || platform.os === "web");
   const enlargedCompact = () => !wideComposer() && props.fontFactor() > 1;
-  const showCommands = () => desktop() && !fullscreen() && !sending() && !directory.busy()
+  const showCommands = () => (desktop() || /^\/think/i.test(draft().trimStart())) && !fullscreen() && !sending() && !directory.busy()
     && draft().trimStart().startsWith("/") && !isAppearanceCommand(draft())
     && parseDirectoryCommand(draft()) === null && draft() !== dismissedCommandDraft();
   const chinese = props.chinese;
@@ -1867,6 +1878,16 @@ export function Chat(props: {
   });
   const composersBlocked = () => sending() || directory.busy() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending() ||
     (clearing() !== null && clearing() === sessionKey());
+  const thinking = createThinking({ sdk, session: sessionKey, model: selectedModel, agent: newChatAgent, chinese,
+    focus: focusComposer, notice: text => notice.set(text), disabled: () => composersBlocked() || savingSessionOption(),
+    shortcut: () => canSend() && !showCommands() && !voiceOpen() && !workspaceOpen() && !team() && !thoughtTarget() && !appearanceMenu(),
+    bind: key => {
+      if (!sdk.rememberChat(key)) throw new Error("Could not bind the new session");
+      ++conversationEpoch;
+      model.reset(key);
+      sessionKey.set(key);
+    },
+  });
   const workingDirectoryDisabled = () => !canSubmit() || voiceOpen() || directory.snapshot()?.state === "restricted";
   const selectedDirectory = () => {
     if (sessionKey() === null) return initialDirectory();
@@ -2055,8 +2076,8 @@ export function Chat(props: {
   </If>;
   const pickModel = () => <ModelPicker sdk={sdk} selected={selectedModel()} select={(choice) => selectedModel.set(choice)}
     disabled={composersBlocked()} compact={wideComposer()} chinese={desktop() && chinese()} />;
-  const pickReasoning = () => <ReasoningPicker sdk={sdk} level={reasoning()} compact={wideComposer()} chinese={desktop() && chinese()}
-    select={(value) => selectSessionOption("think_level", value)} disabled={composersBlocked() || savingSessionOption()} />;
+  const pickReasoning = () => <ReasoningPicker state={thinking} compact={wideComposer()} chinese={chinese()}
+    disabled={composersBlocked() || savingSessionOption()} />;
   const pickMode = () => <ChatSessionOptions sdk={sdk} kind="mode" value={fixedMode() ?? sessionMode()}
     fixed={fixedMode() !== null} chinese={chinese()} inheritedMode={inheritedMode} loadModes={() => loadModeCatalog(true)}
     select={(value) => selectSessionOption("session_mode", value)} disabled={composersBlocked() || savingSessionOption()} />;
@@ -2519,29 +2540,30 @@ export function Chat(props: {
             }}</Each>
           </Scroll></PanelFloat>
         </If>
+        <If when={showCommands()}>
+          <ChatCommands sdk={sdk} draft={draft} load={commands} thinking={thinking.levels}
+            chinese={chinese} modeIds={() => modeCatalog()?.ids ?? []}
+            ensureCatalog={() => { void loadModeCatalog(); }}
+            select={(text) => {
+              batch(() => { dismissedCommandDraft.set(text); draft.set(text); });
+              focusComposer();
+            }} />
+        </If>
         {/* Keep the composer mounted across card and compact layouts so focus and composition survive resizing. */}
         <View class={fullscreen() ? "hidden" : wideComposer()
           ? `${panelCard()} gap-1.5 px-3 py-2` : enlargedCompact() ? "gap-1" : "flex-row items-end gap-2"}>
           <If when={!wideComposer() && !enlargedCompact()}>{companion}</If>
           <If when={!wideComposer() && !enlargedCompact()}>{attach}</If>
-          <If when={showCommands()}>
-            <ChatCommands sdk={sdk} draft={draft} load={commands}
-              chinese={chinese} modeIds={() => modeCatalog()?.ids ?? []}
-              ensureCatalog={() => { void loadModeCatalog(); }}
-              select={(text) => {
-                batch(() => { dismissedCommandDraft.set(text); draft.set(text); });
-                focusComposer();
-              }} />
-          </If>
           <PanelInput
             ref={(node) => { composer = node; }}
             value={draft()}
             onChange={({ value }) => {
               batch(() => { dismissedCommandDraft.set(null); draft.set(value); });
             }}
-            onCompositionChange={({ composing: active }) => { composing = active; }}
+            onFocus={() => thinking.focused.set(true)} onBlur={() => thinking.focused.set(false)}
+            onCompositionChange={({ composing: active }) => { composing = active; thinking.composing.set(active); }}
             onKeyPress={({ key }) => {
-              if (key !== "Escape" || composing) return;
+              if (key !== "Escape" || composing || thinking.open()) return;
               if (showCommands()) dismissedCommandDraft.set(draft());
               else if (canForceInsert()) void forceInsert();
               else if (!activeRun()) showAndFocusSessions(false);
@@ -2549,7 +2571,7 @@ export function Chat(props: {
             onSubmit={() => {
               // GTK submits only after its input method declines Enter. IBus
               // can commit the text without reporting the end of preedit to JS.
-              if (platform.os === "linux") composing = false;
+              if (platform.os === "linux") { composing = false; thinking.composing.set(false); }
               void send();
             }}
             multiline

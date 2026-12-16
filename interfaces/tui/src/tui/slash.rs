@@ -132,6 +132,7 @@ pub enum LocalCommand {
     Context,
     /// Original single-line input for the shared appearance parser.
     Config(String),
+    Thinking(String),
     /// Switch the colour preset. `None` prints the current one plus the
     /// choices — the `/tools` convention, and the reason an unknown name is
     /// carried through as `Some` rather than silently becoming the default:
@@ -173,7 +174,7 @@ pub enum SessionKnob {
     ExecTier,
     /// Tool-presentation register from the Core command catalog.
     Mode,
-    /// Reasoning depth: `off` | `minimal` | `low` | `medium` | `high` | `xhigh`.
+    /// Legacy spelling of the Core thinking selector.
     Think,
     /// Memory injection: `on` | `off`.
     ///
@@ -216,7 +217,7 @@ impl SessionKnob {
         match self {
             Self::ExecTier => "plan|ask|auto|full",
             Self::Mode => "<mode>",
-            Self::Think => "off|minimal|low|medium|high|xhigh",
+            Self::Think => "level",
             Self::Memory => "on|off",
         }
     }
@@ -268,10 +269,6 @@ const LOCAL_COMMAND_CATALOG: &[(&str, &str)] = &[
     (
         "/mode",
         "Show session mode or set it with /mode <id|default>",
-    ),
-    (
-        "/think",
-        "Set reasoning depth: off|minimal|low|medium|high|xhigh|default",
     ),
     (
         "/memory-mode",
@@ -390,6 +387,7 @@ pub fn parse_input(input: &str) -> ParsedInput {
             };
             ParsedInput::Local(LocalCommand::Tools { mode })
         }
+        "/thinking" => ParsedInput::Local(LocalCommand::Thinking(args.to_ascii_lowercase())),
         "/tier" | "/mode" | "/think" | "/memory-mode" => {
             let knob = match cmd_lower.as_str() {
                 "/tier" => SessionKnob::ExecTier,
@@ -901,6 +899,11 @@ mod tests {
                 ParsedInput::Local(LocalCommand::Knob { knob, value: None }),
                 "{typed} does not parse back to the knob that names it"
             );
+            if knob == SessionKnob::Think {
+                // The alias is advertised by Core together with /thinking.
+                assert!(!local_commands().iter().any(|(name, _)| *name == typed));
+                continue;
+            }
             assert!(
                 local_commands().iter().any(|(name, _)| *name == typed),
                 "{typed} is parseable but missing from the catalog, so it is undiscoverable"
