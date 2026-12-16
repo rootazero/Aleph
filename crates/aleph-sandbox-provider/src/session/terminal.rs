@@ -58,7 +58,7 @@ impl Gate {
         if write(line)? != line.len() {
             return Err(invalid("uncertain terminal write"));
         }
-        self.line.clear();
+        self.line.delivered().map_err(invalid)?;
         self.retired = false;
         Ok(true)
     }
@@ -303,26 +303,29 @@ mod tests {
             .unwrap();
         let mut input = child.stdin.take().unwrap();
         let mut gate = Gate::for_field(child.id().into(), FixtureBoolean).unwrap();
-        for (first, last, next) in [
-            ("n", "o\n", FixtureColour),
-            ("r", "ed\n", FixtureText),
-            ("雪", "Blue\n", FixtureText),
-        ] {
+        for (first, last) in [("n", "o\n"), ("r", "ed\n"), ("雪", "Blue\n")] {
             let first = TerminalFrame::parse(first).unwrap();
             let last = TerminalFrame::parse(last).unwrap();
             assert!(!gate.deliver(gate.binding, first, |_| panic!()).unwrap());
             let old = gate.binding;
             assert!(gate.deliver(old, last, |line| input.write(line)).unwrap());
-            gate.line = TerminalLine::new(next).unwrap();
+
             assert!(gate
                 .deliver(old, TerminalFrame::parse("no\n").unwrap(), |_| panic!())
                 .is_err());
         }
+        assert!(gate
+            .deliver(
+                gate.binding,
+                TerminalFrame::parse("again\n").unwrap(),
+                |line| input.write(line)
+            )
+            .unwrap());
         drop(input);
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success());
         assert_eq!(String::from_utf8(output.stdout).unwrap(),
-            "prompt boolean\nanswer boolean no\nprompt choice red blue\nanswer choice red\nprompt line\nanswer line 雪Blue\nprompt line\neof line\n");
+            "prompt boolean\nanswer boolean no\nprompt choice red blue\nanswer choice red\nprompt line\nanswer line 雪Blue\nprompt line\nanswer line again\nprompt line\neof line\n");
     }
 
     #[test]
