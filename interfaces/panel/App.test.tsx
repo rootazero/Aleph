@@ -14707,7 +14707,7 @@ test("action_parity late first acknowledgement preserves the target command iden
   await openModuleTab(app, "Chat");
   await app.type("label:Message", "submitted");
   const submitted = app.press("Send");
-  let original = "";
+  let original: string | null = "";
   try {
     await held.started;
     expect(app.value("label:Message")).toBe("");
