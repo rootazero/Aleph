@@ -1477,6 +1477,23 @@ mod palette_key_tests {
     }
 
     #[test]
+    fn action_parity_editor_interrupts_idle_ctrl_c_quit() {
+        let mut state = AppState::new("s".into(), "m".into());
+        let mut input = TextArea::default();
+        let mut ctrl = |ch| {
+            handle_key_event(
+                &mut state,
+                &mut input,
+                KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL),
+            )
+        };
+        assert!(matches!(ctrl('c'), Action::None));
+        assert!(matches!(ctrl('a'), Action::None));
+        assert!(matches!(ctrl('c'), Action::None));
+        assert!(matches!(ctrl('c'), Action::Quit));
+    }
+
+    #[test]
     fn action_parity_editor_owns_combined_modifiers_before_shell_rebinds() {
         use shared_ui_logic::prefs::Binding;
         for (chord, ch, modifiers, selects) in [
