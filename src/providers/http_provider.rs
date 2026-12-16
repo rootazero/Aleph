@@ -1092,6 +1092,18 @@ impl AiProvider for HttpProvider {
         .map(Cow::Borrowed)
     }
 
+    fn thinking_target(
+        &self,
+        model: Option<&str>,
+    ) -> Option<crate::providers::model_catalog::ThinkingTarget> {
+        Some(crate::providers::model_catalog::ThinkingTarget::new(
+            &self.name,
+            self.protocol().as_ref(),
+            model.unwrap_or_else(|| self.config.default_model()),
+            &self.config,
+        ))
+    }
+
     fn serving_model_hint(&self) -> Option<Cow<'_, str>> {
         let model = self.config.default_model();
         if model.is_empty() {

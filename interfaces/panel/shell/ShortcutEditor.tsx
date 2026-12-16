@@ -63,7 +63,7 @@ export function ShortcutEditor(props: {
     if (recording()) endRecording();
   };
   const onKeyDown = (event: KeyEvent) => {
-    if (!recording() || event.repeat) return;
+    if (!recording() || event.repeat || event.modifiers.altGraph || /^(Process|Dead|Unidentified)$/i.test(event.key)) return;
     const { control, platform, alt, shift } = event.modifiers;
     if (!control && !platform && !alt && !shift) {
       if (event.key === "Escape") { cancel(); return; }

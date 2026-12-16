@@ -13,6 +13,7 @@ pub struct CommandEntry {
     pub is_namespace: bool,
     pub param_hint: Option<String>,
     pub children: Vec<Self>,
+    pub identity: (Option<String>, Option<String>),
     pub mode_action: Option<aleph_protocol::commands::ModeAction>,
 }
 
@@ -104,7 +105,30 @@ impl CommandEntry {
             .cloned()
             .unwrap_or_default();
 
-        commands.iter().filter_map(Self::parse_one).collect()
+        // Formal entries precede runtime aliases. Keep the first owner of each
+        // path, allowing a bare alias and its namespace to coexist.
+        let mut seen = std::collections::HashSet::new();
+        commands
+            .iter()
+            .filter(|entry| {
+                !matches!(
+                    entry["name"].as_str().or(entry["key"].as_str()),
+                    Some("thinking" | "think")
+                ) || (entry["internal_id"] == "thinking.select"
+                    && entry["source_type"] == "builtin")
+            })
+            .filter_map(Self::parse_one)
+            .filter_map(|mut root| {
+                let name = root.name.to_ascii_lowercase();
+                if root.is_namespace {
+                    root.children
+                        .retain(|c| seen.insert(format!("{name} {}", c.name.to_ascii_lowercase())));
+                    Some(root)
+                } else {
+                    seen.insert(name).then_some(root)
+                }
+            })
+            .collect()
     }
 
     fn parse_one(val: &serde_json::Value) -> Option<Self> {
@@ -140,16 +164,63 @@ impl CommandEntry {
             is_namespace,
             param_hint,
             children,
+            identity: (
+                val["source_type"].as_str().map(str::to_owned),
+                val["internal_id"].as_str().map(str::to_owned),
+            ),
             mode_action: val
                 .get("mode_action")
                 .and_then(|value| serde_json::from_value(value.clone()).ok()),
         })
     }
 
-    /// Flatten the root level into display entries.
+    /// An alias may share a root with a namespace, e.g. /agent and /agent switch.
+    pub fn resolve<'a>(entries: &'a [Self], name: &str, arguments: &str) -> Option<&'a Self> {
+        let child = arguments.split_whitespace().next();
+        let mut flat = None;
+        for root in entries.iter().filter(|e| e.name.eq_ignore_ascii_case(name)) {
+            if !root.is_namespace {
+                flat.get_or_insert(root);
+            } else if let Some(found) = root
+                .children
+                .iter()
+                .find(|e| child.is_some_and(|word| e.name.eq_ignore_ascii_case(word)))
+            {
+                return Some(found);
+            }
+        }
+        flat
+    }
+
+    pub fn bound_command(entries: &[Self], id: &str) -> Option<String> {
+        let matches = |e: &Self| match &e.identity {
+            (Some(source), Some(internal)) => id == format!("rpc:{source}:{internal}"),
+            _ => false,
+        };
+        for root in entries {
+            let name = root.name.to_ascii_lowercase();
+            if aleph_protocol::chat_actions::canonical(&name).is_some()
+                || matches!(name.as_str(), "think" | "thinking")
+            {
+                continue;
+            }
+            if root.is_namespace {
+                if let Some(child) = root.children.iter().find(|e| matches(e)) {
+                    return Some(format!("/{} {}", root.name, child.name));
+                }
+            } else if matches(root) {
+                return Some(format!("/{}", root.name));
+            }
+        }
+        None
+    }
+
     pub fn root_display_entries(entries: &[Self]) -> Vec<DisplayEntry> {
         entries
             .iter()
+            .filter(|entry| {
+                aleph_protocol::chat_actions::canonical(&entry.name.to_ascii_lowercase()).is_none()
+            })
             .map(|e| {
                 let label = if e.is_namespace {
                     e.name.clone()
@@ -289,6 +360,7 @@ mod tests {
             CommandEntry {
                 name: "session".into(),
                 hint: "Session management".into(),
+                identity: Default::default(),
                 is_namespace: true,
                 mode_action: None,
                 param_hint: None,
@@ -297,6 +369,7 @@ mod tests {
             CommandEntry {
                 name: "search".into(),
                 hint: "Web search".into(),
+                identity: Default::default(),
                 is_namespace: false,
                 mode_action: None,
                 param_hint: Some("<query>".into()),
@@ -319,6 +392,7 @@ mod tests {
         let entries = vec![
             CommandEntry {
                 name: "session".into(),
+                identity: Default::default(),
                 hint: String::new(),
                 mode_action: None,
                 is_namespace: true,
@@ -327,6 +401,7 @@ mod tests {
             },
             CommandEntry {
                 name: "search".into(),
+                identity: Default::default(),
                 hint: String::new(),
                 mode_action: None,
                 is_namespace: false,
@@ -344,6 +419,7 @@ mod tests {
     #[test]
     fn namespace_display_entries_correct() {
         let ns = CommandEntry {
+            identity: Default::default(),
             name: "session".into(),
             hint: "Session management".into(),
             mode_action: None,
@@ -352,6 +428,7 @@ mod tests {
             children: vec![
                 CommandEntry {
                     name: "new".into(),
+                    identity: Default::default(),
                     mode_action: None,
                     hint: "Start new session".into(),
                     is_namespace: false,
@@ -360,6 +437,7 @@ mod tests {
                 },
                 CommandEntry {
                     name: "list".into(),
+                    identity: Default::default(),
                     mode_action: None,
                     hint: "List all sessions".into(),
                     is_namespace: false,

@@ -197,7 +197,7 @@ impl OpenAiResponsesProtocol {
             instructions: payload.system_prompt.map(|s| s.to_string()),
             stream: true,
             store,
-            reasoning: shared::build_reasoning(payload.think_level, model),
+            reasoning: shared::reasoning_for(payload.think_level, model, config),
             tools,
             tool_choice,
             parallel_tool_calls: config.parallel_tool_calls,
