@@ -305,6 +305,21 @@ pub struct TerminalBinding {
     pub sequence: u64,
 }
 
+impl TerminalBinding {
+    /// Consumers can change only when a new generation starts.
+    pub fn follows(self, previous: Option<Self>) -> bool {
+        self.consumer != 0
+            && self.generation != 0
+            && self.sequence != 0
+            && previous.is_none_or(|last| {
+                self.generation > last.generation
+                    || (self.generation == last.generation
+                        && self.consumer == last.consumer
+                        && self.sequence > last.sequence)
+            })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "field", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TerminalState {
@@ -623,6 +638,51 @@ mod terminal_tests {
             panic!()
         };
         assert_eq!(terminal_adapters, [TerminalAdapter::GitObjectType]);
+    }
+
+    #[test]
+    fn terminal_questions_require_a_live_consumer_and_strict_order() {
+        let first = TerminalBinding {
+            consumer: 2,
+            generation: 3,
+            sequence: 4,
+        };
+        assert!(first.follows(None));
+        assert!(!first.follows(Some(first)));
+        for next in [
+            TerminalBinding {
+                consumer: 0,
+                ..first
+            },
+            TerminalBinding {
+                generation: 0,
+                ..first
+            },
+            TerminalBinding {
+                sequence: 0,
+                ..first
+            },
+        ] {
+            assert!(!next.follows(None));
+        }
+        let next = TerminalBinding {
+            sequence: 5,
+            ..first
+        };
+        assert!(next.follows(Some(first)));
+        assert!(!first.follows(Some(next)));
+        assert!(!TerminalBinding {
+            consumer: 7,
+            ..next
+        }
+        .follows(Some(first)));
+        let switched = TerminalBinding {
+            consumer: 7,
+            generation: 4,
+            sequence: 1,
+        };
+        assert!(switched.follows(Some(first)));
+        assert!(!first.follows(Some(switched)));
     }
 
     #[test]

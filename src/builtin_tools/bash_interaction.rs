@@ -119,15 +119,7 @@ impl TerminalPrompts {
         state: TerminalState,
     ) -> Result<(), &'static str> {
         self.current = None;
-        if binding.consumer == 0
-            || binding.generation == 0
-            || binding.sequence == 0
-            || self.last.is_some_and(|last| {
-                binding.generation < last.generation
-                    || (binding.generation == last.generation
-                        && (binding.consumer != last.consumer || binding.sequence <= last.sequence))
-            })
-        {
+        if !binding.follows(self.last) {
             return Err(INVALID);
         }
         self.last = Some(binding);
