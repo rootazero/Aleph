@@ -151,9 +151,9 @@ The [terminal driver](../../crates/aleph-sandbox-provider/src/session/terminal.r
 
 The default [Shell resolver](../../src/utils/shell.rs) checks PATH and standard install locations for PowerShell 7, Windows PowerShell and then `cmd.exe`, skipping WindowsApps aliases. For a wrapped PowerShell script over 8 KiB, the reader consumes an exact UTF-8 byte count and rejects a short read. This script transport provides no interactive terminal.
 
-Windows 令牌沙箱中的 PowerShell 若未定位到进程的工作目录，启动脚本会把该目录映射到进程内的 `Aleph:` 驱动器，再执行相对路径命令。PowerShell 仍可能报告初始化驱动器失败。[Windows 管道测试](../../crates/aleph-sandbox-provider/tests/windows_input.rs)在强制启用 AppContainer 的条件下验证多行输入和 EOF。该测试只覆盖进程管道，Windows 仍不发布可写 PTY。
+Windows 令牌沙箱中的 PowerShell 若未定位到进程的工作目录，启动脚本会把该目录映射到进程内的 `Aleph:` 驱动器，再执行相对路径命令。若 `pwsh.exe` 在 AppContainer 中使用的包临时目录缺失，启动器会为本次执行提供只读的临时盘根目录。父进程持有外层临时目录，以便强制取消后清理。其他驱动器初始化错误仍会返回。[Windows 管道测试](../../crates/aleph-sandbox-provider/tests/windows_input.rs)在强制启用 AppContainer 的条件下验证多行输入和 EOF。该测试只覆盖进程管道，Windows 仍不发布可写 PTY。
 
-When PowerShell starts outside the process working directory in the Windows token sandbox, the prologue mounts the working directory on the process-local Aleph drive. Drive initialization diagnostics may still occur. The Windows test covers multiline input and EOF through process pipes under mandatory AppContainer isolation. Windows offers no writable PTY.
+When PowerShell starts outside the process working directory in the Windows token sandbox, the prologue mounts the working directory on the process-local Aleph drive. If the AppContainer package temp directory is missing for `pwsh.exe`, the launcher gives the package read access to a per-run temp drive root. The parent owns the enclosing directory for cleanup after forced cancellation. Other drive initialization errors remain visible. The Windows test covers multiline input and EOF through process pipes under mandatory AppContainer isolation. Windows offers no writable PTY.
 
 Windows 配置启用作业对象时，取消或超时会先请求终止整棵进程树。Provider 等待包装进程退出并核对作业中的活动进程数归零，然后完成管道排空。核验失败时不确认回收。
 
