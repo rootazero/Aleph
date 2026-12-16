@@ -44,6 +44,8 @@ async fn await_compact_owner<T>(
         let drain = async {
             while let Some(progress) = rx.recv().await {
                 let finished = terminal(progress.phase);
+                // Once terminal delivery starts, retrying could duplicate a frame
+                // already accepted by the transport. Keep polling this same send.
                 active = (!finished).then(|| progress.clone());
                 let _ = send(progress).await;
                 if finished {
@@ -53,7 +55,7 @@ async fn await_compact_owner<T>(
         };
         tokio::pin!(drain, interrupt);
         let mut drained = false;
-        let result = {
+        let mut result = {
             tokio::pin!(execution);
             loop {
                 tokio::select! {
@@ -67,8 +69,18 @@ async fn await_compact_owner<T>(
                 }
             }
         };
-        // Dropping an unpolled execution releases its sender. A started owner
-        // can still report an already committed receipt after the stop signal.
+        // A completed owner can leave a send in flight. Only interruption or
+        // owner failure bounds the remaining delivery time.
+        if !drained && result.is_ok() {
+            tokio::select! {
+                biased;
+                error = &mut interrupt => {
+                    cancel.cancel();
+                    result = Err(error);
+                }
+                _ = &mut drain => drained = true,
+            }
+        }
         if !drained {
             let _ = tokio::time::timeout(grace, &mut drain).await;
         }
@@ -1398,13 +1410,116 @@ fn extract_tool_response(result: &serde_json::Value) -> String {
 #[cfg(test)]
 mod compact_owner_tests {
     use super::await_compact_owner;
-    use crate::gateway::event_emitter::StreamEvent;
+    use crate::gateway::event_emitter::{EventEmitError, EventEmitter, StreamEvent};
     use crate::gateway::execution_engine::{tests::TestEmitter, ExecutionError};
     use aleph_protocol::events::{
         ContextProgress, ContextProgressPhase as Phase, ContextProgressReason as Reason,
     };
     use std::time::Duration;
     use tokio_util::sync::CancellationToken;
+
+    use tokio::sync::Notify;
+
+    fn running() -> ContextProgress {
+        ContextProgress {
+            session_key: "s".into(),
+            run_id: Some("r".into()),
+            request_id: "request".into(),
+            version: None,
+            phase: Phase::Running,
+            before_tokens: None,
+            after_tokens: None,
+            estimated: true,
+            saved_tokens: None,
+            reason: None,
+            continued: false,
+        }
+    }
+
+    struct SlowCommit {
+        inner: TestEmitter,
+        sending: Notify,
+        resume: Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl EventEmitter for SlowCommit {
+        async fn emit(&self, event: StreamEvent) -> Result<(), EventEmitError> {
+            if matches!(&event, StreamEvent::AgentTrace {
+                event: aleph_protocol::AgentTraceEvent::ContextProgress { progress }, ..
+            } if progress.phase == Phase::Committed)
+            {
+                self.sending.notify_one();
+                self.resume.notified().await;
+            }
+            self.inner.emit(event).await
+        }
+
+        fn next_seq(&self) -> u64 {
+            self.inner.next_seq()
+        }
+    }
+
+    #[tokio::test]
+    async fn view_progress_completed_owner_keeps_one_slow_commit_across_stop() {
+        for stop in [false, true] {
+            let emitter = SlowCommit {
+                inner: TestEmitter::new(),
+                sending: Notify::new(),
+                resume: Notify::new(),
+            };
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            tx.send(running()).unwrap();
+            let receipt = ContextProgress {
+                phase: Phase::Committed,
+                version: Some(7),
+                saved_tokens: Some(9),
+                ..running()
+            };
+            tx.send(receipt.clone()).unwrap();
+            drop(tx);
+            let cancel = CancellationToken::new();
+            let interrupt = CancellationToken::new();
+            let grace = Duration::from_millis(40);
+            let dispatch = await_compact_owner(
+                async { Ok(()) },
+                async {
+                    interrupt.cancelled().await;
+                    ExecutionError::Cancelled
+                },
+                cancel.clone(),
+                rx,
+                &emitter,
+                "r",
+                grace,
+            );
+            let release = async {
+                emitter.sending.notified().await;
+                tokio::time::sleep(grace * 2).await;
+                if stop {
+                    interrupt.cancel();
+                    cancel.cancelled().await;
+                }
+                emitter.resume.notify_one();
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+                tokio::join!(dispatch, release)
+            })
+            .await
+            .expect("the same pending send must resume after owner completion");
+            if stop {
+                assert!(matches!(result, Err(ExecutionError::Cancelled)));
+            } else {
+                result.unwrap();
+                assert!(!cancel.is_cancelled());
+            }
+            let events = emitter.inner.get_events().await;
+            assert_eq!(events.len(), 2);
+            assert!(matches!(&events[1], StreamEvent::AgentTrace {
+                seq: 1, event: aleph_protocol::AgentTraceEvent::ContextProgress { progress }, ..
+            } if progress == &receipt));
+        }
+    }
 
     #[tokio::test]
     async fn view_progress_timeout_signals_owner_and_bounds_unknown_outcomes() {
@@ -1415,19 +1530,7 @@ mod compact_owner_tests {
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             let (started, ready) = tokio::sync::oneshot::channel();
             let owner = tokio::spawn(async move {
-                let mut progress = ContextProgress {
-                    session_key: "s".into(),
-                    run_id: Some("r".into()),
-                    request_id: "request".into(),
-                    version: None,
-                    phase: Phase::Running,
-                    before_tokens: None,
-                    after_tokens: None,
-                    estimated: true,
-                    saved_tokens: None,
-                    reason: None,
-                    continued: false,
-                };
+                let mut progress = running();
                 tx.send(progress.clone()).unwrap();
                 started.send(()).unwrap();
                 child.cancelled().await;
