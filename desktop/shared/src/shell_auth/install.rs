@@ -2,7 +2,7 @@
 
 use super::identity::{LocalEndpoint, PeerRole, VerifiedLocalPeer, VerifiedRelease};
 use super::{
-    native_rendezvous, InstallPlan, InstallPrivileges, InstalledInventory, NativeRelease,
+    protected_use::Protection, InstallPlan, InstallPrivileges, InstalledInventory, NativeRelease,
     NativeStatus, Observation, OperatorSession, TargetLabel, WaitingNativeExecutor,
 };
 use std::ops::ControlFlow::{self, Break, Continue};
@@ -105,6 +105,7 @@ trait InstallPlatform {
         privileges: InstallPrivileges,
         package: &TargetLabel,
         dependencies: &[&TargetLabel],
+        deadline: Instant,
     ) -> Result<Option<InstalledInventory>, InstallFailure>;
     /// Resolve and stage immutable artifacts without locking the destination.
     fn stage(&self, approved: &InstallPlan) -> Result<Box<dyn StagedInstall + '_>, InstallFailure>;
@@ -162,6 +163,7 @@ pub struct WaitingInstall<'a> {
     execution: Execution<'a>,
     staged: Box<dyn StagedInstall + 'a>,
     waiter: WaitingNativeExecutor,
+    protection: Protection,
 }
 
 impl<'a> Execution<'a> {
@@ -170,13 +172,21 @@ impl<'a> Execution<'a> {
             Ok(staged) => staged,
             Err(status) => return Break(status),
         };
-        let (release, waiter) = native_rendezvous();
+        let protection = Protection {
+            deadline: self.attempt.deadline,
+            cancelled: self.attempt.cancelled.clone(),
+            retired: self.attempt.generation_retired.clone(),
+            #[cfg(all(target_os = "macos", feature = "local-shell-auth"))]
+            console: None,
+        };
+        let (release, waiter) = protection.rendezvous();
         Continue((
             release,
             WaitingInstall {
                 execution: self,
                 staged,
                 waiter,
+                protection,
             },
         ))
     }
@@ -230,6 +240,7 @@ impl<'a> Execution<'a> {
             approved.privileges,
             &approved.package.name,
             &dependencies,
+            self.attempt.deadline,
         );
         self.authorized(|| match inventory {
             Ok(None) => Observation::Absent,
@@ -276,17 +287,15 @@ impl WaitingInstall<'_> {
     /// Consume the waiter on the helper worker. The lock starts after both waits.
     pub fn run(self) -> NativeStatus {
         let Self {
-            execution,
+            mut execution,
             mut staged,
             waiter,
+            protection,
         } = self;
-        let remaining = execution
-            .attempt
-            .deadline
-            .saturating_duration_since(Instant::now());
-        if !waiter.wait(remaining) {
+        let Some(window) = waiter.wait_while_current(protection.deadline, Some(&protection)) else {
             return NativeStatus::Denied;
-        }
+        };
+        execution.attempt.deadline = window.deadline;
         match Self::commit(&execution, staged.as_mut()) {
             Ok(status) => status,
             Err(failure) => failure.into(),
@@ -318,6 +327,11 @@ impl WaitingInstall<'_> {
         })
     }
 }
+
+#[cfg(all(target_os = "linux", feature = "local-shell-auth"))]
+mod local_debian;
+#[cfg(all(target_os = "linux", feature = "local-shell-auth"))]
+pub use local_debian::LocalInstallConsent;
 
 #[cfg(test)]
 mod tests;

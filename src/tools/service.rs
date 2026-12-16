@@ -92,6 +92,11 @@ pub trait ToolService: Send + Sync + 'static {
     /// also implement, typically returning `Arc::from([])`.
     fn metadata_schema(&self) -> Arc<[crate::tool_metadata::ToolDefinition]>;
 
+    /// Only an acting model request can publish a turn-bound native offer.
+    fn inference_schema(&self) -> Arc<[crate::tool_metadata::ToolDefinition]> {
+        self.metadata_schema()
+    }
+
     /// The execution tier this service will actually enforce on the **next**
     /// call, when it knows one.
     ///

@@ -2638,8 +2638,8 @@ async function verifyProjectMemory(page, frames, step, shot) {
   step('project_memory', { narrowWidth: 390, projectId, notes: notes.length });
 }
 
-async function verifyChatApproval(page, chat, approvals, step, shot, file, phoneAlerts) {
-  await page.setViewportSize({ width: 390, height: 844 });
+async function verifyChatApproval(page, chat, approvals, step, shot, root, file, phoneAlerts, width = 390, expected = 'allow-once') {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 720 });
   await openPanelModule(page, 'Chat');
   const newConversation = page.getByRole('button', { name: 'Start new conversation', exact: true });
   if (await newConversation.isVisible()) await newConversation.click();
@@ -2653,8 +2653,27 @@ async function verifyChatApproval(page, chat, approvals, step, shot, file, phone
   const record = approvals.filter(({ request }) => request.method === 'exec.approvals.pending')
     .flatMap(({ response }) => response?.result?.pending ?? [])
     .map(({ record }) => record).find(({ session_key }) => session_key === sessionKey);
-  assert.ok(record?.allowed_decisions?.includes('allow-once'));
-  await page.screenshot({ path: shot('chat-approval-narrow') });
+  assert.ok(record?.allowed_decisions?.includes(expected));
+  const action = { name: expected === 'deny' ? 'Deny' : 'Allow once', exact: true };
+  await page.screenshot({ path: shot(width === 390 ? 'chat-approval-narrow' : 'chat-approval-wide') });
+  const assertPending = async () => {
+    assert.equal(approvals.filter(({ request }) => request.method === 'exec.approval.resolve').length, 0);
+    const entries = await fs.readdir(root, { recursive: true, withFileTypes: true });
+    assert.ok(!entries.some(entry => entry.name === file), 'fixture effect happened before approval');
+  };
+  const reason = 'Fixture objection';
+  const decide = async surface => {
+    const button = surface.getByRole('button', action);
+    await button.focus();
+    await assertPending();
+    await page.keyboard.press('Enter');
+    if (expected === 'deny') {
+      await surface.getByRole('textbox', { name: 'Reason for denial', exact: true }).fill('  ' + reason + '  ');
+      await surface.getByRole('button', { name: 'Confirm denial', exact: true }).focus();
+      await assertPending();
+      await page.keyboard.press('Enter');
+    }
+  };
   if (phoneAlerts) {
     await page.getByRole('button', { name: 'More, 1 execution approval pending', exact: true }).click();
     await page.getByText('1 pending', { exact: true }).waitFor();
@@ -2662,14 +2681,13 @@ async function verifyChatApproval(page, chat, approvals, step, shot, file, phone
     await page.keyboard.press('Enter');
     await page.waitForURL('**/#/more/alerts');
     await page.getByLabel('Close alerts', { exact: true }).waitFor();
-    const alertApproval = page.getByLabel('Phone execution approvals', { exact: true })
-      .getByRole('button', { name: 'Allow once', exact: true });
-    await alertApproval.waitFor();
+    const alerts = page.getByLabel('Phone execution approvals', { exact: true });
+    await alerts.getByRole('button', action).waitFor();
     await page.goBack();
     await page.getByText('More modules', { exact: true }).waitFor();
     await page.goForward();
     await page.getByLabel('Close alerts', { exact: true }).waitFor();
-    await alertApproval.click();
+    await decide(alerts);
     await page.getByText('No execution approvals waiting.', { exact: true }).waitFor();
     await page.screenshot({ path: shot('phone-alerts-narrow') });
     await page.keyboard.press('Escape');
@@ -2680,16 +2698,20 @@ async function verifyChatApproval(page, chat, approvals, step, shot, file, phone
     assert.equal(await page.getByText('1 pending', { exact: true }).count(), 0);
     await page.getByLabel('Close more', { exact: true }).click();
   } else {
-    await page.getByRole('button', { name: 'Allow once', exact: true }).click();
+    await decide(page);
   }
   await page.getByText('Execution approval', { exact: true }).waitFor({ state: 'hidden' });
   const resolves = approvals.filter(({ request }) => request.method === 'exec.approval.resolve');
   assert.equal(resolves.length, 1);
-  assert.deepEqual(resolves[0].request.params, { id: record.id, decision: 'allow-once' });
+  const { idempotency_key, ...decision } = resolves[0].request.params;
+  assert.match(idempotency_key, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.notEqual(idempotency_key, record.id);
+  assert.deepEqual(decision, { id: record.id, decision: expected, ...(expected === 'deny' ? { reason } : {}) });
   assert.equal(resolves[0].response.result.ok, true);
   await page.getByRole('button', { name: 'Send', exact: true }).waitFor();
   step(phoneAlerts ? 'phone_alerts_execution_approval' : 'chat_execution_approval', {
-    narrowWidth: 390, sessionKey, file, ...(phoneAlerts ? { route: '#/more/alerts', pendingBadge: [1, 0], keyboard: true } : {}),
+    width, ...(width === 390 ? { narrowWidth: width } : {}), sessionKey, file, decision: expected, absentBeforeApproval: true,
+    ...(phoneAlerts ? { route: '#/more/alerts', pendingBadge: [1, 0], keyboard: true } : {}),
   });
   await openPanelModule(page, 'Dashboard');
   await page.setViewportSize({ width: 1100, height: 720 });
@@ -4435,6 +4457,12 @@ async function run(fixturePath) {
       name: cookie.name, httpOnly: cookie.httpOnly, secure: cookie.secure, sameSite: cookie.sameSite,
     }));
     step('paired_overview_healthy', { cookies });
+    if (fixture.approval_only) {
+      await verifyChatApproval(page, approvalChatFrames, approvalFrames, step, shot,
+        path.dirname(fixturePath), fixture.chat_approval_file, fixture.phone_alerts, fixture.viewport_width ?? 390, fixture.approval_decision);
+      report.ok = true;
+      return;
+    }
     async function replayNebula() {
       try {
         await verifyNebula(page, fixture, graphFrames, graphRequests, vaultFrames, step, shot);
@@ -4493,7 +4521,7 @@ async function run(fixturePath) {
     }
     step('sessions_listed', { count: listedSessions.length });
     if (approvalChatFrames) await verifyChatApproval(page, approvalChatFrames, approvalFrames, step, shot,
-      fixture.chat_approval_file, fixture.phone_alerts);
+      path.dirname(fixturePath), fixture.chat_approval_file, fixture.phone_alerts);
     const attachmentAddress = attachmentFrames
       ? await verifyChatAttachments(page, attachmentFrames, artifactFrames, step, shot,
         fixture.chat_attachment, fixture.certificate)

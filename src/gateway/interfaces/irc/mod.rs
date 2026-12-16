@@ -63,7 +63,7 @@ pub struct IrcChannel {
     /// Shutdown signal sender
     shutdown_tx: Option<watch::Sender<bool>>,
     /// Write channel for sending raw IRC commands
-    write_tx: Arc<RwLock<Option<mpsc::Sender<String>>>>,
+    write_tx: Arc<RwLock<Option<mpsc::Sender<message_ops::WriteCommand>>>>,
     /// Test mode: skip real TCP connection
     test_mode: bool,
 }
@@ -154,7 +154,7 @@ impl Channel for IrcChannel {
         self.shutdown_tx = Some(shutdown_tx);
 
         // Create write channel for outbound messages
-        let (write_cmd_tx, write_cmd_rx) = mpsc::channel::<String>(64);
+        let (write_cmd_tx, write_cmd_rx) = mpsc::channel::<message_ops::WriteCommand>(64);
         *self.write_tx.write().await = Some(write_cmd_tx);
 
         if self.test_mode {

@@ -49,6 +49,8 @@ struct Fixture {
     busy: bool,
     loses_start_reply: bool,
     unsettled: bool,
+    settled_until: Cell<Option<Instant>>,
+    inventory_until: Cell<Option<Instant>>,
     steps: RefCell<Vec<Step>>,
 }
 
@@ -104,6 +106,8 @@ impl Fixture {
             busy: false,
             loses_start_reply: false,
             unsettled: false,
+            settled_until: Cell::new(None),
+            inventory_until: Cell::new(None),
             steps: RefCell::new(Vec::new()),
         }
     }
@@ -171,8 +175,10 @@ impl InstallPlatform for Fixture {
         privileges: InstallPrivileges,
         package: &TargetLabel,
         dependencies: &[&TargetLabel],
+        deadline: Instant,
     ) -> Result<Option<InstalledInventory>, InstallFailure> {
         assert!(!self.guard.get());
+        self.inventory_until.set(Some(deadline));
         let plan = &self.installed_plan;
         assert_eq!(destination, &plan.destination);
         assert_eq!(privileges, plan.privileges);
@@ -267,7 +273,8 @@ impl LockedInstall for Lock<'_> {
         Ok(())
     }
 
-    fn settle(&mut self, _: Instant) -> Result<(), InstallFailure> {
+    fn settle(&mut self, deadline: Instant) -> Result<(), InstallFailure> {
+        self.0.settled_until.set(Some(deadline));
         assert!(self.0.lock.get() && !self.0.guard.get());
         self.0.step(Step::Settle);
         if self.0.unsettled {
@@ -306,6 +313,59 @@ fn run(fixture: &Fixture, before_release: impl FnOnce()) -> NativeStatus {
             })
         }
     }
+}
+
+#[test]
+fn retired_install_never_accepts_a_core_release() {
+    for generation in [false, true] {
+        let fixture = Fixture::new();
+        let ControlFlow::Continue((mut release, waiting)) = fixture.execution().prepare() else {
+            panic!("expected consent");
+        };
+        let cancel = if generation {
+            &fixture.generation
+        } else {
+            &fixture.cancelled
+        };
+        thread::scope(|scope| {
+            let (stopped, done) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !release.is_waiting() && Instant::now() < deadline {
+                    thread::yield_now();
+                }
+                assert!(Instant::now() < deadline);
+                cancel.cancel();
+                assert!(!release.is_waiting());
+                done.recv_timeout(Duration::from_secs(1))
+                    .expect("installer waited for sender drop after cancellation");
+                assert!(!release.try_release_before(deadline));
+            });
+            assert_eq!(waiting.run(), NativeStatus::Denied);
+            stopped.send(()).unwrap();
+        });
+        assert_eq!(fixture.count(Step::Start), 0);
+    }
+}
+
+#[test]
+fn installation_preserves_the_earlier_core_release_deadline() {
+    let fixture = Fixture::new();
+    let ControlFlow::Continue((mut release, waiting)) = fixture.execution().prepare() else {
+        panic!("expected consent");
+    };
+    let deadline = Instant::now() + Duration::from_secs(1);
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            while !release.is_waiting() && Instant::now() < deadline {
+                thread::yield_now();
+            }
+            assert!(release.try_release_before(deadline));
+        });
+        assert_eq!(waiting.run(), NativeStatus::Verified);
+    });
+    assert_eq!(fixture.settled_until.get(), Some(deadline));
+    assert_eq!(fixture.inventory_until.get(), Some(deadline));
 }
 
 #[test]
