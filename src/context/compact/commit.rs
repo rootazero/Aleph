@@ -159,10 +159,62 @@ impl FoldAccess {
     }
 }
 
+/// A tool invocation has one durable request, even if a caller tries to
+/// submit a different fold proposal for it after a lost acknowledgement.
+pub(crate) fn tool_request_id(
+    session: &str,
+    epoch: u64,
+    dispatch: &crate::session::replay::ReplayDispatch,
+) -> String {
+    crate::context::fabric::canonical_fingerprint(&serde_json::json!([
+        "session_compact/v1",
+        session,
+        epoch,
+        dispatch.key,
+        dispatch.request_seq
+    ]))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ToolFoldMetrics {
+    pub compacted: usize,
+    pub kept: usize,
+    pub saved: u64,
+}
+
+impl ToolFoldMetrics {
+    // The live marker authenticates the body-free receipt independently of
+    // the producer's private summary. Never reopen a summary during repair.
+    pub(crate) fn reference(
+        &self,
+        request: &str,
+        attempt: uuid::Uuid,
+        version: u64,
+        digest: &str,
+    ) -> String {
+        crate::context::fabric::canonical_fingerprint(&serde_json::json!([
+            "session_compact/receipt-v1",
+            request,
+            attempt,
+            version,
+            digest,
+            self
+        ]))
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct ToolFold {
+    pub dispatch: crate::session::replay::ReplayDispatch,
+    pub attempt: uuid::Uuid,
+    pub metrics: ToolFoldMetrics,
+}
+
 #[derive(Clone)]
 pub struct FoldProposal {
     pub(crate) access: FoldAccess,
     pub(crate) request_id: String,
+    pub(crate) tool: Option<ToolFold>,
     pub(crate) folds: Vec<ViewFold>,
     pub(crate) before: u64,
     pub(crate) after: u64,
@@ -187,6 +239,7 @@ impl FoldProposal {
         Ok(Self {
             access,
             request_id,
+            tool: None,
             folds,
             before,
             after,
@@ -207,10 +260,17 @@ impl FoldProposal {
         let input_digest =
             self.access
                 .input_digest(revision.head, &self.request_id, &self.folds, &self.pinned)?;
+        let reference = match &self.tool {
+            Some(tool) => {
+                tool.metrics
+                    .reference(&self.request_id, tool.attempt, seq, &input_digest)
+            }
+            None => uuid::Uuid::new_v4().to_string(),
+        };
         Ok(Arc::new(FoldWrite {
             proposal: self,
             input_digest,
-            reference: uuid::Uuid::new_v4().to_string(),
+            reference,
             version: seq,
             outcome: OnceLock::new(),
         }))
@@ -269,6 +329,42 @@ mod tests {
         service::SessionService,
         store::{migrate_add_session_events, SessionEventStore, SqliteEventStore},
     };
+    #[test]
+    fn view_continue_same_run_tool_receipt_is_bound_to_the_dispatch() {
+        let mut dispatch = crate::session::replay::ReplayDispatch {
+            key: crate::session::ToolExecutionKey {
+                turn_id: uuid::Uuid::new_v4(),
+                call_id: "control".into(),
+            },
+            request_seq: 9,
+        };
+        let original = tool_request_id("session", 1, &dispatch);
+        assert_eq!(original, tool_request_id("session", 1, &dispatch));
+        assert_ne!(original, tool_request_id("other", 1, &dispatch));
+        assert_ne!(original, tool_request_id("session", 2, &dispatch));
+        dispatch.request_seq += 1;
+        assert_ne!(original, tool_request_id("session", 1, &dispatch));
+        dispatch.request_seq -= 1;
+        dispatch.key.call_id.push('2');
+        assert_ne!(original, tool_request_id("session", 1, &dispatch));
+        dispatch.key.call_id.pop();
+        dispatch.key.turn_id = uuid::Uuid::new_v4();
+        assert_ne!(original, tool_request_id("session", 1, &dispatch));
+        let metrics = ToolFoldMetrics {
+            compacted: 1,
+            kept: 3,
+            saved: 7,
+        };
+        let attempt = uuid::Uuid::new_v4();
+        let marker = metrics.reference(&original, attempt, 12, "digest");
+        assert_ne!(
+            marker,
+            metrics.reference(&original, uuid::Uuid::new_v4(), 12, "digest")
+        );
+        assert_ne!(marker, metrics.reference(&original, attempt, 13, "digest"));
+        assert_ne!(marker, metrics.reference(&original, attempt, 12, "changed"));
+    }
+
     fn open(
         path: &std::path::Path,
     ) -> (

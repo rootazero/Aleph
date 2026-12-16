@@ -48,7 +48,10 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::context::compact::{
-    commit::{rejected, CommittedFolds, FoldAccess, FoldOutcome, FoldReceipt, FoldWrite},
+    commit::{
+        rejected, tool_request_id, CommittedFolds, FoldAccess, FoldOutcome, FoldReceipt, FoldWrite,
+        ToolFoldMetrics,
+    },
     view::{HydratedSnapshot, ViewFold},
 };
 use crate::context::fabric::{AuthenticatedCaller, ContextMode, SessionContextPolicy};
@@ -734,9 +737,11 @@ pub enum ReplayOutcomeResult {
     ClaimLost,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum RepairWrite {
     Appended(EventSeq),
+    /// Exact rows to publish, including the settlement if it was missing.
+    RecoveredFold(Vec<SessionEventRecord>),
     AlreadyAnswered,
     Deferred,
 }
@@ -2407,6 +2412,117 @@ fn validate_view_sources(
     HydratedSnapshot::validate_committed(raw, &live, &committed.folds, pinned)
 }
 
+// Only a tracked, admitted session_compact call may own a fold. A tool
+// argument, an untracked request or a caller-selected request id is not proof.
+fn compact_attempt(rows: &[SessionEventRecord], request_seq: EventSeq) -> Option<uuid::Uuid> {
+    let request = rows.iter().find(|row| row.seq == request_seq)?;
+    if !matches!(&request.event, SessionEvent::ToolCallRequested { name, .. } if name == "session_compact")
+    {
+        return None;
+    }
+    rows.iter().find_map(|row| match &row.event {
+        SessionEvent::ToolExecutionAdmitted { attempt, .. }
+            if attempt.target.namespace == crate::capability::backend::TOOL_NAMESPACE
+                && attempt.target.name == "session_compact" =>
+        {
+            Some(attempt.attempt_id)
+        }
+        _ => None,
+    })
+}
+
+fn compact_settlement(
+    dispatch: &ReplayDispatch,
+    attempt_id: uuid::Uuid,
+    at: Timestamp,
+) -> SessionEvent {
+    SessionEvent::ToolExecutionSettled {
+        key: dispatch.key.clone(),
+        attempt_id,
+        settlement: tool_execution::ToolExecutionSettlement::Succeeded,
+        at,
+    }
+}
+
+fn validate_tool_fold(
+    conn: &Connection,
+    key: &str,
+    write: &FoldWrite,
+    receipt: &FoldReceipt,
+) -> Result<(), SessionError> {
+    let p = &write.proposal;
+    let Some(tool) = &p.tool else {
+        return Ok(());
+    };
+    let (rows, retired) = read_execution_rows(conn, key, &tool.dispatch.key)?;
+    let evidence = ToolExecutionEvidence::from_rows(&rows);
+    if retired
+        || evidence.delivered()
+        || evidence.request() != Some(tool.dispatch.request_seq)
+        || compact_attempt(&rows, tool.dispatch.request_seq) != Some(tool.attempt)
+        || evidence.check_transition(&compact_settlement(&tool.dispatch, tool.attempt, 0))
+            != Ok(false)
+        || tool_request_id(
+            p.access.caller.session_id(),
+            p.access.policy.session_epoch,
+            &tool.dispatch,
+        ) != receipt.request_id
+        || tool.metrics.saved != receipt.saved
+        || tool.metrics.compacted == 0
+        || tool.metrics.reference(
+            &receipt.request_id,
+            tool.attempt,
+            receipt.version,
+            &write.input_digest,
+        ) != write.reference
+    {
+        return Err(rejected());
+    }
+    Ok(())
+}
+
+// Recover counters only. A retired marker, a deleted payload, another session
+// epoch or an unrelated attempt cannot authorize delivery. The marker digest
+// binds the counters to the exact durable request and physical commit.
+fn committed_tool_fold(
+    conn: &Connection,
+    key: &str,
+    session: &SessionId,
+    dispatch: &ReplayDispatch,
+    attempt: uuid::Uuid,
+) -> Result<Option<ToolFoldMetrics>, SessionError> {
+    let session = session.to_key_string();
+    let epoch = context_policy_in_txn(conn, &session)?.session_epoch;
+    let request = tool_request_id(&session, epoch, dispatch);
+    let row = conn.query_row(
+        "SELECT f.seq, f.input_digest, f.reference, json_extract(f.payload,'$[1].tool'), json_extract(f.payload,'$[1].saved')
+         FROM session_view_folds f JOIN session_events e ON e.session_id=f.session_id AND e.seq=f.seq
+         WHERE f.session_id=?1 AND f.epoch=?2 AND f.request_id=?3 AND f.payload IS NOT NULL
+           AND f.seq>?4 AND e.retired_at IS NULL AND e.event_type='view_folds_v1'
+           AND json_extract(e.payload_json,'$.type')='view_folds_committed'
+           AND json_extract(e.payload_json,'$.reference')=f.reference
+           AND json_extract(f.payload,'$[1].version')=f.seq AND json_extract(f.payload,'$[1].request_id')=f.request_id",
+        params![key, epoch, request, dispatch.request_seq],
+        |r| {
+            Ok((
+                r.get::<_, u64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, u64>(4)?,
+            ))
+        },
+    ).optional().map_err(recovery_sql_error)?;
+    let Some((seq, digest, reference, metrics, saved)) = row else {
+        return Ok(None);
+    };
+    let metrics: ToolFoldMetrics = serde_json::from_str(&metrics).map_err(|_| rejected())?;
+    if metrics.saved != saved || metrics.reference(&request, attempt, seq, &digest) != reference {
+        return Err(rejected());
+    }
+    Ok(Some(metrics))
+}
+
 fn write_view_folds(
     conn: &mut Connection,
     key: &str,
@@ -2442,7 +2558,23 @@ fn write_view_folds(
     validate_view_sources(&tx, key, access, &committed, Some(write), replayed)?;
     if !replayed {
         let (owner, version) = producer(&p.folds)?;
-        let payload = serde_json::to_string(&(&p.folds, &receipt))?;
+        validate_tool_fold(&tx, key, write, &receipt)?;
+        // Keep the existing pair and receipt fields readable by older clients.
+        // The private payload and its producer seal cover the optional counters.
+        #[derive(serde::Serialize)]
+        struct StoredReceipt<'a> {
+            #[serde(flatten)]
+            receipt: &'a FoldReceipt,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            tool: Option<ToolFoldMetrics>,
+        }
+        let payload = serde_json::to_string(&(
+            &p.folds,
+            StoredReceipt {
+                receipt: &receipt,
+                tool: p.tool.as_ref().map(|t| t.metrics),
+            },
+        ))?;
         let policy_key = access.storage_key(
             owner,
             version,
@@ -2675,6 +2807,20 @@ impl SessionEventStore for SqliteEventStore {
             if !matches_replay_dispatch(&tx, &session_key, candidate)? {
                 return Ok(ReplayClaimResult::Ineligible);
             }
+            // Even a safe descriptor cannot relaunch an already committed fold
+            // during the gap between handler return and journal settlement.
+            if candidate.tool_name == "session_compact"
+                && committed_tool_fold(
+                    &tx,
+                    &session_key,
+                    session_id,
+                    &candidate.dispatch,
+                    candidate.attempt_id,
+                )?
+                .is_some()
+            {
+                return Ok(ReplayClaimResult::Ineligible);
+            }
             let now = crate::session::events::now_ms();
             let dispatch = &candidate.dispatch;
             if let Some((cursor, through)) = legacy_cursor(&tx, &session_key, dispatch)? {
@@ -2865,7 +3011,7 @@ impl SessionEventStore for SqliteEventStore {
         };
         let session_key = session_id_to_string(session_id)?;
         let mut conn = self.conn.lock().await;
-        let (result, row) = with_synchronous_full(&mut conn, |conn| {
+        let (result, written) = with_synchronous_full(&mut conn, |conn| {
             let tx = begin_event_write(conn)?;
             let current_generation = observation::retire_generation(&tx, &session_key)?;
             if generation.is_some_and(|generation| generation != current_generation) {
@@ -2875,7 +3021,7 @@ impl SessionEventStore for SqliteEventStore {
             let (rows, retired) = read_execution_rows(&tx, &session_key, &dispatch.key)?;
             let evidence = ToolExecutionEvidence::from_rows(&rows);
             if evidence.delivered() {
-                return Ok((RepairWrite::AlreadyAnswered, None));
+                return Ok((RepairWrite::AlreadyAnswered, vec![]));
             }
             if evidence.request() != Some(request_seq)
                 || evidence.recovery_state(retired) != expected
@@ -2887,11 +3033,11 @@ impl SessionEventStore for SqliteEventStore {
             if legacy_cursor(&tx, &session_key, &dispatch)?
                 .is_some_and(|(cursor, _)| cursor.is_live(now, current_generation))
             {
-                return Ok((RepairWrite::Deferred, None));
+                return Ok((RepairWrite::Deferred, vec![]));
             }
             if let Some(cursor) = dispatch_cursor(&tx, &session_key, &dispatch)? {
                 if cursor.is_live(now, current_generation) {
-                    return Ok((RepairWrite::Deferred, None));
+                    return Ok((RepairWrite::Deferred, vec![]));
                 }
                 if !finish_replay_cursor(
                     &tx,
@@ -2907,13 +3053,41 @@ impl SessionEventStore for SqliteEventStore {
                 }
             }
             let seq = next_event_seq(&tx, &session_key)?;
+            if !retired {
+                if let Some(attempt) = compact_attempt(&rows, request_seq) {
+                    if let Some(metrics) =
+                        committed_tool_fold(&tx, &session_key, session_id, &dispatch, attempt)?
+                    {
+                        let settlement = compact_settlement(&dispatch, attempt, at);
+                        let settled = evidence
+                            .check_transition(&settlement)
+                            .map_err(tool_execution::refused)?;
+                        let answer =
+                            super::boundary_repair::compact_result(&dispatch.key, metrics, at)?;
+                        let mut records = Vec::with_capacity(2);
+                        let mut encoded = Vec::with_capacity(2);
+                        for event in (!settled).then_some(settlement).into_iter().chain([answer]) {
+                            let seq = seq + records.len() as u64;
+                            encoded.push(encode_event_row(seq, &event, at)?);
+                            records.push(SessionEventRecord {
+                                seq,
+                                event,
+                                created_at_ms: at,
+                            });
+                        }
+                        insert_event_rows(&tx, &session_key, &encoded)?;
+                        commit_event_write(tx)?;
+                        return Ok((RepairWrite::RecoveredFold(records), encoded));
+                    }
+                }
+            }
             let row = encode_event_row(seq, event, at)?;
             insert_event_rows(&tx, &session_key, std::slice::from_ref(&row))?;
             commit_event_write(tx)?;
-            Ok((RepairWrite::Appended(seq), Some(row)))
+            Ok((RepairWrite::Appended(seq), vec![row]))
         })??;
-        if let Some(row) = row {
-            index_event_rows(&conn, &session_key, std::slice::from_ref(&row));
+        if !written.is_empty() {
+            index_event_rows(&conn, &session_key, &written);
         }
         Ok(result)
     }

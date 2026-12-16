@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::context::compact::manual::{ManualCompactOptions, ManualCompactOutcome};
 use crate::error::Result;
-use crate::tools::AlephTool;
+use crate::tools::{execution_journal::ExecutionJournal, AlephTool};
 
 /// Arguments for the `session_compact` tool
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
@@ -57,7 +57,9 @@ impl AlephTool for SessionCompactTool {
 
     async fn call(&self, args: Self::Args) -> Result<Self::Output> {
         let host = Host::current()?;
-        Ok(render(&run(&host, args, None).await?))
+        Ok(render(
+            &run(&host, args, None, ExecutionJournal::in_handler()).await?,
+        ))
     }
 }
 
@@ -66,7 +68,7 @@ pub(crate) async fn compact_rpc(
     id: crate::session::service::SessionId,
     args: SessionCompactArgs,
 ) -> Result<ManualCompactOutcome> {
-    run(&Host::authorized(id)?, args, None).await
+    run(&Host::authorized(id)?, args, None, None).await
 }
 
 pub async fn run_manual_compaction(
@@ -82,6 +84,7 @@ pub async fn run_manual_compaction(
             ..Default::default()
         },
         opts.keep_tokens,
+        None,
     )
     .await
 }
@@ -95,6 +98,7 @@ async fn run(
     host: &Host,
     args: SessionCompactArgs,
     keep_tokens: Option<usize>,
+    journal: Option<ExecutionJournal>,
 ) -> Result<ManualCompactOutcome> {
     host.check()?;
     let dependencies = || {
@@ -117,7 +121,11 @@ async fn run(
     #[cfg(not(test))]
     let (service, fabric, compactor) = dependencies();
     let service = service.ok_or_else(|| failure("session service unavailable"))?;
-    crate::context::compact::manual::compact_ranges(
+    let dispatch = journal
+        .map(|j| j.compact_dispatch(&host.id, &service))
+        .transpose()
+        .map_err(failure)?;
+    crate::context::compact::manual::compact_ranges_for_dispatch(
         &host.caller,
         service.as_ref(),
         compactor.as_ref(),
@@ -130,6 +138,8 @@ async fn run(
         args.ranges.as_deref(),
         args.revision.as_deref(),
         &host.cancel,
+        crate::context::compact::folds::FoldTrigger::ManualCommand,
+        dispatch,
     )
     .await
     .map_err(failure)
@@ -138,24 +148,33 @@ async fn run(
 /// Render an outcome into the tool's user-facing output shape.
 #[must_use]
 pub fn render(outcome: &ManualCompactOutcome) -> SessionCompactOutput {
-    let message = if outcome.compacted {
-        format!(
-            "🗜 Compacted {} earlier message(s) into historical summaries; kept {} verbatim (~{} tokens freed per turn).",
+    if outcome.compacted {
+        return compacted_output(
             outcome.events_compacted,
             outcome.events_kept,
-            outcome.tokens_saved()
-        )
-    } else {
-        outcome.skipped_reason.clone().map_or_else(
-            || "Nothing to compact.".to_string(),
-            |reason| format!("Nothing to compact — {reason}."),
-        )
-    };
+            outcome.tokens_saved(),
+        );
+    }
+    let message = outcome.skipped_reason.clone().map_or_else(
+        || "Nothing to compact.".to_string(),
+        |reason| format!("Nothing to compact — {reason}."),
+    );
     SessionCompactOutput {
         compacted: outcome.events_compacted,
         kept: outcome.events_kept,
         tokens_saved: outcome.tokens_saved(),
         message,
+    }
+}
+
+pub(crate) fn compacted_output(
+    compacted: usize,
+    kept: usize,
+    tokens_saved: usize,
+) -> SessionCompactOutput {
+    SessionCompactOutput {
+        compacted, kept, tokens_saved,
+        message: format!("🗜 Compacted {compacted} earlier message(s) into historical summaries; kept {kept} verbatim (~{tokens_saved} tokens freed per turn)."),
     }
 }
 

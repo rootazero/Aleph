@@ -1,7 +1,7 @@
 //! Execution-side access to the session's invocation facts.
 
 use std::future::Future;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use uuid::Uuid;
 
 use crate::approval::CallIdentity;
@@ -21,6 +21,8 @@ pub(crate) struct ExecutionJournal {
     service: Arc<dyn SessionService>,
     session: SessionId,
     key: ToolExecutionKey,
+    request_seq: Arc<OnceLock<u64>>,
+    attempt_id: Option<Uuid>,
     fault: Arc<Mutex<Option<SessionError>>>,
     replay: Option<ReplayAttestation>,
     entry_authorization: Option<Arc<dyn Fn() -> Result<(), ToolError> + Send + Sync>>,
@@ -41,6 +43,8 @@ impl ExecutionJournal {
             service,
             session,
             key,
+            request_seq: Arc::default(),
+            attempt_id: None,
             fault: Arc::default(),
             replay: None,
             entry_authorization: None,
@@ -75,18 +79,47 @@ impl ExecutionJournal {
         request: SessionEvent,
         parent: Option<ToolExecutionKey>,
     ) -> Result<(), SessionError> {
-        self.service
+        let seqs = self
+            .service
             .emit_batch(
                 &self.session,
                 vec![request, self.marker(parent, now_ms())],
                 None,
             )
             .await?;
+        if let Some(&seq) = seqs.first() {
+            let _ = self.request_seq.set(seq);
+        }
         Ok(())
     }
 
     pub(crate) fn in_handler() -> Option<Self> {
         HANDLER_JOURNAL.try_with(Clone::clone).ok().flatten()
+    }
+
+    /// Only the admitted handler can bind a fold to its durable request.
+    /// The enclosing scope alone also exists before dispatch and after return.
+    pub(crate) fn compact_dispatch(
+        &self,
+        session: &SessionId,
+        service: &Arc<dyn SessionService>,
+    ) -> Result<(crate::session::replay::ReplayDispatch, Uuid), SessionError> {
+        let denied =
+            || SessionError::Other("compaction journal does not match the admitted request".into());
+        if &self.session != session
+            || !Arc::ptr_eq(&self.service, service)
+            || !Self::current()
+                .is_some_and(|current| Arc::ptr_eq(&current.request_seq, &self.request_seq))
+        {
+            return Err(denied());
+        }
+        Ok((
+            crate::session::replay::ReplayDispatch {
+                key: self.key.clone(),
+                request_seq: *self.request_seq.get().ok_or_else(denied)?,
+            },
+            self.attempt_id.ok_or_else(denied)?,
+        ))
     }
 
     pub(crate) async fn dispatch_child<T>(
@@ -397,6 +430,7 @@ impl ExecutionJournal {
                 ToolExecutionSettlement::AuthorizationRefusedBeforeEntry,
             ),
             Ok(()) => {
+                journal.attempt_id = Some(attempt_id);
                 let identity = CallIdentity {
                     turn_id: journal.key.turn_id,
                     call_id: journal.key.call_id.clone(),
