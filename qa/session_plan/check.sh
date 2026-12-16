@@ -65,7 +65,7 @@ check_suite -p shared-ui-logic --features panel session_plan::
 check_suite -p shared-ui-logic --features panel transcript::chat_panel::
 check_suite -p aleph-tui -- tasks_panel tui::history_tests:: reverse_scratchpad_receipts_do_not_regress
 for name in current_session_update_clears_deleted_plan_and_rejects_late_history \
-            current_plan_and_reconnect_denials_clear_but_timeouts_retain \
+            cwd_command_current_plan_and_reconnect_denials_clear_but_timeouts_retain \
             stale_denials_do_not_clear_a_new_generation_or_a_draft \
             tasks_panel_reattaches_after_same_key_is_accepted_again \
             tasks_panel_renders_only_the_objective_without_a_toggle \
