@@ -1,18 +1,22 @@
 //! Private terminal for the fixed sandbox consumer.
 use super::invalid;
-use aleph_sandbox_provider_ipc::{TerminalBinding, TerminalFrame};
+use aleph_sandbox_provider_ipc::{TerminalBinding, TerminalFrame, TerminalLine, TerminalState};
 use std::io;
 
 struct Gate {
     binding: TerminalBinding,
-    width: usize,
-    prefix: Vec<u8>,
+    line: TerminalLine,
     retired: bool,
 }
 
 impl Gate {
     fn new(consumer: u64, width: usize) -> io::Result<Self> {
-        if consumer == 0 || !matches!(width, 40 | 64) {
+        let object_id_hex_len = u8::try_from(width).map_err(|_| invalid("invalid object width"))?;
+        Self::for_field(consumer, TerminalState::GitObjectType { object_id_hex_len })
+    }
+
+    fn for_field(consumer: u64, field: TerminalState) -> io::Result<Self> {
+        if consumer == 0 {
             return Err(invalid("invalid terminal receiver"));
         }
         Ok(Self {
@@ -21,19 +25,17 @@ impl Gate {
                 generation: 1,
                 sequence: 1,
             },
-            width,
-            prefix: Vec::with_capacity(width + 1),
+            line: TerminalLine::new(field).ok_or_else(|| invalid("invalid terminal field"))?,
             retired: false,
         })
     }
 
     fn retire(&mut self) {
         self.retired = true;
-        self.prefix.clear();
+        self.line.clear();
     }
 
-    // Hold incomplete input privately. Only a complete, exact Git object ID
-    // can reach the PTY, in one nonblocking write with its LF.
+    // Only complete answers reach the receiver, in one nonblocking write.
     fn deliver(
         &mut self,
         binding: TerminalBinding,
@@ -43,25 +45,22 @@ impl Gate {
         if self.retired || self.binding != binding {
             return Err(invalid("retired terminal question"));
         }
-        let complete = frame
-            .git_prefix(self.prefix.len(), self.width)
-            .ok_or_else(|| invalid("invalid terminal object ID"))?
-            == 0;
-        self.binding.sequence = binding
+        let next = binding
             .sequence
             .checked_add(1)
             .ok_or_else(|| invalid("terminal sequence exhausted"))?;
-        self.prefix.extend_from_slice(frame.as_bytes());
-        if complete {
-            self.retired = true;
-            self.prefix.make_ascii_lowercase();
-            if write(&self.prefix)? != self.prefix.len() {
-                return Err(invalid("uncertain terminal write"));
-            }
-            self.prefix.clear();
-            self.retired = false;
+        let line = self.line.push(&frame).map_err(invalid)?;
+        self.binding.sequence = next;
+        let Some(line) = line else {
+            return Ok(false);
+        };
+        self.retired = true;
+        if write(line)? != line.len() {
+            return Err(invalid("uncertain terminal write"));
         }
-        Ok(complete)
+        self.line.clear();
+        self.retired = false;
+        Ok(true)
     }
 }
 
@@ -257,6 +256,73 @@ mod tests {
             })
             .is_err());
         assert_eq!(written_after_transition, 0);
+    }
+
+    #[test]
+    fn shell_policy_terminal_accumulates_only_the_current_field() {
+        use aleph_sandbox_provider_ipc::TerminalState::*;
+        for (state, first, invalid, last) in [
+            (FixtureBoolean, "y", "no\n", "es\n"),
+            (FixtureColour, "bl", "red\n", "ue\n"),
+            (FixtureText, "雪", &"a".repeat(126)[..], "Blue\n"),
+        ] {
+            let mut gate = Gate::for_field(17, state).unwrap();
+            let frame = |text| TerminalFrame::parse(text).unwrap();
+            let old = gate.binding;
+            assert!(!gate.deliver(old, frame(first), |_| panic!()).unwrap());
+            assert!(gate.deliver(old, frame(last), |_| panic!()).is_err());
+            assert!(gate
+                .deliver(gate.binding, frame(invalid), |_| panic!())
+                .is_err());
+            assert!(gate
+                .deliver(gate.binding, frame(last), |line| {
+                    assert_eq!(line, format!("{first}{last}").as_bytes());
+                    Ok(line.len())
+                })
+                .unwrap());
+        }
+        for state in [Unknown, Interpreter, Protected] {
+            assert!(Gate::for_field(17, state).is_err());
+        }
+    }
+
+    #[test]
+    fn shell_policy_terminal_private_fields_reach_one_child() {
+        use aleph_sandbox_provider_ipc::TerminalState::*;
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/sandbox/interaction_fixture.py"
+        );
+        let mut child = Command::new(if cfg!(windows) { "python" } else { "python3" })
+            .args(["-I", fixture, "dialogue"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut gate = Gate::for_field(child.id().into(), FixtureBoolean).unwrap();
+        for (first, last, next) in [
+            ("n", "o\n", FixtureColour),
+            ("r", "ed\n", FixtureText),
+            ("雪", "Blue\n", FixtureText),
+        ] {
+            let first = TerminalFrame::parse(first).unwrap();
+            let last = TerminalFrame::parse(last).unwrap();
+            assert!(!gate.deliver(gate.binding, first, |_| panic!()).unwrap());
+            let old = gate.binding;
+            assert!(gate.deliver(old, last, |line| input.write(line)).unwrap());
+            gate.line = TerminalLine::new(next).unwrap();
+            assert!(gate
+                .deliver(old, TerminalFrame::parse("no\n").unwrap(), |_| panic!())
+                .is_err());
+        }
+        drop(input);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8(output.stdout).unwrap(),
+            "prompt boolean\nanswer boolean no\nprompt choice red blue\nanswer choice red\nprompt line\nanswer line 雪Blue\nprompt line\neof line\n");
     }
 
     #[test]

@@ -215,6 +215,73 @@ impl<'de> Deserialize<'de> for TerminalFrame {
     }
 }
 
+/// One receiver-owned question. A frame cannot select or change its field.
+pub struct TerminalLine {
+    field: TerminalState,
+    bytes: Vec<u8>,
+}
+
+impl TerminalLine {
+    pub fn new(field: TerminalState) -> Option<Self> {
+        let limit = match field {
+            TerminalState::GitObjectType {
+                object_id_hex_len: width @ (40 | 64),
+            } => usize::from(width),
+            TerminalState::FixtureBoolean => 3,
+            TerminalState::FixtureColour => 4,
+            TerminalState::FixtureText => 128,
+            _ => return None,
+        };
+        Some(Self {
+            field,
+            bytes: Vec::with_capacity(limit + 1),
+        })
+    }
+
+    pub fn clear(&mut self) {
+        self.bytes.clear();
+    }
+
+    /// Only expose a complete line. Rejection leaves the previous prefix intact.
+    pub fn push(&mut self, frame: &TerminalFrame) -> Result<Option<&[u8]>, &'static str> {
+        let raw = frame.as_bytes();
+        let part = raw.strip_suffix(b"\n").unwrap_or(raw);
+        let complete = part.len() != raw.len();
+        let choices = |allowed: &[&[u8]]| {
+            allowed.iter().any(|word| {
+                word.strip_prefix(self.bytes.as_slice())
+                    .is_some_and(|tail| {
+                        if complete {
+                            tail == part
+                        } else {
+                            tail.starts_with(part)
+                        }
+                    })
+            })
+        };
+        let valid = match self.field {
+            TerminalState::GitObjectType { object_id_hex_len } => frame
+                .git_prefix(self.bytes.len(), usize::from(object_id_hex_len))
+                .is_some(),
+            TerminalState::FixtureBoolean => choices(&[b"yes", b"no"]),
+            TerminalState::FixtureColour => choices(&[b"red", b"blue"]),
+            TerminalState::FixtureText => self.bytes.len() + part.len() <= 128,
+            _ => false,
+        };
+        if !valid || self.bytes.ends_with(b"\n") {
+            return Err("invalid terminal answer");
+        }
+        self.bytes.extend_from_slice(raw);
+        if !complete {
+            return Ok(None);
+        }
+        if matches!(self.field, TerminalState::GitObjectType { .. }) {
+            self.bytes.make_ascii_lowercase();
+        }
+        Ok(Some(&self.bytes))
+    }
+}
+
 /// Scoped to one execution. The consumer and its generation are provider-owned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
