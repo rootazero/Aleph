@@ -31,7 +31,7 @@ import { ContextVial } from "./chat/ContextVial";
 import { VoiceOrb } from "./chat/VoiceOrb";
 import { vialLevel, vialShort, vialState, vialStatus } from "./chat/vialLevel";
 import { CanvasLibrary } from "./chat/CanvasLibrary";
-import { BrowserWorkspace } from "./chat/BrowserWorkspace";
+import { BrowserWorkspace, type BrowserWorkspaceTab } from "./chat/BrowserWorkspace";
 import { DesignPreview, type DesignCapture } from "./chat/DesignPreview";
 import type { CanvasAttachment, CanvasSendResult } from "./chat/CanvasEditor";
 import { ConversationFiles, createConversationFiles, exportConversationArtifact } from "./chat/ConversationFiles";
@@ -217,6 +217,7 @@ export function Chat(props: {
   const canvasMounted = signal(routeCanvas() !== null);
   const requestedCanvas = signal(routeCanvas());
   const browserTab = signal<string | null>(null);
+  let requestedTabs: BrowserWorkspaceTab[] | undefined;
   const unreadFiles = signal(0);
   type CanvasReveal = { run: string; session?: string; seq: number; id: string };
   let dismissedCanvasRun: string | null = null;
@@ -252,6 +253,7 @@ export function Chat(props: {
     workspaceOpener = null;
     canvasMounted.set(false);
     requestedCanvas.set(null);
+    requestedTabs = undefined;
     browserTab.set(null);
     unreadFiles.set(0);
     dismissedCanvasRun = null;
@@ -391,6 +393,10 @@ export function Chat(props: {
   const activeRun = signal<string | null>(null);
   const plan = signal<Plan | null>(null);
   const planExpanded = signal(false);
+  const tasksVisible = signal(true);
+  const visiblePlan = () => tasksVisible() ? plan() : null;
+  const verbose = signal(false);
+  let detail = "brief";
   const children = signal<ChildActivityNode[]>([]);
   const settling = signal<{ key: string; run: string } | null>(null);
   const pendingReveals = new Set<string>();
@@ -601,7 +607,10 @@ export function Chat(props: {
   const renderPlan = (patch: PlanPatch | null) => {
     if (!patch || patch.plan === undefined) return;
     const next = patch as Plan;
-    if (!next.plan && !next.planRetry) planExpanded.set(false);
+    if (!next.plan && !next.planRetry) {
+      planExpanded.set(false);
+      taskIndex = 0;
+    }
     plan.set(next.plan || next.planRetry ? next : null);
   };
   const acceptPlan = (generation: number, event: object) => {
@@ -1751,9 +1760,17 @@ export function Chat(props: {
       case "help": notice.set(entries.map(e => `/${e.name} ${e.param_hint ?? ""}`).join(" · ")); break;
       case "new": startConversation(); break;
       case "clear": cleared.set(new Set(visibleKeys())); break;
-      case "detail": expandedTools.set({ value: option(["brief", "full"]) === "full" }); break;
+      case "detail":
+        if (!arg) { notice.set(`Detail: ${detail} (usage: /detail brief|full)`); break; }
+        detail = option(["brief", "full"]);
+        expandedTools.set({ value: detail === "full" });
+        notice.set(`Detail: ${detail}`);
+        break;
       case "diff": layoutOverride.set(option(["auto", "unified", "split"])); break;
-      case "verbose": expandedTools.set({ value: !expandedTools()?.value }); break;
+      case "verbose":
+        verbose.update(value => !value);
+        notice.set(`Verbose mode: ${verbose() ? "on" : "off"}`);
+        break;
       case "tools":
         if (arg) {
           toolMode.set(option(["off", "new", "all", "verbose"]));
@@ -1767,7 +1784,13 @@ export function Chat(props: {
       case "pick-model":
         if (!openModelPicker) throw new Error("Model picker unavailable");
         openModelPicker(arg); break;
-      case "agents": openWorkspaceFrom("activity"); break;
+      case "agents": {
+        const key = sessionKey();
+        if (!key) throw new Error("No session attached.");
+        void loadChildren(key);
+        openWorkspaceFrom("activity");
+        break;
+      }
       case "context":
         if (!sessionKey()) throw new Error("No session attached.");
         showContext.set(true); break;
@@ -1781,13 +1804,19 @@ export function Chat(props: {
         browserTab.set(arg || null); openWorkspaceFrom("browser"); break;
       case "todo": {
         const tasks = plan()?.plan?.items ?? [];
+        if (!arg) {
+          tasksVisible.update(value => !value);
+          notice.set(tasksVisible() ? "Tasks panel shown." : "Tasks panel hidden. /todo to bring it back.");
+          break;
+        }
         if (arg === "retry") return retryPlan();
         if (!tasks.length) throw new Error("No tasks in this session.");
         if (arg === "next" || arg === "prev") {
           taskIndex = Math.min(tasks.length - 1, Math.max(0, taskIndex + (arg === "next" ? 1 : -1)));
           notice.set(`${taskIndex + 1}. ${tasks[taskIndex].text}`);
           planExpanded.set(true);
-        } else planExpanded.set(arg ? option(["expand", "collapse"]) === "expand" : !planExpanded());
+        } else planExpanded.set(option(["expand", "collapse"]) === "expand");
+        tasksVisible.set(true);
         break;
       }
       case "jump-user": case "tool-output": {
@@ -1896,12 +1925,21 @@ export function Chat(props: {
       if (["new", "undo", "retry", "compress", "memory-mode", "pick-model", "quit"].includes(name) && !canSend()) {
         notice.set("Wait for the current operation to finish."); return;
       }
+      if (name === "replay" && match[2]?.trim() && activeRun()) {
+        notice.set("Wait for this run to settle before opening a replay."); return;
+      }
       if ((name === "new" || name === "sessions") && projectConversation()) {
         notice.set("Project conversation is fixed."); return;
       }
       actionPending = true;
       const session = sessionKey();
       try {
+        if (name === "browser" && browserAvailable() && match[2]?.trim()) {
+          const result = await sdk.invokeOnConnection("browser.workspace", { action: "list" }) as { type: string; tabs?: BrowserWorkspaceTab[] };
+          if (!unchanged()) return;
+          if (result?.type !== "tabs" || !result.tabs?.some(tab => tab.id === match[2].trim())) throw new Error("Browser resource unavailable.");
+          requestedTabs = result.tabs;
+        }
         const result = await dispatchAction({ session, current: unchanged,
           invoke: (method, params) => sdk.invoke(method, params), reload: () => load(),
           view: (word, argument) => actionView(word, argument, entries),
@@ -1987,6 +2025,11 @@ export function Chat(props: {
         if (canShortcut() && !clarification.blocked() && clarification.pending() && !draft() && !clarification.answer()) clarification.cancel();
       }, { when: "always", overFocused: true }));
       return;
+    }
+    if (activeRun() && !draft() && thinking.focused()) {
+      cleanup(keymap.bind(defaultKey("chat.cancel")!, () => {
+        if (canShortcut() && activeRun() && !draft()) void stop();
+      }, { when: "always", overFocused: true }));
     }
     if (!thinking.focused()) return;
     cleanup(keymap.bind(defaultKey("chat.newline")!, () => {
@@ -2590,7 +2633,7 @@ export function Chat(props: {
         <If when={!loading() && historyReady()}>
           <If when={desktop() && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}
             else={<TranscriptList keys={() => visibleKeys().filter(k => !cleared().has(k) && (toolMode() !== "off" || rows.get(k)?.()?.kind !== "tool"))}
-            jumpUser={jumpUser} expandedTools={expandedTools} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase} typingSpeed={props.typingSpeed}
+            jumpUser={jumpUser} verbose={verbose} expandedTools={expandedTools} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase} typingSpeed={props.typingSpeed}
             onRevealPending={onRevealPending} fullscreen={fullscreen} inspectRequest={inspectTool} dismissInspectRequest={() => inspectTool.set(null)} setFullscreen={setFullscreen}
             liveArrivals={liveArrivals} followRequest={followRequest}
             outcome={outcome} canViewOutcome={canViewOutcome} onOutcomeVisible={onOutcomeVisible} chinese={chinese}
@@ -2705,7 +2748,7 @@ export function Chat(props: {
           </View>
         </If>
         <If when={!fullscreen() && visibleWorkspace() !== "activity" && historyReady() && !waitingForAdmission() ? sessionKey() : null}>
-          <Activity plan={plan} nodes={children} canOpen={canChangeConversation} fontFactor={props.fontFactor} openChild={openChild}
+          <Activity plan={visiblePlan} nodes={children} canOpen={canChangeConversation} fontFactor={props.fontFactor} openChild={openChild}
             chinese={chinese} planExpanded={planExpanded} togglePlan={() => planExpanded.update((open) => !open)} retryPlan={retryPlan} />
         </If>
         <If when={!fullscreen() && (queuedFollowUps().length > 0 || recoverableDrafts().length > 0)}>
@@ -2833,13 +2876,13 @@ export function Chat(props: {
           </View>
         </If>
         <If when={visibleWorkspace() === "browser"}>
-          <BrowserWorkspace sdk={sdk} selectedTab={browserTab()} onSelectTab={browserTab.set}
+          <BrowserWorkspace sdk={sdk} selectedTab={browserTab()} initialTabs={requestedTabs} onSelectTab={browserTab.set}
             onBinding={(available) => { if (!available) browserTab.set(null); }} />
         </If>
         <If when={visibleWorkspace() === "activity"}>
           <Scroll class="flex-1 min-h-0" scrollbar>
             <View class="gap-2 p-3">
-              <Activity plan={plan} nodes={children} canOpen={canChangeConversation}
+              <Activity plan={visiblePlan} nodes={children} canOpen={canChangeConversation}
                 fontFactor={props.fontFactor} expanded openChild={openChild} chinese={chinese} retryPlan={retryPlan} />
               <If when={recentTools().length > 0} else={
                 <PanelEmpty text={chinese() ? "暂无近期工具调用" : "No recent tool calls"} />

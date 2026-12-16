@@ -14377,13 +14377,167 @@ test("Chat honors permanent approvals and reuses the retry key", async () => {
   expect(typeof decisions[0]?.idempotency_key).toBe("string");
 });
 
+async function submitLocal(app: Awaited<ReturnType<typeof openChat>>, text: string) {
+  await app.type("label:Message", text);
+  await app.submit("label:Message");
+  await app.waitUntil(() => app.value("label:Message") === "");
+}
+
+test("action_parity /new closes the named session and loads its replacement", async () => {
+  const app = await openChat(chatGateway({
+    "sessions.new": () => ({ new_session_key: "s-2" }),
+    "chat.history": params => ({ session_key: (params as {session_key: string}).session_key,
+      messages: [{ role: "assistant", content: (params as {session_key: string}).session_key === "s-2" ? "New epoch" : "Earlier answer" }] }),
+  }).handlers);
+  await submitLocal(app, "/new closing topic");
+  await app.waitFor("New epoch");
+  expect(rpcParams(app, "sessions.new")).toEqual([{ session_key: "s-1", topic: "closing topic" }]);
+  expect(app.shows("Earlier answer")).toBe(false);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("action_parity /requests opens only current approvals", async () => {
+  const app = await openChat(chatGateway({
+    "exec.approvals.pending": () => ({ pending: [{ record: { id: "approval-1", session_key: "s-1", command: "Fixture action",
+      reason: "Fixture reason", allowed_decisions: ["deny"] }, remaining_ms: 60000 }] }),
+  }).handlers);
+  await app.waitFor("Waiting for approval");
+  await submitLocal(app, "/requests");
+  await app.waitFor("Fixture reason");
+  await app.waitFor("Deny");
+  expect(rpcCalls(app, "exec.approval.resolve")).toBe(0);
+});
+
+test("action_parity /todo follows plan navigation and visibility", async () => {
+  const app = await openChat(chatGateway({ "chat.history": () => ({ session_key: "s-1", plan: numberedPlan(6), plan_stamp: planStamp("1"),
+    messages: [{role: "assistant", content: "Earlier answer"}] }) }).handlers);
+  await submitLocal(app, "/todo expand");
+  await app.waitFor("label:Collapse tasks");
+  await submitLocal(app, "/todo next");
+  await app.waitFor("2. Task 2");
+  await submitLocal(app, "/todo prev");
+  await app.waitFor("1. Task 1");
+  await submitLocal(app, "/todo collapse");
+  await app.waitFor("label:Show 5 more tasks");
+  await submitLocal(app, "/todo");
+  await app.waitFor("label:Show 5 more tasks", { state: "gone" });
+  expect(app.shows("label:Collapse tasks")).toBe(false);
+  await submitLocal(app, "/todo");
+  await app.waitFor("label:Show 5 more tasks");
+});
+
+const actionProvider = (id: string, model: string) => ({ id, display_name: id, default_model: model, base_url: "", protocol: "openai",
+  color: "", aliases: [], modalities: [], models: [], has_api_key: false, verified: false, enabled: false, is_default: false,
+  auth_kind: "api_key", endpoint: "cloud", requires_explicit_model: false, discoverable: true, roster: [{ id: model, source: "preset_fallback" }] });
+
+test("action_parity /providers filters the authorized catalogue and reports denial", async () => {
+  let denied = false;
+  const app = await openChat(chatGateway({ "providers.catalog": () => denied ? new FixtureRefusal("operator required") :
+    ({items: [actionProvider("fixture-match", "local"), actionProvider("second", "elsewhere")]}) }).handlers);
+  await submitLocal(app, "/providers LOCAL");
+  await app.waitFor("fixture-match");
+  expect(rpcParams(app, "providers.catalog")).toEqual([{ view: "all" }]);
+  denied = true;
+  await app.type("label:Message", "/providers");
+  await app.press("Send");
+  await app.waitFor("operator required");
+  expect(app.value("label:Message")).toBe("/providers");
+});
+
+test("action_parity /browser lists native tabs without opening an external URL", async () => {
+  const app = await openChat({ ...chatGateway({ "browser.workspace": () => ({type: "tabs", tabs: []}) }).handlers,
+    "aleph.connection": () => ({...CONNECTED, native_browser_workspace: true}) });
+  await submitLocal(app, "/browser");
+  await app.waitUntil(() => rpcCalls(app, "browser.workspace") > 0);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("action_parity /tool-output inspects exactly the requested call", async () => {
+  const app = await openChat(chatGateway({ "trace.tool_output": () => ({ tool_call_id: "call-1", offset: 0,
+    total_bytes: 7, source: "inline", text: "visible", truncated: false }) }).handlers);
+  await submitLocal(app, "edit the file");
+  await app.waitFor("Stop");
+  await app.host.send("aleph.event", toolEvent(toolStart, 1));
+  await app.host.send("aleph.event", toolEvent(toolFinish, 2));
+  await app.waitFor("Done");
+  await app.type("label:Message", "/tool-output call-1");
+  await app.submit("label:Message");
+  await app.waitFor("Exit full screen");
+  await app.waitFor("visible");
+  expect(rpcParams(app, "trace.tool_output")).toEqual([{ session_key: "s-1", run_id: "r-1", tool_call_id: "call-1", offset: 0, limit: 20480 }]);
+  expect(rpcCalls(app, "chat.send")).toBe(1);
+});
+
+test("action_parity /replay rejects a live run and ctrl+c stops it once", async () => {
+  const app = await openChat(chatGateway({ "trace.get": () => ({ task_id: "abc" }) }).handlers);
+  await submitLocal(app, "start");
+  await app.waitFor("Stop");
+  await app.type("label:Message", "/replay abc");
+  await app.submit("label:Message");
+  await app.waitFor("Wait for this run to settle before opening a replay.");
+  expect(rpcCalls(app, "trace.get")).toBe(0);
+  await app.clear("label:Message");
+  await app.keyboard.press("ctrl+c");
+  await app.waitUntil(() => rpcCalls(app, "chat.abort") === 1);
+  expect(rpcParams(app, "chat.abort")[0].run_id).toBe("r-1");
+});
+
+test("action_parity /verbose reveals only the matching authorized thought blocks", async () => {
+  const app = await openChat(chatGateway({
+    "chat.history": () => ({session_key:"s-1", messages:[{ role:"assistant", run_id:"r-1", content:"Earlier answer" }]}),
+    "trace.by_runs": () => ({runs:{"r-1":[
+      {thought_block_ref:{session_key:"s-1",run_id:"r-1",block_id:"one"},text:"Visible reasoning"},
+      {thought_block_ref:{session_key:"other",run_id:"r-1",block_id:"two"},text:"Foreign reasoning"},
+    ]}}),
+  }).handlers);
+  await app.waitFor("Thought blocks");
+  expect(rpcCalls(app, "trace.by_runs")).toBe(0);
+  await submitLocal(app, "/verbose");
+  await app.waitFor("Visible reasoning");
+  expect(app.shows("Foreign reasoning")).toBe(false);
+  await submitLocal(app, "/verbose");
+  await app.waitFor("Visible reasoning", {state:"gone"});
+  expect(rpcParams(app, "trace.by_runs")).toEqual([{session_key:"s-1",run_ids:["r-1"],thoughts_only:true}]);
+});
+
+test("action_parity /browser requests only the named tab and its current generation", async () => {
+  const tabs = ["other", "chosen"].map(id => ({id, generation: 3, engine:"native", url:"about:blank"}));
+  const app = await openChat({ ...chatGateway({ "browser.workspace": params => (params as { action: string }).action === "list"
+    ? {type:"tabs", tabs} : {type:"tab", tab:tabs[1]} }).handlers,
+    "aleph.connection": () => ({...CONNECTED, native_browser_workspace:true}) });
+  await submitLocal(app, "/browser chosen");
+  await app.waitUntil(() => rpcCalls(app, "browser.workspace") >= 2);
+  expect(rpcParams(app, "browser.workspace")[1]).toEqual({action:"tab",tab:"chosen",generation:3,command:{action:"frame"}});
+});
+
+test("action_parity /browser refuses an unknown tab without selecting another one", async () => {
+  const app = await openChat({ ...chatGateway({ "browser.workspace": () => ({type:"tabs", tabs:[{id:"other", generation:1, title:"Other", url:"about:blank"}]}) }).handlers,
+    "aleph.connection": () => ({...CONNECTED, native_browser_workspace:true}) });
+  await app.type("label:Message", "/browser missing");
+  await app.press("Send");
+  await app.waitFor("Browser resource unavailable.");
+  expect(rpcParams(app, "browser.workspace")).toEqual([{action:"list"}]);
+  expect(app.value("label:Message")).toBe("/browser missing");
+});
+
+test("action_parity /detail and /verbose have independent visible state", async () => {
+  const app = await openChat(chatGateway().handlers);
+  for (const [command, receipt] of [["/detail full", "Detail: full"], ["/verbose", "Verbose mode: on"],
+    ["/detail", "Detail: full (usage: /detail brief|full)"], ["/verbose", "Verbose mode: off"], ["/detail brief", "Detail: brief"]]) {
+    await submitLocal(app, command);
+    await app.waitFor(receipt);
+  }
+});
+
 for (const command of ["agents", "context"]) test(`action_parity /${command} opens the session view`, async () => {
   const app = await openChat(chatGateway({ "context.breakdown": () => new FixtureRefusal("no measurement") }).handlers);
-  const before = rpcCalls(app, "context.breakdown");
+  const method = command === "agents" ? "subagent.tree" : "context.breakdown";
+  const before = rpcCalls(app, method);
   await app.type("label:Message", `/${command}`);
   await app.press("Send");
   if (command === "agents") await app.waitFor("Conversation activity");
-  else await app.waitUntil(() => rpcCalls(app, "context.breakdown") === before + 1);
+  await app.waitUntil(() => rpcCalls(app, method) === before + 1);
+  if (command === "agents") expect(rpcParams(app, method)[before]).toEqual({ root_session: "s-1" });
   expect(rpcCalls(app, "chat.send")).toBe(0);
 });
 
@@ -14535,7 +14689,7 @@ for (const word of ["abort", "stop"]) test(`action_parity /${word} targets only 
 
 test("action_parity local failures keep the command without leaking a chat turn", async () => {
   const app = await openChat(chatGateway({
-    "providers.catalog": () => ({ items: [{ id: "chat", display_name: "Default" }] }),
+    "providers.catalog": () => ({ items: [actionProvider("chat", "default")] }),
     "sessions.new": () => ({ new_session_key: "s-1" }),
   }).handlers);
   for (const [text, expected] of [
@@ -14544,6 +14698,8 @@ test("action_parity local failures keep the command without leaking a chat turn"
     ["/requests", "No pending requests."], ["/retry", "Nothing to undo."],
     ["/todo next", "No tasks in this session."], ["/browser", "Browser workspace unavailable on this host"],
     ["/providers missing", "No matching providers"], ["/new topic", "Missing new session"],
+    ["/verbose ignored", "Invalid /verbose arguments"], ["/agents ignored", "Invalid /agents arguments"],
+    ["/resume ignored", "Invalid /sessions arguments"], ["/replays ignored", "Invalid /replays arguments"],
     ["/quit ignored", "Invalid /quit arguments"], ["/memory-mode maybe", "/memory-mode on|off|default"],
   ]) {
     await app.type("label:Message", text);
@@ -14572,11 +14728,15 @@ test("action_parity presentation commands clear only the visible transcript", as
 test("action_parity local aliases invoke session RPCs and keep invalid input", async () => {
   const app = await openChat(chatGateway({
     "session.compact": () => ({ compacted: true }), "session.usage": () => ({ tokens: 7 }),
-    "sessions.patch": () => ({ ok: true }), "trace.get": () => ({ task_id: "abc" }), "trace.list": () => ({ items: [] }),
+    "sessions.patch": () => ({ ok: true }), "trace.get": () => ({ task: {task_id: "abc"}, traces: [
+      {step: 7, event: { kind: "tool_summary", iteration: 2, summary: "Projected trace detail" }}] }),
+    "trace.list": () => ({ traces: [{ task_id: "abc", status: "completed", event_count: 1 }], next_cursor: null }),
   }).handlers);
   for (const text of ["/compact a topic", "/compress another", "/usage", "/memory-mode off", "/replays", "/replay abc"]) {
     await app.type("label:Message", text);
     await app.press("Send");
+    if (text === "/replays") await app.waitFor("abc · completed · 1");
+    if (text === "/replay abc") await app.waitFor("Replay abc\n7. Tool summary: Projected trace detail");
     await app.wait(30);
   }
   expect(rpcParams(app, "session.compact")).toEqual([{ session_key: "s-1", instructions: "a topic" }, { session_key: "s-1", instructions: "another" }]);

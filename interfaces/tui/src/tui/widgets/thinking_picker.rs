@@ -672,7 +672,7 @@ mod tests {
     }
 
     #[test]
-    fn thinking_picker_commands_and_wrap() {
+    fn action_parity_thinking_picker_commands_and_wrap() {
         let mut s = state();
         open_or_apply(&mut s, "invalid", false);
         assert!(s.thinking.pending.is_none());
@@ -696,9 +696,10 @@ mod tests {
         s.current_run = None;
         s.focus = Focus::Chat;
         assert!(!press(&mut s, KeyCode::BackTab, KeyModifiers::NONE));
+        eprintln!("TUI_KEY chat.cycle shift+tab");
     }
     #[test]
-    fn thinking_picker_enter_follow_cancel_and_duplicate_save() {
+    fn action_parity_thinking_picker_enter_follow_cancel_and_duplicate_save() {
         let mut s = state();
         for (code, mods) in [
             (KeyCode::Esc, KeyModifiers::NONE),
@@ -730,6 +731,7 @@ mod tests {
             assert_eq!(s.thinking.request("s").unwrap().0, "thinking.set");
             assert_eq!(s.thinking.available().unwrap().requested, "high");
         }
+        eprintln!("TUI_KEY chat.save-default ctrl+s");
     }
     #[test]
     fn thinking_picker_stale_denied_and_model_change() {

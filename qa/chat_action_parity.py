@@ -10,7 +10,8 @@ import sys
 import tarfile
 from pathlib import Path
 
-from chat_action_panel import exercise_panel
+from chat_action_panel import SPEC, exercise_panel
+from chat_action_routes import observe
 from chat_action_pty import exercise_tui
 from thinking_dual import (
     configure,
@@ -121,6 +122,10 @@ def dispatch(output, binary, snapshots):
     env = dict(os.environ)
     env.setdefault("CARGO_TARGET_DIR", str(output.parent / "targets"))
     env["ALEPH_ACTION_FIXTURE"] = str(output / "tui.json")
+    home = output / "isolated-tui-home"
+    home.mkdir(exist_ok=True)
+    env["ALEPH_HOME"] = env["ALEPH_PARITY_ISOLATED_HOME"] = str(home.resolve())
+    env.pop("ALEPH_TUI_KEYBINDINGS", None)
     (output / "tui.json").write_text(json.dumps(snapshots["tui"]))
     tui = run(
         output,
@@ -148,24 +153,7 @@ def dispatch(output, binary, snapshots):
         ("chat." + key, word) for key, word in re.findall(r"TUI_LOCAL (\S+) (\S+)", tui)
     }
     assert local == received, local ^ received
-    controls = {a["id"] for a in panel_ids.values() if not a["names"]}
-    covered_controls = {
-        "shell.palette",
-        "shell.settings",
-        "shell.scheme",
-        "shell.reconnect",
-        *(f"shell.slot.{i}" for i in range(1, 10)),
-        "chat.expand",
-        "chat.bottom",
-        "chat.cycle",
-        "chat.save-default",
-        "chat.cancel",
-        "chat.newline",
-        "chat.refresh-provider",
-        "chat.dismiss-request",
-    }
-    assert controls == covered_controls, controls ^ covered_controls
-    assert "action_parity_default_shortcuts_reach_their_handlers ... ok" in tui
+    assert "action_parity_local_success_and_state ... ok" in tui
     assert "action_parity_local_calls_and_rejections ... ok" in tui
     run(output, "tui-build.log", ["cargo", "build", "-p", "aleph-tui"], env)
     exercise_tui(binary, output / "pty")
@@ -181,8 +169,14 @@ def dispatch(output, binary, snapshots):
         "requests help": "request and help invoke",
         "sessions resume": "opens session search",
         "pick-model": "model refresh retains",
-        "new tool-output jump-user retry todo browser providers": "local failures keep",
-        "clear detail diff verbose tools": "presentation commands clear",
+        "jump-user retry": "local failures keep",
+        "new": "closes the named session",
+        "tool-output": "inspects exactly the requested call",
+        "todo": "follows plan navigation",
+        "browser": "lists native tabs",
+        "providers": "filters the authorized catalogue",
+        "detail verbose": "independent visible state",
+        "clear diff tools": "presentation commands clear",
         "memory-mode compress compact usage replays replay": "local aliases invoke",
         "undo": "undo uses server ordinals",
         "stop abort": "targets only the live reply",
@@ -197,11 +191,21 @@ def dispatch(output, binary, snapshots):
     names = {word for _, word in local}
     assert names == proven, names ^ proven
     verified = exercise_panel(snapshots["panel"], output)
+    generated = (output / "panel-dispatch.log").read_text()
+    routes = observe(panel_ids, tui, panel, generated, SPEC)
+    (output / "keyboard-dispatch.json").write_text(json.dumps(routes, indent=2))
+    print("本地事件分派验证（含自定义键，不含 Panel 菜单和宿主截获验证）", len(routes))
     (output / "local-dispatch.json").write_text(json.dumps(sorted(local), indent=2))
     tui_dispatch = set(re.findall(r"TUI_DISPATCH (\S+) ([^\n]+)", tui))
     assert verified == tui_dispatch, verified ^ tui_dispatch
     (output / "dispatch.json").write_text(json.dumps(sorted(verified), indent=2))
     print("按授权目录逐项执行的动态名称", len(verified))
+    run(
+        output,
+        "negative.log",
+        ["python3", "qa/chat_action_negative.py", str(output)],
+        {k: v for k, v in env.items() if k != "CARGO_TARGET_DIR"},
+    )
 
 
 if __name__ == "__main__":

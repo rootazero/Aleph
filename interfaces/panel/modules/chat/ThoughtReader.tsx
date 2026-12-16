@@ -14,6 +14,17 @@ type Destination = { label: string; revision: string };
 type Translation = { blockId: string; requestId: string; text: string; state: "pending" | "cancelling" | "ready" | "failed" };
 const TOPIC = "thought.translation.update";
 
+export async function readThoughtBlocks(sdk: PanelSdk, target: Target) {
+  const reply = await sdk.invoke("trace.by_runs", {
+    session_key: target.session, run_ids: [target.run], thoughts_only: true,
+  }) as { runs?: Record<string, Block[]> };
+  const rows = reply?.runs?.[target.run];
+  if (!Array.isArray(rows)) throw new Error("Invalid thought blocks");
+  return rows.filter((row) => row?.thought_block_ref?.session_key === target.session &&
+    row.thought_block_ref.run_id === target.run && typeof row.thought_block_ref.block_id === "string" &&
+    row.thought_block_ref.block_id !== "" && typeof row.text === "string" && row.text.trim() !== "");
+}
+
 export function ThoughtReader(props: { sdk: PanelSdk; target: Target; chinese: () => boolean; close: () => void }) {
   const { sdk, target } = props;
   const blocks = signal<Block[] | null>(null);
@@ -82,15 +93,8 @@ export function ThoughtReader(props: { sdk: PanelSdk; target: Target; chinese: (
   effect(() => {
     void (async () => {
       try {
-        const reply = await sdk.invoke("trace.by_runs", {
-          session_key: target.session, run_ids: [target.run], thoughts_only: true,
-        }) as { runs?: Record<string, Block[]> };
+        const visible = await readThoughtBlocks(sdk, target);
         if (!active()) return;
-        const rows = reply?.runs?.[target.run];
-        if (!Array.isArray(rows)) throw new Error("Invalid thought blocks");
-        const visible = rows.filter((row) => row?.thought_block_ref?.session_key === target.session &&
-          row.thought_block_ref.run_id === target.run && typeof row.thought_block_ref.block_id === "string" &&
-          row.thought_block_ref.block_id !== "" && typeof row.text === "string" && row.text.trim() !== "");
         blocks.set(visible);
         if (visible.length === 0) return;
         const engines = await sdk.invoke("thought.translation.engines", {}) as Partial<Record<Engine, Destination>>;
