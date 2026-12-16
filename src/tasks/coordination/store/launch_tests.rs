@@ -1,5 +1,5 @@
 use super::*;
-use crate::tasks::coordination::{CompiledLaunch, Priority};
+use crate::tasks::coordination::{CompiledLaunch, CoordTaskStatus, Priority};
 use serde_json::json;
 
 pub(crate) fn diamond() -> CompiledLaunch {
@@ -28,6 +28,56 @@ pub(crate) fn diamond() -> CompiledLaunch {
         });
     }
     graph
+}
+
+#[tokio::test]
+async fn session_settlement_tracks_failure_reopen_cancel_and_unrouted_runs() {
+    use crate::workflow::control::{apply_step, WorkflowAction};
+    for routed in [true, false] {
+        let store = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
+        store.migrate().await.unwrap();
+        let mut graph = diamond();
+        graph.tasks.truncate(2);
+        if routed {
+            graph.snapshot["notification_origin"] = json!(["telegram", "123"]);
+        }
+        let run = store.commit_launch(&graph).await.unwrap();
+        let set_status = |status: &str| {
+            let handle = store.connection_handle();
+            let id = run.task_ids[0].clone();
+            let status = status.to_owned();
+            async move {
+                handle
+                    .lock()
+                    .await
+                    .execute(
+                        "UPDATE coord_tasks SET status=?1 WHERE id=?2",
+                        rusqlite::params![status, id],
+                    )
+                    .unwrap();
+            }
+        };
+        set_status("failed").await;
+        let mut ready = store.workflow_notifications().await.unwrap();
+        if !routed {
+            assert!(ready.is_empty());
+            continue;
+        }
+        let (generation, failed) = ready.pop().unwrap();
+        assert_eq!(failed.tasks[1].status, CoordTaskStatus::Unsatisfiable);
+        set_status("pending").await;
+        assert!(!store.claim_workflow_notification(generation).await.unwrap());
+        set_status("failed").await;
+        let generation = store.workflow_notifications().await.unwrap()[0].0;
+        assert!(store.claim_workflow_notification(generation).await.unwrap());
+        assert!(!store.claim_workflow_notification(generation).await.unwrap());
+        set_status("pending").await;
+        let task = store.get_task(&run.task_ids[0]).await.unwrap().unwrap();
+        assert!(apply_step(&store, &task, WorkflowAction::Cancel)
+            .await
+            .unwrap());
+        assert!(store.workflow_notifications().await.unwrap().is_empty());
+    }
 }
 
 #[tokio::test]

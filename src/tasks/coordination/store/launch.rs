@@ -131,7 +131,7 @@ impl CompiledLaunch {
     }
 }
 
-fn load_all(conn: &Connection, ids: &[String]) -> Result<Vec<CoordTask>> {
+pub(super) fn load_all(conn: &Connection, ids: &[String]) -> Result<Vec<CoordTask>> {
     ids.iter()
         .map(|id| {
             load_task(conn, id)

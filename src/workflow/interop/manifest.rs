@@ -76,6 +76,7 @@ pub struct WorkflowPhase {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkflowManifestStep {
     pub id: String,
+    #[serde(default)]
     pub agent: String,
     /// Concrete Aleph mode retained across storage and export.
     #[serde(
@@ -84,6 +85,7 @@ pub struct WorkflowManifestStep {
         alias = "execution_mode"
     )]
     pub execution_mode: Option<crate::config::types::policies::SessionMode>,
+    #[serde(default)]
     pub prompt: String,
     // `alias = "depends_on"` lets a legacy `WorkflowDef.json` (snake_case, written
     // before the store persisted the manifest superset) deserialise as a manifest
