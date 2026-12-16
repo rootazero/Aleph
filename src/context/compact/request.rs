@@ -384,6 +384,9 @@ impl<'a> RequestHistory<'a> {
         }
         match result {
             Ok(committed) => Ok(committed),
+            // A concurrent change during the authorized read is a skipped
+            // proposal. The caller rechecks the snapshot before using it.
+            Err(e) if matches!(e.downcast_ref(), Some(SessionError::FoldChanged)) => Ok(false),
             Err(_) => {
                 tracing::warn!("context fold unavailable; reloading authorized originals");
                 *originals_only = true;

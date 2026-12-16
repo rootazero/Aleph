@@ -424,9 +424,18 @@ pub(crate) async fn compact_ranges_for_dispatch(
             .split_once('.')
             .and_then(|(n, _)| n.parse::<u64>().ok())
             .ok_or_else(|| anyhow::anyhow!("stale context revision"))?;
+        // Automatic candidates cover the exact request snapshot. Explicit
+        // ranges can still refer to a prefix across journal-only appends.
+        let automatic = trigger == FoldTrigger::PressureEscalation;
+        if automatic && head != snapshot.revision.head {
+            return Ok(skip(CHANGED));
+        }
+        let current = token == view_revision(&policy, &snapshot, &prior.folds, head)?;
+        if automatic && !current {
+            return Ok(skip(CHANGED));
+        }
         anyhow::ensure!(
-            ranges.is_none_or(|r| r.iter().all(|span| span.1 <= head))
-                && token == view_revision(&policy, &snapshot, &prior.folds, head)?,
+            current && ranges.is_none_or(|r| r.iter().all(|span| span.1 <= head)),
             "stale context revision"
         );
     }
@@ -1831,6 +1840,48 @@ mod tests {
                     assert_eq!(reference.get_or_insert_with(|| actual.clone()), &actual);
                 }
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn view_tool_contract_stale_auto_candidate_skips_but_explicit_ranges_fail() {
+        let (service, store, id) = seeded_session(5).await;
+        let fabric = test_fabric(&store);
+        let caller = AuthenticatedCaller::from_host_boundary(id.to_key_string()).unwrap();
+        let snapshot = service.raw_snapshot(&id).await.unwrap();
+        let token = view_revision(
+            &fabric.policy_for(&caller).await.unwrap(),
+            &snapshot,
+            &[],
+            snapshot.revision.head,
+        )
+        .unwrap();
+        service
+            .emit_event(&id, user(0, "new input").event)
+            .await
+            .unwrap();
+        let current = service.raw_snapshot(&id).await.unwrap().revision;
+        let compactor = fixture_compactor();
+        for trigger in [FoldTrigger::ManualCommand, FoldTrigger::PressureEscalation] {
+            let result = compact_ranges_with_trigger(
+                &caller,
+                &service,
+                Some(&compactor),
+                Some(&fabric),
+                &id,
+                &tail_budget_opts(),
+                Some(&[(2, 4)]),
+                Some(&token),
+                &tokio_util::sync::CancellationToken::new(),
+                trigger,
+            )
+            .await;
+            if trigger == FoldTrigger::ManualCommand {
+                assert!(result.is_err());
+            } else {
+                assert!(!result.unwrap().compacted);
+            }
+            assert_eq!(service.raw_snapshot(&id).await.unwrap().revision, current);
         }
     }
 
