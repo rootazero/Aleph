@@ -125,16 +125,7 @@ impl JobRoute {
                     .terminal
                     .as_mut()
                     .ok_or_else(|| io::Error::other("unnegotiated terminal state"))?;
-                if binding.consumer == 0
-                    || binding.generation == 0
-                    || binding.sequence == 0
-                    || route.current.is_some_and(|(previous, _)| {
-                        previous.generation > binding.generation
-                            || (previous.generation == binding.generation
-                                && (previous.consumer != binding.consumer
-                                    || previous.sequence >= binding.sequence))
-                    })
-                {
+                if !binding.follows(route.current.map(|(previous, _)| previous)) {
                     return Err(io::Error::other("invalid terminal question"));
                 }
                 route.current = Some((*binding, *state));
