@@ -10,6 +10,9 @@ categories = ["development-tools"]
 keywords = ["aleph", "desktop", "automation", "ocr"]
 readme = "README.md"
 
+[features]
+local-shell-auth = ["dep:tempfile"]
+
 [dependencies]
 # Async runtime
 tokio = { workspace = true }
@@ -52,6 +55,7 @@ enigo = { version = "0.6.1", features = ["serde"] }
 # already in the dependency graph via xcap's Linux backend.
 x11rb = "0.14"
 zbus = "5.19.0"
+tempfile = { version = "3", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 # setpgid on helper spawn so signals propagate when aleph-server exits.

@@ -37,6 +37,9 @@ pub enum WeChatApiError {
     #[error("Session expired (errcode -14)")]
     SessionExpired,
 
+    #[error("Message delivery was not confirmed")]
+    DeliveryIndeterminate,
+
     /// Invalid or unexpected response.
     #[error("Invalid response: {0}")]
     InvalidResponse(String),
@@ -108,6 +111,8 @@ pub fn base_info() -> HashMap<String, String> {
 #[derive(Clone)]
 pub struct ILinkApi {
     http: Client,
+    guarded: std::sync::OnceLock<Client>,
+    timeout: Option<std::time::Duration>,
     base_url: String,
 }
 
@@ -115,6 +120,8 @@ impl ILinkApi {
     #[must_use]
     pub fn new(base_url: String) -> Self {
         Self {
+            guarded: Default::default(),
+            timeout: None,
             http: Client::new(),
             base_url,
         }
@@ -123,6 +130,8 @@ impl ILinkApi {
     #[must_use]
     pub fn with_timeout(base_url: String, timeout_ms: u64) -> Self {
         Self {
+            guarded: Default::default(),
+            timeout: Some(std::time::Duration::from_millis(timeout_ms)),
             http: Client::builder()
                 .timeout(std::time::Duration::from_millis(timeout_ms))
                 .build()
@@ -177,6 +186,20 @@ impl ILinkApi {
         Ok(resp)
     }
 
+    fn guarded_client(&self) -> ApiResult<&Client> {
+        if let Some(client) = self.guarded.get() {
+            return Ok(client);
+        }
+        let mut builder = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never());
+        if let Some(timeout) = self.timeout {
+            builder = builder.timeout(timeout);
+        }
+        let client = builder.build()?;
+        Ok(self.guarded.get_or_init(|| client))
+    }
+
     /// Send a message.
     pub async fn send_message(&self, token: &str, payload: SendMessagePayload) -> ApiResult<()> {
         let url = format!(
@@ -187,16 +210,18 @@ impl ILinkApi {
         let body = serde_json::to_string(&payload).map_err(WeChatApiError::Parse)?;
         let headers = build_headers(Some(token), &body);
 
-        let resp = self
-            .http
-            .post(&url)
-            .headers(headers)
-            .body(body)
-            .send()
-            .await
-            .map_err(WeChatApiError::Http)?
-            .error_for_status()
-            .map_err(WeChatApiError::Http)?
+        let guarded = crate::event::global_bus::delivery_requires_source();
+        let client = if guarded {
+            self.guarded_client()?
+        } else {
+            &self.http
+        };
+        let response = client.post(&url).headers(headers).body(body).send().await?;
+        if guarded && !response.status().is_success() {
+            return Err(WeChatApiError::DeliveryIndeterminate);
+        }
+        let resp = response
+            .error_for_status()?
             .json::<GetUpdatesResponse>()
             .await
             .map_err(WeChatApiError::Http)?;

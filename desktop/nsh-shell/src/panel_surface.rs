@@ -181,7 +181,7 @@ impl WindowChrome {
         [top, left, right]
             .into_iter()
             .all(|value| (0.0..=MAX_CHROME_POINTS).contains(&value))
-            .then(|| Self {
+            .then_some(Self {
                 top: top as f32,
                 left: left as f32,
                 right: right as f32,

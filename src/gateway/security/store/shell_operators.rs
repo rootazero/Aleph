@@ -86,6 +86,46 @@ pub enum Purpose {
 }
 
 impl Purpose {
+    pub(crate) fn for_target(target: &aleph_desktop::shell_auth::NativeTarget) -> Self {
+        use aleph_desktop::shell_auth::NativeRequest;
+        match &target.operation {
+            NativeRequest::Install(_) => Purpose::Install,
+            NativeRequest::Unlock { purpose } => Purpose::Unlock(purpose.as_str().to_owned()),
+            NativeRequest::GitHubLogin {
+                host,
+                account,
+                scopes,
+                ..
+            } => {
+                let mut names: Vec<_> = scopes.iter().map(|s| s.as_str().to_owned()).collect();
+                names.sort_unstable();
+                names.dedup();
+                Purpose::Login {
+                    host: host.as_str().to_owned(),
+                    account: account.as_str().to_ascii_lowercase(),
+                    scopes: names,
+                }
+            }
+        }
+    }
+
+    pub(crate) fn enrollment(self) -> aleph_desktop::shell_auth::enrollment::EnrollmentPurpose {
+        use aleph_desktop::shell_auth::enrollment::EnrollmentPurpose;
+        match self {
+            Self::Install => EnrollmentPurpose::Install,
+            Self::Unlock(purpose) => EnrollmentPurpose::Unlock { purpose },
+            Self::Login {
+                host,
+                account,
+                scopes,
+            } => EnrollmentPurpose::Login {
+                host,
+                account,
+                scopes,
+            },
+        }
+    }
+
     // Scopes describe the grant for a login account and do not identify a second target.
     fn scope_columns(&self) -> (&str, &str, &str) {
         match self {
@@ -215,9 +255,19 @@ pub(crate) struct PairedEnrollmentDevice {
     token: String,
     device: String,
     account: ActiveUser,
+    offered_epoch: [u8; 32],
 }
 
 impl EnrollmentDevice {
+    fn check_offer(&self, conn: &Connection, operator: &str) -> Result<[u8; 32], BindingError> {
+        self.require_operator(conn, operator)?;
+        let epoch = current_epoch(conn)?;
+        if matches!(self, Self::Paired(paired) if paired.offered_epoch != epoch) {
+            return Err(BindingError::Stale);
+        }
+        Ok(epoch)
+    }
+
     fn require_operator(&self, conn: &Connection, operator: &str) -> Result<(), BindingError> {
         let (token, device) = match self {
             Self::Paired(paired) => {
@@ -259,6 +309,7 @@ impl SecurityStore {
         self: &Arc<Self>,
         credential: &str,
     ) -> Result<(EnrollmentDevice, String), BindingError> {
+        let offered_epoch = self.enrollment_epoch()?;
         let row = DeviceTokenManager::new(Arc::clone(self))
             .validate_device_token(credential)
             .map_err(|_| BindingError::Unauthorized)?
@@ -274,6 +325,7 @@ impl SecurityStore {
             token: row.token_id,
             device: row.device_id,
             account,
+            offered_epoch,
         });
         self.check_enrollment_device(&device, &operator)?;
         Ok((device, operator))
@@ -285,13 +337,84 @@ impl SecurityStore {
         operator: &str,
     ) -> Result<(), BindingError> {
         let conn = self.conn.lock().map_err(|_| BindingError::Stale)?;
-        device.require_operator(&conn, operator)
+        device.check_offer(&conn, operator).map(|_| ())
     }
 
-    #[cfg(test)]
     pub(crate) fn enrollment_epoch(&self) -> Result<[u8; 32], BindingError> {
         let conn = self.conn.lock().map_err(|_| BindingError::Stale)?;
         current_epoch(&conn)
+    }
+
+    #[cfg(any(test, target_os = "macos"))]
+    pub(crate) fn has_local_bindings(
+        &self,
+        os_account: &str,
+        operator: Option<&str>,
+    ) -> Result<bool, BindingError> {
+        let conn = self.conn.lock().map_err(|_| BindingError::Stale)?;
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM shell_operator_bindings
+             WHERE os_account_incarnation = ?1 AND revoked_at_ms IS NULL
+               AND (?2 IS NULL OR operator_id = ?2))",
+            params![os_account, operator],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn operator_bindings(
+        &self,
+        installation: [u8; 32],
+        actor: &str,
+        os_account: &str,
+    ) -> Result<Vec<Binding>, BindingError> {
+        let conn = self.conn.lock().map_err(|_| BindingError::Stale)?;
+        require_active_operator(&conn, actor)?;
+        let mut query = conn.prepare(
+            "SELECT b.requester_id, b.purpose_kind, b.target, b.account, b.scopes,
+                    b.created_at_ms, b.generation
+             FROM shell_operator_bindings b JOIN users r ON b.requester_id = r.user_id
+             WHERE b.installation = ?1 AND b.operator_id = ?2 AND b.os_account_incarnation = ?3
+               AND b.revoked_at_ms IS NULL AND r.status = ?4 ORDER BY b.generation LIMIT ?5",
+        )?;
+        let mut rows = query.query(params![
+            installation.as_slice(),
+            actor,
+            os_account,
+            UserStatus::Active.as_str(),
+            aleph_desktop::shell_auth::enrollment::MAX_ENROLLMENT_CHOICES / 2
+        ])?;
+        let mut result = Vec::new();
+        while let Some(row) = rows.next()? {
+            let purpose = match row.get::<_, String>(1)?.as_str() {
+                "install" => Purpose::Install,
+                "unlock" => Purpose::Unlock(row.get(2)?),
+                "login" => Purpose::Login {
+                    host: row.get(2)?,
+                    account: row.get(3)?,
+                    scopes: serde_json::from_str(&row.get::<_, String>(4)?)
+                        .map_err(|_| BindingError::Stale)?,
+                },
+                _ => return Err(BindingError::Stale),
+            };
+            result.push(Binding {
+                key: BindingKey {
+                    installation,
+                    requester: row.get(0)?,
+                    purpose,
+                },
+                operator_id: actor.into(),
+                os_account_incarnation: os_account.into(),
+                created_at_ms: row.get(5)?,
+                generation: row.get(6)?,
+            });
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn can_enroll(&self, key: &BindingKey, actor: &str) -> Result<bool, BindingError> {
+        let conn = self.conn.lock().map_err(|_| BindingError::Stale)?;
+        require_enrollment_users(&conn, actor, &key.requester)?;
+        Ok(!occupied(&conn, key)?)
     }
 
     pub(crate) fn begin_enrollment(
@@ -304,30 +427,16 @@ impl SecurityStore {
     ) -> Result<[u8; 32], BindingError> {
         let mut conn = self.conn.lock().map_err(|_| BindingError::Stale)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        device.require_operator(&tx, actor)?;
+        let epoch = device.check_offer(&tx, actor)?;
         require_enrollment_users(&tx, actor, &key.requester)?;
         if operation != BindingAction::Enroll {
             matching_binding(&tx, key, actor, os_account, operation)?;
-            return current_epoch(&tx);
+            return Ok(epoch);
         }
-        let (kind, target, account) = key.purpose.scope_columns();
-        let occupied: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM shell_operator_bindings WHERE installation = ?1
-             AND requester_id = ?2 AND purpose_kind = ?3 AND target = ?4 AND account = ?5
-             AND revoked_at_ms IS NULL)",
-            params![
-                key.installation.as_slice(),
-                key.requester,
-                kind,
-                target,
-                account
-            ],
-            |row| row.get(0),
-        )?;
-        if occupied {
+        if occupied(&tx, key)? {
             return Err(BindingError::Occupied);
         }
-        current_epoch(&tx)
+        Ok(epoch)
     }
 
     pub fn enroll_operator(&self, proof: VerifiedEnrollment) -> Result<Binding, BindingError> {
@@ -471,7 +580,7 @@ impl EnrollmentValidity {
             let Some(tx) = tx.take() else {
                 return false;
             };
-            result = (|| {
+            result = self.link.commit(|| {
                 // Recheck the credential after the final live peer observation.
                 // The writer transaction keeps user and device changes out through commit.
                 self.device.require_operator(&tx, actor)?;
@@ -480,11 +589,29 @@ impl EnrollmentValidity {
                 }
                 tx.commit()?;
                 Ok(())
-            })();
+            });
             result.is_ok()
         });
         result
     }
+}
+
+fn occupied(conn: &Connection, key: &BindingKey) -> Result<bool, BindingError> {
+    let (kind, target, account) = key.purpose.scope_columns();
+    let occupied: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM shell_operator_bindings WHERE installation = ?1
+             AND requester_id = ?2 AND purpose_kind = ?3 AND target = ?4 AND account = ?5
+             AND revoked_at_ms IS NULL)",
+        params![
+            key.installation.as_slice(),
+            key.requester,
+            kind,
+            target,
+            account
+        ],
+        |row| row.get(0),
+    )?;
+    Ok(occupied)
 }
 
 fn matching_binding(
@@ -584,6 +711,37 @@ mod tests {
         assert!(matches!(
             store.authenticate_enrollment_device("local-device-secret"),
             Err(BindingError::Unauthorized)
+        ));
+    }
+
+    #[test]
+    fn local_enrollment_rejects_a_recreated_requester_before_key_access() {
+        let store = paired_store(UserRole::Admin);
+        store.create_user("bob", "Bob", UserRole::Member).unwrap();
+        let (device, operator) = store
+            .authenticate_enrollment_device("local-device-secret")
+            .unwrap();
+        let offered = store.enrollment_epoch().unwrap();
+        let key = BindingKey {
+            requester: "bob".into(),
+            installation: [1; 32],
+            purpose: Purpose::Install,
+        };
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM users WHERE user_id='bob'", [])
+            .unwrap();
+        store.create_user("bob", "Bob", UserRole::Member).unwrap();
+        assert_ne!(offered, store.enrollment_epoch().unwrap());
+        assert!(matches!(
+            store.check_enrollment_device(&device, &operator),
+            Err(BindingError::Stale)
+        ));
+        assert!(matches!(
+            store.begin_enrollment(&key, &operator, &device, BindingAction::Enroll, "os"),
+            Err(BindingError::Stale)
         ));
     }
 

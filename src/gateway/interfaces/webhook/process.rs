@@ -7,14 +7,15 @@ use aleph_webhook_provider_ipc::{
     encode_frame, read_frame, ReplyEnvelope, RequestEnvelope, WebhookFailure, WebhookReply,
     WebhookRequest, PROTOCOL_VERSION,
 };
-use tokio::io::AsyncWriteExt;
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{timeout, Instant};
 use tokio_util::sync::CancellationToken;
 
+use crate::event::global_bus::{current_delivery, LiveDelivery};
 use crate::gateway::channel::{ChannelError, ChannelResult};
+use crate::gateway::interfaces::queued_write::write_frame;
 #[cfg(windows)]
 use crate::gateway::pty::provider::windows_job::ManagedJob;
 use crate::gateway::pty::provider_install::{resolve_webhook_provider, InstalledTerminalProvider};
@@ -28,6 +29,7 @@ type Reply = ChannelResult<WebhookReply>;
 
 struct Request {
     body: WebhookRequest,
+    delivery: Option<LiveDelivery>,
     response: oneshot::Sender<Reply>,
     deadline: Instant,
 }
@@ -44,6 +46,7 @@ impl Connection {
         let sending = matches!(body, WebhookRequest::Send { .. });
         self.requests
             .try_send(Request {
+                delivery: if sending { current_delivery() } else { None },
                 body,
                 response,
                 deadline: Instant::now()
@@ -234,7 +237,8 @@ async fn drive(
         };
         let Request {
             body,
-            response,
+            delivery,
+            mut response,
             deadline,
         } = request;
         if deadline <= Instant::now() {
@@ -263,16 +267,29 @@ async fn drive(
                 continue;
             }
         };
+        let exchange = async {
+            if !write_frame(delivery, &mut response, &bytes, &mut output).await? {
+                return Ok(None);
+            }
+            // A submitted request owns its reply even if the caller has gone away.
+            read_reply(&mut input, &frame).await.map(Some)
+        };
         let reply = tokio::select! {
             biased;
             _ = cancel.cancelled() => {
                 let _ = response.send(Err(connection_lost(sending)));
                 break false;
             }
-            reply = tokio::time::timeout_at(deadline, exchange(&mut output, &mut input, &frame, &bytes)) => reply,
+            reply = tokio::time::timeout_at(deadline, exchange) => reply,
         };
         let reply = match reply {
-            Ok(Ok(reply)) => reply,
+            Ok(Ok(Some(reply))) => reply,
+            Ok(Ok(None)) => {
+                let _ = response.send(Err(ChannelError::SendFailed(
+                    "Webhook delivery expired before submission".into(),
+                )));
+                continue;
+            }
             _ => {
                 let _ = response.send(Err(connection_lost(sending)));
                 break false;
@@ -323,14 +340,10 @@ async fn reap(child: &mut Child, orderly: bool) -> io::Result<()> {
     Ok(())
 }
 
-async fn exchange(
-    output: &mut ChildStdin,
+async fn read_reply(
     input: &mut ChildStdout,
     request: &RequestEnvelope,
-    bytes: &[u8],
 ) -> io::Result<WebhookReply> {
-    output.write_all(bytes).await?;
-    output.flush().await?;
     let reply: ReplyEnvelope = read_frame(input).await?;
     reply.validate(request.generation, request.request_id)?;
     let matches_request = matches!(
@@ -387,4 +400,176 @@ fn connection_lost(sending: bool) -> ChannelError {
 
 fn disconnected() -> ChannelError {
     ChannelError::NotConnected("Webhook provider is disconnected".into())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::event::global_bus::DeliveryGuard;
+    use crate::gateway::channel::OutboundMessage;
+    use std::future::Future;
+    use std::sync::{atomic::AtomicBool, Arc};
+
+    struct Source(AtomicBool);
+
+    impl DeliveryGuard for Source {
+        fn submit(&self, write: Box<dyn FnOnce() + '_>) {
+            if self.0.load(Ordering::SeqCst) {
+                write();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn shell_queue_webhook_consumes_late_reply_after_cancellation() {
+        exercise_child(false).await;
+    }
+
+    #[tokio::test]
+    async fn shell_queue_webhook_retires_blocked_pipe_before_next_frame() {
+        exercise_child(true).await;
+    }
+
+    async fn exercise_child(blocked: bool) {
+        use std::os::fd::OwnedFd;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut signal, peer) = tokio::net::UnixStream::pair().unwrap();
+        let peer = peer.into_std().unwrap();
+        peer.set_nonblocking(false).unwrap();
+        // A private socket on fd 2 synchronizes with the child without sleeps.
+        let child = Command::new("python3")
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                r#"import json, os, struct, sys
+stream = sys.stdin.buffer
+def receive():
+    size, = struct.unpack('>I', stream.read(4))
+    if sys.argv[1] == 'blocked':
+        os.write(2, b'B')
+        os.read(2, 1)
+        sys.exit(1)
+    return json.loads(stream.read(size))
+def respond(frame, reply):
+    frame.pop('request')
+    data = json.dumps(dict(frame, reply=reply)).encode()
+    sys.stdout.buffer.write(struct.pack('>I', len(data)) + data)
+    sys.stdout.buffer.flush()
+first = receive()
+assert first['request_id'] == 1 and first['request']['kind'] == 'send'
+os.write(2, b'S')
+assert os.read(2, 1) == b'R'
+respond(first, {'kind':'error', 'failure':{'kind':'definitely_not_sent'}, 'message':'first'})
+second = receive()
+assert second['request_id'] == 2 and second['request']['kind'] == 'shutdown'
+respond(second, {'kind':'stopped'})"#,
+                if blocked { "blocked" } else { "late" },
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::from(OwnedFd::from(peer)))
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let source = Arc::new(Source(AtomicBool::new(true)));
+        let (requests, incoming) = mpsc::channel(2);
+        let (exited, state) = watch::channel(false);
+        let enqueue = |body, delivery| {
+            let (response, reply) = oneshot::channel();
+            requests
+                .try_send(Request {
+                    body,
+                    delivery,
+                    response,
+                    deadline: Instant::now() + DELIVERY_TIMEOUT,
+                })
+                .unwrap();
+            reply
+        };
+        let text = if blocked {
+            "x".repeat(2 * 1024 * 1024)
+        } else {
+            "probe".into()
+        };
+        let first = enqueue(
+            WebhookRequest::Send {
+                message: Box::new(OutboundMessage::text("room", text)),
+            },
+            Some(LiveDelivery::new(source.clone())),
+        );
+        let next = enqueue(WebhookRequest::Shutdown, None);
+        let worker = tokio::spawn(drive(child, 1, incoming, exited, CancellationToken::new()));
+        let marker = timeout(CONTROL_TIMEOUT, signal.read_u8())
+            .await
+            .unwrap()
+            .unwrap();
+        if blocked {
+            assert_eq!(marker, b'B');
+            source.0.store(false, Ordering::SeqCst);
+            assert!(matches!(
+                timeout(CONTROL_TIMEOUT, first).await.unwrap().unwrap(),
+                Err(ChannelError::DeliveryIndeterminate)
+            ));
+            assert!(matches!(
+                next.await.unwrap(),
+                Err(ChannelError::NotConnected(_))
+            ));
+        } else {
+            assert_eq!(marker, b'S');
+            drop(first);
+            signal.write_all(b"R").await.unwrap();
+            assert!(matches!(next.await.unwrap(), Ok(WebhookReply::Stopped)));
+        }
+        worker.await.unwrap().unwrap();
+        assert!(*state.borrow());
+    }
+
+    #[tokio::test]
+    async fn shell_queue_revocation_skips_webhook_send_before_child_dispatch() {
+        let source = Arc::new(Source(AtomicBool::new(true)));
+        let delivery = LiveDelivery::new(source.clone());
+        let (requests, incoming) = mpsc::channel(2);
+        let (exited, exit) = watch::channel(false);
+        let connection = Connection {
+            requests,
+            exited: exit,
+        };
+        let request = WebhookRequest::Send {
+            message: Box::new(OutboundMessage::text("room", "local probe")),
+        };
+        // Keep the caller alive so cancellation cannot hide a missing source check.
+        let mut pending = std::pin::pin!(delivery.run(connection.request(request)));
+        std::future::poll_fn(|cx| {
+            assert!(pending.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        assert_eq!(incoming.len(), 1);
+        source.0.store(false, Ordering::SeqCst);
+        let child = Command::new("python3")
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                r#"import json, struct, sys
+stream = sys.stdin.buffer
+size, = struct.unpack('>I', stream.read(4))
+frame = json.loads(stream.read(size))
+if frame.pop('request') != {'kind': 'shutdown'} or frame['request_id'] != 1:
+    sys.exit(1)
+frame['reply'] = {'kind': 'stopped'}
+reply = json.dumps(frame).encode()
+sys.stdout.buffer.write(struct.pack('>I', len(reply)) + reply)"#,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let worker = tokio::spawn(drive(child, 1, incoming, exited, CancellationToken::new()));
+        let reply = connection.request(WebhookRequest::Shutdown).await;
+        worker.await.unwrap().unwrap();
+        assert!(matches!(reply, Ok(WebhookReply::Stopped)));
+    }
 }

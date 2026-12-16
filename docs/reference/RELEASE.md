@@ -61,6 +61,30 @@ Linux 的独立服务和 NSH 包共用紧凑 Gateway 构建。发布构建仅对
 
 Before uploading signed artifacts, CI checks the exact manifest bytes against the configured application key. It checks the app ID, version and all three archive names, sizes and SHA-256 digests. From each verified file handle it requires one nonempty regular file per executable and reports the SHA-256 of the desktop host and Core. Archive measurements alone cannot identify a live peer or enable native authorization.
 
+#### macOS 本机授权候选包 / macOS native authorization candidates
+
+在同版本的 macOS 构建机上，给 `scripts/nsh_package.sh --target macos --out "$OUT"` 同时传入 `--developer-id "$CERT_SHA1" --provision-profile "$PROFILE"`。前者是有效 Developer ID Application 证书的 40 位十六进制指纹，后者是 Apple 签发给该应用的描述文件。脚本检查证书、团队、应用 ID 和有效期，只有宿主获得该应用的默认钥匙串访问组。脚本先签嵌套程序，再记录摘要，最后签宿主。两份 AlephBridge 复用同一签名。签名要求时间戳和强化运行时，失败即停止。两个参数都省略时沿用 ad hoc 开发打包。当前托管发布工作流未提供这两个参数，签过更新清单也不能证明 Developer ID 身份。
+
+On a matching macOS builder, add both `--developer-id "$CERT_SHA1" --provision-profile "$PROFILE"` to `scripts/nsh_package.sh --target macos --out "$OUT"`. Supply the 40 hexadecimal digits of a valid Developer ID Application certificate fingerprint and the Apple profile for this app. The script checks certificate, team, application ID and expiration. Only the host claims the app's default keychain group. Sign nested code before computing digests, reuse the signed AlephBridge for both locations and sign the host last. Signing requires a timestamp and hardened runtime. Failure stops the build. Omitting both inputs retains ad hoc development packaging. The hosted release workflow currently omits both. Updater signing alone cannot establish Developer ID identity.
+
+完成三平台更新清单签署后，在具备同团队 Developer ID Installer 身份、支持 `pkeyutl -rawin` 的 OpenSSL 和 Python 3.11 以上版本的构建机上运行以下命令。输入是含签名清单、分离签名和原始 macOS 归档的目录。指定证书完整通用名，输出路径必须尚不存在。 / After signing the three-platform updater manifest, use a builder with the same team's Developer ID Installer identity, OpenSSL supporting `pkeyutl -rawin` and Python 3.11 or later. Supply the directory containing the signed manifest, detached signature and original macOS archive. Use the installer's full certificate common name and a new output path.
+
+~~~bash
+python3 -B scripts/nsh_macos_installer.py "$RELEASE_DIR" --installer "$INSTALLER_CN" --out "$OUT/Aleph.pkg"
+~~~
+
+此命令用仓库固定的更新公钥复验暂存副本，按实际签名证书复验宿主描述文件和钥匙串权限，逐一检查宿主、Core、Computer Use Provider 和私有助手的标识与签名团队，并比对两份助手，调用 `pkgbuild` 构建并用 `pkgutil` 验签。它只生成 Aleph 自身的候选安装包。系统公证、部署、本机授权验收以及 Shell 受控安装其他软件的助手均需单独处理。 / The builder verifies staged bytes against the repository's updater key, rechecks the profile and keychain entitlements against the actual host signer, verifies the identifiers and signing team for the host, Core, Computer Use Provider and its private helper, compares both helper copies, builds with `pkgbuild` and checks the package signature with `pkgutil`. It produces a candidate installer for Aleph itself. Notarization, deployment, native authorization acceptance and the Shell helper for installing other software remain separate.
+
+使用固定位置安装包后，发布验收端保留独立的原始发行目录，以相同的安装器证书名称运行下列只读检查。首次安装、已有移动副本和保留较新版本的升级分别执行。检查系统收据、安装位置、签名清单及四个落盘程序的摘要、签名与强化运行时。嵌套程序不得携带宿主权限。应用和证据版本不匹配时停止，不能凭收据恢复授权。运行时仍须复验路径保护和活体进程。 / After installing the fixed-location package, keep a separate copy of the original release and run this read-only check with the same installer identity. Check a fresh install, an upgrade with a moved copy, and an upgrade that retains a newer app separately. It compares the system receipt, location, signed manifest and four installed executables, including digests, signatures and Hardened Runtime. Nested executables must carry no grants. Stop on mixed versions. Runtime path and live process verification remain mandatory.
+
+~~~sh
+python3 -B scripts/nsh_macos_installer.py "$RELEASE_DIR" --installer "$INSTALLER_CN" --verify-installed
+~~~
+
+受信安装器须把 `Aleph.app` 和 `.aleph-shell-release` 并排放在 `/Library/Application Support/Aleph`，也可使用符合相同保护条件的 `/Applications`。不得放宽或修改系统父目录权限。所有路径分量必须由 root 持有、组和其他用户不可写、通过访问控制列表检查。交互用户必须能读取证据、遍历目录并运行应用。不能直接沿用暂存目录的私有权限。Core 和宿主必须来自同一个根目录。
+
+The trusted installer places `Aleph.app` and `.aleph-shell-release` side by side under `/Library/Application Support/Aleph` or an equally protected `/Applications`. Leave system parent permissions intact. Each path component requires root ownership, no group or other writes and acceptable access control lists. Ensure the interactive user can read evidence, traverse directories and execute the application. Private staging permissions alone do not provide this. Core and host must share a root.
+
 准备 Shell 安装证据时，使用额外的单平台暂存命令。选择 `macos-aarch64`、`linux-x86_64` 或 `windows-x86_64`，输出父目录必须尚不存在。暂存仅在副本通过签名、版本、摘要和平台成员检查后完成，原发布流程仍需验证全部平台。受信安装程序负责把证据目录放入安装根目录，与应用并列，并设置系统保护。运行时会重新核验。暂存不执行归档内容，也不安装或激活授权。
 
 For Shell installation evidence, run an additional per-platform staging pass with a new output parent. The verifier checks the staged signature, version, digest and required peers before publishing the directory. Keep full release verification for all platforms. The trusted installer must protect the evidence directory alongside the application and runtime identity checks still apply. Staging neither runs the payload nor activates authorization.
