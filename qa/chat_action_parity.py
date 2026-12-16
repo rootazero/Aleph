@@ -4,32 +4,22 @@ import argparse
 import json
 import os
 import re
-import shlex
 import sqlite3
 import subprocess
 from contextlib import closing
-import sys
 import tarfile
 from copy import deepcopy
 from pathlib import Path
 
 from chat_action_panel import exercise_panel
-from chat_action_routes import check_parser, local_calls, observe, receiver_routes
-from chat_action_pty import exercise_tui
-from thinking_dual import (
-    Refused,
-    configure,
-    desktop_profile,
-    fixture_env,
-    launch,
-    mocks,
-    new,
-    paired_web_rpc,
-    toggle,
+from chat_action_routes import (
+    check_parser, command_tree, identity, local_calls, normalized, observe, receiver_routes,
 )
 
 
 def live_effects(binary, home, port, output, local, web):
+    from thinking_dual import Refused, fixture_env, new, paired_web_rpc
+
     key = new(web)
     observed = []
     for writer, reader, mode in [(web, local, "off"), (local, web, "on"), (web, local, None)]:
@@ -87,6 +77,10 @@ def live_effects(binary, home, port, output, local, web):
 
 
 def compare(args):
+    from thinking_dual import (
+        configure, desktop_profile, fixture_env, fixture_server, launch, mocks, new, paired_web_rpc, toggle,
+    )
+
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     if args.sources:
@@ -124,17 +118,7 @@ def compare(args):
         mocks(output) as (requests, endpoints),
     ):
         configure(home, port, endpoints)
-        binary = home.parent / "fixture-server"
-        policy = '(version 1)(allow default)(deny network-outbound (remote ip "*:*"))(allow network-outbound (remote ip "localhost:*"))'
-        sandbox = (
-            f"/usr/bin/sandbox-exec -p {shlex.quote(policy)} "
-            if sys.platform == "darwin"
-            else ""
-        )
-        binary.write_text(
-            f'#!/bin/sh\nexport HTTP_PROXY={endpoints["chat"]}\nexec {sandbox}{shlex.quote(str(args.server.resolve()))} "$@"\n'
-        )
-        binary.chmod(0o700)
+        binary = fixture_server(args.server, home, endpoints)
         with launch(binary, home, output, "action") as local:
             toggle(local, port, True)
             with paired_web_rpc(
@@ -180,17 +164,69 @@ def verify_receiver(output, received):
     print('生产解析器逐端核对工具目标', len(parsed['TUI']), flush=True)
 
 
-def dispatch(output, binary, snapshots):
-    def index(snapshot):
-        actions = snapshot["actions"]
-        ids = {a["id"]: a for a in actions}
-        assert len(actions) == len(ids)
-        names = [name.lower() for a in actions for name in a["names"]]
-        assert len(set(names)) == len(names)
-        return ids
+def index(snapshot):
+    actions = snapshot["actions"]
+    ids = {a["id"]: a for a in actions}
+    assert len(actions) == len(ids)
+    names = [name.lower() for a in actions for name in a["names"]]
+    assert len(set(names)) == len(names)
+    tree = command_tree(snapshot)
+    owners = {}
+    for action in actions:
+        for key in action['default_keys']:
+            chord = normalized(key.lower())
+            for context in action['contexts']:
+                for other in owners.get(chord, []):
+                    if context == other or 'global' in (context, other):
+                        raise AssertionError(f'同键冲突 {chord}')
+                owners.setdefault(chord, []).append(context)
+        if action['id'].startswith('rpc:plugin:'):
+            for word in action['names']:
+                if identity(tree.get(word)) != ('plugin', action['target']['authorized']['internal_id']):
+                    raise AssertionError(f'插件残留 {word}')
+    return ids
 
-    panel_ids, tui_ids = (index(snapshots[name]) for name in ("panel", "tui"))
-    assert panel_ids == tui_ids, panel_ids.keys() ^ tui_ids.keys()
+
+def check_catalogs(snapshots):
+    panel, tui = (index(snapshots[name]) for name in ('panel', 'tui'))
+    if panel.keys() != tui.keys():
+        raise AssertionError(f'缺失动作 {panel.keys() ^ tui.keys()}')
+    assert panel == tui, '两端动作定义不一致'
+    return panel
+
+
+def self_test():
+    actions = [dict(id='chat.help', names=['help'], contexts=['chat'], default_keys=['ctrl+h']),
+               dict(id='chat.quit', names=['quit'], contexts=['chat'], default_keys=['ctrl+d'])]
+    clean = {face: dict(commands=[], actions=deepcopy(actions)) for face in ('panel', 'tui')}
+    for expected in ('缺失动作', '同键冲突', '插件残留'):
+        broken = deepcopy(clean)
+        rows = broken['tui']['actions']
+        if expected == '缺失动作':
+            rows.pop()
+        elif expected == '同键冲突':
+            rows[1]['default_keys'] = ['mod+h']
+        else:
+            for snapshot in broken.values():
+                snapshot['actions'].append(dict(id='rpc:plugin:removed', names=['stale-alias'],
+                    contexts=['chat'], default_keys=['ctrl+r'],
+                    target=dict(authorized=dict(source='plugin', internal_id='removed'))))
+        try:
+            check_catalogs(broken)
+        except AssertionError as error:
+            if not str(error).startswith(expected):
+                raise
+            print('已拒绝', error)
+        else:
+            raise AssertionError(f'漏检 {expected}')
+    check_catalogs(clean)
+    print('移除负例后双端目录通过')
+
+
+def dispatch(output, binary, snapshots):
+    from chat_action_pty import exercise_tui
+
+    panel_ids = check_catalogs(snapshots)
     print("相同授权目录", len(panel_ids), flush=True)
     # These additional rows are confined to scripted clients. Never install or
     # execute a plugin on the operator's machine, or mix them into catalog.json.
@@ -243,7 +279,7 @@ def dispatch(output, binary, snapshots):
         {k: v for k, v in env.items() if k != "CARGO_TARGET_DIR"},
     )
     assert "0 failed" in panel
-    baseline_path = next(p / 'before/baseline.json' for p in output.parents if (p / 'before/baseline.json').is_file())
+    baseline_path = Path(__file__).with_name('chat_action_baseline.json')
     baseline = json.loads(baseline_path.read_text())
     canonical = {a["names"][0] for a in panel_ids.values() if a["target"] == "local" and a["names"]}
     aliases = {name for a in panel_ids.values() if a["target"] == "local" for name in a["names"][1:]}
@@ -285,7 +321,14 @@ def dispatch(output, binary, snapshots):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("server", type=Path)
-    parser.add_argument("output", type=Path)
-    parser.add_argument("--sources", type=Path)
-    compare(parser.parse_args())
+    parser.add_argument('server', type=Path, nargs='?')
+    parser.add_argument('output', type=Path, nargs='?')
+    parser.add_argument('--sources', type=Path)
+    parser.add_argument('--self-test', action='store_true')
+    args = parser.parse_args()
+    if args.self_test:
+        self_test()
+    elif args.server and args.output:
+        compare(args)
+    else:
+        parser.error('请指定服务文件和输出目录，或使用 --self-test')
