@@ -1,19 +1,20 @@
 import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
 import { PanelAction, PanelFloat, PanelStatus } from "../../ui";
+import { mergeActions, type ChatAction } from "./chatActions";
 import { modeLabel } from "./modeCommands";
 
 type Command = { name: string; hint: string; param_hint?: string; internal_id?: string; source_type?: string };
 export type ModeAction = { kind: "set"; id: string } | { kind: "configure" };
-export type CommandGroup = Command & { children?: Command[]; is_namespace: boolean; mode_action?: ModeAction };
+export type CommandGroup = Command & { action?: ChatAction; children?: Command[]; is_namespace: boolean; mode_action?: ModeAction };
 type Choice = Omit<Command, "name"> & { syntax: string };
 
 export async function loadChatCommands(sdk: PanelSdk, agent: string | null, session: string | null): Promise<CommandGroup[]> {
   const result = await sdk.invoke("commands.list", {
     interface: "panel", ...(session ? { session_key: session } : agent ? { agent_id: agent } : {}),
-  }) as { commands?: CommandGroup[] } | null;
+  }) as { commands?: CommandGroup[]; actions?: ChatAction[] } | null;
   if (!Array.isArray(result?.commands)) throw new Error("Missing command catalog");
-  return result.commands;
+  return mergeActions(result.commands, result.actions);
 }
 
 const appearanceCommands = ["/config", "/theme"];

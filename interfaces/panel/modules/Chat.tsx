@@ -1,6 +1,6 @@
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
-import { batch, cleanup, computed, effect, horizontalSizeClass, Image, platform, reduceMotion, Scroll, signal, type InputRef, type Signal, type ViewRef, Text, View } from "nsh";
+import { batch, cleanup, computed, effect, horizontalSizeClass, Image, keymap, platform, reduceMotion, Scroll, signal, type InputRef, type Signal, type ViewRef, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import type { Density, DiffViewMode } from "../shell/prefs";
@@ -12,6 +12,8 @@ import type { ComposerVoiceScope } from "./voiceTurn";
 import { readOutcome, type OutcomeRef, type SessionOutcome } from "./chat/SessionActivity";
 import { TranscriptList } from "./chat/TranscriptList";
 import { ChatAgentPicker } from "./chat/ChatAgentPicker";
+import { defaultKey, deviceActions } from "../shell/commands";
+import { dispatchAction, mergeActions } from "./chat/chatActions";
 import { ChatCommands, loadChatCommands, type CommandGroup } from "./chat/ChatCommands";
 import { ChatHero } from "./chat/ChatHero";
 import type { ChatSidebarContent } from "../shell/ChatSidebar";
@@ -288,9 +290,17 @@ export function Chat(props: {
   };
   cleanup(() => props.setReaderMode(false));
   const model = new ChatModel();
+  const layoutOverride = signal<string | null>(null);
+  const expandedTools = signal<{ value: boolean } | null>(null);
+  const jumpUser = signal<{ key: string } | null>(null);
+  const toolMode = signal("all");
+  const cleared = signal<Set<string>>(new Set());
+  let openModelPicker: ((query: string) => void) | undefined;
+  let taskIndex = 0;
+  let actionPending = false;
   const diff: DiffSource = {
     splitAt: (width) => {
-      const mode = props.diffViewMode();
+      const mode = layoutOverride() ?? props.diffViewMode();
       return mode !== "unified" && width / props.fontFactor() >= (mode === "auto" ? 800 : 480);
     },
     read: (key, expanded, split) => model.diffView(key, expanded, split) as Change[],
@@ -342,6 +352,8 @@ export function Chat(props: {
   const resetGroups = () => {
     groups.clear();
     groupAnchors.clear();
+    cleared.set(new Set());
+    jumpUser.set(null);
     visibleKeys.set([]);
     groupRevision.update((revision) => revision + 1);
   };
@@ -1624,12 +1636,55 @@ export function Chat(props: {
     sendMessageInternal(text, canvasAttachments, queueMode);
 
   let catalog: { agent: string | null; session: string | null; revision?: number; promise: Promise<CommandGroup[]> } | null = null;
+  const knownNames = new Map<string, string>();
+  const pluginBindings = new Map<string, { word: string; release: () => void }>();
+  function bindPluginCommands(entries: CommandGroup[]) {
+    const visible = new Map<string, string>();
+    for (const root of entries) {
+      if (root.action || ["thinking", "think"].includes(root.name)) continue;
+      for (const leaf of root.is_namespace ? root.children ?? [] : [root]) {
+        if (!leaf.source_type || leaf.source_type === "builtin" || !leaf.internal_id) continue;
+        const id = `rpc:${leaf.source_type}:${leaf.internal_id}`;
+        if (!visible.has(id)) visible.set(id, root.is_namespace ? `${root.name} ${leaf.name}` : root.name);
+      }
+    }
+    for (const [id, current] of pluginBindings) {
+      if (visible.get(id) === current.word) continue;
+      current.release();
+      pluginBindings.delete(id);
+    }
+    for (const [id, word] of visible) {
+      if (pluginBindings.has(id)) continue;
+      const release = sdk.commands.register({ id, label: `/${word}`, run: () => {
+        if (pluginBindings.get(id)?.word !== word || !canShortcut() || !canSend() || hasFollowUpDraft() || actionPending) return;
+        // Always revalidate the identity before submitting a saved shortcut.
+        const epoch = conversationEpoch;
+        void commands().then(() => {
+          if (!sdk.active() || epoch !== conversationEpoch || pluginBindings.get(id)?.word !== word || !canShortcut() || hasFollowUpDraft() || !canSend()) return;
+          draft.set(`/${word}`);
+          void send();
+        }).catch(report);
+      }});
+      pluginBindings.set(id, { word, release });
+    }
+  }
+  const commandIdentity = (entry: { source_type?: string; internal_id?: string }) => JSON.stringify([entry.source_type, entry.internal_id]);
   const commands = () => {
     const session = sessionKey();
     const agent = session ? null : newChatAgent();
     const revision = directory.snapshot()?.revision;
     if (catalog?.agent === agent && catalog.session === session && catalog.revision === revision) return catalog.promise;
-    const promise = loadChatCommands(sdk, agent, session).finally(() => {
+    const promise = loadChatCommands(sdk, agent, session).then(entries => {
+      if (catalog?.promise === promise && sdk.active() && sessionKey() === session && (session || agent === newChatAgent())) {
+        bindPluginCommands(entries);
+        for (const entry of entries) {
+          const root = entry.name.toLowerCase();
+          knownNames.set(entry.is_namespace ? `${root} ` : root, commandIdentity(entry));
+          for (const child of entry.children ?? []) knownNames.set(`${root} ${child.name.toLowerCase()}`, commandIdentity(child));
+        }
+      }
+      return entries;
+    }).finally(() => {
       if (catalog?.promise === promise) catalog = null;
     });
     catalog = { agent, session, revision, promise };
@@ -1687,8 +1742,71 @@ export function Chat(props: {
     initialDirectory.set(choice.action === "reset" ? null : choice.path);
     if (command) draft.set("");
   };
+  const actionView = (name: string, arg: string, entries: CommandGroup[]) => {
+    const option = (values: string[]) => {
+      if (!values.includes(arg)) throw new Error(`/${name} ${values.join("|")}`);
+      return arg;
+    };
+    switch (name) {
+      case "help": notice.set(entries.map(e => `/${e.name} ${e.param_hint ?? ""}`).join(" · ")); break;
+      case "new": startConversation(); break;
+      case "clear": cleared.set(new Set(visibleKeys())); break;
+      case "detail": expandedTools.set({ value: option(["brief", "full"]) === "full" }); break;
+      case "diff": layoutOverride.set(option(["auto", "unified", "split"])); break;
+      case "verbose": expandedTools.set({ value: !expandedTools()?.value }); break;
+      case "tools":
+        if (arg) {
+          toolMode.set(option(["off", "new", "all", "verbose"]));
+          expandedTools.set({ value: arg === "verbose" });
+        }
+        notice.set(`tools ${toolMode()}`);
+        break;
+      case "sessions":
+        if (!showAndFocusSessions(true)) sdk.navigate("aleph:overview", { section: "sessions", session_key: sessionKey() });
+        break;
+      case "pick-model":
+        if (!openModelPicker) throw new Error("Model picker unavailable");
+        openModelPicker(arg); break;
+      case "agents": openWorkspaceFrom("activity"); break;
+      case "context":
+        if (!sessionKey()) throw new Error("No session attached.");
+        showContext.set(true); break;
+      case "requests":
+        if (!approvals.pendingCount() && !clarification.pending()) throw new Error("No pending requests.");
+        if (approvals.pendingCount()) openWorkspaceFrom("approvals");
+        else focusComposer();
+        break;
+      case "browser":
+        if (!browserAvailable()) throw new Error("Browser workspace unavailable on this host");
+        browserTab.set(arg || null); openWorkspaceFrom("browser"); break;
+      case "todo": {
+        const tasks = plan()?.plan?.items ?? [];
+        if (arg === "retry") return retryPlan();
+        if (!tasks.length) throw new Error("No tasks in this session.");
+        if (arg === "next" || arg === "prev") {
+          taskIndex = Math.min(tasks.length - 1, Math.max(0, taskIndex + (arg === "next" ? 1 : -1)));
+          notice.set(`${taskIndex + 1}. ${tasks[taskIndex].text}`);
+          planExpanded.set(true);
+        } else planExpanded.set(arg ? option(["expand", "collapse"]) === "expand" : !planExpanded());
+        break;
+      }
+      case "jump-user": case "tool-output": {
+        const key = [...keys()].reverse().find(key => {
+          const row = rows.get(key)?.();
+          return name === "jump-user" ? row?.kind === "text" && row.role === "user" : row?.kind === "tool" && row.tool_call_id === arg;
+        });
+        if (!key) throw new Error("No matching message in this conversation.");
+        cleared.set(new Set());
+        if (name === "jump-user") jumpUser.set({ key });
+        else { toolMode.set("all"); inspectTool.set({ key }); }
+        break;
+      }
+      default: throw new Error(`Unavailable command /${name}`);
+    }
+  };
+
   const send = async (insert?: "force_insert") => {
-    if (!sdk.active() || composing || thinking.open() || thinking.busy()) return;
+    if (actionPending || !sdk.active() || composing || thinking.open() || thinking.busy()) return;
     const input = draft();
     const thinkingCommand = /^\/(thinking|think)(?:\s+(.+))?$/is.exec(input.trim());
     if (thinkingCommand) {
@@ -1741,6 +1859,9 @@ export function Chat(props: {
       return;
     }
     const text = input.trim();
+    // Only the appearance parser may claim these words. In particular,
+    // trimming a multiline paste must not turn it into a settings command.
+    if (/^\/(?:config|theme)(?:\s|$)/i.test(text)) return sendDraftMessage(text);
     const tier = /^\/tier(?:\s+(.+))?$/is.exec(text);
     if (tier) return runTierCommand(tier[1]);
     const command = parseModeCommand(text);
@@ -1751,14 +1872,63 @@ export function Chat(props: {
     const epoch = conversationEpoch;
     const unchanged = () => sdk.active() && epoch === conversationEpoch && draft().trim() === text;
     let entries: CommandGroup[];
+    const word = match[1].toLowerCase();
+    const child = match[2]?.trim().split(/\s+/)[0]?.toLowerCase();
+    const previous = knownNames.get(word);
+    const previousChild = child ? knownNames.get(`${word} ${child}`) : undefined;
+    const isLocal = deviceActions.some(action => action.names.includes(word));
     try {
-      entries = await commands();
+      entries = isLocal ? mergeActions(word === "help" ? await commands() : [], deviceActions) : await commands();
     } catch {
       if (unchanged()) notice.set(chinese() ? "无法读取命令，请重试。" : "Could not read commands. Try again.");
       return;
     }
     if (!unchanged()) return;
-    const mode = entries.find((entry) => entry.name === match[1].toLowerCase())?.mode_action;
+    const rootEntries = entries.filter(c => c.name.toLowerCase() === word);
+    const entry = rootEntries.find(c => c.children?.some(item => item.name.toLowerCase() === child)) ?? rootEntries.find(c => !c.is_namespace) ?? rootEntries[0];
+    const action = entry?.action;
+    if (action) {
+      const name = action.names[0];
+      if (attachments.files().length || composing || thinking.open() || actionPending) {
+        notice.set("Submit the command on its own. Your draft and attachments were kept.");
+        return;
+      }
+      if (["new", "undo", "retry", "compress", "memory-mode", "pick-model", "quit"].includes(name) && !canSend()) {
+        notice.set("Wait for the current operation to finish."); return;
+      }
+      if ((name === "new" || name === "sessions") && projectConversation()) {
+        notice.set("Project conversation is fixed."); return;
+      }
+      actionPending = true;
+      const session = sessionKey();
+      try {
+        const result = await dispatchAction({ session, current: unchanged,
+          invoke: (method, params) => sdk.invoke(method, params), reload: () => load(),
+          view: (word, argument) => actionView(word, argument, entries),
+          stop: async () => { if (!activeRun()) throw new Error("No active run."); await stop(); },
+          quit: async () => {
+            if (!sdk.quitClient) throw new Error("Disconnect unavailable");
+            draft.set("");
+            try { await sdk.quitClient(); } catch (failure) {
+              if (sdk.active() && epoch === conversationEpoch && !draft()) draft.set(input);
+              throw failure;
+            }
+          },
+          select: key => { draft.set(""); if (!switchConversation(key)) throw new Error("Could not open session"); },
+          retry: async text => { draft.set(text); await sendMessage(text); },
+        }, action, match[2]?.trim() ?? "");
+        if (unchanged()) { draft.set(""); if (result) notice.set(result); }
+      } catch (failure) {
+        if (sdk.active() && epoch === conversationEpoch) report(failure);
+      } finally { actionPending = false; }
+      return;
+    }
+    const selectedChild = entry?.children?.find(c => c.name.toLowerCase() === child);
+    if ((previous && !selectedChild && (!entry || previous !== commandIdentity(entry))) ||
+        (previousChild && (!selectedChild || previousChild !== commandIdentity(selectedChild)))) {
+      notice.set(`Unavailable command /${match[1]}`); return;
+    }
+    const mode = entry?.mode_action;
     if (mode?.kind !== "set") return sendDraftMessage(text);
     const argument = match[2]?.trim();
     const modes = entries.flatMap((entry) => entry.mode_action?.kind === "set" ? [entry.mode_action.id] : []);
@@ -1798,7 +1968,34 @@ export function Chat(props: {
       if (current()) report(failure);
     }
   };
-  sdk.commands.register({ id: "stop", label: "Stop reply", run: () => void stop() });
+  const canShortcut = () => sdk.chatForeground() && !composing && !thinking.open() && !thinking.busy() && !voiceOpen() && !appearanceMenu() && !tierPickerOpen() && !fullscreen() && !team() && !thoughtTarget() && !workspaceOpen() && !showContext();
+  sdk.commands.register({ id: "stop", label: "Stop reply", run: () => { if (canShortcut()) void stop(); } });
+  for (const action of deviceActions) {
+    const name = action.names[0];
+    if (!name || ["stop", "sessions"].includes(name)) continue;
+    sdk.commands.register({ id: name, label: `/${name}`, defaultKey: defaultKey(action.id), run: () => {
+      if (!canShortcut() || hasFollowUpDraft() || actionPending) return;
+      draft.set(`/${name}`);
+      if (!action.argument_hint || action.argument_hint.startsWith("[")) void send();
+      else focusComposer();
+    } });
+  }
+  effect(() => {
+    if (!canShortcut()) return;
+    if (clarification.pending()) {
+      cleanup(keymap.bind(defaultKey("chat.dismiss-request")!, () => {
+        if (canShortcut() && !clarification.blocked() && clarification.pending() && !draft() && !clarification.answer()) clarification.cancel();
+      }, { when: "always", overFocused: true }));
+      return;
+    }
+    if (!thinking.focused()) return;
+    cleanup(keymap.bind(defaultKey("chat.newline")!, () => {
+      if (canShortcut() && thinking.focused()) draft.set(`${draft()}\n`);
+    }, { when: "always", overFocused: true }));
+  });
+  sdk.commands.register({ id: "expand", label: "Toggle tool groups", defaultKey: defaultKey("chat.expand"), run: () => {
+    if (canShortcut()) expandedTools.set({ value: !expandedTools()?.value });
+  } });
 
   const conversationName = () => sessionTitle() ?? sessionKey() ?? "New conversation";
   const contextLevel = () => vialLevel(occupancy());
@@ -2080,7 +2277,7 @@ export function Chat(props: {
       </View>
     </ComposerPopover>
   </If>;
-  const pickModel = () => <ModelPicker sdk={sdk} selected={selectedModel()} select={(choice) => selectedModel.set(choice)}
+  const pickModel = () => <ModelPicker sdk={sdk} request={show => { openModelPicker = show; }} selected={selectedModel()} select={(choice) => selectedModel.set(choice)}
     disabled={composersBlocked()} compact={wideComposer()} chinese={desktop() && chinese()} />;
   const pickReasoning = () => <ReasoningPicker state={thinking} compact={wideComposer()} chinese={chinese()}
     disabled={composersBlocked() || savingSessionOption()} />;
@@ -2128,12 +2325,12 @@ export function Chat(props: {
     focusSessions.set({ search });
     return true;
   };
-  if (props.desktop) {
-    sdk.commands.register({
-      id: "find-conversation", label: chinese() ? "搜索对话" : "Find conversation",
-      defaultKey: "mod+shift+k", run: () => { showAndFocusSessions(true); },
-    });
-  }
+  sdk.commands.register({
+    id: "find-conversation", label: chinese() ? "搜索对话" : "Find conversation",
+    defaultKey: defaultKey("chat.sessions"), run: () => {
+      if (canShortcut() && !projectConversation() && !showAndFocusSessions(true)) sdk.navigate("aleph:overview", { section: "sessions", session_key: sessionKey() });
+    },
+  });
   const desktopControls = props.desktop;
   if (desktopControls) {
     desktopControls.setSidebarToggle(() => {
@@ -2392,7 +2589,8 @@ export function Chat(props: {
         <If when={loading()}><Text class="text-muted-foreground">Loading conversation…</Text></If>
         <If when={!loading() && historyReady()}>
           <If when={desktop() && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}
-            else={<TranscriptList keys={visibleKeys} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase} typingSpeed={props.typingSpeed}
+            else={<TranscriptList keys={() => visibleKeys().filter(k => !cleared().has(k) && (toolMode() !== "off" || rows.get(k)?.()?.kind !== "tool"))}
+            jumpUser={jumpUser} expandedTools={expandedTools} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase} typingSpeed={props.typingSpeed}
             onRevealPending={onRevealPending} fullscreen={fullscreen} inspectRequest={inspectTool} dismissInspectRequest={() => inspectTool.set(null)} setFullscreen={setFullscreen}
             liveArrivals={liveArrivals} followRequest={followRequest}
             outcome={outcome} canViewOutcome={canViewOutcome} onOutcomeVisible={onOutcomeVisible} chinese={chinese}

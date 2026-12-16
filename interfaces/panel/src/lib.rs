@@ -1183,6 +1183,11 @@ impl PanelModel {
         normalize(&text, apple)
     }
 
+    /// Local commands and device defaults remain available without a connection.
+    pub fn chat_actions() -> JsonValue {
+        serde_json::json!(aleph_protocol::chat_actions::catalog(&[]))
+    }
+
     /// Each command's effective key, in input order:
     /// `[{ id, key, source, problem }]` with `source` one of
     /// `default|user|cleared` and `problem` `null`, `"invalid"` or

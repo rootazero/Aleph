@@ -189,6 +189,35 @@ pub(super) async fn dispatch_gateway_text(
 ) {
     if let Some(slash) = text.trim().strip_prefix('/') {
         let (name, arguments) = command_tree::split_palette_input(slash);
+        if state
+            .known_gateway_names
+            .contains(&name.to_ascii_lowercase())
+            || state
+                .gateway_commands
+                .iter()
+                .any(|entry| entry.name.eq_ignore_ascii_case(name))
+        {
+            let previous =
+                command_tree::CommandEntry::resolve(&state.gateway_commands, name, arguments)
+                    .map(|entry| entry.identity.clone());
+            let mut params = json!({"interface":"tui"});
+            if !state.session_key.is_empty() {
+                params["session_key"] = json!(state.session_key);
+            }
+            let fresh = client.call::<_, Value>("commands.list", Some(params)).await;
+            let Ok(snapshot) = fresh else {
+                state.add_system_message("Cannot verify command availability.".into());
+                return;
+            };
+            state.replace_commands(command_tree::CommandEntry::parse_from_json(&snapshot));
+            let current =
+                command_tree::CommandEntry::resolve(&state.gateway_commands, name, arguments)
+                    .map(|entry| &entry.identity);
+            if current.is_none() || current != previous.as_ref() {
+                state.add_system_message(format!("Command no longer available: /{name}"));
+                return;
+            }
+        }
         let action = state
             .gateway_commands
             .iter()
@@ -467,6 +496,7 @@ pub(super) async fn execute_local_command(
     cmd: LocalCommand,
 ) -> Option<(&'static str, Value)> {
     match cmd {
+        LocalCommand::InvalidArguments(name) => state.add_system_message(format!("Invalid /{name} arguments")),
         LocalCommand::JumpUser => state.jump_to_last_user(),
         LocalCommand::Requests => {
             if let Some(owner) =
@@ -551,7 +581,11 @@ pub(super) async fn execute_local_command(
             state.add_system_message(format!("Verbose mode: {mode}"));
         }
         LocalCommand::Quit => {
-            state.request_quit();
+            if textarea.lines().iter().any(|line| !line.is_empty()) {
+                state.add_system_message("Save or clear the draft before quitting.".into());
+            } else {
+                state.request_quit();
+            }
         }
         LocalCommand::Help => {
             let help_text = build_help_text(state);
@@ -2389,7 +2423,11 @@ fn build_help_text(state: &AppState) -> String {
     }
 
     if let Some(view) = state.thinking.available() {
-        let save = if view.can_save { " · Ctrl+S default" } else { "" };
+        let save = if view.can_save {
+            " · Ctrl+S default"
+        } else {
+            ""
+        };
         lines.push(format!(
             "  /thinking [{}]  (/think) · Shift+Tab cycle · Enter session{save} · Esc/Ctrl+C cancel",
             view.choices.join("|")
@@ -2399,6 +2437,9 @@ fn build_help_text(state: &AppState) -> String {
         lines.push(String::new());
         lines.push("Gateway commands (handled by server):".to_string());
         for entry in &state.gateway_commands {
+            if aleph_protocol::chat_actions::canonical(&entry.name.to_ascii_lowercase()).is_some() {
+                continue;
+            }
             if matches!(entry.name.as_str(), "thinking" | "think") {
                 continue;
             }
@@ -3412,9 +3453,12 @@ mod tests {
             let mut frame = vec![0x80 | opcode];
             if payload.len() < 126 {
                 frame.push(payload.len() as u8);
-            } else {
+            } else if payload.len() <= u16::MAX as usize {
                 frame.push(126);
                 frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+            } else {
+                frame.push(127);
+                frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
             }
             frame.extend_from_slice(payload);
             s.write_all(&frame).await.is_ok()
@@ -3537,6 +3581,223 @@ mod tests {
             textarea.insert_str("draft to keep");
             execute_local_command(state, &mut textarea, &h.client, cmd).await;
             assert_eq!(textarea.lines(), ["draft to keep"]);
+        }
+
+        #[tokio::test]
+        async fn action_parity_local_calls_and_rejections() {
+            let h = scripted_gateway(|method, _| match method {
+                "connect" => Ok(json!({"role":"operator"})),
+                _ => Err("fixture denied"),
+            })
+            .await;
+            for (line, method) in [
+                ("/new topic", "sessions.new"),
+                ("/usage", "session.usage"),
+                ("/compact note", "session.compact"),
+                ("/compress note", "session.compact"),
+                ("/memory-mode off", "sessions.patch"),
+                ("/tier ask", "sessions.patch"),
+                ("/mode work", "config.get_tool_permissions"),
+                ("/cwd", "sessions.directory"),
+                ("/undo", "chat.history"),
+                ("/sessions", "sessions.list"),
+                ("/resume", "sessions.list"),
+                ("/providers", "providers.catalog"),
+                ("/pick-model probe", "chat.models.list"),
+                ("/agents", "subagent.tree"),
+                ("/context", "context.breakdown"),
+                ("/replay", "trace.list"),
+                ("/replays", "trace.list"),
+                ("/replay abc", "trace.get"),
+                ("/stop", "chat.abort"),
+                ("/abort", "chat.abort"),
+            ] {
+                let mut s = AppState::new("s-1".into(), "m".into());
+                if method == "chat.abort" {
+                    s.current_run = Some("run-1".into());
+                }
+                h.log.lock().unwrap().clear();
+                let slash::ParsedInput::Local(cmd) = slash::parse_input(line) else {
+                    panic!("{line}")
+                };
+                let mut draft = TextArea::default();
+                draft.insert_str("preserved");
+                if let Some((returned, params)) =
+                    execute_local_command(&mut s, &mut draft, &h.client, cmd).await
+                {
+                    let result = h.client.call::<_, Value>(returned, Some(params)).await;
+                    assert!(result.is_err());
+                }
+                let sent = rpcs(&h.log, method);
+                assert_eq!(sent.len(), 1, "{line}: {:?}", rpc_methods(&h.log));
+                assert_eq!(draft.lines(), ["preserved"]);
+                assert_eq!(s.session_key, "s-1");
+                assert!(rpcs(&h.log, "agent.run").is_empty());
+                match method {
+                    "session.compact" => assert_eq!(sent[0]["instructions"], "note"),
+                    "chat.abort" => assert_eq!(sent[0]["run_id"], "run-1"),
+                    "trace.get" => assert_eq!(sent[0]["task_id"], "abc"),
+                    "sessions.new" => assert_eq!(sent[0]["topic"], "topic"),
+                    _ => {}
+                }
+            }
+            for line in [
+                "/verbose",
+                "/tools off",
+                "/todo",
+                "/todo expand",
+                "/requests",
+                "/jump-user",
+                "/tool-output",
+                "/diff invalid",
+                "/detail invalid",
+                "/browser",
+                "/theme invalid-name",
+                "/clear",
+                "/help",
+                "/quit",
+                "/q",
+                "/exit",
+            ] {
+                let mut s = AppState::new("s-1".into(), "m".into());
+                let mut input = TextArea::default();
+                let original = (s.verbose, s.tasks_panel_visible);
+                let slash::ParsedInput::Local(cmd) = slash::parse_input(line) else {
+                    panic!("{line}")
+                };
+                h.log.lock().unwrap().clear();
+                if line == "/clear" {
+                    input.insert_str("clear this");
+                }
+                execute_local_command(&mut s, &mut input, &h.client, cmd).await;
+                assert!(rpcs(&h.log, "agent.run").is_empty());
+                assert!(rpcs(&h.log, "chat.abort").is_empty());
+                match line {
+                    "/verbose" => assert_ne!(s.verbose, original.0),
+                    "/tools off" => assert_eq!(s.tool_progress_mode, ToolProgressMode::Off),
+                    "/todo" => assert_ne!(s.tasks_panel_visible, original.1),
+                    "/todo expand" => assert!(s.tasks_panel_visible),
+                    "/clear" => assert_eq!(input.lines(), [""]),
+                    "/q" | "/quit" | "/exit" => assert!(s.should_quit),
+                    "/theme invalid-name" => assert!(s.theme_picker.is_some()),
+                    _ => assert!(!s.messages.is_empty(), "{line}"),
+                }
+            }
+            for line in ["/q no", "/quit no", "/exit no", "/clear no", "/abort no"] {
+                assert!(matches!(
+                    slash::parse_input(line),
+                    slash::ParsedInput::Local(LocalCommand::InvalidArguments(_))
+                ));
+            }
+        }
+
+        #[tokio::test]
+        async fn action_parity_authorized_dispatch() {
+            let snapshot: Value = if let Ok(path) = std::env::var("ALEPH_ACTION_FIXTURE") {
+                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+            } else {
+                json!({"commands":[{"name":"demo", "internal_id":"demo.run", "source_type":"plugin"}], "actions":[{"id":"rpc:plugin:demo.run","names":["demo"]}]})
+            };
+            let entries = command_tree::CommandEntry::parse_from_json(&snapshot);
+            let reply = snapshot.clone();
+            let h = scripted_gateway(move |method, _| match method {
+                "connect" => Ok(json!({"role":"operator"})),
+                "commands.list" => Ok(reply.clone()),
+                "config.get_tool_permissions" => Ok(json!({"mode":"auto", "modes":[{"id":"auto"},{"id":"chat"},{"id":"work"},{"id":"code"},{"id":"design"}]})),
+                _ => Err("fixture denied"),
+            })
+            .await;
+            let granted = snapshot.clone();
+            let accepted = scripted_gateway(move |method, _| match method {
+                "connect" => Ok(json!({"role":"operator"})),
+                "commands.list" => Ok(granted.clone()),
+                "agent.run" => Ok(json!({"session_key":"s-canonical", "run_id":"run-fixture"})),
+                _ => Err("unexpected"),
+            })
+            .await;
+            // Side questions bypass commands.list and are resolved by Core.
+            for text in ["/btw probe", "/btw promote"] {
+                let mut state = AppState::new("s-1".into(), "m".into());
+                h.log.lock().unwrap().clear();
+                dispatch_gateway_text(&mut state, &h.client, text, "Denied").await;
+                let sent = rpcs(&h.log, "agent.run");
+                assert_eq!(sent.len(), 1);
+                assert_eq!(sent[0]["input"], text);
+                assert_eq!(sent[0]["session_key"], "s-1");
+                assert!(state.current_run.is_none());
+            }
+            for action in snapshot["actions"].as_array().unwrap() {
+                let id = action["id"].as_str().unwrap();
+                if !id.starts_with("rpc:") || id == "rpc:builtin:thinking.select" {
+                    continue;
+                }
+                for word in action["names"].as_array().unwrap() {
+                    let word = word.as_str().unwrap();
+                    let (root, args) = command_tree::split_palette_input(word);
+                    let resolved = command_tree::CommandEntry::resolve(&entries, root, args)
+                        .unwrap_or_else(|| panic!("{word}"));
+                    let mut s = AppState::new("s-1".into(), "m".into());
+                    s.gateway_commands = entries.clone();
+                    let mode = resolved.mode_action.is_some();
+                    let text = if mode {
+                        format!("/{word}")
+                    } else {
+                        format!("/{word} probe")
+                    };
+                    assert!(
+                        matches!(slash::parse_input(&text), slash::ParsedInput::Gateway(_)),
+                        "{word}"
+                    );
+                    h.log.lock().unwrap().clear();
+                    dispatch_gateway_text(&mut s, &h.client, &text, "Denied").await;
+                    let sent = rpcs(&h.log, if mode { "sessions.patch" } else { "agent.run" });
+                    assert_eq!(sent.len(), 1, "{word} {:?}", rpc_methods(&h.log));
+                    assert_eq!(sent[0]["session_key"], "s-1");
+                    if !mode {
+                        assert_eq!(sent[0]["input"], text);
+                    }
+                    assert!(s.current_run.is_none());
+                    assert!(!s.messages.is_empty(), "{word} had no visible refusal");
+                    if !mode {
+                        accepted.log.lock().unwrap().clear();
+                        dispatch_gateway_text(&mut s, &accepted.client, &text, "Denied").await;
+                        let sent = rpcs(&accepted.log, "agent.run");
+                        assert_eq!(sent.len(), 1);
+                        assert_eq!(sent[0]["input"], text);
+                        assert_eq!(s.session_key, "s-canonical", "{word}");
+                    } else {
+                        assert_eq!(sent[0]["metadata"]["session_mode"], word);
+                    }
+                    println!("TUI_DISPATCH {id} {word}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn action_parity_revoked_and_replaced_aliases_cannot_start_runs() {
+            for id in [None, Some("replacement")] {
+                let h = scripted_gateway(move |method, _| match method {
+                    "connect" => Ok(json!({"role":"operator"})),
+                    "commands.list" => Ok(json!({"commands":id.map(|id| json!({"name":"alias", "source_type":"plugin", "internal_id":id})).into_iter().collect::<Vec<_>>()})),
+                    _ => Err("unexpected method"),
+                }).await;
+                let mut state = AppState::new("s".into(), "m".into());
+                state.gateway_commands = command_tree::CommandEntry::parse_from_json(
+                    &json!({"commands":[{"name":"alias", "source_type":"plugin", "internal_id":"old"}]}),
+                );
+                dispatch_gateway_text(&mut state, &h.client, "/alias arg", "test").await;
+                if id.is_none() {
+                    dispatch_gateway_text(&mut state, &h.client, "/alias arg", "test").await;
+                }
+                assert_eq!(
+                    rpcs(&h.log, "commands.list").len(),
+                    if id.is_none() { 2 } else { 1 }
+                );
+                assert!(rpc_methods(&h.log)
+                    .iter()
+                    .all(|method| matches!(method.as_str(), "connect" | "commands.list")));
+                assert!(state.current_run.is_none());
+            }
         }
 
         #[tokio::test]

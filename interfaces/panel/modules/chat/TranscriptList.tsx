@@ -1,4 +1,5 @@
 import { cleanup, Clipboard, effect, keymap, List, reduceMotion, signal, Text, untracked, View, type ListRef, type ScrollEvent, type Signal, type ViewRef } from "nsh";
+import { defaultKey } from "../../shell/commands";
 import { PanelAction, PanelEmpty, PanelStatus } from "../../ui";
 import type { ChatRow, Scrollback, ToolRow } from "../Chat";
 import type { OutcomeRef, SessionOutcome } from "./SessionActivity";
@@ -122,6 +123,8 @@ export function TranscriptList(props: {
   loadOlder: () => void;
   reloadLatest: () => void;
   canLoadOlder: () => boolean;
+  jumpUser?: () => { key: string } | null;
+  expandedTools?: () => { value: boolean } | null;
   diagram: (source: string) => Diagram;
   diff: DiffSource;
 }) {
@@ -129,6 +132,10 @@ export function TranscriptList(props: {
   const following = signal(true);
   const newRows = signal(0);
   const expanded = signal(new Map<string, boolean>());
+  effect(() => {
+    const request = props.expandedTools?.();
+    if (request) expanded.set(new Map(props.callKeys().map(key => [key, request.value])));
+  });
   const launchers = new Map<string, ViewRef>();
   const groupOpen = (members: string[]) => members.some((key) => expanded().get(key) ?? open().has(key));
   const toggleGroup = (members: string[]) => {
@@ -279,7 +286,7 @@ export function TranscriptList(props: {
     });
   });
   effect(() => {
-    if (props.canJump()) cleanup(keymap.bind("ctrl+end", jump, { when: "always", overFocused: true }));
+    if (props.canJump()) cleanup(keymap.bind(defaultKey("chat.bottom")!, jump, { when: "always", overFocused: true }));
   });
 
   const close = (key: string) => {
@@ -304,6 +311,10 @@ export function TranscriptList(props: {
       list?.scrollToIndex({ index, animated: false, viewPosition: 0 });
     }
   };
+  effect(() => {
+    const target = props.jumpUser?.();
+    if (target) untracked(() => position(target.key));
+  });
   const leaveFullscreen = () => {
     const key = props.fullscreen();
     if (!key) return;
@@ -435,7 +446,7 @@ export function TranscriptList(props: {
         <PanelAction onPress={jump} class="self-end flex-row items-center gap-2">
           <Text class="text-sm text-foreground">Jump to bottom</Text>
           <If when={newRows() > 0}><Text class="text-xs tabular-nums text-foreground" accessibilityLiveRegion="polite">{newRows()} new</Text></If>
-          <Text class="text-xs text-muted-foreground">{keymap.label("ctrl+end")}</Text>
+          <Text class="text-xs text-muted-foreground">{keymap.label(defaultKey("chat.bottom")!)}</Text>
         </PanelAction>
       </If>
     </View>

@@ -28,6 +28,7 @@ pub mod channel_pairing;
 pub mod channels;
 pub mod chat_transcript;
 pub mod clarification;
+pub mod chat_actions;
 pub mod commands;
 pub mod context_breakdown;
 pub mod cron;
