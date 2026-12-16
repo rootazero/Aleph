@@ -82,9 +82,9 @@ All four inputs crossed the 4,000-token threshold and spilled synchronously. Tok
 
 The window runs from conversion of the receipt to Value through budget processing including synchronous spill and indexing. It excludes history replay and vocabulary validation. Stage logs are off, counters remain. Across nine states D11−D01 medians range from 2.079 to 2.484 ms. Process counters in that window increase by 6,099 Rust allocation or reallocation requests and 89,041 requested bytes. Empty-DB stamp intervals include zero, which cannot establish equivalence. With database initialization D01−D00 was 0.224 [0.028, 0.316].
 
-开启阶段日志时，空库 D00 和 D11 窗口分别增加 1.496 和 1.951 ms。带日志的 D11−D01 外层为 2.719 ms，索引 1.863，包含 porter 0.263、trigram 0.824、提交 0.389。文件写入 0.031，回执转值 0.037，逐行渲染 0.095。独立回放历史编码 0.016，事件编码 0.020，解码 0.049。以上包含嵌套，不能相加或扣除探针 CPU。无法由此分解历史跨版本约 6.044 ms 的差距。
+开启阶段日志时，空库 D00 和 D11 窗口分别增加 1.495 和 1.951 ms。带日志的 D11−D01 外层为 2.719 ms，索引 1.863，包含 porter 0.263、trigram 0.824、提交 0.389。文件写入 0.031，回执转值 0.037，逐行渲染 0.095。独立回放历史编码 0.016，事件编码 0.020，解码 0.049。以上包含嵌套，不能相加或扣除探针 CPU。无法由此分解历史跨版本约 6.044 ms 的差距。
 
-Logging added 1.496 and 1.951 ms to the D00 and D11 empty-DB windows. With logs, D11−D01 took 2.719 ms in the outer span. Indexing added 1.863 including porter 0.263, trigram 0.824 and commit 0.389. File persistence added 0.031, receipt conversion 0.037 and rendering 0.095. Separate replay added 0.016 for history encoding, 0.020 for event encoding and 0.049 for wire decoding. Nested values cannot be summed or corrected by subtracting process CPU. The historical cross-version gap of approximately 6.044 ms remains only partly explained.
+Logging added 1.495 and 1.951 ms to the D00 and D11 empty-DB windows. With logs, D11−D01 took 2.719 ms in the outer span. Indexing added 1.863 including porter 0.263, trigram 0.824 and commit 0.389. File persistence added 0.031, receipt conversion 0.037 and rendering 0.095. Separate replay added 0.016 for history encoding, 0.020 for event encoding and 0.049 for wire decoding. Nested values cannot be summed or corrected by subtracting process CPU. The historical cross-version gap of approximately 6.044 ms remains only partly explained.
 
 | 状态 / State | D11 ms | 编号 / Number ms | 联合 / Joint ms | 索引¹ / Index¹ ms | WAL Δ B | CPU² Δ ms | RSS² Δ KiB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -179,6 +179,10 @@ The original full control completed 44/50 batches and 115,200 phases. Six failed
 
 The new plain full control completed 49/50 batches. Independent checks reproduced 127,200 phases and 620 intervals. Changed-middle search timed out after trial 18 on the candidate-labelled B arm of pair 14 in batch 0. The exact stage is unknown. Of 2,400 planned rows 1,778 were recorded and 622 are absent. No logged row error does not establish success. The missing batch prevents a complete guard decision. No replacement draws.
 
+独立复算日志见 `t8-partial1.log`。下表的完整组只纳入两批齐备的 24 个场景，即 48 批、124,800 个阶段、608 个区间。另一个成功批次见 `t8b/bb-full/1000-search_changed-middle/1/summary.json`，共 2,400 个阶段、12 个区间，因缺少配对批次未进入表格。
+
+The independent log is `t8-partial1.log`. The full-run table covers 24 scenarios with both batches complete, totaling 48 batches, 124,800 phases and 608 intervals. The separate summary above records the 49th completed batch with 2,400 phases and 12 intervals. Its companion failed, so it is excluded from the table.
+
 ## 漏事件恢复 / Recovery after event loss
 
 两次独立实服检查各跑五组同轮双写。4→1,000 项的事件和历史均为第 2 版，终态仍带第 1 版的四项。4→5、4→清空、1,000→清空的终态版本正确。1,000→相同内容仅收到一条事件，终态省略清单。用另一会话的后续提交确认观察边界。清空终态使用旧协议的空快照，事件与历史是 null。
@@ -188,6 +192,10 @@ Two live checks each ran five two-write sequences. For 4→1,000 the event and h
 运行 `python3 -B qa/session_plan/spill_gap.py --server "$S" --tui "$T" --out "$V/gap"`。真实 TUI 三轮对照均在正常投递时显示千项，仅丢掉第 2 版事件后，终态到达三秒时仍为四项，重新启动后恢复千项。脚本在 B 返回失败。转存回执没有可解析的快照，`src/gateway/execution_engine/event_drain.rs:168-187` 保留早先锁定的版本。`shared/ui_logic/src/session_plan.rs:270-272` 忽略已见过的版本。不能从该实验推断真实漏帧概率，未更改协议或生产逻辑。
 
 Run the command above with the release server, terminal binary and fresh output directory. All three real TUI comparisons showed 1,000 items on normal delivery. With only revision 2 suppressed, four items remained three seconds after completion and restarting restored 1,000. The script fails on B. A spilled receipt lacks a parseable snapshot, leaving the earlier latched version in the drain. The shared client ignores an already seen version. This experiment does not estimate field loss probability. No protocol or production change was made.
+
+前两轮原型证据见 `t8-miss1/{False,True}/` 和 `t8-miss2/{False,True}/`，第三轮用仓库脚本，见 `t8-gap1/{normal,missed}/`。各目录的 `summary.json`、`after.txt`、`restored.txt` 分别记录判断、终态后画面和重启后画面。
+
+The first two directories contain prototype runs, and the third contains the repository script run. Each arm preserves the verdict, the screen after completion and the screen after restart in the three named files.
 
 ## B/B 两侧汇总 / Null controls by arm
 
