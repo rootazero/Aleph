@@ -47,6 +47,7 @@ pub(crate) fn carry_result_capture<F: std::future::Future>(
     future: F,
 ) -> impl std::future::Future<Output = F::Output> {
     let capture = RESULT_CAPTURE.try_with(Clone::clone).ok();
+    let future = crate::context::fabric::tool_admission::carry_tool_admission(future);
     async move {
         match capture {
             Some(frame) => RESULT_CAPTURE.scope(frame, future).await,
