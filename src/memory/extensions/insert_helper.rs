@@ -14,10 +14,22 @@ pub async fn insert_with_capture_filter(
     ctx: &CaptureCtx,
     mut raw: RawMemory,
 ) -> Result<CaptureDecision, AlephError> {
-    // Extensions may rewrite a batch arbitrarily. Only Core can attest its offsets.
-    let original = (!raw.source_keys.is_empty()).then(|| raw.clone());
-    let decision = registry.dispatch_on_capture(ctx, &mut raw).await?;
-    if let Some(original) = original {
+    loop {
+        // Always filter the complete batch first. Each conflict strictly reduces
+        // the trusted input, never slicing or restoring a plugin's output.
+        let original = (!raw.source_keys.is_empty()).then(|| raw.clone());
+        let decision = registry.dispatch_on_capture(ctx, &mut raw).await?;
+        if let CaptureDecision::Block { reason } = &decision {
+            tracing::info!(%reason, source = ctx.source_hint, agent = ctx.agent_id,
+                "raw_memory blocked by extension pipeline");
+            return Ok(decision);
+        }
+        let Some(original) = original else {
+            raw.source_keys.clear();
+            raw.source_spans.clear();
+            store.insert_raw_memory(&raw).await?;
+            return Ok(decision);
+        };
         if raw.agent_id != original.agent_id
             || raw.session_id != original.session_id
             || raw.source != original.source
@@ -27,24 +39,15 @@ pub async fn insert_with_capture_filter(
             ));
         }
         raw.restore_sources_after_capture(&original);
-    } else {
-        raw.source_keys.clear();
-        raw.source_spans.clear();
-    }
-    match &decision {
-        CaptureDecision::Allow => {
-            store.insert_raw_memory(&raw).await?;
+        let claimed = store.try_insert_captured(&raw).await?;
+        if claimed.is_empty() {
+            return Ok(decision);
         }
-        CaptureDecision::Block { reason } => {
-            tracing::info!(
-                "raw_memory blocked by extension pipeline (reason={reason}, \
-                 source_hint={source}, agent={agent})",
-                source = ctx.source_hint,
-                agent = ctx.agent_id,
-            );
-        }
+        let Some(unseen) = original.without_claimed_lines(&claimed)? else {
+            return Ok(decision);
+        };
+        raw = unseen;
     }
-    Ok(decision)
 }
 
 pub(crate) async fn insert_with_runtime_capture_filter(
@@ -130,6 +133,144 @@ mod tests {
                 reason: "test-block".into(),
             })
         }
+    }
+
+    struct RedactBatch;
+    #[async_trait]
+    impl MemoryExtension for RedactBatch {
+        fn name(&self) -> &str {
+            "test.redact"
+        }
+        async fn on_capture(
+            &self,
+            _: &CaptureCtx,
+            raw: &mut RawMemory,
+        ) -> Result<CaptureDecision, AlephError> {
+            if raw.content.contains("forbidden") || raw.content == "user: reject subset" {
+                return Ok(CaptureDecision::Block {
+                    reason: "policy".into(),
+                });
+            }
+            raw.content = format!("filtered({})", raw.content.replace("private", "***"));
+            Ok(CaptureDecision::Allow)
+        }
+    }
+
+    #[tokio::test]
+    async fn view_memory_sources_recheck_rewritten_overlap_and_honor_both_blocks() {
+        use crate::memory::store::markdown::MarkdownSessionStore;
+        use crate::memory::store::raw_memory::SessionEndReason;
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn RawMemoryStore> =
+            Arc::new(MarkdownSessionStore::new(dir.path()).await.unwrap());
+        let reg = Arc::new(MemoryExtensionRegistry::new());
+        reg.register(Arc::new(RedactBatch)).unwrap();
+        let batch = |lines: &[(u64, &str)]| {
+            let mut raw = RawMemory::new(
+                String::new(),
+                RawMemorySource::SessionEnd {
+                    reason: SessionEndReason::Disconnect,
+                },
+            )
+            .with_agent("a")
+            .with_session("agent:a:main");
+            for &(seq, text) in lines {
+                raw.push_session_line(text, Some(seq));
+            }
+            raw
+        };
+        for lines in [
+            [(1, "user: A"), (2, "user: B")],
+            [(2, "user: B"), (3, "user: private C")],
+        ] {
+            insert_with_capture_filter(&store, &reg, &ctx(), batch(&lines))
+                .await
+                .unwrap();
+        }
+        for lines in [
+            [(2, "forbidden"), (4, "user: D")],
+            [(2, "user: B"), (5, "user: reject subset")],
+        ] {
+            let decision = insert_with_capture_filter(&store, &reg, &ctx(), batch(&lines))
+                .await
+                .unwrap();
+            assert!(matches!(decision, CaptureDecision::Block { .. }));
+        }
+        let rows = store.get_unprocessed_raw_memories("a", 8).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows
+            .iter()
+            .all(|r| r.source_spans.is_empty() && !r.content.contains("private")));
+        let c = rows.iter().find(|r| r.source_keys[0].seq == 3).unwrap();
+        assert_eq!(c.content, "filtered(user: *** C)");
+        assert_eq!(c.source_keys.len(), 1);
+        store
+            .insert_raw_memory(&batch(&[(4, "user: D"), (5, "user: E")]))
+            .await
+            .unwrap();
+        assert_eq!(store.count_unprocessed("a").await.unwrap(), 3);
+    }
+
+    struct ConcurrentCapture(Arc<dyn RawMemoryStore>);
+
+    #[async_trait]
+    impl MemoryExtension for ConcurrentCapture {
+        fn name(&self) -> &str {
+            "test.concurrent"
+        }
+        async fn on_capture(
+            &self,
+            _: &CaptureCtx,
+            raw: &mut RawMemory,
+        ) -> Result<CaptureDecision, AlephError> {
+            if raw.content == "user: B\nuser: C" {
+                let mut competing = RawMemory::new(String::new(), raw.source.clone())
+                    .with_session("agent:a:main")
+                    .with_agent("a");
+                competing.push_session_line("user: B", Some(2));
+                self.0.insert_raw_memory(&competing).await?;
+            }
+            raw.content = format!("filtered({})", raw.content);
+            Ok(CaptureDecision::Allow)
+        }
+    }
+
+    #[tokio::test]
+    async fn view_memory_sources_new_conflict_during_refilter_rechecks_the_remainder() {
+        use crate::memory::store::markdown::MarkdownSessionStore;
+        use crate::memory::store::raw_memory::SessionEndReason;
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn RawMemoryStore> =
+            Arc::new(MarkdownSessionStore::new(dir.path()).await.unwrap());
+        let reg = Arc::new(MemoryExtensionRegistry::new());
+        reg.register(Arc::new(ConcurrentCapture(store.clone())))
+            .unwrap();
+        let mut first = RawMemory::new(
+            String::new(),
+            RawMemorySource::SessionEnd {
+                reason: SessionEndReason::Disconnect,
+            },
+        )
+        .with_agent("a")
+        .with_session("agent:a:main");
+        first.push_session_line("user: A", Some(1));
+        store.insert_raw_memory(&first).await.unwrap();
+        let mut batch = RawMemory::new(String::new(), first.source)
+            .with_agent("a")
+            .with_session("agent:a:main");
+        batch.push_session_line("user: A", Some(1));
+        batch.push_session_line("user: B", Some(2));
+        batch.push_session_line("user: C", Some(3));
+        let id = batch.id.clone();
+        let decision = insert_with_capture_filter(&store, &reg, &ctx(), batch)
+            .await
+            .unwrap();
+        assert_eq!(decision, CaptureDecision::Allow);
+        let rows = store.get_raws_by_ids("a", &[id]).await.unwrap();
+        assert_eq!(rows[0].content, "filtered(user: C)");
+        assert_eq!(rows[0].source_keys.len(), 1);
+        assert_eq!(rows[0].source_keys[0].seq, 3);
+        assert_eq!(store.count_unprocessed("a").await.unwrap(), 3);
     }
 
     struct PrefixExt;
