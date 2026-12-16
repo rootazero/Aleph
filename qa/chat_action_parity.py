@@ -13,8 +13,8 @@ import tarfile
 from copy import deepcopy
 from pathlib import Path
 
-from chat_action_panel import SPEC, exercise_panel
-from chat_action_routes import local_calls, observe
+from chat_action_panel import exercise_panel
+from chat_action_routes import check_parser, local_calls, observe, receiver_routes
 from chat_action_pty import exercise_tui
 from thinking_dual import (
     Refused,
@@ -51,6 +51,7 @@ def live_effects(binary, home, port, output, local, web):
     with paired_web_rpc(binary, home.parent, fixture_env(home), home, port, "u-member") as member:
         catalogs = [member("commands.list", {"interface": client}) for client in ("panel", "tui")]
         assert catalogs[0]["actions"] == catalogs[1]["actions"]
+        (output / 'member.json').write_text(json.dumps(catalogs[0]))
         denied = {}
         for method, params in [
             ("sessions.patch", {"session_key": key, "metadata": {"memory_mode": "on"}}),
@@ -169,6 +170,16 @@ def run(output, log, command, env):
     return (output / log).read_text()
 
 
+def verify_receiver(output, received):
+    env = dict(os.environ, ALEPH_RECEIVER_DIR=str(output))
+    env.pop('CARGO_TARGET_DIR', None)
+    run(output, 'parser.log', ['cargo', 'test', '--offline', '-p', 'alephcore', '--test',
+                              'chat_action_receiver', '--', '--ignored'], env)
+    parsed = json.loads((output / 'parser.json').read_text())
+    check_parser(received, parsed)
+    print('生产解析器逐端核对工具目标', len(parsed['TUI']), flush=True)
+
+
 def dispatch(output, binary, snapshots):
     def index(snapshot):
         actions = snapshot["actions"]
@@ -212,7 +223,6 @@ def dispatch(output, binary, snapshots):
         ],
         env,
     )
-    assert "action_parity_palette_dispatches_every_local_alias ..." in tui
     local = {
         (a["id"], word)
         for a in panel_ids.values()
@@ -233,7 +243,8 @@ def dispatch(output, binary, snapshots):
         {k: v for k, v in env.items() if k != "CARGO_TARGET_DIR"},
     )
     assert "0 failed" in panel
-    baseline = json.loads((output.parent / "before/baseline.json").read_text())
+    baseline_path = next(p / 'before/baseline.json' for p in output.parents if (p / 'before/baseline.json').is_file())
+    baseline = json.loads(baseline_path.read_text())
     canonical = {a["names"][0] for a in panel_ids.values() if a["target"] == "local" and a["names"]}
     aliases = {name for a in panel_ids.values() if a["target"] == "local" for name in a["names"][1:]}
     assert len(baseline["local"]) == 32 and len(baseline["aliases"]) == 5
@@ -245,7 +256,11 @@ def dispatch(output, binary, snapshots):
     generated = (output / "panel-dispatch.log").read_text()
     calls = local_calls(tui, generated)
     (output / "local-effects.json").write_text(json.dumps(calls, indent=2))
-    routes = observe(panel_ids, tui, panel, generated, SPEC)
+    routes = observe(panel_ids, tui, generated)
+    member = json.loads((output / 'member.json').read_text())
+    received = receiver_routes(snapshots['panel'], member, tui, generated)
+    (output / 'receiver.json').write_text(json.dumps(received, indent=2))
+    verify_receiver(output, received)
     (output / "keyboard-dispatch.json").write_text(json.dumps(routes, indent=2))
     print("本地事件分派验证（含自定义键，不含 Panel 菜单和宿主截获验证）", len(routes))
     (output / "local-dispatch.json").write_text(json.dumps(sorted(local), indent=2))

@@ -187,6 +187,7 @@ for (const [id, word, mode] of CASES as [string, string, boolean][]) {
       expect((sent[0].metadata as { session_mode: string }).session_mode).toBe(word);
     }
     await app.waitFor(mode ? "Could not confirm the conversation’s mode." : "A send may have reached Aleph. Check Sessions before sending again.");
+    console.log("PANEL_RECEIVED", JSON.stringify([method, sent[0]]));
     console.log("PANEL_EFFECT", JSON.stringify([id, word, mode ? text : sent[0].message, mode ? method : "turn", sent[0].session_key]));
     if (mode) return;
     const accepted = await openChat(chatGateway({ "commands.list": () => liveCatalog }).handlers);
@@ -225,6 +226,76 @@ test("action_dispatch ctrl+y cannot submit a draft", async () => {
 '''
 
 
+def unknown_tests(directory, snapshot):
+    # Source literals only supply candidate inputs. Acceptance depends on what
+    # the mounted composer sends, including branches outside the catalog.
+    known = {"/" + word for a in snapshot["actions"] for word in a["names"]}
+    words = {
+        token for path in chat_modules(directory) for quote in ('"', "'", '`')
+        for token in path.read_text().split(quote)
+        if token.startswith('/') and token[1:].replace('-', '').replace('_', '').isalnum()
+    }
+    return '''
+for (const word of WORDS) test(`action_dispatch unknown ${word}`, async () => {
+  const app = await openChat(chatGateway({"commands.list": () => ({commands: []})}).handlers);
+  await app.type("label:Message", word);
+  await app.press("Send");
+  expect(rpcParams(app, "chat.send").map(call => call.message)).toEqual([word]);
+});
+'''.replace('WORDS', json.dumps(sorted(words - known)))
+
+
+KEY_TRACE = '''
+function traceBind(key: any, callback: any, options?: any) {
+  const wrap = (raw: string, fn: any) => {
+    const [chord, id] = raw.split("|");
+    if (!chord.includes("+") && !/^f[0-9]+$/i.test(chord)) return [chord, fn];
+    console.log("PANEL_REGISTER", id ?? "unowned", chord);
+    return [chord, (...args: any[]) => {
+      console.log("PANEL_KEY", id ?? "unowned", chord);
+      return fn(...args);
+    }];
+  };
+  if (typeof key === "string") {
+    const [chord, run] = wrap(key, callback);
+    return keymap.bind(chord, run, options);
+  }
+  return keymap.bind(Object.fromEntries(Object.entries(key).map(([k, fn]) => wrap(k, fn))), callback);
+}
+'''
+
+
+def chat_modules(directory):
+    yield directory / 'modules/Chat.tsx'
+    yield from (directory / 'modules/chat').rglob('*.ts*')
+
+
+def trace_keys(directory):
+    for path in chat_modules(directory):
+        source = path.read_text()
+        if 'keymap.bind(' not in source:
+            continue
+        source = source.replace('keymap.bind(', 'traceBind(')
+        if 'defaultKey(' in source:
+            source = source.replace('traceBind(defaultKey(', 'traceBind(tagKey(').replace('[defaultKey(', '[tagKey(')
+            source += '\nfunction tagKey(id: string) { return defaultKey(id) + "|" + id; }\n'
+        path.write_text(source + KEY_TRACE)
+    path = directory / 'shell/commands.ts'
+    anchor = 'unbinders.push(keymap.bind(entry.key, () => { if (active) command.run(); }));'
+    source = path.read_text()
+    assert source.count(anchor) == 1
+    path.write_text(source.replace(anchor, '''
+      const chord = entry.key;
+      console.log("PANEL_BINDING", command.id, command.defaultKey ?? "-", entry.source, chord);
+      console.log("PANEL_REGISTER", command.id, chord);
+      unbinders.push(keymap.bind(chord, () => {
+        if (active) {
+          console.log("PANEL_KEY", command.id, chord);
+          command.run();
+        }
+      }));'''))
+
+
 def instrument_panel(directory):
     # Preserve the production module graph and host capabilities. Only the test
     # copy emits traces, and only for the synthetic inputs of this fixture.
@@ -261,6 +332,11 @@ def instrument_panel(directory):
             return sdk.invoke(method, params);
           }, reload: () => load(),''')
     path.write_text(text)
+    actions = directory / 'modules/chat/chatActions.ts'
+    source = actions.read_text()
+    anchor = 'switch (name) {'
+    assert source.count(anchor) == 1
+    actions.write_text(source.replace(anchor, 'console.log("PANEL_HANDLER", name);\n  ' + anchor))
 
 
 def exercise_panel(snapshot, output, limit=None):
@@ -331,7 +407,8 @@ def exercise_panel(snapshot, output, limit=None):
                 1,
             )
             spec += '\ntest("action_dispatch rebound ' + title + case + "\n});\n"
-        temp.write(source + spec + BYPASS_TESTS)
+        trace_keys(directory)
+        temp.write(source + spec + BYPASS_TESTS + unknown_tests(directory, snapshot))
         temp.flush()
         log = output / "panel-dispatch.log"
         with log.open("w") as stream:
@@ -343,12 +420,6 @@ def exercise_panel(snapshot, output, limit=None):
                 stderr=subprocess.STDOUT,
                 check=True,
             )
-    lines = log.read_text().splitlines()
-    for action, word, _ in cases:
-        assert any(
-            line.startswith("✓") and f"action_dispatch {action} {word} (" in line
-            for line in lines
-        ), word
     observed = set(re.findall(r"PANEL_RPC (\S+) ([^\r\n]+)", log.read_text()))
     expected = {(a, word) for a, word, _ in cases}
     assert expected <= observed, expected - observed
