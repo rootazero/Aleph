@@ -56,19 +56,21 @@ struct Binding {
 
 impl Binding {
     async fn authorize(&self, sessions: &dyn SessionStore) -> Option<Granted> {
-        self.authorize_route(sessions, None).await
+        self.authorize_route(sessions, None).await.ok().flatten()
     }
 
     async fn authorize_route(
         &self,
         sessions: &dyn SessionStore,
         route: Option<&(String, String)>,
-    ) -> Option<Granted> {
-        let session = sessions.get_metadata(&self.key).await.ok()??;
+    ) -> std::result::Result<Option<Granted>, ()> {
+        let Some(session) = sessions.get_metadata(&self.key).await.map_err(|_| ())? else {
+            return Ok(None);
+        };
         if route.is_some_and(|expected| {
             super::launch::notification_origin(&session).as_ref() != Some(expected)
         }) {
-            return None;
+            return Ok(None);
         }
         let scope = session
             .scope_id
@@ -82,7 +84,7 @@ impl Binding {
             || self.created_at != session.created_at
             || !crate::gateway::visibility::session_visible_to(&session, &self.principal)
         {
-            return None;
+            return Ok(None);
         }
         let subject = FireSubject {
             owner: session.owner_user_id.as_deref(),
@@ -96,9 +98,14 @@ impl Binding {
             .unwrap_or_else(|_| crate::scope::authority::resolve(&subject));
         #[cfg(not(test))]
         let authority = crate::scope::authority::resolve(&subject);
+        Self::resolve_authority(authority)
+    }
+
+    fn resolve_authority(authority: FireAuthority) -> std::result::Result<Option<Granted>, ()> {
         match authority {
-            FireAuthority::Granted(grant) => Some(grant),
-            _ => None,
+            FireAuthority::Granted(grant) => Ok(Some(grant)),
+            FireAuthority::Unknown(_) => Err(()),
+            FireAuthority::Refused(_) | FireAuthority::Legacy => Ok(None),
         }
     }
 }
@@ -346,11 +353,17 @@ impl WorkflowScheduler {
             let summary = super::settlement_summary(&snapshot.manifest.name, &run.run, &run.tasks);
             let message = OutboundMessage::text(route.1.clone(), summary);
             let delivery = send_if(&self.channels, &channel, message, async {
-                let authorized = binding
+                match binding
                     .authorize_route(self.sessions.as_ref(), Some(&route))
                     .await
-                    .is_some();
-                Ok(self.store.claim_workflow_notification(generation).await? && authorized)
+                {
+                    Ok(grant) => Ok(self.store.claim_workflow_notification(generation).await?
+                        && grant.is_some()),
+                    Err(()) => {
+                        self.store.defer_workflow_notification(generation).await?;
+                        Ok(false)
+                    }
+                }
             })
             .await?;
             if matches!(delivery, Delivery::Unconfirmed) {
