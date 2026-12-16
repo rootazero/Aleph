@@ -2743,15 +2743,19 @@ fn explicit_override_wins_over_the_tier_rule() {
         .with_tool_permissions(perms(
             PermissionAction::Allow,
             &[
-                // Named by the operator: a deliberate decision beats the tier.
                 ("bash", PermissionAction::Allow),
+                ("slack__send_message", PermissionAction::Allow),
                 // A glob entry is explicit too.
                 ("github__*", PermissionAction::Deny),
                 // And an override can tighten a tool the tier left alone.
                 ("search", PermissionAction::Deny),
             ],
         ));
-    assert_eq!(svc.permission_for("bash"), PermissionAction::Allow);
+    assert_eq!(svc.permission_for("bash"), PermissionAction::Ask);
+    assert_eq!(
+        svc.permission_for("slack__send_message"),
+        PermissionAction::Allow
+    );
     assert_eq!(
         svc.permission_for("github__create_issue"),
         PermissionAction::Deny
@@ -3786,9 +3790,7 @@ async fn approval_order_matches_the_documented_five_stages() {
 async fn a_persistent_grant_does_not_survive_into_an_unattended_run() {
     use crate::sandbox::exec_approval::gate::ApprovalOutcome;
 
-    // `bash` under the `Ask` tier on an operator turn: a card that really does
-    // offer the persistent tier, so this test is about the unattended flag and
-    // not about the offer.
+    // Use a mutator that supports persistent grants.
     let requester = StdArc::new(FakeRequester::new(ApprovalOutcome::ApprovedAlways));
     let ctx = turn_ctx("agent-always-vs-unattended");
 
@@ -3797,12 +3799,12 @@ async fn a_persistent_grant_does_not_survive_into_an_unattended_run() {
         .with_turn_context(ctx.clone())
         .with_confirmation(StdArc::clone(&requester) as _);
     attended
-        .execute("bash", json!({"probe": "always-vs-unattended"}))
+        .execute("browser_evaluate", json!({"probe": "always-vs-unattended"}))
         .await
         .expect("granted");
     assert_eq!(requester.calls.load(Ordering::SeqCst), 1);
     attended
-        .execute("bash", json!({"probe": "always-vs-unattended"}))
+        .execute("browser_evaluate", json!({"probe": "always-vs-unattended"}))
         .await
         .expect("the persistent grant holds while a human is attached");
     assert_eq!(requester.calls.load(Ordering::SeqCst), 1);
@@ -3813,7 +3815,7 @@ async fn a_persistent_grant_does_not_survive_into_an_unattended_run() {
         .with_confirmation(StdArc::clone(&requester) as _)
         .with_unattended(true);
     let err = unattended
-        .execute("bash", json!({"probe": "always-vs-unattended"}))
+        .execute("browser_evaluate", json!({"probe": "always-vs-unattended"}))
         .await
         .unwrap_err();
     assert!(
@@ -3849,7 +3851,10 @@ async fn a_persistent_grant_satisfies_a_later_session() {
         .with_exec_tier(crate::config::types::policies::ExecTier::Ask)
         .with_turn_context(turn_ctx("agent-always-session-a"))
         .with_confirmation(StdArc::clone(&requester) as _);
-    first.execute("bash", args.clone()).await.expect("granted");
+    first
+        .execute("browser_evaluate", args.clone())
+        .await
+        .expect("granted");
     assert_eq!(requester.calls.load(Ordering::SeqCst), 1);
 
     // A different conversation entirely — a session grant would re-prompt here.
@@ -3858,7 +3863,7 @@ async fn a_persistent_grant_satisfies_a_later_session() {
         .with_turn_context(turn_ctx("agent-always-session-b"))
         .with_confirmation(StdArc::clone(&requester) as _);
     second
-        .execute("bash", args)
+        .execute("browser_evaluate", args)
         .await
         .expect("the persistent grant is not session-scoped");
     assert_eq!(
@@ -3929,7 +3934,7 @@ async fn an_operators_persistent_grant_does_not_cover_a_members_identical_call()
         .with_turn_context(turn_ctx("agent-always-operator"))
         .with_confirmation(StdArc::clone(&operator_requester) as _);
     operator
-        .execute("bash", args.clone())
+        .execute("browser_evaluate", args.clone())
         .await
         .expect("granted");
     assert_eq!(operator_requester.calls.load(Ordering::SeqCst), 1);
@@ -3943,7 +3948,10 @@ async fn an_operators_persistent_grant_does_not_cover_a_members_identical_call()
         .with_exec_tier(crate::config::types::policies::ExecTier::Ask)
         .with_turn_context(member_ctx)
         .with_confirmation(StdArc::clone(&member_requester) as _);
-    member.execute("bash", args).await.expect("approved");
+    member
+        .execute("browser_evaluate", args)
+        .await
+        .expect("approved");
     assert_eq!(
         member_requester.calls.load(Ordering::SeqCst),
         1,
@@ -3982,16 +3990,13 @@ async fn the_offered_decision_set_narrows_by_rule_and_by_tier() {
          offering a permanent grant makes that sentence false as it is read"
     );
 
-    // A tier-raised card on the same turn DOES offer it… (`bash` is a plain
-    // mutator: gated by the `Ask` tier, not by the operator gate, so this
-    // exercises the decision set and nothing else.)
     let requester = StdArc::new(FakeRequester::new(ApprovalOutcome::Approved));
     let operator = ScopedToolService::new(tier_registry(), BTreeSet::new())
         .with_exec_tier(crate::config::types::policies::ExecTier::Ask)
         .with_turn_context(turn_ctx("agent-offer-tier"))
         .with_confirmation(StdArc::clone(&requester) as _);
     operator
-        .execute("bash", json!({"probe": "tier"}))
+        .execute("browser_evaluate", json!({"probe": "tier"}))
         .await
         .expect("approved");
     let offered = requester.seen.lock().unwrap()[0].allowed_decisions.clone();
@@ -4000,9 +4005,14 @@ async fn the_offered_decision_set_narrows_by_rule_and_by_tier() {
         "an operator-tier turn outside the declared floor may create a standing grant"
     );
 
-    // …and the same card raised by a MEMBER does not. A persistent grant is
-    // install-wide; a member creating one would authorize everybody else's
-    // identical call.
+    operator
+        .execute("bash", json!({"command": "echo once"}))
+        .await
+        .expect("approved once");
+    let shell = requester.seen.lock().unwrap()[1].allowed_decisions.clone();
+    assert_eq!(shell, crate::exec::allowed_decisions::once_only());
+
+    // Members cannot mint install-wide grants.
     let requester = StdArc::new(FakeRequester::new(ApprovalOutcome::Approved));
     let mut member_ctx = turn_ctx("agent-offer-member");
     member_ctx.caller_role = Some("member".to_string());
@@ -4011,7 +4021,7 @@ async fn the_offered_decision_set_narrows_by_rule_and_by_tier() {
         .with_turn_context(member_ctx)
         .with_confirmation(StdArc::clone(&requester) as _);
     member
-        .execute("bash", json!({"probe": "member"}))
+        .execute("browser_evaluate", json!({"probe": "member"}))
         .await
         .expect("approved");
     let offered = requester.seen.lock().unwrap()[0].allowed_decisions.clone();

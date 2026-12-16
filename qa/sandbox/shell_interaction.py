@@ -2,12 +2,16 @@
 
 import argparse
 import asyncio
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass
+from functools import partial
 import json
+import math
 import os
 from pathlib import Path
 import platform
+import subprocess
+import sys
 import tempfile
 import time
 
@@ -21,10 +25,12 @@ JOB_TIMEOUT_S = 20
 TURN_TIMEOUT_S = 35
 RETRY_INTERVAL_S = 0.025
 READ_ATTEMPTS = 40
-LOADS = {"short": 1, "staged": 32}
+LOADS = {"short": 1, "staged": 32, "cancel": 0}
+OUTPUT_LOADS = ("short", "staged")
 METRICS = {
     "launch_ack_ms": "launch tool sent to receipt of the reserved job ID",
     "first_output_ms": "launch tool sent to receipt of the first output in a live cursor read",
+    "completion_ms": "launch tool sent to receipt of validated terminal output from wait",
     "incremental_read_ms": "cursor read tool sent to receipt of its second output after job exit",
 }
 MEASUREMENTS = (*METRICS, "first_read_attempts")
@@ -34,12 +40,27 @@ class MeasurementError(RuntimeError):
     pass
 
 
+def metrics_for(name):
+    return ("cancel_to_cleanup_ms",) if name == "cancel" else MEASUREMENTS
+
+
+def build_evidence(server):
+    provider = installed_provider(server)
+    manifest = provider.parent / "manifest.json"
+    digest = sha256(provider)
+    if json.loads(manifest.read_bytes()).get("sha256") != digest:
+        raise MeasurementError("provider_mismatch")
+    return {"server_sha256": sha256(server), "provider_sha256": digest,
+            "provider_manifest_sha256": sha256(manifest)}
+
+
 @dataclass(frozen=True)
 class Workload:
     name: str
     token: str
     shell: str
     whole_output: bool = False
+    retry_interval_s: float = RETRY_INTERVAL_S
 
     @property
     def prompt(self):
@@ -59,6 +80,10 @@ class Workload:
 
     def commands(self):
         first = self.first.strip()
+        if self.name == "cancel":
+            sleep = "Start-Sleep -Seconds 30" if self.shell == "powershell" else "sleep 30"
+            output = "Write-Output" if self.shell == "powershell" else "echo"
+            return f"{output} '{first}'; {sleep}", None
         rows = [f"'{line}'" for line in self.second.splitlines()]
         if self.shell == "powershell":
             arguments = ", ".join(rows)
@@ -120,15 +145,20 @@ def read_result(receipt, stage, process_id, *, allow_pending=False):
         stream = result.get(name)
         if (not isinstance(stream, dict) or "lost" not in stream or stream["lost"] is not None
                 or stream.get("withheld") != [] or type(stream.get("pending")) is not bool
-                or (stream["pending"] and not (allow_pending and name == "stdout"))
+                or (stream["pending"] and (not allow_pending or stream.get("text") != ""))
                 or not isinstance(stream.get("text"), str)):
             raise MeasurementError(f"{stage}_stream")
     if result["stderr"]["text"]:
         raise MeasurementError(f"{stage}_stderr")
+    # An incomplete line is not a published byte. Wait for stderr before advancing the job.
+    if result["stderr"]["pending"]:
+        if result["stdout"]["text"]:
+            raise MeasurementError(f"{stage}_stream")
+        return result.get("status"), cursor, "", False
     return result.get("status"), cursor, result["stdout"]["text"].replace("\r\n", "\n"), result["stdout"]["pending"]
 
 
-def measure_job(workload):
+def measure_job(workload, *, read_ms=None):
     start, release = workload.commands()
     launch = yield {"cmd": start, "background": True, "timeout": JOB_TIMEOUT_S}, False
     reservation = tool_object(launch, "launch_ack")
@@ -138,8 +168,11 @@ def measure_job(workload):
 
     read = {"process_action": "read", "process_id": process_id}
     for attempt in range(1, READ_ATTEMPTS + 1):
-        first = yield read.copy(), attempt > 1
-        status, cursor, output, pending = read_result(first, "first_read", process_id, allow_pending=workload.whole_output)
+        request = read.copy()
+        if read_ms is not None:
+            request["yield_ms"] = read_ms
+        first = yield request, attempt > 1
+        status, cursor, output, pending = read_result(first, "first_read", process_id, allow_pending=True)
         if status not in ("starting", "running"):
             raise MeasurementError("first_output_missing")
         if workload.whole_output:
@@ -155,6 +188,22 @@ def measure_job(workload):
     else:
         raise MeasurementError("first_output_timeout")
 
+    if workload.name == "cancel":
+        cancel = yield {"process_action": "kill", "process_id": process_id}, False
+        ack = tool_object(cancel, "cancel")
+        if ack.get("process_id") != process_id or ack.get("status") not in ("stopping", "killed"):
+            raise MeasurementError("cancel_ack")
+        terminal = yield {"process_action": "wait", "process_id": process_id, "timeout": JOB_TIMEOUT_S}, False
+        cleanup = tool_object(terminal, "cleanup")
+        if cleanup.get("process_id") != process_id or cleanup.get("status") != "killed":
+            raise MeasurementError("cleanup_unconfirmed")
+        # Verify previously published output outside the cleanup timing window.
+        reread = yield {"process_action": "read", "process_id": process_id}, False
+        status, _, output, _ = read_result(reread, "cancel_readback", process_id)
+        if status != "killed" or output != workload.first:
+            raise MeasurementError("cancel_output_not_retained")
+        return {"cancel_to_cleanup_ms": milliseconds(cancel.sent_ns, terminal.received_ns)}
+
     released = yield {"cmd": release, "timeout": JOB_TIMEOUT_S}, False
     tool_stdout(released, "release")
     terminal = yield {"process_action": "wait", "process_id": process_id, "timeout": JOB_TIMEOUT_S}, False
@@ -168,15 +217,16 @@ def measure_job(workload):
     return {
         "launch_ack_ms": launch.elapsed_ms,
         "first_output_ms": milliseconds(launch.sent_ns, (terminal if workload.whole_output else first).received_ns),
+        "completion_ms": milliseconds(launch.sent_ns, terminal.received_ns),
         "incremental_read_ms": continuation.elapsed_ms,
         "first_read_attempts": attempt,
     }
 
 
 class BaselineModel(Model):
-    def arm(self, workload):
+    def arm(self, workload, job=measure_job):
         self.workload = workload
-        self.job = measure_job(workload)
+        self.job = job(workload)
         self.done = asyncio.get_running_loop().create_future()
         self.pending = None
         self.sequence = 0
@@ -230,7 +280,7 @@ class BaselineModel(Model):
         self.sequence += 1
         tool_id = f"toolu_{self.workload.token}_{self.sequence}"
         if retry:
-            await asyncio.sleep(RETRY_INTERVAL_S)
+            await asyncio.sleep(self.workload.retry_interval_s)
         self.pending = tool_id, time.monotonic_ns(), arguments
         return bash_tool_use(request, tool_id, arguments)
 
@@ -239,6 +289,23 @@ def distribution(values):
     return {"count": len(values), "p50": percentile(values, 0.50) if values else None,
             "p95": percentile(values, 0.95) if values else None}
 
+
+def gateway_memory(pid):
+    # Only the Gateway process. A current RSS snapshot is not a high-water mark.
+    try:
+        if os.name == "nt":
+            value = subprocess.check_output([
+                "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                f"(Get-Process -Id {pid} -ErrorAction Stop).PeakWorkingSet64"], text=True, timeout=10)
+            return {"gateway_peak_rss_bytes": int(value)}
+        if sys.platform == "linux":
+            for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+                if line.startswith("VmHWM:"):
+                    return {"gateway_peak_rss_bytes": int(line.split()[1]) * 1024}
+        value = subprocess.check_output(["ps", "-o", "rss=", "-p", str(pid)], text=True, timeout=5)
+        return {"gateway_peak_rss_bytes": None, "gateway_final_rss_bytes": int(value) * 1024}
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return {"gateway_peak_rss_bytes": None, "memory_error": type(error).__name__}
 
 
 @asynccontextmanager
@@ -263,7 +330,10 @@ async def running_gateway(server, root, streaming, evidence):
                 await rpc.result("connect", {"client_type": "cli"})
                 evidence["gateway_cold_ready_ms"] = milliseconds(started, time.monotonic_ns())
                 phase = "chat_turn"
-                yield rpc, model
+                try:
+                    yield rpc, model
+                finally:
+                    evidence.update(await asyncio.to_thread(gateway_memory, process.pid))
                 phase = "gateway_shutdown"
                 await rpc.result("daemon.shutdown")
             if await asyncio.wait_for(process.wait(), 20) != 0:
@@ -283,20 +353,20 @@ def pair_sides(index, warmups):
     return ('base', 'candidate') if (index - warmups) % 2 == 0 else ('candidate', 'base')
 
 
-def paired_order(count, warmups, streaming=False):
+def paired_order(count, warmups, streaming=False, *, loads=LOADS):
     shell = "powershell" if os.name == "nt" else "posix"
     order = []
     for index in range(warmups + count):
         sides = pair_sides(index, warmups)
-        for name in LOADS:
+        for name in loads:
             work = Workload(name, f"shell-qa-{index:04d}-{name}", shell, whole_output=not streaming)
             order.extend((side, work) for side in sides)
     return order
 
 
-async def measure_turn(rpc, model, workload, warmups, evidence):
+async def measure_turn(rpc, model, workload, warmups, evidence, loads=LOADS, *, job=measure_job):
     index = len(evidence["samples"])
-    done = model.arm(workload)
+    done = model.arm(workload, job)
     try:
         async with asyncio.timeout(TURN_TIMEOUT_S):
             sent = await rpc.result("chat.send", {"message": workload.prompt,
@@ -311,20 +381,23 @@ async def measure_turn(rpc, model, workload, warmups, evidence):
             done.exception()
     evidence["samples"].append({"workload": workload.name, "trial": workload.token,
                                 "deferrals": model.deferrals,
-                                "warmup": index < warmups * len(LOADS),
+                                "warmup": index < warmups * len(loads),
                                 "first_job_after_gateway_start": index == 0, **sample})
 
 
-async def capture(server, root, workloads, warmups, evidence):
+async def capture(server, root, workloads, warmups, evidence, *, loads=OUTPUT_LOADS, read_ms=None):
     async with running_gateway(server, root, not workloads[0].whole_output, evidence) as gateway:
         for workload in workloads:
-            await measure_turn(*gateway, workload, warmups, evidence)
+            await measure_turn(*gateway, workload, warmups, evidence, loads,
+                               job=partial(measure_job, read_ms=read_ms))
+
+
+INPUT_KINDS = ('commit', 'tree', 'blob', 'tag', 'missing')
 
 
 async def measure_inputs(gateways, count, warmups, evidence):
-    kinds = ('commit', 'tree', 'blob', 'tag', 'missing')
     for index in range(warmups + count):
-        name = kinds[index % len(kinds)]
+        name = INPUT_KINDS[index % len(INPUT_KINDS)]
         for side in pair_sides(index, warmups):
             evidence['order'].append([side, index])
             elapsed = await gateways[side](name)
@@ -335,33 +408,97 @@ async def measure_inputs(gateways, count, warmups, evidence):
         item['input_ms'] = distribution([s['input_ms'] for s in item['samples'] if not s['warmup']])
 
 
+@contextmanager
+def fixture_directory(*, prefix):
+    """Keep the first measurement error when a Windows child still holds the cwd."""
+    directory = tempfile.TemporaryDirectory(prefix=prefix)
+    try:
+        yield directory.name
+    except BaseException as failure:
+        try:
+            directory.cleanup()
+        except OSError as cleanup:
+            note = f"Fixture cleanup also failed ({type(cleanup).__name__})"
+            failure.add_note(note)
+            print(note, file=sys.stderr)
+        raise
+    else:
+        directory.cleanup()
+
+
 async def capture_pair(args, evidence):
     async with AsyncExitStack() as stack:
         gateways = {}
         for side in ("base", "candidate"):
             server = getattr(args, side).resolve(strict=True)
-            provider = installed_provider(server)
-            item = evidence[side] = {"samples": [], "server_sha256": sha256(server),
-                                     "provider_sha256": sha256(provider)}
-            root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=f"aleph-shell-{side}-"))).resolve()
+            item = evidence[side] = {"samples": [], **build_evidence(server)}
+            root = Path(stack.enter_context(fixture_directory(prefix=f"aleph-shell-{side}-"))).resolve()
             if getattr(args, 'measure_input', False):
                 from gateway_shell_interaction import input_gateway
-                if item['provider_sha256'] != evidence['base']['provider_sha256']:
-                    raise MeasurementError('provider_mismatch')
-                gateway = input_gateway(server, root)
+                item.update(gateway_peak_rss_bytes=None, memory_error="input_gateway_pid_unavailable")
+                gateway = input_gateway(server, root, item, legacy=side == "base")
             else:
                 gateway = running_gateway(server, root, args.streaming, item)
             gateways[side] = await stack.enter_async_context(gateway)
         if getattr(args, 'measure_input', False):
             return await measure_inputs(gateways, args.count, args.warmups, evidence)
         for side, workload in paired_order(args.count, args.warmups, args.streaming):
-            await measure_turn(*gateways[side], workload, args.warmups, evidence[side])
             evidence["order"].append([side, workload.token])
+            window = getattr(args, 'candidate_read_ms', None) if side == 'candidate' else None
+            await measure_turn(*gateways[side], workload, args.warmups, evidence[side],
+                               job=partial(measure_job, read_ms=window))
         for side in gateways:
             item = evidence[side]
             item["distributions"] = distributions(item["samples"])
             if any(dist["count"] != args.count for group in item["distributions"].values() for dist in group.values()):
                 raise MeasurementError("incomplete_pair")
+
+
+def matched_pairs(evidence):
+    count, warmups = evidence["count"], evidence["warmups"]
+    inputs = evidence["measure_input"]
+    if inputs:
+        order = [[side, i] for i in range(count + warmups) for side in pair_sides(i, warmups)]
+    else:
+        order = [[side, work.token] for side, work in paired_order(count, warmups)]
+    if order != evidence["order"]:
+        raise MeasurementError("incomplete_pair_order")
+    groups = {name: None for name in (*LOADS, "git_input", "interactive_terminal")}
+    loads = ("git_input",) if inputs else tuple(LOADS)
+    summaries = {}
+    for side in ("base", "candidate"):
+        samples = evidence[side]["samples"]
+        if len(samples) != (count + warmups) * len(loads):
+            raise MeasurementError("incomplete_pair")
+        for index, row in enumerate(samples):
+            trial, pos = divmod(index, len(loads))
+            name = loads[pos]
+            expected = trial if inputs else f"shell-qa-{trial:04d}-{name}"
+            if (row.get("trial") != expected or row.get("warmup") is not (trial < warmups)
+                    or (inputs and row.get("object_type") != INPUT_KINDS[trial % len(INPUT_KINDS)])
+                    or (not inputs and row.get("workload") != name)):
+                raise MeasurementError("incomplete_pair_sample")
+            for metric in (("input_ms",) if inputs else metrics_for(name)):
+                value = row.get(metric)
+                if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                    raise MeasurementError("incomplete_pair_metric")
+        summaries[side] = ({"git_input": {"input_ms": distribution(
+            [row["input_ms"] for row in samples if not row["warmup"]])}} if inputs else distributions(samples))
+    if count < 30 or warmups != 5:
+        # Preserve reduced smoke runs without reporting policy benchmark ratios.
+        if evidence.get("pairs") is not None:
+            raise MeasurementError("unsupported_sample_count")
+        return None
+    for name in loads:
+        groups[name] = {}
+        for metric, base in summaries["base"][name].items():
+            candidate = summaries["candidate"][name][metric]
+            groups[name][metric] = {
+                f"{rank}_base_over_candidate": base[rank] / candidate[rank] if candidate[rank] else None
+                for rank in ("p50", "p95")}
+    if "pairs" in evidence and evidence["pairs"] != groups:
+        raise MeasurementError("unsupported_or_mismatched_ratio")
+    return groups
 
 
 def compare(args):
@@ -370,24 +507,33 @@ def compare(args):
     if receipt.exists():
         raise FileExistsError(receipt)
     result = {"status": "failed", "order": [], "streaming": args.streaming, "host": platform.platform(),
-              "count": args.count, "warmups": args.warmups, "runner_sha256": sha256(Path(__file__))}
+              "candidate_read_ms": getattr(args, 'candidate_read_ms', None),
+              "count": args.count, "warmups": args.warmups, "runner_sha256": sha256(Path(__file__)),
+              "measure_input": args.measure_input, "failure_count": 0,
+              "timing": {"completion_ms": METRICS["completion_ms"],
+                         "first_output_ms": METRICS["first_output_ms"] if args.streaming else METRICS["completion_ms"],
+                         "cancel_to_cleanup_ms": "kill tool sent to wait receipt confirming killed for the same job",
+                         "input_ms": "fixed Git input through validated reply including any one-shot approval RPC"}}
     try:
         asyncio.run(capture_pair(args, result))
+        result["pairs"] = matched_pairs(result)
         result["status"] = "complete"
     except MeasurementError as error:
         result["failure"] = str(error)
     except Exception as error:
         result["failure"] = type(error).__name__
+    if result["status"] == "failed":
+        result["failure_count"] = 1  # Stop at the first failure, preserving partial samples.
     write_evidence(receipt, result)
     print(receipt)
     return 0 if result["status"] == "complete" else 1
 
 
-def distributions(samples):
+def distributions(samples, loads=LOADS):
     return {
         name: {metric: distribution([row[metric] for row in samples
                                     if row["workload"] == name and not row["warmup"]])
-               for metric in MEASUREMENTS} for name in LOADS
+               for metric in metrics_for(name)} for name in loads
     }
 
 
@@ -403,8 +549,10 @@ def baseline(args):
     if receipt.exists():
         raise FileExistsError(receipt)
     shell = "powershell" if os.name == "nt" else "posix"
+    read_ms = getattr(args, "read_ms", None)
+    loads = LOADS if read_ms is not None else OUTPUT_LOADS
     workloads = [Workload(name, f"shell-qa-{index:04d}-{name}", shell, whole_output=not args.streaming)
-                 for index in range(args.warmups + args.count) for name in LOADS]
+                 for index in range(args.warmups + args.count) for name in loads]
     evidence = {
         "schema_version": 1, "status": "failed", "build": {},
         "host": {"platform": platform.platform(), "logical_cpu_count": os.cpu_count(),
@@ -426,7 +574,9 @@ def baseline(args):
             first_output_ms="launch tool sent to receipt of complete output from wait after release",
             incremental_read_ms="cursor read tool sent to receipt of both stages after job exit",
         )
-    for name in LOADS:
+    if read_ms is not None:
+        evidence["invocation"].extend(["--read-ms", str(read_ms)])
+    for name in loads:
         template = Workload(name, "TRIAL", shell)
         launch, release = template.commands()
         evidence["workloads"][name] = {"launch_command": launch, "release_command": release,
@@ -434,19 +584,111 @@ def baseline(args):
     try:
         phase = "build_artifacts"
         server = args.binary.resolve(strict=True)
-        provider = installed_provider(server)
-        evidence["build"] = {"server_sha256": sha256(server), "sandbox_provider_sha256": sha256(provider),
-                             "sandbox_manifest_sha256": sha256(provider.parent / "manifest.json"),
+        build = build_evidence(server)
+        evidence["build"] = {"server_sha256": build["server_sha256"],
+                             "sandbox_provider_sha256": build["provider_sha256"],
+                             "sandbox_manifest_sha256": build["provider_manifest_sha256"],
                              "runner_sha256": sha256(Path(__file__))}
         phase = "gateway_run"
-        with tempfile.TemporaryDirectory(prefix="aleph-shell-baseline-") as directory:
-            asyncio.run(capture(server, Path(directory).resolve(), workloads, args.warmups, evidence))
+        with fixture_directory(prefix="aleph-shell-baseline-") as directory:
+            asyncio.run(capture(server, Path(directory).resolve(), workloads, args.warmups, evidence,
+                                loads=loads, read_ms=read_ms))
         evidence["status"] = "complete"
     except MeasurementError as error:
         evidence["failure"] = str(error)
     except Exception as error:
         evidence["failure"] = f"{phase}:{type(error).__name__}"
-    evidence["distributions"] = distributions(evidence["samples"])
+    evidence["distributions"] = distributions(evidence["samples"], loads)
+    write_evidence(receipt, evidence)
+    print(receipt)
+    return 0 if evidence["status"] == "complete" else 1
+
+
+async def capture_policy(server, evidence, *, gateway_only=False):
+    from types import SimpleNamespace
+    from gateway_shell_interaction import (GatewayProbeError, GitDialogueModel, check_unbound_shell, connect_socket,
+                                           paired, start_gateway)
+    from nsh_desktop_ipc_smoke import desktop_network_listeners, shell_policy_desktop
+    from nsh_panel_gateway import (SHELL_ORIGINS, SHELL_TIERS, check_live_ingress,
+                                   check_shell_policy, shell_policy_config, shell_policy_turn)
+
+    rows, listeners = evidence["turns"], evidence["desktop_tcp_samples"]
+    for deny in (*SHELL_ORIGINS, "global", "agent"):
+        async with AsyncExitStack() as stack:
+            clients = {}
+            for origin in (('gateway_panel',) if gateway_only else SHELL_ORIGINS):
+                root = Path(stack.enter_context(fixture_directory(prefix="shell-policy-"))).resolve()
+                model = GitDialogueModel()
+                fixture = await stack.enter_async_context(await asyncio.start_server(model.handle, HOST, 0))
+                port = socket_port()
+                config, env = configure(root, port, fixture.sockets[0].getsockname()[1])
+                with config.open("a", encoding="utf-8") as file:
+                    file.write(shell_policy_config(deny))
+                if origin == "desktop_ipc":
+                    rpc, child = stack.enter_context(shell_policy_desktop(
+                        server, root, config, env, expected=evidence["build"]["server_sha256"]))
+
+                    async def call(method, params):
+                        return await asyncio.to_thread(rpc, method, params)
+                else:
+                    operator, _ = await stack.enter_async_context(start_gateway(server, root, config, port, env))
+                    panel = Gateway(await stack.enter_async_context(await connect_socket(port)))
+                    enrollment = await operator.result("gateway.ticket.create")
+                    await paired(panel, bootstrap_ticket=enrollment["ticket"])
+                    call = panel.result
+                clients[origin] = call, model, root
+
+            async def exercise(origin):
+                layer = ("ingress" if deny == origin else None) if deny in SHELL_ORIGINS else deny
+                for tier in (("full",) if layer else SHELL_TIERS):
+                    rows.append(await shell_policy_turn(*clients[origin], origin, tier, layer))
+                if layer is None:
+                    call, model, _ = clients[origin]
+                    try:
+                        refused = await check_unbound_shell(SimpleNamespace(result=call), model)
+                    except GatewayProbeError as error:
+                        raise MeasurementError(f"{origin}_{error}") from None
+                    evidence.setdefault("unbound_refusals", {})[origin] = refused
+                    changes = await check_live_ingress(*clients[origin], origin)
+                    evidence.setdefault("live_changes", {})[origin] = changes
+                    approvals = evidence.setdefault("approval_checks", {}).setdefault(origin, [])
+                    for reason in (None, "restored"):
+                        approvals.append(await shell_policy_turn(
+                            *clients[origin], origin, "ask", reason, approve_fixture=True))
+
+            async def check_desktop():
+                listeners.append(await asyncio.to_thread(desktop_network_listeners, child.pid))
+                if child.poll() is not None or listeners[-1]:
+                    raise MeasurementError("desktop_not_isolated")
+
+            if not gateway_only:
+                await check_desktop()
+            async with asyncio.TaskGroup() as tasks:
+                for origin in clients:
+                    tasks.create_task(exercise(origin))
+            if not gateway_only:
+                await check_desktop()
+    evidence.update(check_shell_policy(rows, listeners, gateway_only=gateway_only))
+
+
+def policy(args):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    args.out.mkdir(parents=True, exist_ok=True)
+    receipt = args.out / "policy.json"
+    if receipt.exists():
+        raise FileExistsError(receipt)
+    evidence = {"status": "failed", "turns": [], "desktop_tcp_samples": [],
+                "native_consent": "not_measured", "shortcut_dispatch": "not_observed"}
+    try:
+        server = args.binary.resolve(strict=True)
+        evidence["build"] = build_evidence(server)
+        evidence['scope'] = 'gateway_only' if args.gateway_only else 'dual_transport'
+        asyncio.run(capture_policy(server, evidence, gateway_only=args.gateway_only))
+        evidence["status"] = "complete"
+    except Exception as error:
+        while isinstance(error, ExceptionGroup):
+            error = error.exceptions[0]
+        evidence["failure"] = str(error) if type(error) in (MeasurementError, RuntimeError) else type(error).__name__
     write_evidence(receipt, evidence)
     print(receipt)
     return 0 if evidence["status"] == "complete" else 1
@@ -465,14 +707,15 @@ def gateway(args):
     phase = "build_artifacts"
     try:
         server = args.binary.resolve(strict=True)
-        provider = installed_provider(server)
-        evidence["build"] = {"server_sha256": sha256(server), "sandbox_provider_sha256": sha256(provider),
-                             "sandbox_manifest_sha256": sha256(provider.parent / "manifest.json")}
+        build = build_evidence(server)
+        evidence["build"] = {"server_sha256": build["server_sha256"],
+                             "sandbox_provider_sha256": build["provider_sha256"],
+                             "sandbox_manifest_sha256": build["provider_manifest_sha256"]}
         phase = "gateway_run"
         if args.measure_input:
             evidence["measure_input"] = True
             evidence["invocation"].append("--measure-input")
-        with tempfile.TemporaryDirectory(prefix="aleph-shell-gateway-") as directory:
+        with fixture_directory(prefix="aleph-shell-gateway-") as directory:
             asyncio.run(capture_gateway(server, Path(directory).resolve(), evidence))
         evidence["status"] = "complete"
     except GatewayProbeError as error:
@@ -491,9 +734,13 @@ def main():
     modes = parser.add_subparsers(dest="mode", required=True)
     command = modes.add_parser("baseline", help="capture one installed baseline or candidate build")
     command.add_argument("--binary", type=Path, required=True, help="aleph-server with installed Sandbox provider")
+    command.add_argument("--read-ms", type=int,
+                         help="run the strict streaming suite including cancellation with bounded initial reads")
     paired = modes.add_parser("compare", help="alternate isolated Gateway jobs in matched pairs")
     paired.add_argument('--measure-input', action='store_true',
                         help='alternate verified Git input round trips on macOS or Linux')
+    paired.add_argument('--candidate-read-ms', type=int,
+                        help='bound initial candidate reads without changing strict stream validation')
     paired.add_argument("--base", type=Path, required=True)
     paired.add_argument("--candidate", type=Path, required=True)
     for mode in (command, paired):
@@ -502,6 +749,11 @@ def main():
         mode.add_argument("--warmups", type=int, default=5, help="discarded warmup trials per workload")
         mode.add_argument("--streaming", action="store_true",
                          help="measure live output with PII filtering off only in this isolated synthetic fixture")
+    policy_command = modes.add_parser("policy", help="run isolated Desktop IPC and paired Web Shell checks")
+    policy_command.add_argument("--gateway-only", action="store_true",
+                                help="check paired Web only, without claiming Desktop IPC coverage")
+    policy_command.add_argument("--binary", type=Path, required=True, help="installed aleph-server")
+    policy_command.add_argument("--out", type=Path, required=True, help="directory for policy.json")
     gateway_command = modes.add_parser("gateway", help="check the fixed Git interaction through live chat")
     gateway_command.add_argument("--binary", type=Path, required=True,
                                  help="aleph-server with installed Sandbox provider")
@@ -509,12 +761,16 @@ def main():
                                  help="time 30 validated input round trips after the first five")
     gateway_command.add_argument("--out", type=Path, required=True, help="directory for gateway.json")
     args = parser.parse_args()
-    if args.mode == 'compare' and args.measure_input and (os.name != 'posix' or args.streaming):
-        parser.error('input comparison requires Unix and cannot use --streaming')
-    if args.mode != "gateway" and (args.count < 1 or args.warmups < 0):
+    for option in ('read_ms', 'candidate_read_ms'):
+        window = getattr(args, option, None)
+        if window is not None and (not args.streaming or not 1 <= window <= 10000):
+            parser.error(f"--{option.replace('_', '-')} requires --streaming and a value from 1 to 10000")
+    if args.mode == 'compare' and args.measure_input and (sys.platform not in ('darwin', 'linux') or args.streaming):
+        parser.error('input comparison requires macOS or Linux and cannot use --streaming')
+    if args.mode in ("baseline", "compare") and (args.count < 1 or args.warmups < 0):
         command.error("--count must be positive and --warmups must be nonnegative")
     try:
-        return {"gateway": gateway, "baseline": baseline, "compare": compare}[args.mode](args)
+        return {"gateway": gateway, "baseline": baseline, "compare": compare, "policy": policy}[args.mode](args)
     except OSError as error:
         parser.exit(1, f"Could not write {args.mode} evidence ({type(error).__name__})\n")
 

@@ -10,12 +10,12 @@ use super::*;
 #[tokio::test]
 async fn a_child_is_carded_for_what_its_parent_turn_pregranted() {
     let w = World::new().await;
-    write_skill(&w.user, SKILL, "[bash]");
+    write_skill(&w.user, SKILL, "[file_write]");
     w.scan(std::slice::from_ref(&w.user)).await;
     let t = w.turn(&engine(None), w.skill_request(None).await).await;
     assert!(
-        t.runs("bash").await,
-        "precondition: the parent turn pre-granted bash"
+        t.runs("file_write").await,
+        "precondition: the parent turn pre-granted file_write"
     );
 
     let child = gate(
@@ -28,8 +28,8 @@ async fn a_child_is_carded_for_what_its_parent_turn_pregranted() {
         stubs,
     );
     assert!(
-        !runs_with(&child, "bash", json!({})).await,
-        "a child ran its parent's pre-granted bash without a card"
+        !runs_with(&child, "file_write", json!({})).await,
+        "a child ran its parent's pre-granted file_write without a card"
     );
 }
 
@@ -153,23 +153,21 @@ async fn a_pregranted_tool_keeps_its_argument_cards() {
     );
 }
 
-/// The one merge: the value a plugin command's inline shell reads
-/// (`builtin_permission`) and the tool gate agree on a pre-granted `bash`,
-/// and an explicit deny still reads `Deny` on both — the inline face
-/// withholds on `Deny` only, so a pre-grant never changes it.
+/// A skill's `bash` pre-grant cannot replace per-launch approval under Ask.
+/// The inline renderer and the tool gate both respect Ask and explicit denial.
 #[tokio::test]
-async fn the_inline_face_and_the_tool_gate_read_one_pregrant() {
-    use crate::extension::PermissionAction;
+async fn the_inline_face_and_the_tool_gate_keep_shell_approval_under_ask() {
+    use crate::extension::{inline_shell::inline_shell_refusal, PermissionAction};
     let w = World::new().await;
     write_skill(&w.user, SKILL, "[bash]");
     w.scan(std::slice::from_ref(&w.user)).await;
 
     let t = w.turn(&engine(None), w.skill_request(None).await).await;
-    assert_eq!(
-        t.permissions.builtin_permission("bash"),
-        PermissionAction::Allow
-    );
-    assert!(t.runs("bash").await);
+    assert_eq!(t.pregrant(), names(&["bash"]));
+    let bash = t.permissions.builtin_permission("bash");
+    assert_eq!(bash, PermissionAction::Ask);
+    assert!(inline_shell_refusal(None, bash).is_some());
+    assert!(!t.runs_with("bash", json!({"cmd": "echo probe"})).await);
 
     let t = w
         .turn(
@@ -177,9 +175,8 @@ async fn the_inline_face_and_the_tool_gate_read_one_pregrant() {
             w.skill_request(None).await,
         )
         .await;
-    assert_eq!(
-        t.permissions.builtin_permission("bash"),
-        PermissionAction::Deny
-    );
-    assert!(!t.runs("bash").await);
+    let bash = t.permissions.builtin_permission("bash");
+    assert_eq!(bash, PermissionAction::Deny);
+    assert!(inline_shell_refusal(None, bash).is_some());
+    assert!(!t.runs_with("bash", json!({"cmd": "echo probe"})).await);
 }

@@ -308,9 +308,7 @@ impl GateRule<'_> {
                 "The merged `[policies.tool_permissions]` sets `default` = ask for `{tool}`."
             ),
             Self::TierRaised => format!(
-                "The execution tier stops for `{tool}` because the tool does not declare \
-                 itself read-only. Nothing in `[policies.tool_permissions]` names it, so \
-                 the tier decides."
+                "The active execution policy requires approval for this `{tool}` operation."
             ),
             Self::PlanMode => format!(
                 "This conversation is PLANNING, so `{tool}` does not run yet — nothing \
@@ -408,6 +406,12 @@ impl ScopedToolService {
         self.confirmation_rule_for_descriptor(name, input, None)
     }
 
+    pub(super) fn shell_requires_once(&self, name: &str, input: &Value) -> bool {
+        crate::config::types::policies::exec_tier::ShellEffect::classify(name, input).is_some_and(
+            |effect| effect.requires_once(self.effective_exec_tier().unwrap_or_default()),
+        )
+    }
+
     pub(super) fn confirmation_rule_for_descriptor<'a>(
         &'a self,
         name: &str,
@@ -434,10 +438,19 @@ impl ScopedToolService {
         // 3. This call's arguments. Already stands down for an exactly-named
         //    tool (`tier_asks_for_arguments`), which is what keeps it and rule 4
         //    mutually exclusive.
+        if self.shell_requires_once(name, input) {
+            return Some(GateRule::TierRaised);
+        }
         if self.tier_asks_for_arguments(name, input) {
             return Some(GateRule::DestructiveArguments);
         }
         let decision = self.permission_decision_for_descriptor(name, descriptor);
+        use crate::config::types::policies::exec_tier::ShellEffect;
+        if decision.source == PermissionSource::TierTightening
+            && ShellEffect::classify(name, input) == Some(ShellEffect::Observe)
+        {
+            return None;
+        }
         match (decision.action, decision.source) {
             (PermissionAction::Ask, PermissionSource::Explicit(m)) => Some(GateRule::PolicyAsk {
                 pattern: m.pattern,
@@ -566,6 +579,51 @@ mod tests {
     /// The floor outranks everything: a tool that declares its own gate reports
     /// `tool_declared` even when an explicit `ask` entry ALSO names it. The
     /// alternative would hand the reader a setting that cannot help them.
+    #[test]
+    fn shell_policy_pregrant_only_skips_non_shell_calls() {
+        let svc = service(
+            vec![],
+            ExecTier::Ask,
+            Some(perms(
+                PermissionAction::Allow,
+                &[
+                    ("bash", PermissionAction::Allow),
+                    ("automation", PermissionAction::Allow),
+                    ("code_exec", PermissionAction::Allow),
+                ],
+            )),
+        )
+        .with_pregranted(
+            ["bash", "code_exec", "automation"]
+                .map(str::to_owned)
+                .into_iter()
+                .collect(),
+        );
+        for (name, input) in [
+            ("bash", json!({"command":"pwd"})),
+            ("bash", json!({"process_action":"kill","process_id":5})),
+            ("code_exec", json!({"language":"shell","code":"pwd"})),
+            (
+                "automation",
+                json!({"action":"run_script","language":"shell","script":"pwd"}),
+            ),
+            (
+                "terminal_capability",
+                json!({"operation":"input","data":"hello","session_id":"1"}),
+            ),
+        ] {
+            assert!(svc.shell_requires_once(name, &input));
+            assert!(svc.confirmation_rule(name, &input).is_some());
+        }
+        for (name, input) in [
+            ("bash", json!({"process_action":"wait","process_id":5})),
+            ("code_exec", json!({"language":"python"})),
+        ] {
+            assert!(!svc.shell_requires_once(name, &input));
+            assert!(svc.confirmation_rule(name, &input).is_none());
+        }
+    }
+
     #[test]
     fn a_declared_gate_outranks_an_explicit_ask_entry() {
         let svc = service(

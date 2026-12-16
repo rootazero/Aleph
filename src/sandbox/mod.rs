@@ -127,6 +127,10 @@ pub trait Sandbox: Send + Sync + 'static {
     }
 
     /// Check managed execution support before requesting any approval.
+    fn terminal_adapters(&self) -> Vec<aleph_sandbox_provider_ipc::capabilities::TerminalAdapter> {
+        Vec::new()
+    }
+
     fn can_run_git(&self, _root: &std::path::Path) -> bool {
         false
     }

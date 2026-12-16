@@ -489,23 +489,21 @@ impl InternalWriteTracker {
 ///
 /// `Path::canonicalize` requires the file to exist, but writers typically
 /// call [`InternalWriteTracker::mark`] *before* the write completes. We
-/// therefore fall back to `parent.canonicalize().join(file_name)`, which
-/// works whenever the parent directory exists — true for every file write
-/// inside `~/.aleph/` or a project `.aleph/` dir. If even the parent is
-/// missing we accept the raw path; the suppression window will then only
-/// match if the watcher event echoes the same uncanonicalised form
-/// (rare).
+/// resolve the nearest existing ancestor and append the missing components
+/// so nested writes use the same root spelling as the exclusion set.
 fn canonicalize_best_effort(path: &Path) -> PathBuf {
-    if let Ok(p) = path.canonicalize() {
-        return p;
+    let mut missing = Vec::new();
+    for ancestor in path.ancestors() {
+        if let Ok(mut resolved) = ancestor.canonicalize() {
+            resolved.extend(missing.into_iter().rev());
+            return resolved;
+        }
+        let Some(name) = ancestor.file_name() else {
+            break;
+        };
+        missing.push(name);
     }
-    match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => match parent.canonicalize() {
-            Ok(canon_parent) => canon_parent.join(name),
-            Err(_) => path.to_path_buf(),
-        },
-        _ => path.to_path_buf(),
-    }
+    path.to_path_buf()
 }
 
 #[cfg(test)]
@@ -765,6 +763,16 @@ mod tests {
              exclusions = {dirs:?}",
             event.display()
         );
+    }
+
+    #[test]
+    fn nested_missing_path_matches_canonical_path_after_creation() {
+        let home = TempDir::new().unwrap();
+        let path = home.path().join("raw/sessions/session/turn.md");
+        let before = canonicalize_best_effort(&path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "turn").unwrap();
+        assert_eq!(before, path.canonicalize().unwrap());
     }
 
     #[test]

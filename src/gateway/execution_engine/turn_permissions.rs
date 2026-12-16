@@ -375,7 +375,7 @@ pub(super) fn plan_restore_tier(
     )
 }
 
-fn stored_exec_tier(
+pub(super) fn stored_exec_tier(
     meta: &crate::gateway::session_store::types::SessionMetadata,
 ) -> Result<Option<ExecTier>, &serde_json::Value> {
     use crate::config::types::policies::EXEC_TIER_SESSION_KEY;
@@ -396,8 +396,10 @@ fn stored_exec_tier(
 /// Re-derive `bash` permission from the live paired route's guarded facts.
 /// A request tier, channel overlay, skill grant, or plan handoff is not a
 /// durable authority for delivery. The caller excludes those route shapes.
-pub(super) fn paired_shell_permission(
+pub(super) fn panel_shell_permission(
     config: &crate::Config,
+    ingress: crate::config::types::policies::PanelIngress,
+    effect: crate::config::types::policies::exec_tier::ShellEffect,
     session: &crate::gateway::session_store::types::SessionMetadata,
     agent: &AgentInstance,
     role: crate::gateway::security::store::UserRole,
@@ -417,10 +419,10 @@ pub(super) fn paired_shell_permission(
         &config.policies.tool_permissions,
         &agent.config().tool_permissions(),
     );
-    Ok(effective_permission(
-        Some(&merged),
-        Some(tier),
-        builtin_tool_facts("bash"),
+    let merged = config.policies.panel_ingress.merge_into(merged, ingress);
+    Ok(effect.apply(
+        tier,
+        effective_permission(Some(&merged), Some(tier), builtin_tool_facts("bash")),
     ))
 }
 
@@ -448,12 +450,16 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         request: &RunRequest,
         agent: &AgentInstance,
     ) -> TurnPermissions {
-        let (global_tier, explicit) = match self.app_config.as_ref() {
+        let panel = crate::gateway::busy_queue::paired_shell_owners_for_run(request);
+        let ingress = panel.as_ref().map(|(origin, _)| origin.ingress());
+        let (global_tier, explicit, ingress_policy, epoch) = match self.app_config.as_ref() {
             Some(cfg) => {
                 let guard = cfg.read().await;
                 (
                     guard.policies.exec_tier,
                     guard.policies.tool_permissions.clone(),
+                    ingress.and_then(|key| guard.policies.panel_ingress.get(key).cloned()),
+                    ingress.map(|key| guard.policies.shell_epoch(key)),
                 )
             }
             None => Default::default(),
@@ -466,14 +472,14 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             crate::gateway::inbound_router::current_ingress_receipt(),
             &self.session_manager,
         ) {
-            (Some(_), Some(store)) => {
+            (receipt, Some(store)) if receipt.is_some() || panel.is_some() => {
                 store
                     .capture_channel_shell_session(&request.session_key)
                     .await
             }
             _ => None,
         };
-        let (requested, stored, channel_session) = match captured {
+        let (requested, stored, mut channel_session) = match captured {
             Some((meta, session)) if meta.agent_id == agent.id() => {
                 let (stored, session) = match stored_exec_tier(&meta) {
                     Ok(tier) => (tier, Some(session)),
@@ -502,6 +508,24 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 (requested, stored, None)
             }
         };
+        if let Some(t) = super::knob_to_stamp(requested, stored, request.is_resume()) {
+            // A tier write retires the old pin. Accept only the value Core just committed.
+            if let Some((origin, owners)) = panel.as_ref() {
+                channel_session = owners
+                    .sessions
+                    .capture_channel_shell_session(&request.session_key)
+                    .await
+                    .filter(|(meta, _)| {
+                        meta.agent_id == agent.id()
+                            && stored_exec_tier(meta).ok() == Some(Some(t))
+                            && crate::gateway::visibility::session_visible_to(
+                                meta,
+                                origin.user_id(),
+                            )
+                    })
+                    .map(|(_, session)| session);
+            }
+        }
         let resume_ceiling = request
             .metadata
             .get(super::RESUME_TIER_CEILING_KEY)
@@ -517,6 +541,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
 
         let mut merged =
             ToolPermissionsConfig::merge(&explicit, &agent.config().tool_permissions());
+        if let Some(policy) = &ingress_policy {
+            merged = ToolPermissionsConfig::merge(&merged, policy);
+        }
         if let Some(raw) = request.metadata.get(super::CHANNEL_TOOL_PERMISSIONS_KEY) {
             match serde_json::from_str::<ToolPermissionsConfig>(raw) {
                 Ok(channel_perms) => merged = ToolPermissionsConfig::merge(&merged, &channel_perms),
@@ -629,10 +656,12 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 .zip(self.app_config.as_ref())
                 .map(|(session, config)| {
                     use super::shell_authority::{ChannelShellPolicy, ChannelShellSnapshot};
-                    std::sync::Arc::new(ChannelShellSnapshot {
-                        session,
-                        policy: ChannelShellPolicy::new(config, global_tier, explicit),
-                    })
+                    let policy = ChannelShellPolicy::new(config, global_tier, explicit);
+                    let policy = match ingress.zip(epoch) {
+                        Some((key, epoch)) => policy.for_panel(key, ingress_policy, epoch),
+                        None => policy,
+                    };
+                    std::sync::Arc::new(ChannelShellSnapshot { session, policy })
                 });
         TurnPermissions {
             shell_policy,

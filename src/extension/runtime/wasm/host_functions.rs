@@ -352,8 +352,10 @@ fn read_workspace_file(state: &HostState, relative_path: &str) -> Result<String,
     let canonical_relative = canonical
         .strip_prefix(&root)
         .map_err(|_| format!("path {relative_path} escapes the workspace"))?
-        .to_string_lossy()
-        .into_owned();
+        .to_string_lossy();
+    // Capability prefixes use '/' even when canonicalize returns Windows separators.
+    #[cfg(windows)]
+    let canonical_relative = canonical_relative.replace('\\', "/");
     state
         .kernel
         .check_workspace_read(&canonical_relative)
