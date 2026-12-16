@@ -406,6 +406,8 @@ jobs:
             shell_auth::proof_tests::unlock_requires_current_session_and_fresh_protected_key_use
           cargo test --locked -p aleph-sandbox-provider-ipc -p aleph-sandbox-provider -p aleph-feishu-provider-ipc | tee "$RUNNER_TEMP/shell-ipc.log"
           require_shell_tests "$RUNNER_TEMP/shell-ipc.log" \
+            session::terminal::tests::shell_policy_terminal_private_fields_reach_one_child \
+            session::terminal::tests::shell_policy_terminal_accumulates_only_the_current_field \
             duplex::tests::queued_shell_send_rechecks_admission_after_the_writer_unblocks \
             duplex::tests::shell_send_rechecks_between_partial_writes_and_closes_on_revocation \
             sandbox::shell_lifecycle::launch_tests::shell_channel_cancel_while_waiting_for_core_prevents_creation \
