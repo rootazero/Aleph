@@ -15,11 +15,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 #[cfg(windows)]
 pub mod windows;
 
-// The Windows release gate requires independent cross-account evidence.
-pub const AVAILABLE: bool = cfg!(any(
-    unix,
-    all(windows, debug_assertions, feature = "qa-windows-desktop-ipc")
-));
+pub const AVAILABLE: bool = cfg!(any(unix, windows));
 
 pub const MAX_FRAME_BYTES: u32 = DEFAULT_MAX_PAYLOAD_BYTES;
 pub const MAX_INFLIGHT: u32 = 8;
@@ -394,6 +390,12 @@ pub mod unix {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn windows_desktop_ipc_available_in_standard_builds() {
+        assert!(std::hint::black_box(super::AVAILABLE));
+    }
+
     use super::*;
     use tokio::io::AsyncWriteExt;
 
