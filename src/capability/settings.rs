@@ -219,12 +219,17 @@ impl NativeSetting {
             "a2a" => restart_state(configured, patcher.a2a_mounted()),
             "acp" => restart_state(configured, patcher.acp_mounted()),
             "tasks" | "group_chat" | "teams" | "workflow" => {
-                match patcher.collaboration_enabled(self.kind) {
-                    Some(true) => (true, "enabled"),
-                    Some(false) => (false, "disabled"),
-                    None => {
-                        blocked_reason = Some("No active operation handler".into());
-                        (false, "unavailable")
+                if let Some(reason) = patcher.collaboration_stop_error(self.kind) {
+                    blocked_reason = Some(reason);
+                    (false, "stopping")
+                } else {
+                    match patcher.collaboration_enabled(self.kind) {
+                        Some(true) => (true, "enabled"),
+                        Some(false) => (false, "disabled"),
+                        None => {
+                            blocked_reason = Some("No active operation handler".into());
+                            (false, "unavailable")
+                        }
                     }
                 }
             }

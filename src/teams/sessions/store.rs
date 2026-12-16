@@ -5,6 +5,7 @@
 
 use crate::sync_primitives::Arc;
 
+use crate::tasks::coordination::runtime::{CoordRuntime, StoreConnection};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -92,21 +93,30 @@ pub trait SessionStore: Send + Sync {
 // ---------------------------------------------------------------------------
 
 pub struct SqliteSessionStore {
-    conn: Arc<Mutex<Connection>>,
+    conn: StoreConnection,
 }
 
 impl SqliteSessionStore {
+    pub fn deferred(runtime: &Arc<CoordRuntime>) -> Self {
+        Self {
+            conn: StoreConnection::Teams(runtime.teams()),
+        }
+    }
+
     /// Create a new store wrapping the given connection.
     /// Call `migrate` before using the store.
     pub fn new(conn: Connection) -> Self {
         Self {
-            conn: Arc::new(Mutex::new(conn)),
+            conn: StoreConnection::Open(Arc::new(Mutex::new(conn))),
         }
     }
 
     /// Run schema migration — creates session tables and indices.
     pub async fn migrate(&self) -> crate::error::Result<()> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
+        Self::migrate_connection(&conn)
+    }
+    pub(crate) fn migrate_connection(conn: &Connection) -> crate::error::Result<()> {
         conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS collaborative_sessions (
@@ -273,7 +283,8 @@ impl SessionStore for SqliteSessionStore {
         &self,
         input: NewSession,
     ) -> crate::error::Result<CollaborativeSession> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
+        self.conn.start_sweeper();
         let id = uuid::Uuid::new_v4().to_string();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
@@ -315,7 +326,7 @@ impl SessionStore for SqliteSessionStore {
     }
 
     async fn get_session(&self, id: &str) -> crate::error::Result<Option<CollaborativeSession>> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
 
         // Check existence first to distinguish not-found from errors
         let exists: bool = conn
@@ -334,7 +345,7 @@ impl SessionStore for SqliteSessionStore {
     }
 
     async fn add_turn(&self, session_id: &str, turn: SessionTurn) -> crate::error::Result<u32> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
 
         // Fetch max_rounds and current status
         let row: Option<(u32, String)> = conn
@@ -396,7 +407,7 @@ impl SessionStore for SqliteSessionStore {
         session_id: &str,
         outcome: SessionOutcome,
     ) -> crate::error::Result<()> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
 
         let outcome_json = serde_json::to_string(&outcome)
             .map_err(|e| db_err(format!("serialize outcome: {e}")))?;
@@ -422,7 +433,7 @@ impl SessionStore for SqliteSessionStore {
     }
 
     async fn cancel_session(&self, session_id: &str) -> crate::error::Result<()> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
 
         let affected = conn
             .execute(
@@ -444,7 +455,7 @@ impl SessionStore for SqliteSessionStore {
         &self,
         team_id: &str,
     ) -> crate::error::Result<Vec<CollaborativeSession>> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
 
         // Collect IDs first, then materialise
         let ids: Vec<String> = conn
@@ -466,7 +477,7 @@ impl SessionStore for SqliteSessionStore {
     }
 
     async fn cancel_all_for_team(&self, team_id: &str) -> crate::error::Result<usize> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
 
         let affected = conn
             .execute(
@@ -483,7 +494,7 @@ impl SessionStore for SqliteSessionStore {
         grace_secs: i64,
         stale_secs: i64,
     ) -> crate::error::Result<Vec<String>> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
 
         // Candidates: every active session plus its turn count and last
         // activity. Timestamps are stored as RFC3339 TEXT, so the age check

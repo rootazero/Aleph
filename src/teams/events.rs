@@ -5,6 +5,7 @@
 
 use crate::sync_primitives::Arc;
 
+use crate::tasks::coordination::runtime::{CoordRuntime, StoreConnection};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection};
@@ -166,15 +167,21 @@ pub trait EventLogStore: Send + Sync {
 // ---------------------------------------------------------------------------
 
 pub struct SqliteEventLogStore {
-    conn: Arc<Mutex<Connection>>,
+    conn: StoreConnection,
 }
 
 impl SqliteEventLogStore {
+    pub fn deferred(runtime: &Arc<CoordRuntime>) -> Self {
+        Self {
+            conn: StoreConnection::Teams(runtime.teams()),
+        }
+    }
+
     /// Create a new store wrapping the given connection.
     /// Call `migrate` before using the store.
     pub fn new(conn: Connection) -> Self {
         Self {
-            conn: Arc::new(Mutex::new(conn)),
+            conn: StoreConnection::Open(Arc::new(Mutex::new(conn))),
         }
     }
 
@@ -191,8 +198,10 @@ impl SqliteEventLogStore {
 
     /// Run schema migration — creates the `team_events` table.
     pub async fn migrate(&self) -> crate::error::Result<()> {
-        let conn = self.conn.lock().await;
-
+        let conn = self.conn.lock().await?;
+        Self::migrate_connection(&conn)
+    }
+    pub(crate) fn migrate_connection(conn: &Connection) -> crate::error::Result<()> {
         conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS team_events (
@@ -263,7 +272,7 @@ fn read_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<TeamEvent>
 #[async_trait]
 impl EventLogStore for SqliteEventLogStore {
     async fn log_event(&self, input: NewTeamEvent) -> crate::error::Result<TeamEvent> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let id = uuid::Uuid::new_v4().to_string();
         let now = Utc::now();
         let ts_str = now.to_rfc3339();
@@ -302,7 +311,7 @@ impl EventLogStore for SqliteEventLogStore {
         since: Option<DateTime<Utc>>,
         until: Option<DateTime<Utc>>,
     ) -> crate::error::Result<Vec<TeamEvent>> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
 
         let (sql, dynamic_params): (String, Vec<Box<dyn rusqlite::types::ToSql>>) =
             match (since, until) {
@@ -368,7 +377,7 @@ impl EventLogStore for SqliteEventLogStore {
         task_id: &str,
     ) -> crate::error::Result<Vec<TeamEvent>> {
         const TASK_EVENT_HISTORY_CAP: i64 = 200;
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let mut stmt = conn
             .prepare_cached(
                 "SELECT id, team_id, event_type, agent_id, payload, timestamp
@@ -399,7 +408,7 @@ impl EventLogStore for SqliteEventLogStore {
         team_id: &str,
         max_age: chrono::Duration,
     ) -> crate::error::Result<usize> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let cutoff = Utc::now() - max_age;
         let cutoff_str = cutoff.to_rfc3339();
 
@@ -414,7 +423,7 @@ impl EventLogStore for SqliteEventLogStore {
     }
 
     async fn delete_team_events(&self, team_id: &str) -> crate::error::Result<usize> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let n = conn
             .execute(
                 "DELETE FROM team_events WHERE team_id = ?1",
@@ -605,7 +614,7 @@ mod tests {
                               VALUES (?1, ?2, 'task_completed', 'agent-a', ?3, '2026-11-28T00:00:00Z')";
         let payload = json!({ "task_id": "task-1" }).to_string();
         {
-            let conn = store.conn.lock().await;
+            let conn = store.conn.lock().await.unwrap();
             for index in 0..201 {
                 conn.execute(INSERT, params![format!("event-{index}"), "team-1", payload])
                     .unwrap();
@@ -634,7 +643,7 @@ mod tests {
         // Insert with an explicit past timestamp via direct SQL to avoid timing sensitivity
         let past = (Utc::now() - chrono::Duration::seconds(10)).to_rfc3339();
         {
-            let conn = store.conn.lock().await;
+            let conn = store.conn.lock().await.unwrap();
             conn.execute(
                 "INSERT INTO team_events (id, team_id, event_type, agent_id, payload, timestamp) VALUES (?1,?2,?3,?4,?5,?6)",
                 params!["prune-evt", "team-2", "task_completed", "agent-b", "{}", past],
@@ -657,7 +666,7 @@ mod tests {
         let store = SqliteEventLogStore::new_in_memory().await;
 
         // Log three events with slightly different timestamps by inserting directly
-        let conn = store.conn.lock().await;
+        let conn = store.conn.lock().await.unwrap();
         let base = Utc::now();
 
         let ts1 = (base - chrono::Duration::hours(3)).to_rfc3339();
@@ -713,7 +722,7 @@ mod tests {
         // still succeeds.
         let store = SqliteEventLogStore::new_in_memory().await;
         {
-            let conn = store.conn.lock().await;
+            let conn = store.conn.lock().await.unwrap();
             let now = Utc::now().to_rfc3339();
             conn.execute(
                 "INSERT INTO team_events (id, team_id, event_type, agent_id, payload, timestamp) VALUES (?1,?2,?3,?4,?5,?6)",

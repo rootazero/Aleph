@@ -207,7 +207,7 @@ pub async fn handle_chat_send(
             let store = Arc::clone(&store);
             let team_id = params.team_id.clone();
             let first_message = params.message.clone();
-            tokio::spawn(async move {
+            crate::capability::collaboration::spawn_team_work(async move {
                 let topic = crate::gateway::execution_engine::topic::generate_conversation_topic(
                     &provider,
                     &first_message,
@@ -274,7 +274,7 @@ pub async fn handle_chat_send(
     // unattributed call keeps whatever `capture()` read — never widens,
     // never blanks.
     let carried = crate::scope::CarriedAttribution::capture().with_speaker(author.clone());
-    tokio::spawn(carried.reestablish(async move {
+    crate::capability::collaboration::spawn_team_work(carried.reestablish(async move {
         broadcaster.dispatch_user(team_id, message, fanout).await;
     }));
 

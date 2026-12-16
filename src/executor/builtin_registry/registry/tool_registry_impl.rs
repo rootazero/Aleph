@@ -132,11 +132,38 @@ impl ToolRegistry for BuiltinToolRegistry {
                             )));
                         }
                     }
-                    let work = self.dispatch_builtin(&tool_name, arguments);
-                    if tool_name == "workflow_step_review" {
-                        return crate::capability::collaboration::with_workflow_review(work).await;
+                    let sources = crate::config::types::ExecutionConfig::collaboration_tool_sources(
+                        &tool_name,
+                        arguments.get("action").and_then(Value::as_str),
+                    );
+                    let guard = match (
+                        crate::capability::projection_host::projection_host(),
+                        sources,
+                    ) {
+                        (Some(host), Some(names)) => Some(
+                            crate::capability::collaboration::CallGuard::acquire(
+                                &host.facade(),
+                                names.iter().copied(),
+                            )
+                            .map_err(|_| AlephError::tool("Collaboration source unavailable"))?,
+                        ),
+                        _ => None,
+                    };
+                    let call = async {
+                        let work = self.dispatch_builtin(&tool_name, arguments);
+                        if tool_name == "workflow_step_review" {
+                            return crate::capability::collaboration::with_workflow_review(work)
+                                .await;
+                        }
+                        work.await
+                    };
+                    match guard {
+                        Some(guard) => guard
+                            .run(call)
+                            .await
+                            .map_err(|_| AlephError::tool("Collaboration source retired"))?,
+                        None => call.await,
                     }
-                    work.await
                 });
             }
         }

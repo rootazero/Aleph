@@ -230,29 +230,40 @@ impl ExecutionConfig {
         name: &str,
         action: Option<&str>,
     ) -> Option<bool> {
+        let sources = Self::collaboration_tool_sources(name, action)?;
+        Some(sources.iter().all(|source| match *source {
+            "tasks" => self.tasks_enabled,
+            "subagents" => self.subagents_enabled,
+            "group_chat" => self.group_chat_enabled,
+            "workflow" => self.workflow_enabled,
+            "teams" => self.teams_enabled,
+            _ => false,
+        }))
+    }
+
+    pub(crate) fn collaboration_tool_sources(
+        name: &str,
+        action: Option<&str>,
+    ) -> Option<&'static [&'static str]> {
         Some(match name {
-            "scratchpad" => self.tasks_enabled,
-            "subagent" => self.subagents_enabled,
-            "groupchat" => self.group_chat_enabled,
-            "workflow" => {
-                self.workflow_enabled
-                    && match action {
-                        Some(
-                            "run" | "status" | "cancel" | "pause" | "resume" | "runs"
-                            | "rerun_failed",
-                        ) => self.tasks_enabled && self.teams_enabled,
-                        _ => true,
-                    }
+            "scratchpad" => &["tasks"],
+            "subagent" => &["subagents"],
+            "groupchat" => &["group_chat"],
+            "workflow"
+                if matches!(
+                    action,
+                    Some(
+                        "run" | "status" | "cancel" | "pause" | "resume" | "runs" | "rerun_failed"
+                    )
+                ) =>
+            {
+                &["workflow", "tasks", "teams"]
             }
-            "workflow_step_review" => {
-                self.workflow_enabled && self.tasks_enabled && self.teams_enabled
-            }
-            "team_workflow_canvas" => {
-                self.workflow_enabled && self.tasks_enabled && self.teams_enabled
-            }
-            "team_task_control" | "team_delegate" => self.tasks_enabled && self.teams_enabled,
-            name if name.starts_with("task_") => self.tasks_enabled,
-            name if name.starts_with("team_") => self.teams_enabled,
+            "workflow" => &["workflow"],
+            "workflow_step_review" | "team_workflow_canvas" => &["workflow", "tasks", "teams"],
+            "team_task_control" | "team_delegate" => &["tasks", "teams"],
+            name if name.starts_with("task_") => &["tasks"],
+            name if name.starts_with("team_") => &["teams"],
             _ => return None,
         })
     }

@@ -49,7 +49,8 @@ struct RemovedSession {
 /// Optionally persists sessions and turns to a [`StateDatabase`].
 pub struct GroupChatOrchestrator {
     config: GroupChatConfig,
-    persona_registry: PersonaRegistry,
+    personas: Vec<PersonaConfig>,
+    persona_registry: Option<PersonaRegistry>,
     sessions: Mutex<HashMap<String, SessionEntry>>,
     db: Option<Arc<StateDatabase>>,
 }
@@ -60,10 +61,19 @@ impl GroupChatOrchestrator {
     pub fn new(config: GroupChatConfig, persona_configs: &[PersonaConfig]) -> Self {
         Self {
             config,
-            persona_registry: PersonaRegistry::from_configs(persona_configs),
+            personas: persona_configs.to_vec(),
+            persona_registry: None,
             sessions: Mutex::new(HashMap::new()),
             db: None,
         }
+    }
+
+    pub(crate) async fn stop(&mut self) {
+        let sessions: Vec<_> = self.lock_sessions_map().keys().cloned().collect();
+        for id in sessions {
+            self.end_session(&id).await;
+        }
+        self.persona_registry = None;
     }
 
     /// Set the database for session persistence (optional).
@@ -111,7 +121,10 @@ impl GroupChatOrchestrator {
         }
 
         // 3. Resolve personas (validates that all presets exist)
-        let participants = self.persona_registry.resolve(&sources)?;
+        let participants = self
+            .persona_registry
+            .get_or_insert_with(|| PersonaRegistry::from_configs(&self.personas))
+            .resolve(&sources)?;
 
         // 3a. Validate EVERY resolved persona, not just inline ones. Inline
         // personas were already validated at step 2 (before resolve, so an

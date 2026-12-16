@@ -1726,6 +1726,7 @@ async fn start_server_body(
             // on — a new team event type can then no longer be produced
             // without the durable log seeing it.
             let team_subs = team_logger.subscriptions();
+            let runtime = agent_result.coord_runtime.clone();
             let _team_sub = GlobalBus::global()
                 .subscribe_async(
                     EventFilter::new(team_subs),
@@ -1734,7 +1735,7 @@ async fn start_server_body(
                         let event = global_event.event;
                         let session_id = global_event.source_session_id;
                         let ctx = ctx.clone();
-                        tokio::spawn(async move {
+                        runtime.spawn_team_event(false,async move {
                             match handler.handle(&event, &ctx).await {
                                 Ok(follow_ups) => {
                                     for follow_up in follow_ups {
@@ -1770,6 +1771,8 @@ async fn start_server_body(
             // notifications coalesce into a single leader delivery (see
             // TeamNotifier module docs).
             let sink = Aggregator::new(msg_router, AggregatorConfig::default());
+            let runtime = agent_result.coord_runtime.clone();
+            runtime.install_notifier(&sink);
             let notifier = Arc::new(TeamNotifier::new(team_store, coord_store, sink));
             let ctx = EventContext::new();
 
@@ -1786,7 +1789,7 @@ async fn start_server_body(
                         let event = global_event.event;
                         let session_id = global_event.source_session_id;
                         let ctx = ctx.clone();
-                        tokio::spawn(async move {
+                        runtime.spawn_team_event(true,async move {
                             match handler.handle(&event, &ctx).await {
                                 Ok(follow_ups) => {
                                     for follow_up in follow_ups {
@@ -2430,14 +2433,6 @@ async fn start_server_body(
         );
     }
 
-    // Start after event subscribers and project attribution are ready.
-    if let Some(dispatcher) = agent_result.team_dispatcher.clone() {
-        dispatcher.spawn_loop();
-        if !args.daemon {
-            println!("  Team dispatcher started");
-        }
-    }
-
     // Taken before the mutable borrow below: `handle_bind` needs it to
     // invalidate the ownership cache for every session row it rescopes.
     let event_visibility = server.event_visibility().clone();
@@ -2606,14 +2601,13 @@ async fn start_server_body(
     }
 
     // Team management (team store created inside register_agent_handlers).
-    // `register_teams_handlers` genuinely needs both stores, so it — unlike the
-    // resolver above — stays under the two-store condition.
-    if let (Some(ref ts), Some(ref cs)) = (&agent_result.team_store, &agent_result.coord_task_store)
-    {
+    // Team-only calls do not depend on task availability. The task entry
+    // performs its own admission when a handler actually needs task data.
+    if let Some(ref ts) = agent_result.team_store {
         register_teams_handlers(
             &mut server,
             ts,
-            cs,
+            &agent_result.coord_runtime.entry(),
             agent_result.event_store.as_ref(),
             agent_result.snapshot_store.as_ref(),
             agent_result.state_db.as_ref(),
@@ -3439,6 +3433,11 @@ async fn start_server_body(
             &app_config.read().await.execution,
         )
         .map_err(std::io::Error::other)?;
+
+    projection_host.facade().attach_roundtable(&shared_orch);
+    projection_host
+        .facade()
+        .attach_coord_runtime(agent_result.coord_runtime.clone())?;
 
     // The pairing store was constructed up with the `users.*` registrations,
     // because `users.update`'s deactivation path revokes channel credentials

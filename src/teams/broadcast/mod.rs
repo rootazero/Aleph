@@ -605,19 +605,21 @@ impl GroupChatBroadcaster {
                 // carrier is lost again here, and `member_run_metadata` (which
                 // stamps the run's attribution) is evaluated INSIDE this task.
                 let carried = crate::scope::CarriedAttribution::capture();
-                handles.push(tokio::spawn(carried.reestablish(this.run_member(
-                    team_id_spawn,
-                    agent_id,
-                    role,
-                    leader_id,
-                    roster_label,
-                    team_name,
-                    protocol,
-                    user_request,
-                    chain_depth,
-                    budget.clone(),
-                    tree.clone(),
-                ))));
+                handles.push(crate::capability::collaboration::spawn_team_work(
+                    carried.reestablish(this.run_member(
+                        team_id_spawn,
+                        agent_id,
+                        role,
+                        leader_id,
+                        roster_label,
+                        team_name,
+                        protocol,
+                        user_request,
+                        chain_depth,
+                        budget.clone(),
+                        tree.clone(),
+                    )),
+                ));
             }
             for h in handles {
                 // JoinError only surfaces when a member task panics or is cancelled.

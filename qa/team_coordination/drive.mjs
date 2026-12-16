@@ -50,7 +50,67 @@ async function until(fn) {
 
 try {
   await rpc('connect', { client_type: 'cli' });
-  if (personaMode === 'unavailable') {
+  if (personaMode === 'lifecycle') {
+    const settings = async () => (await rpc('capabilities.settings.list')).items;
+    const change = async (name, enabled) => {
+      const id = `${name}:native`;
+      const { revision } = (await settings()).find(row => row.id === id);
+      const receipt = await rpc('capabilities.settings.set', { id, enabled, revision });
+      assert.equal(receipt.outcome, 'applied');
+    };
+    await settings();
+    if (priorTeam === 'delegate') {
+      const { run_id } = await rpc('chat.send', { message: 'QA-DELEGATE hand this one to a helper', channel: 'gui:qa-collaboration' });
+      const done = await until(() => events.find(frame => frame.data?.run_id === run_id
+        && ['stream.run_complete', 'stream.run_error'].includes(frame.topic)));
+      assert.equal(done.topic, 'stream.run_complete', JSON.stringify(done));
+      console.log(JSON.stringify({ delegated: true }));
+    } else if (priorTeam === 'chat') {
+      await change('group_chat', false);
+      assert.ok((await request('group_chat.list')).error);
+      const { team_id } = await rpc('teams.create', { name: 'Cold team', leader_id: 'main' });
+      assert.ok((await request('teams.list_tasks', { team_id })).error);
+      assert.ok((await request('tools.invoke', { tool_name: 'team_task_control', agent_id: 'main',
+        arguments: { action: 'resume', task_id: 'disabled' } })).error);
+      await rpc('teams.chat.send', { team_id, message: '@main hello' });
+      await until(async () => (await rpc('teams.chat.history', { team_id })).items.some(
+        item => item.kind === 'agent' && item.content === 'QA_COORDINATION_REPLY'));
+      await change('group_chat', true);
+      console.log(JSON.stringify({ team_id }));
+    } else if (priorTeam === 'enable') {
+      await change('tasks', true);
+      console.log(JSON.stringify({ enabled: true }));
+    } else if (priorTeam === 'list') {
+      const { tasks } = await rpc('teams.list_tasks', { team_id: priorTask });
+      assert.equal(tasks.length, 0);
+      console.log(JSON.stringify({ empty: true }));
+    } else if (priorTeam === 'start') {
+      const { task } = await rpc('teams.create_task', { team_id: priorTask, subject: 'Persistent', description: 'QA' });
+      console.log(JSON.stringify({ task_id: task.id }));
+    } else if (priorTeam === 'stop') {
+      await change('tasks', false);
+      await change('teams', false);
+      assert.ok((await request('teams.list')).error);
+      const round = await rpc('group_chat.start', {
+        personas: [{ type: 'preset', value: 'reviewer' }], initial_message: 'QA round',
+      });
+      assert.ok(round.messages.some(message => JSON.stringify(message).includes('QA_COORDINATION_REPLY')));
+      await change('group_chat', false);
+      assert.ok((await request('group_chat.list')).error);
+      await change('group_chat', true);
+      assert.ok(!(await rpc('group_chat.list')).sessions.some(session => session.session_id === round.session_id));
+      console.log(JSON.stringify({ round: round.session_id }));
+    } else if (priorTeam === 'restart') {
+      await change('teams', true);
+      await change('tasks', true);
+      const { tasks } = await rpc('teams.list_tasks', { team_id: priorTask });
+      assert.equal(tasks[0].status, 'paused');
+      console.log(JSON.stringify({ task_id: tasks[0].id }));
+    } else if (priorTeam === 'resume') {
+      assert.equal((await rpc('teams.task.resume', { task_id: priorTask })).status, 'pending');
+      console.log(JSON.stringify({ resumed: true }));
+    } else console.log(JSON.stringify({ standby: true }));
+  } else if (personaMode === 'unavailable') {
     for (const action of ['start', 'continue', 'mention', 'history', 'list', 'end']) {
       const response = await request(`group_chat.${action}`);
       assert.equal(response.error?.code, -32603);

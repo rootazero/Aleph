@@ -59,6 +59,12 @@ pub(crate) struct Binding {
     pub operations: Vec<Operation>,
     pub token: RegistrationToken,
     pub retired: CancellationToken,
+    pub roundtable:
+        std::sync::OnceLock<Weak<tokio::sync::Mutex<crate::group_chat::GroupChatOrchestrator>>>,
+    pub calls: tokio_util::task::TaskTracker,
+    pub apply: tokio::sync::Mutex<()>,
+    pub runtime: std::sync::OnceLock<Arc<crate::tasks::coordination::runtime::CoordRuntime>>,
+    pub stop_error: std::sync::Mutex<Option<String>>,
 }
 
 pub(crate) fn id(name: &str) -> CapabilityId {
@@ -190,7 +196,58 @@ impl ZahirFacade {
         Some(entry.provider.is_ready())
     }
 
-    pub(crate) fn apply_collaboration(
+    pub fn attach_roundtable(
+        &self,
+        orchestrator: &crate::gateway::handlers::group_chat::SharedOrchestrator,
+    ) {
+        if let Some(binding) = self
+            .provider_adapter
+            .entry(&id("group_chat"))
+            .and_then(|entry| entry.collaboration)
+        {
+            let _ = binding.roundtable.set(Arc::downgrade(orchestrator));
+        }
+    }
+
+    pub fn attach_coord_runtime(
+        &self,
+        runtime: Arc<crate::tasks::coordination::runtime::CoordRuntime>,
+    ) -> crate::error::Result<()> {
+        for name in ["tasks", "teams", "workflow"] {
+            if let Some(entry) = self.provider_adapter.entry(&id(name)) {
+                if let Some(binding) = entry.collaboration {
+                    runtime.mount(
+                        name,
+                        crate::tasks::coordination::runtime::Source {
+                            provider: entry.provider,
+                            calls: binding.calls.clone(),
+                            retired: binding.retired.clone(),
+                        },
+                    )?;
+                    binding.runtime.set(runtime.clone()).map_err(|_| {
+                        crate::error::AlephError::invalid_input("runtime already attached")
+                    })?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn collaboration_stop_error(&self, name: &str) -> Option<String> {
+        let entry = self.provider_adapter.entry(&id(name))?;
+        let binding = entry.collaboration?;
+        let reason = binding
+            .stop_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        reason.or_else(|| {
+            (entry.provider.state() == ProviderState::Stopping)
+                .then(|| "Waiting for collaboration calls to stop".into())
+        })
+    }
+
+    pub(crate) async fn apply_collaboration(
         &self,
         config: &ExecutionConfig,
         applied: &mut Vec<&'static str>,
@@ -209,16 +266,56 @@ impl ZahirFacade {
                 live_apply::WORKFLOW_TARGET,
             ),
         ] {
-            self.provider_adapter
-                .registry
-                .with_entry(&id(name), |entry| {
-                    if let Some(entry) = entry.filter(|entry| entry.collaboration.is_some()) {
-                        set_enabled(&entry.provider, enabled);
-                        if entry.provider.is_ready() == enabled {
-                            applied.push(target);
-                        }
+            let Some(entry) = self.provider_adapter.entry(&id(name)) else {
+                continue;
+            };
+            let Some(binding) = entry.collaboration else {
+                continue;
+            };
+            let _apply = binding.apply.lock().await;
+            if binding.retired.is_cancelled() {
+                continue;
+            }
+            let provider = entry.provider;
+            if !enabled
+                && provider.is_ready()
+                && provider.transition(ProviderState::Stopping).is_err()
+            {
+                continue;
+            }
+            if provider.state() == ProviderState::Stopping {
+                binding.calls.close();
+                binding.calls.wait().await;
+                if let Some(orch) = binding.roundtable.get().and_then(Weak::upgrade) {
+                    orch.lock().await.stop().await;
+                }
+                if let Some(runtime) = binding.runtime.get() {
+                    if let Err(error) = runtime.stop_source(name).await {
+                        *binding
+                            .stop_error
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                            Some(error.to_string());
+                        continue;
                     }
-                });
+                }
+                if provider.transition(ProviderState::Stopped).is_err()
+                    || provider.transition(ProviderState::Disabled).is_err()
+                {
+                    continue;
+                }
+                *binding
+                    .stop_error
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            }
+            if enabled {
+                binding.calls.reopen();
+                set_enabled(&provider, true);
+            }
+            if !binding.retired.is_cancelled() && provider.is_ready() == enabled {
+                applied.push(target);
+            }
         }
     }
 
@@ -345,6 +442,59 @@ impl ZahirFacade {
     }
 }
 
+/// Keeps the exact source instances alive through an admitted call. Subscribe
+/// before checking readiness so a stop cannot slip between the two operations.
+pub(crate) struct CallGuard {
+    _calls: Vec<tokio_util::task::task_tracker::TaskTrackerToken>,
+    changes: Vec<futures::future::BoxFuture<'static, ()>>,
+}
+impl CallGuard {
+    pub(crate) fn acquire<'a>(
+        facade: &ZahirFacade,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, ResolveError> {
+        let mut guard = Self {
+            _calls: Vec::new(),
+            changes: Vec::new(),
+        };
+        for name in names {
+            let entry = facade
+                .provider_adapter
+                .entry(&id(name))
+                .ok_or(ResolveError::Unknown)?;
+            let binding = entry.collaboration.ok_or(ResolveError::Unknown)?;
+            let mut receiver = entry.provider.subscribe_changes();
+            guard._calls.push(binding.calls.token());
+            if binding.retired.is_cancelled()
+                || !entry.provider.is_ready()
+                || facade
+                    .tree
+                    .registration_generation(&binding.token)
+                    .is_none()
+            {
+                return Err(ResolveError::NotVisible);
+            }
+            guard.changes.push(Box::pin(async move {
+                tokio::select! { _ = receiver.recv() => {}, _ = binding.retired.cancelled() => {} }
+            }));
+        }
+        Ok(guard)
+    }
+    pub(crate) async fn run<F: std::future::Future>(
+        self,
+        work: F,
+    ) -> Result<F::Output, ResolveError> {
+        if self.changes.is_empty() {
+            return Err(ResolveError::Unknown);
+        }
+        tokio::select! {
+            biased;
+            _ = futures::future::select_all(self.changes) => Err(ResolveError::NotVisible),
+            response = work => Ok(response),
+        }
+    }
+}
+
 pub(crate) struct BoundOperation {
     caller: (Option<String>, Option<String>, Option<String>),
     lease: BackendLease,
@@ -418,7 +568,14 @@ impl BoundOperation {
             facade: Arc::downgrade(facade),
             operation: operation.method.clone(),
         };
-        let response = CHANGE_SOURCE.scope(source, handler(request)).await;
+        let sources = std::iter::once(&self.lease)
+            .chain(self.dependencies.iter().flatten())
+            .map(|lease| lease.descriptor.id.name.as_str());
+        let guard = CallGuard::acquire(facade, sources)?;
+        self.validate(facade)?;
+        let response = guard
+            .run(CHANGE_SOURCE.scope(source, handler(request)))
+            .await?;
         self.validate(facade)?;
         let event = CapabilityEvent::CapabilityInvoked {
             id: self.lease.descriptor.id.clone(),
@@ -561,12 +718,32 @@ impl ZahirFacade {
 
 // The operation captures its source before dispatch. A delayed commit must not
 // obtain a fresh lease from a different provider with the same public name.
+#[derive(Clone)]
 struct ChangeSource {
     lease: BackendLease,
     facade: Weak<ZahirFacade>,
     operation: String,
 }
 tokio::task_local! { static CHANGE_SOURCE: ChangeSource; }
+
+/// A fan-out can outlive its RPC, but cannot outlive that RPC's provider.
+pub(crate) fn spawn_team_work(
+    work: impl std::future::Future<Output = ()> + Send + 'static,
+) -> tokio::task::JoinHandle<()> {
+    let Ok(source) = CHANGE_SOURCE.try_with(Clone::clone) else {
+        return tokio::spawn(work);
+    };
+    let guard = source.facade.upgrade().and_then(|facade| {
+        let guard = CallGuard::acquire(&facade, ["teams"]).ok()?;
+        facade.validate_lease(&source.lease).ok()?;
+        Some(guard)
+    });
+    tokio::spawn(async move {
+        if let Some(guard) = guard {
+            let _ = guard.run(CHANGE_SOURCE.scope(source, work)).await;
+        }
+    })
+}
 
 impl ChangeSource {
     fn committed(&self, name: &str, audience: EventAudience, change: &str) {

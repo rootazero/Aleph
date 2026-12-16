@@ -6,6 +6,7 @@
 
 use crate::sync_primitives::Arc;
 
+use crate::tasks::coordination::runtime::{CoordRuntime, StoreConnection};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -143,15 +144,21 @@ pub trait MessageStore: Send + Sync {
 // ---------------------------------------------------------------------------
 
 pub struct SqliteMessageStore {
-    conn: Arc<Mutex<Connection>>,
+    conn: StoreConnection,
 }
 
 impl SqliteMessageStore {
+    pub fn deferred(runtime: &Arc<CoordRuntime>) -> Self {
+        Self {
+            conn: StoreConnection::Teams(runtime.teams()),
+        }
+    }
+
     /// Create a new store wrapping the given connection.
     /// Call `migrate` before using the store.
     pub fn new(conn: Connection) -> Self {
         Self {
-            conn: Arc::new(Mutex::new(conn)),
+            conn: StoreConnection::Open(Arc::new(Mutex::new(conn))),
         }
     }
 
@@ -168,7 +175,10 @@ impl SqliteMessageStore {
 
     /// Run schema migration — creates the message tables and indices.
     pub async fn migrate(&self) -> crate::error::Result<()> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
+        Self::migrate_connection(&conn)
+    }
+    pub(crate) fn migrate_connection(conn: &Connection) -> crate::error::Result<()> {
         conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS team_messages (
@@ -251,7 +261,7 @@ impl SqliteMessageStore {
         input: NewMessage,
         ttl: Duration,
     ) -> crate::error::Result<TeamMessage> {
-        let mut conn = self.conn.lock().await;
+        let mut conn = self.conn.lock().await?;
         let id = uuid::Uuid::new_v4().to_string();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
@@ -350,7 +360,7 @@ impl SqliteMessageStore {
         team_id: &str,
         thread_id: &str,
     ) -> crate::error::Result<Option<TeamMessage>> {
-        let mut conn = self.conn.lock().await;
+        let mut conn = self.conn.lock().await?;
         let id = uuid::Uuid::new_v4().to_string();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
@@ -608,7 +618,7 @@ impl MessageStore for SqliteMessageStore {
         team_id: &str,
         msg_type: Option<&MessageType>,
     ) -> crate::error::Result<Vec<TeamMessage>> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let now_str = Utc::now().to_rfc3339();
 
         // Collect message IDs first, then materialise each one.
@@ -713,7 +723,7 @@ impl MessageStore for SqliteMessageStore {
     }
 
     async fn mark_read(&self, message_id: &str, agent_id: &str) -> crate::error::Result<()> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let now_str = Utc::now().to_rfc3339();
 
         conn.execute(
@@ -730,7 +740,7 @@ impl MessageStore for SqliteMessageStore {
         team_id: &str,
         thread_id: &str,
     ) -> crate::error::Result<Vec<TeamMessage>> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
 
         // Phase 1: read raw rows
         let raws: Vec<RawMessage> = {
@@ -787,7 +797,7 @@ impl MessageStore for SqliteMessageStore {
         agent_id: &str,
         team_id: &str,
     ) -> crate::error::Result<(u32, u32)> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let now_str = Utc::now().to_rfc3339();
 
         let mut stmt = conn
@@ -833,7 +843,7 @@ impl MessageStore for SqliteMessageStore {
         team_id: &str,
         thread_id: &str,
     ) -> crate::error::Result<u32> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
 
         let count: u32 = conn
             .prepare_cached(
@@ -847,7 +857,7 @@ impl MessageStore for SqliteMessageStore {
     }
 
     async fn expire_all_for_team(&self, team_id: &str) -> crate::error::Result<usize> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         let now_str = Utc::now().to_rfc3339();
 
         let affected = conn
@@ -865,7 +875,7 @@ impl MessageStore for SqliteMessageStore {
         team_id: &str,
         limit: usize,
     ) -> crate::error::Result<Vec<TeamMessage>> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
 
         // Most-recent `limit` rows (DESC), reversed to oldest-first below. No
         // `expires_at` filter: the group transcript is a durable record (the
@@ -920,7 +930,7 @@ impl MessageStore for SqliteMessageStore {
     }
 
     async fn delete_team_messages(&self, team_id: &str) -> crate::error::Result<usize> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
         // Delete recipients first (no FK cascade in SQLite schema).
         conn.execute(
             "DELETE FROM message_recipients WHERE message_id IN \
@@ -938,7 +948,7 @@ impl MessageStore for SqliteMessageStore {
     }
 
     async fn distinct_human_authors(&self, team_id: &str) -> crate::error::Result<Vec<String>> {
-        let conn = self.conn.lock().await;
+        let conn = self.conn.lock().await?;
 
         let mut stmt = conn
             .prepare_cached(

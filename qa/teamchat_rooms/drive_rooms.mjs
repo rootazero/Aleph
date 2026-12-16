@@ -5,7 +5,7 @@
 // Three humans and two agents, on one server, over three real connections:
 //
 //   operator  loopback, zero-credential, admin
-//   QA Alice  a `member` principal, paired over the LAN leg with a real ticket
+//   QA Alice  a `member` principal, paired with a real ticket
 //   QA Bob    the same, second device
 //
 // Every assertion below is an EFFECT — a row that appeared, a frame that
@@ -233,7 +233,8 @@ const userText = (body) =>
 const LOOPBACK = `ws://127.0.0.1:${PORT}/ws`;
 
 async function main() {
-  const ip = lanIp();
+  const lan = process.env.QA_ROOMS_LAN === "1";
+  const ip = lan ? lanIp() : "127.0.0.1";
   if (!ip) {
     console.log("FAIL  no non-loopback address on this host; the member half cannot run");
     process.exit(1);
@@ -264,12 +265,10 @@ async function main() {
       device_id: device,
       device_name: `QA ${who}`,
     });
-    // A remote connect that was handed no device token means the ticket path
-    // never ran — which is exactly what the loopback short-circuit produces,
-    // and it must not read as success.
+    // Require both the device credential and the expected bound principal.
     check(
       Boolean(redeemed.result?.device_token),
-      `${who} redeems a bootstrap ticket over the LAN leg`,
+      `${who} redeems a bootstrap ticket over ${lan ? "LAN" : "loopback"}`,
       JSON.stringify(redeemed.error ?? redeemed.result).slice(0, 400),
     );
     const me = await c.ok("users.me", {});

@@ -143,6 +143,8 @@ impl Default for DispatcherConfig {
 
 /// Autonomous DAG dispatcher for team coordination tasks.
 pub struct TeamDispatcher {
+    children: std::sync::Mutex<Vec<(bool, tokio::task::JoinHandle<()>)>>,
+    pub(crate) workflow: std::sync::OnceLock<crate::tasks::coordination::runtime::Source>,
     pub(crate) coord_store: Arc<dyn CoordTaskStore>,
     pub(crate) team_store: Arc<dyn TeamStore>,
     pub(crate) artifact_store: Option<Arc<dyn ArtifactStore>>,
@@ -185,6 +187,8 @@ impl TeamDispatcher {
     ) -> Self {
         let semaphore = Arc::new(Semaphore::new(config.max_concurrent));
         Self {
+            children: Default::default(),
+            workflow: Default::default(),
             coord_store,
             team_store,
             artifact_store,
@@ -217,70 +221,100 @@ impl TeamDispatcher {
         self.signal.notify_one();
     }
 
-    /// Subscribe the dispatch loop to coordination-task transition events on
-    /// the `GlobalBus`, so ANY status write — builtin tool, panel RPC, review
-    /// verdict (`workflow_step_review` approve/retry/skip), admin control
-    /// (`team_task_control` resume/retry), clarify answer — wakes the loop
-    /// immediately. Before this, only the two tools that held the raw signal
-    /// (`task_create`, `workflow run`) were event-driven; every other
-    /// unblocking transition waited for the fallback tick (up to 60s of dead
-    /// time per review verdict in a gated pipeline), contradicting the module
-    /// doc's "no polling" promise. An idle wake is a cheap no-op tick, so no
-    /// filtering by transition kind is needed (R10 — mechanical, no
-    /// judgement). Call once after [`Self::spawn_loop`]; the subscription
-    /// lives for the process lifetime (the bus holds it, no RAII guard).
-    pub fn subscribe_task_events(self: &Arc<Self>) {
-        use crate::event::{EventFilter, EventType, GlobalBus};
-        let signal = Arc::clone(&self.signal);
-        tokio::spawn(async move {
-            // The id is a handle, not a guard: this subscription lives for the
-            // process, so the id is bound only to say that on purpose.
-            let _sub_id = GlobalBus::global()
-                .subscribe_async(
-                    EventFilter::new(vec![
-                        EventType::TeamTaskAssigned,
-                        EventType::TeamTaskUpdated,
-                        EventType::TeamTaskCompleted,
-                        EventType::TeamTaskFailed,
-                        // A disbanded team's tasks are still claimable from the
-                        // dispatcher's perspective — the team row goes to
-                        // `disbanded` but the task rows are untouched, and
-                        // the dispatcher would happily run a phantom-team
-                        // task for the rest of the run. Surface the disband
-                        // here so the dispatcher reacts at the next tick.
-                        EventType::TeamDisbanded,
-                    ]),
-                    move |_event| {
-                        signal.notify_one();
-                    },
-                )
-                .await;
-            tracing::info!(
-                "TeamDispatcher subscribed to task transition events (event-driven wake)"
-            );
-        });
+    fn track(&self, workflow: bool, handle: tokio::task::JoinHandle<()>) {
+        let mut children = self
+            .children
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        children.retain(|(_, child)| !child.is_finished());
+        children.push((workflow, handle));
     }
 
-    /// Spawn the background dispatch loop. Returns immediately.
-    ///
-    /// The loop blocks until signalled or until the fallback interval elapses.
-    /// Because `Notify` stores one permit, a signal raised while a tick is in
-    /// flight is never lost.
-    pub fn spawn_loop(self: Arc<Self>) {
-        tokio::spawn(async move {
-            tracing::info!(
-                max_concurrent = self.config.max_concurrent,
-                "TeamDispatcher loop started"
-            );
-            // Reconcile orphaned in-progress tasks left by a prior process.
-            self.dispatch_once().await;
+    pub(crate) async fn drain(
+        &self,
+        workflow_only: bool,
+        store: &dyn CoordTaskStore,
+    ) -> crate::error::Result<()> {
+        let running = self.running.lock().await.clone();
+        let mut stopped = Vec::new();
+        for (task_id, (_, claim)) in running {
+            if workflow_only
+                && !store
+                    .get_task(&task_id)
+                    .await?
+                    .is_some_and(|t| t.metadata.get("workflow_run_id").is_some())
+            {
+                continue;
+            }
+            if let Err(error) = self
+                .context
+                .execution_adapter()
+                .cancel(claim.as_str())
+                .await
+            {
+                if !matches!(
+                    error,
+                    crate::gateway::execution_engine::ExecutionError::RunNotFound(_)
+                ) {
+                    tracing::warn!(%error, "member cancel failed, aborting tracked execution");
+                }
+            }
+            stopped.push(task_id);
+        }
+        let mut children = {
+            let mut tracked = self
+                .children
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (cancel, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut *tracked)
+                .into_iter()
+                .partition(|(workflow, _)| !workflow_only || *workflow);
+            *tracked = keep;
+            cancel
+        };
+        for (_, child) in &children {
+            child.abort();
+        }
+        for (_, child) in children.drain(..) {
+            let _ = child.await;
+        }
+        let mut running = self.running.lock().await;
+        for id in stopped {
+            running.remove(&id);
+        }
+        Ok(())
+    }
+
+    /// The receiver is owned by this loop and disappears when it exits.
+    pub(crate) async fn run_loop(self: Arc<Self>, stop: tokio_util::sync::CancellationToken) {
+        use crate::event::{EventType, GlobalBus};
+        let mut events = GlobalBus::global().subscribe_broadcast();
+        tracing::info!("TeamDispatcher loop started");
+        loop {
+            if stop.is_cancelled() {
+                break;
+            }
+            tokio::select! {
+                biased;
+                _ = stop.cancelled() => return,
+                _ = self.dispatch_once() => (),
+            }
+            let fallback = tokio::time::sleep(Duration::from_secs(self.config.fallback_tick_secs));
+            tokio::pin!(fallback);
             loop {
                 tokio::select! {
-                    _ = self.signal.notified() => {}
-                    _ = tokio::time::sleep(Duration::from_secs(self.config.fallback_tick_secs)) => {}
+                    biased;
+                    _ = stop.cancelled() => return,
+                    _ = self.signal.notified() => break,
+                    _ = &mut fallback => break,
+                    event = events.recv() => match event {
+                        Ok(event) if matches!(event.event.event_type(),EventType::TeamTaskAssigned | EventType::TeamTaskUpdated | EventType::TeamTaskCompleted | EventType::TeamTaskFailed | EventType::TeamDisbanded) => break,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
+                        Err(_) => return,
+                        _ => (),
+                    },
                 }
-                self.dispatch_once().await;
             }
-        });
+        }
     }
 }

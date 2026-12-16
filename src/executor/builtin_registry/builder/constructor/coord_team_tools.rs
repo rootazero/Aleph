@@ -147,7 +147,7 @@ impl BuiltinToolRegistry {
             } else {
                 (None, None, None, None, None)
             };
-        // Add team management tools (if TeamStore + CoordTaskStore are available)
+        // Only task-backed tools need the coordination store.
         let (
             team_create_tool,
             team_delegate_tool,
@@ -157,9 +157,7 @@ impl BuiltinToolRegistry {
             team_member_add_tool,
             team_member_remove_tool,
             team_from_template_tool,
-        ) = if let (Some(ref store), Some(ref coord_store)) =
-            (&config.team_store, &config.coord_task_store)
-        {
+        ) = if let Some(store) = config.team_store.as_ref() {
             use crate::builtin_tools::team::{
                 TeamCreateTool, TeamDelegateTool, TeamDisbandTool, TeamFromTemplateTool,
                 TeamMemberAddTool, TeamMemberRemoveTool, TeamSetProtocolTool, TeamStatusTool,
@@ -185,17 +183,21 @@ impl BuiltinToolRegistry {
                     current_agent_id.clone(),
                 )
             });
-            let delegate = TeamDelegateTool::new(
-                Arc::clone(store),
-                Arc::clone(coord_store),
-                config.artifact_store.clone(),
-                current_agent_id.clone(),
-            );
-            let status = TeamStatusTool::new(
-                Arc::clone(store),
-                Arc::clone(coord_store),
-                current_agent_id.clone(),
-            );
+            let delegate = config.coord_task_store.as_ref().map(|coord_store| {
+                TeamDelegateTool::new(
+                    Arc::clone(store),
+                    Arc::clone(coord_store),
+                    config.artifact_store.clone(),
+                    current_agent_id.clone(),
+                )
+            });
+            let status = config.coord_task_store.as_ref().map(|coord_store| {
+                TeamStatusTool::new(
+                    Arc::clone(store),
+                    Arc::clone(coord_store),
+                    current_agent_id.clone(),
+                )
+            });
             let disband = TeamDisbandTool::new(Arc::clone(store), current_agent_id.clone())
                 .with_cleanup_stores(
                     config.message_store.clone(),
@@ -215,28 +217,31 @@ impl BuiltinToolRegistry {
             // team_from_template reuses the same agent_registry + session_store
             // wiring that team_create depends on, so we construct it here once
             // the TeamStore + CoordTaskStore guard is satisfied.
-            let from_template = sm_for_teams.as_ref().map(|sm| {
-                TeamFromTemplateTool::new(
-                    Arc::clone(store),
-                    Arc::clone(coord_store),
-                    Arc::clone(&agent_registry),
-                    config.agent_manager.clone(),
-                    Arc::clone(sm),
-                    current_agent_id.clone(),
-                )
-            });
+            let from_template = sm_for_teams
+                .as_ref()
+                .zip(config.coord_task_store.as_ref())
+                .map(|(sm, coord_store)| {
+                    TeamFromTemplateTool::new(
+                        Arc::clone(store),
+                        Arc::clone(coord_store),
+                        Arc::clone(&agent_registry),
+                        config.agent_manager.clone(),
+                        Arc::clone(sm),
+                        current_agent_id.clone(),
+                    )
+                });
 
             // Register parameter schemas for team tools
             {
                 use crate::tools::AlephTool;
                 let mut tool_defs: Vec<crate::tool_metadata::ToolDefinition> = vec![
-                    delegate.definition(),
-                    status.definition(),
                     disband.definition(),
                     set_protocol.definition(),
                     member_add.definition(),
                     member_remove.definition(),
                 ];
+                tool_defs.extend(delegate.iter().map(|tool| tool.definition()));
+                tool_defs.extend(status.iter().map(|tool| tool.definition()));
                 if let Some(ref c) = create {
                     tool_defs.push(c.definition());
                 }
@@ -260,8 +265,8 @@ impl BuiltinToolRegistry {
             info!("Registered team management tools (team_create={:?}, team_delegate, team_status, team_disband, team_member_add, team_member_remove, team_from_template={:?})", create.is_some(), from_template.is_some());
             (
                 create,
-                Some(delegate),
-                Some(status),
+                delegate,
+                status,
                 Some(disband),
                 Some(set_protocol),
                 Some(member_add),

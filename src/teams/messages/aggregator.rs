@@ -142,6 +142,8 @@ impl Bucket {
 
 /// Aggregates same-key messages within a time window into a single delivery.
 pub struct Aggregator {
+    runtime:
+        std::sync::OnceLock<std::sync::Weak<crate::tasks::coordination::runtime::CoordRuntime>>,
     inner: Arc<MessageRouter>,
     config: AggregatorConfig,
     buckets: Arc<Mutex<HashMap<BatchKey, Bucket>>>,
@@ -151,6 +153,7 @@ impl Aggregator {
     #[must_use]
     pub fn new(inner: Arc<MessageRouter>, config: AggregatorConfig) -> Arc<Self> {
         Arc::new(Self {
+            runtime: Default::default(),
             inner,
             config,
             buckets: Arc::new(Mutex::new(HashMap::new())),
@@ -215,13 +218,31 @@ impl Aggregator {
         }
     }
 
+    pub(crate) fn bind_runtime(
+        &self,
+        runtime: &Arc<crate::tasks::coordination::runtime::CoordRuntime>,
+    ) {
+        let _ = self.runtime.set(Arc::downgrade(runtime));
+    }
+
+    pub(crate) async fn discard_pending(&self) {
+        self.buckets.lock().await.clear();
+    }
+
     fn spawn_flush(self: &Arc<Self>, key: BatchKey) {
         let me = self.clone();
         let window = self.config.window;
-        tokio::spawn(async move {
+        let flush = async move {
             tokio::time::sleep(window).await;
             me.flush_one(&key).await;
-        });
+        };
+        if let Some(runtime) = self.runtime.get() {
+            if let Some(runtime) = runtime.upgrade() {
+                runtime.spawn_team_event(true, flush);
+            }
+        } else {
+            tokio::spawn(flush);
+        }
     }
 }
 

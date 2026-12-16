@@ -728,6 +728,17 @@ pub(super) async fn claim_scheduled_task_at(
     claim: ScheduledClaim,
     now: u64,
 ) -> Result<Option<ClaimedTask>> {
+    claim_with_admission(store, selected, claim, Some(now), || Ok(())).await
+}
+
+pub(in crate::tasks::coordination) async fn claim_with_admission(
+    store: &SqliteCoordTaskStore,
+    selected: &CoordTask,
+    claim: ScheduledClaim,
+    now: Option<u64>,
+    admit: impl FnOnce() -> Result<()> + Send,
+) -> Result<Option<ClaimedTask>> {
+    let now = now.unwrap_or_else(now_epoch);
     let Some(owner) = selected.owner.as_deref() else {
         return Ok(None);
     };
@@ -789,6 +800,9 @@ pub(super) async fn claim_scheduled_task_at(
         let task = load_task(&tx, &selected.id)
             .map_err(db_err)?
             .ok_or_else(|| not_found_err(&format!("task {}", selected.id)))?;
+        // Admission may have closed while this claim waited for SQLite.
+        // Roll the task and attempt back together if its source has stopped.
+        admit()?;
         tx.commit().map_err(db_err)?;
         (previous, task)
     };

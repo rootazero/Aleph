@@ -308,6 +308,11 @@ impl ProviderRegistry {
             operations,
             token: issued.pop().expect("one source"),
             retired: Default::default(),
+            roundtable: Default::default(),
+            calls: Default::default(),
+            apply: Default::default(),
+            runtime: Default::default(),
+            stop_error: Default::default(),
         }));
         state.entries.insert(key, entry);
         drop(state);

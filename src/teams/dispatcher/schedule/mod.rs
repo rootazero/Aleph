@@ -153,6 +153,15 @@ impl TeamDispatcher {
 
         // 4. Claim + launch each selected task.
         for task in selected {
+            let workflow = task.metadata.get("workflow_run_id").is_some();
+            if workflow
+                && self
+                    .workflow
+                    .get()
+                    .is_some_and(|source| !source.available())
+            {
+                continue;
+            }
             // Fire-time authority (round 11, N1). Resolved BEFORE the claim so
             // a refused or unknown task never takes the lock or a run record,
             // and before the clarify branch so a refused author's workflow
@@ -223,7 +232,7 @@ impl TeamDispatcher {
                 .insert(task.id.clone(), (owner.clone(), claim_id.clone()));
             let task_id = task.id.clone();
             let dispatcher = Arc::clone(self);
-            launch.spawn(async move {
+            let child = launch.spawn(async move {
                 let result =
                     AssertUnwindSafe(dispatcher.run_task(task, owner, dispatch_target, permit))
                         .catch_unwind()
@@ -238,6 +247,7 @@ impl TeamDispatcher {
                 drop(running);
                 dispatcher.signal();
             });
+            self.track(workflow, child);
         }
     }
 
@@ -465,10 +475,11 @@ impl TeamDispatcher {
                 }
                 if backoff > 0 {
                     let signal = Arc::clone(&self.signal);
-                    tokio::spawn(async move {
+                    let timer = tokio::spawn(async move {
                         tokio::time::sleep(std::time::Duration::from_secs(backoff)).await;
                         signal.notify_one();
                     });
+                    self.track(task.metadata.get("workflow_run_id").is_some(), timer);
                 }
             }
         }

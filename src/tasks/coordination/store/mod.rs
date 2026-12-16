@@ -19,6 +19,7 @@
 
 mod comments;
 mod crud;
+pub(super) use crud::claim_with_admission;
 mod deps;
 mod helpers;
 mod journal;

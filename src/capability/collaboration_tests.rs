@@ -624,3 +624,121 @@ async fn collaboration_round1_empty_remount_retires_live_registry() {
     assert_eq!(facade.collaboration_enabled("teams"), None);
     let _ = host.close_and_await().await;
 }
+
+#[tokio::test]
+async fn collaboration_cold_start_and_stop_cancels_inflight_rpc() {
+    let host = ProjectionHost::mount(ToolHandlerRegistry::new(), Arc::new(OwnershipTree::new()));
+    assert!(host.wait_until_ready().await);
+    let subagents = Arc::new(SubagentsCapability::default());
+    let mut handlers = HandlerRegistry::empty();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let signal = entered.clone();
+    handlers.register("teams.list", move |_| {
+        let signal = signal.clone();
+        async move {
+            signal.notify_one();
+            std::future::pending().await
+        }
+    });
+    let mut config = crate::Config::default().execution;
+    host.mount_collaboration(&mut handlers, &subagents, &config)
+        .unwrap();
+    let facade = host.facade();
+    let request = JsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        method: "teams.list".into(),
+        params: None,
+        id: Some(json!(1)),
+    };
+    let active = handlers.handle(&request);
+    tokio::pin!(active);
+    tokio::select! { _ = entered.notified() => {}, _ = &mut active => panic!("unexpected early return") }
+    config.teams_enabled = false;
+    let stop = async {
+        facade.apply_collaboration(&config, &mut Vec::new()).await;
+    };
+    let (response, _) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        tokio::join!(active, stop)
+    })
+    .await
+    .expect("stop left the old handler running");
+    assert!(response.error.is_some());
+}
+
+#[tokio::test]
+async fn collaboration_cold_start_and_stop() {
+    use crate::tasks::coordination::runtime::CoordRuntime;
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let host = ProjectionHost::mount(ToolHandlerRegistry::new(), Arc::new(OwnershipTree::new()));
+    assert!(host.wait_until_ready().await);
+    let facade = host.facade();
+    let subagents = Arc::new(SubagentsCapability::default());
+    let (mut handlers, _) = operations(subagents.clone(), home).await;
+    let mut config = crate::Config::default().execution;
+    config.tasks_enabled = false;
+    host.mount_collaboration(&mut handlers, &subagents, &config)
+        .unwrap();
+    let runtime = CoordRuntime::new(
+        Some(home.join("data")),
+        Arc::new(crate::gateway::event_bus::GatewayEventBus::new()),
+    );
+    facade.attach_coord_runtime(runtime.clone()).unwrap();
+    assert!(runtime.acquire().await.is_err());
+    assert!(!home.join("data/coord.db").exists());
+    config.tasks_enabled = true;
+    facade.apply_collaboration(&config, &mut Vec::new()).await;
+    assert!(!home.join("data/coord.db").exists());
+    let (a, b) = tokio::join!(runtime.acquire(), runtime.acquire());
+    let a = a.unwrap();
+    let b = b.unwrap();
+    let row = a
+        .create_task(NewCoordTask {
+            team_id: Some("team".into()),
+            subject: "durable".into(),
+            description: String::new(),
+            owner: None,
+            priority: Priority::Normal,
+            blocked_by: vec![],
+            metadata: json!({}),
+        })
+        .await
+        .unwrap();
+    assert!(b.get_task(&row.id).await.unwrap().is_some());
+    let admitted = super::collaboration::CallGuard::acquire(&facade, ["tasks"]).unwrap();
+    config.tasks_enabled = false;
+    {
+        let mut applied = Vec::new();
+        let stopping = facade.apply_collaboration(&config, &mut applied);
+        tokio::pin!(stopping);
+        assert!(futures::poll!(&mut stopping).is_pending());
+        assert!(facade.collaboration_stop_error("tasks").is_some());
+        assert!(runtime.acquire().await.is_err());
+        assert!(a
+            .claim_scheduled_task(&row, ScheduledClaim::Run)
+            .await
+            .is_err());
+        drop(admitted);
+        stopping.await;
+    }
+    assert!(a.get_task(&row.id).await.is_err());
+    config.tasks_enabled = true;
+    facade.apply_collaboration(&config, &mut Vec::new()).await;
+    assert!(b.get_task(&row.id).await.is_err());
+    let fresh = runtime.acquire().await.unwrap();
+    let paused = fresh.get_task(&row.id).await.unwrap().unwrap();
+    assert_eq!(paused.subject, "durable");
+    assert_eq!(paused.status, CoordTaskStatus::Paused);
+    assert!(paused.result.unwrap().contains("tasks disabled"));
+    fresh
+        .control_task(&row.id, crate::tasks::coordination::TaskControl::Resume)
+        .await
+        .unwrap();
+    assert_eq!(
+        fresh.get_task(&row.id).await.unwrap().unwrap().status,
+        CoordTaskStatus::Pending
+    );
+    host.mount_collaboration(&mut handlers, &subagents, &config)
+        .unwrap();
+    assert!(fresh.get_task(&row.id).await.is_err());
+}

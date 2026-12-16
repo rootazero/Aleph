@@ -30,13 +30,8 @@
 //
 // 1. **Make it inert.** Drop every channel / provider / agent the generator
 //    wrote, then add back exactly one provider (the mock) and two agents.
-// 2. **Open the LAN leg.** `resolve_connect_auth` authorises a loopback peer on
-//    its first line, before it reads `bootstrap_ticket` — so a ticket redeemed
-//    over 127.0.0.1 binds no principal, silently and successfully. Two of the
-//    three identities here ARE principals, so the remote leg is not optional.
-//    `allow_insecure_remote` is the server's own documented opt-in; the
-//    alternative (a self-signed cert plus clients taught to trust it) would
-//    test the TLS stack instead of this round's work.
+// 2. Explicit member tickets work on loopback. Only the opt-in LAN test
+//    needs a remotely reachable listener.
 // 3. **Leave memory ON.** The Memory tab's claim is that a room run's note
 //    lands in `main__p-<id>` and reads back through `memory.listFacts`. Under
 //    `[memory] enabled = false` that assertion could only ever be vacuous —
@@ -113,10 +108,8 @@ const setKey = (text, section, key, value) => {
 };
 
 for (const [section, key, value] of [
-  // The remote leg: a member connection must arrive from a non-loopback peer
-  // or it is authorised as operator before its ticket is ever read.
-  ["gateway", "host", '"0.0.0.0"'],
-  ["gateway", "allow_insecure_remote", "true"],
+  ["gateway", "host", process.env.QA_ROOMS_LAN === "1" ? '"0.0.0.0"' : '"127.0.0.1"'],
+  ["gateway", "allow_insecure_remote", process.env.QA_ROOMS_LAN === "1" ? "true" : "false"],
   ["gateway", "port", gatewayPort],
   ["cron", "enabled", "false"],
   ["heartbeat", "enabled", "false"],

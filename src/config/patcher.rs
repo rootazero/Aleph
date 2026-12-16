@@ -410,14 +410,21 @@ impl ConfigPatcher {
             .collaboration_enabled(name)
     }
 
+    pub(crate) fn collaboration_stop_error(&self, name: &str) -> Option<String> {
+        self.collaboration
+            .as_ref()?
+            .upgrade()?
+            .collaboration_stop_error(name)
+    }
+
     async fn apply_collaboration(&self, applied: &mut Vec<&'static str>) {
         if let Some(facade) = self
             .collaboration
             .as_ref()
             .and_then(std::sync::Weak::upgrade)
         {
-            let config = self.config.read().await;
-            facade.apply_collaboration(&config.execution, applied);
+            let execution = self.config.read().await.execution.clone();
+            facade.apply_collaboration(&execution, applied).await;
         }
     }
 

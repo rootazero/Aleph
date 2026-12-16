@@ -20,9 +20,7 @@ mod provider_registry;
 mod tool_catalog_init;
 
 use common_handlers::{register_common_handlers, register_trace_handlers};
-use coord_stores::{
-    build_team_components, init_coord_and_snapshot, init_team_store, init_teams_evolution_stores,
-};
+use coord_stores::{build_team_components, init_team_store, init_teams_evolution_stores};
 use generation_init::init_generation_registry;
 use provider_registry::build_multi_provider_registry;
 use tool_catalog_init::init_tool_catalog;
@@ -45,6 +43,7 @@ use crate::server_init::{handle_chat_send_with_engine, handle_run_with_engine};
 /// Result from registering agent handlers — includes optional execution support
 /// for use by `InboundMessageRouter`.
 pub(in crate::commands::start) struct AgentHandlersResult {
+    pub coord_runtime: Arc<alephcore::tasks::coordination::runtime::CoordRuntime>,
     pub run_manager: Arc<AgentRunManager>,
     pub execution_adapter: Option<Arc<dyn alephcore::gateway::ExecutionAdapter>>,
     pub agent_registry: Option<Arc<AgentRegistry>>,
@@ -232,25 +231,20 @@ pub(in crate::commands::start) async fn register_agent_handlers(
     let mut state_db_out: Option<Arc<alephcore::resilience::StateDatabase>> = None;
     let mut team_dispatcher_out = None;
 
-    // Coord + snapshot stores (single shared connection to coord.db).
-    let (coord_store, snapshot_store) = init_coord_and_snapshot(event_bus.clone(), daemon).await;
-
-    // Team store (teams.db).
-    // The raw handle is sealed into the freeze's `TeamTaskStores` right here
-    // and travels no further.
-    let (team_store, background_team_stores) = match init_team_store(daemon).await {
-        Some(handles) => {
-            let background = coord_store
-                .clone()
-                .map(|tasks| alephcore::teams::TeamTaskStores::new(handles.unscoped, tasks));
-            (Some(handles.scoped), background)
-        }
-        None => (None, None),
-    };
-
-    // Teams-evolution stores (artifact / event log / message / session, all on teams.db).
+    let coord_runtime =
+        alephcore::tasks::coordination::runtime::CoordRuntime::new(None, event_bus.clone());
+    let coord_store = Some(coord_runtime.entry());
+    let snapshot_store = Some(Arc::new(alephcore::teams::SqliteSnapshotStore::deferred(
+        &coord_runtime,
+    )));
+    let handles = init_team_store(&coord_runtime);
+    let background_team_stores = Some(alephcore::teams::TeamTaskStores::new(
+        handles.unscoped,
+        coord_runtime.entry(),
+    ));
+    let team_store = Some(handles.scoped);
     let (artifact_store, event_store, message_store, team_session_store) =
-        init_teams_evolution_stores(daemon).await;
+        init_teams_evolution_stores(&coord_runtime);
 
     // Map the optional [team_messages] TOML onto EscalationRule (the third
     // teams storm/escalation guard, alongside [team_dispatcher] / [team_broadcast]).
@@ -1288,80 +1282,11 @@ pub(in crate::commands::start) async fn register_agent_handlers(
                     dispatcher = dispatcher.with_clarify_delivery(cell);
                 }
                 let dispatcher = Arc::new(dispatcher);
-                // Event-driven wake: any coord-task transition on the
-                // GlobalBus (review verdicts, admin controls, panel edits,
-                // clarify answers) pokes the loop immediately instead of
-                // waiting for the fallback tick. Subscribe BEFORE the loop
-                // starts so no early transition slips between the two
-                // (`spawn_loop` later consumes a clone of this Arc).
-                dispatcher.subscribe_task_events();
+                coord_runtime.install_dispatcher(&dispatcher);
                 team_dispatcher_out = Some(dispatcher);
-
-                // Wake-on-transition seam: every coord-task mutation flows
-                // through `CoordTaskStore::emit_task_topic` → GlobalBus, so one
-                // subscription here wakes the dispatcher on ANY task
-                // transition — review approvals, manual retries/skips/resumes
-                // (2 tools + 4 teams.* RPCs), snapshot restores — none of
-                // which thread the direct `dispatch_signal`. Without this,
-                // each such transition waited for the fallback tick (up to
-                // `fallback_tick_secs`, 60s) before dependents were claimed;
-                // a review-gated DAG crawled one approval-plus-a-minute at a
-                // time. Self-wakes from the dispatcher's own writes are
-                // harmless: `Notify` stores a single permit and a no-op tick
-                // is cheap. The direct signal wires (task_create / workflow
-                // materialize / clarify resolve) stay as the primary,
-                // bus-independent path.
-                let wake = dispatch_signal.clone();
-                spawned_tasks.push(tokio::spawn(async move {
-                    use alephcore::event::{EventFilter, EventType, GlobalBus};
-                    let _sub_id = GlobalBus::global()
-                        .subscribe_async(
-                            EventFilter::new(vec![
-                                EventType::TeamTaskAssigned,
-                                EventType::TeamTaskUpdated,
-                                EventType::TeamTaskCompleted,
-                                EventType::TeamTaskFailed,
-                            ]),
-                            move |_event| {
-                                wake.notify_one();
-                            },
-                        )
-                        .await;
-                    tracing::info!("Team dispatcher wake-on-task-event subscription registered");
-                }));
-
-                if !daemon {
-                    println!("  Team dispatcher configured");
-                }
             }
-
-            // Collaborative-session deadlock sweeper — `Deadlocked` was a
-            // declared SessionStatus with no writer: a session whose
-            // transcript filled `max_rounds` (or that went silent) stayed
-            // Active forever. Sweep every 5 minutes; grace 10 min after the
-            // final round, 24 h of silence for the stale path. The sweep
-            // notifies participants to conclude or cancel (see
-            // SessionCoordinator::sweep_deadlocked).
-            if let Some(sweep_coord) = session_coordinator.clone() {
-                spawned_tasks.push(tokio::spawn(async move {
-                    let mut tick = tokio::time::interval(std::time::Duration::from_mins(5));
-                    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                    loop {
-                        tick.tick().await;
-                        match sweep_coord.sweep_deadlocked(600, 86_400).await {
-                            Ok(0) => {}
-                            Ok(n) => {
-                                tracing::info!(
-                                    count = n,
-                                    "session sweeper: marked deadlocked sessions"
-                                );
-                            }
-                            Err(e) => {
-                                tracing::warn!(error = %e, "session sweeper: sweep failed");
-                            }
-                        }
-                    }
-                }));
+            if let Some(sweep_coord) = session_coordinator.as_ref() {
+                coord_runtime.install_sweeper(sweep_coord);
             }
 
             // teams.chat.send runs the team LEADER agent (orchestration), so unlike the
@@ -1735,6 +1660,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
         generation_registry: Some(generation_registry),
         _generation_lifetime: generation_lifetime,
         tool_registry: tool_reg_out,
+        coord_runtime,
         team_store,
         background_team_stores,
         coord_task_store: coord_store,
