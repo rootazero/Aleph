@@ -237,6 +237,7 @@ fn verify_import_target(
             || target.content != raw.content
             || target.attachment_text != raw.attachment_text
             || target.source_keys != raw.source_keys
+            || target.source_spans != raw.source_spans
             || (raw.is_processed && !processed)
         {
             return Err(storage_error("existing Raw ID has different data"));

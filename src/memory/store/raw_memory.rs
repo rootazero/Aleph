@@ -217,6 +217,9 @@ pub struct RawMemory {
     /// Ordered within the captured partition. Legacy records have no keys.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_keys: Vec<RawSourceKey>,
+    /// Half-open byte ranges for keyed lines only. Empty for indivisible rewrites.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_spans: Vec<(usize, usize)>,
     pub is_processed: bool,
     pub created_at: i64,
 }
@@ -233,8 +236,52 @@ impl RawMemory {
             path: None,
             attachment_text: None,
             source_keys: Vec::new(),
+            source_spans: Vec::new(),
             is_processed: false,
             created_at: chrono::Utc::now().timestamp(),
+        }
+    }
+
+    pub(crate) fn push_session_line(&mut self, line: &str, seq: Option<u64>) {
+        if !self.content.is_empty() {
+            self.content.push('\n');
+        }
+        let start = self.content.len();
+        self.content.push_str(line);
+        if let (Some(seq), Some(session)) = (seq, &self.session_id) {
+            self.source_keys.push(RawSourceKey {
+                session: session.clone(),
+                branch: session.clone(),
+                seq,
+            });
+            self.source_spans.push((start, self.content.len()));
+        }
+    }
+
+    pub(crate) fn valid_source_spans(&self) -> bool {
+        let mut previous = None;
+        !self.source_keys.is_empty()
+            && self.source_keys.len() == self.source_spans.len()
+            && self.source_spans.iter().all(|&(start, end)| {
+                let ordered = previous.is_none_or(|last| last < start);
+                previous = Some(end);
+                ordered
+                    && start < end
+                    && self.content.get(start..end).is_some()
+                    && (start == 0 || self.content.as_bytes()[start - 1] == b'\n')
+                    && (end == self.content.len() || self.content.as_bytes()[end] == b'\n')
+            })
+    }
+
+    pub(crate) fn restore_sources_after_capture(&mut self, original: &Self) {
+        self.source_keys.clone_from(&original.source_keys);
+        if self.content == original.content
+            && self.attachment_text == original.attachment_text
+            && original.valid_source_spans()
+        {
+            self.source_spans.clone_from(&original.source_spans);
+        } else {
+            self.source_spans.clear();
         }
     }
 
@@ -576,6 +623,30 @@ pub trait RawMemoryStore: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn view_memory_sources_validate_utf8_and_rewrites() {
+        let mut raw =
+            RawMemory::new("".into(), RawMemorySource::Transcript).with_session("agent:a:main:s2");
+        raw.push_session_line("user: 好\nhello", Some(3));
+        raw.push_session_line("assistant: ok", Some(8));
+        assert_eq!(raw.source_keys[1].seq, 8);
+        assert_eq!(raw.source_keys[0].branch, "agent:a:main:s2");
+        assert!(raw.valid_source_spans());
+        let mut invalid = raw.clone();
+        invalid.source_spans[0].1 = 7;
+        assert!(!invalid.valid_source_spans());
+        invalid.source_spans[0].1 = raw.content.len();
+        assert!(!invalid.valid_source_spans());
+        invalid.source_spans.pop();
+        assert!(!invalid.valid_source_spans());
+        let mut rewritten = raw.clone();
+        rewritten.content = "redacted".into();
+        rewritten.restore_sources_after_capture(&raw);
+        assert!(rewritten.source_spans.is_empty());
+        assert_eq!(rewritten.source_keys, raw.source_keys);
+        assert!(!rewritten.valid_source_spans());
+    }
 
     #[test]
     fn round_trip_pre_compress() {

@@ -14,7 +14,23 @@ pub async fn insert_with_capture_filter(
     ctx: &CaptureCtx,
     mut raw: RawMemory,
 ) -> Result<CaptureDecision, AlephError> {
+    // Extensions may rewrite a batch arbitrarily. Only Core can attest its offsets.
+    let original = (!raw.source_keys.is_empty()).then(|| raw.clone());
     let decision = registry.dispatch_on_capture(ctx, &mut raw).await?;
+    if let Some(original) = original {
+        if raw.agent_id != original.agent_id
+            || raw.session_id != original.session_id
+            || raw.source != original.source
+        {
+            return Err(AlephError::other(
+                "capture changed the identity of a sourced batch",
+            ));
+        }
+        raw.restore_sources_after_capture(&original);
+    } else {
+        raw.source_keys.clear();
+        raw.source_spans.clear();
+    }
     match &decision {
         CaptureDecision::Allow => {
             store.insert_raw_memory(&raw).await?;
@@ -143,6 +159,38 @@ mod tests {
 
     fn raw() -> RawMemory {
         RawMemory::new("hi".into(), RawMemorySource::Transcript)
+    }
+
+    #[tokio::test]
+    async fn view_memory_sources_rewritten_batch_keeps_keys_without_original_offsets() {
+        let inner = Arc::new(FakeStore(Mutex::new(Vec::new())));
+        let store: Arc<dyn RawMemoryStore> = inner.clone();
+        let reg = Arc::new(MemoryExtensionRegistry::new());
+        reg.register(Arc::new(PrefixExt)).unwrap();
+        let mut batch = RawMemory::new(
+            String::new(),
+            RawMemorySource::SessionEnd {
+                reason: crate::memory::store::raw_memory::SessionEndReason::Disconnect,
+            },
+        )
+        .with_session("agent:a:main")
+        .with_agent("a");
+        batch.push_session_line("user: A", Some(1));
+        batch.push_session_line("assistant: B", Some(3));
+        let keys = batch.source_keys.clone();
+        insert_with_capture_filter(&store, &reg, &ctx(), batch.clone())
+            .await
+            .unwrap();
+        reg.register(Arc::new(BlockExt)).unwrap();
+        let blocked = insert_with_capture_filter(&store, &reg, &ctx(), batch)
+            .await
+            .unwrap();
+        assert!(matches!(blocked, CaptureDecision::Block { .. }));
+        let stored = inner.0.lock().unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].content, "[X] user: A\nassistant: B");
+        assert_eq!(stored[0].source_keys, keys);
+        assert!(stored[0].source_spans.is_empty());
     }
 
     #[tokio::test]

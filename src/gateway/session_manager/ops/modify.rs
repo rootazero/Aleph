@@ -189,7 +189,6 @@ impl SessionManager {
         topic: Option<String>,
     ) -> Result<(), SessionManagerError> {
         let key_str = key.to_key_string();
-        let agent_id = key.agent_id().to_string();
         let base_key_pattern = key.base_key_pattern();
         let epoch = key.epoch();
         let raw_memory_writer = self.raw_memory_writer.clone();
@@ -212,8 +211,8 @@ impl SessionManager {
                 // Spec 1 G3-A: capture the conversation tail for end-of-session digest extraction.
                 let capture = match raw_memory_writer {
                     Some(writer) => {
-                        let session_id = key_str.clone();
-                        let tail = Self::read_recent_messages(conn, &key_str, 64).unwrap_or_default();
+                        let tail =
+                            Self::read_recent_messages(conn, &key_str, 64).unwrap_or_default();
                         // Review fix: the session-end reflector (spawned inside
                         // `emit_session_end_raw`) needs this session's P1 scope columns
                         // to write OPEN_LOOPS.md through the same composed id the
@@ -231,14 +230,7 @@ impl SessionManager {
                             .unwrap_or((None, None));
                         Some((
                             writer,
-                            crate::memory::store::raw_memory::RawMemory::new(
-                                tail,
-                                crate::memory::store::raw_memory::RawMemorySource::SessionEnd {
-                                    reason: crate::memory::store::raw_memory::SessionEndReason::Disconnect,
-                                },
-                            )
-                            .with_agent(agent_id)
-                            .with_session(session_id),
+                            tail,
                             crate::scope::ScopeAttribution::from_persisted(
                                 owner_user_id.as_deref(),
                                 scope_id.as_deref(),
@@ -258,7 +250,8 @@ impl SessionManager {
                     .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?
                     .flatten();
 
-                let mut identity_meta = SessionIdentityMeta::from_json_str(existing_json.as_deref());
+                let mut identity_meta =
+                    SessionIdentityMeta::from_json_str(existing_json.as_deref());
                 identity_meta
                     .custom
                     .insert("status".to_string(), serde_json::json!("closed"));
@@ -283,7 +276,8 @@ impl SessionManager {
                 // ever pruned it: a binding left by an epoch that has since been
                 // superseded can never be addressed again, yet is rewritten forever.
                 // Closing epoch N is the moment epochs < N are known to be dead.
-                let switched = crate::memory::project_scope::history::switched(Some(&identity_meta));
+                let switched =
+                    crate::memory::project_scope::history::switched(Some(&identity_meta));
                 Ok(Some((capture, switched)))
             })
             .await?;
@@ -296,7 +290,11 @@ impl SessionManager {
             epoch,
         )
         .await;
-        if let Some((writer, raw, scope)) = capture {
+        if let Some((writer, tail, scope)) = capture {
+            let raw = crate::memory::project_scope::history::session_end_projection(
+                key, tail, false, switched,
+            )
+            .await;
             self.capture_session_end(writer, raw, scope, true, switched)
                 .await;
         }

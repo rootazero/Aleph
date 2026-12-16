@@ -1,8 +1,97 @@
 use std::path::Path;
 
 use crate::gateway::session_store::{error::SessionStoreError, SessionStore};
+use crate::memory::store::raw_memory::{RawMemory, RawMemorySource, SessionEndReason};
 use crate::routing::session_key::SessionKey;
 use crate::session::events::{EventSeq, SessionEvent, SessionEventRecord, WorkspaceEvidence};
+
+fn session_end(session: &str, agent: &str) -> RawMemory {
+    RawMemory::new(
+        String::new(),
+        RawMemorySource::SessionEnd {
+            reason: SessionEndReason::Disconnect,
+        },
+    )
+    .with_agent(agent)
+    .with_session(session)
+}
+
+/// Only the existing transcript text is eligible. Check its projected identity
+/// against the live event, never resolve archive references or fill missing rows.
+pub(crate) async fn session_end_projection(
+    key: &SessionKey,
+    rows: impl IntoIterator<Item = (String, String, String)>,
+    bracketed: bool,
+    switched: bool,
+) -> RawMemory {
+    let service = crate::session::service::global_session_service();
+    verified_tail(key, rows, bracketed, switched, service.as_deref()).await
+}
+
+async fn verified_tail(
+    key: &SessionKey,
+    rows: impl IntoIterator<Item = (String, String, String)>,
+    bracketed: bool,
+    switched: bool,
+    service: Option<&dyn crate::session::service::SessionService>,
+) -> RawMemory {
+    let session = key.to_key_string();
+    let mut raw = session_end(&session, key.agent_id());
+    if switched {
+        // The capture site rebuilds each partition from verified run evidence.
+        return raw;
+    }
+    for (id, role, text) in rows {
+        if !matches!(role.as_str(), "user" | "assistant") {
+            continue;
+        }
+        let seq = match crate::session::projection::parse_source_seq(&id, &session) {
+            Some(seq) => {
+                if seq == 0
+                    || seq >= i64::MAX as u64
+                    || crate::session::projection::row_id(&session, seq) != id
+                {
+                    continue;
+                }
+                let Some(service) = service else { continue };
+                let Ok(records) = service.get_events(key, Some(seq), Some(seq + 1)).await else {
+                    continue;
+                };
+                let [record] = records.as_slice() else {
+                    continue;
+                };
+                if record.seq != seq || !matches_projection(&record.event, &role, &text) {
+                    continue;
+                }
+                Some(seq)
+            }
+            // A foreign or malformed projector id cannot become a legacy row.
+            None if id.starts_with("agent:") => continue,
+            None => None,
+        };
+        let line = if bracketed {
+            format!("[{role}] {text}")
+        } else {
+            format!("{role}: {text}")
+        };
+        raw.push_session_line(&line, seq);
+    }
+    raw
+}
+
+fn matches_projection(event: &SessionEvent, role: &str, text: &str) -> bool {
+    match event {
+        SessionEvent::UserMessage {
+            content,
+            synthetic: false,
+            ..
+        } => role == "user" && content.text == text,
+        SessionEvent::AssistantMessage { content, .. } => {
+            role == "assistant" && content.text == text
+        }
+        _ => false,
+    }
+}
 
 /// A reset also leaves a revision. Its earlier project turns stay private.
 pub(crate) fn switched(
@@ -81,15 +170,26 @@ pub(crate) async fn window(
 pub(crate) struct Segment {
     pub partition: String,
     pub pairs: Vec<(String, String)>,
+    seqs: Vec<EventSeq>,
 }
 
 impl Segment {
-    pub(crate) fn tail(&self, limit: usize) -> String {
-        self.pairs[self.pairs.len().saturating_sub(limit)..]
+    pub(crate) fn session_end_tail(&self, session: &str, limit: usize) -> RawMemory {
+        let mut raw = session_end(session, &self.partition);
+        for ((role, text), seq) in self
+            .pairs
             .iter()
-            .map(|(role, text)| format!("{role}: {text}"))
-            .collect::<Vec<_>>()
-            .join("\n")
+            .zip(&self.seqs)
+            .skip(self.pairs.len().saturating_sub(limit))
+        {
+            raw.push_session_line(&format!("{role}: {text}"), Some(*seq));
+        }
+        raw
+    }
+
+    #[cfg(test)]
+    fn tail(&self, limit: usize) -> String {
+        self.session_end_tail("agent:main:main", limit).content
     }
 }
 
@@ -160,7 +260,7 @@ fn segment_records(
             } => {
                 if let Entry::Vacant(slot) = seeds.entry(turn_id) {
                     active = None;
-                    slot.insert(Some(content.text));
+                    slot.insert(Some((seq, content.text)));
                 }
             }
             SessionEvent::ResumeAttempted { target, attempt } => {
@@ -231,6 +331,7 @@ fn segment_records(
                     groups.push(Segment {
                         partition,
                         pairs: Vec::new(),
+                        seqs: Vec::new(),
                     });
                 }
                 active = Some(HumanRun {
@@ -243,9 +344,10 @@ fn segment_records(
                         Phase::Continued
                     },
                 });
-                if let Some(seed) = seed {
+                if let Some((seed_seq, seed)) = seed {
                     let group = groups.last_mut().expect("new or matching segment");
                     group.pairs.push(("user".into(), seed));
+                    group.seqs.push(seed_seq);
                 }
                 boundary = false;
             }
@@ -265,6 +367,7 @@ fn segment_records(
                 {
                     let group = groups.last_mut().expect("verified run has a segment");
                     group.pairs.push(("assistant".into(), content.text));
+                    group.seqs.push(seq);
                 }
             }
             SessionEvent::RunFinished {
@@ -357,6 +460,41 @@ pub(crate) mod tests {
                 ..Default::default()
             }),
         }
+    }
+
+    #[tokio::test]
+    async fn view_memory_sources_verify_epoch_role_content_and_preserve_legacy() {
+        use crate::session::service::SessionService;
+        let service = crate::session::in_process::new_test_session_service();
+        let key = SessionKey::parse("agent:main:main:s2").unwrap();
+        let seq = service.emit_event(&key, reply("答复\n🙂")).await.unwrap();
+        let id = crate::session::projection::row_id(&key.to_key_string(), seq);
+        let rows = vec![
+            ("legacy".to_owned(), "user".to_owned(), "old".to_owned()),
+            (
+                format!("agent:main:main:s1:{seq}"),
+                "assistant".into(),
+                "答复\n🙂".into(),
+            ),
+            (id.clone(), "user".into(), "答复\n🙂".into()),
+            (id.clone(), "assistant".into(), "changed".into()),
+            (id, "assistant".into(), "答复\n🙂".into()),
+            ("tool-id".into(), "tool".into(), "private".into()),
+            ("system-id".into(), "system".into(), "fold".into()),
+        ];
+        let raw = verified_tail(&key, rows.clone(), true, false, Some(service.as_ref())).await;
+        assert_eq!(raw.content, "[user] old\n[assistant] 答复\n🙂");
+        assert_eq!(raw.source_keys.len(), 1);
+        assert_eq!(raw.source_keys[0].seq, seq);
+        assert_eq!(raw.source_keys[0].session, key.to_key_string());
+        assert!(raw.valid_source_spans());
+        let (start, end) = raw.source_spans[0];
+        assert_eq!(&raw.content[start..end], "[assistant] 答复\n🙂");
+        let switched = verified_tail(&key, rows.clone(), false, true, Some(service.as_ref())).await;
+        assert!(switched.content.is_empty());
+        assert!(switched.source_keys.is_empty());
+        let unavailable = verified_tail(&key, rows, false, false, None).await;
+        assert_eq!(unavailable.content, "user: old");
     }
 
     fn reply(text: &str) -> SessionEvent {
@@ -463,6 +601,14 @@ pub(crate) mod tests {
         );
         assert_eq!(groups[1].partition, b);
         assert_eq!(groups[1].tail(64), "assistant: answer in B");
+        let first = groups[0].session_end_tail("agent:main:main:s2", 1);
+        let second = groups[1].session_end_tail("agent:main:main:s2", 64);
+        assert_eq!(first.content, "assistant: answer in A");
+        assert_eq!(first.source_keys.len(), 1);
+        assert_eq!(second.source_keys.len(), 1);
+        assert!(first.source_keys[0].seq < second.source_keys[0].seq);
+        assert_eq!(second.agent_id, b);
+        assert!(second.valid_source_spans());
     }
 
     #[test]

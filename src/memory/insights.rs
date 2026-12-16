@@ -506,6 +506,7 @@ mod tests {
             path: None,
             attachment_text: None,
             source_keys: Vec::new(),
+            source_spans: Vec::new(),
             is_processed: false,
             created_at,
         }
@@ -575,6 +576,7 @@ mod tests {
             path: None,
             attachment_text: None,
             source_keys: Vec::new(),
+            source_spans: Vec::new(),
             is_processed: false,
             created_at: 100,
         });

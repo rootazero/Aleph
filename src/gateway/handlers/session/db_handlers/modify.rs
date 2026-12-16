@@ -254,12 +254,7 @@ async fn handle_delete_db_inner(
             // Capture session tail BEFORE deletion so SessionEnd raw fires.
             if let Some(ref w) = writer {
                 if let Ok(history) = manager.get_history(&session_key, Some(64)).await {
-                    let tail = history
-                        .iter()
-                        .map(|m| format!("[{}] {}", m.role, m.content))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    if !tail.is_empty() {
+                    if !history.is_empty() {
                         // Review fix: fetch the row's P1 scope columns
                         // BEFORE the delete below removes it — same reason
                         // as `SessionManager::close_session`: the session-end
@@ -286,17 +281,17 @@ async fn handle_delete_db_inner(
                         // ever looks up.
                         //
                         // Deleted sessions retain their raw tail but never create a resume snapshot.
+                        let raw = crate::memory::project_scope::history::session_end_projection(
+                            &session_key,
+                            history.into_iter().map(|m| (m.id, m.role, m.content)),
+                            true,
+                            switched,
+                        )
+                        .await;
                         crate::gateway::session_manager::ops::capture_session_end(
                             runtime.clone(),
                             Arc::clone(w),
-                            crate::memory::store::raw_memory::RawMemory::new(
-                                tail,
-                                crate::memory::store::raw_memory::RawMemorySource::SessionEnd {
-                                    reason: crate::memory::store::raw_memory::SessionEndReason::Disconnect,
-                                },
-                            )
-                            .with_agent(session_key.agent_id())
-                            .with_session(session_key.to_key_string()),
+                            raw,
                             crate::scope::ScopeAttribution::from_persisted(
                                 owner_user_id.as_deref(),
                                 scope_id.as_deref(),

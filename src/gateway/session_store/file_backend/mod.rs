@@ -1337,14 +1337,19 @@ impl SessionStore for FileSessionStore {
             // backend previously skipped this, leaving session-end
             // summarizer / reflector / profile synthesis dormant.
             if let Some(writer) = self.raw_memory_writer.clone() {
-                let tail = self
+                let switched =
+                    crate::memory::project_scope::history::switched(meta.identity_meta.as_ref());
+                let rows = self
                     .read_transcript(&key_str, Some(64))
                     .await
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|m| format!("{}: {}", m.role, m.content))
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                    .unwrap_or_default();
+                let raw = crate::memory::project_scope::history::session_end_projection(
+                    key,
+                    rows.into_iter().map(|m| (m.id, m.role, m.content)),
+                    false,
+                    switched,
+                )
+                .await;
                 // Review fix: `meta` is already loaded above — reuse its P1
                 // scope columns directly (no extra query) so the session-end
                 // reflector can write OPEN_LOOPS.md under the same composed
@@ -1354,20 +1359,13 @@ impl SessionStore for FileSessionStore {
                         .as_ref()
                         .and_then(std::sync::Weak::upgrade),
                     writer,
-                    crate::memory::store::raw_memory::RawMemory::new(
-                        tail,
-                        crate::memory::store::raw_memory::RawMemorySource::SessionEnd {
-                            reason: crate::memory::store::raw_memory::SessionEndReason::Disconnect,
-                        },
-                    )
-                    .with_agent(key.agent_id())
-                    .with_session(key_str.clone()),
+                    raw,
                     crate::scope::ScopeAttribution::from_persisted(
                         meta.owner_user_id.as_deref(),
                         meta.scope_id.as_deref(),
                     ),
                     true,
-                    crate::memory::project_scope::history::switched(meta.identity_meta.as_ref()),
+                    switched,
                 )
                 .await;
             }

@@ -81,10 +81,7 @@ pub(crate) async fn capture_session_end(
             .into_iter()
             .peekable();
         while let Some(segment) = segments.next() {
-            let tail = segment.tail(64);
-            let part = RawMemory::new(tail, raw.source.clone())
-                .with_agent(segment.partition)
-                .with_session(key.to_key_string());
+            let part = segment.session_end_tail(&key.to_key_string(), 64);
             capture_partition(
                 runtime.clone(),
                 writer.clone(),
