@@ -65,8 +65,8 @@ impl Binding {
         route: Option<&(String, String)>,
     ) -> Option<Granted> {
         let session = sessions.get_metadata(&self.key).await.ok()??;
-        if route.is_some_and(|(channel, conversation)| {
-            !super::launch::verified_route(&session, channel, conversation)
+        if route.is_some_and(|expected| {
+            super::launch::notification_origin(&session).as_ref() != Some(expected)
         }) {
             return None;
         }

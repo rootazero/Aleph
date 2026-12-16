@@ -499,6 +499,12 @@ pub(crate) async fn origin_route_from_store(
     key: &SessionKey,
 ) -> Option<(String, String)> {
     let meta = session_store.get_metadata(key).await.ok().flatten()?;
+    bound_origin(&meta)
+}
+
+pub(crate) fn bound_origin(
+    meta: &crate::gateway::session_store::types::SessionMetadata,
+) -> Option<(String, String)> {
     let channel = meta.origin_channel()?;
     if channel == "gui:chat" {
         return None;
