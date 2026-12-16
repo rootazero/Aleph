@@ -257,10 +257,10 @@ mod tests {
         // Collect events until we see the terminal event (done or failed).
         // Every event must carry the `stderr` key (null is fine for non-failed).
         let mut saw_terminal = false;
+        // A Windows cargo probe can take longer than one 250 ms polling interval.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
         for _ in 0..20 {
-            if let Ok(Ok(json_str)) =
-                tokio::time::timeout(std::time::Duration::from_millis(250), rx.recv()).await
-            {
+            if let Ok(Ok(json_str)) = tokio::time::timeout_at(deadline, rx.recv()).await {
                 let evt_json: serde_json::Value =
                     serde_json::from_str(&json_str).expect("event must be valid JSON");
                 // Progress events are published as a `TopicEvent` envelope; the

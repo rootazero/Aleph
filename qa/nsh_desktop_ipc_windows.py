@@ -16,7 +16,7 @@ import tempfile
 import time
 import uuid
 
-from nsh_desktop_ipc_smoke import check_pipe_child, sha256
+from nsh_desktop_ipc_smoke import check_pipe_child, check_pipe_pid, check_windows_image, sha256
 from memory_lifecycle.windows_console import (
     deliver_control_event,
     prepare_console_parent,
@@ -50,6 +50,34 @@ def require_missing_pipe(pipe):
     ready = kernel.WaitNamedPipeW(pipe, 1)
     require(not ready and ctypes.get_last_error() == FILE_NOT_FOUND,
             'expected an absent pipe, not an occupied or access-denied pipe')
+
+
+def tcp_listener_count(pid):
+    """Read Windows owner PID listener tables for both address families."""
+    dword = wintypes.DWORD
+    get_table = ctypes.WinDLL('iphlpapi').GetExtendedTcpTable
+    get_table.argtypes = [ctypes.c_void_p, ctypes.POINTER(dword), wintypes.BOOL,
+                          wintypes.ULONG, ctypes.c_int, wintypes.ULONG]
+    get_table.restype = dword
+    owner_pid_listener = 3  # TCP_TABLE_OWNER_PID_LISTENER
+    total = 0
+    # MIB_TCPROW_OWNER_PID and MIB_TCP6ROW_OWNER_PID end in dwOwningPid.
+    for family, width in ((socket.AF_INET, 6), (socket.AF_INET6, 14)):
+        size = dword(4096)
+        for _ in range(4):
+            table = (dword * ((size.value + 3) // 4))()
+            status = get_table(table, ctypes.byref(size), False, family, owner_pid_listener, 0)
+            if status == 122:  # ERROR_INSUFFICIENT_BUFFER
+                continue
+            if status:
+                raise ctypes.WinError(status)
+            if 1 + width * table[0] > len(table):
+                raise RuntimeError('truncated_tcp_listener_table')
+            total += sum(table[row * width] == pid for row in range(1, table[0] + 1))
+            break
+        else:
+            raise RuntimeError('unstable_tcp_listener_table')
+    return total
 
 
 def refuse_baseline(server, host, root, pipe, env):
@@ -241,7 +269,7 @@ def observe_status_child(argv, root, env, expected):
 
 
 @contextmanager
-def pipe_connection(pipe, timeout=5, *, child=None, expected=None):
+def pipe_connection(pipe, timeout=5, *, child=None, expected=None, connect_timeout=None):
     if expected is not None and child is None:
         raise ValueError('expected a pipe server process for identity checks')
     if not pipe.startswith('\\\\.\\pipe\\'):
@@ -251,19 +279,25 @@ def pipe_connection(pipe, timeout=5, *, child=None, expected=None):
     peek.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,
                      ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
     peek.restype = wintypes.BOOL
+    # Hash the retained process before opening a pipe with a five-second hello budget.
+    if expected is not None:
+        require(child.poll() is None, 'IPC child has exited')
+        check_windows_image(kernel, child, expected)
     open_pipe = pipe_opener(kernel)
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + (timeout if connect_timeout is None else connect_timeout)
     while True:
         try:
             handle = open_pipe(pipe)
             break
         except OSError as error:
+            if child is not None and child.poll() is not None:
+                raise RuntimeError('desktop_startup_failed') from error
             if error.winerror not in (FILE_NOT_FOUND, PIPE_BUSY) or time.monotonic() >= deadline:
                 raise
             time.sleep(.01)
     with os.fdopen(msvcrt.open_osfhandle(handle, os.O_BINARY), 'r+b', buffering=0) as stream:
         if expected is not None:
-            check_pipe_child(kernel, handle, child, expected, server=True)
+            check_pipe_pid(kernel, handle, child, server=True)
 
         def read_exact(size):
             deadline = time.monotonic() + timeout

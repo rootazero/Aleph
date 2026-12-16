@@ -17,6 +17,8 @@ use tokio_util::sync::CancellationToken;
 
 #[cfg(any(target_os = "linux", target_os = "macos", all(windows, test)))]
 mod git;
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+mod terminal;
 
 use crate::sandbox::{
     driver::OsSandboxDriverTrait,
@@ -45,6 +47,11 @@ where
     let observations = (std::env::var(OBSERVATIONS_ENV).as_deref()
         == Ok(ObservationVersion::V1_ENV_VALUE))
     .then_some(ObservationVersion::V1);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let offer_terminal =
+        cfg!(debug_assertions) && observations.is_some() && terminal::open().is_ok();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let offer_terminal = false;
     startup("writing Hello");
     write_frame(
         &mut writer,
@@ -53,6 +60,10 @@ where
             protocol: PROTOCOL_VERSION,
             generation,
             modes: modes.to_vec(),
+            terminal_adapters: offer_terminal
+                .then_some(aleph_sandbox_provider_ipc::capabilities::TerminalAdapter::GitObjectType)
+                .into_iter()
+                .collect(),
             observations,
         },
     )
@@ -140,6 +151,8 @@ where
             _ => break Ok(false),
         };
         let guarded = matches!(&request, SandboxRequest::ExecuteOnReady { .. });
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let terminal_launch = matches!(&request, SandboxRequest::ExecuteTerminal { .. });
         match request {
             SandboxRequest::Stop { generation: target } if target == generation => break Ok(true),
             SandboxRequest::Execute { id, plan } | SandboxRequest::ExecuteOnReady { id, plan }
@@ -215,6 +228,7 @@ where
                     Job {
                         control: control.clone(),
                         input: Some(input),
+                        terminal: None,
                         output: output.clone(),
                     },
                 );
@@ -227,7 +241,20 @@ where
                 });
             }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            SandboxRequest::ExecuteGitObjectType {
+            SandboxRequest::ExecuteTerminal {
+                id,
+                root,
+                identity,
+                launch:
+                    aleph_sandbox_provider_ipc::TerminalLaunch::GitObjectType {
+                        repository,
+                        object_id_hex_len,
+                    },
+                timeout,
+                expires_at,
+                max_output_bytes,
+            }
+            | SandboxRequest::ExecuteGitObjectType {
                 id,
                 root,
                 identity,
@@ -237,6 +264,13 @@ where
                 expires_at,
                 max_output_bytes,
             } if sequence.admit(id) => {
+                if terminal_launch
+                    && (!offer_terminal
+                        || driver.mode_preflight(ExecutionMode::GitObjectType)
+                            != aleph_sandbox_provider_ipc::PreflightOutcome::PreconditionsChecked)
+                {
+                    break Err(invalid("terminal was not negotiated"));
+                }
                 if jobs.len() >= aleph_sandbox_provider_ipc::MAX_IN_FLIGHT_JOBS {
                     break Err(invalid(
                         "sandbox peer exceeded the per-generation job budget",
@@ -251,10 +285,18 @@ where
                 let workspace =
                     aleph_sandbox_provider_ipc::git_workspace::WorkspaceIdentity::open(&root)
                         .map(|(_, file)| file);
-                let stdin = descriptors.receive(
-                    aleph_sandbox_provider_ipc::workspace_fd::RecordKind::GitReader,
-                    id,
-                );
+                let (terminal, stdin) = if terminal_launch {
+                    let (tx, rx) = mpsc::channel(1);
+                    (Some(tx), git::Input::Terminal(rx))
+                } else {
+                    (
+                        None,
+                        git::Input::Pipe(descriptors.receive(
+                            aleph_sandbox_provider_ipc::workspace_fd::RecordKind::GitReader,
+                            id,
+                        )),
+                    )
+                };
                 let remaining = expires_at
                     .duration_since(std::time::SystemTime::now())
                     .unwrap_or_default()
@@ -277,6 +319,7 @@ where
                     Job {
                         control: control.clone(),
                         input: None,
+                        terminal,
                         output: output.clone(),
                     },
                 );
@@ -297,6 +340,21 @@ where
                         git::execute(driver.as_ref(), &config, run, &output, &control).await;
                     (id, terminal)
                 });
+            }
+            SandboxRequest::ExecuteTerminal { .. } => {
+                break Err(invalid("unsupported terminal adapter"))
+            }
+            action @ (SandboxRequest::TerminalWrite { id, .. }
+            | SandboxRequest::TerminalInterrupt { id, .. })
+                if sequence.owns(id) =>
+            {
+                if let Some(job) = jobs.get(&id) {
+                    if let Some(tx) = &job.terminal {
+                        if tx.try_send(action).is_err() {
+                            job.control.request_cancel();
+                        }
+                    }
+                }
             }
             SandboxRequest::Cancel { id } if sequence.owns(id) => {
                 if let Some(job) = jobs.get(&id) {
@@ -373,6 +431,7 @@ fn cleanup_confirmed<'a>(jobs: impl IntoIterator<Item = &'a ShellLifecycle>) -> 
 struct Job {
     control: Arc<ShellLifecycle>,
     input: Option<mpsc::Sender<Option<StreamChunk>>>,
+    terminal: Option<mpsc::Sender<SandboxRequest>>,
     output: Output,
 }
 
