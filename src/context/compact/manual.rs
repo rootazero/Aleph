@@ -394,6 +394,45 @@ pub(crate) async fn compact_ranges_for_dispatch(
     dispatch: Option<(crate::session::replay::ReplayDispatch, uuid::Uuid)>,
 ) -> anyhow::Result<ManualCompactOutcome> {
     crate::session::raw_view::authorize(caller, session_id)?;
+    let mut progress = super::progress::Progress::new(caller.session_id());
+    let result = compact_admitted(
+        caller,
+        service,
+        summarizer,
+        fabric,
+        session_id,
+        opts,
+        ranges,
+        expected,
+        cancel,
+        trigger,
+        dispatch,
+        &mut progress,
+    )
+    .await;
+    match &result {
+        Ok(outcome) if !outcome.compacted => progress.skipped(outcome.skipped_reason.as_deref()),
+        Err(_) => progress.failed(cancel.is_cancelled()),
+        _ => {}
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn compact_admitted(
+    caller: &AuthenticatedCaller,
+    service: &dyn SessionService,
+    summarizer: Option<&ContextCompactor>,
+    fabric: Option<&crate::context::fabric::ContextFabric>,
+    session_id: &SessionId,
+    opts: &ManualCompactOptions,
+    ranges: Option<&[(u64, u64)]>,
+    expected: Option<&str>,
+    cancel: &tokio_util::sync::CancellationToken,
+    trigger: FoldTrigger,
+    dispatch: Option<(crate::session::replay::ReplayDispatch, uuid::Uuid)>,
+    progress: &mut super::progress::Progress,
+) -> anyhow::Result<ManualCompactOutcome> {
     anyhow::ensure!(!cancel.is_cancelled(), "compaction cancelled");
     let Some(_bracket) = CompactionBracket::try_acquire(session_id) else {
         // Every other skip reports the live log it left alone. This is the one
@@ -413,6 +452,9 @@ pub(crate) async fn compact_ranges_for_dispatch(
         return Ok(skip("context fabric unavailable"));
     };
     let policy = fabric.policy_for(caller).await?;
+    let request_id = progress.start(dispatch.as_ref().map(|(dispatch, _)| {
+        super::commit::tool_request_id(caller.session_id(), policy.session_epoch, dispatch)
+    }));
     if policy.mode == ContextMode::Off {
         return Ok(skip("context mode is off"));
     }
@@ -489,6 +531,7 @@ pub(crate) async fn compact_ranges_for_dispatch(
         };
         (vec![(span, vec![])], cut)
     };
+    progress.running();
     let mut replacements = Vec::new();
     let mut bodies = Vec::new();
     let mut count = 0;
@@ -643,12 +686,6 @@ pub(crate) async fn compact_ranges_for_dispatch(
         replacements.push(fold);
         bodies.push(body);
     }
-    let request_id = dispatch.as_ref().map_or_else(
-        || uuid::Uuid::new_v4().to_string(),
-        |(dispatch, _)| {
-            super::commit::tool_request_id(caller.session_id(), policy.session_epoch, dispatch)
-        },
-    );
     let mut proposal = FoldProposal::new(
         fabric,
         caller,
@@ -682,6 +719,7 @@ pub(crate) async fn compact_ranges_for_dispatch(
         Err(SessionError::FoldChanged) => return Ok(skip(CHANGED)),
         Err(error) => return Err(error.into()),
     };
+    progress.committed(&receipt, total_before as u64);
     fabric
         .notify_lifecycle(
             crate::context::fabric::ContextLifecycleEvent::FoldRecorded,
@@ -2170,6 +2208,52 @@ mod tests {
         assert!(!compact((9, 11)).await.compacted);
         assert_eq!(store.context_policy(&caller).await.unwrap(), off);
     }
+    #[tokio::test]
+    async fn view_progress_reconnect() {
+        use crate::context::compact::progress;
+        use aleph_protocol::events::ContextProgressPhase as Phase;
+        let (service, store, sid) = seeded_session(40).await;
+        let fabric = test_fabric(&store);
+        assert!(progress::recover(&fabric, &sid).await.is_none());
+        let secret = "private migration summary";
+        let compactor = ready_compactor(secret.into());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let outcome = progress::scope(
+            sid.to_key_string(),
+            "run".to_owned(),
+            move |p| tx.send(p).unwrap(),
+            compact_session_with_fabric(
+                &service,
+                Some(&compactor),
+                Some(&fabric),
+                &sid,
+                &tail_budget_opts(),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(outcome.compacted);
+        assert_eq!(rx.try_recv().unwrap().phase, Phase::Queued);
+        assert_eq!(rx.try_recv().unwrap().phase, Phase::Running);
+        let live = rx.try_recv().unwrap();
+        assert_eq!(live.phase, Phase::Committed);
+        assert!(rx.try_recv().is_err());
+        let restored = progress::recover(&test_fabric(&store), &sid).await.unwrap();
+        assert_eq!(restored.version, live.version);
+        assert_eq!(restored.request_id, live.request_id);
+        assert_eq!(restored.saved_tokens, Some(outcome.tokens_saved() as u64));
+        assert_eq!(restored.run_id, None);
+        assert!(!restored.continued);
+        let wire = serde_json::to_string(&(live, restored)).unwrap();
+        assert!(!wire.contains(secret));
+        let caller = AuthenticatedCaller::from_host_boundary(sid.to_key_string()).unwrap();
+        store
+            .set_context_mode(&caller, ContextMode::Off)
+            .await
+            .unwrap();
+        assert!(progress::recover(&fabric, &sid).await.is_none());
+    }
+
     #[tokio::test]
     async fn manual_compact_is_one_store_transaction() {
         let (service, store, sid) = seeded_session(40).await;

@@ -59,6 +59,7 @@ mod plan_carry;
 mod preserve;
 pub(crate) use preserve::is_summary_text;
 pub mod commit;
+pub(crate) mod progress;
 pub(crate) mod request;
 pub mod rescue;
 pub mod session_split;

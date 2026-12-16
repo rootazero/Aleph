@@ -782,7 +782,19 @@ impl HarnessRunner for AgentHarnessRunner {
         crate::tools::directory_transition::record_start(start)
             .map_err(|_| FlowError::Internal("could not record directory continuation".into()))?;
 
-        let run_result = harness.run(&session_id, &mut cb, &cancel).await;
+        let progress_events = events.clone();
+        let run_result = crate::context::compact::progress::scope(
+            session_id.to_key_string(),
+            run_marker_id.clone(),
+            move |progress| {
+                let _ =
+                    progress_events.send(crate::orchestrator::dispatch::FlowStreamEvent::Trace(
+                        aleph_protocol::AgentTraceEvent::ContextProgress { progress },
+                    ));
+            },
+            harness.run(&session_id, &mut cb, &cancel),
+        )
+        .await;
         // Flush the trace sink regardless of success or error (no-op when None).
         if let Some(sink) = trace_sink.as_ref() {
             sink.flush();

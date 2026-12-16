@@ -14,6 +14,25 @@ use tokio_util::sync::CancellationToken;
 
 const COMPACT: &str = "session_compact";
 
+async fn with_fold_progress<F: std::future::Future>(
+    id: &SessionId,
+    execution: F,
+) -> (F::Output, Vec<aleph_protocol::events::ContextProgress>) {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let output = crate::context::compact::progress::scope(
+        id.to_key_string(),
+        "run".to_owned(),
+        move |progress| tx.send(progress).unwrap(),
+        execution,
+    )
+    .await;
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        events.push(event);
+    }
+    (output, events)
+}
+
 #[test]
 fn view_continue_same_run_control_groups() {
     assert!(control_groups(&[]).is_empty());
@@ -677,19 +696,28 @@ async fn check_projection(retry: RetryProbe) {
             Default::default(),
         )));
         let harness = AgentHarness::new(deps);
-        harness
-            .run_turn_internal(
+        let (result, progress) = with_fold_progress(
+            &id,
+            harness.run_turn_internal(
                 &id,
                 &mut ReceiptCallback(None),
                 0,
                 0,
                 &mut Default::default(),
                 &CancellationToken::new(),
-            )
-            .await
-            .unwrap();
+            ),
+        )
+        .await;
+        result.unwrap();
         assert!(!harness.has_unanswered_user_message(&id).await);
         let automatic = mode == ContextMode::BuiltinAllowed && retry != RetryProbe::Empty;
+        assert_eq!(
+            progress
+                .iter()
+                .filter(|p| p.phase == aleph_protocol::events::ContextProgressPhase::Committed)
+                .count(),
+            usize::from(automatic)
+        );
         let live = session.get_events(&id, None, None).await.unwrap();
         assert_eq!(
             live.iter()
@@ -1516,10 +1544,21 @@ async fn view_continue_same_run_real_control_and_boundary_grace() {
         deps.parallel_tool_concurrency = Some(4);
         deps.max_iterations = grace.then_some(1);
         let harness = AgentHarness::new(deps);
-        harness
-            .run(&id, &mut ReceiptCallback(None), &CancellationToken::new())
-            .await
-            .unwrap();
+        let (result, progress) = with_fold_progress(
+            &id,
+            harness.run(&id, &mut ReceiptCallback(None), &CancellationToken::new()),
+        )
+        .await;
+        result.unwrap();
+        use aleph_protocol::events::ContextProgressPhase as Phase;
+        assert_eq!(
+            progress.iter().map(|p| p.phase).collect::<Vec<_>>(),
+            [Phase::Queued, Phase::Running, Phase::Committed]
+        );
+        assert!(progress
+            .iter()
+            .all(|p| p.request_id == progress[0].request_id && !p.continued));
+        assert!(progress[2].version.is_some());
         assert_eq!(harness.final_session_id(), Some(id.clone()));
         assert_eq!(summary.payloads.lock().unwrap().len(), 1);
         let events = session.get_events(&id, None, None).await.unwrap();

@@ -510,7 +510,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         let _ = emitter
             .emit(StreamEvent::Reasoning {
                 run_id: run_id.to_string(),
-                seq: 0,
+                seq: emitter.next_seq(),
                 content: format!("Executing /{tool_id} ..."),
                 is_complete: true,
             })
@@ -548,6 +548,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 owner_cancel.child_token(),
             )
         });
+        let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel();
+        let progress_run = run_id.to_owned();
+        let progress_emitter = emitter.clone();
         let execution = async move {
             let owner = crate::tools::fs_scope::with_fs_scope(Some(fs_scope), async move {
                 execution_journal
@@ -577,8 +580,15 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                             .build(),
                         )
                     });
-                    crate::context::fabric::tool_admission::with_tool_admission(
-                        fabric, key, cancel, owner,
+                    crate::context::compact::progress::scope(
+                        key.clone(),
+                        progress_run,
+                        move |progress| {
+                            let _ = progress_tx.send(progress);
+                        },
+                        crate::context::fabric::tool_admission::with_tool_admission(
+                            fabric, key, cancel, owner,
+                        ),
                     )
                     .await
                 } else {
@@ -586,7 +596,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 }
             };
             let owner = crate::tools::turn_context::TURN_SESSION_MODE.scope(mode, owner);
-            let task = if let Some(request) = scoped_request {
+            let mut task = if let Some(request) = scoped_request {
                 // These controls read the caller scope and delivery route on the owner task.
                 tokio::spawn(crate::memory::runtime::carry(Box::pin(async move {
                     let root = request.workspace_path().map(std::path::Path::to_path_buf);
@@ -610,7 +620,27 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             } else {
                 tokio::spawn(crate::memory::runtime::carry(Box::pin(owner)))
             };
-            task.await.map_err(|_| {
+            // Keep the journal owner independent of delivery. Drain its notifications
+            // before the final response, using the same run sequence as the loop.
+            let send_progress = |progress| {
+                progress_emitter.emit(StreamEvent::AgentTrace {
+                    run_id: run_id.to_owned(),
+                    seq: progress_emitter.next_seq(),
+                    event: aleph_protocol::AgentTraceEvent::ContextProgress { progress },
+                })
+            };
+            loop {
+                tokio::select! {
+                    Some(progress) = progress_rx.recv() => { let _ = send_progress(progress).await; }
+                    result = &mut task => {
+                        while let Ok(progress) = progress_rx.try_recv() {
+                            let _ = send_progress(progress).await;
+                        }
+                        break result;
+                    }
+                }
+            }
+            .map_err(|_| {
                 ExecutionError::Failed(
                     "tool execution owner ended before reporting its result".into(),
                 )
@@ -741,7 +771,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 let _ = emitter
                     .emit(StreamEvent::ResponseChunk {
                         run_id: run_id.to_string(),
-                        seq: 1,
+                        seq: emitter.next_seq(),
                         delta: response.clone(),
                         full_text: String::new(),
                         chunk_index: 0,

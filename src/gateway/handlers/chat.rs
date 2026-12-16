@@ -88,6 +88,9 @@ pub(crate) struct AbortParams {
 pub(crate) struct HistoryParams {
     /// Session key to get history for
     pub session_key: String,
+    /// Opt in on reconnect, not on every scrollback or plan read.
+    #[serde(default)]
+    pub context_progress: bool,
     /// Maximum number of messages to return
     #[serde(default)]
     pub limit: Option<usize>,
@@ -1307,6 +1310,19 @@ pub async fn handle_history(
                     "plan_stamp": change.plan_stamp,
                     "session": session_snapshot,
             });
+            if params.context_progress {
+                let progress = if let Some(manager) = crate::extension::try_extension_manager() {
+                    let fabric = crate::context::fabric::ContextFabric::builder(
+                        manager.plugin_registry_handle(),
+                    )
+                    .handler_resolver(manager.context_handler_resolver())
+                    .build();
+                    crate::context::compact::progress::recover(&fabric, &session_key).await
+                } else {
+                    None
+                };
+                result["context_progress"] = json!(progress);
+            }
             if let Some(empty) = without_reply {
                 result["outcome"] = json!(outcome);
                 if empty {
@@ -1888,6 +1904,17 @@ mod tests {
             serde_json::Value::Null
         );
         assert_eq!(tail["messages"][0]["message_id"], "m-last");
+        assert!(tail.get("context_progress").is_none());
+        let requested = history_response(
+            &store,
+            json!({
+                "session_key": canonical, "context_progress": true,
+            }),
+        )
+        .await
+        .result
+        .unwrap();
+        assert!(requested.get("context_progress").is_some());
         let next = tail["scrollback"]["next_before"].as_str().unwrap();
         let older = history_response(&store, json!({
             "session_key": "agent:Scrollback-Wire:main", "limit": 1, "scrollback": {"before": next}
@@ -3420,7 +3447,10 @@ mod tests {
                 .scope(
                     Some("u-bob".to_string()),
                     handle_history(
-                        request("chat.history", json!({ "session_key": alice_key_str })),
+                        request(
+                            "chat.history",
+                            json!({ "session_key": alice_key_str, "context_progress": true }),
+                        ),
                         store.clone(),
                         None,
                     ),
