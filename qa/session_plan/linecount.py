@@ -65,10 +65,13 @@ def existing(rev, paths):
     return set(git('ls-tree', '-r', '--name-only', rev, '--', *paths).decode().splitlines())
 
 
-def recount(rev, paths):
+def recount(rev, paths, allowed_missing=()):
     if Path.cwd() != Path(git('rev-parse', '--show-toplevel').decode().strip()):
         raise ValueError('Run from the repository root')
-    selected = sorted(p for p in existing(rev, paths) if classify(p) == 'production')
+    found = existing(rev, paths)
+    if len(paths) != len(set(paths)) or set(paths) - found != set(allowed_missing):
+        raise ValueError(f'Unexpected missing or duplicate paths at {rev}: {sorted(set(paths) - found)}')
+    selected = sorted(p for p in found if classify(p) == 'production')
     if not selected:
         raise ValueError('No production files selected')
     return {p: Counter(labels(rev, p)) for p in selected}
@@ -106,10 +109,13 @@ def main():
     args = cli.parse_args()
     paths = Path(args.paths).read_text().splitlines()
     base, head = (git('rev-parse', '--verify', rev + '^{commit}').decode().strip() for rev in (args.base, args.head))
-    fixed = {rev: recount(rev, paths) for rev in (base, head)}
+    historical = 'f43154b5c93a1e53175a041e216a4f9f40abd7a1'
+    allowed = Path(__file__).with_name('historical-absent.txt').read_text().splitlines()
+    missing = {rev: sorted(set(paths) & set(allowed)) if rev == historical else [] for rev in (base, head)}
+    fixed = {rev: recount(rev, paths, missing[rev]) for rev in (base, head)}
     totals = {rev: sum(row['production'] for row in files.values()) for rev, files in fixed.items()}
     versions = {name: version(name) for name in ('tree-sitter', 'tree-sitter-rust')}
-    report = dict(versions=versions, fixed=fixed, totals=totals, changes=changes(base, head))
+    report = dict(versions=versions, missing=missing, fixed=fixed, totals=totals, changes=changes(base, head))
     out = Path(args.out)
     out.mkdir(parents=True)
     (out / 'lines.json').write_text(json.dumps(report, indent=2))

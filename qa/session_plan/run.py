@@ -194,7 +194,9 @@ def turn(url, script, actions, marker, frames, key=None, *, meta=None):
             method, p = frame.get('method'), frame.get('params', {})
             if p.get('run_id') != sent['run_id']:
                 continue
-            if frames:
+            if isinstance(frames, list):
+                frames.append(raw)
+            elif frames:
                 print(raw.decode(), file=frames, flush=True)
             if method == 'stream.tool_start' and p.get('tool_name') == 'scratchpad':
                 started[p['tool_id']] = at

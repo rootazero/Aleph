@@ -187,6 +187,13 @@ def activity_checks(folder, row, seen):
         identity = stat.st_dev, stat.st_ino
         if identity in seen or attempt.get('passed') is not True:
             return False
+        raw = checked_log(folder, attempt).read_text().splitlines()
+        try:
+            result = json.loads(raw[-1])
+        except (IndexError, ValueError):
+            return False
+        if not result.get('direct_command', {}).get('result', {}).get('run_id') or result.get('baseline') is not False:
+            return False
         seen.add(identity)
     return True
 
@@ -215,9 +222,53 @@ def panel_checks(client, records):
     return len(samples) == len(phases) * len(inputs) and all(median(v) <= 0 for v in samples.values())
 
 
+def raw_checks(suite, revision, expected, rows):
+    if not expected or len(expected) != len(set(expected)) or len(rows) != len(expected):
+        return False
+    return all(item.get('suite') == suite and item.get('revision') == revision
+               and item.get('case') == key and item.get('exit_code') == 0
+               and item.get('passed') is True and item.get('errors') == 0
+               for key, item in zip(expected, rows, strict=True))
+
+
+def accept_search_identity(row, build, runs):
+    run = row.get('run')
+    if (not run or run in runs or row.get('pid', 0) <= 0
+            or row.get('revision') != build['revision']
+            or row.get('server_sha256') != build['hashes']['aleph-server']):
+        return False
+    runs.add(run)
+    return True
+
+
+def search_checks(cases, rows, build, runs):
+    from search_live import POSITIONS, check_workload, expected_ranks, validate_hit, search_cases
+    if cases != search_cases() or len(cases) != len(rows):
+        return False
+    for case, row in zip(cases, rows, strict=True):
+        marker = case['marker']
+        source = 'scratchpad:' + marker[-8:]
+        if (not accept_search_identity(row, build, runs) or row['position'] != case['position']
+                or row['workload'] != case['workload'] or row.get('error')):
+            return False
+        labels = [source]
+        if case['workload'] != 'first':
+            labels.insert(0, 'scratchpad:' + (marker + '_p_0')[-8:])
+        terms = case.get('query', {}).get('queries', [POSITIONS[case['position']][1]])
+        ranks = {term: [list(hit) for hit in expected_ranks(case['workload'], term, labels)]
+                 for term in terms}
+        if row['ranks'] != ranks or row['hits'] != sum(
+                label == source for group in ranks.values() for label, _ in group):
+            return False
+        validate_hit(row, 'agent:main:qa-' + marker, row['run'], source)
+        check_workload(row)
+    return True
+
+
 def evidence_checks(folder, builds):
     # Each independent suite owns its manifest and the corresponding raw log.
-    checks, seen = {}, set()
+    checks, seen, runs = {}, set(), set()
+    intent = read(folder / 'intent.json')
     for suite in REQUIRED:
         record = read(folder / (suite + '.json'))
         panels = []
@@ -227,11 +278,22 @@ def evidence_checks(folder, builds):
             require(row['revision'], builds[side]['revision'], suite)
             path = checked_log(folder, row)
             checks[suite] &= row['attempts'] > 0 and row['passed'] == row['attempts'] and row['errors'] == 0
+            stat = path.stat()
+            identity = stat.st_dev, stat.st_ino
+            if identity in seen:
+                raise ValueError('Reused suite evidence')
+            seen.add(identity)
             if suite == 'activity':
                 checks[suite] &= activity_checks(folder, row, seen)
-            if suite in ('ui_native', 'ui_web'):
+            elif suite in ('ui_native', 'ui_web'):
                 panels.append(lines(path))
                 checks[suite] &= len(panels[-1]) == row['attempts'] * 4
+            else:
+                rows = lines(path)
+                expected = intent['suites'][suite]
+                checks[suite] &= len(rows) == row['attempts']
+                checks[suite] &= (search_checks(expected, rows, builds[side], runs) if suite == 'search'
+                                  else raw_checks(suite, row['revision'], expected, rows))
         if panels:
             checks[suite] &= panel_checks(suite.removeprefix('ui_'), panels)
     return checks

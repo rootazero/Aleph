@@ -7,6 +7,21 @@ import experiment as ex
 from paired import quantile
 
 
+class SearchIdentity(unittest.TestCase):
+    def test_search_log_is_bound_to_the_running_build(self):
+        from audit import accept_search_identity
+        seen = set()
+        b = dict(revision='b', hashes={'aleph-server': 'server-b'})
+        c = dict(revision='c', hashes={'aleph-server': 'server-c'})
+        row = dict(run='a', revision='b', server_sha256='server-b', pid=1)
+        self.assertTrue(accept_search_identity(row, b, seen))
+        self.assertFalse(accept_search_identity(row, c, seen))
+        self.assertFalse(accept_search_identity(row | dict(run='new'), c, seen))
+        copied = row | dict(revision='c', server_sha256='server-c')
+        self.assertFalse(accept_search_identity(copied, c, seen))
+        self.assertTrue(accept_search_identity(copied | dict(run='new'), c, seen))
+
+
 class AllocationBuild(unittest.TestCase):
     def test_allocation_rejects_foreign_tree(self):
         import provenance
@@ -109,6 +124,16 @@ class JointAudit(unittest.TestCase):
                               [{key: positive}] * 2)
         self.assertTrue(decision[key]['regression'])
 
+    def test_rejects_forged_suite_success(self):
+        from audit import raw_checks
+        expected = ['first', 'retry']
+        rows = [dict(case=k, revision='abc', suite='history', exit_code=0, errors=0, passed=True) for k in expected]
+        self.assertTrue(raw_checks('history', 'abc', expected, rows))
+        for bad in [rows[:1], rows[::-1], rows + rows, [rows[0], rows[0]]]:
+            self.assertFalse(raw_checks('history', 'abc', expected, bad))
+        for field, val in [('exit_code', 1), ('errors', 1), ('suite', 'other'), ('passed', False), ('revision', 'old')]:
+            self.assertFalse(raw_checks('history', 'abc', expected, [rows[0], rows[1] | {field: val}]))
+
     def test_activity_needs_independent_logs(self):
         from audit import activity_checks, digest
         with tempfile.TemporaryDirectory() as d:
@@ -116,7 +141,8 @@ class JointAudit(unittest.TestCase):
             record = dict(attempts=5, runs=[])
             for i in range(5):
                 path = root / str(i)
-                path.write_text(f'activity {i}')
+                import json
+                path.write_text(json.dumps(dict(baseline=False, direct_command=dict(result=dict(run_id=str(i))))))
                 record['runs'].append(dict(log=str(i), sha256=digest(path), passed=True))
             self.assertTrue(activity_checks(root, record, set()))
             self.assertFalse(activity_checks(root, dict(attempts=1, runs=record['runs'][:1]), set()))

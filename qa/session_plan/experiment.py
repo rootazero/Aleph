@@ -165,7 +165,15 @@ def sample(root, fixture, manifest, trial, folder, pool):
     if manifest['phases'] == SEARCH:
         workload = manifest['workload'].removeprefix('search_')
         request = dict(workload=workload, position=manifest['recovery'], marker=marker(trial))
-        hit = first_hit(fixture, request)
+        trace = dict(stage='setup', frames=[])
+        try:
+            hit = first_hit(fixture, request | dict(trace=trace))
+        except Exception as error:
+            frames = trace.pop('frames')
+            (folder / 'search-failure.jsonl').write_bytes(b'\n'.join(frames))
+            save(folder / 'search-failure.json', dict(request, **trace, trial=trial,
+                 frames=len(frames), error=repr(error), group_side=folder.name))
+            raise
         for phase in SEARCH:
             yield dict(case=case, phase=phase, trial=trial, elapsed_ns=hit[phase], error=None, hit=hit,
                        workload=manifest['workload'], recovery=request['position'], digest=manifest['digest'])
@@ -503,8 +511,10 @@ def attempt(roots, out, manifest, run=batch):
         out.mkdir(exist_ok=True)
         log = out / 'observations.jsonl'
         rows = [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
+        import traceback
+        row_errors = sum(bool(row.get('error')) for row in rows)
         save(out / 'failure.json', dict(reason=repr(error), recorded=len(rows),
-             errors=sum(bool(row.get('error')) for row in rows),
+             traceback=traceback.format_exc(), row_errors=row_errors, errors=max(1, row_errors),
              expected=len(schedule_groups()) * len(SIDES) * manifest['trials'] * len(manifest['phases'])))
         print(out, repr(error), file=sys.stderr, flush=True)
         return None
