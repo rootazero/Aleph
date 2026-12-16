@@ -242,6 +242,28 @@ impl RawMemory {
         }
     }
 
+    /// Legacy compaction stores both input rows and derived dN summaries.
+    /// Only the former may contribute fresh evidence to note ingestion.
+    pub(crate) fn is_compaction_summary(&self) -> bool {
+        if !matches!(self.source, RawMemorySource::SessionCompressed) {
+            return false;
+        }
+        let Some(path) = self
+            .path
+            .as_deref()
+            .and_then(|p| p.strip_prefix("aleph://session/"))
+        else {
+            return false;
+        };
+        let Some((prefix, _)) = path.rsplit_once('/') else {
+            return false;
+        };
+        prefix
+            .rsplit_once('/')
+            .and_then(|(_, level)| level.strip_prefix('d'))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    }
+
     pub(crate) fn push_session_line(&mut self, line: &str, seq: Option<u64>) {
         if !self.content.is_empty() {
             self.content.push('\n');
@@ -427,6 +449,16 @@ pub trait RawMemoryStore: Send + Sync {
 
     /// Insert a raw memory record.
     async fn insert_raw_memory(&self, raw: &RawMemory) -> Result<(), AlephError>;
+
+    /// Resolve an existing note's raw references inside its own partition.
+    /// Keys carry no permission to recover pruned text or open an archive.
+    async fn source_keys_for_raw_ids(
+        &self,
+        _agent_id: &str,
+        _ids: &[String],
+    ) -> Result<std::collections::HashMap<String, Vec<RawSourceKey>>, AlephError> {
+        Ok(std::collections::HashMap::new())
+    }
 
     /// Commit a filtered batch or return the already claimed source indices
     /// without writing anything. A retry must be filtered from trusted input.

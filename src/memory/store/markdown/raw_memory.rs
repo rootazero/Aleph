@@ -14,7 +14,7 @@ use rusqlite::{
 use crate::error::AlephError;
 use crate::memory::store::raw_memory::{
     is_correction_path, CorrectionStatusCursor, RawDashboardPage, RawMemory, RawMemorySource,
-    RawMemoryStore, SequencedCorrection,
+    RawMemoryStore, RawSourceKey, SequencedCorrection,
 };
 
 use super::utils::compute_sha256;
@@ -418,6 +418,12 @@ impl MarkdownSessionStore {
             if inserted == 0 {
                 return Ok(InsertOutcome::Ignored);
             }
+            if !raw.source_keys.is_empty() {
+                tx.execute(
+                    "INSERT INTO raw_source_evidence(agent_id, raw_id, source_keys) VALUES (?1, ?2, ?3)",
+                    params![raw.agent_id, raw.id, serde_json::to_string(&raw.source_keys).map_err(storage_error)?],
+                ).map_err(storage_error)?;
+            }
             if let RawInsert::Legacy {
                 distilled: Some(distilled),
             } = mode
@@ -632,6 +638,10 @@ impl RawMemoryStore for MarkdownSessionStore {
                 params![id, agent],
             )
             .map_err(storage_error)?;
+            // Explicit user deletion also forgets the readable identity. The
+            // opaque claim remains so replay cannot restore the deleted row.
+            tx.execute("DELETE FROM raw_source_evidence WHERE agent_id = ?1 AND raw_id = ?2",
+                params![agent, id]).map_err(storage_error)?;
             // Atomic move on the same filesystem: before commit, the index
             // still owns this complete body; after commit it is safe to discard.
             std::fs::rename(&path, &backup).map_err(storage_error)?;
@@ -663,6 +673,30 @@ impl RawMemoryStore for MarkdownSessionStore {
         self.insert_markdown_raw(raw, RawInsert::Live { ignore: false })
             .await
             .map(|_| ())
+    }
+
+    async fn source_keys_for_raw_ids(
+        &self,
+        agent_id: &str,
+        ids: &[String],
+    ) -> Result<std::collections::HashMap<String, Vec<RawSourceKey>>, AlephError> {
+        if ids.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let agent = agent_id.to_owned();
+        let ids = serde_json::to_string(ids).map_err(storage_error)?;
+        self.with_raw_db(move |db, _| {
+            let mut stmt = db.prepare_cached(
+                "SELECT raw_id, source_keys FROM raw_source_evidence WHERE agent_id = ?1 AND raw_id IN (SELECT value FROM json_each(?2))"
+            ).map_err(storage_error)?;
+            let mut rows = stmt.query(params![agent, ids]).map_err(storage_error)?;
+            let mut keys = std::collections::HashMap::new();
+            while let Some(row) = rows.next().map_err(storage_error)? {
+                let json: String = row.get(1).map_err(storage_error)?;
+                keys.insert(row.get(0).map_err(storage_error)?, serde_json::from_str(&json).map_err(storage_error)?);
+            }
+            Ok(keys)
+        }).await
     }
 
     async fn try_insert_captured(&self, raw: &RawMemory) -> Result<Vec<usize>, AlephError> {

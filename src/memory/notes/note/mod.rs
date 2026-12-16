@@ -447,7 +447,7 @@ impl KnowledgeNote {
 
 /// Drop inline provenance markers from note text. Three call sites wanted the
 /// same two lines; the third is where a spelling starts to drift.
-fn strip_provenance_marker(s: &str) -> String {
+pub(crate) fn strip_provenance_marker(s: &str) -> String {
     parsing::PROVENANCE_RE.replace_all(s, "").trim().to_string()
 }
 

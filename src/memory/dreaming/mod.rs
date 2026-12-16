@@ -1905,6 +1905,231 @@ mod lifecycle_tests;
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn view_memory_sources_live_ingest_and_dream_keep_the_same_evidence() {
+        use crate::memory::compression::{CompressionConfig, CompressionService};
+        use crate::memory::embedding_provider::tests::MockEmbeddingProvider;
+        use crate::memory::notes::ingest::{DefaultCompoundIngestor, RelatedBudget};
+        use crate::memory::notes::note::KnowledgeNote;
+        use crate::memory::store::markdown::MarkdownSessionStore;
+        use crate::providers::recording_mock::RecordingMockProvider;
+        use crate::session::events::{
+            MessageContent, SessionEvent, ToolOutput, ToolOutputMetadata, ToolResultSource,
+        };
+        use crate::session::service::SessionService;
+        use crate::tools::result_store::ToolResultStore;
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(SqliteMemoryBackend::new(dir.path()).unwrap());
+        let raw = Arc::new(MarkdownSessionStore::new(dir.path()).await.unwrap());
+        let memory_dir = dir.path().join("note");
+        let indexer = Arc::new(NoteIndexer::new(memory_dir.clone(), db.clone()));
+        let embedder = Arc::new(MockEmbeddingProvider::new(1024, "mock"));
+        let journal = crate::session::in_process::new_test_session_service();
+        let key = crate::routing::session_key::SessionKey::main("default").with_epoch(2);
+        let agent = key.agent_id();
+        let session = key.to_key_string();
+        let archive_root = dir.path().join("private-tools");
+        std::fs::create_dir(&archive_root).unwrap();
+        let blobs = ToolResultStore::for_session(
+            &Arc::new(ToolResultStore::with_dir_for_tests(archive_root)),
+            session.clone(),
+        );
+        let private = "private tool source only";
+        let archived = blobs.archive_raw("call", "read", private).unwrap();
+        let turn_id = uuid::Uuid::new_v4();
+        let text = "prefer dark mode";
+        let mut events = SessionEvent::user_turn(
+            turn_id,
+            MessageContent {
+                text: text.into(),
+                blocks: vec![],
+                thinking: None,
+                thinking_signature: None,
+            },
+            None,
+            1,
+        )
+        .to_vec();
+        events.extend([
+            SessionEvent::ToolCallRequested {
+                turn_id,
+                call_id: "call".into(),
+                name: "read".into(),
+                input: serde_json::json!({}),
+                identity: None,
+                at: 2,
+            },
+            SessionEvent::ToolResult {
+                turn_id,
+                call_id: "call".into(),
+                output: ToolOutput {
+                    value: serde_json::json!("excerpt"),
+                    metadata: ToolOutputMetadata {
+                        source: Some(ToolResultSource::Archived(archived.clone())),
+                        ..Default::default()
+                    },
+                },
+                at: 3,
+            },
+            SessionEvent::synthetic_user(turn_id, "progress".into()),
+        ]);
+        let seqs = journal.emit_batch(&key, events, None).await.unwrap();
+        let raw_before =
+            serde_json::to_value(journal.get_events(&key, None, None).await.unwrap()).unwrap();
+        let rows = [
+            (1, "user", text),
+            (3, "tool", "excerpt"),
+            (3, "assistant", "excerpt"),
+            (4, "user", "progress"),
+        ]
+        .map(|(i, role, text)| {
+            (
+                crate::session::projection::row_id(&session, seqs[i]),
+                role.to_owned(),
+                text.to_owned(),
+            )
+        });
+        let input = crate::memory::project_scope::history::tests::project_tail(
+            &key,
+            rows.to_vec(),
+            journal.as_ref(),
+        )
+        .await;
+        assert_eq!(input.content, "user: prefer dark mode");
+        assert_eq!(input.source_keys.len(), 1);
+        let original_key = input.source_keys[0].clone();
+        assert_eq!(original_key.seq, seqs[1]);
+        raw.insert_raw_memory(&input).await.unwrap();
+        let plan = serde_json::json!({"reasoning":"preference", "ops":[{
+            "kind":"create", "note_path":"preference/theme", "title":"theme", "summary":"appearance",
+            "facts":[format!("dark mode <!-- src: {}, origin: raw_source, inferred: false -->",input.id),
+            "guess <!-- src: invented, origin: raw_source, inferred: false -->"],
+            "links":[], "tags":[], "source_ids":[input.id, "invented"]}], "schema_proposals":[]});
+        let planner = Arc::new(RecordingMockProvider::new(plan.to_string()));
+        let service = CompressionService::new(
+            db.clone(),
+            raw.clone(),
+            planner.clone(),
+            embedder.clone(),
+            CompressionConfig::default(),
+        )
+        .with_compound_ingestor(Arc::new(DefaultCompoundIngestor {
+            store: db.clone(),
+            indexer: indexer.clone(),
+            provider: planner,
+            embedder: embedder.clone(),
+            orientation: None,
+            memory_dir: memory_dir.clone(),
+            budget: RelatedBudget::default(),
+            tx_residue_gc_seconds: 3600,
+            embedding_manager: None,
+            gate: None,
+        }));
+        service.compress_to_notes(agent).await.unwrap();
+        let mut replay = input.clone();
+        replay.id = uuid::Uuid::new_v4().to_string();
+        raw.insert_raw_memory(&replay).await.unwrap();
+        service.compress_to_notes(agent).await.unwrap();
+        assert_eq!(raw.count_unprocessed(agent).await.unwrap(), 0);
+        let rows = raw
+            .get_raws_by_ids(agent, std::slice::from_ref(&input.id))
+            .await
+            .unwrap();
+        assert_eq!(rows[0].content, input.content);
+        let note_path = "preference/theme";
+        let ids = db.sources_of(agent, note_path, 10).await.unwrap();
+        assert_eq!(ids, [input.id.clone()]);
+        let md = tokio::fs::read_to_string(memory_dir.join(agent).join("preference/theme.md"))
+            .await
+            .unwrap();
+        let note = KnowledgeNote::from_markdown("theme", &md).unwrap();
+        assert!(note
+            .fact_provenance
+            .iter()
+            .any(|f| f.source_id.as_ref() == Some(&input.id)));
+        assert!(!md.contains("invented"));
+        assert!(!md.contains(&original_key.session));
+        let mut notes = Vec::new();
+        for title in ["theme", "a", "b", "c", "d"] {
+            if title != "theme" {
+                let member = KnowledgeNote {
+                    title: title.into(),
+                    category: "preference".into(),
+                    facts: vec!["other".into()],
+                    ..Default::default()
+                };
+                indexer
+                    .write_note(agent, "preference", &member)
+                    .await
+                    .unwrap();
+            }
+            notes.push(NoteEntry {
+                path: format!("preference/{title}"),
+                category: "preference".into(),
+                tags: vec![],
+                created_at: 1,
+                updated_at: 1,
+                content_hash: String::new(),
+            });
+        }
+        let ctx = DreamContext {
+            notes,
+            note_contents: HashMap::new(),
+            agent_id: agent.into(),
+            database: db.clone(),
+            raw_store: Some(raw.clone()),
+            indexer: NoteIndexer::new(memory_dir.clone(), db.clone()),
+            provider: Arc::new(RecordingMockProvider::new(
+                "pattern <!-- src: invented, origin: raw_source, inferred: false -->".into(),
+            )),
+            embedder,
+            report: DreamReport::default(),
+            pipeline_type: "synthesize".into(),
+            activity_checker: Arc::new(|| false),
+            strategy: DreamStrategy::Synthesize,
+            orientation: None,
+            evolution_budget: EditBudget::default(),
+        };
+        let ctx = stages::NoteSynthesisStage.execute(ctx).await.unwrap();
+        assert_eq!(ctx.report.synthesis_count, 1);
+        let members = db
+            .sources_of(agent, "synthesis/preference Synthesis", 10)
+            .await
+            .unwrap();
+        assert!(members.iter().any(|m| m == note_path));
+        let mut keys = HashMap::new();
+        for member in members {
+            let sources = db.sources_of(agent, &member, 10).await.unwrap();
+            keys.extend(raw.source_keys_for_raw_ids(agent, &sources).await.unwrap());
+        }
+        let evidence_count = keys.len();
+        assert_eq!(evidence_count, 1);
+        let note_source = keys.remove(&input.id).unwrap().remove(0);
+        assert_eq!(note_source, original_key);
+        assert!(raw
+            .source_keys_for_raw_ids("another-project", &ids)
+            .await
+            .unwrap()
+            .is_empty());
+        let dream = tokio::fs::read_to_string(
+            memory_dir
+                .join(agent)
+                .join("synthesis/preference Synthesis.md"),
+        )
+        .await
+        .unwrap();
+        assert!(!dream.contains("invented"));
+        let raw_after_processing =
+            serde_json::to_value(journal.get_events(&key, None, None).await.unwrap()).unwrap();
+        assert_eq!(raw_after_processing, raw_before);
+        assert_eq!(blobs.read_raw(&archived).unwrap(), private);
+        let private_tool_bytes_seen = [serde_json::to_string(&rows).unwrap(), md, dream]
+            .iter()
+            .map(|s| s.matches(private).count() * private.len())
+            .sum::<usize>();
+        assert_eq!(private_tool_bytes_seen, 0);
+    }
+
     #[test]
     fn view_memory_sources_legacy_corrections_keep_wire_format() {
         use crate::memory::store::raw_memory::{RawMemory, RawMemorySource};
