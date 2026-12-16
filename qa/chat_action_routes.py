@@ -36,12 +36,15 @@ def normalized(key):
 
 def panel_bindings(log, specs):
     defaults = set()
+    overrides = set()
     for row in set(records(log, "PANEL_BINDING")):
         raw, factory, source, chord = row.split()
+        action = panel_id(raw)
+        if source == "user":
+            overrides.add((action, normalized(chord)))
         if raw.startswith(("open:", "aleph:chat/rpc:")):
             assert source == "user" and factory == "-", row
             continue
-        action = panel_id(raw)
         assert action in specs, row
         keys = specs[action]["default_keys"]
         if action.startswith("shell.slot.") and factory == "-":
@@ -53,21 +56,12 @@ def panel_bindings(log, specs):
             defaults.add(action)
         else:
             assert source == "user", row
-    return defaults
+    return defaults, overrides
 
 
-def panel_keys(log, specs, tag):
-    observed = set()
-    for action, key in pairs(log, tag):
-        if action.startswith(("shell.slot.", "open:", "aleph:chat/rpc:")):
-            continue
-        action = panel_id(action)
-        assert action in specs, (tag, action, key)
-        key = normalized(key)
-        # Separate the settings recorder's temporary user overrides from defaults.
-        if action.startswith("chat.") and not specs[action]["names"] and action != "chat.expand":
-            assert key in specs[action]["default_keys"], (action, key)
-        observed.add((action, key))
+def panel_keys(log, tag, allowed):
+    observed = {(panel_id(action), normalized(key)) for action, key in pairs(log, tag)}
+    same(f"{tag} 无来源按键", observed - allowed, set())
     return observed
 
 
@@ -101,17 +95,17 @@ def observe(specs, tui_log, generated_log):
     for face, log in [("PANEL", generated_log), ("TUI", tui_log)]:
         assert list(records(log, face + "_REFRESH")) == ['{"provider":"fixture-match"}'], face
     excluded = {f"shell.slot.{n}" for n in range(1, 10)}
-    defaults = {
-        (a["id"], key.replace("mod+", "ctrl+"))
-        for a in specs.values() if a["id"] not in excluded for key in a["default_keys"]
-    }
+    all_defaults = {(a["id"], normalized(key)) for a in specs.values() for key in a["default_keys"]}
+    defaults = {(action, key) for action, key in all_defaults if action not in excluded}
     expected = defaults | {("shell.scheme", "alt+g"), ("shell.reconnect", "alt+r")}
     same("Panel 处理器", set(records(generated_log, 'PANEL_HANDLER')),
          {specs[action]['names'][0] for action, _ in local} - {'config', 'theme', 'cwd', 'tier', 'mode'})
-    same("Panel 默认绑定", panel_bindings(generated_log, specs),
+    bound, overrides = panel_bindings(generated_log, specs)
+    same("Panel 默认绑定", bound,
          {action for action, _ in defaults if action.startswith('shell.') or specs[action]['names'] or action == 'chat.expand'} | excluded)
-    registered = panel_keys(generated_log, specs, "PANEL_REGISTER")
-    fired = panel_keys(generated_log, specs, "PANEL_KEY")
+    allowed = all_defaults | overrides
+    registered = panel_keys(generated_log, "PANEL_REGISTER", allowed)
+    fired = panel_keys(generated_log, "PANEL_KEY", allowed)
     same("Panel 回调缺注册", fired - registered, set())
     same("Panel 缺注册", expected - registered, set())
     same("Panel 缺按键效果", expected - fired, set())
@@ -158,8 +152,6 @@ def identity(entry):
 
 
 def receiver_routes(owner, member, tui, panel):
-    # Resolve only wire data against commands.list's tree. The client action
-    # table is the independent oracle, never an input to the fixture router.
     tree, limited = command_tree(owner), command_tree(member)
     expected = {name: a for a in owner["actions"] if a["id"].startswith("rpc:")
                 and a["id"] != "rpc:builtin:thinking.select" for name in a["names"]}

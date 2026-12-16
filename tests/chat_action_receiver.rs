@@ -1,5 +1,3 @@
-//! Replay client wire requests through the production slash parser without executing tools.
-
 use alephcore::command::{CommandContext, CommandParser};
 use alephcore::tool_metadata::{ToolCatalog, ToolSource, UnifiedTool};
 use serde_json::{json, Value};

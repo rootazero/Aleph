@@ -227,8 +227,6 @@ test("action_dispatch ctrl+y cannot submit a draft", async () => {
 
 
 def unknown_tests(directory, snapshot):
-    # Source literals only supply candidate inputs. Acceptance depends on what
-    # the mounted composer sends, including branches outside the catalog.
     known = {"/" + word for a in snapshot["actions"] for word in a["names"]}
     words = {
         token for path in chat_modules(directory) for quote in ('"', "'", '`')

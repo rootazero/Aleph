@@ -222,8 +222,9 @@ fn handle_key_event(state: &mut AppState, textarea: &mut TextArea, key: KeyEvent
     {
         return Action::CloseOverlay;
     }
-    // Dedicated chat controls retain their existing behavior. A rebound
-    // shell/plugin key must never steal a textarea motion or selection.
+    if key.code != KeyCode::Char('c') || key.modifiers != KeyModifiers::CONTROL {
+        state.ctrl_c_count = 0;
+    }
     if state.focus == Focus::Input && super::shortcuts::editor_chord(key) {
         let control = key.modifiers == KeyModifiers::CONTROL
             && matches!(key.code, KeyCode::Char('c' | 'd' | 'p' | 'j'));
@@ -491,11 +492,6 @@ fn handle_global_key(
         }
         state.add_system_message("Press Ctrl+C again to quit.".to_string());
         return Some(Action::None);
-    }
-
-    // Reset Ctrl+C counter on any other key
-    if key.code != KeyCode::Char('c') || key.modifiers != KeyModifiers::CONTROL {
-        state.ctrl_c_count = 0;
     }
 
     let binding = state.shortcuts.lookup(*key);
