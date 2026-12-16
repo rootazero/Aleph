@@ -487,7 +487,10 @@ fn enqueue_command_rpc<'a>(
 fn session_options_update_for_session(event: &StreamEvent, state: &mut AppState) -> bool {
     match event {
         StreamEvent::SessionReceiptChanged { .. } => false,
-        StreamEvent::SessionUpdated { session_key, .. } => session_key == &state.session_key,
+        StreamEvent::SessionUpdated { session_key, .. } if session_key == &state.session_key => {
+            state.thinking.invalidate();
+            true
+        }
         StreamEvent::RunComplete { run_id, .. } | StreamEvent::RunError { run_id, .. } => {
             state.finish_first_mode_run(run_id)
         }
@@ -659,6 +662,7 @@ async fn main_loop<'c>(
             modal_scope = Some(rpc_scope.clone());
         }
         state.sync_modal_focus();
+        widgets::thinking_picker::poll(state, client, &mut rpc_jobs, &rpc_scope);
         let current_scope = (
             state.session_key.clone(),
             state.transcript_generation,
@@ -837,11 +841,17 @@ async fn main_loop<'c>(
             completed = rpc_jobs.next() => {
                 if completed.tag.scope == rpc_scope {
                     match completed.tag.method {
+                        "thinking.get" | "thinking.set" | "sessions.patch" | "session.create" if completed.tag.identity.starts_with("thinking-") => {
+                            widgets::thinking_picker::finish(state, completed);
+                        }
                         "commands.list" if state.is_connected
                             && catalog_request.as_ref() == Some(&completed.tag)
                             && state.directory.catalog_revision().map(|n| n.to_string()).unwrap_or_default() == completed.tag.identity => {
                             if let Ok(value) = completed.result {
                                 state.gateway_commands = command_tree::CommandEntry::parse_from_json(&value);
+                            }
+                            if !state.gateway_commands.iter().any(|c| c.name == "thinking") {
+                                state.thinking = Default::default();
                             }
                         }
                         directory::RPC if state.is_connected => {

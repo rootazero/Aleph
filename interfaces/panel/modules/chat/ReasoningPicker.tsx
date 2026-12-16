@@ -1,94 +1,256 @@
-import { cleanup, Scroll, signal, Text } from "nsh";
+import { batch, cleanup, effect, keymap, Scroll, signal, Text, untracked, View, type ViewRef } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
 import { PanelAction, PanelStatus } from "../../ui";
 import { ComposerChoice, ComposerPopover } from "./ComposerPopover";
+import type { ChatModelChoice } from "./ModelPicker";
 
-const LABELS: Record<string, string> = {
-  off: "Off", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high",
-};
-const CHINESE_LABELS: Record<string, string> = {
-  off: "关闭", minimal: "最少", low: "低", medium: "中", high: "高", xhigh: "极高",
-};
-const DESCRIPTIONS: Record<string, [string, string]> = {
-  off: ["关闭扩展推理。", "Turn off extended reasoning."],
-  minimal: ["回答前做一次简短推理。", "Take a brief reasoning pass before answering."],
-  low: ["给简单问题留出少量推演空间。", "Allow some reasoning for straightforward questions."],
-  medium: ["适合多步骤问题。", "Use a balanced depth for multi-step questions."],
-  high: ["为复杂任务投入更多时间和推理。", "Spend more time and reasoning on difficult tasks."],
-  xhigh: ["请求模型支持的最高推理深度。", "Request the deepest supported reasoning level."],
+interface ThinkingView {
+  choices: string[];
+  requested: string;
+  effective: string | null;
+  source: string;
+  default_level: string | null;
+  reason: string | null;
+  budgets: Record<string, number>;
+  can_save: boolean;
+  revision: string | null;
+  model_key: string;
+}
+
+type Operation = "clear_session" | { set_session: string } | { legacy_session: string } | { save_default: string };
+const descriptions: Record<string, [string, string, string, string]> = {
+  off: ["关闭", "Off", "关闭扩展推理", "Turn off extended reasoning"],
+  minimal: ["最少", "Minimal", "简短推理", "A brief reasoning pass"],
+  low: ["低", "Low", "轻量推理", "Light reasoning"],
+  medium: ["中", "Medium", "均衡推理", "Balanced reasoning"],
+  high: ["高", "High", "深度推理", "Deep reasoning"],
+  xhigh: ["极高", "Extra high", "超高强度推理", "Extra reasoning effort"],
+  max: ["最高", "Max", "最高推理强度", "Maximum reasoning effort"],
 };
 
-export function ReasoningPicker(props: {
-  sdk: PanelSdk;
-  level: string | null;
-  select: (level: string | null) => Promise<boolean>;
-  disabled: boolean;
-  compact?: boolean;
-  chinese?: boolean;
+export function createThinking(opts: {
+  sdk: PanelSdk; session: () => string | null; model: () => ChatModelChoice | null;
+  agent: () => string | null; bind: (key: string) => void; chinese: () => boolean;
+  disabled: () => boolean; shortcut: () => boolean; focus: () => void; notice: (text: string | null) => void;
 }) {
-  const opened = signal(false);
-  const levels = signal<{ id: string }[] | null>(null);
-  const failed = signal(false);
-  let request = 0;
-  const title = () => props.chinese ? "推理" : "Reasoning";
-  const label = (id: string | null) => id
-    ? (Object.hasOwn(LABELS, id) ? (props.chinese ? CHINESE_LABELS[id] : LABELS[id]) : id)
-    : props.chinese ? "默认" : "Default";
-  const describe = (id: string) => Object.hasOwn(DESCRIPTIONS, id) ? DESCRIPTIONS[id][props.chinese ? 0 : 1] : undefined;
-  cleanup(() => { request += 1; });
-
-  async function open() {
-    const current = ++request;
-    opened.set(true);
-    failed.set(false);
-    levels.set(null);
+  const { sdk } = opts;
+  const view = signal<ThinkingView | null>(null);
+  const open = signal(false);
+  const busy = signal(false);
+  const cursor = signal(0);
+  const error = signal<string | null>(null);
+  const focused = signal(false);
+  const composing = signal(false);
+  const copy = (zh: string, en: string) => opts.chinese() ? zh : en;
+  const levels = () => view()?.choices ?? [];
+  const selected = () => levels()[cursor() - 1];
+  let generation = 0;
+  let readId = 0;
+  let binding = false;
+  let mounted = true;
+  cleanup(() => { mounted = false; generation++; });
+  const current = (id: number) => mounted && sdk.active() && id === generation;
+  const unavailable = () => copy("当前模型没有可用推理档位。", "No available thinking levels.");
+  function accept(next: ThinkingView) {
+    batch(() => {
+      view.set(next);
+      cursor.set(next.choices.indexOf(next.effective ?? "") + 1);
+      if (!next.choices.length) open.set(false);
+    });
+  }
+  async function read() {
+    const id = generation;
+    const ticket = ++readId;
+    const key = opts.session();
+    const model = opts.model();
+    const next = await sdk.invoke("thinking.get", {
+      ...(key ? { session_key: key } : {}),
+      ...(model ? { model_override: { kind: "qualified", provider: model.provider, model: model.model } } : {}),
+    }) as ThinkingView;
+    if (!current(id) || ticket !== readId) return null;
+    if (!Array.isArray(next?.choices)) throw new Error(unavailable());
+    accept(next);
+    return next;
+  }
+  function refresh() {
+    if (busy()) return;
+    const id = generation;
+    const reading = read();
+    const ticket = readId;
+    void reading.catch(() => {
+      if (current(id) && readId === ticket) { view.set(null); open.set(false); }
+    });
+  }
+  effect(() => {
+    opts.session(); opts.model(); opts.agent();
+    untracked(() => {
+      if (binding) return;
+      generation++;
+      busy.set(false); open.set(false); view.set(null); error.set(null);
+      refresh();
+    });
+  });
+  function close() {
+    if (busy()) return;
+    open.set(false);
+    opts.focus();
+  }
+  function show() {
+    if (opts.disabled() || busy() || composing()) return;
+    const v = view();
+    if (!v?.choices.length) { opts.notice(unavailable()); return; }
+    accept(v);
+    error.set(null);
+    open.set(true);
+  }
+  async function write(operation: Operation) {
+    let confirmed = view();
+    if (busy() || opts.disabled() || composing() || !confirmed?.choices.length) return false;
+    const save = typeof operation === "object" && "save_default" in operation;
+    if (save && !confirmed.can_save) return false;
+    const id = generation;
+    ++readId;
+    busy.set(true);
+    error.set(null);
     try {
-      const result = await props.sdk.invoke("config.get_tool_permissions") as { think_levels?: { id: string }[] } | null;
-      if (current !== request || !props.sdk.active()) return;
-      if (!Array.isArray(result?.think_levels)) throw new Error("Missing reasoning levels");
-      levels.set(result.think_levels);
-    } catch {
-      if (current === request && props.sdk.active()) failed.set(true);
+      let key = opts.session();
+      if (!key) {
+        const agent = opts.agent();
+        const result = await sdk.invoke("session.create", agent ? { name: agent } : {}) as { session_key: string };
+        if (!current(id)) return false;
+        if (!result?.session_key) throw new Error(unavailable());
+        key = result.session_key;
+        binding = true;
+        try { opts.bind(key); } finally { binding = false; }
+        const preview = confirmed;
+        confirmed = await read();
+        if (!confirmed || !current(id)) return false;
+        if (confirmed.model_key !== preview.model_key || (save && !confirmed.can_save)) {
+          throw new Error(copy("模型或权限已更改，请重新确认。", "Model or permissions changed. Confirm again."));
+        }
+      }
+      if (!confirmed.revision) throw new Error(unavailable());
+      const next = await sdk.invoke(save ? "thinking.set" : "sessions.patch", {
+        session_key: key, revision: confirmed.revision, model_key: confirmed.model_key, operation,
+      }) as ThinkingView;
+      if (!current(id)) return false;
+      if (!Array.isArray(next?.choices)) throw new Error(unavailable());
+      accept(next);
+      open.set(false);
+      opts.notice(null);
+      opts.focus();
+      return true;
+    } catch (failure) {
+      if (!current(id)) return false;
+      const message = (failure as Error).message || unavailable();
+      error.set(message);
+      opts.notice(message);
+      try { await read(); } catch { /* Keep the confirmed value on a failed refresh. */ }
+      return false;
+    } finally {
+      if (current(id)) busy.set(false);
     }
   }
-
-  function close() {
-    request += 1;
-    opened.set(false);
-    levels.set(null);
+  async function command(argument: string, legacy: boolean) {
+    if (busy() || opts.disabled()) return false;
+    const id = generation;
+    let result;
+    try { result = await read(); }
+    catch { if (current(id)) opts.notice(unavailable()); return false; }
+    if (!result) return false;
+    if (!result.choices.length) { opts.notice(unavailable()); return false; }
+    if (!argument) { show(); return true; }
+    const level = argument.toLowerCase();
+    if (!legacy && !result.choices.includes(level)) {
+      opts.notice(copy("可选档位：", "Available levels: ") + levels().join(", "));
+      return false;
+    }
+    return write(legacy ? { legacy_session: level } : { set_session: level });
   }
+  const pick = (level?: string) => write(level ? { set_session: level } : "clear_session");
+  const save = () => { const level = selected(); if (level) void write({ save_default: level }); };
+  effect(() => {
+    if (composing() || opts.disabled()) return;
+    if (open()) {
+      const move = (step: number) => {
+        if (busy()) return;
+        const count = levels().length + 1;
+        cursor.update(i => (i + step + count) % count);
+      };
+      cleanup(keymap.bind({ arrowup: () => move(-1), arrowdown: () => move(1), escape: close, "ctrl+c": close,
+        enter: () => { void pick(selected()); }, "ctrl+s": save }, { when: "always", forFocus: true }));
+    } else if (focused() && opts.shortcut() && levels().length) {
+      cleanup(keymap.bind("shift+tab", () => {
+        const i = levels().indexOf(view()?.effective ?? "");
+        void pick(levels()[(i + 1) % levels().length]);
+      }, { when: "always" }));
+    }
+  });
+  return { view, open, busy, cursor, error, levels, selected, pick, save, show, close, command, focused, composing, refresh };
+}
 
-  async function pick(level: string | null) {
-    if (!props.disabled && await props.select(level) && props.sdk.active()) close();
-  }
-
-  return (
-    <ComposerPopover open={opened()} change={(next) => { if (next && !props.disabled) void open(); else close(); }}
+export function ReasoningPicker(props: {
+  state: ReturnType<typeof createThinking>; disabled: boolean; compact: boolean; chinese: boolean;
+}) {
+  const t = props.state;
+  const copy = (zh: string, en: string) => props.chinese ? zh : en;
+  const title = () => copy("推理", "Reasoning");
+  const label = (level?: string | null) => level ? descriptions[level]?.[props.chinese ? 0 : 1] ?? level : "—";
+  const summary = () => {
+    const v = t.view();
+    const actual = label(v?.effective);
+    if (!v?.reason) return actual;
+    const why = v.reason === "output_limit" ? copy("输出限制", "output limit") : copy("档位不可用", "level unavailable");
+    return `${label(v.requested)} → ${actual} (${why})`;
+  };
+  const detail = (id: string) => {
+    const budget = t.view()?.budgets?.[id];
+    return (descriptions[id]?.[props.chinese ? 2 : 3] ?? id) + (budget === undefined ? "" : ` · ${budget} tokens`);
+  };
+  const rows = new Map<string, ViewRef>();
+  effect(() => {
+    if (!t.open()) return;
+    const level = t.selected() ?? "";
+    requestAnimationFrame(() => { if (t.open()) rows.get(level)?.reveal(); });
+  });
+  const marker = (i: number) => t.cursor() === i ? "▸ " : "";
+  const follow = () => copy("跟随默认", "Follow default");
+  return <If when={t.levels().length > 0}>
+    <ComposerPopover open={t.open()} change={(next) => next ? t.show() : t.close()}
       placement={props.compact ? "top" : "bottom"} trigger={
         <PanelAction tone={props.compact ? "neutral" : "quiet"} class="self-start"
-          accessibilityLabel={props.chinese ? "选择推理深度" : "Choose reasoning depth"} disabled={props.disabled}>
-          <Text class={props.compact ? "text-xs text-foreground" : "text-sm text-foreground"}>{title()} · {label(props.level)}</Text>
+          accessibilityLabel={copy("选择推理深度", "Choose reasoning depth")} accessibilityDescription={summary()}
+          disabled={props.disabled || t.busy()}>
+          <Text class="text-xs text-foreground">{title()} · {summary()}</Text>
         </PanelAction>
       }>
-        <Scroll class="max-h-48" scrollbar>
-          <ComposerChoice disabled={props.disabled} onPress={() => void pick(null)} selected={props.level === null}
-            title={props.chinese ? "默认推理深度" : "Default reasoning"} />
-          <Each of={levels() ?? []} key={(level) => level.id}>
-            {(level) => <ComposerChoice accessibilityLabel={`${title()} ${label(level().id)}`} disabled={props.disabled}
-              title={label(level().id)} description={describe(level().id)} selected={props.level === level().id}
-              onPress={() => void pick(level().id)} />}
-          </Each>
-          <If when={failed()}>
-            <PanelStatus error message={props.chinese ? "推理选项暂不可用。" : "Reasoning options are unavailable."} />
-            <PanelAction class="self-start" onPress={() => void open()}
-              label={props.chinese ? "重试读取推理选项" : "Retry reasoning options"} />
-          </If>
-          <If when={!failed() && levels() === null}>
-            <PanelStatus message={props.chinese ? "正在读取推理选项…" : "Loading reasoning options…"} />
-          </If>
-          <PanelAction tone="quiet" class="self-end" onPress={close}
-            label={props.chinese ? "关闭推理选择" : "Close reasoning picker"} />
+      <View class="gap-1">
+        <Scroll class="max-h-80" scrollbar>
+          <View ref={node => rows.set("", node)} onMouseEnter={() => { if (!t.busy()) t.cursor.set(0); }}>
+            <ComposerChoice disabled={t.busy()} accessibilityLabel={follow()} selected={t.view()?.source !== "session"}
+              title={marker(0) + follow() + " · " + (t.view()?.default_level ? label(t.view()?.default_level) : copy("内置", "Built-in"))}
+              onPress={() => void t.pick()} />
+          </View>
+          <Each of={t.levels()} key={(level) => level}>{(level) => (
+            <View ref={node => rows.set(level(), node)} onMouseEnter={() => { if (!t.busy()) t.cursor.set(t.levels().indexOf(level()) + 1); }}>
+              <ComposerChoice accessibilityLabel={`${title()} ${label(level())}`} disabled={t.busy()}
+                title={marker(t.levels().indexOf(level()) + 1) + label(level()) + (level() === t.view()?.default_level ? copy(" · 默认", " · Default") : "")}
+                description={detail(level())} selected={t.view()?.source === "session" && t.view()?.requested === level()}
+                onPress={() => void t.pick(level())} />
+            </View>
+          )}</Each>
         </Scroll>
+        <View accessibilityLiveRegion="polite">
+          <Text class="text-xs text-muted-foreground">{copy("Enter · 当前会话", "Enter · This session")} · {t.selected() ? label(t.selected()) : follow()}</Text>
+        </View>
+        <If when={t.error()}><PanelStatus error message={t.error() ?? ""} /></If>
+        <View class="flex-row justify-between items-center">
+          <PanelAction tone="quiet" onPress={t.close} disabled={t.busy()} label={copy("取消", "Cancel")} />
+          <If when={t.view()?.can_save}>
+            <PanelAction onPress={t.save} disabled={t.busy() || !t.selected()} label={copy("设为默认 · Ctrl+S", "Set as default · Ctrl+S")} />
+          </If>
+        </View>
+      </View>
     </ComposerPopover>
-  );
+  </If>;
 }

@@ -577,6 +577,12 @@ pub(super) async fn execute_local_command(
         }
         LocalCommand::Retry => execute_retry(state, client).await,
         LocalCommand::Tools { mode } => execute_tools(state, mode),
+        LocalCommand::Thinking(value) => {
+            super::widgets::thinking_picker::command(state, &value, false);
+        }
+        LocalCommand::Knob { knob: SlashKnob::Think, value } => {
+            super::widgets::thinking_picker::command(state, value.as_deref().unwrap_or_default(), true);
+        }
         LocalCommand::Knob { knob, value } => execute_knob(state, client, knob, value).await,
         LocalCommand::Sessions => execute_sessions(state, client).await,
         LocalCommand::Providers { query } => execute_providers(state, client, query).await,
@@ -2382,10 +2388,20 @@ fn build_help_text(state: &AppState) -> String {
         lines.push(format!("  {name:<14} {desc}"));
     }
 
+    if let Some(view) = state.thinking.available() {
+        let save = if view.can_save { " · Ctrl+S default" } else { "" };
+        lines.push(format!(
+            "  /thinking [{}]  (/think) · Shift+Tab cycle · Enter session{save} · Esc/Ctrl+C cancel",
+            view.choices.join("|")
+        ));
+    }
     if !state.gateway_commands.is_empty() {
         lines.push(String::new());
         lines.push("Gateway commands (handled by server):".to_string());
         for entry in &state.gateway_commands {
+            if matches!(entry.name.as_str(), "thinking" | "think") {
+                continue;
+            }
             if entry.is_namespace {
                 let param = entry
                     .param_hint

@@ -104,7 +104,17 @@ impl CommandEntry {
             .cloned()
             .unwrap_or_default();
 
-        commands.iter().filter_map(Self::parse_one).collect()
+        commands
+            .iter()
+            .filter(|entry| {
+                !matches!(
+                    entry["name"].as_str().or(entry["key"].as_str()),
+                    Some("thinking" | "think")
+                ) || (entry["internal_id"] == "thinking.select"
+                    && entry["source_type"] == "builtin")
+            })
+            .filter_map(Self::parse_one)
+            .collect()
     }
 
     fn parse_one(val: &serde_json::Value) -> Option<Self> {

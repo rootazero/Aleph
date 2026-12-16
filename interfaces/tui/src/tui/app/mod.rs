@@ -424,11 +424,16 @@ impl PaletteState {
     pub fn selected_command(&self) -> Option<String> {
         let entry = self.filtered.get(self.selected)?;
         let command = entry.full_command.trim();
-        Some(if self.args.is_empty() {
-            command.to_string()
-        } else {
-            format!("{command} {}", self.args)
-        })
+        Some(
+            if self.args.is_empty()
+                || command.starts_with("/thinking ")
+                || command.starts_with("/think ")
+            {
+                command.to_string()
+            } else {
+                format!("{command} {}", self.args)
+            },
+        )
     }
 }
 
@@ -979,6 +984,7 @@ pub struct AppState {
 
     // -- Gateway commands (fetched at startup, tree-structured) --
     pub gateway_commands: Vec<CommandEntry>,
+    pub(super) thinking: super::widgets::thinking_picker::Picker,
 
     // -- Tasks + agents visualization --
     pub plan: PlanView,
@@ -1117,6 +1123,7 @@ impl AppState {
             verbose: false,
             tool_progress_mode: ToolProgressMode::default(),
             gateway_commands: Vec::new(),
+            thinking: Default::default(),
 
             plan,
             plan_generation: 0,
