@@ -267,12 +267,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test_args=()
           if [[ "$RUNNER_OS" == Windows ]]; then
             export RUST_MIN_STACK=33554432
-            test_args+=(--features aleph-client/qa-windows-desktop-ipc)
+            cargo test --locked -p aleph-client --lib local_ipc
           fi
-          bash scripts/ci_run_with_resource_log.sh cargo test --locked -p alephcore --lib "${test_args[@]}" | tee "$RUNNER_TEMP/core.log"
+          bash scripts/ci_run_with_resource_log.sh cargo test --locked -p alephcore --lib | tee "$RUNNER_TEMP/core.log"
           python scripts/check_core_regressions.py core "$RUNNER_TEMP/core.log"
           grep -Fq 'test browser::live::tests::releasing_the_last_viewer_keeps_the_target_mutable ... ok' "$RUNNER_TEMP/core.log"
         env:
