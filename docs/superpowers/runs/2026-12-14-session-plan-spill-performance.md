@@ -197,6 +197,139 @@ Run the command above with the release server, terminal binary and fresh output 
 
 The first two directories contain prototype runs, and the third contains the repository script run. Each arm preserves the verdict, the screen after completion and the screen after restart in the three named files.
 
+## 分配计数与未完成的校准 / Allocation counters and incomplete calibration
+
+独立计数构建的 50 批中，47 批完成，共 122,400 个阶段、94 个区间。另三批保留 4,621 条记录，缺 2,579 条。等长前缀首次写入的两个批次分别记录 589、1,907 条后找不到独立种子对话。单项 legacy 首批记录 2,125 条后超时，退出清理也发生超时。它们与普通构建中真实变化后的中段检索超时分开计数。普通构建的失败批在最后一个完整请求之后又见一次清单调用，服务日志累计 281 次清单和 140 次检索调用。没有证据确定停在哪个等待点，不能将其归因于全文索引。后续驱动保留失败阶段、异常和收到的帧数，无法追补旧现场。
+
+The counting build finished 47 of 50 batches, with 122,400 phases and 94 intervals. Three failed batches retained 4,621 rows and lacked 2,579. Both matched first-write batches lacked a seed transcript after 589 and 1,907 rows. The first single-item legacy batch timed out after 2,125 rows and also timed out on teardown. The ordinary build had a separate changed-middle timeout. Provider logs show one additional checklist call after the last complete request, totaling 281 checklist and 140 search calls. The precise wait remains unknown. The revised driver captures stage, exception and frame counts for future failures.
+
+两批都完整的 23 种场景共 120,000 个阶段及 92 个区间，详见 `t8b/bb-alloc-review.json` 和 `post-control8.log`。下表按每对每侧 30 次操作的进程分配计数取 20 对的中位数，含并发工作。字节为累积分配量，不能换算成单次请求净占用。两侧均为 B。完整普通组与计数组均未通过，未补抽。
+
+The 23 scenarios with two complete batches account for 120,000 phases and 92 intervals. Each cell reports the median across 20 process windows of 30 operations per side, including concurrent work. Bytes measure cumulative allocation. Both arms run B. Neither full control qualified. No replacement draws were made.
+
+| 千项路径 / Path | 批 / Batch | 次数 / Calls B₁ | B₂ | 字节 / Bytes B₁ | B₂ | ε 次数 / Calls | ε 字节 / Bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| legacy | 0 | 47,439,738.0 | 47,446,892.5 | 7,553,318,491.5 | 7,554,690,238.5 | 0.0442% | 0.0564% |
+| legacy | 1 | 47,444,364.0 | 47,447,261.5 | 7,554,373,997.5 | 7,554,085,533.0 | 0.0442% | 0.0564% |
+| first_read | 0 | 46,283,217.0 | 46,282,958.5 | 7,359,857,422.5 | 7,361,877,555.5 | 0.0392% | 0.0452% |
+| first_read | 1 | 46,285,053.0 | 46,285,790.0 | 7,359,624,450.5 | 7,360,611,714.5 | 0.0392% | 0.0452% |
+
+## 历史版本单独复查 / Separate historical comparison
+
+执行 `python3 -B qa/session_plan/historical.py "$A" "$B" "$OUT"`，A、B 为两份独立 release 树。每批固定 A/B/B/A 四进程，每进程交错零项和千项，两轮预热之后各十次。每格每侧 20 份有效记录。测量从工具开始到结束及新连接首次读取到关闭并核验共同字段。全程没有预读。两侧使用同一份标题和状态，A 没有编号与版本，额外的 B 编号校验在计时外。仅作历史诊断，毫秒中位数，倍数为 A/B 耗时比，低于 1 表示 B 较慢。首次出现明显的进程差异后另做同量独立复测，报告两次，不合并样本。
+
+Use two isolated release trees for the command above. Each run alternates zero and 1,000 items in four fresh A/B/B/A processes with two warm-up cycles and ten measured cycles per process. Each cell has 20 observations per side. Endpoints are tool start to end and first fresh connection through close and common-field validation, without a pre-read. The older A lacks numbering and stamps. Additional B assertions fall outside the timer. Values are median milliseconds. A/B below one means slower B. A second independent run follows large process variation. Samples are not pooled.
+
+| 批 / Run | 项 / Items | 操作 / Operation | 四进程 / A B B A | A | B | B−A | A/B |
+|---|---:|---|---|---:|---:|---:|---:|
+| 1 | 0 | 写 / Write | 25.3620 25.1066 29.2845 26.0472 | 26.0219 | 25.7485 | −0.2734 | 1.0106 |
+| 1 | 0 | 首读 / Restore | 1.3573 1.5697 5.9073 1.6079 | 1.5483 | 1.7724 | 0.2241 | 0.8736 |
+| 1 | 1000 | 写 / Write | 38.2048 41.1866 51.7587 42.6881 | 40.2329 | 46.5735 | 6.3407 | 0.8639 |
+| 1 | 1000 | 首读 / Restore | 3.2406 3.5292 10.2840 3.3837 | 3.3144 | 3.9906 | 0.6762 | 0.8306 |
+| 2 | 0 | 写 / Write | 25.4086 25.9477 24.1489 24.7461 | 25.1763 | 25.2050 | 0.0287 | 0.9989 |
+| 2 | 0 | 首读 / Restore | 1.5279 2.0059 1.8288 1.3783 | 1.4608 | 1.8288 | 0.3680 | 0.7988 |
+| 2 | 1000 | 写 / Write | 40.8365 44.1171 46.1094 40.9190 | 40.8365 | 45.6790 | 4.8424 | 0.8940 |
+| 2 | 1000 | 首读 / Restore | 3.4544 3.8016 3.5592 3.1415 | 3.2075 | 3.6188 | 0.4113 | 0.8864 |
+
+两批各 96 条，含 16 条预热，见 `history-final1/` 和 `history-final2/`。第一批第三个进程连零项恢复也升至 5.9073 ms。两批都未观察到千项恢复到历史 A 的中位耗时。相邻版本存在其他变化，每侧每批仅两个独立进程。既不能用这组数据分配阶段成本，也不能据此判定正式 p95 门禁。
+
+Each directory contains 96 observations including 16 warm-ups. Even zero-item recovery reached 5.9073 ms in the third process of run one. Neither run matched A on the thousand-item medians. The revisions differ elsewhere and each side has only two processes per run. These results cannot attribute stage costs or qualify a p95 gate.
+
+## 实服验收与独立审阅 / Service acceptance and independent review
+
+验收以启动基线 B 和仅增加测试、QA、文档的 d73c8be220 为两侧。下文用 C 表示后者的功能构建。两侧执行同一个脚本，原始清单分别在 `acceptance.TjC7vT1v` 和 `acceptance.B1By4zS5`。后续独立复测不覆盖首次执行。测量期间主线前进到 ace7f12d0d，直接命令新增工作目录证据。没有重定基线，也没有将这些结果外推到新主线。
+
+C here denotes the functional build at d73c8be220, containing tests, QA and documentation changes only. Both trees used the same acceptance script. The directories above preserve original outcomes separately from follow-up checks. The advancing main branch added workspace evidence to direct commands. No observations from that branch enter this comparison.
+
+| 套件 / Suite | B | C |
+|---|---:|---:|
+| Core 通过 / 失败 / 忽略 · passed / failed / ignored | 22,043 / 24 / 45 | 22,050 / 23 / 45 |
+| 会话活动首次读取失败 / Activity first-read failures | 3/5 | 1/5 |
+| 客户端通过 / 总计 · Client passed / total | 78/79 | 78/79 |
+| 短私有目录同一客户端程序 / Same client binary with private short root | 79/79 | 79/79 |
+
+C 的 23 个 Core 失败在 B 全部出现。仅 B 失败的同路径笔记替换用例在双方独立复测均通过。结果存储的 `persist_branch_prepends_inline_errors` 在 B 同一程序下，临时目录长度 32、60 时通过，77、80、100 时失败。此处只列实测长度，未确定切换点。客户端失败项为 `local_connection_requires_the_discovered_peer_pid`，挂载卷上级目录可被组写入。保留路径信任检查。
+
+All 23 C failures also occurred on B. The B-only same-path note replacement passed in both isolated checks. With a single B test binary, the result-store test passed at temporary path lengths 32 and 60 and failed at 77, 80 and 100. These measurements do not locate the exact cutoff. The client failure involved a group-writable ancestor on the mounted volume. The trust check remains in force.
+
+前轮活动夹具 B、C0、C1 分别失败 3/5、4/5、5/5，整合阶段两个 debug 版本各通过一次。本轮失败仍在 `qa/chat_session_activity.py:221`，清单为空。已完成的直接命令有时在助手回复关联到运行之前可见。不能据五次运行的差异推断 QA 分支改善了这一时序。
+
+Earlier activity failures were 3/5, 4/5 and 5/5. Two integration debug builds each passed once. Current failures at the same assertion have a null plan. A completed direct command can be visible while the reply still lacks its run identifier. The five-run counts do not establish a change in incidence.
+
+独立审阅要求从原始记录核对用例、构建和运行身份。修补后两侧各执行 16 场真实检索，32 个运行标识互异。将 B 日志复制给 C 或复用运行标识会被拒绝。首查异常保留帧、阶段和失败计数。固定路径统计拒绝非预期缺项，CI 按名称要求分类反例。计量审阅指出词表审计污染进程 CPU，已另设无审计时间窗。分发审阅首次在 1,800 秒超时，另派独立审阅，不将超时记作通过。
+
+Review led to checks against raw cases, binary identities and unique runs. Sixteen real searches on each side yielded 32 distinct runs. Copying B evidence to C or reusing a run is rejected. First-query failures now preserve frames, stage and error counts. The fixed file set fails closed on unexpected omissions, and CI requires named classification counterexamples. A separate measurement window excludes vocabulary audit CPU. The initial delivery review timed out at 1,800 seconds and was replaced by an independent review.
+
+两侧各用原二进制、同一份 24 项清单、短私有目录和单线程重跑，均为 19 通过、5 失败。四项依赖缺失的子模块，另一项静态检查命中 `src/gateway/handlers/search_config/test.rs:265` 保存验证状态的调用。不能据这一检查认定运行时配置已失效。首轮未初始化依赖的结果保留。
+
+Both original test binaries passed 19 of the same 24 tests in serial follow-ups under short private roots. Four failures required the missing submodules. The other static check flagged persistence of verification status at the location above. That observation alone does not establish stale runtime configuration. The original results remain in the denominator.
+
+补入锁定的 plugins `b35ad47fe8` 和 skills `eaf2d59234` 后，独立活动树 `depsD1.log` 的 60 项测试全部通过，逐名包含这四项。运行期间主线的 `9fdc9c0fec` 已调整静态检查，使其跟踪搜索验证成功后的发布调用。独立提取两版的原检查函数、常量、源码扫描工具和全部处理器，B 复现 `test.rs saves [search]`，`ace7f12d0d` 通过（`static10c.sh`、`static3-*/result.log`）。先前两次提取缺少模块或编译环境，保留编译错误。未在新主线复跑全库。
+
+After restoring the pinned submodules, the separate activity tree passed 60 tests including all four by name. While the experiment ran, main changed its static check to follow publication after a successful search verification. Isolated copies of the original check, constants, scanner and handlers reproduced the failure on B and passed on ace7f12d0d. Two preliminary extraction attempts missed module or compiler context and their errors are retained. This does not replace a full run on updated main.
+
+两侧原始 release QA 各 106 通过，协议 469 通过，TUI 643 通过、2 忽略，共享 UI 495 通过、1 忽略，原生 Shell 107 通过。 / Both sides passed 106 release QA tests, 469 protocol tests, 643 TUI tests with two ignored, 495 shared UI tests with one ignored, and 107 shell tests.
+
+删除、恢复、双通道、真实首查、handoff、deny、floor 和 web-tui 两侧通过。B 首次 views 截取 desktop-close.png 失败，保留该失败，独立诊断 `b-views-diag1` 通过并保存 11 张截图。C 首次 views 通过。C 的 nsh-panel 首次在编译前缺少 bundle.js，生成资源后在 `c-nsh-panel-fixed.log` 通过 114 项。
+
+Deletion, recovery, dual transport, live search, handoff, deny, floor and web-tui passed on both sides. B failed to capture desktop-close.png in the first views run. The separate diagnostic retained 11 screenshots and passed. C passed views initially. C lacked bundle.js on the first nsh-panel build. After generating the asset, 114 tests passed separately.
+
+Panel 两侧全量各通过 729 项。C 在随后检查与四个单测命令中检测到系统 nsh 0.10.0 与依赖 0.8.0 不兼容，首次四项命中均为零。未改系统配置。下载并按发布摘要验证 0.8.0（9a8afff），在私有路径单独执行剩余步骤。检查通过，Node 54/54，以下四项两侧均各自命中并通过一次。证据见 B 的 panel-1 至 panel-4 日志、C 原始失败日志和独立的 `panel-followup/`、`p8.log`。两侧客户端具名语音测试均通过。
+
+Both full Panel runs passed 729 tests. C then detected system nsh 0.10.0 against dependencies requiring 0.8.0. All four initial filtered commands had zero hits. The system installation was left alone. A privately installed, checksum-verified 0.8.0 release passed the check, all 54 Node tests and each filter once. The original failures are separate from these follow-ups. Both clients passed the named voice test.
+
+- Gateway memory uses one activation contract and shows capability group blocking
+- desktop Chat preserves session options and leaves memory policy to Core
+- desktop composer action buttons open selectable menus above the toolbar
+- web composer action buttons open selectable menus above the toolbar
+- `local_panel_voice_abort_uses_exact_wire_lane_and_timeout_retires_socket`
+
+## 会话活动的独立修复 / Separate activity correction
+
+经另行批准，活动修复只在独立分支 `codex/session-plan-spill-activity.1JVyBfPy` 进行。直接命令在 `src/gateway/execution_engine/fast_path.rs:191–224` 一批提交工具回执、助手回复、结束和运行元数据。投影逐条可见，首屏可能已经拿到结束结果和回复，却还没有运行标识。审阅指出单纯隐藏结果会让 Panel 错过已读时机。最终实现在 `src/gateway/handlers/chat.rs` 对照当前会话的持久事件，只在四事件时间相同、序号连续、最近启动与结束和标记一致、回执与回复的轮次相同且页面行的会话、序号、角色、正文均吻合时，为缺标识的响应行补值。冲突不覆盖，缺行暂不返回该结果。未写第二份状态，也未改变已读授权。缺尾部标记的旧日志沿用原判断。
+
+A separately authorized branch addresses the gap between the durable direct-command batch and incremental projection. Hiding the outcome alone could leave Panel without a later acknowledgement opportunity. The response now fills an absent run identifier only for an exact session, source sequence, role and text match. It requires a contiguous four-event batch at the same timestamp, the matching latest start, finish and stamp, and matching receipt and reply turns. Conflicts are never overwritten. If the row is missing the outcome is withheld. No state is written and acknowledgement permissions are unchanged. Legacy logs without the final stamp retain the previous behavior.
+
+独立 debug 程序 `41b51f02fe5c6e923c87a01d82d4694fc7ab34b9f435c0ec461f053652c79378` 按 `act-live2/intent` 执行 5 次，5 次均验证完成序号 10、正确的回复、已读提交和重启。第 1、5 次 HTTP 夹具在读取请求行时各有一次连接重置。保留两份堆栈。5 次结果不证明所有调度顺序，不与 release 失败率合并。最终独立静态审阅未发现阻塞问题。
+
+All five predeclared debug runs verified sequence 10, the matching reply, acknowledgement and restart. The HTTP fixture logged one peer reset while reading the request line in each of runs 1 and 5. Both traces are retained. This does not cover every schedule and these observations are separate from the release denominator. Final independent static review found no blocker.
+
+## 合入条件与复查 / Merge criteria and follow-up
+
+清单分支没有修改生产逻辑。独立活动分支的提交为 `cb3d4e9e49683c2bffb461034117bb1702ce2d74`。对照实测源码补丁完全一致，聊天处理器测试 53/53 通过，包括 `activity_waits_for_the_exact_stamped_reply_on_the_page`。活动修复尚未在合并后的主线上运行。
+
+This checklist branch changes no production logic. The separate activity commit matches the tested patch byte for byte. All 53 chat handler tests passed, including the exact reply regression above. The correction has not been exercised on an integrated main branch.
+
+交付树另跑 `c-gap1`。正常投递时 TUI 已是 1,000 项，但终态仍为第 1 版。只丢第 2 版事件时，三秒后仍为 4 项。两种情况重启均恢复。两次都未满足终态一致性。若改动终态来源，须先明确提交与该运行的关联，避免把另一运行的较新快照误报为本次提交。保留当前协议和失败用例。
+
+On the delivery tree the TUI showed 1,000 items with normal delivery, yet the terminal still reported revision 1. Dropping only revision 2 left four items after three seconds. Both restarted correctly. Both failed terminal consistency. A future terminal fix needs to bind a commit to its run to avoid reporting a later snapshot from another run. The protocol is unchanged and both failures remain recorded.
+
+独立审阅中，一次分发审阅超时（1,800 秒），由新的审阅补足。证据见 `t7-delivery-timeout.txt`、`t7-delivery-review.md` 和 `read-only-reviews/`。审阅后版本增加失败现场、跨构建身份、历史路径与重复日志检查。隔离副本使用交付程序运行 114 项，113 通过、1 项因缺解析器跳过。含解析器的独立环境 7/7 通过。首次历史脚本副本没有导入 QA 依赖，补齐路径后校验 96 条，仅用于兼容性检查。
+
+One delivery review timed out after 1,800 seconds and was replaced. Follow-up changes check failure context, build identity, missing historical paths and duplicated logs. The isolated QA copy passed 113 of 114 tests against the delivery binary, with one missing-parser skip. All seven line-count tests passed in the parser environment. The first historical driver copy lacked a QA import path. With that path set, 96 observations validated compatibility only.
+
+以 `final-recompute8.log` 复查新版四组 B/B，两个单场景各 4,800 条及 24 个区间，两个完整组仅复算成功批次的 620 和 94 个区间。未采用修订的驱动覆盖既有身份。任何后续正式实验都须在届时冻结的版本重新校准。未验证 Linux、Windows、真实广域网或部署环境。
+
+The independent replay of all four updated controls recovered 4,800 observations and 24 intervals per isolated scenario, plus 620 and 94 intervals from complete batches of the two guard runs. Revised drivers did not overwrite earlier identities. Future trials need fresh matching controls. Linux, Windows, real WAN links and deployment remain unverified.
+
+## 行数与复现 / Line counts and reproduction
+
+固定 76 条路径，含空行和注释，按文件与 Rust 测试语法区间分类。历史 A 至 `94c496cbee` 的原报告 43,929 → 45,292，现有分类器 43,847 → 45,210，净增均为 1,363。当前差异为生产 +2,440/−1,075，另有两行未改文本从生产转为测试。原分类工具不可用，82 行的绝对差未解释。相同分类器从本轮 B 到交付清单分支均为 45,602，生产代码净变化为零。单独的活动修复不计入。
+
+The fixed set covers 76 paths including blank lines and comments. File and Rust test syntax determine categories. The earlier published and reproducible counts above both increase by 1,363. Two unchanged lines moved from production into tests. The original classifier is unavailable and the absolute difference of 82 remains unexplained. The same classifier counts 45,602 production lines on both B and this branch. The separate activity fix is excluded.
+
+| 本轮全差异 / Full diff | 新增 / Added | 删除 / Removed | 净值 / Net |
+|---|---:|---:|---:|
+| 生产 / Production | 0 | 0 | 0 |
+| Rust 测试 / Rust tests | 271 | 0 | 271 |
+| QA 含 Python 测试 / QA including Python tests | 4238 | 230 | 4008 |
+| QA 探针补丁 / Probe patch | 738 | 130 | 608 |
+| 文档 / Documentation | 992 | 0 | 992 |
+
+`python3 -B qa/session_plan/linecount.py --base 6b6dfe0374 --head HEAD --paths qa/session_plan/historical-paths.txt --out "$NEW"`。需要 tree-sitter 和 tree-sitter-rust。使用新的输出目录。QA 两行合计净增 4,616。未达到百倍提速或生产代码减半。已校对 FEATURE_LOCATOR 的会话清单入口、GATEWAY 的 session-checklist 和 TRANSCRIPT_RENDERING，现有契约保持不变。
+
+Run the command above with tree-sitter and tree-sitter-rust in a fresh output directory. The two QA categories add 4,616 net lines. Neither the 100× goal nor halving production code was achieved. The existing checklist locator, Gateway contract and transcript references were checked. Their contracts are unchanged.
+
 ## B/B 两侧汇总 / Null controls by arm
 
 每行是两批中的一批，0 和 1 从零计数。A、B 列均指本轮基线的独立进程。分位数按每侧 600 次汇总，单位 ms。差值与区间用 20 对各自的 p95 计算，负数表示第二侧较快。胜对数分母为 20。完整组仅列两批齐备的场景，不能用于放行。
