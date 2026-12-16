@@ -66,6 +66,59 @@ impl Default for PhaseState {
 }
 
 impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionEngine<P, R> {
+    pub(in crate::gateway::execution_engine) async fn bind_workflow_context(
+        &self,
+        request: &RunRequest,
+        run_id: &str,
+        agent: &AgentInstance,
+        permissions: &super::super::turn_permissions::TurnPermissions,
+        scope: Option<&HashSet<String>>,
+    ) {
+        if permits_unattended_subagents(permissions, scope) {
+            if let (Some(turn), Some(agents), Some(sessions)) = (
+                super::super::LiveUserTurn::lookup(run_id, &request.session_key),
+                self.orchestrator
+                    .get()
+                    .and_then(|o| o.agent_registry.clone()),
+                self.session_manager.clone(),
+            ) {
+                let (project_scoped, enabled) = if let Some(config) = &self.app_config {
+                    let config = config.read().await;
+                    (
+                        config.memory.project_scoped,
+                        config.effective_memory_enabled(),
+                    )
+                } else {
+                    (false, false)
+                };
+                let Ok(directory) = crate::gateway::busy_queue::validated_directory(request) else {
+                    return;
+                };
+                let selected = directory.as_ref().and_then(|d| d.selection.as_ref());
+                let Some(partition) = crate::workflow::launch::archive_partition(
+                    agent.id(),
+                    turn.scope(),
+                    project_scoped,
+                    request.workspace_path(),
+                    selected.map(|s| s.project_root.as_path()),
+                ) else {
+                    return;
+                };
+                let _ = turn
+                    .launch_context
+                    .set(crate::workflow::launch::LaunchContext {
+                        archive: (partition, enabled),
+                        agents,
+                        sessions,
+                        project: request.workspace_path().map(ToOwned::to_owned),
+                        provider: self.provider_registry.default_provider(),
+                        subagents: self.subagents.clone(),
+                        channels: self.channel_registry.clone(),
+                    });
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn project_request_tools(
         &self,
@@ -482,8 +535,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         cancel: &CancellationToken,
     ) -> Result<(), ExecutionError> {
         use crate::agents::subagent_tool::BackgroundLaunchError;
-        use crate::config::types::policies::effective_permission;
-        use crate::extension::PermissionAction;
+
         use crate::sandbox::context::{with_exec_workspace_binding, ExecWorkspace};
 
         if cancel.is_cancelled() {
@@ -524,15 +576,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 .explicit
                 .as_ref()
                 .and_then(|policy| policy.for_children());
-            let permission = effective_permission(
-                policy.as_ref().map(|policy| &policy.policy),
-                Some(turn.tier),
-                super::super::turn_permissions::builtin_tool_facts("subagent"),
-            );
-            if turn.side_question
-                || !super::super::slash_skill_scope::admits(slash_skill_scope.as_ref(), "subagent")
-                || permission != PermissionAction::Allow
-            {
+            if !permits_unattended_subagents(&turn, slash_skill_scope.as_ref()) {
                 return Err(ExecutionError::Failed(
                     "current tool policy does not allow unattended subagent dispatch".into(),
                 ));
@@ -1003,6 +1047,14 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // literal at the far end.
         let turn_permissions = self.resolve_turn_permissions(request, &agent).await;
         let exec_tier = turn_permissions.tier;
+        self.bind_workflow_context(
+            request,
+            run_id,
+            &agent,
+            &turn_permissions,
+            slash_skill_scope.as_ref(),
+        )
+        .await;
         // This turn's reasoning depth (composer pill / RPC `thinking` param /
         // the model's own `self_config` call, else whatever the session was
         // last stamped with). `None` = send no thinking directive, which is the
@@ -1541,6 +1593,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 deferred.clone(),
                 self.tool_health.clone(),
             )
+            .with_user_grant(super::super::LiveUserTurn::grant(request))
             .with_session_mode(session_mode)
             .with_remote_clarification(chat_cancellation);
             let tool_service = tool_service.with_shell_ingress(shell_ingress.clone());
@@ -1888,6 +1941,23 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             }
         }
     }
+}
+
+fn permits_unattended_subagents(
+    turn: &super::super::turn_permissions::TurnPermissions,
+    scope: Option<&HashSet<String>>,
+) -> bool {
+    let policy = turn
+        .explicit
+        .as_ref()
+        .and_then(|policy| policy.for_children());
+    !turn.side_question
+        && super::super::slash_skill_scope::admits(scope, "subagent")
+        && crate::config::types::policies::effective_permission(
+            policy.as_ref().map(|p| &p.policy),
+            Some(turn.tier),
+            super::super::turn_permissions::builtin_tool_facts("subagent"),
+        ) == crate::extension::PermissionAction::Allow
 }
 
 fn inbound_attachment_markers(

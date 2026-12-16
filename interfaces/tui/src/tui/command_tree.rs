@@ -104,7 +104,17 @@ impl CommandEntry {
             .cloned()
             .unwrap_or_default();
 
-        commands.iter().filter_map(Self::parse_one).collect()
+        let mut entries: Vec<_> = commands.iter().filter_map(Self::parse_one).collect();
+        // The tool schema also describes management operations. The palette
+        // and /help show the user-facing slash syntax for this entry.
+        for entry in &mut entries {
+            if entry.name == "workflow" && !entry.is_namespace {
+                entry.param_hint = Some("[request | run <name> [input]]".into());
+                entry.hint =
+                    "Show templates and session runs, or launch a workflow without a team".into();
+            }
+        }
+        entries
     }
 
     fn parse_one(val: &serde_json::Value) -> Option<Self> {

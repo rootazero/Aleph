@@ -83,10 +83,7 @@ pub struct TaskCreateOutput {
 
 /// Tool that creates a new coordination task.
 ///
-/// Tasks created here are tagged as dispatcher-managed: once their
-/// dependencies are satisfied and an owner is set, the autonomous
-/// [`TeamDispatcher`](crate::teams::dispatcher) executes them. Creating a task
-/// signals the dispatcher so a ready task starts without polling latency.
+/// Only explicit team tasks are scheduled. Session tasks track progress.
 #[derive(Clone)]
 pub struct TaskCreateTool {
     store: Arc<dyn CoordTaskStore>,
@@ -124,17 +121,18 @@ impl TaskCreateTool {
     }
 }
 
-/// Merge the dispatcher-managed marker into a caller-supplied metadata value.
-fn with_managed_marker(metadata: Option<serde_json::Value>) -> serde_json::Value {
+/// Reserve the dispatcher marker for explicit team tasks.
+fn with_managed_marker(metadata: Option<serde_json::Value>, team: bool) -> serde_json::Value {
     let mut value = match metadata {
         Some(v) if v.is_object() => v,
         _ => serde_json::json!({}),
     };
     if let Some(obj) = value.as_object_mut() {
-        obj.insert(
-            MANAGED_BY_KEY.to_string(),
-            serde_json::Value::String(MANAGED_BY_DISPATCHER.to_string()),
-        );
+        if team {
+            obj.insert(MANAGED_BY_KEY.to_string(), MANAGED_BY_DISPATCHER.into());
+        } else {
+            obj.remove(MANAGED_BY_KEY);
+        }
     }
     value
 }
@@ -143,10 +141,10 @@ fn with_managed_marker(metadata: Option<serde_json::Value>) -> serde_json::Value
 impl AlephTool for TaskCreateTool {
     const NAME: &'static str = "task_create";
     const DESCRIPTION: &'static str =
-        "Create a new coordination task for the agent swarm. Tasks can have \
-         dependencies (blocked_by), priority levels, and be assigned to a team \
-         or specific agent owner. Once dependencies are met, the team \
-         dispatcher runs the task automatically. Supply `acceptance_criteria` \
+        "Track a task in this session. Update its progress with task_update. \
+         An owner alone never schedules execution. With an explicit team_id, \
+         the team dispatcher runs the assigned task once dependencies are met. \
+         Supply `acceptance_criteria` \
          (a checklist) to define when the task is done — the executing agent \
          sees it as its bar, and the reviewer judges approval against it. \
          Set `require_grounding` to demand reviewer-side measurement evidence at the \
@@ -180,7 +178,7 @@ impl AlephTool for TaskCreateTool {
             with_max_retries(
                 with_require_grounding(
                     with_acceptance_criteria(
-                        with_managed_marker(args.metadata),
+                        with_managed_marker(args.metadata, args.team_id.is_some()),
                         args.acceptance_criteria.unwrap_or_default(),
                     ),
                     args.require_grounding.unwrap_or(false),
@@ -194,8 +192,9 @@ impl AlephTool for TaskCreateTool {
         // that does not exist — the same not-found the `ScopedTeamStore`
         // decorator produces for a foreign id, so this opens no existence
         // oracle the rest of the surface does not already close.
-        if !crate::teams::task_team_reachable(self.team_store.as_ref(), args.team_id.as_deref())
-            .await
+        if args.team_id.is_some()
+            && !crate::teams::task_team_reachable(self.team_store.as_ref(), args.team_id.as_deref())
+                .await
         {
             let named = args.team_id.as_deref().unwrap_or("<none>");
             return Err(crate::error::AlephError::tool(format!(
@@ -213,14 +212,20 @@ impl AlephTool for TaskCreateTool {
             metadata,
         };
 
-        let task = self.store.create_task(new_task).await?;
+        let task = if new_task.team_id.is_some() {
+            let task = self.store.create_task(new_task).await?;
+            if let Some(signal) = &self.dispatch_signal {
+                signal.notify_one();
+            }
+            task
+        } else {
+            let scope = super::session_scope().ok_or_else(|| {
+                crate::error::AlephError::tool("A session is required to track a task")
+            })?;
+            self.store.create_scoped(&scope, new_task).await?
+        };
 
         info!(task_id = %task.id, subject = %task.subject, "Task created");
-
-        // Wake the dispatcher so a ready task is picked up immediately.
-        if let Some(signal) = &self.dispatch_signal {
-            signal.notify_one();
-        }
 
         Ok(TaskCreateOutput {
             message: format!("Task '{}' created (id: {})", task.subject, task.id),

@@ -32,6 +32,73 @@ fn shell_operator_add_users(store: &SecurityStore) {
 }
 
 #[test]
+fn shell_operator_management_survives_catalog_removal_without_crossing_accounts() {
+    let store = SecurityStore::in_memory().unwrap();
+    shell_operator_add_users(&store);
+    let account = "os-account-incarnation";
+    let list = |id, actor, os| store.operator_bindings(id, actor, os).unwrap();
+    assert!(!store.has_local_bindings(account, None).unwrap());
+    let mut expected = Vec::new();
+    for purpose in [
+        Purpose::Install,
+        Purpose::Unlock("fixture".into()),
+        Purpose::Login {
+            host: "github.com".into(),
+            account: "alice".into(),
+            scopes: vec!["read:org".into()],
+        },
+    ] {
+        let key = BindingKey {
+            purpose,
+            ..shell_operator_key()
+        };
+        expected.push(
+            store
+                .enroll_operator(shell_operator_test_proof(&store, &key, "operator"))
+                .unwrap(),
+        );
+    }
+    assert_eq!(list([7; 32], "operator", account), expected);
+    assert!(list([8; 32], "operator", account).is_empty());
+    assert!(list([7; 32], "other-operator", account).is_empty());
+    assert!(list([7; 32], "operator", "new-os-account").is_empty());
+    assert!(store.has_local_bindings(account, None).unwrap());
+    assert!(store.has_local_bindings(account, Some("operator")).unwrap());
+    assert!(!store
+        .has_local_bindings(account, Some("other-operator"))
+        .unwrap());
+    assert!(!store.has_local_bindings("new-os-account", None).unwrap());
+    let first = expected.remove(0);
+    store
+        .revoke_operator(&first.key, first.generation, "operator")
+        .unwrap();
+    assert_eq!(list([7; 32], "operator", account), expected);
+    for binding in expected {
+        store
+            .revoke_operator(&binding.key, binding.generation, "operator")
+            .unwrap();
+    }
+    assert!(!store.has_local_bindings(account, None).unwrap());
+}
+
+#[test]
+fn shell_operator_menu_restricts_existing_binding_to_its_operator_account_and_generation() {
+    let store = SecurityStore::in_memory().unwrap();
+    shell_operator_add_users(&store);
+    let key = shell_operator_key();
+    assert!(store.can_enroll(&key, "operator").unwrap());
+    let binding = store
+        .enroll_operator(shell_operator_test_proof(&store, &key, "operator"))
+        .unwrap();
+    assert!(!store.can_enroll(&key, "operator").unwrap());
+    assert!(!store.can_enroll(&key, "other-operator").unwrap());
+    let owned = store
+        .operator_bindings(key.installation, "operator", "os-account-incarnation")
+        .unwrap();
+    assert_eq!(owned, [binding]);
+}
+
+#[test]
 fn shell_operator_account_recreation_retires_binding_and_pending_proof() {
     for id in ["requester", "operator"] {
         let store = SecurityStore::in_memory().unwrap();

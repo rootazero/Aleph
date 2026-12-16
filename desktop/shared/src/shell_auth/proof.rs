@@ -47,7 +47,21 @@ pub struct InstalledInventory {
     pub packages: Vec<Artifact>,
 }
 
-pub struct VerifiedInstall(pub(super) Box<InstallPlan>);
+pub struct VerifiedInstall {
+    pub(super) plan: Box<InstallPlan>,
+    #[cfg(all(target_os = "linux", feature = "local-shell-auth"))]
+    pub(super) temporary: Option<tokio_util::sync::CancellationToken>,
+}
+
+impl VerifiedInstall {
+    pub(super) fn current(&self) -> bool {
+        #[cfg(all(target_os = "linux", feature = "local-shell-auth"))]
+        if let Some(cancel) = &self.temporary {
+            return !cancel.is_cancelled();
+        }
+        true
+    }
+}
 
 /// Resolved by the local source. Never deserialize a plan from tool arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,9 +98,11 @@ impl InstallPlan {
                 return None;
             }
         }
-        Some(super::NativeProof::Installed(VerifiedInstall(Box::new(
-            self,
-        ))))
+        Some(super::NativeProof::Installed(VerifiedInstall {
+            plan: Box::new(self),
+            #[cfg(all(target_os = "linux", feature = "local-shell-auth"))]
+            temporary: None,
+        }))
     }
 
     pub fn permits(&self, current: &Self) -> bool {

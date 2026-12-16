@@ -414,6 +414,9 @@ where
             cancellation.check()?;
         }
         let run_id = request.run_id.clone();
+        // Scope only a freshly accepted live delivery, never a recovered run,
+        // nested execution, continuation, or a metadata-only user marker.
+        let _user_turn = super::LiveUserTurn::bind(&request);
         let owned_worktree = request.owns_worktree();
         // Only Team has an authoritative restart path for gateway-owned checkouts.
         if owned_worktree && !crate::teams::run_mode::is_team_session(&request.session_key) {

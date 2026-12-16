@@ -591,13 +591,20 @@ impl WriteAdmission for crate::event::global_bus::LiveDelivery {
     }
 }
 
+async fn write_staged_image(file: std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let mut file = tokio::fs::File::from_std(file);
+    file.write_all(bytes).await?;
+    file.flush().await
+}
+
 impl Live {
     async fn send(
         &self,
         mut message: OutboundMessage,
         delivery: Option<crate::event::global_bus::LiveDelivery>,
     ) -> ChannelResult<SendResult> {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::AsyncReadExt;
         let mut attachments = std::mem::take(&mut message.attachments);
         if attachments.len() > 1 {
             return Err(ChannelError::UnsupportedFeature(
@@ -675,9 +682,9 @@ impl Live {
             }
             let file = options.open(&path).map_err(|_| staging_error())?;
             let path = tempfile::TempPath::try_from_path(path).map_err(|_| staging_error())?;
-            let mut file = tokio::fs::File::from_std(file);
-            file.write_all(&bytes).await.map_err(|_| staging_error())?;
-            drop(file);
+            write_staged_image(file, &bytes)
+                .await
+                .map_err(|_| staging_error())?;
             staged_file = Some(path);
             Some(StagedAttachment {
                 id,
@@ -936,6 +943,32 @@ mod tests {
             .send(OutboundMessage::text("oc_fixture", "before activation"))
             .await
             .is_err());
+    }
+
+    #[test]
+    fn staged_image_waits_for_the_filesystem_before_publication() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let image = tempfile::NamedTempFile::new().unwrap();
+            let (release, blocked) = std::sync::mpsc::channel();
+            let (started, ready) = tokio::sync::oneshot::channel();
+            let worker = tokio::task::spawn_blocking(move || {
+                started.send(()).unwrap();
+                let _ = blocked.recv_timeout(std::time::Duration::from_secs(5));
+            });
+            ready.await.unwrap();
+            let write = write_staged_image(image.reopen().unwrap(), b"image bytes");
+            tokio::pin!(write);
+            let pending = futures::poll!(&mut write).is_pending();
+            release.send(()).unwrap();
+            assert!(pending, "the provider could see an unfinished attachment");
+            worker.await.unwrap();
+            write.await.unwrap();
+            assert_eq!(std::fs::read(image.path()).unwrap(), b"image bytes");
+        });
     }
 
     #[tokio::test]

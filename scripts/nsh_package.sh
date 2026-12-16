@@ -9,14 +9,14 @@
 # Windows and Linux) with aleph-server beside the app's executable (on macOS
 # also AlephBridge, which aleph-server looks for beside itself), and the
 # release archive <dir>/Aleph-<version>-<os>-<arch>.{tar.gz|zip}. On macOS
-# the helpers and then the app are signed again (ad hoc), keeping the app's
-# entitlements; without that the bundle no longer verifies and the updater
-# refuses to install it. `--server` and `--bridge` use prebuilt binaries
+# the helpers and then the app are signed again (ad hoc by default, or
+# --developer-id <certificate SHA-1> --provision-profile <path> for Developer ID).
+# Only the signed app receives its private keychain entitlement. `--server` and `--bridge` use prebuilt binaries
 # instead of building them. A prebuilt server requires all matching providers.
 set -euo pipefail
 
 usage() {
-    echo "usage: $0 --target <macos|windows|linux> --out <dir> [--server <path> --provider <path> --computer-use-provider <path> --webhook-provider <path> --graph-provider <path> --a2a-provider <path> --feishu-provider <path> --browser-provider <path> --skills-provider <path> --subagents-provider <path> --sandbox-provider <path> --voice-provider <path> --mcp-provider <path>] [--bridge <path>] [--native-panel]" >&2
+    echo "usage: $0 --target <macos|windows|linux> --out <dir> [--server <path> --provider <path> --computer-use-provider <path> --webhook-provider <path> --graph-provider <path> --a2a-provider <path> --feishu-provider <path> --browser-provider <path> --skills-provider <path> --subagents-provider <path> --sandbox-provider <path> --voice-provider <path> --mcp-provider <path>] [--bridge <path>] [--native-panel] [--developer-id <certificate SHA-1> --provision-profile <path>]" >&2
     exit 2
 }
 
@@ -42,6 +42,8 @@ voice_provider=""
 mcp_provider=""
 bridge=""
 native_panel=false
+developer_id=""
+profile=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --target) target="${2:-}"; shift 2 || usage ;;
@@ -61,6 +63,12 @@ while [ $# -gt 0 ]; do
         --computer-use-provider) computer_use_provider="${2:-}"; shift 2 || usage ;;
         --bridge) bridge="${2:-}"; shift 2 || usage ;;
         --native-panel) native_panel=true; shift ;;
+        --provision-profile)
+            [[ -z "$profile" && -n "${2:-}" ]] || fail 'expected one Developer ID Application profile'
+            profile="$2"; shift 2 ;;
+        --developer-id)
+            [[ -z "$developer_id" && "${2:-}" =~ ^[0-9A-Fa-f]{40}$ ]] || fail 'expected one Developer ID Application certificate SHA-1'
+            developer_id="$2"; shift 2 ;;
         *) usage ;;
     esac
 done
@@ -69,6 +77,24 @@ case "$target" in
     *) usage ;;
 esac
 [ -n "$out" ] || usage
+if [[ -n "$developer_id" || -n "$profile" ]]; then
+    [[ -n "$developer_id" && -f "$profile" ]] || fail 'Developer ID Application signing requires a certificate and provisioning profile'
+    [[ "$target" == macos && "$(uname -s)" == Darwin ]] || fail 'Developer ID Application requires a macOS build'
+    /usr/bin/security find-identity -v -p codesigning |
+        awk -v id="$developer_id" 'toupper($2) == toupper(id) && /"Developer ID Application: / { n++ } END { exit n != 1 }' ||
+        fail 'expected one valid Developer ID Application identity'
+fi
+
+sign_macos() {
+    local file="$1"
+    shift
+    if [[ -z "$developer_id" ]]; then
+        codesign --force --sign - "$@" "$file"
+        return
+    fi
+    codesign --force --sign "$developer_id" --timestamp --options runtime "$@" "$file"
+    codesign --verify --strict -R="anchor apple generic and certificate leaf = H\"$developer_id\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists" "$file"
+}
 if [[ -n "$server" || -n "$provider" || -n "$computer_use_provider" || -n "$webhook_provider" || -n "$graph_provider" || -n "$a2a_provider" || -n "$feishu_provider" || -n "$browser_provider" || -n "$skills_provider" || -n "$subagents_provider" || -n "$sandbox_provider" || -n "$voice_provider" || -n "$mcp_provider" ]]; then
     [[ -n "$server" && -n "$provider" && -n "$computer_use_provider" && -n "$webhook_provider" && -n "$graph_provider" && -n "$a2a_provider" && -n "$feishu_provider" && -n "$browser_provider" && -n "$skills_provider" && -n "$subagents_provider" && -n "$voice_provider" && -n "$mcp_provider" ]] || usage
     [ -n "$sandbox_provider" ] || fail 'aleph-sandbox-provider path is required with explicit artifacts'
@@ -196,42 +222,14 @@ fi
 if [ "$target" = macos ]; then
     # Digest the nested executable after signing. Seal the outer bundle only
     # after the manifest, selector and all nested executables are final.
-    install -m 755 "$provider" "$work/aleph-terminal-provider"
-    provider="$work/aleph-terminal-provider"
-    codesign --force --sign - --identifier ai.aleph.terminal-provider "$provider"
-    install -m 755 "$computer_use_provider" "$work/aleph-computer-use-provider"
-    computer_use_provider="$work/aleph-computer-use-provider"
-    codesign --force --sign - --identifier ai.aleph.computer-use-provider "$computer_use_provider"
-    install -m 755 "$webhook_provider" "$work/aleph-webhook-provider"
-    webhook_provider="$work/aleph-webhook-provider"
-    codesign --force --sign - --identifier ai.aleph.webhook-provider "$webhook_provider"
-    install -m 755 "$graph_provider" "$work/aleph-graph-provider"
-    graph_provider="$work/aleph-graph-provider"
-    codesign --force --sign - --identifier ai.aleph.graph-provider "$graph_provider"
-    install -m 755 "$a2a_provider" "$work/aleph-a2a-provider"
-    install -m 755 "$feishu_provider" "$work/aleph-feishu-provider"
-    a2a_provider="$work/aleph-a2a-provider"
-    feishu_provider="$work/aleph-feishu-provider"
-    codesign --force --sign - --identifier ai.aleph.a2a-provider "$a2a_provider"
-    codesign --force --sign - --identifier ai.aleph.feishu-provider "$feishu_provider"
-    install -m 755 "$browser_provider" "$work/aleph-browser-provider"
-    browser_provider="$work/aleph-browser-provider"
-    codesign --force --sign - --identifier ai.aleph.browser-provider "$browser_provider"
-    install -m 755 "$skills_provider" "$work/aleph-skills-provider"
-    install -m 755 "$subagents_provider" "$work/aleph-subagents-provider"
-    skills_provider="$work/aleph-skills-provider"
-    subagents_provider="$work/aleph-subagents-provider"
-    codesign --force --sign - --identifier ai.aleph.skills-provider "$skills_provider"
-    codesign --force --sign - --identifier ai.aleph.subagents-provider "$subagents_provider"
-    install -m 755 "$sandbox_provider" "$work/aleph-sandbox-provider"
-    sandbox_provider="$work/aleph-sandbox-provider"
-    codesign --force --sign - --identifier ai.aleph.sandbox-provider "$sandbox_provider"
-    install -m 755 "$voice_provider" "$work/aleph-voice-provider"
-    voice_provider="$work/aleph-voice-provider"
-    codesign --force --sign - --identifier ai.aleph.voice-provider "$voice_provider"
-    install -m 755 "$mcp_provider" "$work/aleph-mcp-provider"
-    mcp_provider="$work/aleph-mcp-provider"
-    codesign --force --sign - --identifier ai.aleph.mcp-provider "$mcp_provider"
+    for kind in terminal computer-use webhook graph a2a feishu browser skills subagents sandbox voice mcp; do
+        variable="${kind//-/_}_provider"
+        [[ "$kind" != terminal ]] || variable=provider
+        nested="$work/aleph-$kind-provider"
+        install -m 755 "${!variable}" "$nested"
+        sign_macos "$nested" --identifier "ai.aleph.$kind-provider"
+        printf -v "$variable" '%s' "$nested"
+    done
 fi
 provider_hash="$(sha256_file "$provider")"
 computer_use_hash="$(sha256_file "$computer_use_provider")"
@@ -248,7 +246,7 @@ mcp_hash="$(sha256_file "$mcp_provider")"
 stage_provider "$provider_dir" "$work" "$provider" "$target-$arch" "$version" "$protocol" "$provider_hash" terminal
 if [ "$target" = macos ]; then
     install -m 755 "$bridge" "$work/AlephBridge"
-    codesign --force --sign - --identifier ai.aleph.bridge "$work/AlephBridge"
+    sign_macos "$work/AlephBridge" --identifier ai.aleph.bridge
     stage_provider "$provider_dir" "$work" "$computer_use_provider" "$target-$arch" "$version" "$computer_use_protocol" "$computer_use_hash" computer-use "$work/AlephBridge"
 else
     stage_provider "$provider_dir" "$work" "$computer_use_provider" "$target-$arch" "$version" "$computer_use_protocol" "$computer_use_hash" computer-use
@@ -279,15 +277,19 @@ select_provider "$provider_dir" "$work" mcp
 case "$target" in
     macos)
         install -m 755 "$server" "$server_dir/aleph-server"
-        install -m 755 "$bridge" "$server_dir/AlephBridge"
-        codesign --force --sign - --identifier ai.aleph.server "$server_dir/aleph-server"
-        codesign --force --sign - --identifier ai.aleph.bridge "$server_dir/AlephBridge"
+        install -m 755 "$work/AlephBridge" "$server_dir/AlephBridge"
+        sign_macos "$server_dir/aleph-server" --identifier ai.aleph.server
         for kind in terminal computer-use webhook graph a2a feishu browser skills subagents sandbox voice mcp; do
             codesign --verify --strict "$provider_dir/aleph-providers/$kind/$version/aleph-$kind-provider"
         done
         codesign --verify --strict "$provider_dir/aleph-providers/computer-use/$version/AlephBridge"
-        codesign --force --sign - \
-            --preserve-metadata=entitlements,requirements,flags,runtime "$app"
+        if [[ -n "$developer_id" ]]; then
+            install -m 644 "$profile" "$app/Contents/embedded.provisionprofile"
+            python3 -B "$root/scripts/nsh_macos_profile.py" "$app" "$developer_id" "$work/app.plist"
+            sign_macos "$app" --entitlements "$work/app.plist"
+        else
+            sign_macos "$app" --preserve-metadata=entitlements,requirements,flags,runtime
+        fi
         codesign --verify --deep --strict "$app"
         release="$out/$name-$version-macos-$arch.tar.gz"
         rm -f "$release"

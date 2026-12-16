@@ -47,25 +47,7 @@ fn resolve_binding(
     target: &NativeTarget,
 ) -> Option<Binding> {
     let (installation, os_account) = target.binding.identity()?;
-    let purpose = match &target.operation {
-        NativeRequest::Install(_) => Purpose::Install,
-        NativeRequest::Unlock { purpose } => Purpose::Unlock(purpose.as_str().to_owned()),
-        NativeRequest::GitHubLogin {
-            host,
-            account,
-            scopes,
-            ..
-        } => {
-            let mut names: Vec<_> = scopes.iter().map(|s| s.as_str().to_owned()).collect();
-            names.sort_unstable();
-            names.dedup();
-            Purpose::Login {
-                host: host.as_str().to_owned(),
-                account: account.as_str().to_ascii_lowercase(),
-                scopes: names,
-            }
-        }
-    };
+    let purpose = Purpose::for_target(target);
     let binding = account
         .operator_binding(&BindingKey {
             installation,
@@ -98,6 +80,11 @@ fn bound_targets(
         .collect()
 }
 
+pub(super) struct NativeOffer {
+    source: crate::gateway::desktop_capability::NativePublication,
+    targets: Vec<(Value, NativeTarget, Binding)>,
+}
+
 pub(crate) fn advertise(service: &ScopedToolService, definition: &mut ToolDefinition) {
     let Some(host) = shell_host() else { return };
     let Ok(route) = service.shell_route() else {
@@ -106,7 +93,7 @@ pub(crate) fn advertise(service: &ScopedToolService, definition: &mut ToolDefini
     if service.capture_paired_shell().is_err() {
         return;
     }
-    let targets = bound_targets(&route.origin, host.targets(route.origin.user_id()));
+    let mut targets = bound_targets(&route.origin, host.targets(route.origin.user_id()));
     if targets.is_empty() {
         return;
     }
@@ -117,6 +104,17 @@ pub(crate) fn advertise(service: &ScopedToolService, definition: &mut ToolDefini
     else {
         return;
     };
+    let offer = route.native_offer.get_or_init(|| NativeOffer {
+        source: host.publication(),
+        targets: targets.clone(),
+    });
+    if !host.matches(&offer.source) {
+        return;
+    }
+    targets.retain(|entry| offer.targets.contains(entry));
+    if targets.is_empty() {
+        return;
+    }
     for (selector, _, _) in &targets {
         for (key, v) in selector.as_object().expect("typed selector") {
             let property = fields
@@ -144,8 +142,14 @@ pub(crate) async fn execute(
 ) -> Result<Value, Denied> {
     let host = shell_host().ok_or(Denied::UnverifiedPolicy)?;
     let route = service.shell_route()?;
+    let offer = route
+        .native_offer
+        .get()
+        .filter(|offer| host.matches(&offer.source))
+        .ok_or(Denied::UnverifiedPolicy)?;
     let (target, binding) = bound_targets(&route.origin, host.targets(route.origin.user_id()))
         .into_iter()
+        .filter(|entry| offer.targets.contains(entry))
         .find_map(|(selector, t, binding)| {
             (Interaction::parse(selector).as_ref() == Ok(action)).then_some((t, binding))
         })

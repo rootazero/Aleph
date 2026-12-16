@@ -33,6 +33,213 @@ def openssl_pkeyutl_supports_rawin():
     return "-rawin" in help_result.stdout + help_result.stderr
 
 
+class DeveloperIdPackaging(unittest.TestCase):
+    def test_macos_installer_uses_protected_modes_and_refuses_links(self):
+        from scripts.nsh_macos_installer import unpack_app
+
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            archive = root / 'sample.tar.gz'
+            app = root / 'Aleph.app'
+            with tarfile.open(archive, 'w:gz') as tar:
+                for file, mode in [('Contents/MacOS/Aleph', 0o777), ('Contents/Info.plist', 0o600)]:
+                    entry = tarfile.TarInfo('Aleph.app/' + file)
+                    entry.mode, entry.size = mode, 1
+                    tar.addfile(entry, io.BytesIO(b'x'))
+            unpack_app(archive, root)
+            self.assertEqual((app / 'Contents/MacOS/Aleph').stat().st_mode & 0o7777, 0o755)
+            self.assertEqual((app / 'Contents/Info.plist').stat().st_mode & 0o7777, 0o644)
+            with tarfile.open(archive, 'w:gz') as tar:
+                entry = tarfile.TarInfo('Aleph.app/Contents/escape')
+                entry.type, entry.linkname = tarfile.SYMTYPE, '../../outside'
+                tar.addfile(entry)
+            with self.assertRaises(ValueError):
+                unpack_app(archive, root)
+            self.assertFalse((app / 'Contents/escape').is_symlink())
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS Installer tools")
+    def test_check_installer_output_before_publication(self):
+        from scripts.nsh_macos_installer import LOCATION, verify_layout
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            root = work / "payload"
+            root.mkdir()
+            marker = root / "marker"
+            marker.write_bytes(b"layout only")
+            root.chmod(0o755)
+            for index, (location, mode) in enumerate([(LOCATION, 0o644), ("/Applications", 0o644),
+                                                       (LOCATION, 0o666)]):
+                marker.chmod(mode)
+                package = work / f"{index}.pkg"
+                subprocess.run(["/usr/bin/pkgbuild", "--root", root, "--identifier", "ai.aleph.layout",
+                                "--install-location", location, "--version", "1", package],
+                               check=True, capture_output=True)
+                if index == 0:
+                    verify_layout(package, root)
+                else:
+                    with self.assertRaises(ValueError):
+                        verify_layout(package, root)
+
+    def test_installer_never_follows_a_moved_copy_of_the_app(self):
+        from scripts.nsh_macos_installer import component_plist
+
+        with tempfile.TemporaryDirectory() as work:
+            path = component_plist(Path(work) / "components.plist")
+            app, = plistlib.loads(path.read_bytes())
+            self.assertEqual(app["RootRelativeBundlePath"], "Aleph.app")
+            self.assertIs(app.get("BundleIsRelocatable"), False)
+
+    def test_bridge_copies_must_match_before_installation(self):
+        from scripts.nsh_macos_installer import verify_bridge
+
+        with tempfile.TemporaryDirectory() as work:
+            contents = Path(work)
+            helper = contents / "MacOS/AlephBridge"
+            provider = contents / "Resources/aleph-providers/computer-use/1/AlephBridge"
+            for path in (helper, provider):
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b"first")
+            verify_bridge(contents, "1")
+            provider.write_bytes(b"other")
+            with self.assertRaises(ValueError):
+                verify_bridge(contents, "1")
+
+    def test_installer_rechecks_signed_roles_and_app_keychain_access(self):
+        from unittest.mock import patch
+        from scripts.nsh_macos_installer import verify_peers
+        team = "TEAM123456"
+        app = Path("Aleph.app")
+        metadata = {"id": "ai.aleph.desktop", "version": "1"}
+        with patch("scripts.nsh_macos_installer.subprocess.run") as check, \
+             patch.object(Path, "read_bytes", return_value=b"leaf"), \
+             patch("scripts.nsh_macos_installer.host_claims") as validate:
+            runtime = b"CodeDirectory v=20500 size=410 flags=0x10000(runtime) hashes=3+7 location=embedded\n"
+            check.return_value = subprocess.CompletedProcess([], 0, b"", runtime)
+            verify_peers(app, metadata, team)
+            validate.assert_called_once_with(app, hashlib.sha1(b"leaf").hexdigest(), signed=True)
+            checked = {call.args[0][-1]: call.args[0] for call in check.call_args_list
+                       if "--all-architectures" in call.args[0]}
+            provider = app / "Contents/Resources/aleph-providers/computer-use/1"
+            for path, role in [(app, metadata["id"]), (app / "Contents/MacOS/aleph-server", "ai.aleph.server"),
+                               (provider / "aleph-computer-use-provider", "ai.aleph.computer-use-provider"),
+                               (provider / "AlephBridge", "ai.aleph.bridge")]:
+                requirement = next(flag for flag in checked[path][:-1] if flag.startswith("-R="))
+                self.assertIn(f'identifier "{role}"', requirement)
+                self.assertIn(f'subject.OU] = "{team}"', requirement)
+                self.assertIn("1.2.840.113635.100.6.1.13", requirement)
+
+            def inspect(command, **kwargs):
+                if "--entitlements" in command and command[-1] == changed:
+                    return subprocess.CompletedProcess(command, 0, grants, flags)
+                return subprocess.CompletedProcess(command, 0, b"", runtime)
+
+            check.side_effect = inspect
+            for changed in checked:
+                with self.subTest(path=changed):
+                    flags, grants = runtime.replace(b"0x10000", b"0x0"), b""
+                    with self.assertRaisesRegex(ValueError, "Hardened Runtime"):
+                        verify_peers(app, metadata, team)
+                    if changed != app:
+                        flags, grants = runtime, plistlib.dumps({"keychain-access-groups": ["unexpected"]})
+                        with self.assertRaisesRegex(ValueError, "nested"):
+                            verify_peers(app, metadata, team)
+
+    def test_receipt_cannot_cover_a_skipped_or_moved_upgrade(self):
+        from scripts.nsh_macos_installer import LOCATION, check_inventory
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            receipt = {"pkgid": "ai.aleph.desktop.installer", "pkg-version": "1", "volume": "/",
+                       "install-location": LOCATION.lstrip("/")}
+            metadata = {"id": "ai.aleph.desktop", "version": "1"}
+            contents = root / "Aleph.app/Contents"
+            provider = contents / "Resources/aleph-providers/computer-use/1"
+            peers = {"desktop": contents / "MacOS/Aleph", "core": contents / "MacOS/aleph-server",
+                     "provider": provider / "aleph-computer-use-provider", "helper": provider / "AlephBridge"}
+            expected = {}
+            for role, path in peers.items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(role.encode())
+                expected[role] = hashlib.sha256(role.encode()).hexdigest()
+            check_inventory(root, metadata, receipt, expected)
+            for key, value in [("pkgid", "other"), ("pkg-version", "2"), ("volume", "/Volumes/other"),
+                               ("install-location", "Applications")]:
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    check_inventory(root, metadata, {**receipt, key: value}, expected)
+            for role, path in peers.items():
+                path.write_bytes(b"newer")
+                with self.subTest(role=role), self.assertRaises(ValueError):
+                    check_inventory(root, metadata, receipt, expected)
+                path.write_bytes(role.encode())
+            moved = root / "moved"
+            peers["core"].rename(moved)
+            peers["core"].symlink_to(moved)
+            with self.assertRaises(ValueError):
+                check_inventory(root, metadata, receipt, expected)
+
+    def test_profile_cannot_be_used_without_a_developer_identity(self):
+        with tempfile.TemporaryDirectory() as work:
+            out = Path(work) / "out"
+            result = subprocess.run(
+                ["bash", str(SCRIPT), "--target", "macos", "--out", str(out),
+                 "--provision-profile", str(Path(work) / "missing")], capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("Developer ID Application", result.stderr)
+            self.assertFalse(out.exists())
+
+    def test_only_the_app_gets_its_own_keychain_group(self):
+        from datetime import datetime, timedelta, timezone
+        from scripts.nsh_macos_profile import app_entitlements
+
+        certificate = b"selected fixture certificate"
+        fingerprint = hashlib.sha1(certificate).hexdigest()
+        team = "TEAM123456"
+        bundle = "ai.aleph.desktop"
+        app_id = f"{team}.{bundle}"
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        grants = {"com.apple.application-identifier": app_id,
+                  "com.apple.developer.team-identifier": team}
+        profile = {"DeveloperCertificates": [certificate], "ProvisionsAllDevices": True,
+                   "TeamIdentifier": [team], "ApplicationIdentifierPrefix": [team],
+                   "ExpirationDate": now + timedelta(days=1),
+                   "Entitlements": {**grants, "keychain-access-groups": [team + ".*"]}}
+        entitlements = app_entitlements(profile, fingerprint, bundle, {})
+        self.assertEqual({k: entitlements[k] for k in grants}, grants)
+        self.assertNotIn("keychain-access-groups", entitlements)
+        self.assertEqual(app_entitlements(profile, fingerprint, bundle, entitlements, signed=True), entitlements)
+        for missing in entitlements:
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
+                app_entitlements(profile, fingerprint, bundle,
+                                 {k: v for k, v in entitlements.items() if k != missing}, signed=True)
+        for change in [{"DeveloperCertificates": [b"other"]}, {"ProvisionsAllDevices": False},
+                       {"TeamIdentifier": ["OTHER12345"]}, {"ExpirationDate": now},
+                       {"Entitlements": {**grants, "com.apple.application-identifier": team + ".*"}}]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                app_entitlements({**profile, **change}, fingerprint, bundle, {})
+        for key in ("keychain-access-groups", "com.apple.security.get-task-allow"):
+            with self.assertRaises(ValueError):
+                app_entitlements(profile, fingerprint, bundle, {key: True})
+
+    def test_explicit_identity_never_falls_back_to_adhoc(self):
+        with tempfile.TemporaryDirectory() as work:
+            out = Path(work) / "out"
+            profile = Path(work) / "candidate.provisionprofile"
+            profile.write_bytes(b"invalid")
+            for target, identity in [("macos", "-"), ("macos", ""), ("macos", "0" * 40),
+                                     ("linux", "0" * 40)]:
+                with self.subTest(target=target, identity=identity):
+                    result = subprocess.run(
+                        ["bash", str(SCRIPT), "--target", target, "--out", str(out),
+                         "--developer-id", identity, "--provision-profile", str(profile)],
+                        text=True, capture_output=True,
+                    )
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("Developer ID Application", result.stderr)
+                    self.assertFalse(out.exists())
+
+
 def tiny_executable(path: Path) -> None:
     """Build a native stand-in for a release executable."""
     subprocess.run(
@@ -764,6 +971,9 @@ class MacosPackage(unittest.TestCase):
             path = self.app / "Contents" / "MacOS" / helper
             self.assertTrue(path.is_file(), helper)
             self.assertTrue(os.access(path, os.X_OK), helper)
+
+        from scripts.nsh_macos_installer import verify_bridge
+        verify_bridge(self.app / "Contents", VERSION)
 
     def test_bundle_carries_the_signed_companions(self):
         with tarfile.open(self.archive()) as archive:

@@ -147,6 +147,7 @@ pub struct ScopedToolService {
     /// (sandbox escalation, `requires_confirmation`, `ask_user`) can route a
     /// prompt back to the originating channel.
     pub(super) turn_context: Option<crate::tools::turn_context::TurnContext>,
+    pub(super) user_grant: Option<crate::tools::turn_context::UserGrant>,
     pub(super) desktop_invocation: Option<crate::gateway::desktop_capability::DesktopInvocation>,
     pub(super) remote_clarification: Option<crate::gateway::execution_adapter::ChatRunCancellation>,
     pub(super) shell_ingress:
@@ -244,6 +245,8 @@ pub(crate) fn is_pinned_worker_launch() -> bool {
 
 impl ScopedToolService {
     async fn in_turn_scope<T>(&self, handler: impl std::future::Future<Output = T>) -> T {
+        let handler =
+            crate::tools::turn_context::USER_GRANT.scope(self.user_grant.clone(), handler);
         let Some(turn) = self.turn_context.clone() else {
             return handler.await;
         };
@@ -418,13 +421,6 @@ impl ScopedToolService {
             }
             if self.can_offer_git_dialogue() {
                 crate::builtin_tools::bash_interaction::extend_definition(bash);
-            }
-            if matches!(
-                self.config_approval_requester,
-                Some(ConfigApprovalRequester::Operator(_))
-            ) && self.turn_context.is_some()
-            {
-                crate::gateway::execution_engine::shell_native::advertise(self, bash);
             }
         }
     }
@@ -829,6 +825,16 @@ impl ToolService for ScopedToolService {
     }
 
     fn metadata_schema(&self) -> Arc<[crate::tool_metadata::ToolDefinition]> {
+        self.schema(false)
+    }
+
+    fn inference_schema(&self) -> Arc<[crate::tool_metadata::ToolDefinition]> {
+        self.schema(true)
+    }
+}
+
+impl ScopedToolService {
+    fn schema(&self, publish_native: bool) -> Arc<[crate::tool_metadata::ToolDefinition]> {
         use std::sync::atomic::Ordering;
 
         // Bump generation if the health cache rotated (a probe flipped
@@ -872,7 +878,19 @@ impl ToolService for ScopedToolService {
         // this sync path reads the cache's current health snapshot rather than
         // refreshing probes), then convert to the metadata form.
         let health_snap = self.health.as_ref().map(|h| h.snapshot());
-        let defs = self.gated_definitions(health_snap.as_ref());
+        let mut defs = self.gated_definitions(health_snap.as_ref());
+        if publish_native
+            && self.paired_shell.is_some()
+            && self.turn_context.is_some()
+            && matches!(
+                self.config_approval_requester,
+                Some(ConfigApprovalRequester::Operator(_))
+            )
+        {
+            if let Some(bash) = defs.iter_mut().find(|definition| definition.name == "bash") {
+                crate::gateway::execution_engine::shell_native::advertise(self, bash);
+            }
+        }
         // Direct descriptor-field projection. No `ToolCapabilityDescriptor` is
         // available here: `self.inner` is a `LoopToolRegistry` of trait objects
         // carrying only name/description/schema/flags, so we project the fields

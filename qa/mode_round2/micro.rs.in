@@ -1,0 +1,39 @@
+use std::{collections::HashMap, hint::black_box, io::Read, time::Instant};
+type Value = String;
+// TOOLSEARCH
+mod budget {
+    // PRESSURE
+}
+fn main() {
+    let mut bytes = String::new();
+    std::io::stdin().read_to_string(&mut bytes).unwrap();
+    let mut lines = bytes.split_terminator('\0');
+    let mut tools = vec![];
+    while let Some(name) = lines.next() {
+        tools.push(ToolDoc {
+            name: name.into(),
+            description: lines.next().unwrap().into(),
+            schema: lines.next().unwrap().into(),
+        });
+    }
+    for _ in 0..21 {
+        let copied = tools.clone();
+        let start = Instant::now();
+        let index = black_box(Bm25::build(black_box(copied)));
+        let build = start.elapsed().as_nanos();
+        let start = Instant::now();
+        let n = black_box(index.top_k(black_box("search files"), 5)).len();
+        let query = start.elapsed().as_nanos();
+        let start = Instant::now();
+        let count: usize = black_box(&tools)
+            .iter()
+            .map(|t| {
+                budget::estimate_tokens_aware(&t.name, 3.5)
+                    + budget::estimate_tokens_aware(&t.description, 3.5)
+                    + budget::estimate_tokens_aware(&t.schema, 3.5)
+            })
+            .sum();
+        let estimate = start.elapsed().as_nanos();
+        println!("{build},{query},{estimate},{n},{count}");
+    }
+}

@@ -3,10 +3,12 @@
 
 import argparse
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import json
+import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
@@ -46,26 +48,33 @@ def fixture_env(home):
 
 
 @contextmanager
-def boot(binary, home, evidence, name, *options, tmpdir=None):
+def boot(binary, home, evidence, name, *options, tmpdir=None, isolate_helpers=False):
+    own_group = isolate_helpers and os.name == 'posix'
     env = fixture_env(home)
     if tmpdir is not None:
         env['TMPDIR'] = str(tmpdir)
     log_path = evidence / f'{name}.log'
     with log_path.open('wb') as log, subprocess.Popen(
         [str(binary), '--bundled-content-only', *options, 'start'],
-        env=env, stdin=subprocess.PIPE, stdout=log, stderr=log,
+        env=env, stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=own_group,
     ) as process:
         try:
             yield process, log_path
         finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=5)
-                    raise
+            try:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=5)
+                        raise
+            finally:
+                if own_group:
+                    # A killed Core cannot drop its Linux sleep inhibitor guard.
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGTERM)
 
 
 def status(binary, home):

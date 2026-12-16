@@ -237,3 +237,58 @@ A subsequent retry through the existing pinned host alias and reviewed deploymen
 本地证据保存在以下目录。 / Local evidence is in `target/shell43-cancel-phase-6bbd/followup-50d533/` including `native-desktop.log`, `launcher35.log`, `native-probe.cs`, `native-probe.log`, `native-probe.exit` and `*.libtest.log`.
 
 清理后独立查询确认本轮进程为 0、任务和目录均不存在，磁盘可用 5,122,412,544 字节。 / An independent check after cleanup found no matching processes, scheduled tasks or directory and 5,122,412,544 bytes available. See `target/shell-evidence/verify36w.log`.
+
+## 2026-12-14 RDP 前提复核 / RDP prerequisite check
+
+在 `codex/shell-win43-rdp` 基线 `9fdc9c0fec` 核对了现有回执。历史 Session 0 样本的 Git 退出码是 `0xC0000142`。延长读取的交互样本收到 Provider 握手，随后服务端报告 `Git sandbox job cleanup is unconfirmed`，客户端得到 `UnexpectedEof`。较新的非提权控制台严格运行 0/6，独立观察在 97.421 秒收到 `Hello` 后关闭 stdin，未发送 `Configure`。另有启动器用例在 libtest 中通过，外层返回 212。事后查无残留证明当时检查时资源已消失，作业终态仍缺独立回执。 [历史桌面对照](2026-12-13-shell-pve-replay.md#windows-桌面对照--windows-desktop-comparison) · [续办汇总](2026-12-14-shell-authority-followup.md#windows-作业--windows-jobs)
+
+The existing receipts were reviewed on `codex/shell-win43-rdp` at baseline `9fdc9c0fec`. The historical Session 0 Git sample exited with `0xC0000142`. The interactive sample with the extended read received the Provider handshake, followed by server-side `Git sandbox job cleanup is unconfirmed` and client-side `UnexpectedEof`. The newer unelevated console run passed zero of six strict cases. The separate observer received `Hello` after 97.421 seconds and closed stdin before sending `Configure`. Another launcher case passed inside libtest and returned 212 from its outer driver. The later cleanup check confirms absence at the time of that check. Independent job terminal evidence remains missing. [Historical desktop comparison](2026-12-13-shell-pve-replay.md#windows-桌面对照--windows-desktop-comparison) · [Follow-up summary](2026-12-14-shell-authority-followup.md#windows-作业--windows-jobs)
+
+[前提探针](../../../qa/sandbox/windows_rdp_preflight.py)只对固定 `Windows-test` 别名发起非交互 SSH。PowerShell 通过 UTF-16LE `-EncodedCommand` 查询 `qwinsta`、采样时刻、观察进程会话号和系统盘可用字节。JSON 仅保留 `zou` 的会话号、传输候选和状态。成功解析快照返回 0，传输、查询或解析失败返回 2。12 月 14 日的 `rdp_candidate` 仅凭唯一活动 `zou` 行的 `rdp-tcp#` 会话名判断。所有回执均为 `verified_interactive_context=false`。账户身份、令牌提权、输入桌面、前台窗口归属和可信用户授权需在实际桌面独立确认。探针按英文 `qwinsta` 状态解析，遇到未知格式或状态即返回无效快照。
+
+The [prerequisite probe](../../../qa/sandbox/windows_rdp_preflight.py) uses non-interactive SSH to the pinned `Windows-test` alias. Its UTF-16LE `-EncodedCommand` observes `qwinsta`, observation time, the observer process session and free system-drive bytes. The JSON keeps only `zou` session IDs, transport candidates and states. Exit 0 indicates a parsed snapshot. Exit 2 indicates a transport, query or parsing failure. The December 14 probe derived `rdp_candidate` from the `rdp-tcp#` session name on the single active `zou` row. Every receipt has `verified_interactive_context=false`. Account identity, token elevation, input desktop, foreground ownership and trusted user authorization require independent confirmation in the actual desktop. The parser recognizes English `qwinsta` states and treats unfamiliar formats or states as an invalid snapshot.
+
+```bash
+python3 -B -m unittest discover -s qa/sandbox -p 'test_windows_rdp_preflight.py' -v
+python3 -B -m unittest discover -s qa/sandbox -p 'test_*.py'
+python3 -B qa/sandbox/windows_rdp_preflight.py
+```
+
+| 本轮证据 / Current evidence | 结果 / Result |
+| --- | --- |
+| macOS 定向回归 / Focused macOS regressions | 7 通过。覆盖控制台、断线、未知或多活动会话、有效但未验证的 RDP 候选、无效输入、底层查询失败和 SSH 故障。 / 7 passed. Covers console, disconnected, unknown or multiple active sessions, an unverified RDP candidate, invalid input, underlying query failures and SSH failures. |
+| macOS Sandbox QA | 85 项，83 通过、2 跳过。 / 85 cases, 83 passed and 2 skipped. |
+| Windows-test `2026-12-14T09:09:18.417325Z` | SSH 返回 255，探针返回 2，无会话快照。 / SSH exited 255 and the probe exited 2 with no session snapshot. |
+| Windows-test `2026-12-14T09:09:43.703762Z` | SSH 返回 255，报告 `connection_reset`。探针返回 2，无会话快照。 / SSH exited 255 with `connection_reset`. The probe exited 2 with no session snapshot. |
+| Windows-test `2026-12-14T09:11:28.241510Z` | 达到本地 SSH 等待上限 30 秒。探针返回 2，无会话快照。 / The local 30-second SSH wait expired. The probe exited 2 with no session snapshot. |
+
+本轮 #43 仍未达到可信 RDP 终态。当前会话、令牌和磁盘数据均未取得。交互任务、Windows 构建和 Git 执行次数均为 0。生产 Windows 仍只公布 Foreground 和 ControlledShell。真实桌面验证需要将 `Hello`、`Configure`/`Configured`、作业启动与取消、两路 EOF、单一终态、Job 清空和外层进程退出逐项关联，才能证明本次作业独立收束。原始预检 JSON 与 QA 日志保存在本工作树 `target/qa-shell43/`。
+
+The trusted RDP terminal result for #43 is still open. Current session, token and disk data were unavailable. This run launched zero interactive tasks, Windows builds or Git executions. Production Windows advertises Foreground and ControlledShell. A trusted desktop replay needs to correlate `Hello`, `Configure`/`Configured`, job launch and cancellation, both EOFs, a single terminal receipt, an empty Job and the outer process exit to independently prove completion. Raw preflight JSON and the QA log are under `target/qa-shell43/` in this worktree.
+
+## 2026-12-15 WTS 与 MSVC 复测 / WTS and MSVC rerun
+
+预检 `9436b888b9` 要求唯一活动会话的名称及其 WTS 协议 2 同时成立。SSH 盘点超时从 30 秒调整到 180 秒，保留故障阶段，丢弃原始调试信息。Provider 期限不变。先复现七个误判，修复后定向 9 项通过，Sandbox QA 85 通过、2 跳过。
+
+The probe now requires a single active session with an RDP station name and WTS protocol 2 for the same ID. SSH inventory waits up to 180 seconds and records only failure stages. Provider deadlines are unchanged. Seven negative cases failed before the fix. All nine focused tests passed afterward. Sandbox QA passed 85 with two skipped.
+
+| UTC | 实测 / Observation |
+|---|---|
+| 13:30:29 | WTS 控制台 1，协议 0，RDP 连接数 0。 / Console 1, protocol 0, no established RDP connection. |
+| 13:50:41 | 新探针确认控制台 1，协议 0。 / New probe confirmed console 1 and protocol 0. |
+| 14:04:39 | Session 0 枚举 process 15、忽略 0，单测 117、忽略 6。仅运行六个无桌面单测，6 通过。 / Session 0 listed 15 process cases, none ignored, and 117 unit cases, six ignored. Only six non-desktop unit cases ran and passed. |
+| 14:10:36 | 控制台，任务关联进程和计划任务均为 0，工作目录删除后确认不存在。 / Console only. Zero matching processes or scheduled tasks. Confirmed the disposable root absent after cleanup. |
+
+源码来自 `ea958497e0` 和锁定子模块，包含 Provider、IPC、协议及 Cargo 工作区所需文件。源码包 SHA-256 为 `27000ee6192841b73e69e407be48bb9d8ccc024a20ead499747fb52659b24bef`。VS 18 x64、Rust 1.99.1，两个构建任务，关闭增量和调试信息，运行 `cargo test --frozen --target x86_64-pc-windows-msvc -p aleph-sandbox-provider --no-run`，1261.508 秒，退出 0。以下回传摘要与 Windows 侧一致。
+
+The minimal workspace archive included the locked submodules and Provider, IPC and protocol sources from `ea958497e0`. The frozen build took 1261.508 seconds with VS 18 x64, Rust 1.99.1, two jobs, no incremental compilation or debug symbols. Exit code was zero. All three SHA-256 values matched after retrieval.
+
+| 文件 / File | SHA-256 |
+|---|---|
+| aleph-sandbox-provider.exe | 43c323f2091555b36794457506caa78fa6ca7d2e260cf1ae1110a310813b8bf3 |
+| process-3a96d1ead7e41a87.exe | b748d0095930033fa7fdd2ad595208ba26d3c6f6e739d8e6604de5a108218ffc |
+| aleph_sandbox_provider-34f2db14bb3e23dd.exe | 3b00b780f4d376d52f546b086599589ccab46a7e7341a662d2dd8f6482efd84c |
+
+本树 `target/validation/msvc/` 保存新程序和日志，旧产物 `05483793…` 不在当前检出。令牌、前台归属、真实 RDP 六项严格测试和 Git 终态未验。复跑时还原 process 驱动嵌入的 Provider 路径，在已核验的非提权 RDP 桌面按前节事件顺序重测。Windows 受控 Git 继续禁用。
+
+New binaries and logs are in `target/validation/msvc/`. The historical binary was unavailable. Token, foreground ownership, six strict RDP cases and Git terminal receipt remain unverified. Restore the embedded Provider path and replay the preceding event sequence on a verified unelevated RDP desktop. Controlled Git stays disabled on Windows.

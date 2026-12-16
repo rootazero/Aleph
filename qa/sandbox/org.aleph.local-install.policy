@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<policyconfig>
+  <action id="org.aleph.local-install">
+    <description>Verify one disposable Aleph data installation</description>
+    <description xml:lang="zh_CN">验证 Aleph 一次性数据安装</description>
+    <message>Install Debian libexo-common 4.20.0-1 once in a temporary user directory, verify and remove it. No system changes.</message>
+    <message xml:lang="zh_CN">仅在用户临时目录安装一次 Debian libexo-common 4.20.0-1，验证后删除。系统软件不变。</message>
+    <defaults>
+      <allow_any>auth_self</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

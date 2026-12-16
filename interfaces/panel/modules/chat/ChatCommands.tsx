@@ -2,6 +2,7 @@ import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
 import { PanelAction, PanelFloat, PanelStatus } from "../../ui";
 import { modeLabel } from "./modeCommands";
+import { gatewayChoices } from "./workflowCommand";
 
 type Command = { name: string; hint: string; param_hint?: string };
 export type ModeAction = { kind: "set"; id: string } | { kind: "configure" };
@@ -55,9 +56,7 @@ export function ChatCommands(props: {
         }
         local.push({ syntax: `/${configure.name} default`, hint: "Use the default conversation mode" });
       }
-      const gateway = commands.filter((entry) => entry !== configure).flatMap((group) => group.is_namespace
-        ? (group.children ?? []).map(({ name, hint, param_hint }) => ({ syntax: `/${group.name} ${name}`, hint, param_hint }))
-        : [{ syntax: `/${group.name}`, hint: group.hint, param_hint: group.param_hint }]);
+      const gateway = commands.filter((entry) => entry !== configure).flatMap((group) => gatewayChoices(group, props.chinese()));
       const localSyntax = new Set(local.map(({ syntax }) => syntax));
       choices.set([...local, ...gateway.filter(({ syntax }) => !localSyntax.has(syntax.toLowerCase()))]);
     } catch (failure) {

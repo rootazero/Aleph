@@ -66,6 +66,7 @@ fn session_filter_clause(
 pub struct MarkdownSessionStore {
     pub(super) base_dir: PathBuf,
     pub(super) db: Arc<Mutex<Connection>>,
+    pub(super) workflow_link: crate::memory::store::raw_memory::WorkflowMemoryLink,
     // Serialize metadata read/modify/write across raw-session writers, without
     // holding the SQLite mutex during filesystem I/O.
     metadata_writes: Mutex<()>,
@@ -118,6 +119,7 @@ impl MarkdownSessionStore {
         let store = Self {
             base_dir: base_dir.to_path_buf(),
             db: Arc::new(Mutex::new(conn)),
+            workflow_link: Default::default(),
             metadata_writes: Mutex::new(()),
         };
         store.recover_raw_deletions().await?;
