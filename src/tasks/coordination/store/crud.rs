@@ -16,8 +16,8 @@ use crate::tasks::coordination::{
     task_execution_mode, ClaimId, ClaimedTask, CoordTask, CoordTaskFilter, CoordTaskStatus,
     CoordTaskUpdate, NewCoordTask, ReviewDisposition, ReviewTarget, ReviewVerdict, ScheduledClaim,
     ScheduledRunOutcome, SettlementDisposition, TaskControl, TaskMetadataUpdate,
-    TaskReviewDecision, TaskReviewVerdict, EXECUTION_MODE_KEY, PAUSED_FROM_KEY,
-    PAUSED_FROM_WAITING_REVIEW,
+    TaskReviewDecision, TaskReviewVerdict, TaskScope, EXECUTION_MODE_KEY, PAUSED_FROM_IN_PROGRESS,
+    PAUSED_FROM_KEY, PAUSED_FROM_WAITING_REVIEW,
 };
 use crate::workflow::clarify::{
     CLARIFY_DELIVERED_AT_KEY, CLARIFY_DELIVERY_PENDING_KEY, CLARIFY_META_KEY, CLARIFY_OWNER,
@@ -58,6 +58,7 @@ const TASK_LIST_ROW_CAP: usize = 10_000;
 
 pub(super) async fn create_task(
     store: &SqliteCoordTaskStore,
+    scope: &TaskScope,
     mut input: NewCoordTask,
 ) -> crate::error::Result<CoordTask> {
     task_execution_mode(&input.metadata)?;
@@ -102,7 +103,7 @@ pub(super) async fn create_task(
     {
         let tx = conn.unchecked_transaction().map_err(db_err)?;
 
-        insert_task(&tx, &id, &input, now)?;
+        insert_task(&tx, &id, scope, &input, now)?;
         tx.commit().map_err(db_err)?;
     }
 
@@ -162,7 +163,8 @@ pub(super) async fn create_workflow_tasks(
                         .map(|i| ids[i].clone())
                         .into_iter()
                         .collect();
-                    insert_task(&tx, id, input, now)?;
+                    let scope = TaskScope::legacy(input.team_id.as_deref());
+                    insert_task(&tx, id, &scope, input, now)?;
                 }
                 true
             }
@@ -235,20 +237,13 @@ fn workflow_task_ids(run_id: &str, inputs: &[NewCoordTask]) -> Result<Vec<String
                 "ordered workflow step '{step}' must require success of its preceding logical step (the first step has none)"
             )));
         }
-        let digest = Sha256::digest(json!(["aleph.workflow.task.v1", run_id, step]).to_string());
-        let mut bytes = [0; 16];
-        bytes.copy_from_slice(&digest[..16]);
-        ids.push(
-            uuid::Builder::from_custom_bytes(bytes)
-                .into_uuid()
-                .to_string(),
-        );
+        ids.push(super::launch::step_id(run_id, step));
         predecessor = Some(step);
     }
     Ok(ids)
 }
 
-fn workflow_request_digest(inputs: &[NewCoordTask]) -> [u8; 32] {
+pub(super) fn workflow_request_digest(inputs: &[NewCoordTask]) -> [u8; 32] {
     let mut payload = serde_json::Value::Array(
         inputs
             .iter()
@@ -271,13 +266,23 @@ fn workflow_request_digest(inputs: &[NewCoordTask]) -> [u8; 32] {
     Sha256::digest(payload.to_string()).into()
 }
 
-fn insert_task(conn: &Connection, id: &str, input: &NewCoordTask, now: u64) -> Result<()> {
+pub(super) fn insert_task(
+    conn: &Connection,
+    id: &str,
+    scope: &TaskScope,
+    input: &NewCoordTask,
+    now: u64,
+) -> Result<()> {
+    if !scope.valid_for(input.team_id.as_deref()) {
+        return Err(AlephError::invalid_input("Invalid coordination task scope"));
+    }
+    let (root, run, step) = scope.columns();
     let metadata_json = serde_json::to_string(&input.metadata).unwrap_or_else(|_| "{}".into());
     // Always store as 'pending' — Blocked is derived
     conn.execute(
         r#"
-        INSERT INTO coord_tasks (id, team_id, subject, description, status, owner, priority, metadata, created_at)
-        VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?7, ?8)
+        INSERT INTO coord_tasks (id, team_id, subject, description, status, owner, priority, metadata, created_at, scope_root, scope_run, scope_step)
+        VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?7, ?8, ?9, ?10, ?11)
         "#,
         params![
             id,
@@ -288,6 +293,7 @@ fn insert_task(conn: &Connection, id: &str, input: &NewCoordTask, now: u64) -> R
             input.priority.as_str(),
             metadata_json,
             now,
+            root, run, step,
         ],
     )
     .map_err(db_err)?;
@@ -419,6 +425,35 @@ pub(super) async fn update_task(
     mut update: CoordTaskUpdate,
     write: TaskWrite<'_>,
 ) -> Result<Option<CoordTask>> {
+    use crate::workflow::control::{authorize_step, require_direction, WorkflowAction, UNKNOWN};
+    if let TaskWrite::Retry(observed) = &write {
+        if let super::super::TaskScope::Workflow { run, .. } = &observed.scope {
+            let Some(current) = get_task(store, id).await? else {
+                return Ok(None);
+            };
+            if current.scope != observed.scope || current.claim_id != observed.claim_id {
+                return Ok(None);
+            }
+            authorize_step(store, &current).await?;
+            let observed = &current;
+            let unknown = !observed.metadata[UNKNOWN].is_null();
+            require_direction(run, WorkflowAction::Retry, unknown)?;
+            if unknown
+                && !observed.claim_id.as_ref().is_some_and(|claim| {
+                    observed.metadata[UNKNOWN].as_str() == Some(claim.as_str())
+                })
+            {
+                return Err(AlephError::invalid_input(
+                    "Workflow dispatch receipt does not match the paused attempt",
+                ));
+            }
+            if observed.status != CoordTaskStatus::Failed
+                && !(unknown && observed.status == CoordTaskStatus::Paused)
+            {
+                return Err(AlephError::invalid_input("Workflow step is not retryable"));
+            }
+        }
+    }
     let (previous, task) = {
         let mut conn = store.conn.lock().await;
         let tx = conn
@@ -436,6 +471,12 @@ pub(super) async fn update_task(
         };
         let retry = matches!(write, TaskWrite::Retry(_));
         let boundary = matches!(write, TaskWrite::Boundary);
+        let workflow = matches!(previous.scope, super::super::TaskScope::Workflow { .. });
+        if workflow && (boundary || matches!(write, TaskWrite::Internal)) {
+            return Err(AlephError::invalid_input(
+                "Use workflow controls for workflow steps",
+            ));
+        }
         let complete_claim = matches!(write, TaskWrite::CompleteClaim(_) | TaskWrite::Settle(..));
         let observed = match &write {
             TaskWrite::IfCurrent(task)
@@ -446,8 +487,16 @@ pub(super) async fn update_task(
             _ => None,
         };
         if let Some(observed) = observed {
-            let queue_status =
-                |status| matches!(status, CoordTaskStatus::Pending | CoordTaskStatus::Blocked);
+            if previous.scope != observed.scope {
+                return Ok(None);
+            }
+            // Cancelling an upstream changes Blocked to Unsatisfiable without
+            // changing the downstream row. Both still denote stored pending.
+            let queue_status = |status| {
+                matches!(status, CoordTaskStatus::Pending | CoordTaskStatus::Blocked)
+                    || (update.status == Some(CoordTaskStatus::Cancelled)
+                        && status == CoordTaskStatus::Unsatisfiable)
+            };
             let status_matches = previous.status == observed.status
                 || (!retry && queue_status(previous.status) && queue_status(observed.status));
             let lock_matches = previous.locked_by == observed.locked_by
@@ -471,6 +520,10 @@ pub(super) async fn update_task(
                 || !status_matches
                 || !(lock_matches || expired_claim_lock)
                 || orphan_pause_changed
+                || (workflow
+                    && (previous.metadata[UNKNOWN] != observed.metadata[UNKNOWN]
+                        || previous.metadata["human_approval_required"]
+                            != observed.metadata["human_approval_required"]))
                 || previous.started_at != observed.started_at
                 || [
                     CLARIFY_META_KEY,
@@ -500,6 +553,45 @@ pub(super) async fn update_task(
             if !record.close(&tx, claim, false)? {
                 return Ok(None);
             }
+            // A confirmed pre-start failure has no child transcript. Drop its
+            // placeholder atomically with settlement, including queue timeouts.
+            if workflow
+                && record.status != super::super::TaskRunStatus::Completed
+                && !update
+                    .metadata
+                    .as_ref()
+                    .is_some_and(|patch| !patch.0[UNKNOWN].is_null())
+            {
+                super::dispatch::forget_unstarted(&tx, claim.claim_id().as_str())?;
+            }
+            // The claim snapshot can predate either Pause or Resume. Persist the
+            // actual failure and its backoff, but park any retry while paused.
+            if workflow
+                && update.status == Some(CoordTaskStatus::Pending)
+                && paused_from(&previous.metadata) == Some(PAUSED_FROM_IN_PROGRESS)
+            {
+                update.status = Some(CoordTaskStatus::Paused);
+            }
+        }
+        if workflow && matches!(write, TaskWrite::IfCurrent(_)) {
+            match update.status {
+                Some(CoordTaskStatus::Cancelled) => {
+                    super::runs::abandon_current(&tx, &previous, "Workflow step cancelled")?;
+                }
+                Some(CoordTaskStatus::Paused) if previous.status == CoordTaskStatus::InProgress => {
+                    if super::dispatch::has_reservation(&tx, &previous)? {
+                        // Keep the current claim eligible for reconciliation and settlement.
+                        update.status = None;
+                    } else {
+                        super::runs::abandon_current(
+                            &tx,
+                            &previous,
+                            "Workflow paused before dispatch",
+                        )?;
+                    }
+                }
+                _ => {}
+            }
         }
 
         if let TaskWrite::Review(target, verdict, kind, reviewer_id) = &write {
@@ -526,10 +618,15 @@ pub(super) async fn update_task(
         let metadata = if retry {
             update.status = Some(CoordTaskStatus::Pending);
             update.result = Some(String::new());
-            Some(super::super::retry::with_retry_budget_reset_at(
-                previous.metadata.clone(),
-                now,
-            ))
+            let mut metadata =
+                super::super::retry::with_retry_budget_reset_at(previous.metadata.clone(), now);
+            if workflow {
+                if let Some(map) = metadata.as_object_mut() {
+                    map.remove(UNKNOWN);
+                    map.remove(PAUSED_FROM_KEY);
+                }
+            }
+            Some(metadata)
         } else {
             update.metadata.take().map(|edit| {
                 if boundary {
@@ -672,6 +769,11 @@ pub(super) async fn control_task(
         let previous = load_task(&tx, id)
             .map_err(db_err)?
             .ok_or_else(|| not_found_err(&format!("task {id}")))?;
+        if matches!(previous.scope, super::super::TaskScope::Workflow { .. }) {
+            return Err(AlephError::invalid_input(
+                "Use workflow controls for workflow steps",
+            ));
+        }
         let target = match (control, previous.status) {
             (TaskControl::Pause, Paused) => return Ok(Paused),
             (TaskControl::Pause, status) if status == Pending || status.is_blocked_like() => Paused,
@@ -709,20 +811,18 @@ pub(super) async fn control_task(
     Ok(target)
 }
 
-pub(super) async fn claim_scheduled_task(
+pub(super) async fn claim_scoped_at(
     store: &SqliteCoordTaskStore,
-    selected: &CoordTask,
-    claim: ScheduledClaim,
-) -> Result<Option<ClaimedTask>> {
-    claim_scheduled_task_at(store, selected, claim, now_epoch()).await
-}
-
-pub(super) async fn claim_scheduled_task_at(
-    store: &SqliteCoordTaskStore,
+    scope: &TaskScope,
     selected: &CoordTask,
     claim: ScheduledClaim,
     now: u64,
 ) -> Result<Option<ClaimedTask>> {
+    if !matches!(scope, TaskScope::Team { .. } | TaskScope::Workflow { .. })
+        || scope != &selected.scope
+    {
+        return Ok(None);
+    }
     let Some(owner) = selected.owner.as_deref() else {
         return Ok(None);
     };
@@ -735,13 +835,27 @@ pub(super) async fn claim_scheduled_task_at(
         let Some(previous) = load_task(&tx, &selected.id).map_err(db_err)? else {
             return Ok(None);
         };
-        if previous.status != CoordTaskStatus::Pending
+        if &previous.scope != scope
+            || previous.status != CoordTaskStatus::Pending
             || previous.locked_by.is_some()
             || previous.owner.as_deref() != Some(owner)
             || previous.team_id != selected.team_id
             || previous.metadata != selected.metadata
         {
             return Ok(None);
+        }
+        if let TaskScope::Workflow { root, run, .. } = scope {
+            // Earlier builds could leave the pause stamp on a pending retry.
+            if paused_from(&previous.metadata).is_some() {
+                return Ok(None);
+            }
+            let waiting = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM coord_workflow_runs WHERE root=?1 AND run_id=?2 AND awaiting_loop=1)",
+                params![root, run], |row| row.get::<_, bool>(0),
+            ).map_err(db_err)?;
+            if waiting {
+                return Ok(None);
+            }
         }
         let (target, started_at, lock_owner, metadata) = match claim {
             ScheduledClaim::Run => (CoordTaskStatus::InProgress, Some(now), owner, None),
@@ -827,8 +941,20 @@ pub(super) fn list_workflow_tasks_at(
     .map(|(tasks, _)| tasks)
 }
 
+pub(super) async fn list_scoped(
+    store: &SqliteCoordTaskStore,
+    filter: CoordTaskFilter,
+    window: TaskListWindow<'_>,
+) -> Result<Vec<CoordTask>> {
+    let conn = store.conn.lock().await;
+    list_tasks_in_window(&conn, filter, window).map(|(tasks, _)| tasks)
+}
+
 #[derive(Clone, Copy)]
-enum TaskListWindow<'a> {
+pub(super) enum TaskListWindow<'a> {
+    Exact(&'a TaskScope),
+    Teams,
+    Run(&'a str, &'a str),
     General(usize),
     Workflow(&'a str),
 }
@@ -866,9 +992,40 @@ fn list_tasks_in_window(
         idx += 1;
     }
 
+    let mut restrict = |field: &str, value: &str| {
+        where_clauses.push(format!("t.{field} = ?{idx}"));
+        values.push(Box::new(value.to_owned()));
+        idx += 1;
+    };
     let row_cap = match window {
+        TaskListWindow::Exact(scope) => {
+            match scope {
+                TaskScope::Session { root } => {
+                    restrict("scope_root", root);
+                    where_clauses.push("t.scope_run IS NULL".into());
+                }
+                TaskScope::Workflow { root, run, step } => {
+                    restrict("scope_root", root);
+                    restrict("scope_run", run);
+                    restrict("scope_step", step);
+                }
+                TaskScope::Team { team } => restrict("team_id", team),
+                TaskScope::Unattributed => return Ok((Vec::new(), false)),
+            }
+            TASK_LIST_ROW_CAP as i64
+        }
+        TaskListWindow::Run(root, run) => {
+            restrict("scope_root", root);
+            restrict("scope_run", run);
+            -1
+        }
+        TaskListWindow::Teams => {
+            where_clauses.push("t.team_id IS NOT NULL AND trim(t.team_id) <> ''".into());
+            TASK_LIST_ROW_CAP as i64
+        }
         TaskListWindow::General(cap) => cap as i64,
         TaskListWindow::Workflow(run_id) => {
+            where_clauses.push("t.team_id IS NOT NULL AND trim(t.team_id) <> ''".into());
             let run_id_sql = super::workflow_settlement::run_id_sql("t.metadata");
             where_clauses.push(format!("({run_id_sql}) = ?{idx}"));
             values.push(Box::new(run_id.to_string()));
@@ -909,7 +1066,8 @@ fn list_tasks_in_window(
     let having_sql = if filter_blocked {
         "HAVING unresolved_parents > 0".to_string()
     } else if filter_unsatisfiable {
-        "HAVING dead_parents > 0".to_string()
+        "HAVING dead_parents > 0 OR (t.scope_run IS NOT NULL AND unresolved_parents > 0)"
+            .to_string()
     } else if filter_pending {
         format!("HAVING (unresolved_parents = 0 OR {tolerate_expr})")
     } else {
@@ -935,8 +1093,8 @@ fn list_tasks_in_window(
         SELECT
             t.id, t.team_id, t.subject, t.description, t.status, t.owner,
             t.priority, t.result, t.metadata, t.created_at, t.started_at,
-            t.completed_at, t.locked_by, t.locked_at, t.claim_id,
-            COALESCE(SUM(CASE WHEN dep.status IS NOT NULL AND dep.status NOT IN ('completed', 'skipped') THEN 1 ELSE 0 END), 0) AS unresolved_parents,
+            t.completed_at, t.locked_by, t.locked_at, t.claim_id, t.scope_root, t.scope_run, t.scope_step,
+            COALESCE(SUM(CASE WHEN d.task_id IS NOT NULL AND (dep.id IS NULL OR dep.status NOT IN ('completed', 'skipped')) THEN 1 ELSE 0 END), 0) AS unresolved_parents,
             COALESCE(SUM(CASE WHEN dep.status IN ('failed', 'cancelled') THEN 1 ELSE 0 END), 0) AS dead_parents,
             -- Ordered by insertion, which IS the declared order: `create_task`
             -- inserts `blocked_by` in the order the template listed it, and the
@@ -946,9 +1104,9 @@ fn list_tasks_in_window(
             -- order that changed every time the same template was
             -- re-materialised. (`GROUP_CONCAT(x ORDER BY y)` needs SQLite
             -- >= 3.44; rusqlite is `bundled`, so the version is ours.)
-            GROUP_CONCAT(d.depends_on ORDER BY d.rowid) AS dep_ids
+            GROUP_CONCAT(d.depends_on ORDER BY d.edge_order) AS dep_ids
         FROM coord_tasks t
-        LEFT JOIN coord_task_dependencies d ON d.task_id = t.id
+        LEFT JOIN coord_scoped_edges d ON d.task_id = t.id
         LEFT JOIN coord_tasks dep ON dep.id = d.depends_on
         {where_sql}
         GROUP BY t.id
@@ -1008,6 +1166,7 @@ fn list_tasks_in_window(
             } else {
                 task.status
             };
+            super::row_decode::refine_blocked(conn, &mut task)?;
             Ok(task)
         })
         .map_err(db_err)?;

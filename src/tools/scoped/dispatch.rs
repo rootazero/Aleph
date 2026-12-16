@@ -1824,7 +1824,7 @@ impl ScopedToolService {
                         outer.intersect(self.recovery_tools())
                     });
                 let (sender, receiver) = tokio::sync::oneshot::channel();
-                let owned = crate::memory::runtime::carry(async move {
+                let owned = crate::tools::turn_context::carry_tool_invocation(async move {
                     // The caller's oneshot may disappear while this owned task
                     // keeps running. Only actual owned completion frees the slot.
                     let _running_call = running_call;
@@ -2082,7 +2082,7 @@ impl ScopedToolService {
             // its optional desktop or A2A authority through settlement. Pin the
             // owner before adding the carried task-local scopes to keep the
             // handler future out of their stack frames.
-            let owned = crate::memory::runtime::carry(Box::pin(async move {
+            let owned = crate::tools::turn_context::carry_tool_invocation(Box::pin(async move {
                 let _running_call = running_call;
                 let result = crate::tools::dispatch_verdict::with_gate_admission(
                     &admission,
@@ -2316,7 +2316,7 @@ impl ScopedToolService {
                 .await
             };
             if journaled {
-                let owner = tokio::spawn(crate::memory::runtime::carry(invoke));
+                let owner = tokio::spawn(crate::tools::turn_context::carry_tool_invocation(invoke));
                 owner
                     .await
                     .map_err(|_| ToolError::OutcomeUnknown { name })?
@@ -3498,6 +3498,18 @@ impl ScopedToolService {
             }
         }
 
+        // Only the host's current journal can issue an archive reference. Never
+        // accept one from a tool or infer one from a model-facing footer.
+        out.metadata.workflow_result = None;
+        let original = outcome
+            .reduced_from
+            .as_deref()
+            .unwrap_or(&outcome.model_facing);
+        if original != processed.text {
+            if let Some(journal) = ExecutionJournal::current() {
+                out.metadata.workflow_result = journal.retain_original(original).await;
+            }
+        }
         out.value = Value::String(processed.text);
         crate::context::fabric::tool_admission::notify_current_lifecycle(
             crate::context::fabric::ContextLifecycleEvent::ToolResultAdmitted,

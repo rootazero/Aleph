@@ -188,6 +188,16 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             return None;
         }
 
+        if matches!(
+            crate::workflow::admission::parse_command(trimmed),
+            Ok(Some(crate::workflow::admission::WorkflowCommand::Request(
+                _
+            )))
+        ) {
+            // Let the normal agent propose a one-off graph. Its eventual tool
+            // call must still pass the independent intent and plan checks.
+            return None;
+        }
         let parser = self.command_parser.read().await.clone()?;
         let parsed = match parser.parse_in_workspace(trimmed, workspace).await {
             Some(parsed) => parsed,
@@ -493,7 +503,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             request.telecom_public.as_ref(),
         );
         journal.workspace_evidence = Some(crate::gateway::busy_queue::workspace_evidence(request));
-        if chat_cancellation.is_some() {
+        if chat_cancellation.is_some() || tool_id == "workflow" {
             journal.run_id = run_id.to_owned();
         }
         journal
@@ -525,9 +535,10 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         let registry = self.tool_registry.clone();
         let policy = self.capability_policy.clone();
         let name = tool_id.to_owned();
-        let scoped_request =
-            (selected || matches!(tool_id, "cron_manage" | "loop")).then(|| request.clone());
+        let scoped_request = (selected || matches!(tool_id, "cron_manage" | "loop" | "workflow"))
+            .then(|| request.clone());
         let owner_cancel = tokio_util::sync::CancellationToken::new();
+        let grant = super::LiveUserTurn::grant(request);
         let _cancel_on_drop = owner_cancel.clone().drop_guard();
         let execution = async move {
             let owner = crate::tools::fs_scope::with_fs_scope(Some(fs_scope), async move {
@@ -547,6 +558,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     })
                     .await
             });
+            let owner = crate::tools::turn_context::USER_GRANT.scope(grant, owner);
             let owner = crate::tools::turn_context::TURN_SESSION_MODE.scope(mode, owner);
             let task = if let Some(request) = scoped_request {
                 // These controls read the caller scope and delivery route on the owner task.
@@ -813,6 +825,11 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // run's own `ScopedToolService`, which is where that floor actually
         // lives.
         let permissions = self.resolve_turn_permissions(request, agent).await;
+        if matches!(name, "workflow" | "loop") {
+            let scope = super::slash_skill_scope::from_metadata(&request.metadata);
+            self.bind_workflow_context(request, run_id, agent, &permissions, scope.as_ref())
+                .await;
+        }
         let turn = permissions.turn_context(request, run_id, false);
         let super::turn_permissions::TurnPermissions {
             shell_policy: _,
@@ -930,6 +947,16 @@ fn build_tool_arguments(
     args_str: &str,
     raw_input: &str,
 ) -> Result<serde_json::Value, String> {
+    if tool_id == "workflow" {
+        use crate::workflow::admission::{parse_command, WorkflowCommand};
+        return match parse_command(raw_input).map_err(|error| error.to_string())? {
+            Some(WorkflowCommand::Help) => Ok(serde_json::json!({"action":"help"})),
+            Some(WorkflowCommand::Run { name, inputs }) => Ok(
+                serde_json::json!({"action":"run", "name":name, "input":inputs.input, "args":inputs.args}),
+            ),
+            _ => Err("Expected /workflow or /workflow run <name> [input].".to_owned()),
+        };
+    }
     if tool_id == "cron_manage" {
         return serde_json::to_value(parse_cron_manage_args(args_str)?)
             .map_err(|error| error.to_string());
@@ -1259,6 +1286,22 @@ fn extract_tool_response(result: &serde_json::Value) -> String {
 #[cfg(test)]
 mod arg_mapping_tests {
     use super::build_tool_arguments;
+
+    #[test]
+    fn admission_direct_command_uses_original_input() {
+        assert_eq!(
+            build_tool_arguments("workflow", "run fake", "/workflow").unwrap(),
+            serde_json::json!({"action":"help"})
+        );
+        assert_eq!(
+            build_tool_arguments("workflow", "run fake", "/workflow run audit hello world")
+                .unwrap(),
+            serde_json::json!({"action":"run","name":"audit","input":"hello world","args":{}})
+        );
+        for input in ["/workflow run", "/workflow audit this", "other"] {
+            assert!(build_tool_arguments("workflow", "run fake", input).is_err());
+        }
+    }
     use crate::executor::create_tool_boxed;
     use crate::tool_metadata::aliases::SHORTHAND_ALIASES;
 

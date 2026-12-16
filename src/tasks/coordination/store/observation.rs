@@ -49,13 +49,14 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
         BEGIN
             INSERT INTO coord_task_observation_notice VALUES (NEW.team_id, NEW.id);
         END;
-        CREATE TRIGGER IF NOT EXISTS coord_task_observation_update AFTER UPDATE ON coord_tasks
+        DROP TRIGGER IF EXISTS coord_task_observation_update;
+        CREATE TRIGGER IF NOT EXISTS coord_task_observation_scoped_update AFTER UPDATE ON coord_tasks
         BEGIN
             INSERT INTO coord_task_observation_notice VALUES (NEW.team_id, NEW.id);
             INSERT INTO coord_task_observation_notice
                 SELECT OLD.team_id, OLD.id WHERE OLD.team_id IS NOT NEW.team_id;
             INSERT INTO coord_task_observation_notice
-                SELECT child.team_id, child.id FROM coord_task_dependencies edge
+                SELECT child.team_id, child.id FROM coord_scoped_edges edge
                 JOIN coord_tasks child ON child.id = edge.task_id
                 WHERE edge.depends_on = NEW.id AND OLD.status IS NOT NEW.status;
         END;
@@ -71,8 +72,11 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
             INSERT INTO coord_task_observation_notice
                 SELECT team_id, id FROM coord_tasks WHERE id = NEW.task_id;
         END;
-        CREATE TRIGGER IF NOT EXISTS coord_task_observation_edge_delete
+        DROP TRIGGER IF EXISTS coord_task_observation_edge_delete;
+        CREATE TRIGGER IF NOT EXISTS coord_task_observation_scoped_edge_delete
         AFTER DELETE ON coord_task_dependencies
+        WHEN NOT EXISTS (SELECT 1 FROM coord_quarantined_edges
+                         WHERE task_id = OLD.task_id AND depends_on = OLD.depends_on)
         BEGIN
             INSERT INTO coord_task_observation_notice
                 SELECT team_id, id FROM coord_tasks WHERE id = OLD.task_id;
@@ -195,7 +199,7 @@ mod tests {
         let store = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
         store.migrate().await.unwrap();
         store.migrate().await.unwrap();
-        let parent = create(&store, "parent-team", vec![]).await;
+        let parent = create(&store, "child-team", vec![]).await;
         let child = create(&store, "child-team", vec![parent.id.clone()]).await;
         let TaskObservation::Snapshot { cut, tasks, .. } = store
             .read_task_observation("child-team", None)
@@ -204,8 +208,8 @@ mod tests {
         else {
             panic!("expected an initial task board");
         };
-        assert_eq!(tasks.len(), 1);
-        assert_eq!(tasks[0].status, CoordTaskStatus::Blocked);
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[1].status, CoordTaskStatus::Blocked);
 
         create(&store, "separate-team", vec![]).await;
         assert!(matches!(
@@ -255,11 +259,17 @@ mod tests {
         else {
             panic!("expected a new snapshot when a dependency changes");
         };
-        assert_eq!(changed_task_ids, [child.id.clone()]);
-        assert_eq!(tasks[0].status, CoordTaskStatus::Pending);
+        assert!(changed_task_ids.contains(&child.id));
+        assert!(changed_task_ids.contains(&parent.id));
+        assert_eq!(tasks[1].status, CoordTaskStatus::Pending);
         assert!(next.revision > cut.revision);
 
-        store.delete_team_tasks("parent-team").await.unwrap();
+        store
+            .conn
+            .lock()
+            .await
+            .execute("DELETE FROM coord_tasks WHERE id = ?1", [&parent.id])
+            .unwrap();
         let TaskObservation::Snapshot {
             cut: newest,
             tasks,
@@ -272,7 +282,8 @@ mod tests {
         else {
             panic!("expected a new snapshot when a dependency is deleted");
         };
-        assert_eq!(changed_task_ids, [child.id.clone()]);
+        assert!(changed_task_ids.contains(&child.id));
+        assert!(changed_task_ids.contains(&parent.id));
         assert!(tasks[0].dependencies.is_empty());
         {
             let handle = store.connection_handle();

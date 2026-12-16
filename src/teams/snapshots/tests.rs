@@ -460,6 +460,9 @@ fn mk_task(
     deps: Vec<&str>,
 ) -> CoordTask {
     CoordTask {
+        scope: crate::tasks::coordination::TaskScope::Team {
+            team: team_id.into(),
+        },
         id: id.into(),
         team_id: Some(team_id.into()),
         subject: subject.into(),

@@ -1000,6 +1000,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn archive_registered_member_keeps_its_team_chat_identity() {
+        use crate::tasks::coordination::store::archive;
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        archive::migrate(&db).unwrap();
+        let member = SessionKey::task(
+            "reviewer",
+            crate::teams::run_mode::TEAM_CHAT_TASK_TYPE,
+            "team",
+        );
+        let dispatch = uuid::Uuid::new_v4().to_string();
+        archive::ArchiveTarget::admit(&db, "run", "root", "owner", true).unwrap();
+        archive::bind_dispatch(&db, "run", "review", 1, &dispatch).unwrap();
+        let child =
+            crate::agents::subagent_spawner::background_child_session_key("reviewer", &dispatch);
+        assert!(archive::register(
+            &db,
+            "root",
+            Some(&dispatch),
+            None,
+            &child.to_key_string(),
+            "turn"
+        )
+        .unwrap());
+        assert_eq!(member.agent_id(), child.agent_id());
+        assert!(archive::lineage(&db, &member.to_key_string())
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
     fn team_planner_objective_includes_request_and_roster() {
         let o =
             super::build_team_planner_objective("做个市场调研", "alice (researcher), bob (writer)");
