@@ -256,9 +256,9 @@ All 23 C failures also occurred on B. The B-only same-path note replacement pass
 
 Earlier activity failures were 3/5, 4/5 and 5/5. Two integration debug builds each passed once. Current failures at the same assertion have a null plan. A completed direct command can be visible while the reply still lacks its run identifier. The five-run counts do not establish a change in incidence.
 
-独立审阅要求从原始记录核对用例、构建和运行身份。修补后两侧各执行 16 场真实检索，32 个运行标识互异。将 B 日志复制给 C 或复用运行标识会被拒绝。首查异常保留帧、阶段和失败计数。固定路径统计拒绝非预期缺项，CI 按名称要求分类反例。计量审阅指出词表审计污染进程 CPU，已另设无审计时间窗。分发审阅首次在 1,800 秒超时，另派独立审阅，不将超时记作通过。
+独立审阅要求从原始记录核对用例、构建和运行身份。修补后两侧各执行 16 场真实检索，32 个运行标识互异。将 B 日志复制给 C 或复用运行标识会被拒绝。性能实验驱动在首查异常时保留已采集的帧、阶段和失败计数。独立检索命令不保证在前缀准备失败时保存这些信息。固定路径统计拒绝非预期缺项，CI 按名称要求分类反例。计量审阅指出词表审计污染进程 CPU，已另设无审计时间窗。分发审阅首次在 1,800 秒超时，另派独立审阅，不将超时记作通过。
 
-Review led to checks against raw cases, binary identities and unique runs. Sixteen real searches on each side yielded 32 distinct runs. Copying B evidence to C or reusing a run is rejected. First-query failures now preserve frames, stage and error counts. The fixed file set fails closed on unexpected omissions, and CI requires named classification counterexamples. A separate measurement window excludes vocabulary audit CPU. The initial delivery review timed out at 1,800 seconds and was replaced by an independent review.
+Review led to checks against raw cases, binary identities and unique runs. Sixteen real searches on each side yielded 32 distinct runs. Copying B evidence to C or reusing a run is rejected. On first-query failures the performance driver preserves captured frames, stage and error counts. The standalone search command does not guarantee these records when prefix setup fails. The fixed file set fails closed on unexpected omissions, and CI requires named classification counterexamples. A separate measurement window excludes vocabulary audit CPU. The initial delivery review timed out at 1,800 seconds and was replaced by an independent review.
 
 两侧各用原二进制、同一份 24 项清单、短私有目录和单线程重跑，均为 19 通过、5 失败。四项依赖缺失的子模块，另一项静态检查命中 `src/gateway/handlers/search_config/test.rs:265` 保存验证状态的调用。不能据这一检查认定运行时配置已失效。首轮未初始化依赖的结果保留。
 
