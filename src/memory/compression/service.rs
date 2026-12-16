@@ -860,6 +860,43 @@ mod tests {
     use crate::providers::create_mock_provider;
     use tempfile::{tempdir, TempDir};
 
+    #[tokio::test]
+    async fn view_memory_sources_survive_processing_and_reopen() {
+        use crate::memory::store::raw_memory::RawSourceKey;
+        let dir = tempdir().unwrap();
+        let session = "agent:main:private";
+        let mut raw = RawMemory::new("authorized".into(), RawMemorySource::Attachment)
+            .with_session(session)
+            .with_agent("main");
+        raw.attachment_text = Some("授权附件".into());
+        raw.source_keys = [4, 9]
+            .map(|seq| RawSourceKey {
+                session: session.into(),
+                branch: session.into(),
+                seq,
+            })
+            .to_vec();
+        let ids = [raw.id.clone()];
+        {
+            let store = MarkdownSessionStore::new(dir.path()).await.unwrap();
+            store.insert_raw_memory(&raw).await.unwrap();
+            assert_eq!(store.mark_raw_as_processed(&ids).await.unwrap(), 1);
+        }
+        let store = MarkdownSessionStore::new(dir.path()).await.unwrap();
+        assert!(store
+            .get_raws_by_ids("other", &ids)
+            .await
+            .unwrap()
+            .is_empty());
+        let rows = store.get_raws_by_ids("main", &ids).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        raw.is_processed = true;
+        assert_eq!(
+            serde_json::to_value(&rows[0]).unwrap(),
+            serde_json::to_value(raw).unwrap()
+        );
+    }
+
     /// Records every batch it is handed, and dawdles inside `ingest_batch` so the
     /// read-then-mark window is wide enough for a second caller to slip into.
     struct RecordingIngestor {
