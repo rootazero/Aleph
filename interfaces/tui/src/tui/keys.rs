@@ -1347,12 +1347,57 @@ mod palette_key_tests {
                 }
                 other => panic!("{word}: {other:?}"),
             };
-            assert!(matches!(actual, ParsedInput::Local(_)), "{word}");
             assert_eq!(actual, expected, "{word}");
-            eprintln!(
-                "TUI_LOCAL {} {line}",
-                aleph_protocol::chat_actions::canonical(line).unwrap()
-            );
+            use slash::SessionKnob;
+            use LocalCommand::*;
+            let ParsedInput::Local(command) = actual else {
+                panic!("{word}")
+            };
+            let target = match command {
+                Clear => "clear",
+                Cwd(_) => "cwd",
+                New { .. } => "new",
+                Quit => "quit",
+                Detail { .. } => "detail",
+                Diff { .. } => "diff",
+                Verbose => "verbose",
+                Help => "help",
+                ReplayList if line == "replay" => "replay",
+                ReplayList => "replays",
+                Usage => "usage",
+                Compress { .. } => "compress",
+                Stop => "stop",
+                Undo => "undo",
+                Retry => "retry",
+                Tools { .. } => "tools",
+                Knob {
+                    knob: SessionKnob::ExecTier,
+                    ..
+                } => "tier",
+                Knob {
+                    knob: SessionKnob::Mode,
+                    ..
+                } => "mode",
+                Knob {
+                    knob: SessionKnob::Memory,
+                    ..
+                } => "memory-mode",
+                Sessions => "sessions",
+                Providers { .. } => "providers",
+                PickModel { .. } => "pick-model",
+                Agents => "agents",
+                Todo => "todo",
+                Context => "context",
+                Config(_) => "config",
+                Theme { .. } => "theme",
+                Browser { .. } => "browser",
+                JumpUser => "jump-user",
+                Requests => "requests",
+                ToolOutput { .. } => "tool-output",
+                other => panic!("{word} reached {other:?}"),
+            };
+            assert_eq!(Some(target), aleph_protocol::chat_actions::canonical(line));
+            eprintln!("TUI_LOCAL {target} {line}");
         }
     }
 
@@ -1511,6 +1556,9 @@ mod palette_key_tests {
             KeyModifiers::CONTROL,
             KeyModifiers::ALT,
             KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+            KeyModifiers::ALT | KeyModifiers::SHIFT,
+            KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT,
         ] {
             for c in ('a'..='z').chain('0'..='9') {
                 let event = KeyEvent::new(KeyCode::Char(c), modifiers);
@@ -1519,7 +1567,9 @@ mod palette_key_tests {
                 {
                     continue;
                 }
+                let focus = state.focus;
                 let result = handle_key_event(&mut state, &mut input, event);
+                assert_eq!(state.focus, focus, "unregistered {event:?} changed focus");
                 assert!(
                     matches!(result, Action::None),
                     "unregistered {event:?} dispatched {result:?}"

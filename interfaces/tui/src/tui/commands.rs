@@ -3929,6 +3929,8 @@ mod tests {
                         Some(identity.as_deref().unwrap_or(&resolved.name)),
                         action["target"]["authorized"]["internal_id"].as_str()
                     );
+                    let method = if mode { "sessions.patch" } else { "agent.run" };
+                    println!("TUI_RECEIVED {}", json!([method, sent[0]]));
                     println!("TUI_DISPATCH {id} {word}");
                     println!(
                         "TUI_EFFECT {}",

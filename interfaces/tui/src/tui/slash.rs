@@ -903,6 +903,27 @@ mod tests {
     }
 
     #[test]
+    fn action_parity_unregistered_words_reach_the_gateway() {
+        let source = include_str!("slash.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        for word in source.split('"').filter_map(|s| s.strip_prefix('/')) {
+            if word.is_empty()
+                || !word
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+                || canonical(word).is_some()
+                || matches!(word, "think" | "thinking")
+            {
+                continue;
+            }
+            let input = format!("/{word}");
+            assert_eq!(parse_input(&input), ParsedInput::Gateway(input));
+        }
+    }
+
+    #[test]
     fn local_commands_returns_catalog() {
         let cmds = local_commands();
         // Every advertised word must actually route to a local command. The
