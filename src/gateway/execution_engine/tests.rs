@@ -1961,6 +1961,81 @@ impl crate::executor::ToolRegistry for CountingToolRegistry {
     }
 }
 
+pub(crate) async fn run_compact_alias(alias: &str, session: &SessionKey) -> u64 {
+    use crate::builtin_tools::sessions::compact_tool::{SessionCompactTool, FIXTURE};
+    struct Registry {
+        service: Arc<dyn crate::session::SessionService>,
+        fabric: Arc<crate::context::fabric::ContextFabric>,
+        make: fn() -> crate::context::compact::compactor::ContextCompactor,
+        saved: std::sync::OnceLock<u64>,
+    }
+    impl crate::executor::ToolRegistry for Registry {
+        fn get_tool(&self, _: &str) -> Option<&crate::tool_metadata::UnifiedTool> {
+            None
+        }
+        fn execute_tool(
+            &self,
+            name: &str,
+            arguments: serde_json::Value,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = crate::error::Result<serde_json::Value>>
+                    + Send
+                    + '_,
+            >,
+        > {
+            use crate::AlephTool;
+            assert_eq!(name, SessionCompactTool::NAME);
+            Box::pin(async move {
+                // Only test dependencies cross the owner task boundary. The host supplies authorization.
+                let tool = SessionCompactTool::new();
+                let args = serde_json::from_value(arguments).unwrap();
+                let output = FIXTURE
+                    .scope(
+                        (self.service.clone(), self.fabric.clone(), self.make),
+                        tool.call(args),
+                    )
+                    .await?;
+                self.saved.set(output.tokens_saved as u64).unwrap();
+                Ok(serde_json::to_value(output).unwrap())
+            })
+        }
+    }
+    let (service, fabric, make) = FIXTURE.with(Clone::clone);
+    let registry = Arc::new(Registry {
+        service,
+        fabric,
+        make,
+        saved: Default::default(),
+    });
+    let catalog = Arc::new(crate::tool_metadata::ToolCatalog::new());
+    catalog.register_builtin_tools().await;
+    let engine = slash_engine(registry.clone());
+    *engine.command_parser.write().await =
+        Some(Arc::new(crate::command::CommandParser::new(catalog)));
+    let temp = tempfile::tempdir().unwrap();
+    let agent = gate_test_agent(&temp, "manual-compact").await;
+    let mut request = slash_request(session, None);
+    request.input = format!("/{alias}");
+    let mode = engine
+        .try_resolve_slash_command(&request.input, None, None)
+        .await
+        .unwrap();
+    let run = format!("alias-{}", uuid::Uuid::new_v4());
+    engine
+        .execute_slash_command_fast_path(
+            &run,
+            &mode,
+            &request,
+            agent,
+            Arc::new(TestEmitter::new()),
+            None,
+        )
+        .await
+        .unwrap();
+    *registry.saved.get().unwrap()
+}
+
 struct CronSlashRegistry(crate::builtin_tools::CronManageTool);
 
 impl crate::executor::ToolRegistry for CronSlashRegistry {
