@@ -20,7 +20,7 @@ pub(crate) struct AdmissionFrame {
 }
 
 tokio::task_local! {
-    static TOOL_ADMISSION: Result<AdmissionFrame, ContextFabricError>;
+    static TOOL_ADMISSION: Result<AdmissionFrame, Arc<ContextFabricError>>;
 }
 
 pub(crate) async fn with_tool_admission<F: Future>(
@@ -35,7 +35,7 @@ pub(crate) async fn with_tool_admission<F: Future>(
             caller,
             cancel,
         })
-        .map_err(ContextFabricError::Contract);
+        .map_err(|error| Arc::new(ContextFabricError::Contract(error)));
     TOOL_ADMISSION
         .scope(frame, async move {
             let result = future.await;
@@ -43,6 +43,18 @@ pub(crate) async fn with_tool_admission<F: Future>(
             result
         })
         .await
+}
+
+/// Capture before spawning the already admitted handler. Preserve a denied
+/// frame as well as a valid one. Only the caller owns the TurnEnd notification.
+pub(crate) fn carry_tool_admission<F: Future>(future: F) -> impl Future<Output = F::Output> {
+    let admission = TOOL_ADMISSION.try_with(Clone::clone).ok();
+    async move {
+        match admission {
+            Some(frame) => TOOL_ADMISSION.scope(frame, future).await,
+            None => future.await,
+        }
+    }
 }
 
 fn current_frame() -> Result<Option<AdmissionFrame>, ContextFabricError> {

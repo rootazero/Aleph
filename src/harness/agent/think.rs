@@ -558,12 +558,23 @@ impl AgentHarness {
         }
     }
 
-    /// Internal turn execution with pre-computed counters to avoid O(n²)
-    /// event-log scans in the outer loop.
-    ///
-    /// Returns a [`TurnStep`] describing the turn outcome. `split_child` is
-    /// `Some(child)` only when a `SplitSession` directive succeeded; `None`
-    /// in all other cases.
+    // Providers choose one system representation. Charge it only once.
+    fn budget_system_prompt(&self) -> std::borrow::Cow<'_, str> {
+        match self.deps.system_prompt.as_deref() {
+            Some(prompt) => prompt.into(),
+            None => std::borrow::Cow::Owned(
+                self.deps
+                    .system_prompt_parts
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|part| part.content.as_str())
+                    .collect(),
+            ),
+        }
+    }
+
+    /// Execute a turn with pre-computed counters. Budget pressure preserves the session.
     pub(crate) async fn run_turn_internal(
         &self,
         session_id: &SessionId,
@@ -614,21 +625,8 @@ impl AgentHarness {
         });
 
         let metadata_tools = self.deps.tools.metadata_schema();
-        // Providers choose one system representation. Charge it only once.
-        let system_parts;
-        let system_prompt = if let Some(prompt) = self.deps.system_prompt.as_deref() {
-            prompt
-        } else {
-            system_parts = self
-                .deps
-                .system_prompt_parts
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .map(|part| part.content.as_str())
-                .collect::<String>();
-            system_parts.as_str()
-        };
+        let system = self.budget_system_prompt();
+        let system_prompt = system.as_ref();
         let budget_tool_tokens = if let Some(budget) = self.deps.context_budget.as_ref() {
             let ratio = tokio::select! {
                 biased;
@@ -1477,22 +1475,10 @@ impl AgentHarness {
     /// a forced termination (iteration cap, verifier veto, consecutive-failure
     /// cap, tool-loop halt, timeout, diminishing returns). `reason` selects the
     /// nudge; the call path is identical otherwise. Fail-soft: any error logs at
-    /// WARN and returns without persisting. The caller sets `hit_limit` and
-    /// returns `TurnState::Done` — the loop fires `on_complete()` on `Done`, so
-    /// the grace paths must not.
+    /// WARN and returns without persisting. The runner owns completion.
     ///
-    /// ALWAYS re-reads the session log and rebuilds the prompt, including for the
-    /// in-turn diminishing-returns site, which used to pass the `events` snapshot
-    /// it had fetched BEFORE this turn's `AssistantMessage` was persisted — the
-    /// skip guard then judged "did the user already get final text?" from a log
-    /// that did not yet contain the answer, and answered the same turn twice.
-    /// Hence exactly ONE `last_assistant_has_text` check, on the fresh log.
-    /// Well-behaved capped runs pay nothing.
-    ///
-    /// The re-read log is the RAW store, so it goes through the same registry
-    /// screen as the Think path before it becomes a prompt — otherwise every
-    /// grace site (all six funnel here) would be a hole around the input
-    /// guardrail. Nothing can end this turn, so a `Block` redacts here.
+    /// Skip an already delivered answer based on the fresh live log, never
+    /// on a projected summary. Screen projected input in redact-only mode.
     pub(crate) async fn fire_boundary_grace_turn(
         &self,
         session_id: &SessionId,
@@ -1501,34 +1487,69 @@ impl AgentHarness {
         reason: GraceReason,
         parent_cancel: &CancellationToken,
     ) {
-        let events = match self.deps.session.get_events(session_id, None, None).await {
-            Ok(e) => e,
-            Err(e) => {
-                tracing::warn!(?session_id, ?e, "boundary grace turn: get_events failed");
-                return;
+        let grace_tools = self.deps.tools.metadata_schema();
+        let deadline = tokio::time::Instant::now() + super::GRACE_TIMEOUT_BUDGET;
+        let prepare = async {
+            let service = self.deps.session.as_ref();
+            let fabric = self.deps.context_fabric.as_deref();
+            loop {
+                let mut history = match RequestHistory::load(service, fabric, session_id).await {
+                    Err(e)
+                        if matches!(
+                            e.downcast_ref(),
+                            Some(crate::session::service::SessionError::FoldChanged)
+                        ) =>
+                    {
+                        continue
+                    }
+                    result => result?,
+                };
+                if last_assistant_has_text(&history.events) {
+                    return anyhow::Ok(None);
+                }
+                if let Some(registry) = self.deps.guardrails.as_deref() {
+                    history
+                        .screen_grace(registry)
+                        .await
+                        .map_err(anyhow::Error::msg)?;
+                }
+                history
+                    .notify_prepared(fabric, session_id, parent_cancel)
+                    .await?;
+                let (mut messages, tail) = history.render();
+                messages.push(UnifiedMessage::user(reason.nudge()));
+                if let Some(budget) = &self.deps.context_budget {
+                    let guard = budget.lock().await;
+                    let system = self.budget_system_prompt();
+                    let tools =
+                        estimate_tool_schema_tokens(&grace_tools, guard.token_estimate_ratio());
+                    let pressure = guard.peek_pressure(&messages, &system, tools);
+                    if pressure.used_tokens > pressure.budget_tokens {
+                        messages = history.window(
+                            &guard,
+                            &system,
+                            tools,
+                            &messages[messages.len() - tail - 1..],
+                            pressure.budget_tokens,
+                        )?;
+                    }
+                }
+                if history.current(service, session_id).await? {
+                    return Ok(Some((super::current_turn_id(&history.events), messages)));
+                }
             }
         };
-        if last_assistant_has_text(&events) {
-            return; // user already has terminal text; skip.
-        }
-        let tail_start = super::tail_start_index(&events);
-        let events = match self.deps.guardrails.as_ref() {
-            Some(registry) => registry.redact_session_input(events).await,
-            None => events,
+        let (turn_id, grace_messages) = tokio::select! {
+            biased;
+            _ = parent_cancel.cancelled() => return,
+            result = tokio::time::timeout_at(deadline, prepare) => match result {
+                Ok(Ok(Some(request))) if !parent_cancel.is_cancelled() => request,
+                Ok(Err(error)) => { tracing::warn!(%error, "boundary grace projection failed"); return; }
+                Err(_) => { tracing::warn!("boundary grace projection timed out"); return; }
+                _ => return,
+            }
         };
-        let mut grace_messages = super::prompt::build_prompt(&events, tail_start);
-        grace_messages.push(UnifiedMessage::user(reason.nudge()));
-        // Reuse the shared payload builder so the grace call threads the same
-        // cache-split `system_blocks` (and `session_id` cache-key metadata) as
-        // every other LLM call in the harness. The grace turn fires *right
-        // after* a primary turn that already warmed the prompt-cache prefix, so
-        // sending the flat string alone re-billed the whole system prompt;
-        // threading the parts turns that into a cache hit. The tool schema is
-        // threaded for the same reason — Anthropic's prefix runs
-        // tools → system → messages, so dropping the array shares no prefix
-        // with the turn that just ran and the cache claim above cannot hold.
-        // `ToolChoice::None` is what keeps the grace turn from acting.
-        let grace_tools = self.deps.tools.metadata_schema();
+        // Keep the warmed schema prefix but prohibit further actions.
         let grace_payload = build_request_payload(
             self.deps.system_prompt.as_deref(),
             self.deps.system_prompt_parts.as_deref(),
@@ -1537,17 +1558,9 @@ impl AgentHarness {
             session_id,
         )
         .with_tool_choice(Some(crate::providers::adapter::ToolChoice::None));
-        // Race the grace call against cancel + turn-timeout, like every
-        // other LLM call in the harness, and additionally cap it at
-        // `GRACE_TIMEOUT_BUDGET`: `race_llm_call`'s timeout arm only exists
-        // when `deps.turn_timeout` is `Some`, so with turn timeouts disabled
-        // a hung provider here would hang a run that is already trying to
-        // terminate. The grace turn fires precisely when things are already
-        // degraded, so a hung provider here must not hang the whole harness
-        // or ignore a user cancel.
         let started = std::time::Instant::now();
-        let mut resp = match tokio::time::timeout(
-            super::GRACE_TIMEOUT_BUDGET,
+        let mut resp = match tokio::time::timeout_at(
+            deadline,
             self.race_llm_call(self.deps.llm.process(grace_payload), parent_cancel, started),
         )
         .await
@@ -1627,7 +1640,6 @@ impl AgentHarness {
         } else {
             text
         };
-        let turn_id = super::current_turn_id(&events);
         callback.on_delta(&text);
         let grace_event = SessionEvent::AssistantMessage {
             turn_id,

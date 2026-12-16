@@ -19,7 +19,7 @@ use crate::{
     harness::agent::{latest_turn_id, prompt::build_projected_prompt, tail_start_index},
     providers::message::UnifiedMessage,
     session::{
-        events::{SessionEvent, SessionEventRecord},
+        events::{RunOutcome, SessionEvent, SessionEventRecord},
         raw_view::{authorize, authorized_snapshot},
         service::{SessionError, SessionId, SessionService},
         store::projection_events,
@@ -82,6 +82,29 @@ pub(crate) struct RequestHistory<'a> {
     rows: Vec<SessionEventRecord>,
     durable: Option<Durable<'a>>,
     rewritten: bool,
+}
+
+// Run markers are not original message bodies. Rejoin only cancellation
+// evidence from the same live revision, including after window selection.
+fn restore_interruptions(rows: &mut Vec<SessionEventRecord>, live: &[SessionEventRecord]) {
+    let original = rows.len();
+    for record in live {
+        if matches!(
+            record.event,
+            SessionEvent::RunFinished {
+                outcome: RunOutcome::Cancelled,
+                ..
+            }
+        ) && rows[..original]
+            .binary_search_by_key(&record.seq, |r| r.seq)
+            .is_err()
+        {
+            rows.push(record.clone());
+        }
+    }
+    if rows.len() != original {
+        rows.sort_unstable_by_key(|r| r.seq);
+    }
 }
 
 impl<'a> RequestHistory<'a> {
@@ -154,7 +177,8 @@ impl<'a> RequestHistory<'a> {
             live,
             folds,
         };
-        let rows = project(&source.raw, &source.folds, &source.budget(u64::MAX, &|_| 0))?.rows;
+        let mut rows = project(&source.raw, &source.folds, &source.budget(u64::MAX, &|_| 0))?.rows;
+        restore_interruptions(&mut rows, &events);
         Ok(Self {
             events,
             rows,
@@ -186,10 +210,26 @@ impl<'a> RequestHistory<'a> {
     }
 
     pub(crate) async fn screen(&mut self, registry: &GuardrailRegistry) -> Result<(), String> {
+        self.screen_from(registry, self.tail()).await
+    }
+
+    // The boundary turn is terminal. Redact every blocked input, including
+    // the latest one, by leaving no new input in the blocking suffix.
+    pub(crate) async fn screen_grace(
+        &mut self,
+        registry: &GuardrailRegistry,
+    ) -> Result<(), String> {
+        self.screen_from(registry, self.rows.len()).await
+    }
+
+    async fn screen_from(
+        &mut self,
+        registry: &GuardrailRegistry,
+        tail: usize,
+    ) -> Result<(), String> {
         if !registry.is_enabled() {
             return Ok(());
         }
-        let tail = self.tail();
         // Screen summaries like historical user data, restoring the assistant
         // role before rendering. A summary must never become an instruction.
         let mut summaries = Vec::new();
@@ -404,6 +444,7 @@ impl<'a> RequestHistory<'a> {
                     row.clone_from(&self.rows[i]);
                 }
             }
+            restore_interruptions(&mut view.rows, &self.events);
             let (mut messages, _) =
                 build_projected_prompt(&view.rows, view.rows.len(), &self.events, current_turn);
             messages.extend_from_slice(tail);

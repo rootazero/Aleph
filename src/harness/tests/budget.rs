@@ -809,7 +809,9 @@ const BUDGETED: [&str; 15] = [
 /// tests to `tests/` so the line and backend checks read complete source files.
 /// 2026-12-16 — Share the prompt reply lookup and child-call filter with the
 /// session view. The same 15 production files now measure 5743 lines (−41).
-const CEILING: usize = 5743;
+/// 2026-12-16 — Ordered controls and shared request projections, including
+/// the terminal grace turn, bring the same 15 files to 5699 lines (−44).
+const CEILING: usize = 5699;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

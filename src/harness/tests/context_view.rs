@@ -326,6 +326,17 @@ async fn view_continue_same_run_request_window_preserves_tail_and_detects_new_in
     ] {
         session.emit_event(&id, user(text)).await.unwrap();
     }
+    session
+        .emit_event(
+            &id,
+            SessionEvent::RunFinished {
+                run_id: "cancelled".into(),
+                outcome: crate::session::events::RunOutcome::Cancelled,
+                at: now_ms(),
+            },
+        )
+        .await
+        .unwrap();
     let budget = ContextBudget::new(&ContextBudgetConfig {
         token_budget: 400,
         warning_threshold: 0.7,
@@ -356,6 +367,7 @@ async fn view_continue_same_run_request_window_preserves_tail_and_detects_new_in
             "original-goal",
             "latest-correction",
             "recall-marker",
+            crate::thinker::nudges::INTERRUPTION_NOTE,
             "session_decompress",
         ] {
             assert_eq!(payload.matches(marker).count(), 1, "{payload}");
@@ -390,6 +402,8 @@ async fn view_continue_same_run_ephemeral_uses_own_store_without_fabric() {
 #[derive(Clone, Copy, PartialEq)]
 enum RetryProbe {
     First,
+    OrderedTools,
+    CorrectDuringSummary,
     Empty,
     Resume,
     Overflow,
@@ -437,6 +451,31 @@ impl crate::providers::AiProvider for RequestProbe {
     > {
         let mut payloads = self.payloads.lock().unwrap();
         let attempt = payloads.len();
+        if self.retry == RetryProbe::OrderedTools && attempt == 1 {
+            use crate::providers::message::{ContentBlock, UnifiedMessage};
+            let requested = payload
+                .messages
+                .iter()
+                .flat_map(|msg| msg.content_blocks())
+                .filter_map(|block| match block {
+                    ContentBlock::ToolCall { id, .. } => Some(id.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let answered = payload
+                .messages
+                .iter()
+                .filter_map(|msg| match msg {
+                    UnifiedMessage::ToolResult { tool_call_id, .. } => Some(tool_call_id.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                requested,
+                ["call-first", "call-session_compact", "call-last"]
+            );
+            assert_eq!(answered, requested);
+        }
         payloads.push(
             payload
                 .messages
@@ -448,6 +487,21 @@ impl crate::providers::AiProvider for RequestProbe {
         drop(payloads);
         Box::pin(async move {
             use crate::providers::adapter::{ProviderResponse, StopReason};
+            if attempt == 0 && self.retry == RetryProbe::OrderedTools {
+                return Ok(ProviderResponse {
+                    stop_reason: StopReason::ToolUse,
+                    tool_calls: ["first", COMPACT, "last"]
+                        .into_iter()
+                        .map(|name| NativeToolCall {
+                            id: format!("call-{name}"),
+                            name: name.into(),
+                            arguments: serde_json::json!({}),
+                            thought_signature: None,
+                        })
+                        .collect(),
+                    ..Default::default()
+                });
+            }
             if attempt == 0 && self.retry != RetryProbe::First {
                 let (session, id) = &self.append;
                 session
@@ -692,4 +746,303 @@ async fn check_projection(retry: RetryProbe) {
         }
         assert_eq!(sent.matches("run-recall-marker").count(), 1);
     }
+}
+
+// The built-in's test factory is a function pointer. Bind only the provider
+// locally so parallel harnesses can exercise the real admission and tool path.
+tokio::task_local! { static SUMMARY: Arc<RequestProbe>; }
+
+struct CompactControl {
+    service: Arc<dyn SessionService>,
+    fabric: Arc<crate::context::fabric::ContextFabric>,
+    summary: Arc<RequestProbe>,
+}
+
+#[async_trait::async_trait]
+impl LoopTool for CompactControl {
+    fn name(&self) -> &str {
+        COMPACT
+    }
+    fn description(&self) -> &str {
+        "Compact this session"
+    }
+    fn schema(&self) -> serde_json::Value {
+        serde_json::json!({"type":"object"})
+    }
+    async fn execute(&self, input: serde_json::Value, _: CancellationToken) -> ToolResult {
+        use crate::builtin_tools::sessions::compact_tool::{SessionCompactTool, FIXTURE};
+        use crate::context::compact::compactor::ContextCompactor;
+        use crate::tools::AlephTool;
+        fn make() -> ContextCompactor {
+            let provider = SUMMARY.with(Arc::clone);
+            ContextCompactor::new(provider, Default::default())
+        }
+        let tool = SessionCompactTool::new();
+        let call = tool.call(serde_json::from_value(input).unwrap());
+        let result = SUMMARY
+            .scope(
+                self.summary.clone(),
+                FIXTURE.scope((self.service.clone(), self.fabric.clone(), make), call),
+            )
+            .await
+            .unwrap();
+        ToolResult::Success {
+            output: serde_json::to_value(result).unwrap(),
+        }
+    }
+}
+
+fn user_event(text: impl Into<String>) -> SessionEvent {
+    SessionEvent::UserMessage {
+        turn_id: uuid::Uuid::new_v4(),
+        content: MessageContent {
+            text: text.into(),
+            blocks: vec![],
+            thinking: None,
+            thinking_signature: None,
+        },
+        synthetic: false,
+        author_user_id: None,
+        at: now_ms(),
+    }
+}
+
+#[tokio::test]
+async fn view_continue_same_run_real_control_and_boundary_grace() {
+    for (steer, grace) in [(false, false), (true, false), (false, true)] {
+        use crate::context::fabric::ContextFabric;
+        use crate::extension::registry::PluginRegistry;
+        use crate::harness::trace::LoopTraceEvent;
+        let (session, id) = fresh_session("ordered-control").await;
+        let store = session
+            .raw_store(crate::session::service::RawStoreAccess(()))
+            .unwrap();
+        let fabric = Arc::new(
+            ContextFabric::builder(Arc::new(tokio::sync::RwLock::new(PluginRegistry::new())))
+                .policy_store(store)
+                .build(),
+        );
+        let old = "old-only-detail ".repeat(6000);
+        let tokens = crate::context::budget::pressure::estimate_tokens_smart(&old);
+        assert!((20001..48000).contains(&tokens), "{tokens}");
+        session.emit_event(&id, user_event(old)).await.unwrap();
+        session
+            .emit_event(&id, user_event("keep-current-target"))
+            .await
+            .unwrap();
+        let run_before = uuid::Uuid::new_v4().to_string();
+        session
+            .emit_event(
+                &id,
+                SessionEvent::RunStarted {
+                    run_id: run_before.clone(),
+                    at: now_ms(),
+                    workspace_evidence: None,
+                    project_root: None,
+                    envelope: None,
+                    telecom_provenance:
+                        crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::Ordinary,
+                },
+            )
+            .await
+            .unwrap();
+        let probe = |reply, retry| {
+            Arc::new(RequestProbe {
+                reply,
+                retry,
+                append: (session.clone(), id.clone()),
+                payloads: Mutex::new(vec![]),
+            })
+        };
+        let llm = probe("finished-once", RetryProbe::OrderedTools);
+        let summary = probe(
+            "<summary>folded-work</summary>",
+            if steer {
+                RetryProbe::CorrectDuringSummary
+            } else {
+                RetryProbe::First
+            },
+        );
+        let executed = Arc::new(Mutex::new(Vec::new()));
+        let mut registry = LoopToolRegistry::new();
+        for name in ["first", "last"] {
+            registry.register(Box::new(Effect {
+                name,
+                executed: executed.clone(),
+                steer: None,
+            }));
+        }
+        registry.register(Box::new(CompactControl {
+            service: session.clone(),
+            fabric: fabric.clone(),
+            summary: summary.clone(),
+        }));
+        let tools = Arc::new(crate::tools::ScopedToolService::new(
+            Arc::new(registry),
+            Default::default(),
+        ));
+        let (sink, trace) = super::stability::RecordingTraceSink::new();
+        let mut deps = minimal_deps(session.clone(), tools, llm.clone());
+        deps.context_fabric = Some(fabric);
+        deps.trace_sink = Some(sink);
+        deps.parallel_tool_concurrency = Some(4);
+        deps.max_iterations = grace.then_some(1);
+        let harness = AgentHarness::new(deps);
+        harness
+            .run(&id, &mut ReceiptCallback(None), &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(harness.final_session_id(), Some(id.clone()));
+        assert_eq!(summary.payloads.lock().unwrap().len(), 1);
+        let events = session.get_events(&id, None, None).await.unwrap();
+        let mut run_ids = vec![];
+        let mut receipts = vec![];
+        for row in &events {
+            match &row.event {
+                SessionEvent::RunStarted { run_id, .. } => run_ids.push(run_id),
+                SessionEvent::RunFinished { .. } | SessionEvent::SessionForked { .. } => {
+                    panic!("unexpected run boundary")
+                }
+                SessionEvent::ViewFoldsCommitted { .. } => receipts.push("fold"),
+                SessionEvent::ToolResult {
+                    call_id, output, ..
+                } => {
+                    receipts.push(call_id.as_str());
+                    if call_id == "call-last" {
+                        assert_eq!(output.value["deferred"] == true, steer);
+                    }
+                    if call_id == "call-session_compact" {
+                        assert_eq!(output.value["tokens_saved"].as_u64().unwrap() > 0, !steer);
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(run_ids, [&run_before]);
+        let turn = events
+            .iter()
+            .find_map(|row| match row.event {
+                SessionEvent::ToolCallRequested { turn_id, .. } => Some(turn_id),
+                _ => None,
+            })
+            .unwrap();
+        let ids = ["call-first", "call-session_compact", "call-last"].map(String::from);
+        assert_eq!(session.repair_tool_calls(&id, turn, &ids).await.unwrap(), 0);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|row| matches!(&row.event,
+            SessionEvent::AssistantMessage { content, .. } if content.text == "finished-once"))
+                .count(),
+            1
+        );
+        // A late boundary after a completed answer must not resend the turn.
+        harness
+            .fire_boundary_grace_turn(
+                &id,
+                &mut ReceiptCallback(None),
+                2,
+                crate::harness::agent::think::GraceReason::MaxIterations,
+                &CancellationToken::new(),
+            )
+            .await;
+        assert_eq!(
+            trace
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| matches!(e, LoopTraceEvent::SessionCompleted { .. }))
+                .count(),
+            1
+        );
+        if steer {
+            assert_eq!(*executed.lock().unwrap(), ["first"]);
+            assert_eq!(
+                receipts,
+                ["call-first", "call-session_compact", "call-last"]
+            );
+        } else {
+            assert_eq!(*executed.lock().unwrap(), ["first", "last"]);
+            assert_eq!(
+                receipts,
+                ["call-first", "fold", "call-session_compact", "call-last"]
+            );
+        }
+        let calls = llm.payloads.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].contains("old-only-detail"));
+        let next = &calls[1];
+        assert_eq!(next.contains("old-only-detail"), steer);
+        assert_eq!(next.matches("folded-work").count(), usize::from(!steer));
+        assert_eq!(next.matches("late-correction").count(), usize::from(steer));
+        assert_eq!(next.matches("keep-current-target").count(), 1);
+        assert_eq!(
+            next.contains(crate::thinker::nudges::GRACE_NUDGE_MAX_ITERATIONS),
+            grace
+        );
+    }
+}
+
+#[tokio::test]
+async fn view_continue_same_run_preserves_cancel_marker_in_projection() {
+    use crate::context::compact::request::RequestHistory;
+    use crate::session::events::RunOutcome;
+    use crate::thinker::nudges::INTERRUPTION_NOTE;
+    let (session, id) = fresh_session("cancel-marker").await;
+    for (run_id, outcome) in [
+        ("stopped", RunOutcome::Cancelled),
+        ("done", RunOutcome::Completed),
+    ] {
+        session
+            .emit_event(
+                &id,
+                SessionEvent::RunFinished {
+                    run_id: run_id.into(),
+                    outcome,
+                    at: now_ms(),
+                },
+            )
+            .await
+            .unwrap();
+        session
+            .emit_event(&id, user_event(format!("after-{run_id}")))
+            .await
+            .unwrap();
+    }
+    let history = RequestHistory::load(session.as_ref(), None, &id)
+        .await
+        .unwrap();
+    let text = history
+        .render()
+        .0
+        .iter()
+        .map(|m| m.transcript_text())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(text.matches(INTERRUPTION_NOTE).count(), 1);
+    assert!(text.find(INTERRUPTION_NOTE).unwrap() < text.find("after-stopped").unwrap());
+}
+
+#[tokio::test]
+async fn view_continue_same_run_owned_dispatch_preserves_denial_and_cancellation() {
+    use crate::context::fabric::tool_admission::{context_access, with_tool_admission};
+    use crate::tools::result_processing::carry_result_capture;
+    // Capture synchronously, then poll after the caller's dynamic scope ends.
+    let denied = with_tool_admission(None, String::new(), CancellationToken::new(), async {
+        carry_result_capture(async { context_access().is_err() })
+    })
+    .await;
+    assert!(tokio::spawn(denied).await.unwrap());
+    let cancel = CancellationToken::new();
+    let owned = with_tool_admission(None, "child-session".into(), cancel.clone(), async {
+        carry_result_capture(async {
+            let frame = context_access().unwrap().unwrap();
+            assert_eq!(frame.caller.session_id(), "child-session");
+            assert!(frame.cancel.is_cancelled());
+        })
+    })
+    .await;
+    cancel.cancel();
+    tokio::spawn(owned).await.unwrap();
+    assert!(context_access().unwrap().is_none());
 }

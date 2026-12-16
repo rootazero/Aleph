@@ -95,9 +95,7 @@ pub struct AgentHarness {
     /// Wall-clock start of `run()`. Read after the run via
     /// [`AgentHarness::duration_ms`] to derive elapsed milliseconds.
     started_at: OnceLock<Instant>,
-    /// The session id at the end of `run()`. Equals the parent id on a normal
-    /// run; equals the child id when a `SplitSession` directive caused the
-    /// loop to switch sessions mid-run. `None` until `run()` completes.
+    /// Recorded on completion. Context pressure preserves the original session.
     final_session_id: Mutex<Option<SessionId>>,
     /// Cross-batch dedup: `(tool_name, canonical_args)` signatures whose last
     /// attempt in this run produced a `ToolError`. Consulted by `act()` /
@@ -240,8 +238,6 @@ impl AgentHarness {
 
     /// The session id at the end of the most recent `run()`. `None` when
     /// `run()` has not been called or the harness is still running.
-    /// Equals the parent id on a normal run; equals the child id when
-    /// a `SplitSession` directive switched the loop to a child session.
     pub fn final_session_id(&self) -> Option<SessionId> {
         self.final_session_id
             .lock()
