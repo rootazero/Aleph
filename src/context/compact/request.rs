@@ -11,8 +11,8 @@ use crate::{
     context::{
         budget::ContextBudget,
         fabric::{
-            AuthenticatedCaller, ContextCapabilityMode, ContextFabric, ContextMode, ContextPhase,
-            PolicySnapshot,
+            AuthenticatedCaller, ContextCapabilityMode, ContextFabric, ContextFabricError,
+            ContextMode, ContextPhase, PolicySnapshot,
         },
     },
     guardrails::{GuardrailRegistry, SessionInputScreen},
@@ -113,6 +113,15 @@ impl<'a> RequestHistory<'a> {
         fabric: Option<&'a ContextFabric>,
         id: &SessionId,
     ) -> anyhow::Result<Self> {
+        Self::load_for_request(service, fabric, id, false).await
+    }
+
+    pub(crate) async fn load_for_request(
+        service: &dyn SessionService,
+        fabric: Option<&'a ContextFabric>,
+        id: &SessionId,
+        originals_only: bool,
+    ) -> anyhow::Result<Self> {
         let caller = AuthenticatedCaller::from_host_boundary(id.to_key_string())?;
         authorize(&caller, id)?;
         let Some(store) = service.raw_store(crate::session::service::RawStoreAccess(())) else {
@@ -146,9 +155,16 @@ impl<'a> RequestHistory<'a> {
         let read = async {
             let (committed, token) = match (fabric, policy.as_ref()) {
                 (Some(f), Some(p)) if enabled(p) => {
-                    let committed = read_model_folds(f, &caller, id, p, &revision).await?;
-                    let token = view_revision(p, &snapshot, &committed.folds, revision.head)?;
-                    (committed, Some(token))
+                    let mut committed = read_model_folds(f, &caller, id, p, &revision).await?;
+                    if originals_only {
+                        // Keep verified tool receipts, but hydrate every original and
+                        // disable further folding for this request and its retries.
+                        committed.folds.clear();
+                        (committed, None)
+                    } else {
+                        let token = view_revision(p, &snapshot, &committed.folds, revision.head)?;
+                        (committed, Some(token))
+                    }
                 }
                 _ => (CommittedFolds::default(), None),
             };
@@ -345,6 +361,35 @@ impl<'a> RequestHistory<'a> {
 
     pub(crate) fn can_fold(&self) -> bool {
         !self.rewritten && self.durable.as_ref().is_some_and(|s| s.token.is_some())
+    }
+
+    /// Reload after a commit or producer failure. A skipped fold leaves the
+    /// current view intact. Only cancellation terminates the request here.
+    pub(crate) async fn fold_or_reload(
+        &self,
+        service: &dyn SessionService,
+        id: &SessionId,
+        compactor: Option<&ContextCompactor>,
+        cancel: &CancellationToken,
+        originals_only: &mut bool,
+    ) -> Result<bool, ContextFabricError> {
+        let result = self.compact(service, id, compactor, cancel).await;
+        if cancel.is_cancelled()
+            || matches!(
+                result.as_ref().err().and_then(|e| e.downcast_ref()),
+                Some(ContextFabricError::Cancelled)
+            )
+        {
+            return Err(ContextFabricError::Cancelled);
+        }
+        match result {
+            Ok(committed) => Ok(committed),
+            Err(_) => {
+                tracing::warn!("context fold unavailable; reloading authorized originals");
+                *originals_only = true;
+                Ok(true)
+            }
+        }
     }
 
     pub(crate) async fn compact(

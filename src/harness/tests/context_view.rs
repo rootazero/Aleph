@@ -408,6 +408,7 @@ enum RetryProbe {
     Resume,
     Overflow,
     EmptyAfterOverflow,
+    EmptyAfterFailure,
 }
 
 struct RetryRedaction;
@@ -501,6 +502,9 @@ impl crate::providers::AiProvider for RequestProbe {
                         .collect(),
                     ..Default::default()
                 });
+            }
+            if attempt == 0 && self.retry == RetryProbe::EmptyAfterFailure {
+                return Ok(ProviderResponse::default());
             }
             if attempt == 0 && self.retry != RetryProbe::First {
                 let (session, id) = &self.append;
@@ -745,6 +749,251 @@ async fn check_projection(retry: RetryProbe) {
             assert_eq!(sent.matches("corrected-target").count(), 1);
         }
         assert_eq!(sent.matches("run-recall-marker").count(), 1);
+    }
+}
+
+#[tokio::test]
+async fn view_continue_same_run_failed_plugin_uses_authorized_fallback() {
+    use crate::context::fabric::ContextMode;
+    check_failed_plugin(ContextMode::BuiltinAllowed, false).await;
+    check_failed_plugin(ContextMode::PluginOnly, false).await;
+    check_failed_plugin(ContextMode::PluginOnly, true).await;
+}
+
+async fn check_failed_plugin(mode: crate::context::fabric::ContextMode, prior: bool) {
+    use crate::context::budget::{ContextBudget, ContextBudgetConfig};
+    use crate::context::compact::{compactor::ContextCompactor, request::RequestHistory};
+    use crate::context::fabric::{
+        runtime_task3_tests::{descriptor, handler, registry_for},
+        AuthenticatedCaller, ContextCapabilityMode, ContextFabric, ContextMode, ContextPhase,
+        ContextQuality, ContextTransformResult,
+    };
+    let (session, id) = fresh_session("failed-plugin").await;
+    let other = SessionId::main("other-session");
+    session
+        .emit_event(&other, user_event("other-private"))
+        .await
+        .unwrap();
+    let store = session
+        .raw_store(crate::session::service::RawStoreAccess(()))
+        .unwrap();
+    let caller = AuthenticatedCaller::from_host_boundary(id.to_key_string()).unwrap();
+    store.set_context_mode(&caller, mode).await.unwrap();
+    let registration = descriptor(
+        "replace",
+        ContextPhase::Compaction,
+        ContextCapabilityMode::Replace,
+    );
+    let registry = registry_for(&caller, vec![("fault", registration)]);
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    let fabric = Arc::new(
+        ContextFabric::builder(registry)
+            .policy_store(store)
+            .handler(
+                "fault:replace",
+                handler(move |request| {
+                    let snapshot = request.snapshot.unwrap();
+                    let mut log = seen.lock().unwrap();
+                    log.push((
+                        request.phase,
+                        snapshot.session_id,
+                        snapshot.payload.to_string(),
+                    ));
+                    if prior && log.len() == 1 {
+                        let output = serde_json::json!("prior-plugin-summary");
+                        let encoded = output.to_string();
+                        return Ok(ContextTransformResult {
+                            input_fingerprint: String::new(),
+                            output,
+                            output_bytes: encoded.len() as u64,
+                            output_tokens: crate::context::budget::pressure::estimate_tokens_smart(
+                                &encoded,
+                            ) as u64,
+                            strategy: "test".into(),
+                            continuation: None,
+                            quality: ContextQuality::Exact,
+                            degraded: None,
+                        });
+                    }
+                    Err("registered plugin failed".into())
+                }),
+            )
+            .build(),
+    );
+    let probe = |reply, retry| {
+        Arc::new(RequestProbe {
+            reply,
+            retry,
+            append: (session.clone(), id.clone()),
+            payloads: Mutex::new(vec![]),
+        })
+    };
+    let native = probe("<summary>native-fallback</summary>", RetryProbe::First);
+    let compactor = Arc::new(ContextCompactor::new(native.clone(), Default::default()));
+    let cancel = CancellationToken::new();
+    if prior {
+        session
+            .emit_event(
+                &id,
+                user_event(format!(
+                    "prior-original late-secret {}",
+                    "before ".repeat(350)
+                )),
+            )
+            .await
+            .unwrap();
+        session
+            .emit_event(&id, user_event("old-target"))
+            .await
+            .unwrap();
+        let history = RequestHistory::load(session.as_ref(), Some(&fabric), &id)
+            .await
+            .unwrap();
+        assert!(history
+            .compact(session.as_ref(), &id, Some(&compactor), &cancel)
+            .await
+            .unwrap());
+    }
+    let run_id = uuid::Uuid::new_v4().to_string();
+    session
+        .emit_event(
+            &id,
+            SessionEvent::RunStarted {
+                run_id: run_id.clone(),
+                at: now_ms(),
+                workspace_evidence: None,
+                project_root: None,
+                envelope: None,
+                telecom_provenance:
+                    crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::Ordinary,
+            },
+        )
+        .await
+        .unwrap();
+    session
+        .emit_event(
+            &id,
+            user_event(format!("fresh-original {}", "detail ".repeat(850))),
+        )
+        .await
+        .unwrap();
+    session
+        .emit_event(&id, user_event("active-target"))
+        .await
+        .unwrap();
+    let llm = probe(
+        "finished",
+        if prior {
+            RetryProbe::EmptyAfterFailure
+        } else {
+            RetryProbe::First
+        },
+    );
+    let mut deps = minimal_deps(
+        session.clone(),
+        super::stability::hanging_tool_service(),
+        llm.clone(),
+    );
+    deps.context_budget = Some(Arc::new(tokio::sync::Mutex::new(ContextBudget::new(
+        &ContextBudgetConfig {
+            token_budget: if prior { 10000 } else { 750 },
+            warning_threshold: if prior { 0.05 } else { 0.7 },
+            critical_threshold: 0.85,
+            token_estimate_ratio: 3.5,
+            fresh_tail_count: 1,
+            summarizer_input_budget: 48000,
+            circuit_breaker_max: 2,
+            max_splits: 3,
+            fold_nudge_growth_tokens: 50000,
+        },
+    ))));
+    // The fallback must screen rows that were hidden under the prior summary.
+    deps.guardrails = Some(Arc::new(
+        crate::guardrails::GuardrailRegistry::builder()
+            .with_input(Arc::new(RetryRedaction))
+            .build(),
+    ));
+    deps.context_fabric = Some(fabric.clone());
+    deps.context_compactor = Some(compactor);
+    let harness = AgentHarness::new(deps);
+    harness
+        .run(&id, &mut ReceiptCallback(None), &cancel)
+        .await
+        .unwrap();
+    assert_eq!(harness.final_session_id(), Some(id.clone()));
+    let live = session.get_events(&id, None, None).await.unwrap();
+    let builtin = mode == ContextMode::BuiltinAllowed;
+    assert_eq!(
+        live.iter()
+            .filter(|r| matches!(r.event, SessionEvent::ViewFoldsCommitted { .. }))
+            .count(),
+        usize::from(prior || builtin)
+    );
+    assert_eq!(
+        live.iter()
+            .filter_map(|r| match &r.event {
+                SessionEvent::RunStarted { run_id, .. } => Some(run_id),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        [&run_id]
+    );
+    assert!(!live.iter().any(|r| matches!(
+        r.event,
+        SessionEvent::RunFinished { .. } | SessionEvent::SessionForked { .. }
+    )));
+    assert_eq!(
+        session.get_events(&other, None, None).await.unwrap().len(),
+        1
+    );
+    if prior {
+        let reloaded = RequestHistory::load(session.as_ref(), Some(&fabric), &id)
+            .await
+            .unwrap();
+        assert!(reloaded
+            .render()
+            .0
+            .iter()
+            .any(|m| m.transcript_text().contains("prior-plugin-summary")));
+    }
+    let log = calls.lock().unwrap();
+    assert_eq!(log.len(), 1 + usize::from(prior));
+    for (phase, key, payload) in log.iter() {
+        assert_eq!(*phase, ContextPhase::Compaction);
+        assert_eq!(key, &id.to_key_string());
+        assert!(!payload.contains("other-private"));
+    }
+    assert!(log.last().unwrap().2.contains("fresh-original"));
+    assert_eq!(native.payloads.lock().unwrap().len(), usize::from(builtin));
+    let sent = llm.payloads.lock().unwrap();
+    assert_eq!(sent.len(), 1 + usize::from(prior));
+    for payload in sent.iter() {
+        assert_eq!(payload.matches("active-target").count(), 1);
+        assert_eq!(
+            payload.matches("prior-original").count(),
+            usize::from(prior)
+        );
+        assert_eq!(
+            payload.matches("fresh-original").count(),
+            usize::from(prior)
+        );
+        assert_eq!(
+            payload.matches("session_decompress").count(),
+            usize::from(!prior && !builtin)
+        );
+        assert_eq!(
+            payload.matches("native-fallback").count(),
+            usize::from(builtin)
+        );
+        assert_eq!(
+            payload.matches("late-correction").count(),
+            usize::from(prior)
+        );
+        assert!(!payload.contains("late-secret"));
+        assert!(!payload.contains("prior-plugin-summary"));
+        assert!(!payload.contains("other-private"));
+        assert!(!payload.contains("registered plugin failed"));
     }
 }
 

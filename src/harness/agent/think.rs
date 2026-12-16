@@ -644,6 +644,7 @@ impl AgentHarness {
                 "context request failed: {error}"
             )))
         };
+        let mut originals_only = false;
         let assemble = async {
             let mut admitted = false;
             let mut compacted = false;
@@ -651,7 +652,9 @@ impl AgentHarness {
                 if parent_cancel.is_cancelled() {
                     return Err(HarnessError::Cancelled);
                 }
-                let mut history = match RequestHistory::load(service, fabric, session_id).await {
+                let load =
+                    RequestHistory::load_for_request(service, fabric, session_id, originals_only);
+                let mut history = match load.await {
                     Ok(history) => history,
                     Err(error) => match error.downcast::<SessionError>() {
                         Ok(SessionError::FoldChanged) => continue,
@@ -726,7 +729,7 @@ impl AgentHarness {
                         }
                     }
                     let pressure = guard.pressure_from(&measured);
-                    let directive = if compacted {
+                    let directive = if compacted || originals_only {
                         LoopDirective::Continue
                     } else {
                         guard.before_turn_measured(&measured)
@@ -739,26 +742,20 @@ impl AgentHarness {
                     ) && history.can_fold()
                     {
                         drop(guard);
-                        let result = history
-                            .compact(
+                        let compactor = self.deps.context_compactor.as_deref();
+                        if history
+                            .fold_or_reload(
                                 service,
                                 session_id,
-                                self.deps.context_compactor.as_deref(),
+                                compactor,
                                 parent_cancel,
+                                &mut originals_only,
                             )
-                            .await;
-                        if parent_cancel.is_cancelled() {
-                            return Err(HarnessError::Cancelled);
-                        }
-                        match result {
-                            Ok(true) => {
-                                compacted = true;
-                                continue;
-                            }
-                            Ok(false) => {}
-                            Err(_) => tracing::warn!(
-                                "automatic context fold unavailable; using authorized window"
-                            ),
+                            .await
+                            .map_err(|_| HarnessError::Cancelled)?
+                        {
+                            compacted = !originals_only;
+                            continue;
                         }
                         if !history.current(service, session_id).await.map_err(failed)? {
                             continue;
@@ -827,15 +824,9 @@ impl AgentHarness {
         let Some((turn_id, mut messages, suffix)) = prepared else {
             return Ok(TurnStep::done());
         };
-        // 3. Call the LLM, racing against cancel + turn-timeout. Provider-tier
-        // failover — the ordered chain, model-level fallback, and the circuit
-        // breaker — lives inside `deps.llm` itself (`providers::FailoverProvider`),
-        // so the harness simply propagates whatever error survives it.
+        // Provider failover stays inside the provider. Context retries share
+        // the first call's time budget, schema and projection policy.
         let started = std::time::Instant::now();
-        // Data seam for the reactive-compaction rescue (`context::compact::rescue`).
-        // Built AFTER `started` so the rescue's retries race the SAME turn budget
-        // as the primary call rather than a fresh one. Cache invalidation of
-        // the tool schema is owned by `ToolService` impls; see `to_metadata_form`.
         let mut rescue_cx = RescueCx {
             session_id,
             service,
@@ -848,6 +839,7 @@ impl AgentHarness {
             budget_tool_tokens,
             suffix,
             overflow_ceiling: usize::MAX,
+            originals_only,
             started,
             fabric: self.deps.context_fabric.as_deref(),
             budget: self.deps.context_budget.as_ref(),

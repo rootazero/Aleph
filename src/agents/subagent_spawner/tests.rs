@@ -30,6 +30,7 @@ mod tests {
     /// script. Used to drive multi-turn behaviour deterministically.
     struct ScriptedProvider {
         responses: Mutex<Vec<ProviderResponse>>,
+        payloads: Mutex<Vec<String>>,
         calls: AtomicUsize,
     }
 
@@ -37,6 +38,7 @@ mod tests {
         fn new(responses: Vec<ProviderResponse>) -> Arc<Self> {
             Arc::new(Self {
                 responses: Mutex::new(responses),
+                payloads: Mutex::new(vec![]),
                 calls: AtomicUsize::new(0),
             })
         }
@@ -45,8 +47,16 @@ mod tests {
     impl AiProvider for ScriptedProvider {
         fn process<'a>(
             &'a self,
-            _payload: RequestPayload<'a>,
+            payload: RequestPayload<'a>,
         ) -> Pin<Box<dyn Future<Output = AlephResult<ProviderResponse>> + Send + 'a>> {
+            self.payloads.lock().unwrap().push(
+                payload
+                    .messages
+                    .iter()
+                    .map(|m| m.transcript_text())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
             self.calls.fetch_add(1, Ordering::SeqCst);
             let mut guard = self.responses.lock().unwrap();
             let resp = if guard.is_empty() {
@@ -318,6 +328,101 @@ mod tests {
 
     // -- Context management ------------------------------------------------
 
+    #[tokio::test]
+    async fn view_continue_same_run_spawn_uses_the_inherited_store_and_child_policy() {
+        use crate::context::fabric::{AuthenticatedCaller, ContextMode};
+        let provider =
+            ScriptedProvider::new(vec![ProviderResponse::text_only("child-answer".into())]);
+        let mut base = make_base(provider.clone());
+        let parent = SessionId::main("parent");
+        base.parent_session_id = Some(parent.to_key_string());
+        base.session
+            .emit_event(
+                &parent,
+                SessionEvent::synthetic_user(uuid::Uuid::new_v4(), "parent-private".into()),
+            )
+            .await
+            .unwrap();
+        let agent = agent_with_allowed("isolated-child", vec!["*"]);
+        let rid = uuid::Uuid::new_v4().to_string();
+        let child = background_child_session_key(&agent.id, &rid);
+        let caller = AuthenticatedCaller::from_host_boundary(child.to_key_string()).unwrap();
+        let store = base
+            .session
+            .raw_store(crate::session::service::RawStoreAccess(()))
+            .unwrap();
+        store
+            .set_context_mode(&caller, ContextMode::Off)
+            .await
+            .unwrap();
+        base.context_budget_config = Some(crate::context::budget::ContextBudgetConfig {
+            token_budget: 64000,
+            warning_threshold: 0.7,
+            critical_threshold: 0.85,
+            token_estimate_ratio: 3.5,
+            fresh_tail_count: 6,
+            summarizer_input_budget: 48000,
+            circuit_breaker_max: 3,
+            max_splits: 3,
+            fold_nudge_growth_tokens: 50000,
+        });
+        let (budget, _, fabric) = child_context_triple(
+            &base,
+            &base.provider,
+            &agent.id,
+            &child,
+            CancellationToken::new(),
+            Some(8000),
+        );
+        assert_eq!(budget.unwrap().lock().await.token_budget(), 8000);
+        assert_eq!(
+            base.context_budget_config.as_ref().unwrap().token_budget,
+            64000
+        );
+        let fabric = fabric.unwrap();
+        assert!(Arc::ptr_eq(&store, &fabric.session_store().unwrap()));
+        assert_eq!(
+            fabric.policy_for(&caller).await.unwrap().mode,
+            ContextMode::Off
+        );
+        spawn(
+            &base,
+            SpawnRequest {
+                agent_def: &agent,
+                task: "child-private-task",
+                context_summary: None,
+                model: None,
+                timeout_secs: 5,
+                cancel: CancellationToken::new(),
+                spawn_context: None,
+                fork_source: None,
+                isolation: None,
+                strategy: None,
+                session_mode: None,
+                request_id: Some(&rid),
+            },
+        )
+        .await
+        .expect("managed child must reach its provider");
+        let child_log = base.session.get_events(&child, None, None).await.unwrap();
+        let parent_log = base.session.get_events(&parent, None, None).await.unwrap();
+        let replies = child_log
+            .iter()
+            .filter_map(|r| match &r.event {
+                SessionEvent::AssistantMessage { content, .. } => Some(content.text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(replies, ["child-answer"]);
+        assert!(!parent_log
+            .iter()
+            .any(|r| matches!(r.event, SessionEvent::AssistantMessage { .. })));
+        let calls = provider.payloads.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].matches("child-private-task").count(), 1);
+        assert!(!calls[0].contains("parent-private"));
+    }
+
     /// A subagent used to run with `context_budget` / `context_compactor` /
     /// `context_fabric` all hardcoded `None`, i.e. with no context
     /// management whatsoever: the child prompt replays the whole child log
@@ -341,6 +446,7 @@ mod tests {
             "child-agent",
             &ephemeral_for("child-agent", None),
             CancellationToken::new(),
+            None,
             None,
         );
         assert!(
@@ -367,6 +473,7 @@ mod tests {
             "child-agent",
             &child_id,
             CancellationToken::new(),
+            None,
             None,
         );
         assert!(
@@ -421,6 +528,7 @@ mod tests {
             &child_id,
             CancellationToken::new(),
             None,
+            None,
         );
         assert_eq!(
             with_cheap.as_ref().map(|c| c.summarizer_name()),
@@ -439,6 +547,7 @@ mod tests {
             "child-agent",
             &child_id,
             CancellationToken::new(),
+            None,
             None,
         );
         assert_eq!(
