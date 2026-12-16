@@ -1,0 +1,413 @@
+{
+  "cases": [
+    {
+      "name": "standalone",
+      "frames": [
+        {
+          "type": "snapshot",
+          "payload": {
+            "root_session": "standalone",
+            "instance_id": "core-1",
+            "revision": "0",
+            "counts": {"complete": 0, "total": 0, "running": 0},
+            "rows": [],
+            "notices": [],
+            "next_cursor": null
+          }
+        },
+        {
+          "type": "delta",
+          "payload": {
+            "root_session": "standalone",
+            "instance_id": "core-1",
+            "revision": "1",
+            "change": {
+              "kind": "admitted",
+              "run": {"id": "standalone-1", "number": 1, "role": "coder", "source": "builtin", "phase": "running", "task": "Inspect the parser", "metrics": {"started_at_ms": 1001, "elapsed_ms": 0, "tool_count": 0}, "child_session": "standalone-child"}
+            }
+          }
+        },
+        {
+          "type": "delta",
+          "payload": {
+            "root_session": "standalone",
+            "instance_id": "core-1",
+            "revision": "2",
+            "change": {
+              "kind": "settled",
+              "run": {"id": "standalone-1", "number": 1, "role": "coder", "source": "builtin", "phase": "complete", "task": "Inspect the parser", "metrics": {"started_at_ms": 1001, "elapsed_ms": 150, "tool_count": 1}, "child_session": "standalone-child"}
+            }
+          }
+        }
+      ],
+      "expected": {
+        "rows": [
+          {"id": "standalone-1", "number": 1, "phase": "complete"}
+        ],
+        "counts": {"complete": 1, "total": 1, "running": 0},
+        "notices": [],
+        "refreshes": 0
+      }
+    },
+    {
+      "name": "mixed",
+      "frames": [
+        {
+          "type": "snapshot",
+          "payload": {
+            "root_session": "mixed",
+            "instance_id": "core-1",
+            "revision": "3",
+            "counts": {"complete": 0, "total": 3, "running": 3},
+            "rows": [
+              {"id": "mixed-foreground", "number": 1, "role": "coder", "source": "builtin", "phase": "running", "task": "Inspect the parser", "metrics": {"started_at_ms": 1001, "elapsed_ms": 0, "tool_count": 0}}
+            ],
+            "notices": [],
+            "next_cursor": 1
+          }
+        },
+        {
+          "type": "snapshot",
+          "payload": {
+            "root_session": "mixed",
+            "instance_id": "core-1",
+            "revision": "3",
+            "counts": {"complete": 0, "total": 3, "running": 3},
+            "rows": [
+              {"id": "mixed-workflow", "number": 2, "role": "coder", "source": "builtin", "phase": "running", "task": "Inspect the parser", "metrics": {"started_at_ms": 1002, "elapsed_ms": 0, "tool_count": 0}, "workflow": {"run_id": "workflow-1", "task_id": "step-1", "attempt": "1"}},
+              {"id": "mixed-background", "number": 3, "role": "coder", "source": "builtin", "phase": "running", "task": "Inspect the parser", "metrics": {"started_at_ms": 1003, "elapsed_ms": 0, "tool_count": 0}, "child_session": "mixed-child"}
+            ],
+            "notices": [],
+            "next_cursor": null
+          }
+        },
+        {
+          "type": "delta",
+          "payload": {
+            "root_session": "mixed",
+            "instance_id": "core-1",
+            "revision": "4",
+            "change": {
+              "kind": "settled",
+              "run": {"id": "mixed-workflow", "number": 2, "role": "coder", "source": "builtin", "phase": "complete", "task": "Inspect the parser", "metrics": {"started_at_ms": 1002, "elapsed_ms": 150, "tool_count": 1}, "workflow": {"run_id": "workflow-1", "task_id": "step-1", "attempt": "1"}}
+            }
+          }
+        }
+      ],
+      "expected": {
+        "rows": [
+          {"id": "mixed-foreground", "number": 1, "phase": "running"},
+          {"id": "mixed-workflow", "number": 2, "phase": "complete"},
+          {"id": "mixed-background", "number": 3, "phase": "running"}
+        ],
+        "counts": {"complete": 1, "total": 3, "running": 2},
+        "notices": [],
+        "refreshes": 0
+      }
+    },
+    {
+      "name": "queued",
+      "frames": [
+        {
+          "type": "snapshot",
+          "payload": {
+            "root_session": "queued",
+            "instance_id": "core-1",
+            "revision": "2",
+            "counts": {"complete": 0, "total": 2, "running": 2},
+            "rows": [
+              {"id": "queued-a", "number": 1, "role": "coder", "source": "builtin", "phase": "waiting_user", "task": "Inspect the parser", "metrics": {"started_at_ms": 1001, "elapsed_ms": 0, "tool_count": 0}},
+              {"id": "queued-b", "number": 2, "role": "coder", "source": "builtin", "phase": "waiting_parent", "task": "Inspect the parser", "metrics": {"started_at_ms": 1002, "elapsed_ms": 0, "tool_count": 0}}
+            ],
+            "notices": [
+              {"event_id": "queued-event-a", "request_id": "request-a", "run_id": "queued-a", "kind": "question", "summary": "Parser format requested", "detail": "Use JSON or TOML?"},
+              {"event_id": "queued-event-b", "request_id": "request-b", "run_id": "queued-b", "kind": "question", "summary": "Test format requested", "detail": "Use one file per case?"}
+            ],
+            "next_cursor": null
+          }
+        },
+        {
+          "type": "delta",
+          "payload": {
+            "root_session": "queued",
+            "instance_id": "core-1",
+            "revision": "3",
+            "change": {
+              "kind": "notice",
+              "notice": {"event_id": "queued-event-c", "request_id": "request-a", "run_id": "queued-a", "kind": "reply_sent", "summary": "reply sent", "detail": "Use TOML."}
+            }
+          }
+        },
+        {
+          "type": "delta",
+          "payload": {
+            "root_session": "queued",
+            "instance_id": "core-1",
+            "revision": "4",
+            "change": {
+              "kind": "progress",
+              "run": {"id": "queued-a", "number": 1, "role": "coder", "source": "builtin", "phase": "running", "task": "Inspect the parser", "metrics": {"started_at_ms": 1001, "elapsed_ms": 0, "tool_count": 0}}
+            }
+          }
+        },
+        {
+          "type": "delta",
+          "payload": {
+            "root_session": "queued",
+            "instance_id": "core-1",
+            "revision": "5",
+            "change": {
+              "kind": "progress",
+              "run": {"id": "queued-b", "number": 2, "role": "coder", "source": "builtin", "phase": "waiting_user", "task": "Inspect the parser", "metrics": {"started_at_ms": 1002, "elapsed_ms": 0, "tool_count": 0}}
+            }
+          }
+        }
+      ],
+      "expected": {
+        "rows": [
+          {"id": "queued-a", "number": 1, "phase": "running"},
+          {"id": "queued-b", "number": 2, "phase": "waiting_user"}
+        ],
+        "counts": {"complete": 0, "total": 2, "running": 2},
+        "notices": ["queued-event-a", "queued-event-b", "queued-event-c"],
+        "refreshes": 0
+      }
+    },
+    {
+      "name": "duplicate",
+      "frames": [
+        {
+          "type": "snapshot",
+          "payload": {
+            "root_session": "duplicate",
+            "instance_id": "core-1",
+            "revision": "1",
+            "counts": {"complete": 0, "total": 1, "running": 1},
+            "rows": [
+              {"id": "duplicate-original", "number": 1, "role": "coder", "source": "builtin", "phase": "waiting_parent", "task": "Inspect the parser", "metrics": {"started_at_ms": 1001, "elapsed_ms": 0, "tool_count": 0}}
+            ],
+            "notices": [
+              {"event_id": "duplicate-event-a", "request_id": "duplicate-request-a", "run_id": "duplicate-original", "kind": "question", "summary": "Parser decision requested", "detail": "Use JSON or TOML?"}
+            ],
+            "next_cursor": null
+          }
+        },
+        {
+          "type": "delta",
+          "payload": {
+            "root_session": "duplicate",
+            "instance_id": "core-1",
+            "revision": "2",
+            "change": {
+              "kind": "admitted",
+              "run": {"id": "duplicate-retry", "number": 2, "role": "coder", "source": "builtin", "phase": "running", "task": "Inspect the parser", "metrics": {"started_at_ms": 1002, "elapsed_ms": 0, "tool_count": 0}}
+            }
+          }
+        },
+        {
+          "type": "delta",
+          "payload": {
+            "root_session": "duplicate",
+            "instance_id": "core-1",
+            "revision": "2",
+            "change": {
+              "kind": "admitted",
+              "run": {"id": "duplicate-retry", "number": 2, "role": "coder", "source": "builtin", "phase": "running", "task": "Inspect the parser", "metrics": {"started_at_ms": 1002, "elapsed_ms": 0, "tool_count": 0}}
+            }
+          }
+        },
+        {
+          "type": "delta",
+          "payload": {
+            "root_session": "duplicate",
+            "instance_id": "core-1",
+            "revision": "3",
+            "change": {
+              "kind": "notice",
+              "notice": {"event_id": "duplicate-event-b", "request_id": "duplicate-request-a", "run_id": "duplicate-original", "kind": "reply_sent", "summary": "reply sent", "detail": "Use JSON."}
+            }
+          }
+        },
+        {
+          "type": "delta",
+          "payload": {
+            "root_session": "duplicate",
+            "instance_id": "core-1",
+            "revision": "3",
+            "change": {
+              "kind": "notice",
+              "notice": {"event_id": "duplicate-event-b", "request_id": "duplicate-request-a", "run_id": "duplicate-original", "kind": "reply_sent", "summary": "reply sent", "detail": "Use JSON."}
+            }
+          }
+        },
+        {
+          "type": "delta",
+          "payload": {
+            "root_session": "duplicate",
+            "instance_id": "core-1",
+            "revision": "4",
+            "change": {
+              "kind": "progress",
+              "run": {"id": "duplicate-original", "number": 1, "role": "coder", "source": "builtin", "phase": "running", "task": "Inspect the parser", "metrics": {"started_at_ms": 1001, "elapsed_ms": 0, "tool_count": 0}}
+            }
+          }
+        }
+      ],
+      "expected": {
+        "rows": [
+          {"id": "duplicate-original", "number": 1, "phase": "running"},
+          {"id": "duplicate-retry", "number": 2, "phase": "running"}
+        ],
+        "counts": {"complete": 0, "total": 2, "running": 2},
+        "notices": ["duplicate-event-a", "duplicate-event-b"],
+        "refreshes": 0
+      }
+    },
+    {
+      "name": "terminal",
+      "frames": [
+        {
+          "type": "snapshot",
+          "payload": {
+            "root_session": "terminal",
+            "instance_id": "core-1",
+            "revision": "6",
+            "counts": {"complete": 1, "total": 6, "running": 1},
+            "rows": [
+              {"id": "terminal-cancelled", "number": 1, "role": "coder", "source": "builtin", "phase": "waiting_parent", "task": "Inspect the parser", "metrics": {"started_at_ms": 1001, "elapsed_ms": 0, "tool_count": 0}},
+              {"id": "terminal-failed", "number": 2, "role": "coder", "source": "builtin", "phase": "failed", "task": "Inspect the parser", "metrics": {"started_at_ms": 1002, "elapsed_ms": 150, "tool_count": 1}},
+              {"id": "terminal-complete", "number": 3, "role": "coder", "source": "builtin", "phase": "complete", "task": "Inspect the parser", "metrics": {"started_at_ms": 1003, "elapsed_ms": 150, "tool_count": 1}},
+              {"id": "terminal-timed_out", "number": 4, "role": "coder", "source": "builtin", "phase": "timed_out", "task": "Inspect the parser", "metrics": {"started_at_ms": 1004, "elapsed_ms": 150, "tool_count": 1}},
+              {"id": "terminal-interrupted", "number": 5, "role": "coder", "source": "builtin", "phase": "interrupted", "task": "Inspect the parser", "metrics": {"started_at_ms": 1005, "elapsed_ms": 150, "tool_count": 1}},
+              {"id": "terminal-unknown", "number": 6, "role": "coder", "source": "builtin", "phase": "unknown", "task": "Inspect the parser", "metrics": {"started_at_ms": 1006, "elapsed_ms": 150, "tool_count": 1}}
+            ],
+            "notices": [
+              {"event_id": "terminal-event-a", "request_id": "terminal-request", "run_id": "terminal-cancelled", "kind": "question", "summary": "Parser decision requested", "detail": "Use JSON or TOML?"},
+              {"event_id": "terminal-event-b", "request_id": null, "run_id": "terminal-failed", "kind": "failed", "summary": "Parser check failed", "detail": "The input was malformed."}
+            ],
+            "next_cursor": null
+          }
+        },
+        {
+          "type": "delta",
+          "payload": {
+            "root_session": "terminal",
+            "instance_id": "core-1",
+            "revision": "7",
+            "change": {
+              "kind": "settled",
+              "run": {"id": "terminal-cancelled", "number": 1, "role": "coder", "source": "builtin", "phase": "cancelled", "task": "Inspect the parser", "metrics": {"started_at_ms": 1001, "elapsed_ms": 150, "tool_count": 1}}
+            }
+          }
+        },
+        {
+          "type": "delta",
+          "payload": {
+            "root_session": "terminal",
+            "instance_id": "core-1",
+            "revision": "8",
+            "change": {
+              "kind": "notice",
+              "notice": {"event_id": "terminal-event-c", "request_id": "terminal-request", "run_id": "terminal-cancelled", "kind": "reply_failed", "summary": "Reply rejected", "detail": "The child was cancelled."}
+            }
+          }
+        }
+      ],
+      "expected": {
+        "rows": [
+          {"id": "terminal-cancelled", "number": 1, "phase": "cancelled"},
+          {"id": "terminal-failed", "number": 2, "phase": "failed"},
+          {"id": "terminal-complete", "number": 3, "phase": "complete"},
+          {"id": "terminal-timed_out", "number": 4, "phase": "timed_out"},
+          {"id": "terminal-interrupted", "number": 5, "phase": "interrupted"},
+          {"id": "terminal-unknown", "number": 6, "phase": "unknown"}
+        ],
+        "counts": {"complete": 1, "total": 6, "running": 0},
+        "notices": ["terminal-event-a", "terminal-event-b", "terminal-event-c"],
+        "refreshes": 0
+      }
+    },
+    {
+      "name": "old_client",
+      "frames": [
+        {
+          "type": "legacy_node",
+          "payload": {"node_id": "legacy-1", "parent_id": null, "depth": 1, "root_session": "old-client", "task": "Inspect the parser", "model": null, "lifecycle": "completed", "started_at_ms": 1001, "elapsed_ms": 150, "tool_count": 1, "last_tool": "read", "last_activity": "tool_returned"}
+        }
+      ],
+      "expected": {
+        "rows": [
+          {"id": "legacy-1", "number": null, "phase": "complete"}
+        ],
+        "counts": {"complete": 1, "total": 1, "running": 0},
+        "notices": [],
+        "refreshes": 0
+      }
+    },
+    {
+      "name": "reordered",
+      "frames": [
+        {
+          "type": "snapshot",
+          "payload": {
+            "root_session": "reordered",
+            "instance_id": "core-1",
+            "revision": "9007199254740993",
+            "counts": {"complete": 0, "total": 1, "running": 1},
+            "rows": [
+              {"id": "reordered-1", "number": 1, "role": "coder", "source": "builtin", "phase": "waiting_parent", "task": "Inspect the parser", "metrics": {"started_at_ms": 1001, "elapsed_ms": 0, "tool_count": 0}}
+            ],
+            "notices": [],
+            "next_cursor": null
+          }
+        },
+        {
+          "type": "delta",
+          "payload": {
+            "root_session": "reordered",
+            "instance_id": "core-1",
+            "revision": "9007199254740995",
+            "change": {
+              "kind": "settled",
+              "run": {"id": "reordered-1", "number": 1, "role": "coder", "source": "builtin", "phase": "complete", "task": "Inspect the parser", "metrics": {"started_at_ms": 1001, "elapsed_ms": 150, "tool_count": 1}}
+            }
+          }
+        },
+        {
+          "type": "snapshot",
+          "payload": {
+            "root_session": "reordered",
+            "instance_id": "core-1",
+            "revision": "9007199254740995",
+            "counts": {"complete": 1, "total": 1, "running": 0},
+            "rows": [
+              {"id": "reordered-1", "number": 1, "role": "coder", "source": "builtin", "phase": "complete", "task": "Inspect the parser", "metrics": {"started_at_ms": 1001, "elapsed_ms": 150, "tool_count": 1}}
+            ],
+            "notices": [],
+            "next_cursor": null
+          }
+        },
+        {
+          "type": "delta",
+          "payload": {
+            "root_session": "reordered",
+            "instance_id": "core-1",
+            "revision": "9007199254740994",
+            "change": {
+              "kind": "progress",
+              "run": {"id": "reordered-1", "number": 1, "role": "coder", "source": "builtin", "phase": "running", "task": "Inspect the parser", "metrics": {"started_at_ms": 1001, "elapsed_ms": 0, "tool_count": 0}}
+            }
+          }
+        }
+      ],
+      "expected": {
+        "rows": [
+          {"id": "reordered-1", "number": 1, "phase": "complete"}
+        ],
+        "counts": {"complete": 1, "total": 1, "running": 0},
+        "notices": [],
+        "refreshes": 1
+      }
+    }
+  ]
+}
