@@ -55,6 +55,8 @@
 
 | 检查 | 结果 | 边界 |
 |---|---|---|
+| Core 全量 | 22300 通过，0 失败，46 忽略 | 固定子模块，双线程，433.35 秒 |
+| 编排验证脚本 | 44 通过 | 含双通道、对照和五版夹具，Ruff 通过 |
 | [协调存储探针](../../../qa/team_coordination/store_probe/) | 155 通过 | 真实 SQLite 和存储实现，隔离外部服务 |
 | 协议、子代理提供器、TUI | 472 + 1 + 688 通过，2 项忽略 | Rust 库测试，IPC 契约包未定义独立单测 |
 | Panel | 797 + 27 + 57 通过 | NSH 全量界面、Rust 库、Web 宿主和类型检查 |
@@ -66,7 +68,7 @@
 
 ## 真实双通道
 
-[双通道驱动](../../../qa/workflow_dual.py)使用两个独立构建。基线 `02cd0daac0` 与候选 `e5cfa04483` 各从临时 HOME 启动真实 Linux Core。桌面通过 IPC 启动和开启网络，回环 WebSocket 用配对票据连接同一个 Core。模型使用本地 Anthropic 协议脚本，结论覆盖工具和授权链路，不衡量真实模型的意图识别准确率。
+[双通道驱动](../../../qa/workflow_dual.py)使用两个独立构建。基线 `02cd0daac0` 与候选 `602ab56cd1` 各从临时 HOME 启动真实 Linux Core。桌面通过 IPC 启动和开启网络，回环 WebSocket 用配对票据连接同一个 Core。模型使用本地 Anthropic 协议脚本，结论覆盖工具和授权链路，不衡量真实模型的意图识别准确率。
 
 | 场景 | 基线 | 候选 |
 |---|---|---|
@@ -77,7 +79,7 @@
 | 活跃时撤权或进程中断 | 未测 | 撤权取消，中断重启后停在未知，仅一次尝试 |
 | 事件隔离 | 5 条接收事件 | 25 条接收事件，零漏报和误投 |
 | 关闭网络 | IPC 可用 | IPC 可用 |
-| 并行汇合 | 未测 | 两路相差 1.60 ms，到齐才返回，汇合消费两份结果，共六条记忆 |
+| 并行汇合 | 未测 | 两路相差 0.90 ms，到齐才返回，汇合消费两份结果，共六条记忆 |
 | 人工审核 | 未测 | 代理审批被拒，发起用户指定运行和任务后完成 |
 
 基线 10 项、候选 22 项均符合各自预期。候选还校验同一用户的注册成员回复和记忆记录。成员配置和身份目录同时存在时，记忆库 `sessions` 行指向 `agent:qa-reviewer:team_chat:<team>`，且其他会话的对话文件没有该标记。只写模型配置会让成员出现在名单中，但执行器会报 `unknown agent id`。测试按已注册成员准备身份目录，没有放松运行时校验。
@@ -89,3 +91,38 @@
 [实测驱动](../../../qa/workflow_compare.py)的 `--execution` 从配对 WebSocket 发起请求开始计时，每 5 ms 读取协调库，直到唯一步骤结算。两版使用相同单节点图、`explore`、输入、脚本回复和关闭记忆的配置。旧版用已注册团队的 `tools.invoke`，新版用用户会话的 `chat.send` 快捷命令。建队、启动服务和配对在计时前完成。这是完成相同任务的两条产品路径，不能把耗时差全部归因于调度器。
 
 初测在 Core 测试编译期间交错运行，4 对预热后每轮 30 对，零结果不匹配。旧版与初版候选中位数为 500.46 / 1050.79 ms。子代理落入完成表后没有唤醒调度器，下次最长要等一秒巡检。`96193aa567` 在结果可查后通知原存储。第二轮中位数 506.81 / 86.18 ms，p95 为 528.80 / 124.12 ms。保留一秒巡检以恢复异常中断。
+
+## 最终对照
+
+固定两端的技能与插件子模块，关闭本任务的编译虚拟机后测量。每轮各预热 4 对，交错测 30 对。单步执行一轮，模板查询各三轮。表中按操作合并原始样本，吞吐为样本数除以累计耗时。210 对结果全部匹配。
+
+| 操作 | 样本对 | 中位数，毫秒（旧 → 新） | 第 95 百分位，毫秒（旧 → 新） | 每秒操作数（旧 → 新） |
+|---|---:|---:|---:|---:|
+| 单步结算 | 30 | 465.120 → 49.479 | 479.043 → 55.016 | 2.14 → 20.11 |
+| 模板列表 | 90 | 2.379 → 2.416 | 40.928 → 5.525 | 199.55 → 275.81 |
+| 模板详情 | 90 | 2.210 → 2.181 | 3.188 → 3.726 | 431.71 → 405.12 |
+
+单步结算中位数约快 9.40 倍，未达百倍。列表首轮的第 95 百分位为 4.056 → 36.269 毫秒，后两轮分别为 40.928 → 3.698、41.007 → 3.319 毫秒。慢的一方发生变化，不能认定查询稳定加速。详情吞吐下降约 6.2%。这些数据仅适用于本机脚本模型和下列构建参数。
+
+## 复现和证据
+
+分支 `feat/research-orchestration`，产品提交 `602ab56cd1`。两端分别使用隔离目录、相同工具链和离线虚拟机。单次只运行一个编译作业。依赖优化级别 1，128 个代码生成单元。编译包装器只给 `alephcore` 和 `aleph_server` 改为优化级别 0、512 个单元。关闭链接时优化、调试信息和增量编译。最终三次构建的宿主进程组内存峰值依次为 6443233280、6443298816、6443491328 字节，均未使用宿主交换空间。虚拟机内部另有临时交换盘。两版各 64 条编译警告，去除行列号后内容相同。
+
+以下命令在对应工作树执行。完整环境、编译包装器、二进制、原始样本和日志由本地 `.superpowers/workflow/DELIVERY-SHA256SUMS` 索引，48 项已逐一校验。清单的 SHA-256 为 `89248fa5cff34d88ba99f69740e07f4fa340315ab84b00be586963ea7a9da205`。复跑请使用新的输出目录。
+
+~~~bash
+cargo build --locked --release -j1 -p alephcore --bin aleph-server --message-format short
+cargo test -p alephcore --lib --locked --release -j1 --message-format short --no-run
+# 在隔离的 HOME 和 ALEPH_HOME 使用上一步生成的测试程序
+RUST_MIN_STACK=33554432 "$TEST_BINARY" --test-threads=2 --quiet
+export RUSTUP_AUTO_INSTALL=0 PYTHONDONTWRITEBYTECODE=1
+python -W error -m unittest discover -s qa -p 'test_workflow*.py'
+python qa/workflow_variants.py "$OUT/variants.jsonl"
+python qa/workflow_due.py > "$OUT/due.jsonl"
+python qa/workflow_dual.py "$BASE" "$OUT/base" --baseline
+python qa/workflow_dual.py "$NEW" "$OUT/candidate"
+python qa/workflow_compare.py "$BASE" "$NEW" "$OUT/execution" --execution
+for i in 1 2 3; do python qa/workflow_compare.py "$BASE" "$NEW" "$OUT/query-$i"; done
+~~~
+
+Python 环境包含 `websockets`，两个服务端均需同目录的子代理提供器。工作流归档遵守记忆开关、分区、脱敏和删除约束。长工具结果依赖原文存储，缺失或校验失败会报告归档失败。若会话日志和协调库同时无法写入且进程退出，未落盘的事件仍可能丢失。未运行 macOS、Windows、托管持续集成或真实在线模型评估。
