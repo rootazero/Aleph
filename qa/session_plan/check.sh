@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Reuse the CI Core test log. A missing or renamed test must fail the gate.
 set -euo pipefail
+
+# Probe changes must still apply to the integrated production sources.
+git apply --check qa/session_plan/probe.patch
+git apply --check qa/session_plan/allocation.patch
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 
