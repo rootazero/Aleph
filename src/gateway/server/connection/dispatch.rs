@@ -131,31 +131,51 @@ impl CallerSnapshot {
 
 type ConnectionTable = RwLock<HashMap<String, ConnectionState>>;
 
-/// Process-local origin of a live paired Panel request. Not a permission grant:
-/// final effect authorization must hold the authority guards through delivery.
+use crate::config::types::policies::PanelIngress;
+
+#[derive(Clone, PartialEq, Eq)]
+enum PanelProof {
+    Desktop,
+    Device {
+        token_id: String,
+        device_id: String,
+        browser_expiry: Option<tokio::time::Instant>,
+    },
+}
+
+/// A process-local source, revalidated under both guards at every effect.
 #[derive(Clone)]
-pub(crate) struct PairedShellOrigin {
-    pub(crate) disconnected: tokio_util::sync::CancellationToken,
+pub(crate) struct PanelShellOrigin {
+    pub(crate) disconnected: CancellationToken,
     connections: Arc<ConnectionTable>,
     conn_id: String,
     store: Arc<crate::gateway::security::SecurityStore>,
-    token_id: String,
-    device_id: String,
+    proof: PanelProof,
     user: crate::gateway::security::store::ActiveUser,
 }
 
-pub(crate) struct PairedShellGuard<'a> {
+pub(crate) struct PanelShellGuard<'a> {
     // Drop the database reservation before releasing the connection guard.
     account: crate::gateway::security::store::ShellAccountGuard<'a>,
+    proof: &'a PanelProof,
     _connection: tokio::sync::RwLockReadGuard<'a, HashMap<String, ConnectionState>>,
 }
 
-impl PairedShellGuard<'_> {
+impl PanelShellGuard<'_> {
     pub(crate) fn account(&self) -> &crate::gateway::security::store::ShellAccountGuard<'_> {
         &self.account
     }
 
     pub(crate) fn role_at_effect(&self) -> Option<crate::gateway::security::store::UserRole> {
+        if let PanelProof::Device {
+            browser_expiry: Some(end),
+            ..
+        } = self.proof
+        {
+            if *end <= tokio::time::Instant::now() {
+                return None;
+            }
+        }
         self.account.role_at_effect()
     }
 
@@ -167,44 +187,77 @@ impl PairedShellGuard<'_> {
         crate::sandbox::shell_input::ShellPipeAttempt,
         crate::sandbox::shell_input::ShellEffectDenied,
     > {
-        let expiry = self
-            .account
-            .expiry()
-            .ok_or(crate::sandbox::shell_input::ShellEffectDenied::Expired)?;
-        Ok(attempt.with_account_expiry(expiry))
+        use crate::sandbox::shell_input::ShellEffectDenied;
+        let PanelProof::Device { browser_expiry, .. } = self.proof else {
+            return Ok(attempt);
+        };
+        let expiry = self.account.expiry().ok_or(ShellEffectDenied::Expired)?;
+        let attempt = attempt.with_account_expiry(expiry);
+        if let Some(end) = browser_expiry {
+            let now = std::time::SystemTime::now();
+            let left = end
+                .checked_duration_since(tokio::time::Instant::now())
+                .ok_or(ShellEffectDenied::Expired)?;
+            return Ok(attempt
+                .with_account_expiry(now.checked_add(left).ok_or(ShellEffectDenied::Expired)?));
+        }
+        Ok(attempt)
     }
 }
 
-impl PairedShellOrigin {
+impl PanelShellOrigin {
+    pub(crate) fn ingress(&self) -> PanelIngress {
+        match self.proof {
+            PanelProof::Desktop => PanelIngress::DesktopIpc,
+            PanelProof::Device { .. } => PanelIngress::GatewayPanel,
+        }
+    }
+
     fn matches_live_connection(&self, state: &ConnectionState) -> bool {
-        !state.first_message
-            && state.caller_role == self.user.role.wire_role()
-            && state.verified_user.as_deref() == Some(&self.user.id)
-            && state.caller_user.as_deref() == Some(&self.user.id)
-            && state.device_id.as_deref() == Some(&self.device_id)
-            && state.verified_device_token_id.as_deref() == Some(&self.token_id)
+        if self.disconnected.is_cancelled()
+            || state.disconnected.is_cancelled()
+            || state.first_message
+            || state.caller_role != self.user.role.wire_role()
+            || state.caller_user.as_deref() != Some(&self.user.id)
+        {
+            return false;
+        }
+        match &self.proof {
+            PanelProof::Desktop => {
+                state.verified_user.is_none()
+                    && state.device_id.is_none()
+                    && state.verified_device_token_id.is_none()
+            }
+            PanelProof::Device {
+                token_id,
+                device_id,
+                browser_expiry,
+            } => {
+                state.verified_user.as_deref() == Some(&self.user.id)
+                    && state.device_id.as_ref() == Some(device_id)
+                    && match browser_expiry {
+                        Some(end) => {
+                            *end > tokio::time::Instant::now()
+                                && state.verified_device_token_id.is_none()
+                        }
+                        None => state.verified_device_token_id.as_ref() == Some(token_id),
+                    }
+            }
+        }
     }
 
     #[cfg(test)]
     pub(crate) async fn still_connected(&self) -> bool {
-        let table = self.connections.read().await;
-        let Some(state) = table.get(&self.conn_id) else {
-            return false;
-        };
-        self.matches_live_connection(state)
-            && self.store.capture_active_user(&self.user.id).as_ref() == Some(&self.user)
-            && matches!(
-                self.store.active_device_principal(&self.token_id, &self.device_id),
-                Ok(Some((user, role))) if user == self.user.id && role.wire_role() == state.caller_role
-            )
+        self.try_effect_guard().is_ok()
     }
 
     pub(crate) fn same_connection(&self, current: &Self) -> bool {
         Arc::ptr_eq(&self.connections, &current.connections)
             && Arc::ptr_eq(&self.store, &current.store)
             && self.conn_id == current.conn_id
-            && self.token_id == current.token_id
-            && self.device_id == current.device_id
+            && self.proof == current.proof
+            && !self.disconnected.is_cancelled()
+            && !current.disconnected.is_cancelled()
             && self.user == current.user
     }
 
@@ -214,7 +267,7 @@ impl PairedShellOrigin {
 
     pub(crate) fn try_effect_guard(
         &self,
-    ) -> Result<PairedShellGuard<'_>, crate::sandbox::shell_lifecycle::ShellEffectDenied> {
+    ) -> Result<PanelShellGuard<'_>, crate::sandbox::shell_lifecycle::ShellEffectDenied> {
         use crate::sandbox::shell_lifecycle::ShellEffectDenied;
 
         let connection = self
@@ -228,37 +281,43 @@ impl PairedShellOrigin {
             return Err(ShellEffectDenied::Stale);
         }
         // Device revocation already orders its two authorities this way.
-        let account = self
-            .store
-            .try_shell_account_guard(
-                &self.token_id,
-                &self.device_id,
+        let account = match &self.proof {
+            PanelProof::Desktop => self.store.try_desktop_shell_guard(&self.user),
+            PanelProof::Device {
+                token_id,
+                device_id,
+                ..
+            } => self.store.try_shell_account_guard(
+                token_id,
+                device_id,
                 &self.user.id,
                 self.user.role,
-            )
-            .map_err(|error| match error.sqlite_error_code() {
-                Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
-                    ShellEffectDenied::Busy
-                }
-                _ => ShellEffectDenied::Stale,
-            })?
-            .ok_or(ShellEffectDenied::Stale)?;
+            ),
+        }
+        .map_err(|error| match error.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+                ShellEffectDenied::Busy
+            }
+            _ => ShellEffectDenied::Stale,
+        })?
+        .ok_or(ShellEffectDenied::Stale)?;
         if !account.matches_authority(&self.user) {
             return Err(ShellEffectDenied::Stale);
         }
-        Ok(PairedShellGuard {
+        Ok(PanelShellGuard {
             account,
+            proof: &self.proof,
             _connection: connection,
         })
     }
 }
 
 tokio::task_local! {
-    pub(crate) static PAIRED_SHELL_ORIGIN: Option<PairedShellOrigin>;
+    pub(crate) static PANEL_SHELL_ORIGIN: Option<PanelShellOrigin>;
 }
 
-pub(crate) fn current_paired_shell_origin() -> Option<PairedShellOrigin> {
-    PAIRED_SHELL_ORIGIN.try_with(Clone::clone).ok().flatten()
+pub(crate) fn current_panel_shell_origin() -> Option<PanelShellOrigin> {
+    PANEL_SHELL_ORIGIN.try_with(Clone::clone).ok().flatten()
 }
 
 #[derive(Clone)]
@@ -297,6 +356,96 @@ pub(super) fn active_local_owner(
     (owner.status == UserStatus::Active).then(|| owner.role.wire_role())
 }
 
+#[cfg(all(test, any(unix, windows)))]
+#[tokio::test]
+async fn shell_policy_queued_owner_change() {
+    use crate::config::types::policies::PanelIngress;
+    use crate::gateway::security::store::{SecurityStore, OWNER_USER_ID};
+    let store = Arc::new(SecurityStore::in_memory().unwrap());
+    let mut row = ConnectionState::new("127.0.0.1".parse().unwrap(), false);
+    row.first_message = false;
+    row.caller_user = Some(OWNER_USER_ID.to_owned());
+    row.caller_role = active_local_owner(&store).unwrap().to_owned();
+    let start = CallerSnapshot::from_state(&row);
+    let table = Arc::new(RwLock::new(HashMap::from([("test".to_owned(), row)])));
+    let cancel = CancellationToken::new();
+    let peer = DispatchPeer::desktop(table.clone(), "test".into(), store, cancel.clone(), true);
+    let origin = peer.panel_shell_origin(&start).await.unwrap();
+    assert_eq!(origin.ingress(), PanelIngress::DesktopIpc);
+    assert!(origin.try_effect_guard().is_ok());
+    let unbound = DispatchPeer::legacy(table.clone(), "test".into(), true);
+    assert!(unbound.panel_shell_origin(&start).await.is_none());
+    table.write().await.get_mut("test").unwrap().caller_user = Some("changed".into());
+    assert!(origin.try_effect_guard().is_err());
+    table.write().await.get_mut("test").unwrap().caller_user = start.user.clone();
+    cancel.cancel();
+    assert!(origin.try_effect_guard().is_err());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn shell_policy_missing_or_spoofed_origin() {
+    use super::web_v1::WebAuthority;
+    use crate::gateway::security::{
+        authorization::BrowserBinding,
+        store::{SecurityStore, UserRole},
+        DeviceTokenManager,
+    };
+    let store = Arc::new(SecurityStore::in_memory().unwrap());
+    store
+        .create_user("alice", "Alice", UserRole::Member)
+        .unwrap();
+    let manager = DeviceTokenManager::new(store.clone());
+    let ticket = manager
+        .create_bootstrap_ticket(None, Some("alice"))
+        .unwrap();
+    let paired = manager
+        .exchange_bootstrap_ticket(&ticket, Some("device-alice".into()), None, None)
+        .unwrap();
+    let credential = manager
+        .validate_device_token(&paired.device_token)
+        .unwrap()
+        .unwrap();
+    let mut row = ConnectionState::new("127.0.0.1".parse().unwrap(), false);
+    row.first_message = false;
+    row.caller_user = Some("alice".into());
+    row.verified_user = row.caller_user.clone();
+    row.caller_role = "member".into();
+    row.device_id = Some("device-alice".into());
+    let start = CallerSnapshot::from_state(&row);
+    let table = Arc::new(RwLock::new(HashMap::from([("browser".to_owned(), row)])));
+    let unbound = DispatchPeer::legacy(table.clone(), "browser".into(), true);
+    assert!(unbound.panel_shell_origin(&start).await.is_none());
+    let make_peer = |expires| {
+        DispatchPeer::web(
+            table.clone(),
+            "browser".into(),
+            start.clone(),
+            WebAuthority::Device(BrowserBinding {
+                store: store.clone(),
+                origin: "https://localhost".into(),
+                token_id: credential.token_id.clone(),
+                device_id: "device-alice".into(),
+                user: "alice".into(),
+                expires,
+            }),
+            CancellationToken::new(),
+            true,
+        )
+    };
+    let now = tokio::time::Instant::now();
+    assert!(make_peer(now).panel_shell_origin(&start).await.is_none());
+    let peer = make_peer(now + std::time::Duration::from_secs(60));
+    let mut forged = start.clone();
+    forged.user = Some("owner".into());
+    assert!(peer.panel_shell_origin(&forged).await.is_none());
+    let origin = peer.panel_shell_origin(&start).await.unwrap();
+    assert_eq!(origin.ingress(), PanelIngress::GatewayPanel);
+    assert!(origin.try_effect_guard().is_ok());
+    store.revoke_device_token(&credential.token_id).unwrap();
+    assert!(origin.try_effect_guard().is_err());
+}
+
 impl DispatchPeer {
     pub(super) fn legacy(
         connections: Arc<ConnectionTable>,
@@ -324,41 +473,62 @@ impl DispatchPeer {
         }
     }
 
-    async fn paired_shell_origin(&self, start: &CallerSnapshot) -> Option<PairedShellOrigin> {
-        let store = self.paired_panel_store.clone()?;
+    async fn panel_shell_origin(&self, start: &CallerSnapshot) -> Option<PanelShellOrigin> {
+        use super::web_v1::WebAuthority;
+        use crate::gateway::security::store::OWNER_USER_ID;
         let table = self.connections.read().await;
         let state = table.get(&self.conn_id)?;
-        let user_id = state.verified_user.as_ref()?;
-        use crate::gateway::security::store::UserRole;
-        let role = match state.caller_role.as_str() {
-            "operator" => UserRole::Admin,
-            "member" => UserRole::Member,
-            _ => return None,
-        };
-        if state.first_message
-            || state.caller_user.as_ref() != Some(user_id)
-            || &CallerSnapshot::from_state(state) != start
-        {
+        if &CallerSnapshot::from_state(state) != start {
             return None;
         }
-        let disconnected = state.disconnected.child_token();
-        let token_id = state.verified_device_token_id.clone()?;
-        let device_id = state.device_id.clone()?;
-        let user_id = user_id.clone();
+        let user_id = state.caller_user.clone()?;
+        let (store, proof, disconnected) = match &self.bound {
+            Some(bound) => {
+                let (store, proof) = match &bound.authority {
+                    #[cfg(any(unix, windows))]
+                    BoundAuthority::Desktop(store) if user_id == OWNER_USER_ID => {
+                        (store.clone(), PanelProof::Desktop)
+                    }
+                    BoundAuthority::Web(WebAuthority::Device(binding))
+                        if binding.user == user_id =>
+                    {
+                        (
+                            binding.store.clone(),
+                            PanelProof::Device {
+                                token_id: binding.token_id.clone(),
+                                device_id: binding.device_id.clone(),
+                                browser_expiry: Some(binding.expires),
+                            },
+                        )
+                    }
+                    _ => return None,
+                };
+                (store, proof, bound.cancellation.child_token())
+            }
+            None => (
+                self.paired_panel_store.clone()?,
+                PanelProof::Device {
+                    token_id: state.verified_device_token_id.clone()?,
+                    device_id: state.device_id.clone()?,
+                    browser_expiry: None,
+                },
+                state.disconnected.child_token(),
+            ),
+        };
         drop(table);
         let user = store.capture_active_user(&user_id)?;
-        if user.role != role || disconnected.is_cancelled() {
-            return None;
-        }
-        Some(PairedShellOrigin {
+        let origin = PanelShellOrigin {
             disconnected,
             connections: self.connections.clone(),
             conn_id: self.conn_id.clone(),
             store,
-            token_id,
-            device_id,
+            proof,
             user,
-        })
+        };
+        let live = self.connections.read().await;
+        origin
+            .matches_live_connection(live.get(&self.conn_id)?)
+            .then_some(origin)
     }
 
     pub(super) fn web(
@@ -803,20 +973,28 @@ pub(super) async fn dispatch_for_peer(
     let view = peer.view();
     let dispatch = dispatch_ordinary(text, mc, &view, &req.method, req.id.clone(), start, permit);
     if req.method == "chat.send" {
-        let origin = peer.paired_shell_origin(start).await;
-        return PAIRED_SHELL_ORIGIN.scope(origin, dispatch).await;
+        let origin = peer.panel_shell_origin(start).await;
+        return PANEL_SHELL_ORIGIN.scope(origin, dispatch).await;
     }
     if req.method.starts_with("capabilities.desktop.") {
         use crate::gateway::desktop_capability::{
             PairedDesktopPrincipal, PAIRED_DESKTOP_PRINCIPAL,
         };
 
-        let principal = peer.paired_shell_origin(start).await.and_then(|origin| {
+        let principal = peer.panel_shell_origin(start).await.and_then(|origin| {
+            let PanelProof::Device {
+                token_id,
+                device_id,
+                browser_expiry: None,
+            } = origin.proof
+            else {
+                return None;
+            };
             (origin.user.role == crate::gateway::security::store::UserRole::Admin).then(|| {
                 PairedDesktopPrincipal {
                     store: origin.store,
-                    token_id: origin.token_id,
-                    device_id: origin.device_id,
+                    token_id,
+                    device_id,
                     user_id: origin.user.id,
                     connection_id: origin.conn_id,
                 }

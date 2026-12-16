@@ -71,6 +71,21 @@ class PipeObservationTests(unittest.TestCase):
                 peer.send_bytes(b'done')
                 self.assertEqual(child.wait(timeout=10), 0)
 
+    @unittest.skipUnless(sys.platform == 'win32', 'requires native Windows process handles')
+    def test_wrong_image_is_refused_before_opening_the_pipe(self):
+        from unittest.mock import patch
+        from nsh_desktop_ipc_windows import pipe_connection
+        child = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'], stdin=subprocess.PIPE)
+        try:
+            with patch('nsh_desktop_ipc_windows.pipe_opener') as opener:
+                opener.return_value.side_effect = AssertionError('connected before image verification')
+                with self.assertRaisesRegex(RuntimeError, 'digest'):
+                    with pipe_connection(r'\\.\pipe\aleph-never-open', child=child, expected='0' * 64):
+                        self.fail('unverified child accepted')
+                opener.return_value.assert_not_called()
+        finally:
+            child.communicate(timeout=10)
+
     def test_pipe_direction_process_and_image(self):
         from unittest.mock import Mock
         image = Path(sys.executable)

@@ -316,3 +316,8 @@ mod tests {
         assert!(invalid.signing_bytes().is_none());
     }
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+mod host;
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+pub use host::{LocalShellHost, RestrictedShellCatalog};

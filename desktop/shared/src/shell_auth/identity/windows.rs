@@ -8,24 +8,27 @@ use std::path::PathBuf;
 
 use windows::{
     core::{PCWSTR, PWSTR},
+    Wdk::Storage::FileSystem::{
+        FilePipeLocalInformation, NtQueryInformationFile, FILE_PIPE_CONNECTED_STATE,
+        FILE_PIPE_LOCAL_INFORMATION, FILE_PIPE_REJECT_REMOTE_CLIENTS, FILE_PIPE_SERVER_END,
+    },
     Win32::{
-        Foundation::{FILETIME, HANDLE, WAIT_TIMEOUT},
+        Foundation::{FILETIME, HANDLE, STATUS_SUCCESS, WAIT_TIMEOUT},
         Security::{
             GetLengthSid, GetTokenInformation, IsValidSid, LookupAccountNameW, SidTypeUser,
             TokenSessionId, TokenStatistics, TokenUser, PSID, SID_NAME_USE,
             TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_STATISTICS, TOKEN_USER,
         },
-        System::{
-            Pipes::*, RemoteDesktop::*, StationsAndDesktops::*, Threading::*,
-            WindowsProgramming::GetComputerNameW,
-        },
+        System::{Pipes::*, RemoteDesktop::*, StationsAndDesktops::*, Threading::*},
     },
 };
 
 use super::{fingerprint, IdentityError, LocalEndpoint, Observation, PeerRole, VerifiedRelease};
 
 mod keys;
-mod trust;
+#[cfg(test)]
+mod peer_tests;
+pub(super) mod trust;
 pub(super) use keys::Key;
 
 const ENDPOINT: IdentityError = IdentityError::EndpointUnverified;
@@ -134,16 +137,29 @@ fn open_process(pid: u32) -> Result<Handle, IdentityError> {
 }
 
 fn pipe_peer(handle: HANDLE, server: bool) -> Result<u32, IdentityError> {
-    let mut kind = Default::default();
+    let mut info = FILE_PIPE_LOCAL_INFORMATION::default();
+    let mut status = Default::default();
+    // Local clients return ERROR_PIPE_LOCAL for the computer-name query. Check
+    // the kernel's local-only creation flag on the connected instance instead.
+    let result = unsafe {
+        NtQueryInformationFile(
+            handle,
+            &mut status,
+            (&raw mut info).cast(),
+            size_of::<FILE_PIPE_LOCAL_INFORMATION>() as u32,
+            FilePipeLocalInformation,
+        )
+    };
+    if result != STATUS_SUCCESS
+        || status.Information != size_of::<FILE_PIPE_LOCAL_INFORMATION>()
+        || info.NamedPipeType & FILE_PIPE_REJECT_REMOTE_CLIENTS == 0
+        || info.NamedPipeState != FILE_PIPE_CONNECTED_STATE
+        || info.NamedPipeEnd != if server { FILE_PIPE_SERVER_END } else { 0 }
+    {
+        return Err(ENDPOINT);
+    }
     let (mut local, mut remote) = (0, 0);
     unsafe {
-        GetNamedPipeInfo(handle, Some(&mut kind), None, None, None).map_err(|_| ENDPOINT)?;
-        if (kind.0 & PIPE_SERVER_END.0 != 0) != server {
-            return Err(ENDPOINT);
-        }
-        if server && !local_pipe_client(handle) {
-            return Err(ENDPOINT);
-        }
         GetNamedPipeClientProcessId(handle, if server { &mut remote } else { &mut local })
             .map_err(|_| ENDPOINT)?;
         GetNamedPipeServerProcessId(handle, if server { &mut local } else { &mut remote })
@@ -153,38 +169,6 @@ fn pipe_peer(handle: HANDLE, server: bool) -> Result<u32, IdentityError> {
         return Err(ENDPOINT);
     }
     Ok(remote)
-}
-
-fn local_pipe_client(handle: HANDLE) -> bool {
-    let mut local = [0u16; 256];
-    let mut len = local.len() as u32;
-    if unsafe { GetComputerNameW(Some(PWSTR(local.as_mut_ptr())), &mut len) }.is_err()
-        || len == 0
-        || len as usize >= local.len()
-    {
-        return false;
-    }
-    let mut client = [0u16; 256];
-    if !unsafe {
-        GetNamedPipeClientComputerNameW(handle, PWSTR(client.as_mut_ptr()), client.len() as u32)
-    }
-    .as_bool()
-    {
-        return false;
-    }
-    let Some(end) = client.iter().position(|&character| character == 0) else {
-        return false;
-    };
-    let client = client[..end]
-        .strip_prefix(&[b'\\' as u16, b'\\' as u16])
-        .unwrap_or(&client[..end]);
-    let (Ok(client), Ok(local)) = (
-        String::from_utf16(client),
-        String::from_utf16(&local[..len as usize]),
-    ) else {
-        return false;
-    };
-    client.eq_ignore_ascii_case(&local)
 }
 
 fn pipe_session(handle: HANDLE, server: bool) -> Result<u32, IdentityError> {

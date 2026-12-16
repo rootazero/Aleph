@@ -12,7 +12,9 @@ pub(crate) enum GitSubmission {
 use crate::sandbox::{
     shell_lifecycle::ShellEffectDenied as Denied, ExecutionPolicy, ShellWorkspace,
 };
-use aleph_sandbox_provider_ipc::{git_workspace::WorkspaceIdentity, packet};
+use aleph_sandbox_provider_ipc::{
+    git_workspace::WorkspaceIdentity, packet, TerminalFrame, TerminalLaunch,
+};
 #[cfg(any(test, not(unix)))]
 use std::pin::Pin;
 #[cfg(any(test, not(unix)))]
@@ -156,12 +158,57 @@ impl GitLaunch {
         Ok((owner, jobs))
     }
 
+    pub(crate) fn terminal_adapters(&self) -> &[TerminalAdapter] {
+        &self.connection.terminal_adapters
+    }
+
+    pub(crate) fn start_terminal(
+        mut self,
+        workspace: &ShellWorkspace,
+        repository: WorkspaceIdentity,
+        hex_len: u8,
+    ) -> Result<TerminalJob, Denied> {
+        if !self
+            .terminal_adapters()
+            .contains(&TerminalAdapter::GitObjectType)
+            || !matches!(hex_len, 40 | 64)
+        {
+            return Err(Denied::NotWritable);
+        }
+        let job = self.start_job(workspace, repository, hex_len, true)?;
+        Ok(TerminalJob {
+            provider: self.provider,
+            job,
+            hex_len,
+            binding: None,
+            prefix: 0,
+            reply: None,
+            retired: false,
+        })
+    }
+
     pub(crate) fn start(
-        self,
+        mut self,
         workspace: &ShellWorkspace,
         repository: WorkspaceIdentity,
         hex_len: u8,
     ) -> Result<GitJob, Denied> {
+        let job = self.start_job(workspace, repository, hex_len, false)?;
+        Ok(GitJob {
+            provider: self.provider,
+            job,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            input: self.pipe.1,
+        })
+    }
+
+    fn start_job(
+        &mut self,
+        workspace: &ShellWorkspace,
+        repository: WorkspaceIdentity,
+        hex_len: u8,
+        terminal: bool,
+    ) -> Result<Job, Denied> {
         let c = &self.connection;
         let identity =
             WorkspaceIdentity::from_file(workspace.directory()).map_err(|_| Denied::Stale)?;
@@ -206,19 +253,35 @@ impl GitLaunch {
         if timeout.is_zero() {
             return Err(Denied::Expired);
         }
-        let bytes = packet(&SandboxRequest::ExecuteGitObjectType {
-            id,
-            root: workspace.path().to_owned(),
-            identity,
-            repository,
-            object_id_hex_len: hex_len,
-            timeout,
-            expires_at: std::time::SystemTime::now()
-                .checked_add(timeout)
-                .ok_or(Denied::Expired)?,
-            max_output_bytes: 65536,
-        })
-        .map_err(|_| Denied::TooLarge)?;
+        let expires_at = std::time::SystemTime::now()
+            .checked_add(timeout)
+            .ok_or(Denied::Expired)?;
+        let request = if terminal {
+            SandboxRequest::ExecuteTerminal {
+                id,
+                root: workspace.path().to_owned(),
+                identity,
+                launch: TerminalLaunch::GitObjectType {
+                    repository,
+                    object_id_hex_len: hex_len,
+                },
+                timeout,
+                expires_at,
+                max_output_bytes: 65536,
+            }
+        } else {
+            SandboxRequest::ExecuteGitObjectType {
+                id,
+                root: workspace.path().to_owned(),
+                identity,
+                repository,
+                object_id_hex_len: hex_len,
+                timeout,
+                expires_at,
+                max_output_bytes: 65536,
+            }
+        };
+        let bytes = packet(&request).map_err(|_| Denied::TooLarge)?;
         #[cfg(unix)]
         wire.check_packet(bytes.len()).map_err(|e| match e.kind() {
             io::ErrorKind::WouldBlock => Denied::Backpressure,
@@ -229,8 +292,8 @@ impl GitLaunch {
         // Commit the reserved null OID under the same guards as launch, before
         // the provider receives either descriptor. Never expose this exchange.
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let input = {
-            let mut input = self.pipe.1;
+        if !terminal {
+            let input = &mut self.pipe.1;
             let mut probe = [b'0'; 65];
             let last = usize::from(hex_len);
             if !matches!(last, 40 | 64) {
@@ -240,8 +303,7 @@ impl GitLaunch {
             if !matches!(input.apply(Some(&probe[..=last]))?,Delivery::Written(n) if n == last+1) {
                 return Err(Denied::ReaderGone);
             }
-            input
-        };
+        }
         let (events, rx) = mpsc::channel(8);
         #[cfg(target_os = "linux")]
         c.descriptors
@@ -252,16 +314,18 @@ impl GitLaunch {
             )
             .map_err(|_| Denied::ReaderGone)?;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        c.descriptors
-            .send(
-                aleph_sandbox_provider_ipc::workspace_fd::RecordKind::GitReader,
-                id,
-                &self.pipe.0,
-            )
-            .map_err(|_| {
-                c.closed.cancel();
-                Denied::ReaderGone
-            })?;
+        if !terminal {
+            c.descriptors
+                .send(
+                    aleph_sandbox_provider_ipc::workspace_fd::RecordKind::GitReader,
+                    id,
+                    &self.pipe.0,
+                )
+                .map_err(|_| {
+                    c.closed.cancel();
+                    Denied::ReaderGone
+                })?;
+        }
         if let Err(reason) = c.submit_packet(&mut wire, &bytes) {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             c.closed.cancel(); // The descriptor stream already advanced.
@@ -276,21 +340,17 @@ impl GitLaunch {
                 mode: ExecutionMode::GitObjectType,
                 eof: [false; 2],
                 managed_reaped: false,
+                terminal: terminal.then(TerminalRoute::default),
                 _capacity: capacity,
             },
         );
-        Ok(GitJob {
-            provider: self.provider.clone(),
-            job: Job {
-                id,
-                events: rx,
-                connection: c.clone(),
-                _spawn: None,
-                pending_ack: None,
-                finished: false,
-            },
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            input,
+        Ok(Job {
+            id,
+            events: rx,
+            connection: c.clone(),
+            _spawn: None,
+            pending_ack: None,
+            finished: false,
         })
     }
 }
@@ -332,55 +392,7 @@ impl GitJob {
     }
 
     pub(crate) async fn stop(&mut self) -> bool {
-        if self.job.finished {
-            return true;
-        }
-        let id = self.job.id;
-        let closed = self.retirement();
-        let drain = async {
-            self.job
-                .connection
-                .out
-                .control
-                .send(SandboxRequest::Cancel { id })
-                .await
-                .ok()?;
-            loop {
-                match self.job.next().await.ok()?.event {
-                    SandboxEvent::Output { stream, .. } => self
-                        .job
-                        .acknowledge(SandboxRequest::OutputCredit { id, stream })
-                        .await
-                        .ok()?,
-                    SandboxEvent::Finished { completion, .. } => {
-                        self.job.finish();
-                        return Some(!completion.spawned || completion.reaped);
-                    }
-                    _ => (),
-                }
-            }
-        };
-        // This runs in the job supervisor, outside the caller's shutdown
-        // budget. Keep receiving evidence until the connection retires.
-        if matches!(
-            tokio::select! { biased; _ = closed.cancelled() => None, done = drain => done },
-            Some(true)
-        ) {
-            return true;
-        }
-        // A terminal receipt may already be queued when the control writer
-        // disappears. Only a validated terminal or matching Stopped counts.
-        while let Some(frame) = self.job.events.recv().await {
-            if matches!(frame.event, SandboxEvent::Finished { .. }) {
-                self.job.finish();
-                return true;
-            }
-        }
-        if self.job.connection.cleanup_confirmed.is_cancelled() {
-            self.job.finish();
-            return true;
-        }
-        false
+        self.job.stop_dialogue().await
     }
 
     pub(crate) async fn ready(&mut self) -> Result<(), Denied> {
@@ -444,9 +456,321 @@ impl GitJob {
     }
 }
 
+impl Job {
+    // An interrupt consumes a writable prompt, so all authorized replies have
+    // already been published. JobRoute validates both EOFs before Finished.
+    async fn drain_interrupted_terminal(&mut self) -> bool {
+        while let Ok(frame) = self.next().await {
+            match frame.event {
+                SandboxEvent::OutputEof { .. } => continue,
+                SandboxEvent::Finished { completion, .. } => {
+                    self.finish();
+                    return completion.spawned
+                        && completion.reaped
+                        && completion.error.is_none()
+                        && !completion.drain_incomplete;
+                }
+                _ => break,
+            }
+        }
+        false
+    }
+
+    async fn stop_dialogue(&mut self) -> bool {
+        if self.finished {
+            return true;
+        }
+        let id = self.id;
+        let closed = self.connection.closed.clone();
+        let drain = async {
+            self.connection
+                .out
+                .control
+                .send(SandboxRequest::Cancel { id })
+                .await
+                .ok()?;
+            loop {
+                match self.next().await.ok()?.event {
+                    SandboxEvent::Output { stream, .. } => self
+                        .acknowledge(SandboxRequest::OutputCredit { id, stream })
+                        .await
+                        .ok()?,
+                    SandboxEvent::Finished { completion, .. } => {
+                        self.finish();
+                        return Some(!completion.spawned || completion.reaped);
+                    }
+                    _ => (),
+                }
+            }
+        };
+        // This runs in the job supervisor, outside the caller's shutdown
+        // budget. Keep receiving evidence until the connection retires.
+        if matches!(
+            tokio::select! { biased; _ = closed.cancelled() => None, done = drain => done },
+            Some(true)
+        ) {
+            return true;
+        }
+        // A terminal receipt may already be queued when the control writer
+        // disappears. Only a validated terminal or matching Stopped counts.
+        while let Some(frame) = self.events.recv().await {
+            if matches!(frame.event, SandboxEvent::Finished { .. }) {
+                self.finish();
+                return true;
+            }
+        }
+        if self.connection.cleanup_confirmed.is_cancelled() {
+            self.finish();
+            return true;
+        }
+        false
+    }
+}
+
+/// A private fixed Git terminal. The caller owns application authorization
+/// and consumes the corresponding prompt inside the live effect guard.
+pub(crate) struct TerminalJob {
+    provider: Arc<SandboxProvider>,
+    job: Job,
+    hex_len: u8,
+    binding: Option<TerminalBinding>,
+    prefix: usize,
+    reply: Option<&'static str>,
+    retired: bool,
+}
+
+impl TerminalJob {
+    pub(crate) async fn drain_interrupt(&mut self) -> bool {
+        self.retired && self.job.drain_interrupted_terminal().await
+    }
+
+    pub(crate) fn retirement(&self) -> CancellationToken {
+        self.job.connection.closed.clone()
+    }
+
+    pub(crate) async fn stop(&mut self) -> bool {
+        self.retired = true;
+        self.binding = None;
+        self.job.stop_dialogue().await
+    }
+
+    pub(crate) fn binding(&self) -> Option<TerminalBinding> {
+        self.binding
+    }
+
+    fn guard<'a>(
+        job: &'a Job,
+        provider: &'a SandboxProvider,
+        binding: TerminalBinding,
+        hex_len: u8,
+    ) -> Result<impl Sized + 'a, Denied> {
+        let jobs = job.connection.git_job_guard(job.id)?;
+        if jobs[&job.id]
+            .terminal
+            .as_ref()
+            .and_then(|route| route.current)
+            != Some((
+                binding,
+                TerminalState::GitObjectType {
+                    object_id_hex_len: hex_len,
+                },
+            ))
+        {
+            return Err(Denied::NotWritable);
+        }
+        let owner = provider.owner.state.try_lock().map_err(|_| Denied::Busy)?;
+        let current = provider
+            .admitted_connection(&owner)
+            .map_err(|_| Denied::Stale)?;
+        if !Arc::ptr_eq(&current, &job.connection) || current.generation != job.id.generation {
+            return Err(Denied::Stale);
+        }
+        Ok((owner, jobs))
+    }
+
+    pub(crate) fn approval_guard(&self) -> Result<impl Sized + '_, Denied> {
+        Self::guard(
+            &self.job,
+            &self.provider,
+            self.binding.ok_or(Denied::NotWritable)?,
+            self.hex_len,
+        )
+    }
+
+    fn checked_frame(&self, frame: &TerminalFrame) -> Result<(TerminalBinding, usize), Denied> {
+        let binding = self.binding.ok_or(Denied::NotWritable)?;
+        let prefix = frame
+            .git_prefix(self.prefix, usize::from(self.hex_len))
+            .ok_or(Denied::NotWritable)?;
+        Ok((binding, prefix))
+    }
+
+    pub(crate) fn validate_frame(&self, frame: &TerminalFrame) -> Result<(), Denied> {
+        self.checked_frame(frame).map(drop)
+    }
+
+    pub(crate) fn submit(&mut self, frame: TerminalFrame) -> Result<(), Denied> {
+        let (binding, prefix) = self.checked_frame(&frame)?;
+        self.send(
+            binding,
+            SandboxRequest::TerminalWrite {
+                id: self.job.id,
+                binding,
+                frame,
+            },
+        )?;
+        self.prefix = prefix;
+        Ok(())
+    }
+
+    pub(crate) fn interrupt(&mut self) -> Result<(), Denied> {
+        let binding = self.binding.ok_or(Denied::NotWritable)?;
+        self.send(
+            binding,
+            SandboxRequest::TerminalInterrupt {
+                id: self.job.id,
+                binding,
+            },
+        )?;
+        self.retired = true;
+        Ok(())
+    }
+
+    fn send(&mut self, binding: TerminalBinding, request: SandboxRequest) -> Result<(), Denied> {
+        let c = &self.job.connection;
+        let bytes = packet(&request).map_err(|_| Denied::TooLarge)?;
+        let mut wire = c
+            .writer
+            .as_ref()
+            .ok_or(Denied::NotWritable)?
+            .try_lock()
+            .map_err(|_| Denied::Busy)?;
+        let _guard = Self::guard(&self.job, &self.provider, binding, self.hex_len)?;
+        self.binding = None;
+        if let Err(error) = c.submit_packet(&mut wire, &bytes) {
+            self.retired = true;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn next_state(
+        &mut self,
+    ) -> Result<(TerminalBinding, TerminalState, Option<&'static str>), Denied> {
+        if self.retired {
+            return Err(Denied::NotWritable);
+        }
+        loop {
+            match self.job.next().await.map_err(|_| Denied::ReaderGone)?.event {
+                SandboxEvent::Ready {
+                    service_pid: None, ..
+                } => {}
+                SandboxEvent::Output {
+                    id,
+                    stream: OutputStream::Stdout,
+                    chunk,
+                } if self.reply.is_none() => {
+                    self.reply = Some(git_reply(&chunk.into_bytes()).map_err(|_| Denied::Stale)?);
+                    self.job
+                        .acknowledge(SandboxRequest::OutputCredit {
+                            id,
+                            stream: OutputStream::Stdout,
+                        })
+                        .await
+                        .map_err(|_| Denied::ReaderGone)?;
+                }
+                SandboxEvent::TerminalState { binding, state, .. } => {
+                    self.binding = None;
+                    if let TerminalState::GitObjectType { object_id_hex_len } = state {
+                        if object_id_hex_len != self.hex_len {
+                            return Err(Denied::NotWritable);
+                        }
+                        self.binding = Some(binding);
+                    }
+                    return Ok((binding, state, self.reply.take()));
+                }
+                SandboxEvent::Finished { .. } => {
+                    self.job.finish();
+                    self.binding = None;
+                    self.retired = true;
+                    return Err(Denied::ReaderGone);
+                }
+                _ => return Err(Denied::NotWritable),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn shell_policy_terminal_interrupt_requires_both_streams_and_complete_drain() {
+        use aleph_sandbox_provider_ipc::Completion;
+        for (stderr_eof, incomplete) in [(false, false), (true, true), (true, false)] {
+            let (mut job, _requests) = connected_test_job().await;
+            let id = job.id;
+            let connection = job.connection.clone();
+            connection.jobs.lock().unwrap().get_mut(&id).unwrap().mode =
+                ExecutionMode::GitObjectType;
+            for stream in [OutputStream::Stdout, OutputStream::Stderr] {
+                if stream == OutputStream::Stdout || stderr_eof {
+                    connection
+                        .receive_test_event(SandboxEvent::OutputEof { id, stream })
+                        .unwrap();
+                }
+            }
+            let receipt = connection.receive_test_event(SandboxEvent::Finished {
+                id,
+                completion: Completion {
+                    spawned: true,
+                    reaped: true,
+                    drain_incomplete: incomplete,
+                    ..Default::default()
+                },
+            });
+            assert_eq!(receipt.is_ok(), stderr_eof);
+            assert_eq!(
+                job.drain_interrupted_terminal().await,
+                stderr_eof && !incomplete
+            );
+            assert_eq!(job.finished, stderr_eof);
+        }
+    }
+
+    #[tokio::test]
+    async fn shell_policy_terminal_validate_frame_before_approval() {
+        let (job, _requests) = connected_test_job().await;
+        let mut terminal = TerminalJob {
+            job,
+            provider: SandboxProvider::new(crate::sandbox::SandboxConfig::default()),
+            hex_len: 40,
+            binding: Some(TerminalBinding {
+                consumer: 1,
+                generation: 1,
+                sequence: 2,
+            }),
+            prefix: 3,
+            reply: None,
+            retired: false,
+        };
+        for invalid in [
+            "HEAD\n".to_owned(),
+            "a".repeat(38),
+            format!("{}\n", "a".repeat(36)),
+        ] {
+            let frame = TerminalFrame::parse(&invalid).unwrap();
+            assert_eq!(terminal.validate_frame(&frame), Err(Denied::NotWritable));
+            assert_eq!(terminal.submit(frame), Err(Denied::NotWritable));
+        }
+        let valid = TerminalFrame::parse(&format!("{}\n", "a".repeat(37))).unwrap();
+        assert_eq!(terminal.validate_frame(&valid), Ok(()));
+        assert_eq!(terminal.prefix, 3);
+        terminal.binding = None;
+        assert_eq!(terminal.validate_frame(&valid), Err(Denied::NotWritable));
+    }
+
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
     async fn bash_interaction_late_scope_receipt_still_settles() {

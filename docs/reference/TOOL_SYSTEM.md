@@ -406,23 +406,47 @@ Three things about this pair are load-bearing:
 
 | Tool | Description | Args |
 |------|-------------|------|
-| `bash` | Run the platform shell / 执行平台 Shell | `cmd`, `timeout?`, `background?`, `yield_ms?`; or `process_action`, `process_id?`, `cursor?` |
+| `bash` | Run the platform shell / 执行平台 Shell | `cmd`, `timeout?`, `background?`, `yield_ms?`; or `process_action`, `process_id?`, `cursor?`, `yield_ms?` (read only) |
 | `code_exec` | Execute code snippet | `language`, `code` |
 | `python_exec` | Run Python | `code`, `requirements?` |
 
 `bash` 和 `code_exec` 通过 Core 的 Sandbox 准入及策略校验。获准执行时启动或复用已安装的原生 Provider，禁用时返回拒绝。/ Core applies Sandbox admission and policy to `bash` and `code_exec`. Admitted execution starts or reuses the installed native provider. A disabled Sandbox returns a denial. [Sandbox Provider 生命周期 / Sandbox provider lifecycle](SANDBOX.md#provider-lifecycle--provider-生命周期)
 
-Plain `bash` waits for completion (default 60 s, ceiling 170 s). `background: true` starts a managed job with a 3600 s default and a 14400 s ceiling. `yield_ms` (1–10000) limits only the first wait: return the final result if it settles in time, otherwise return a `process_id`. Setting `yield_ms` alone does not opt into the longer background execution budget. Owned worktrees do not support either detached form.
+Plain `bash` waits for completion (default 60 s, ceiling 170 s). `background: true` starts a managed job with a 3600 s default and a 14400 s ceiling. On launch, `yield_ms` (1–10000) limits the first wait. It returns the final result if the job settles in time, or a `process_id` otherwise. Setting `yield_ms` alone does not opt into the longer background execution budget. Owned worktrees do not support either detached form.
+
+增量读取默认立即返回。`read` 携带 `yield_ms`（1–10000 毫秒）时，如果游标处没有输出、丢失、隐藏或待处理信息，就等待新输出、作业结束或窗口到期。超时不会取消作业。 / `read` returns immediately by default. With `yield_ms` (1–10000 ms), an empty read waits for output, settlement or the deadline. Loss, withheld ranges and pending data return immediately. Expiry leaves the job running.
 
 后续调用复用 `bash`：`list` 查作业，`poll` 看状态或滚动尾巴，`wait` 等完成（默认 60 秒，上限 170 秒），`kill` 请求取消；`read` 在同一会话内用 `next_cursor` 增量读取 stdout/stderr。游标只在本次 daemon 生命周期和原进程有效，终态保留同一滚动窗口直到淘汰。`read` 按源字节报告流各自的 `lost`（已滚出）、`withheld`（不能安全展示）和 `pending`（等待完整行）。保留窗口不是完整 transcript；终态 `poll`/`wait` 仍返回原有最终结果。详见 [Shell 生命周期](PROCESS_MANAGEMENT.md#agent-shell-子进程-agent-shell-children)。
 
-**Git 对象类型 / Git object types** — 只有当前工具参数列出 `git_object_type` 时，才以单个字段 `{"stdin_profile":"git_object_type"}` 启动作业。只读查询使用固定 Git 命令。每次 `write_stdin` 必须附上原 `process_id`、最新的 `prompt_id` 和 `answer.line`，内容为仓库要求的 40 或 64 位十六进制完整对象 ID。回复只含类型或 `missing` 以及下一题。显式 `close_stdin` 需要单次审批。断开连接时取消作业，旧问题无法重用。
+**选择输入方式 / Choosing an input mode**
 
-The attended personal Panel route requires a paired connection, a file session store, a workspace with a real `.git` directory and a supported macOS or Linux provider. Channel overlays, unattended turns, resumed requests and manual tier overrides cannot use this route. Core checks the original and live permissions at each effect. A job expires after 180 seconds. The profile never accepts general terminal input or credentials.
+先查看当前 `bash` 定义。桌面 IPC 和配对 Web 都要通过 Core 的入口与权限校验。个人主会话须有操作员值守，受控输入不接受消息通道覆盖、恢复请求或请求级档位覆盖。`Ask` 下显式允许 Bash 仍须逐次批准启动。详见[审批规则](SECURITY.md#exec-tier-plan--ask--auto--full)。
 
-**受控 JSONL / Controlled JSONL** — 仅符合条件的 Linux 配对 Gateway turn 发布以下参数。启动需 `stdin_profile: "jsonl_inspect"` 与 `background: true` 或 `yield_ms`，工作区和固定消费者由 Core 绑定。`write_stdin` 带 `process_id` 和一个 JSON `record`（含 `null`），单帧最多 4096 字节（含换行），累计最多 16 KiB，并受原生 pipe 与策略预算限制。`close_stdin` 只带 `process_id`，首次关闭与每次写入均需单次操作员审批。`written` 表示字节由管道接收，`read` 返回 jq 已产出的类型和计数。
+Check the current `bash` definition first. Desktop IPC and paired Web both require verified ingress and an attended personal main session for controlled input. Channel overlays, resumed requests and request-level tier overrides disqualify the route. An explicit Bash allow still requires one-use launch approval under `Ask`.
 
-Only the eligible Linux paired Gateway turn advertises this profile. The route requires a verified delegated cgroup and an attended operator. It refuses calls when a configured tool hook or tool-call guardrail would need the record. The same `process_id` is used for input, EOF and the existing lifecycle actions. `already_closed` confirms a prior explicit EOF for a still-authorized caller. Model-visible results contain fixed type/count lines and structural receipts. See [the sandbox prerequisites](SANDBOX.md#execution-pipeline--执行顺序).
+**交互式 Git 终端 / Interactive Git terminal**
+
+只有定义中列出 `interactive` 及下列固定命令时才发送此请求。[沙箱协商](SANDBOX.md#shell-safety--shell-安全)决定可用性。可选 `yield_ms` 为 1–10000 毫秒，只控制首次等待。 / Use this request only if the current schema offers `interactive` and the exact command below. [Sandbox negotiation](SANDBOX.md#shell-safety--shell-安全) determines availability. Optional `yield_ms` limits the initial wait to 1–10000 ms.
+
+```json
+{"interactive":true,"command":"git --no-replace-objects cat-file --batch-check=%(objecttype)","yield_ms":1000}
+```
+
+| 返回状态 / State | 同一 `process_id` 的后续调用 / Next call on the same `process_id` |
+|---|---|
+| `running` | 用 `process_action: "write_stdin"` 和 `input: ""` 观察，无须 `input_id`。 / Poll with empty input and no `input_id`. |
+| `awaiting_input` | `write_stdin` 携带最新 `input_id` 和 `input`。仅接受仓库规定的 40 或 64 位十六进制对象 ID，可分帧输入，以 LF 提交。 / Use the latest `input_id` and `input`. Send the repository’s 40- or 64-digit hexadecimal object ID in one or more frames, ending with LF. |
+| `outcome_unknown` | 停止自动重试，核对作业状态。 / Inspect job status before taking further action. Never replay uncertain input. |
+
+每帧最多 4096 个 UTF-8 字节，含可选的末尾 LF。每个非空帧都需要单次批准。`interrupt` 只带 `process_id`。`supports_eof: false` 表示不能调用 `close_stdin`。此模式不接收密码、命令行或下面两种配置的回答格式。 / The 4096-byte UTF-8 frame limit includes an optional final LF. Each nonempty frame needs one-use approval. Send `process_action: "interrupt"` with only `process_id`. With `supports_eof: false`, `close_stdin` is unavailable. Never send credentials, shell commands or answers formatted for either profile below.
+
+**Git 对象类型 / Git object types** — 只有当前工具参数列出 `git_object_type` 时，才以单个字段 `{"stdin_profile":"git_object_type"}` 启动作业。只读查询使用固定 Git 命令。每次 `write_stdin` 必须附上原 `process_id`、最新的 `prompt_id` 和 `answer.line`，内容为仓库要求的 40 或 64 位十六进制完整对象 ID。回复只含类型或 `missing` 以及下一题。每次回答与首次 `close_stdin` 均需要单次审批。断开连接时取消作业，旧问题无法重用。
+
+Both Git modes require a file session store, a workspace with a real `.git` directory and a supported macOS or Linux provider. Core checks the original and live permissions at each effect. A Git job expires after 180 seconds. Each typed answer and the first `close_stdin` require one-use approval. The profile never accepts general terminal input or credentials.
+
+**受控 JSONL / Controlled JSONL** — 仅符合条件的 Linux Panel 会话发布以下参数。启动需 `stdin_profile: "jsonl_inspect"` 与 `background: true` 或 `yield_ms`，工作区和固定消费者由 Core 绑定。`write_stdin` 带 `process_id` 和一个 JSON `record`（含 `null`），单帧最多 4096 字节（含换行），累计最多 16 KiB，并受原生 pipe 与策略预算限制。`close_stdin` 只带 `process_id`，首次关闭与每次写入均需单次操作员审批。`written` 表示字节由管道接收，`read` 返回 jq 已产出的类型和计数。
+
+Only eligible Linux Panel turns advertise this profile. The route requires a verified delegated cgroup and an attended operator. It refuses calls when a configured tool hook or tool-call guardrail would need the record. The same `process_id` is used for input, EOF and the existing lifecycle actions. `already_closed` confirms a prior explicit EOF for a still-authorized caller. Model-visible results contain fixed type/count lines and structural receipts. See [the sandbox prerequisites](SANDBOX.md#execution-pipeline--执行顺序).
 
 `src/tools/protected_input.rs` 统一识别和投影受保护调用。公开参数可含经过校验的操作字段和数字进程 ID，`record` 只经 `ToolService::execute_protected_input` 进入配对 scoped 路由。默认实现拒绝调用。 / The tools layer classifies and projects protected calls. Public arguments may include validated operation fields and a numeric process ID. The record reaches the paired scoped route through `ToolService::execute_protected_input`, which denies by default.
 
@@ -533,6 +557,8 @@ browser 工具产出「资源」而非 URL；production 批准路径只有用户
 | `sessions_list` | List sub-agents | - |
 
 ### Embedded Terminal
+
+上述 `bash` 作业只接收作业 ID。人工终端的 PTY 会话 ID 不能用于写入这些作业。 / The `bash` jobs above accept job IDs. A human terminal’s PTY session ID cannot address those jobs.
 
 终端是纯 PTY 能力面。`pty.*` RPC 管理会话、输入、尺寸和 attach 快照；`pty.screen` 和 `pty.exit` 是事件主题，不是 RPC。客户端用 `pty.list` 与这两个事件主题维护标签页和画面。PTY 始终独立检查连接权限和会话归属，不走 exec/sandbox 命令策略。不存在 runtime agent 状态表、进程探测、`terminal_sessions_*` 观察工具或 agent panel。详见 [TERMINAL_RUNTIME.md](TERMINAL_RUNTIME.md)。
 
