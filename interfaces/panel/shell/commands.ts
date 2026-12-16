@@ -4,6 +4,7 @@
 // `shared_ui_logic::prefs::commands`); this file binds the outcome.
 import { keymap, type KeyEvent } from "nsh";
 import { PanelModel } from "aleph/panel";
+import type { ChatAction } from "../modules/chat/chatActions";
 import type { CommandSpec } from "./sdk";
 import type { PanelView } from "./view";
 
@@ -45,9 +46,23 @@ export function recordedChord(event: KeyEvent, apple: boolean): string | null {
 
 export type BindingProblem = "invalid" | { conflict: string } | { reserved: string };
 
+function fixedOwner(key: string | null) {
+  if (!key) return null;
+  // Ctrl+J belongs only to the focused editor. Outside it existing device
+  // bindings (including the focus filter) retain that chord.
+  const fixed = [
+    ["chat.bottom", "Scroll to bottom"], ["chat.save-default", "Save thinking default"],
+    ["chat.cycle", "Cycle thinking"], ["chat.cancel", "Stop reply"],
+    ["chat.refresh-provider", "Refresh provider"], ["chat.dismiss-request", "Cancel questions"],
+  ];
+  return fixed.find(([id]) => PanelModel.normalizeKeystroke(defaultKey(id)!, APPLE) === key)?.[1];
+}
+
 export function validateBinding(id: string, text: string, resolved: ResolvedKey[]): BindingProblem | null {
   const key = PanelModel.normalizeKeystroke(text, APPLE);
   if (key === null) return "invalid";
+  const fixed = fixedOwner(key);
+  if (fixed) return { conflict: fixed };
   const owner = resolved.find((entry) => entry.id !== id && entry.key === key && !entry.problem);
   if (owner) return { conflict: owner.id };
   try {
@@ -59,7 +74,9 @@ export function validateBinding(id: string, text: string, resolved: ResolvedKey[
   }
 }
 
-const SLOT_SHORTCUTS = 9;
+export const deviceActions = PanelModel.chatActions() as ChatAction[];
+export const defaultKey = (id: string) => deviceActions.find(action => action.id === id)?.default_keys[0];
+const SLOT_SHORTCUTS = deviceActions.filter(action => action.id.startsWith("shell.slot.")).length;
 
 /**
  * The shell's own commands. `web` drops the default `mod+1…9`: browsers keep
@@ -78,8 +95,8 @@ export function shellCommands(
 ): CommandSpec[] {
   const commands: CommandSpec[] = [
     // Keep the key used by existing device preferences.
-    { id: "shell.palette", label: chinese ? "聚焦过滤框" : "Focus filter", defaultKey: "mod+k", run: actions.focusFilter },
-    { id: "shell.settings", label: "Settings", defaultKey: "mod+,", run: actions.settings },
+    { id: "shell.palette", label: chinese ? "聚焦过滤框" : "Focus filter", defaultKey: defaultKey("shell.palette"), run: actions.focusFilter },
+    { id: "shell.settings", label: "Settings", defaultKey: defaultKey("shell.settings"), run: actions.settings },
     { id: "shell.scheme", label: "Toggle light and dark", run: actions.toggleScheme },
     { id: "shell.reconnect", label: "Reconnect to Aleph", run: actions.reconnect },
   ];
@@ -87,7 +104,7 @@ export function shellCommands(
     commands.push({
       id: `shell.slot.${index + 1}`,
       label: `Open menu entry ${index + 1}`,
-      defaultKey: web ? undefined : `mod+${index + 1}`,
+      defaultKey: web ? undefined : defaultKey(`shell.slot.${index + 1}`),
       run: () => actions.openSlot(index),
     });
   }
@@ -110,7 +127,11 @@ export type KeyedCommand = Pick<CommandSpec, "id" | "label" | "defaultKey">;
 
 export function resolveKeys(commands: KeyedCommand[], stored: string): ResolvedKey[] {
   const listed = commands.map((command) => ({ id: command.id, defaultKey: command.defaultKey ?? null }));
-  return PanelModel.resolveBindings(listed, stored, APPLE) as ResolvedKey[];
+  const keys = PanelModel.resolveBindings(listed, stored, APPLE) as ResolvedKey[];
+  return keys.map(entry => {
+    const conflict = fixedOwner(entry.key);
+    return conflict ? { ...entry, problem: { conflict } } : entry;
+  });
 }
 
 /**
@@ -119,6 +140,7 @@ export function resolveKeys(commands: KeyedCommand[], stored: string): ResolvedK
  * `failures` maps such a command to the platform's message.
  */
 export function bindCommands(commands: CommandSpec[], resolved: ResolvedKey[]): { unbind(): void; failures: Map<string, string> } {
+  let active = true;
   const byId = new Map(commands.map((command) => [command.id, command]));
   const unbinders: (() => void)[] = [];
   const failures = new Map<string, string>();
@@ -126,13 +148,14 @@ export function bindCommands(commands: CommandSpec[], resolved: ResolvedKey[]): 
     const command = byId.get(entry.id);
     if (!command || !entry.key || entry.problem) continue;
     try {
-      unbinders.push(keymap.bind(entry.key, () => command.run()));
+      unbinders.push(keymap.bind(entry.key, () => { if (active) command.run(); }));
     } catch (error) {
       failures.set(entry.id, (error as Error).message);
     }
   }
   return {
     unbind() {
+      active = false;
       for (const unbind of unbinders) unbind();
     },
     failures,

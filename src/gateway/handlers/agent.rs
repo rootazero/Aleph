@@ -68,7 +68,8 @@ pub struct AgentRunParams {
     ///
     /// Supports: "off", "minimal", "low", "medium", "high", "xhigh"
     /// Also supports aliases: "think", "ultrathink", "max", etc.
-    /// Default is "minimal" if not specified.
+    /// Legacy `max` means `high`. An omitted value inherits the session
+    /// and, for verified interactive roots, the account default or medium.
     #[serde(default)]
     pub thinking: Option<String>,
     /// File attachments sent with the message
@@ -167,6 +168,13 @@ impl<'de> Deserialize<'de> for AgentRunParams {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error as _;
         let fields = serde_json::Map::<String, serde_json::Value>::deserialize(deserializer)?;
+        for field in ["think_level_version", "thinking_version"] {
+            if fields.contains_key(field) {
+                return Err(D::Error::custom(format!(
+                    "`{field}` is not supported on legacy run requests"
+                )));
+            }
+        }
         for (name, replacement) in REFUSED_REMOVED_FIELDS {
             if fields.contains_key(*name) {
                 return Err(D::Error::custom(format!(
@@ -983,7 +991,9 @@ impl AgentRunManager {
         let active_runs = self.active_runs.clone();
         let run_id_for_spawn = run_id.clone();
 
-        tokio::spawn(async move {
+        use crate::gateway::execution_engine::ThinkingOrigin;
+        let origin = ThinkingOrigin::capture(&request);
+        tokio::spawn(ThinkingOrigin::scope(origin, async move {
             let result = match &chat_cancellation {
                 Some(control) => {
                     execution_adapter
@@ -994,7 +1004,7 @@ impl AgentRunManager {
             };
 
             settle_run(&mut *active_runs.write().await, &run_id_for_spawn, &result);
-        });
+        }));
 
         Ok(AgentRunResult {
             run_id,
@@ -1870,7 +1880,7 @@ pub async fn build_run_request_with_services(
     // AgentRunParams, and then dropped on the floor here; every client that set
     // `thinking` was being lied to.
     if let Some(raw) = params.thinking.as_deref() {
-        let level = crate::agents::thinking::normalize_think_level(raw)
+        let level = crate::agents::thinking::stored_level(raw, None)
             .ok_or_else(|| format!("unknown thinking level: {raw}"))?;
         metadata.insert(
             crate::agents::thinking::THINK_LEVEL_SESSION_KEY.to_string(),
@@ -2231,6 +2241,15 @@ mod tests {
         assert_eq!(parsed.thinking, shared.thinking);
         assert_eq!(parsed.mode, shared.mode);
         assert_eq!(parsed.exec_tier, shared.exec_tier);
+    }
+
+    #[test]
+    fn thinking_resource_contract_legacy_run_rejects_version_markers() {
+        for field in ["think_level_version", "thinking_version"] {
+            let mut raw = json!({"input":"hello", "thinking":"max"});
+            raw[field] = json!(3);
+            assert!(serde_json::from_value::<AgentRunParams>(raw).is_err());
+        }
     }
 
     /// A client still sending the removed `plan_phase` field believes its turn
@@ -3021,9 +3040,33 @@ mod tests {
         );
     }
 
-    /// An unknown tier id is refused, not ignored. Dropping it would run the
-    /// turn at the GLOBAL tier — potentially weaker than the one the user
-    /// believes is armed, and silently so.
+    #[tokio::test]
+    async fn thinking_turn_origin_legacy_max_is_high() {
+        let key = AgentRouter::new().route(None, None, None, None).await;
+        for raw in [" MAX ", "invalid"] {
+            let result = build_run_request(
+                "legacy".into(),
+                &key,
+                AgentRunParams {
+                    thinking: Some(raw.into()),
+                    ..base_params()
+                },
+                None,
+                None,
+                &crate::gateway::agent_instance::AgentInstanceConfig::default(),
+            )
+            .await;
+            if raw == "invalid" {
+                assert!(result.is_err());
+            } else {
+                let request = result.unwrap();
+                assert_eq!(request.metadata["think_level"], "high");
+                assert!(!request.metadata.contains_key("think_level_version"));
+            }
+        }
+    }
+
+    /// Reject unknown tiers so the global tier cannot silently take over.
     #[tokio::test]
     async fn build_run_request_rejects_an_unknown_exec_tier() {
         let session_key = AgentRouter::new().route(None, None, None, None).await;

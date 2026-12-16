@@ -141,7 +141,7 @@ fn wide(s: &str) -> Vec<u16> {
 /// `CREATE_UNICODE_ENVIRONMENT` block, sorted case-insensitively as Windows
 /// expects. An empty map yields an empty (double-NUL) block: nothing from the
 /// parent environment leaks into the service.
-fn environment_block(env: &HashMap<String, String>) -> Result<Vec<u16>, String> {
+pub(crate) fn environment_block(env: &HashMap<String, String>) -> Result<Vec<u16>, String> {
     let mut pairs: Vec<(&String, &String)> = env.iter().collect();
     pairs.sort_by_key(|(k, _)| k.to_uppercase());
     let mut block = Vec::new();

@@ -17,6 +17,8 @@ on:
       - 'crates/aleph-sandbox-provider*/**'
       - 'crates/aleph-feishu-provider-ipc/**'
       - 'qa/sandbox/**'
+      - 'qa/nsh_desktop_ipc_*.py'
+      - 'qa/nsh_panel_gateway.py'
       - 'crates/aleph-browser-provider*/**'
       - 'qa/browser_live/*provider_authorization.py'
       - 'qa/browser_live/evaluate_probe.py'
@@ -66,6 +68,8 @@ on:
       - 'crates/aleph-sandbox-provider*/**'
       - 'crates/aleph-feishu-provider-ipc/**'
       - 'qa/sandbox/**'
+      - 'qa/nsh_desktop_ipc_*.py'
+      - 'qa/nsh_panel_gateway.py'
       - 'crates/aleph-browser-provider*/**'
       - 'qa/browser_live/*provider_authorization.py'
       - 'qa/browser_live/evaluate_probe.py'
@@ -221,6 +225,12 @@ jobs:
         if: runner.os == 'Windows'
         run: choco install protoc ffmpeg -y
 
+      - name: Check Shell policy measurement and transport evidence
+        shell: bash
+        run: |
+          python -m pip install --target "$RUNNER_TEMP/shell-qa-deps" 'websockets>=15,<17'
+          PYTHONPATH="$RUNNER_TEMP/shell-qa-deps" python -m unittest discover -s qa/sandbox -p 'test*shell_interaction.py' -v
+
       - name: Check viewer authorization evidence rules
         if: runner.os == 'Linux'
         shell: bash
@@ -263,6 +273,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            export RUST_MIN_STACK=33554432
+            cargo test --locked -p aleph-client --lib local_ipc
+          fi
           bash scripts/ci_run_with_resource_log.sh cargo test --locked -p alephcore --lib | tee "$RUNNER_TEMP/core.log"
           python scripts/check_core_regressions.py core "$RUNNER_TEMP/core.log"
           grep -Fq 'test browser::live::tests::releasing_the_last_viewer_keeps_the_target_mutable ... ok' "$RUNNER_TEMP/core.log"
@@ -312,6 +326,62 @@ jobs:
           cargo check --locked -p alephcore --bin aleph-server --features local-shell-auth
           cargo test --locked -p aleph-desktop --lib --features local-shell-auth -- shell_auth platform::enrollment_tests | tee "$RUNNER_TEMP/mac-desktop.log"
           python3 qa/sandbox/replay_shell_gates.py --mac-core "$RUNNER_TEMP/core.log" --mac-desktop "$RUNNER_TEMP/mac-desktop.log"
+
+      - name: Require deterministic Shell policy regressions on every platform
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in \
+            config::types::policies::tests::shell_policy_generation_tracks_replacement_and_restoration \
+            gateway::execution_engine::shell_authority::tests::shell_policy_pending_approval_rechecks_only_its_ingress \
+            gateway::execution_engine::shell_authority::tests::shell_policy_contention_only_rechecks_uncommitted_authority \
+            gateway::session_store::file_backend::meta::tests::shell_policy_panel_session_survives_transcript_writes_but_not_revocation \
+            extension::inline_shell::tests::ask_withholds_inline_commands_even_for_operators \
+            gateway::execution_engine::shell_dialogue::tests::shell_policy_terminal_failed_admission_releases_reservation \
+            projects::roster::shell_policy_project_membership_is_pinned_only_during_submission \
+            tools::scoped::dispatch::tests::shell_policy_guard_follows_validated_shell_languages \
+            tools::scoped::tests::the_offered_decision_set_narrows_by_rule_and_by_tier \
+            tools::scoped::tests::explicit_override_wins_over_the_tier_rule \
+            config::types::policies::tests::shell_policy_same_label_different_origin \
+            config::types::policies::exec_tier::tests::shell_policy_approval_counts \
+            config::types::policies::exec_tier::tests::shell_policy_denial_before_prompt \
+            config::types::policies::exec_tier::tests::shell_policy_ask_overrides_bash_allow_only \
+            gateway::execution_engine::tests::guest_slash_command_for_a_dangerous_tool_never_reaches_the_registry \
+            builtin_tools::process_registry::tests::shell_policy_split_tail \
+            builtin_tools::process_registry::tests::shell_policy_slow_reader \
+            builtin_tools::process_registry::tests::shell_policy_read_waits_for_output_or_exit_without_consuming_it \
+            sandbox::provider::transport::dialogue::tests::shell_policy_terminal_interrupt_requires_both_streams_and_complete_drain \
+            builtin_tools::process_registry::tests::shell_policy_cancel_during_drain
+          do
+            grep -Fxq "test $name ... ok" "$RUNNER_TEMP/core.log" || { echo "Missing Shell pass $name" >&2; exit 1; }
+          done
+
+      - name: Require Windows sandbox working directory and Desktop IPC
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -Fx 'test utils::shell::tests::shell_policy_windows_uses_process_cwd_when_provider_location_drifted ... ok' "$RUNNER_TEMP/core.log"
+          grep -Fx 'test gateway::server::connection::local_ipc::tests::desktop_ipc_uses_gateway_and_releases_its_connection ... ok' "$RUNNER_TEMP/core.log"
+
+      - name: Verify Windows AppContainer input, EOF and process tree cancellation
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p aleph-sandbox-provider --test windows_input | tee "$RUNNER_TEMP/windows-input.log"
+          grep -Fx 'test app_container_filter_receives_lines_and_eof ... ok' "$RUNNER_TEMP/windows-input.log"
+          grep -Fx 'test redirected_powershell_temp_root_is_visible_and_private ... ok' "$RUNNER_TEMP/windows-input.log"
+          cargo test --locked -p aleph-sandbox-provider --test process windows_native_cancel | tee "$RUNNER_TEMP/windows-cancel.log"
+          grep -Fx 'test windows_native_cancel_reaps_a_live_child_with_output_credit_withheld ... ok' "$RUNNER_TEMP/windows-cancel.log"
+
+      - name: Verify Windows Shell enrollment with a live child process
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p aleph-desktop --lib shell_policy_windows_live_peer | tee "$RUNNER_TEMP/windows-peer.log"
+          grep -Fx 'test shell_auth::identity::windows::peer_tests::shell_policy_windows_live_peer ... ok' "$RUNNER_TEMP/windows-peer.log"
 
       - name: Verify Shell consent and fixed-input provider contracts
         if: runner.os == 'Linux'
@@ -403,12 +473,17 @@ jobs:
             shell_auth::identity::release::tests::shell_auth_installed_release_refuses_the_uninstalled_test_process \
             shell_auth::install::tests::retired_install_never_accepts_a_core_release \
             shell_auth::install::tests::installation_preserves_the_earlier_core_release_deadline \
+            shell_auth::native::tests::shell_policy_native_denial \
+            shell_auth::native::tests::shell_policy_native_readback \
+            shell_auth::native::tests::shell_policy_native_late_result \
             shell_auth::install::tests::install_rejects_drift_before_consent_or_after_release \
             shell_auth::github::tests::github_readback_cannot_extend_the_saved_grant \
             shell_auth::proof_tests::github_login_opens_only_the_official_url_and_requires_guarded_storage_and_fresh_readback \
             shell_auth::proof_tests::unlock_requires_current_session_and_fresh_protected_key_use
           cargo test --locked -p aleph-sandbox-provider-ipc -p aleph-sandbox-provider -p aleph-feishu-provider-ipc | tee "$RUNNER_TEMP/shell-ipc.log"
           require_shell_tests "$RUNNER_TEMP/shell-ipc.log" \
+            session::terminal::tests::shell_policy_terminal_private_fields_reach_one_child \
+            session::terminal::tests::shell_policy_terminal_accumulates_only_the_current_field \
             duplex::tests::queued_shell_send_rechecks_admission_after_the_writer_unblocks \
             duplex::tests::cancelled_shell_snapshot_releases_an_unwritten_frame_without_closing_ipc \
             duplex::tests::cancelled_shell_send_during_flush_closes_ipc_without_resuming_flush \

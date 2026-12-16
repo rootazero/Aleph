@@ -156,6 +156,7 @@ pub(crate) async fn computer_use_landed(
 use crate::sandbox::{config::SandboxConfig, provider::SandboxProvider};
 
 pub(crate) const SANDBOX_TARGET: &str = "sandbox";
+pub(crate) const PANEL_INGRESS_TARGET: &str = "policies.panel_ingress";
 pub(crate) const TERMINAL_TARGET: &str = "policies.terminal";
 pub(crate) const BROWSER_POLICY_TARGET: &str = "policies.browser";
 pub(crate) const BROWSER_SETTINGS_TARGET: &str = "general.browser";
@@ -424,6 +425,8 @@ pub(crate) fn apply_live_sections_without_terminal(
             // this function's return value (see `reload_impact::classify`'s
             // doc on the bare "policies" path).
             "policies.spend" => crate::spend::update_policy(cfg.policies.spend.clone()),
+            // The execution engine reads the committed ingress policy on each turn.
+            PANEL_INGRESS_TARGET => true,
             VOICE_ENABLE_TARGET
             | COMPUTER_USE_TARGET
             | TERMINAL_TARGET
@@ -514,6 +517,7 @@ mod tests {
             "thought_translation",
             "policies.spend",
             "policies.terminal",
+            PANEL_INGRESS_TARGET,
             COMPUTER_USE_TARGET,
             "search",
             BROWSER_POLICY_TARGET,

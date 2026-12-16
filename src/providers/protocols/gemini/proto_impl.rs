@@ -1,9 +1,11 @@
 //! `impl GeminiProtocol` — construction and internal helpers.
 
-use crate::agents::thinking::{dispatch_think_level, ThinkLevel};
+#[cfg(test)]
+use crate::agents::thinking::ThinkLevel;
 use crate::config::ProviderConfig;
 use crate::providers::gemini::{Content, Part, ThinkingConfig};
 use crate::providers::message::{dispatch_unified_message, UnifiedMessage};
+use crate::providers::model_catalog::ThinkingWire;
 use crate::sync_primitives::Arc;
 
 use super::GeminiProtocol;
@@ -222,63 +224,26 @@ impl GeminiProtocol {
         })
     }
 
-    /// Map `ThinkLevel` to Gemini `ThinkingConfig`.
-    ///
-    /// - Gemini 2.5 models → `thinkingBudget` (integer)
-    /// - All others (Gemini 3+) → `thinkingLevel` (enum)
-    ///
-    /// # `Off` must be sent, not omitted
-    ///
-    /// This used to `return None` for `Off`, emitting no `thinkingConfig` at all.
-    /// But Gemini 2.5 Flash **thinks by default** — omitting the config does not
-    /// disable thinking, it accepts the model's default budget, which then bills
-    /// as output tokens. "Thinking off" therefore bought thinking and charged for
-    /// it. The documented disable is an explicit `thinkingBudget: 0`.
-    ///
-    /// The Gemini 3+ `thinkingLevel` enum has no "off" member, so `Off` floors to
-    /// its cheapest level instead — the same semantics `clamp_effort` applies on
-    /// the OpenAI side (disable where the family can, else the least reasoning it
-    /// offers). No API constant is invented here.
-    ///
-    /// `Off` is distinct from `think_level: None`, which never reaches this
-    /// function and leaves the provider on its own default.
+    #[cfg(test)]
     pub(super) fn map_think_level(level: &ThinkLevel, model: &str) -> Option<ThinkingConfig> {
-        // Gemini 2.5 models use thinkingBudget; all others use thinkingLevel
-        let use_budget = model.contains("gemini-2.5");
-        if use_budget {
-            let budget = dispatch_think_level(
-                level,
-                &mut (),
-                |_| 0,
-                |_| 500,
-                |_| 1000,
-                |_| 2000,
-                |_| 4000,
-                |_| 8000,
-            );
-            Some(ThinkingConfig {
-                thinking_budget: Some(budget),
-                thinking_level: None,
-                // Asking for thoughts we just disabled is incoherent, and on a
-                // zero budget there are none to include.
-                include_thoughts: Some(*level != ThinkLevel::Off),
-            })
-        } else {
-            let level_str = dispatch_think_level(
-                level,
-                &mut (),
-                |_| "MINIMAL",
-                |_| "MINIMAL",
-                |_| "LOW",
-                |_| "MEDIUM",
-                |_| "HIGH",
-                |_| "HIGH",
-            );
-            Some(ThinkingConfig {
-                thinking_budget: None,
-                thinking_level: Some(level_str.into()),
-                include_thoughts: Some(*level != ThinkLevel::Off),
-            })
-        }
+        let profile = crate::providers::model_catalog::ThinkingProfile::for_protocol(
+            "gemini",
+            model,
+            &ProviderConfig::test_config(model),
+        );
+        Self::thinking_config(profile.resolve(*level, u32::MAX).ok()?.wire)
+    }
+
+    pub(super) fn thinking_config(wire: ThinkingWire) -> Option<ThinkingConfig> {
+        let (thinking_budget, thinking_level) = match wire {
+            ThinkingWire::GeminiBudget(value) => (Some(i32::try_from(value).ok()?), None),
+            ThinkingWire::GeminiLevel(value) => (None, Some(value.to_string())),
+            _ => return None,
+        };
+        Some(ThinkingConfig {
+            thinking_budget,
+            thinking_level,
+            include_thoughts: Some(thinking_budget != Some(0)),
+        })
     }
 }

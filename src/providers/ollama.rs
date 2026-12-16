@@ -548,6 +548,18 @@ impl AiProvider for OllamaProvider {
         Some(Cow::Borrowed(&self.name))
     }
 
+    fn thinking_target(
+        &self,
+        model: Option<&str>,
+    ) -> Option<crate::providers::model_catalog::ThinkingTarget> {
+        Some(crate::providers::model_catalog::ThinkingTarget::new(
+            &self.name,
+            "ollama",
+            model.unwrap_or(&self.model),
+            &self.config,
+        ))
+    }
+
     fn serving_model_hint(&self) -> Option<Cow<'_, str>> {
         Some(Cow::Borrowed(&self.model))
     }

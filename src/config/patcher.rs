@@ -19,6 +19,7 @@ use crate::config::live_apply::{
 };
 use crate::config::reload_impact::{dotted_prefix_matches, live_target_for};
 use crate::config::schema::generate_config_schema;
+use crate::config::types::policies::PanelIngressPolicies;
 use crate::config::{Config, TerminalConfig};
 use crate::error::{AlephError, Result};
 use crate::gateway::browser_provider::{BrowserProviderApply, BrowserProviderDesired};
@@ -155,6 +156,19 @@ impl<'a> PatchDestination<'a> {
         };
         if let Some(id) = mode {
             crate::config::ModeChoice::parse_available(id).map_err(AlephError::invalid_config)?;
+        }
+        // Deep merge consumes nulls. Reject misspelled keys before they can
+        // disappear alongside a valid change to the other ingress.
+        match self {
+            Self::Dotted("policies.panel_ingress") => {
+                parse_panel_ingress(patch)?;
+            }
+            Self::Dotted("policies") => {
+                if let Some(ingress) = patch.get("panel_ingress").filter(|v| !v.is_null()) {
+                    parse_panel_ingress(ingress)?;
+                }
+            }
+            _ => {}
         }
         match self {
             Self::Dotted(path) => set_nested_value(root, path, patch),
@@ -305,6 +319,47 @@ pub struct ConfigPatcher {
     llm_registry: std::sync::OnceLock<std::sync::Weak<crate::thinker::MultiProviderRegistry>>,
     settings_channels: std::sync::OnceLock<std::sync::Weak<crate::gateway::ChannelRegistry>>,
     settings_catalog: std::sync::OnceLock<std::sync::Weak<crate::tool_metadata::ToolCatalog>>,
+}
+
+/// ToolPermissionsConfig also serves legacy callers that tolerate extra fields.
+/// Reject typos here before serde can discard them from an ingress policy.
+pub(crate) fn parse_panel_ingress(value: &serde_json::Value) -> Result<PanelIngressPolicies> {
+    let entries = value
+        .as_object()
+        .ok_or_else(|| AlephError::invalid_config("panel_ingress must be an object"))?;
+    for (origin, entry) in entries {
+        if entry.is_null() {
+            continue;
+        }
+        let policy = entry.as_object().ok_or_else(|| {
+            AlephError::invalid_config(format!("panel_ingress.{origin} must be an object or null"))
+        })?;
+        for key in policy.keys() {
+            if !matches!(key.as_str(), "default" | "overrides") {
+                return Err(AlephError::invalid_config(format!(
+                    "Unknown panel_ingress.{origin}.{key}"
+                )));
+            }
+        }
+    }
+    let policies: PanelIngressPolicies = serde_json::from_value(value.clone())
+        .map_err(|error| AlephError::invalid_config(format!("Invalid panel_ingress: {error}")))?;
+    for policy in [&policies.desktop_ipc, &policies.gateway_panel]
+        .into_iter()
+        .flatten()
+    {
+        for key in policy.overrides.keys() {
+            if key.trim().is_empty()
+                || (aleph_skills_parser::frontmatter::is_glob_pattern(key)
+                    && crate::approval::try_matches_glob("", key).is_err())
+            {
+                return Err(AlephError::invalid_config(format!(
+                    "Invalid ingress tool pattern '{key}'"
+                )));
+            }
+        }
+    }
+    Ok(policies)
 }
 
 impl ConfigPatcher {
@@ -1190,6 +1245,9 @@ impl ConfigPatcher {
     /// explicit normalization and never rewrites `general.default_provider`.
     fn validate_candidate(&self, candidate: serde_json::Value) -> Result<Config> {
         self.validate_schema(&candidate)?;
+        if let Some(ingress) = candidate.pointer("/policies/panel_ingress") {
+            parse_panel_ingress(ingress)?;
+        }
         let mut config: Config = serde_json::from_value(candidate).map_err(|e| {
             AlephError::invalid_config(format!("Patched config failed deserialization: {e}"))
         })?;
@@ -2851,6 +2909,61 @@ mod tests {
             "undoing a live change must reach the runtime like making it did: {:?}",
             rolled.live_applied
         );
+    }
+
+    #[tokio::test]
+    async fn shell_policy_ingress_patch_roundtrip() {
+        let tmp = TempDir::new().unwrap();
+        let (patcher, path, _) = setup_patcher(&tmp);
+        patcher.record_mtime();
+        let target = "policies.panel_ingress";
+        let apply = |patch| {
+            patcher.apply(PatchRequest {
+                path: target.into(),
+                patch,
+                health_check: false,
+                dry_run: false,
+            })
+        };
+        let result = apply(json!({
+            "desktop_ipc": {"default":"ask"},
+            "gateway_panel": {"overrides":{"bash":"deny"}},
+        }))
+        .await
+        .unwrap();
+        assert_eq!(result.live_applied, vec![target]);
+        let before = Config::load_from_file(&path)
+            .unwrap()
+            .policies
+            .panel_ingress;
+        apply(json!({"desktop_ipc":{"default":"deny"}}))
+            .await
+            .unwrap();
+        let after = Config::load_from_file(&path)
+            .unwrap()
+            .policies
+            .panel_ingress;
+        assert_ne!(before.desktop_ipc, after.desktop_ipc);
+        assert_eq!(before.gateway_panel, after.gateway_panel);
+        assert_eq!(patcher.config.read().await.policies.panel_ingress, after);
+        let saved = std::fs::read(&path).unwrap();
+        for invalid in [
+            json!({"desktop_ipc":null, "other":{}}),
+            json!({"desktop_ipc":null, "other":null}),
+            json!({"gateway_panel":{"defalt":"allow"}}),
+            json!({"desktop_ipc":{"default":"unknown"}}),
+        ] {
+            assert!(apply(invalid).await.is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), saved);
+            assert_eq!(patcher.config.read().await.policies.panel_ingress, after);
+        }
+        apply(json!({"desktop_ipc":null})).await.unwrap();
+        let cleared = Config::load_from_file(&path)
+            .unwrap()
+            .policies
+            .panel_ingress;
+        assert!(cleared.desktop_ipc.is_none());
+        assert_eq!(before.gateway_panel, cleared.gateway_panel);
     }
 
     #[tokio::test]

@@ -98,10 +98,10 @@ pub fn snapshot_from_metadata(meta: &SessionMetadata) -> SessionSnapshot {
 
 /// A list row needs only stored fields. Never walk project directories for a page of rows.
 pub(crate) fn list_snapshot(meta: &SessionMetadata) -> SessionSnapshot {
-    use crate::agents::thinking::THINK_LEVEL_SESSION_KEY;
     use crate::config::types::policies::{
         ModeChoice, SessionMode, EXEC_TIER_SESSION_KEY, MODE_SESSION_KEY,
     };
+    use crate::gateway::session_store::thinking::session_level;
     use crate::memory::session_memory_mode::MEMORY_MODE_SESSION_KEY;
     use crate::providers::session_model_handle::{
         MODEL_PIN_PROVIDER_SESSION_KEY, MODEL_PIN_SESSION_KEY,
@@ -128,7 +128,7 @@ pub(crate) fn list_snapshot(meta: &SessionMetadata) -> SessionSnapshot {
         default_mode: None,
         fixed_mode: team.then(|| SessionMode::Chat.id().to_owned()),
         exec_tier: custom_str(meta, EXEC_TIER_SESSION_KEY),
-        think_level: custom_str(meta, THINK_LEVEL_SESSION_KEY),
+        think_level: session_level(meta).map(|level| level.id().to_owned()),
         memory_mode: custom_str(meta, MEMORY_MODE_SESSION_KEY),
         model_pin: custom_str(meta, MODEL_PIN_SESSION_KEY),
         model_pin_provider: custom_str(meta, MODEL_PIN_PROVIDER_SESSION_KEY),

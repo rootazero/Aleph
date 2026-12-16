@@ -251,6 +251,167 @@ async fn legacy_handoff_cannot_rebind_a_live_cookie() {
     assert!(!revoked.headers().contains_key(header::SET_COOKIE));
 }
 
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn browser_viewer_requires_paired_device_for_the_same_published_resource() {
+    use crate::browser::live::issuer::tests::{fixture as resource_fixture, ORIGIN};
+    use crate::gateway::protocol::{JsonRpcRequest, PERMISSION_DENIED};
+    use crate::gateway::security::store::OWNER_USER_ID;
+    use crate::gateway::server::browser_viewer_issuer_tests::{consume, NeverPrepared};
+    use crate::gateway::server::connection::{dispatch, v1_request_mounted};
+    use aleph_protocol::browser_live::{
+        IssueViewerGrantResponse, IssuerIdentity, ListResourcesResponse,
+    };
+    use serde_json::{json, Value};
+    let (mut gateway, store, manager) = fixture(true);
+    let f = resource_fixture(std::time::Duration::from_secs(600));
+    let mut draft = f.draft.clone();
+    draft.binding.principal = IssuerIdentity::User {
+        user_id: OWNER_USER_ID.into(),
+    };
+    let published = f.resources.publish(draft).unwrap();
+    gateway.config.allowed_origins = vec![ORIGIN.into()];
+    gateway.set_browser_viewer_backend(Arc::new(NeverPrepared), f.state.clone());
+    gateway.register_browser_viewer_handlers();
+    let app = gateway.build_router();
+    let state = gateway.build_shared_state();
+    let paired = |user: &str| {
+        let ticket = manager.create_bootstrap_ticket(None, Some(user)).unwrap();
+        let device = manager
+            .exchange_bootstrap_ticket(&ticket, None, None, None)
+            .unwrap();
+        let token = manager
+            .validate_device_token(&device.device_token)
+            .unwrap()
+            .unwrap();
+        super::WebAuthority::Device(super::WebBinding {
+            store: store.clone(),
+            origin: ORIGIN.into(),
+            token_id: token.token_id,
+            device_id: token.device_id,
+            user: user.into(),
+            expires: tokio::time::Instant::now()
+                + crate::gateway::security::authorization::BROWSER_SESSION_TTL,
+        })
+    };
+    let mut peers = Vec::new();
+    for (id, authority) in [
+        ("paired", Some(paired(OWNER_USER_ID))),
+        ("other", Some(paired("member-fixture"))),
+        ("ipc", None),
+        (
+            "loopback",
+            Some(super::WebAuthority::Loopback(store.clone())),
+        ),
+    ] {
+        let mut row = super::ConnectionState::new("127.0.0.1".parse().unwrap(), false);
+        row.first_message = false;
+        row.caller_role = "operator".into();
+        row.caller_user = Some(OWNER_USER_ID.into());
+        let peer = if let Some(auth) = authority {
+            let expected = auth.snapshot(auth.current_role().unwrap());
+            row.caller_role = expected.role.clone().unwrap();
+            row.caller_user = expected.user.clone();
+            row.verified_user = expected.verified_user.clone();
+            row.device_id = expected.device_id.clone();
+            super::DispatchPeer::web(
+                gateway.connections.clone(),
+                id.into(),
+                expected,
+                auth,
+                CancellationToken::new(),
+                false,
+            )
+        } else {
+            super::DispatchPeer::desktop(
+                gateway.connections.clone(),
+                id.into(),
+                store.clone(),
+                CancellationToken::new(),
+                false,
+            )
+        };
+        gateway.connections.write().await.insert(id.into(), row);
+        peers.push(peer);
+    }
+    let call = |index: usize, method: &'static str, params: Value| {
+        let peer = &peers[index];
+        let chain = &state.middleware_chain;
+        async move {
+            let req = JsonRpcRequest::with_id(method, Some(params), json!(1));
+            assert!(v1_request_mounted(&req));
+            let start = peer.snapshot().await.unwrap();
+            let wire = dispatch::dispatch_for_peer(
+                &serde_json::to_string(&req).unwrap(),
+                chain,
+                peer,
+                &req,
+                &start,
+                None,
+            )
+            .await;
+            serde_json::from_str::<Value>(&wire).unwrap()
+        }
+    };
+    let list = "browser.viewer.resource.list";
+    let issue = "browser.viewer.grant.issue";
+    let revoke = "browser.viewer.grant.revoke";
+    let params = json!({"resource_id":published.resource_id,"permissions":["frames"]});
+    for permissions in [json!([]), json!(["input"]), json!(["frames", "input"])] {
+        let request = JsonRpcRequest::with_id(
+            issue,
+            Some(json!({"resource_id":published.resource_id, "permissions":permissions})),
+            json!(1),
+        );
+        assert!(!v1_request_mounted(&request));
+    }
+    let listed = call(0, list, json!({})).await;
+    let result: ListResourcesResponse =
+        serde_json::from_value(listed["result"].clone()).expect("paired list");
+    assert_eq!(result.resources, vec![published]);
+    let issued: IssueViewerGrantResponse =
+        serde_json::from_value(call(0, issue, params.clone()).await["result"].clone()).unwrap();
+    let grant = json!({"grant_id":issued.grant_id});
+    assert_eq!(
+        call(1, list, json!({})).await["result"]["resources"],
+        json!([])
+    );
+    for index in 1..4 {
+        for (method, args) in [
+            (list, json!({})),
+            (issue, params.clone()),
+            (revoke, grant.clone()),
+        ] {
+            if index == 1 && method == list {
+                continue;
+            }
+            let reply = call(index, method, args).await;
+            assert_eq!(
+                reply["error"]["code"], PERMISSION_DENIED,
+                "peer {index} on {method}"
+            );
+            assert_eq!(reply["error"]["message"], "denied");
+        }
+    }
+    for status in [StatusCode::OK, StatusCode::FORBIDDEN] {
+        assert_eq!(
+            app.clone()
+                .oneshot(consume(&issued, ORIGIN))
+                .await
+                .unwrap()
+                .status(),
+            status
+        );
+    }
+    let next: IssueViewerGrantResponse =
+        serde_json::from_value(call(0, issue, params).await["result"].clone()).unwrap();
+    assert!(call(0, revoke, json!({"grant_id":next.grant_id})).await["error"].is_null());
+    assert_eq!(
+        app.oneshot(consume(&next, ORIGIN)).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+}
+
 #[tokio::test]
 async fn web_binding_tracks_exact_token_device_user_and_deadline() {
     let (gateway, store, manager) = fixture(true);
