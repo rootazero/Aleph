@@ -2383,7 +2383,7 @@ fn validate_view_sources(
     conn: &Connection,
     key: &str,
     access: &FoldAccess,
-    committed: &CommittedFolds,
+    committed: &mut CommittedFolds,
     write: Option<&FoldWrite>,
     replay: bool,
 ) -> Result<(), SessionError> {
@@ -2409,7 +2409,102 @@ fn validate_view_sources(
         &mut live,
     )?;
     let pinned = write.map(|w| w.proposal.pinned.clone()).unwrap_or_default();
-    HydratedSnapshot::validate_committed(raw, &live, &committed.folds, pinned)
+    HydratedSnapshot::validate_committed(raw, &live, &committed.folds, pinned)?;
+    if access.for_model && !committed.receipts.is_empty() {
+        collect_model_receipts(conn, key, access, &live, committed)?;
+    }
+    Ok(())
+}
+
+// Walk the already loaded live rows once. Only an authorized fold request
+// merits the indexed journal lookup and the private receipt join.
+fn collect_model_receipts(
+    conn: &Connection,
+    key: &str,
+    access: &FoldAccess,
+    live: &[SessionEventRecord],
+    committed: &mut CommittedFolds,
+) -> Result<(), SessionError> {
+    let visible = committed
+        .receipts
+        .iter()
+        .map(|receipt| (receipt.request_id.as_str(), receipt))
+        .collect::<HashMap<_, _>>();
+    for request in live {
+        let SessionEvent::ToolCallRequested {
+            turn_id,
+            call_id,
+            name,
+            ..
+        } = &request.event
+        else {
+            continue;
+        };
+        if name != "session_compact" {
+            continue;
+        }
+        let dispatch = ReplayDispatch {
+            request_seq: request.seq,
+            key: ToolExecutionKey {
+                turn_id: *turn_id,
+                call_id: call_id.clone(),
+            },
+        };
+        let id = tool_request_id(
+            access.caller.session_id(),
+            access.policy.session_epoch,
+            &dispatch,
+        );
+        let Some(receipt) = visible.get(id.as_str()) else {
+            continue;
+        };
+        let (rows, retired) = read_execution_rows(conn, key, &dispatch.key)?;
+        let evidence = ToolExecutionEvidence::from_rows(&rows);
+        if evidence.request() != Some(request.seq)
+            || evidence.recovery_state(retired)
+                != ToolExecutionState::Settled(tool_execution::ToolExecutionSettlement::Succeeded)
+        {
+            continue;
+        }
+        let Some(attempt) = compact_attempt(&rows, request.seq) else {
+            continue;
+        };
+        // A successful settlement alone does not prove which side of the
+        // marker it landed on, or that only one result was delivered.
+        let mut transitions = rows.iter().filter(|row| {
+            matches!(
+                row.event,
+                SessionEvent::ToolExecutionAdmitted { .. }
+                    | SessionEvent::ToolExecutionSettled { .. }
+                    | SessionEvent::ToolResult { .. }
+                    | SessionEvent::ToolError { .. }
+                    | SessionEvent::ToolCallDenied { .. }
+            )
+        });
+        let (Some(admission), Some(settlement), Some(delivery), None) = (
+            transitions.next(),
+            transitions.next(),
+            transitions.next(),
+            transitions.next(),
+        ) else {
+            continue;
+        };
+        if !matches!(admission.event, SessionEvent::ToolExecutionAdmitted { .. })
+            || !matches!(settlement.event, SessionEvent::ToolExecutionSettled { .. })
+            || !matches!(delivery.event, SessionEvent::ToolResult { .. })
+            || !(admission.seq < receipt.version && receipt.version < settlement.seq)
+        {
+            continue;
+        }
+        if let Some(metrics) = committed_tool_fold(conn, key, &access.id, &dispatch, attempt)? {
+            if metrics.saved == receipt.saved {
+                committed
+                    .model_receipts
+                    .insert(delivery.seq, (dispatch.key, metrics));
+            }
+        }
+    }
+    Ok(())
 }
 
 // Only a tracked, admitted session_compact call may own a fold. A tool
@@ -2555,7 +2650,7 @@ fn write_view_folds(
         committed.folds.extend_from_slice(&p.folds);
         receipt
     };
-    validate_view_sources(&tx, key, access, &committed, Some(write), replayed)?;
+    validate_view_sources(&tx, key, access, &mut committed, Some(write), replayed)?;
     if !replayed {
         let (owner, version) = producer(&p.folds)?;
         validate_tool_fold(&tx, key, write, &receipt)?;
@@ -2605,8 +2700,8 @@ impl SessionEventStore for SqliteEventStore {
         let tx = conn.transaction().map_err(recovery_sql_error)?;
         let settings = context_policy_in_txn(&tx, access.caller.session_id())?;
         access.check(&registry, settings)?;
-        let (committed, _) = load_view_folds(&tx, &key, access, &registry, None)?;
-        validate_view_sources(&tx, &key, access, &committed, None, false)?;
+        let (mut committed, _) = load_view_folds(&tx, &key, access, &registry, None)?;
+        validate_view_sources(&tx, &key, access, &mut committed, None, false)?;
         access.check(&registry, settings)?;
         tx.commit().map_err(recovery_sql_error)?;
         Ok(committed)
