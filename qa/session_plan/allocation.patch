@@ -1,0 +1,78 @@
+diff --git a/src/bin/aleph-server/main.rs b/src/bin/aleph-server/main.rs
+index 459221666193..b3182dddc375 100644
+--- a/src/bin/aleph-server/main.rs
++++ b/src/bin/aleph-server/main.rs
+@@ -53,6 +53,65 @@
+ // DI-heavy boot/builder fns; bundling args into a struct is pure churn.
+ #![allow(clippy::too_many_arguments)]
+
++mod allocation {
++    use std::alloc::{GlobalAlloc, Layout, System};
++    use std::os::fd::AsRawFd;
++    use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
++
++    type Counters = [AtomicU64; 2];
++    static COUNTERS: AtomicPtr<Counters> = AtomicPtr::new(std::ptr::null_mut());
++
++    pub fn start() -> std::io::Result<()> {
++        let root = std::path::PathBuf::from(std::env::var_os("ALEPH_HOME").expect("private home"));
++        let path = root.join(format!("alloc-{}", std::process::id()));
++        let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(path)?;
++        let size = size_of::<Counters>();
++        file.set_len(size as u64)?;
++        // The zero-filled, page-aligned mapping stays live until process exit.
++        let ptr = unsafe {
++            libc::mmap(std::ptr::null_mut(), size, libc::PROT_READ | libc::PROT_WRITE,
++                       libc::MAP_SHARED, file.as_raw_fd(), 0)
++        };
++        if ptr == libc::MAP_FAILED {
++            return Err(std::io::Error::last_os_error());
++        }
++        COUNTERS.store(ptr.cast(), Ordering::Release);
++        Ok(())
++    }
++
++    fn count(size: usize) {
++        // No allocations or locks in the allocator. Only this process writes.
++        if let Some(counters) = unsafe { COUNTERS.load(Ordering::Acquire).as_ref() } {
++            counters[0].fetch_add(1, Ordering::Relaxed);
++            counters[1].fetch_add(size as u64, Ordering::Relaxed);
++        }
++    }
++
++    struct Counting;
++    #[global_allocator]
++    static ALLOCATOR: Counting = Counting;
++
++    // Forward every operation to System with its original arguments. Count requested
++    // allocation and reallocation bytes, not live memory or physical residency.
++    unsafe impl GlobalAlloc for Counting {
++        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
++            count(l.size());
++            unsafe { System.alloc(l) }
++        }
++        unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
++            count(l.size());
++            unsafe { System.alloc_zeroed(l) }
++        }
++        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
++            unsafe { System.dealloc(p, l) }
++        }
++        unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
++            count(n);
++            unsafe { System.realloc(p, l, n) }
++        }
++    }
++}
++
+ mod cli;
+ mod commands;
+ mod daemon;
+@@ -67,6 +126,7 @@ use cli::{Args, Command, PluginAction, PluginsAction};
+ /// spawns worker threads immediately, we must daemonize in a synchronous
+ /// `main()` and then build the tokio runtime manually.
+ fn main() -> Result<(), Box<dyn std::error::Error>> {
++    allocation::start()?;
+     #[cfg(target_os = "windows")]
+     {
+         let mut args = std::env::args_os().skip(1);
