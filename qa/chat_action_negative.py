@@ -87,13 +87,30 @@ def rejected(label, check, *args):
     raise AssertionError(f"漏检 {label}")
 
 
+def verify_rebindings(specs, tui, generated):
+    binding = "\nPANEL_BINDING aleph:chat/find-conversation mod+shift+k user ctrl+y"
+    registration = "\nPANEL_REGISTER chat.sessions ctrl+y"
+    callback = "\nPANEL_KEY chat.sessions ctrl+y"
+    baseline = observe(specs, tui, generated)
+    assert observe(specs, tui, generated + binding + registration + callback) == baseline
+    for label, extra in [
+        ("已有动作单端额外注册", registration),
+        ("已有动作单端额外回调", callback),
+        ("chat.sessions ctrl+y 无来源", registration + callback),
+        ("其他动作的改绑", "\nPANEL_BINDING aleph:chat/help f1 user ctrl+y" + registration + callback),
+        ("同动作其他键的改绑", binding.replace("ctrl+y", "ctrl+z") + registration + callback),
+        ("改绑回调缺少注册", binding + callback),
+    ]:
+        rejected(label, observe, specs, tui, generated + extra)
+
+
 def verify(output):
     catalog = json.loads((output / "tui.json").read_text())
     specs = {action["id"]: action for action in catalog["actions"]}
     member = json.loads((output / "member.json").read_text())
     tui = (output / "tui-actions.log").read_text()
     generated = (output / "panel-dispatch.log").read_text()
-    observe(specs, tui, generated)
+    verify_rebindings(specs, tui, generated)
     received = receiver_routes(catalog, member, tui, generated)
     parsed = json.loads((output / 'parser.json').read_text())
     check_parser(received, parsed)

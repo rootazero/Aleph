@@ -14691,6 +14691,43 @@ test("action_parity restored draft rejects a same-name plugin replacement", asyn
   expect(rpcCalls(app, "chat.send")).toBe(0);
 });
 
+test("action_parity late first acknowledgement preserves the target command identity", async () => {
+  const held = deferredReply<void>();
+  let id = "a";
+  const { handlers } = chatGateway({
+    "chat.send": async () => {
+      await held.wait();
+      return { session_key: "s-1", run_id: "r-1", streaming: true };
+    },
+    "commands.list": () => ({ commands: [{name: "alias", source_type: "plugin", internal_id: id, hint: "Plugin"}] }),
+  });
+  const app = await openPanel({ host: { handlers }, clock: {}, reducedMotion: true,
+    storage: { [PREFS_KEY]: JSON.stringify({ version: 1, keybindings: { "aleph:chat/rpc:plugin:a": { key: "mod+j" } } }) },
+  });
+  await openModuleTab(app, "Chat");
+  await app.type("label:Message", "submitted");
+  const submitted = app.press("Send");
+  let original = "";
+  try {
+    await held.started;
+    expect(app.value("label:Message")).toBe("");
+    await app.press("label:Open chat Release notes");
+    await app.type("label:Message", "/ali");
+    await app.press("label:/alias");
+    original = app.value("label:Message");
+  } finally { held.resolve(); await submitted; }
+  await app.waitUntil(() => app.value("label:Message") === original);
+  await app.press("label:Start new conversation");
+  id = "b";
+  const count = rpcCalls(app, "commands.list");
+  await app.press("label:Open chat Release notes");
+  await app.waitUntil(() => rpcCalls(app, "commands.list") > count && app.value("label:Message") === original);
+  await app.submit("label:Message");
+  expect(rpcCalls(app, "chat.send")).toBe(1);
+  await app.waitFor("Unavailable command /alias");
+  expect(app.value("label:Message")).toBe(original);
+});
+
 test("action_parity plugin shortcut reloads the active session authorization", async () => {
   const app = await openChat(chatGateway({
     "sessions.list": () => ({ sessions: [
