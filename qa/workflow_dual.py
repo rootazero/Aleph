@@ -24,7 +24,15 @@ from auto_mode_gateway import (
     write_config,
 )
 from chat_session_activity import finished
-from gateway_network_access import SET, Rpc, assert_rpc_error, assert_state, boot, edit, native_endpoint
+from gateway_network_access import (
+    SET,
+    Rpc,
+    assert_rpc_error,
+    assert_state,
+    boot,
+    edit,
+    native_endpoint,
+)
 from gateway_network_live import wait_state
 
 TEMPLATE = 'qa-probe'
