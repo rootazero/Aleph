@@ -59,6 +59,10 @@ For a user-only decision, set both `review: true` and `humanApprovalRequired: tr
 
 ## 查询、重试和归档 / Inspection, retry and archiving
 
+在 Panel 继续已有外部频道会话时，普通 Workflow 结束后向该会话绑定的原频道发一条状态汇总。Core 在提交时记录原地址，发送前再次核验会话权限和地址。客户端提供的频道名、Panel 合成会话地址都不能指定收件人。没有绑定地址时从原会话查询状态。有序运行、团队运行和主动取消不走此通知队列。领取后发生崩溃或投递结果不明时，系统不会自动重发，可能漏掉这一条通知。
+
+When a Panel user continues a session from an external channel, a regular workflow sends its final status summary to the session’s bound origin. Core captures the origin at commit and checks access and the address again before sending. Neither a client-supplied channel nor a synthetic Panel conversation can select the recipient. For sessions without a bound origin, query status in the original session. Ordered runs, team runs and explicit cancellation bypass this queue. A crash after the claim or an uncertain send can lose a notification because the sender avoids automatic redelivery.
+
 [工具](../../src/builtin_tools/workflow_tool.rs)通过 `runs` 和 `status` 查询当前会话的运行。同名多次执行必须指定 `run_id`。旧团队历史与控制保留 `team_id`。暂停保留已完成结果。取消后，迟到的成功回执不能恢复任务。确定失败按预算和 `max_retries` 处理。
 
 Use `runs` and `status` in the originating session. Supply `run_id` when several runs match. Historical team runs retain `team_id` for inspection and controls. Pause preserves finished results. Late success cannot revive cancellation. Confirmed failures follow retry limits and budgets.
