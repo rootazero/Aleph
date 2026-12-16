@@ -10,6 +10,26 @@ use std::collections::{BTreeMap, HashMap};
 #[derive(Debug, Default)]
 pub(super) struct Shortcuts(HashMap<String, String>);
 
+// TextArea uses Shift to extend a selection on top of its navigation chords.
+// Keep Ctrl+Alt distinct: it has its own line and document motions.
+pub(super) fn editor_chord(event: KeyEvent) -> bool {
+    let KeyCode::Char(ch) = event.code else {
+        return false;
+    };
+    let modifiers = event.modifiers - KeyModifiers::SHIFT;
+    let ch = ch.to_ascii_lowercase();
+    if modifiers == (KeyModifiers::CONTROL | KeyModifiers::ALT) {
+        "bfnp".contains(ch)
+    } else if modifiers == KeyModifiers::ALT {
+        "bdfhnpv[]<>".contains(ch)
+    } else if modifiers == KeyModifiers::CONTROL {
+        "abcdefhjkmnpruvwxy".contains(ch)
+    } else {
+        // Printable shifted characters are text, including Shift+letter.
+        event.modifiers == KeyModifiers::SHIFT
+    }
+}
+
 fn normalize(text: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase();
     let mut parts = lower.split('+');

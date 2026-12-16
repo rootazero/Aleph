@@ -3,6 +3,9 @@ import type { PanelSdk } from "../../shell/sdk";
 
 /** Never derive an origin from the launch URL or put a nonce in an error. */
 export async function openPublishedBrowser(sdk: PanelSdk, resourceId: string, current: () => boolean) {
+  if (sdk.connection().endpoint === "desktop-ipc") {
+    throw new Error("Published resources require a paired Web connection. Desktop IPC is unsupported.");
+  }
   // The Web host sets endpoint from location.origin. Native endpoints may be
   // private IPC paths, so only trust an explicitly exported browser origin.
   const browserOrigin = () => platform.os === "web" ? sdk.connection().endpoint : sdk.connection().browser_origin;

@@ -108,6 +108,7 @@ export type ObservationPosition = { target: string; cursor: string };
 
 /** Draft state retained across Chat mounts of the same live connection. */
 export type ChatComposerState = {
+  selectedCommand?: { word: string; identity: string } | null;
   text: string;
   files: unknown[];
   firstTurn?: { agent: string | null; mode: string | null; tier: string | null; directory?: string | null };
