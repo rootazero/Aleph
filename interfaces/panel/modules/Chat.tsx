@@ -106,6 +106,7 @@ export type ToolRow = {
   tool_call_id: string;
   display_name: string;
   args_text: string;
+  working?: boolean;
   status: "pending" | "running" | "ok" | "error";
   duration_ms: number | null;
   has_diff: boolean;
@@ -1021,6 +1022,16 @@ export function Chat(props: {
         else flushReveal();
       }
       apply(patch, true);
+      if (event.topic === "stream.chat_tool" && run && data?.run_id === run) {
+        const delta = data as { tool_call_id?: string; change?: { kind?: string } };
+        if (delta.change?.kind === "working" && delta.tool_call_id) {
+          const entry = rows.get(`tool/${run}/${delta.tool_call_id}`);
+          const row = entry?.();
+          if (entry && row?.kind === "tool" && row.status === "running" && !row.working) {
+            entry.set({ ...row, working: true });
+          }
+        }
+      }
       if (admitted) {
         haltLabel.set(null);
         companionComplete.set(false);
@@ -1998,7 +2009,8 @@ export function Chat(props: {
           invoke: (method, params) => sdk.invoke(method, params), reload: () => load(),
           providers: (query, ids) => providers.set({ query, ids, selected: ids[0], busy: false }),
           view: (word, argument) => actionView(word, argument, entries),
-          stop: async () => { if (!activeRun()) throw new Error("No active run."); await stop(); },
+          checkedPrompt,
+          stop: async () => { if (!activeRun()) throw new Error("No active run."); await stop(true); },
           quit: async () => {
             if (!sdk.quitClient) throw new Error("Disconnect unavailable");
             draft.set("");
@@ -2048,7 +2060,7 @@ export function Chat(props: {
   };
   const forceInsert = () => send("force_insert");
 
-  const stop = async () => {
+  const stop = async (propagate = false) => {
     const runId = activeRun();
     if (!runId) return;
     const epoch = conversationEpoch;
@@ -2058,6 +2070,7 @@ export function Chat(props: {
       const receipt = await sdk.invoke("chat.abort", { run_id: runId, session_key: sessionKey() }) as { dropped?: number } | null;
       if (receipt?.dropped && current()) void load();
     } catch (failure) {
+      if (propagate) throw failure;
       if (current()) report(failure);
     }
   };
@@ -2337,18 +2350,20 @@ export function Chat(props: {
       dismissedCommandDraft.set("");
     });
   };
-  const retryLastPrompt = () => {
+  const checkedPrompt = (prompt: { run: string; text: string } | null): string => {
     const provenance = retryProvenance();
-    const prompt = lastCommittedPrompt();
-    if (!provenance || provenance.session !== sessionKey() || !prompt || provenance.run !== prompt.run || provenance.text !== prompt.text) {
-      notice.set(chinese() ? "无法确认上次提示的完整输入来源。" : "The previous prompt input provenance is unavailable.");
-      return;
+    if (!provenance || provenance.session !== sessionKey() || !prompt?.text.trim() || provenance.run !== prompt.run || provenance.text !== prompt.text) {
+      throw new Error(chinese() ? "无法确认上次提示的完整输入来源。" : "The previous prompt input provenance is unavailable.");
     }
     if (provenance.attachments) {
-      notice.set(chinese() ? "无法重建上次提示所需的附件。" : "The attachments required by the previous prompt cannot be reconstructed.");
-      return;
+      throw new Error(chinese() ? "无法重建上次提示所需的附件。" : "The attachments required by the previous prompt cannot be reconstructed.");
     }
-    void sendMessageInternal(prompt.text, undefined, undefined, true);
+    return prompt.text;
+  };
+  const retryLastPrompt = () => {
+    try {
+      void sendMessageInternal(checkedPrompt(lastCommittedPrompt()), undefined, undefined, true);
+    } catch (failure) { report(failure); }
   };
   const conversationActions = () => <If when={sessionKey() && historyReady()}>
     <ComposerPopover open={conversationActionsOpen()} change={(open) => {
@@ -2695,7 +2710,7 @@ export function Chat(props: {
         <If when={!loading() && historyReady()}>
           <If when={desktop() && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}
             else={<TranscriptList keys={() => visibleKeys().filter(k => !cleared().has(k) && (toolMode() !== "off" || rows.get(k)?.()?.kind !== "tool"))}
-            jumpUser={jumpUser} verbose={verbose} expandedTools={expandedTools} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase} typingSpeed={props.typingSpeed}
+            jumpUser={jumpUser} verbose={verbose} showProgress={() => toolMode() !== "new"} expandedTools={expandedTools} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase} typingSpeed={props.typingSpeed}
             onRevealPending={onRevealPending} fullscreen={fullscreen} inspectRequest={inspectTool} dismissInspectRequest={() => inspectTool.set(null)} setFullscreen={setFullscreen}
             liveArrivals={liveArrivals} followRequest={followRequest}
             outcome={outcome} canViewOutcome={canViewOutcome} onOutcomeVisible={onOutcomeVisible} chinese={chinese}

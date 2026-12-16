@@ -11282,7 +11282,7 @@ function chatGateway(answers: Answers = {}) {
   let active: string | null = null;
   const tools = [toolStart, toolFinish];
   const handlers = gateway({
-    "chat.history": () => ({ session_key: "s-1", messages: [...transcript], active_run: active }),
+    "chat.history": () => ({ session_key: "s-1", messages: [...transcript], total: transcript.length, active_run: active }),
     "chat.transcript_details": () => ({
       runs: active ? [] : [{ run_id: "r-1", tools, limited: false }], limited: false,
     }),
@@ -14140,6 +14140,19 @@ test("edit card shows recorded diff, opens full screen and pages masked output",
   await app.waitFor("after change");
   await app.keyboard.press("escape");
   await app.waitFor("label:Chat tools and pages");
+  await app.setViewport(1500, 900);
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 3 } });
+  await app.waitFor("Send");
+  for (const layout of ["unified", "split"]) {
+    await app.type("label:Message", `/diff ${layout}`);
+    await app.press("Send");
+    await app.press("Open full screen");
+    await app.waitFor("after change");
+    expect(app.shows("Before")).toBe(layout === "split");
+    expect(app.shows("After")).toBe(layout === "split");
+    await app.keyboard.press("escape");
+    await app.waitFor("label:Chat tools and pages");
+  }
   expect(app.shows("你😀")).toBe(true);
   expect(rpcParams(app, "trace.tool_output")).toHaveLength(1);
   await app.press("Open full screen");
@@ -14870,11 +14883,44 @@ test("action_parity revoked plugin completions cannot become chat messages", asy
   expect(rpcCalls(app, "chat.send")).toBe(0);
 });
 
-test("action_parity retry truncates and resends the previous turn once", async () => {
+for (const mode of ["off", "new", "all", "verbose"]) {
+  test(`action_parity tools stream ${mode}`, async () => {
+    const { handlers } = chatGateway({ "trace.tool_output": () => ({
+      tool_call_id: "call-1", offset: 0, total_bytes: 11, source: "inline", text: "tool result", truncated: false,
+    }) });
+    const app = await openChat(handlers, { storage: { [PREFS_KEY]: JSON.stringify({ version: 1,
+      keybindings: { "aleph:chat/expand": { key: "mod+j" } } }) } });
+    await app.type("label:Message", `/tools ${mode}`);
+    await app.submit("label:Message");
+    await app.waitFor(`tools ${mode}`);
+    await app.type("label:Message", "edit the file");
+    await app.press("Send");
+    await app.waitFor("Stop");
+    await app.host.send("aleph.event", toolEvent(toolStart, 1));
+    if (mode !== "off") await app.waitFor("Running");
+    expect(app.shows("Edit · src/main.rs")).toBe(mode !== "off");
+    await app.host.send("aleph.event", toolEvent({ tool_call_id: "call-1", change: { kind: "working" } }, 2));
+    expect(app.shows("In progress")).toBe(mode === "all" || mode === "verbose");
+    await app.host.send("aleph.event", toolEvent(toolFinish, 3));
+    if (mode !== "off") await app.waitFor("Done");
+    expect(app.shows("In progress")).toBe(false);
+    expect(app.shows("Edit · src/main.rs")).toBe(mode !== "off");
+    if (mode === "verbose") await app.waitFor("tool result");
+    expect(app.shows("tool result")).toBe(mode === "verbose");
+    if (mode === "all") {
+      await app.keyboard.press("mod+j");
+      await app.waitFor("tool result");
+      await app.keyboard.press("mod+j");
+      await app.waitUntil(() => !app.shows("tool result"));
+    }
+  });
+}
+
+test("action_parity retry refuses a reconnected prompt without input provenance", async () => {
   const app = await openChat(chatGateway({
     "chat.history": () => ({ session_key: "s-1", total: 8, messages: [
-      { role: "user", content: "last question", timestamp: "t0" },
-      { role: "assistant", content: "Earlier answer", timestamp: "t1" },
+      { role: "user", content: "last question", run_id: "old", timestamp: "t0" },
+      { role: "assistant", content: "Earlier answer", run_id: "old", timestamp: "t1" },
     ] }),
     "session.truncate": () => ({ messages_removed: 2 }),
   }).handlers);
@@ -14884,10 +14930,80 @@ test("action_parity retry truncates and resends the previous turn once", async (
   expect(rpcCalls(app, "chat.send")).toBe(0);
   await app.type("label:Message", "/retry");
   await app.press("Send");
-  await app.waitFor("Aleph · replying");
-  expect(rpcParams(app, "session.truncate")).toEqual([{ session_key: "s-1", keep_count: 6 }]);
-  expect(rpcCalls(app, "chat.send")).toBe(1);
-  expect(rpcParams(app, "chat.send")[0].message).toBe("last question");
+  await app.waitFor("The previous prompt input provenance is unavailable.");
+  expect(rpcCalls(app, "session.truncate")).toBe(0);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  expect(app.value("label:Message")).toBe("/retry");
+});
+
+for (const mismatch of ["session", "run", "text", "total", "active"]) {
+  test(`action_parity retry refuses mismatched ${mismatch}`, async () => {
+    let stale = false;
+    const { handlers } = chatGateway({
+      "chat.history": () => ({ session_key: stale && mismatch === "session" ? "s-2" : "s-1",
+        total: stale && mismatch === "total" ? null : 8,
+        active_run: stale && mismatch === "active" ? "new" : null,
+        messages: [
+          { role: "user", content: stale && mismatch === "text" ? "different" : "last question", run_id: stale && mismatch === "run" ? "other" : "r-1", timestamp: "t0" },
+          { role: "assistant", content: "Earlier answer", run_id: "r-1", timestamp: "t1" },
+        ] }),
+      "session.truncate": () => ({ messages_removed: 2 }),
+    });
+    const app = await openChat(handlers);
+    await app.type("label:Message", "last question");
+    await app.press("Send");
+    await app.waitFor("Stop");
+    await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 9 } });
+    await app.waitFor("Send");
+    stale = true;
+    await app.type("label:Message", "/retry");
+    await app.press("Send");
+    await app.waitFor("The previous prompt input provenance is unavailable.");
+    expect(rpcCalls(app, "session.truncate")).toBe(0);
+    expect(rpcCalls(app, "chat.send")).toBe(1);
+  });
+}
+
+for (const attached of [true, false]) {
+  test(`action_parity retry checks the submitted prompt with attachments=${attached}`, async () => {
+    const { handlers, complete } = chatGateway({ "session.truncate": () => ({ messages_removed: 2 }) });
+    const app = await openChat(handlers);
+    if (attached) {
+      app.onPick(() => [{ name: "keep.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+      await app.press("label:Attach files");
+      await app.waitFor("keep.txt");
+    }
+    await app.type("label:Message", "last question");
+    await app.press("Send");
+    await app.waitFor("Stop");
+    complete("Committed answer");
+    await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 9 } });
+    await app.waitFor("Committed answer");
+    await app.type("label:Message", "/retry");
+    await app.press("Send");
+    if (attached) {
+      await app.waitFor("The attachments required by the previous prompt cannot be reconstructed.");
+      expect(rpcCalls(app, "session.truncate")).toBe(0);
+      expect(rpcCalls(app, "chat.send")).toBe(1);
+      expect(app.value("label:Message")).toBe("/retry");
+    } else {
+      await app.waitFor("Aleph · replying");
+      expect(rpcParams(app, "session.truncate")).toEqual([{ session_key: "s-1", keep_count: 1 }]);
+      expect(rpcCalls(app, "chat.send")).toBe(2);
+      expect(rpcParams(app, "chat.send")[1].message).toBe("last question");
+    }
+  });
+}
+
+test("action_parity stop preserves the command when abort fails", async () => {
+  const app = await openChat(chatGateway({ "chat.abort": () => new FixtureRefusal("abort refused") }).handlers);
+  await app.type("label:Message", "question");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.type("label:Message", "/stop");
+  await app.submit("label:Message");
+  await app.waitFor("abort refused");
+  expect(app.value("label:Message")).toBe("/stop");
 });
 
 test("action_parity undo uses server ordinals and never falls through to chat", async () => {
@@ -15070,14 +15186,17 @@ test("thinking_picker keyboard selects once and restores composer focus", async 
 
 for (const width of [1100, 390]) test(`thinking_picker floating list and focus at ${width}px`, async () => {
   const fixture = thinkingFixture();
-  const app = await openChat(chatGateway(fixture).handlers, { width, platform: width === 390 ? "web" : "macos" });
+  const app = await openChat(chatGateway(fixture).handlers, { width, height: 800, platform: width === 390 ? "web" : "macos" });
   await app.type("label:Message", "/thinking");
   await app.press("Send");
   await app.waitFor("label:Reasoning High");
-  const box = app.layout("label:Reasoning High")!;
-  expect(box.x).toBeGreaterThanOrEqual(0);
-  expect(box.x + box.width).toBeLessThanOrEqual(width);
-  expect(box.y).toBeGreaterThanOrEqual(0);
+  for (const row of ["Follow default", "Reasoning Low", "Reasoning High"]) {
+    const box = app.layout(`label:${row}`)!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height).toBeLessThanOrEqual(800);
+  }
   await app.keyboard.press("down");
   await app.keyboard.press("enter");
   await app.waitFor("Reasoning · High");
@@ -15138,6 +15257,8 @@ test("thinking_picker denied default, unsupported model and restored intent", as
       await app.waitFor("Reasoning · High → Low (level unavailable)");
       await app.press("label:Choose reasoning depth");
       await app.waitFor("Light reasoning · 2048 tokens");
+      expect(app.texts().some(text => text.includes("Low · Effective"))).toBe(true);
+      expect(app.accessibility("label:Reasoning Low")?.selected).toBe(false);
       expect(app.shows("Set as default · Ctrl+S")).toBe(false);
       await app.keyboard.press("ctrl+s");
       await app.keyboard.press("escape");

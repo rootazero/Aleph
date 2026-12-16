@@ -39,7 +39,7 @@ export function mergeActions(tree: CommandGroup[], actions?: ChatAction[]): Comm
   return [...result.values(), ...dynamic];
 }
 
-type History = { total?: number; messages?: { role?: string; content?: unknown; text?: unknown; attachments?: unknown[] }[] };
+type History = { session_key?: string; total?: number | null; active_run?: string | null; messages?: { role?: string; run_id?: string; content?: unknown; text?: unknown; attachments?: unknown[] }[] };
 export function lastTurn(history: History) {
   const rows = history.messages ?? [];
   let index = rows.length - 1;
@@ -49,7 +49,10 @@ export function lastTurn(history: History) {
   if (!Number.isSafeInteger(total) || total < rows.length) throw new Error("Invalid history window");
   const row = rows[index];
   const text = row.text ?? row.content;
-  return { keep_count: total - rows.length + index, text: typeof text === "string" && !row.attachments?.length ? text : null };
+  const reply = rows.slice(index + 1).findLast(message => message.role === "assistant");
+  const prompt = history.total != null && !history.active_run && row.run_id && row.run_id === reply?.run_id && typeof text === "string" && !row.attachments?.length
+    ? { run: row.run_id, text } : null;
+  return { keep_count: total - rows.length + index, prompt };
 }
 
 export type ActionHost = {
@@ -58,6 +61,7 @@ export type ActionHost = {
   invoke(method: string, params: Record<string, unknown>): Promise<unknown>;
   reload(): Promise<void>;
   select(session: string): void;
+  checkedPrompt(prompt: { run: string; text: string } | null): string;
   retry(text: string): Promise<void>;
   stop(): Promise<void>;
   quit(): Promise<void>;
@@ -99,11 +103,12 @@ export async function dispatchAction(host: ActionHost, action: ChatAction, arg: 
       return JSON.stringify(result);
     }
     case "undo": case "retry": {
-      const turn = lastTurn(await invoke("chat.history", session()) as History);
-      if (name === "retry" && !turn.text?.trim()) throw new Error("Cannot resend this turn safely.");
+      const history = await invoke("chat.history", session()) as History;
+      const turn = lastTurn(history);
+      const text = name === "retry" ? host.checkedPrompt(history.session_key === session_key ? turn.prompt : null) : null;
       await invoke("session.truncate", { ...session(), keep_count: turn.keep_count });
       await host.reload();
-      if (name === "retry" && host.current()) return host.retry(turn.text!);
+      if (text !== null && host.current()) return host.retry(text);
       return "Reverted last turn.";
     }
     case "memory-mode": {

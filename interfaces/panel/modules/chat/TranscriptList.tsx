@@ -144,6 +144,7 @@ export function TranscriptList(props: {
   canLoadOlder: () => boolean;
   jumpUser?: () => { key: string } | null;
   verbose?: () => boolean;
+  showProgress: () => boolean;
   expandedTools?: () => { value: boolean } | null;
   diagram: (source: string) => Diagram;
   diff: DiffSource;
@@ -152,10 +153,6 @@ export function TranscriptList(props: {
   const following = signal(true);
   const newRows = signal(0);
   const expanded = signal(new Map<string, boolean>());
-  effect(() => {
-    const request = props.expandedTools?.();
-    if (request) expanded.set(new Map(props.callKeys().map(key => [key, request.value])));
-  });
   const launchers = new Map<string, ViewRef>();
   const groupOpen = (members: string[]) => members.some((key) => expanded().get(key) ?? open().has(key));
   const toggleGroup = (members: string[]) => {
@@ -324,6 +321,22 @@ export function TranscriptList(props: {
       open.set(new Map(open()).set(key, outputReader(props.sdk, props.session, () => open().has(key))));
     }
   };
+  let applied: { value: boolean } | null = null;
+  effect(() => {
+    const request = props.expandedTools?.();
+    if (!request) return;
+    const keys = props.callKeys();
+    untracked(() => {
+      const next = request === applied ? new Map(expanded()) : new Map<string, boolean>();
+      applied = request;
+      for (const key of keys) {
+        if (next.has(key) || props.row(key)?.().kind !== "tool") continue;
+        next.set(key, request.value);
+        if (request.value !== open().has(key)) toggle(key);
+      }
+      expanded.set(next);
+    });
+  });
   const position = (key: string) => {
     const index = props.keys().indexOf(props.groupAnchor(key));
     if (index >= 0) {
@@ -383,7 +396,10 @@ export function TranscriptList(props: {
     });
   });
   keymap.bind("escape", leaveFullscreen, { when: "always", passThrough: true });
-  const renderItem = (key: () => string) => <TranscriptItem bindBody={bindBody} layoutBody={layoutBody} row={() => props.row(key())?.()}
+  const renderItem = (key: () => string) => <TranscriptItem bindBody={bindBody} layoutBody={layoutBody} row={() => {
+    const row = props.row(key())?.();
+    return row?.kind === "tool" && row.working && !props.showProgress() ? { ...row, working: false } : row;
+  }}
     reveal={() => following() && !reduceMotion() ? props.revealPhase(key()) : "immediate"} typingSpeed={props.typingSpeed}
     onRevealPending={(pending) => props.onRevealPending(key(), pending)}
     reader={(call) => open().get(call)} diff={props.diff} diagram={props.diagram} fullscreen={props.fullscreen}
