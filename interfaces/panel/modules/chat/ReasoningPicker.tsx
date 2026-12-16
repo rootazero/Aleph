@@ -6,6 +6,7 @@ import type { ChatModelChoice } from "./ModelPicker";
 
 interface ThinkingView {
   choices: string[];
+  legacy_choices: string[];
   requested: string;
   effective: string | null;
   source: string;
@@ -30,6 +31,7 @@ const descriptions: Record<string, [string, string, string, string]> = {
 
 export function createThinking(opts: {
   sdk: PanelSdk; session: () => string | null; model: () => ChatModelChoice | null;
+  prepareSession?: (key: string, current: () => boolean) => Promise<void>;
   agent: () => string | null; bind: (key: string) => void; chinese: () => boolean;
   disabled: () => boolean; shortcut: () => boolean; focus: () => void; notice: (text: string | null) => void;
 }) {
@@ -46,19 +48,28 @@ export function createThinking(opts: {
   const selected = () => levels()[cursor() - 1];
   let generation = 0;
   let readId = 0;
+  let background: Promise<ThinkingView | null> | null = null;
   let binding = false;
   let mounted = true;
   cleanup(() => { mounted = false; generation++; });
   const current = (id: number) => mounted && sdk.active() && id === generation;
   const unavailable = () => copy("当前模型没有可用推理档位。", "No available thinking levels.");
+  const changed = () => copy("模型或权限已更改，请重新确认。", "Model or permissions changed. Confirm again.");
+  const compatible = (a: ThinkingView, b: ThinkingView) => a.model_key === b.model_key &&
+    a.choices.length === b.choices.length && a.choices.every(level => b.choices.includes(level));
   function accept(next: ThinkingView) {
+    const previous = view();
+    const reset = open() && previous && !compatible(previous, next);
+    const highlight = open() && !reset ? selected() : next.effective;
     batch(() => {
       view.set(next);
-      cursor.set(next.choices.indexOf(next.effective ?? "") + 1);
-      if (!next.choices.length) open.set(false);
+      cursor.set(next.choices.indexOf(highlight ?? "") + 1);
+      if (reset || !next.choices.length) open.set(false);
+      if (reset) opts.notice(changed());
     });
   }
   async function read() {
+    background = null;
     const id = generation;
     const ticket = ++readId;
     const key = opts.session();
@@ -77,9 +88,10 @@ export function createThinking(opts: {
     const id = generation;
     const reading = read();
     const ticket = readId;
+    background = reading;
     void reading.catch(() => {
       if (current(id) && readId === ticket) { view.set(null); open.set(false); }
-    });
+    }).finally(() => { if (background === reading) background = null; });
   }
   effect(() => {
     opts.session(); opts.model(); opts.agent();
@@ -109,10 +121,16 @@ export function createThinking(opts: {
     const save = typeof operation === "object" && "save_default" in operation;
     if (save && !confirmed.can_save) return false;
     const id = generation;
-    ++readId;
     busy.set(true);
     error.set(null);
     try {
+      if (background) {
+        const fresh = await background;
+        if (!current(id) || !fresh) return false;
+        if (!compatible(confirmed, fresh) || (save && !fresh.can_save)) throw new Error(changed());
+        confirmed = fresh;
+      }
+      ++readId;
       let key = opts.session();
       if (!key) {
         const agent = opts.agent();
@@ -120,14 +138,14 @@ export function createThinking(opts: {
         if (!current(id)) return false;
         if (!result?.session_key) throw new Error(unavailable());
         key = result.session_key;
+        if (opts.prepareSession) await opts.prepareSession(key, () => current(id));
+        if (!current(id)) return false;
         binding = true;
         try { opts.bind(key); } finally { binding = false; }
         const preview = confirmed;
         confirmed = await read();
         if (!confirmed || !current(id)) return false;
-        if (confirmed.model_key !== preview.model_key || (save && !confirmed.can_save)) {
-          throw new Error(copy("模型或权限已更改，请重新确认。", "Model or permissions changed. Confirm again."));
-        }
+        if (!compatible(preview, confirmed) || (save && !confirmed.can_save)) throw new Error(changed());
       }
       if (!confirmed.revision) throw new Error(unavailable());
       const next = await sdk.invoke(save ? "thinking.set" : "sessions.patch", {
@@ -161,7 +179,7 @@ export function createThinking(opts: {
     if (!result.choices.length) { opts.notice(unavailable()); return false; }
     if (!argument) { show(); return true; }
     const level = argument.toLowerCase();
-    if (!legacy && !result.choices.includes(level)) {
+    if (!(legacy ? result.legacy_choices : result.choices)?.includes(level)) {
       opts.notice(copy("可选档位：", "Available levels: ") + levels().join(", "));
       return false;
     }

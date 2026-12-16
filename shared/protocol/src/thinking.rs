@@ -39,6 +39,9 @@ pub enum ThinkingOperation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThinkingView {
     pub choices: Vec<String>,
+    /// Accepted `/think` arguments for this target. Writes still validate independently.
+    #[serde(default)]
+    pub legacy_choices: Vec<String>,
     pub requested: String,
     pub effective: Option<String>,
     pub source: String,

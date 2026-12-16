@@ -99,6 +99,13 @@ impl Context {
         };
         ThinkingView {
             choices: choices.iter().map(ToString::to_string).collect(),
+            legacy_choices: aleph_slot_api::ai::THINK_LEVEL_ALIASES
+                .iter()
+                .filter(|(level, _)| choices.contains(level))
+                .flat_map(|(_, aliases)| aliases.iter().copied())
+                .chain(["default"])
+                .map(str::to_owned)
+                .collect(),
             budgets,
             requested: requested.to_string(),
             effective: effective.map(|x| x.to_string()),
