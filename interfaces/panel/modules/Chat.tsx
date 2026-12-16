@@ -27,7 +27,7 @@ import { recoverDraft } from "./chat/recoverDraft";
 import { ContextSheet } from "./chat/ContextSheet";
 import { ContextVial } from "./chat/ContextVial";
 import {
-  acceptContextProgress, contextDetail, endContextProgress, pendingContextFrame, restoreContextProgress,
+  acceptContextProgress, contextDetail, endContextProgress, interruptContextProgress, pendingContextFrame, restoreContextProgress,
   type ContextState, type PendingContextFrame,
 } from "./chat/contextProgress";
 import { VoiceOrb } from "./chat/VoiceOrb";
@@ -1054,7 +1054,7 @@ export function Chat(props: {
       ++childNavigation;
       recovering.set(true);
       pendingSendEvents?.forEach((events) => { delete events.context; });
-      contextProgress.update(endContextProgress);
+      contextProgress.update(interruptContextProgress);
       queueControls.set(false);
       void refreshTitle();
       flushReveal();

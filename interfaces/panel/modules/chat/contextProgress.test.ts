@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { acceptContextProgress, contextDetail, contextLabel, endContextProgress, pendingContextFrame, reduceContextProgress,
+import { acceptContextProgress, contextDetail, contextLabel, endContextProgress, interruptContextProgress, pendingContextFrame, reduceContextProgress,
   restoreContextProgress, type ContextProgress, type ContextState } from "./contextProgress";
 import { vialLevel } from "./vialLevel";
 
@@ -70,7 +70,7 @@ test("contextProgress restart restores authorized savings only, honors removal a
   expect(restored?.current?.before_tokens).toBe(null);
   expect(contextDetail(restored?.current, false).includes("9 tokens")).toBe(true);
   expect(restoreContextProgress(restored, { ...history, version: 6 }, "s")).toBe(restored);
-  expect(restoreContextProgress(restored, null, "s")).toBe(null);
+  expect(restoreContextProgress(restored, null, "s")?.current).toBe(null);
   expect(live(restored, 5, queued)?.current?.phase).toBe("committed");
   const newer = live(restored, 6, { ...committed, version: 8, request_id: "b" });
   expect(live(newer, 7, { ...committed, continued: true })?.current?.version).toBe(8);
@@ -101,7 +101,7 @@ test("contextProgress keeps a newer live receipt while applying a delayed null h
   const prior = live(null, 1, queued);
   const done = live(prior, 2, committed);
   expect(restoreContextProgress(done, null, "s", prior)).toBe(done);
-  expect(restoreContextProgress(done, null, "s", done)).toBe(null);
+  expect(restoreContextProgress(done, null, "s", done)?.current).toBe(null);
 });
 
 
@@ -133,4 +133,119 @@ test("contextProgress uses localized reasons and never marks a non-commit as con
     expect(contextDetail(state?.current, false).split(" · ").length).toBe(3);
     expect(contextDetail(state?.current, true).split(" · ").length).toBe(3);
   }
+});
+
+test("contextProgress revoked history keeps the run cursor and rejects replay and late confirmation", () => {
+  const running = live(null, 2, { ...queued, phase: "running" });
+  const done = live(running, 3, committed);
+  const removed = restoreContextProgress(done, null, "s", done);
+  expect(removed?.current).toBe(null);
+  expect(removed?.seq).toBe(3);
+  expect(live(removed, 2, { ...queued, phase: "running" })?.current).toBe(null);
+  expect(live(removed, 3, committed)?.current).toBe(null);
+  expect(live(removed, 4, { ...committed, continued: true })?.current).toBe(null);
+  expect(live(removed, 5, queued)?.current).toBe(null);
+  expect(restoreContextProgress(removed, history, "s", done)?.current).toBe(null);
+  const next = live(removed, 6, { ...queued, request_id: "b" });
+  expect(next?.current?.phase).toBe("queued");
+  const replacement = live(next, 7, { ...committed, request_id: "b" });
+  expect(replacement?.current?.phase).toBe("committed");
+  expect(replacement?.current?.request_id).toBe("b");
+  expect(live(replacement, 8, { ...committed, continued: true })?.current?.request_id).toBe("b");
+});
+
+test("contextProgress ended unversioned terminals yield to another run's offline commit and live correction", () => {
+  for (const phase of ["failed", "skipped", "cancelled"] as const) {
+    const ended = endContextProgress(live(null, 12, { ...queued, phase, reason: "unavailable" }));
+    const receipt = { ...history, request_id: "b" };
+    const restored = restoreContextProgress(ended, receipt, "s");
+    expect(restored?.current?.request_id).toBe("b");
+    expect(restoreContextProgress(restored, receipt, "s")).toBe(restored);
+    const correction = { ...committed, request_id: "b", run_id: "second", continued: true };
+    const corrected = acceptContextProgress(restored, { ...frame(1, correction), run_id: "second" }, "s", "second");
+    expect(corrected?.current?.continued).toBe(true);
+    expect(corrected?.current?.before_tokens).toBe(15);
+    expect(acceptContextProgress(corrected, frame(13, queued), "s", "second")).toBe(corrected);
+    expect(restoreContextProgress(corrected, receipt, "s")).toBe(corrected);
+  }
+});
+
+test("contextProgress unaccepted history never advances the version over a newer request", () => {
+  const active = live(null, 1, queued);
+  const receipt = { ...history, request_id: "b" };
+  expect(restoreContextProgress(active, receipt, "s")).toBe(active);
+  const failed = live(active, 2, { ...queued, phase: "failed", reason: "unavailable" });
+  const delayed = restoreContextProgress(endContextProgress(failed), receipt, "s", active);
+  expect(delayed?.current?.phase).toBe("failed");
+  expect(delayed?.version).toBe(null);
+  expect(restoreContextProgress(delayed, receipt, "s")?.current?.phase).toBe("committed");
+  expect(live(failed, 3, committed)?.current?.phase).toBe("committed");
+  expect(restoreContextProgress(failed, history, "s")?.current?.phase).toBe("committed");
+});
+
+test("contextProgress history-only removal blocks replay but permits another request with the same version", () => {
+  const restored = restoreContextProgress(null, history, "s");
+  const revoked = restoreContextProgress(restored, null, "s");
+  expect(live(revoked, 20, { ...committed, continued: true })?.current).toBe(null);
+  const replacement = restoreContextProgress(revoked, { ...history, request_id: "b" }, "s");
+  expect(replacement?.current?.request_id).toBe("b");
+  expect(live(replacement, 21, committed)?.current?.request_id).toBe("b");
+});
+
+test("contextProgress disconnect preserves current run ownership, revocation and replay protection", () => {
+  const failed = live(null, 1, { ...queued, phase: "failed", reason: "unavailable" });
+  const interrupted = interruptContextProgress(failed);
+  const older = { ...history, request_id: "older" };
+  expect(restoreContextProgress(interrupted, older, "s")).toBe(interrupted);
+  const confirmed = live(interrupted, 2, committed);
+  const disconnected = interruptContextProgress(confirmed);
+  const revoked = restoreContextProgress(disconnected, null, "s");
+  const duplicate = restoreContextProgress(interruptContextProgress(revoked), null, "s");
+  expect(acceptContextProgress(duplicate, frame(3, { ...committed, continued: true }), "s", "r", true)?.current).toBe(null);
+  expect(live(duplicate, 1, { ...queued, request_id: "other" })?.current).toBe(null);
+  const fresh = restoreContextProgress(duplicate, history, "s");
+  expect(fresh?.current?.phase).toBe("committed");
+  expect(fresh?.current?.continued).toBe(false);
+});
+
+test("contextProgress old session reads cannot clear or populate another session", () => {
+  const beforeSwitch = live(null, 7, committed);
+  const nextSession = restoreContextProgress(null, { ...history, session_key: "other" }, "other");
+  expect(restoreContextProgress(nextSession, null, "s", beforeSwitch)).toBe(nextSession);
+  expect(restoreContextProgress(nextSession, { ...history, version: 8 }, "s", beforeSwitch)).toBe(nextSession);
+  expect(restoreContextProgress(null, history, "other", beforeSwitch)).toBe(null);
+  expect(live(nextSession, 8, { ...committed, continued: true })).toBe(nextSession);
+});
+
+test("contextProgress same request confirmation corrects unavailable even during an in-flight read", () => {
+  const started = live(null, 1, queued);
+  const unavailable = live(started, 2, { ...queued, phase: "failed", reason: "unavailable" });
+  const confirmed = restoreContextProgress(unavailable, history, "s", started);
+  expect(confirmed?.current?.phase).toBe("committed");
+  expect(confirmed?.current?.continued).toBe(false);
+  expect(live(confirmed, 3, { ...committed, continued: true })?.current?.continued).toBe(true);
+});
+
+test("contextProgress same-version new receipt after an ended run can correct a different request", () => {
+  const original = live(null, 1, committed);
+  const failed = live(original, 2, { ...queued, request_id: "b", phase: "failed", reason: "unavailable" });
+  expect(restoreContextProgress(endContextProgress(failed), history, "s")?.current?.phase).toBe("failed");
+  const next = restoreContextProgress(endContextProgress(failed), { ...history, request_id: "c" }, "s");
+  expect(next?.current?.request_id).toBe("c");
+  expect(live(failed, 3, { ...committed, request_id: "b" })?.current?.phase).toBe("committed");
+});
+
+test("contextProgress repeat revocation cannot unlock an earlier same-version replay", () => {
+  const first = restoreContextProgress(live(null, 1, committed), null, "s");
+  const second = live(first, 2, { ...committed, request_id: "b" });
+  const removed = restoreContextProgress(second, null, "s");
+  expect(live(removed, 3, { ...committed, continued: true })?.current).toBe(null);
+  expect(live(removed, 4, { ...queued, request_id: "b" })?.current).toBe(null);
+});
+
+test("contextProgress a late activity frame cannot reopen a finished run before the next history read", () => {
+  const ended = endContextProgress(live(null, 1, { ...queued, phase: "skipped" }));
+  const late = live(ended, 2, queued);
+  expect(late?.current?.phase).toBe("skipped");
+  expect(restoreContextProgress(late, { ...history, request_id: "b" }, "s")?.current?.phase).toBe("committed");
 });
