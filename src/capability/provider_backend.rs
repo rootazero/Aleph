@@ -135,7 +135,7 @@ impl ProviderBackendAdapter {
     pub(super) fn source_available(entry: &ProviderEntry) -> bool {
         entry.collaboration.as_ref().is_none_or(|binding| {
             entry.provider.is_ready()
-                && !binding.retired.is_cancelled()
+                && !binding.withdrawn.is_cancelled()
                 && binding
                     .operations
                     .iter()

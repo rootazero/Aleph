@@ -69,6 +69,8 @@ pub(crate) struct Binding {
     pub contract: Contract,
     pub operations: Vec<Operation>,
     pub token: RegistrationToken,
+    // Withdrawal rejects fresh calls immediately. Retirement waits for accepted commits.
+    pub withdrawn: CancellationToken,
     pub retired: CancellationToken,
     pub roundtable:
         std::sync::OnceLock<Weak<tokio::sync::Mutex<crate::group_chat::GroupChatOrchestrator>>>,
@@ -161,11 +163,14 @@ impl ZahirFacade {
                 .entry(id)
                 .and_then(|entry| entry.collaboration)
             {
-                self.provider_adapter.registry.withdraw_collaboration(
+                // An empty replacement was already drained by prepare_replacement.
+                if self.provider_adapter.registry.withdraw_collaboration(
                     &self.tree,
                     id,
                     &binding.token,
-                );
+                ) {
+                    binding.retired.cancel();
+                }
             }
             return Ok(());
         }
@@ -196,7 +201,7 @@ impl ZahirFacade {
         let entry = self.provider_adapter.entry(&id(name))?;
         let binding = entry.collaboration.as_ref()?;
         self.tree.registration_generation(&binding.token)?;
-        if binding.retired.is_cancelled()
+        if binding.withdrawn.is_cancelled()
             || !binding
                 .operations
                 .iter()
@@ -237,6 +242,7 @@ impl ZahirFacade {
                         crate::tasks::coordination::runtime::Source {
                             provider: entry.provider,
                             calls: binding.calls.clone(),
+                            withdrawn: binding.withdrawn.clone(),
                             retired: binding.retired.clone(),
                         },
                     )?;
@@ -268,16 +274,21 @@ impl ZahirFacade {
         let name = entry.descriptor.id.name.as_str();
         let provider = &entry.provider;
         let _apply = binding.apply.lock().await;
-        if !enabled && provider.is_ready() {
+        if !enabled && (provider.is_ready() || binding.withdrawn.is_cancelled()) {
             // Closing admission is ordered after every accepted commit and
             // before every subsequent claim. No I/O under provider locks.
             let _gate = match binding.runtime.get() {
                 Some(runtime) => Some(runtime.admission.write().await),
                 None => None,
             };
-            provider
-                .transition(ProviderState::Stopping)
-                .map_err(|error| error.to_string())?;
+            if binding.withdrawn.is_cancelled() {
+                binding.retired.cancel();
+            }
+            if provider.is_ready() {
+                provider
+                    .transition(ProviderState::Stopping)
+                    .map_err(|error| error.to_string())?;
+            }
         }
         if provider.state() == ProviderState::Stopping {
             binding.calls.close();
@@ -306,7 +317,7 @@ impl ZahirFacade {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         }
-        if enabled && !binding.retired.is_cancelled() {
+        if enabled && !binding.withdrawn.is_cancelled() {
             binding.calls.reopen();
             set_enabled(provider, true);
         }
@@ -387,11 +398,11 @@ impl ZahirFacade {
             let Some(binding) = entry.collaboration.as_ref() else {
                 continue;
             };
-            if binding.retired.is_cancelled() {
+            if binding.withdrawn.is_cancelled() {
                 continue;
             }
             if Self::reconcile_source(&entry, enabled).await.is_ok()
-                && !binding.retired.is_cancelled()
+                && !binding.withdrawn.is_cancelled()
                 && entry.provider.is_ready() == enabled
             {
                 applied.push(target);
@@ -473,7 +484,7 @@ impl ZahirFacade {
         }
         let generation = self.tree.registration_generation(&binding.token)?;
         let response = handler(request.clone()).await;
-        (!binding.retired.is_cancelled()
+        (!binding.withdrawn.is_cancelled()
             && entry.provider.snapshot() == snapshot
             && self.tree.registration_generation(&binding.token) == Some(generation))
         .then_some(response)
@@ -561,7 +572,7 @@ impl CallGuard {
             let binding = entry.collaboration.ok_or(ResolveError::Unknown)?;
             let mut receiver = entry.provider.subscribe_changes();
             guard._calls.push(binding.calls.token());
-            if binding.retired.is_cancelled()
+            if binding.withdrawn.is_cancelled()
                 || !entry.provider.is_ready()
                 || facade
                     .tree
@@ -571,7 +582,7 @@ impl CallGuard {
                 return Err(ResolveError::NotVisible);
             }
             guard.changes.push(Box::pin(async move {
-                tokio::select! { _ = receiver.recv() => {}, _ = binding.retired.cancelled() => {} }
+                tokio::select! { _ = receiver.recv() => {}, _ = binding.withdrawn.cancelled() => {} }
             }));
         }
         Ok(guard)
@@ -735,7 +746,7 @@ impl ZahirFacade {
             return Err(EventError::Closed);
         };
         let guard = SubscriptionLease {
-            retired: binding.retired.clone(),
+            retired: binding.withdrawn.clone(),
             changes,
             provider: entry.provider,
             generation: provider_generation,

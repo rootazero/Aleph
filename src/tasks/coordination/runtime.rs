@@ -27,15 +27,16 @@ fn failure(message: impl ToString) -> AlephError {
 pub(crate) struct Source {
     pub provider: ProviderHandle,
     pub calls: tokio_util::task::TaskTracker,
+    pub withdrawn: CancellationToken,
     pub retired: CancellationToken,
 }
 
 impl Source {
     pub(crate) fn available(&self) -> bool {
-        self.provider.is_ready() && !self.retired.is_cancelled()
+        self.provider.is_ready() && !self.withdrawn.is_cancelled() && !self.retired.is_cancelled()
     }
     fn validate(&self, generation: u64) -> Result<()> {
-        if self.retired.is_cancelled() {
+        if self.withdrawn.is_cancelled() || self.retired.is_cancelled() {
             return Err(failure("collaboration source retired"));
         }
         self.provider.acquire_call(generation).map_err(failure)
@@ -348,6 +349,10 @@ impl CoordRuntime {
         })
     }
     #[cfg(test)]
+    pub(crate) fn task_retirement(&self) -> CancellationToken {
+        self.task.source().unwrap().retired
+    }
+    #[cfg(test)]
     pub(crate) async fn connection_weak(&self) -> Weak<Mutex<Connection>> {
         Arc::downgrade(
             &self
@@ -486,7 +491,25 @@ impl CoordRuntime {
                         )),
                         ..Default::default()
                     };
-                    store.update_task_if_current(&task, update).await?;
+                    #[cfg(test)]
+                    if PAUSE_CUT.try_with(|_| ()).is_ok() {
+                        tokio::task::yield_now().await;
+                    }
+                    if store.update_task_if_current(&task, update).await?.is_none()
+                        && store.get_task(&task.id).await?.is_some_and(|current| {
+                            matches!(
+                                current.status,
+                                CoordTaskStatus::Pending
+                                    | CoordTaskStatus::InProgress
+                                    | CoordTaskStatus::Blocked
+                            )
+                        })
+                    {
+                        return Err(failure(format!(
+                            "Task {} changed during pause; retry stop",
+                            task.id
+                        )));
+                    }
                 }
             }
             Ok::<_, AlephError>(())
@@ -499,7 +522,10 @@ impl CoordRuntime {
             }
             Ok::<_, AlephError>(())
         };
-        let (pause_result, drain_result) = tokio::join!(pause, drain);
+        // Cancellation can synchronously settle the attempt. Invalidate its
+        // claim first, but always drain, even when the pause write fails.
+        let pause_result = pause.await;
+        let drain_result = drain.await;
         loop_result?;
         drain_result?;
         pause_result?;
@@ -530,6 +556,22 @@ macro_rules! task_operations {
                 if !self.runtime.teams.db.source()?.available() { return Err(failure("Teams unavailable")); }
                 drop(self.runtime.store(self.generation.as_ref()).await?);
                 Ok(Some(lease))
+            }
+            async fn settle_scheduled_run(
+                &self,
+                claim: &ClaimedTask,
+                mut outcome: ScheduledRunOutcome,
+            ) -> Result<SettlementDisposition> {
+                let store = self.runtime.store(self.generation.as_ref()).await?;
+                // A failed pause may leave a live claim. A shutdown cancellation
+                // must never turn it into a terminal task before the retry.
+                if outcome.update.status == Some(CoordTaskStatus::Cancelled)
+                    && self.runtime.admit_claim(claim).is_err()
+                {
+                    outcome.update.status = Some(CoordTaskStatus::Paused);
+                    outcome.update.result = Some("Source stopped; verify the previous attempt before resuming".into());
+                }
+                store.as_ref().expect("initialized").settle_scheduled_run(claim, outcome).await
             }
             async fn claim_scheduled_task(
                 &self,
@@ -571,7 +613,7 @@ task_operations! {
     retry_task(observed: &CoordTask) -> Option<CoordTask> => wake;
     control_task(id: &str, control: TaskControl) -> CoordTaskStatus => wake;
 
-    settle_scheduled_run(claim: &ClaimedTask, outcome: ScheduledRunOutcome) -> SettlementDisposition;
+
     read_review_target(observed: &CoordTask) -> Option<ReviewTarget>;
     review_task_attempt(target: ReviewTarget, decision: TaskReviewDecision) -> ReviewDisposition => wake;
     submit_review(observed: &CoordTask, decision: TaskReviewDecision) -> ReviewDisposition => wake;
@@ -603,7 +645,7 @@ task_operations! {
 }
 
 #[cfg(test)]
-tokio::task_local! {pub(super) static BEFORE_COMMIT: Box<dyn Fn() + Send>;}
+tokio::task_local! {pub(crate) static BEFORE_COMMIT: Box<dyn Fn() + Send>;}
 
 #[cfg(test)]
 mod tests {
@@ -623,6 +665,7 @@ mod tests {
                 Source {
                     provider: provider.clone(),
                     calls: Default::default(),
+                    withdrawn: Default::default(),
                     retired: Default::default(),
                 },
             )
@@ -720,6 +763,7 @@ mod tests {
                 Source {
                     provider: provider.clone(),
                     calls: Default::default(),
+                    withdrawn: Default::default(),
                     retired: Default::default(),
                 },
             )
@@ -777,6 +821,7 @@ async fn collaboration_round1_pause_failure_still_cancels_and_restores_dispatch(
                 Source {
                     provider: crate::capability::collaboration::ingress(name),
                     calls: Default::default(),
+                    withdrawn: Default::default(),
                     retired: Default::default(),
                 },
             )
@@ -815,4 +860,104 @@ async fn collaboration_round1_pause_failure_still_cancels_and_restores_dispatch(
     Worker::stop(&mut *runtime.worker.lock().await)
         .await
         .unwrap();
+}
+
+#[cfg(test)]
+tokio::task_local! {static PAUSE_CUT: ();}
+
+#[cfg(test)]
+async fn cancellation_settlement(name: &str, fail_pause: bool) {
+    use crate::teams::dispatcher::lifecycle_tests::{dispatcher, settling_member};
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = CoordRuntime::new(
+        Some(dir.path().to_owned()),
+        Arc::new(GatewayEventBus::new()),
+    );
+    let provider = crate::capability::collaboration::ingress(name);
+    for source in ["tasks", "teams", "workflow"] {
+        runtime
+            .mount(
+                source,
+                Source {
+                    provider: if source == name {
+                        provider.clone()
+                    } else {
+                        crate::capability::collaboration::ingress(source)
+                    },
+                    calls: Default::default(),
+                    withdrawn: Default::default(),
+                    retired: Default::default(),
+                },
+            )
+            .unwrap();
+    }
+    let store = runtime.acquire().await.unwrap();
+    let (d, adapter) = dispatcher(dir.path(), store.clone()).await;
+    let id = settling_member(&d, &adapter, name == "workflow").await;
+    runtime.install_dispatcher(&d);
+    let db = runtime
+        .task
+        .value
+        .read()
+        .await
+        .as_ref()
+        .unwrap()
+        .connection_handle();
+    if fail_pause {
+        db.lock().await.execute_batch("CREATE TRIGGER fail_pause BEFORE UPDATE ON coord_tasks WHEN NEW.status='paused' BEGIN SELECT RAISE(ABORT,'pause unavailable'); END;").unwrap();
+    }
+    provider
+        .transition(crate::capability::provider::ProviderState::Stopping)
+        .unwrap();
+    let stop = PAUSE_CUT.scope((), runtime.stop_source(name)).await;
+    assert_eq!(adapter.0.load(Ordering::SeqCst), 1);
+    let settlement = adapter.2.get().expect("cancel must settle the attempt");
+    if fail_pause {
+        assert!(settlement
+            .as_ref()
+            .unwrap_err()
+            .contains("pause unavailable"));
+        assert!(stop.is_err());
+        db.lock()
+            .await
+            .execute_batch("DROP TRIGGER fail_pause")
+            .unwrap();
+        runtime.stop_source(name).await.unwrap();
+    } else {
+        assert_eq!(settlement.as_ref().unwrap(), &SettlementDisposition::Stale);
+        stop.unwrap();
+    }
+    assert_eq!(
+        store.get_task(&id).await.unwrap().unwrap().status,
+        CoordTaskStatus::Paused
+    );
+    provider
+        .transition(crate::capability::provider::ProviderState::Stopped)
+        .unwrap();
+    provider
+        .transition(crate::capability::provider::ProviderState::Disabled)
+        .unwrap();
+    crate::capability::collaboration::set_enabled(&provider, true);
+    assert_eq!(
+        store.control_task(&id, TaskControl::Resume).await.unwrap(),
+        CoordTaskStatus::Pending
+    );
+    Worker::stop(&mut *runtime.worker.lock().await)
+        .await
+        .unwrap();
+}
+#[cfg(test)]
+#[tokio::test]
+async fn collaboration_round2_workflow_cancel_settles() {
+    cancellation_settlement("workflow", false).await;
+}
+#[cfg(test)]
+#[tokio::test]
+async fn collaboration_round2_teams_cancel_settles() {
+    cancellation_settlement("teams", false).await;
+}
+#[cfg(test)]
+#[tokio::test]
+async fn collaboration_round2_pause_failure_cancel_settles() {
+    cancellation_settlement("workflow", true).await;
 }

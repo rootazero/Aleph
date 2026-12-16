@@ -294,12 +294,10 @@ impl ProviderRegistry {
             .flatten()
             .ok_or_else(|| ProviderRegistryError::OwnershipConflict(id.clone()))?;
         if let Some(entry) = old {
-            entry
-                .collaboration
-                .as_ref()
-                .expect("checked source")
-                .retired
-                .cancel();
+            // A replacement has already drained the previous runtime.
+            let binding = entry.collaboration.as_ref().expect("checked source");
+            binding.withdrawn.cancel();
+            binding.retired.cancel();
         }
         state.revision = state.revision.saturating_add(1);
         registration.descriptor.revision = CapabilityRevision(state.revision);
@@ -309,6 +307,7 @@ impl ProviderRegistry {
             contract,
             operations,
             token: issued.pop().expect("one source"),
+            withdrawn: Default::default(),
             retired: Default::default(),
             roundtable: Default::default(),
             calls: Default::default(),
@@ -350,7 +349,9 @@ impl ProviderRegistry {
         ) {
             return false;
         }
-        binding.retired.cancel();
+        // The synchronous close/unregister path only unpublishes the entry.
+        // The pending drain orders runtime retirement against SQLite commits.
+        binding.withdrawn.cancel();
         state.entries.remove(&key);
         state.revision = state.revision.saturating_add(1);
         drop(state);

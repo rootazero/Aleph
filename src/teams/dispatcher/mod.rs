@@ -355,7 +355,14 @@ pub(crate) mod lifecycle_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Default)]
-    pub(crate) struct Adapter(pub AtomicUsize);
+    pub(crate) struct Adapter(
+        pub AtomicUsize,
+        std::sync::OnceLock<(
+            Arc<dyn CoordTaskStore>,
+            crate::tasks::coordination::ClaimedTask,
+        )>,
+        pub std::sync::OnceLock<Result<crate::tasks::coordination::SettlementDisposition, String>>,
+    );
     #[async_trait::async_trait]
     impl ExecutionAdapter for Adapter {
         async fn execute(
@@ -367,6 +374,27 @@ pub(crate) mod lifecycle_tests {
             std::future::pending().await
         }
         async fn cancel(&self, _: &str) -> Result<(), ExecutionError> {
+            if let Some((store, claim)) = self.1.get() {
+                use crate::tasks::coordination::*;
+                self.0.fetch_add(1, Ordering::SeqCst);
+                let result = store
+                    .settle_scheduled_run(
+                        claim,
+                        ScheduledRunOutcome {
+                            status: TaskRunStatus::Abandoned,
+                            summary: None,
+                            error: Some("cancelled".into()),
+                            update: CoordTaskUpdate {
+                                status: Some(CoordTaskStatus::Cancelled),
+                                ..Default::default()
+                            },
+                        },
+                    )
+                    .await
+                    .map_err(|error| error.to_string());
+                self.2.set(result).unwrap();
+                return Ok(());
+            }
             match self.0.fetch_add(1, Ordering::SeqCst) {
                 0 => Err(ExecutionError::Failed("cancel unavailable".into())),
                 1 => Err(ExecutionError::RunNotFound("late registration".into())),
@@ -418,16 +446,34 @@ pub(crate) mod lifecycle_tests {
         (dispatcher, adapter)
     }
     pub(crate) async fn running(dispatcher: &Arc<TeamDispatcher>) -> String {
+        track_member(dispatcher, None, true).await
+    }
+    pub(crate) async fn settling_member(
+        dispatcher: &Arc<TeamDispatcher>,
+        adapter: &Adapter,
+        workflow: bool,
+    ) -> String {
+        track_member(dispatcher, Some(adapter), workflow).await
+    }
+    async fn track_member(
+        dispatcher: &Arc<TeamDispatcher>,
+        adapter: Option<&Adapter>,
+        workflow: bool,
+    ) -> String {
         let store = &dispatcher.coord_store;
         let task = store
             .create_task(NewCoordTask {
-                team_id: None,
+                team_id: (!workflow).then(|| "T".into()),
                 subject: "active".into(),
                 description: String::new(),
                 owner: Some("worker".into()),
                 priority: Priority::Normal,
                 blocked_by: vec![],
-                metadata: serde_json::json!({"workflow_run_id":"test"}),
+                metadata: if workflow {
+                    serde_json::json!({"workflow_run_id":"test"})
+                } else {
+                    serde_json::json!({})
+                },
             })
             .await
             .unwrap();
@@ -436,6 +482,9 @@ pub(crate) mod lifecycle_tests {
             .await
             .unwrap()
             .unwrap();
+        if let Some(adapter) = adapter {
+            assert!(adapter.1.set((store.clone(), claim.clone())).is_ok());
+        }
         dispatcher
             .running
             .lock()
@@ -444,7 +493,7 @@ pub(crate) mod lifecycle_tests {
         let completion = tokio_util::task::TaskTracker::new();
         let child = completion.spawn(std::future::pending());
         dispatcher.track(
-            true,
+            workflow,
             Some((task.id.clone(), claim.claim_id().clone())),
             completion,
             child,

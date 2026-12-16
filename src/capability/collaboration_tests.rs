@@ -791,3 +791,77 @@ async fn collaboration_cold_start_and_stop() {
         .await
         .unwrap();
 }
+
+async fn withdraw_during_commit(close_host: bool) {
+    use crate::tasks::coordination::runtime::{CoordRuntime, BEFORE_COMMIT};
+    let dir = tempfile::tempdir().unwrap();
+    let host = ProjectionHost::mount(ToolHandlerRegistry::new(), Arc::new(OwnershipTree::new()));
+    assert!(host.wait_until_ready().await);
+    let mut handlers = HandlerRegistry::empty();
+    handlers.register("teams.list_tasks", |_| async { unreachable!() });
+    host.mount_collaboration(
+        &mut handlers,
+        &SubagentsCapability::default(),
+        &Default::default(),
+    )
+    .await
+    .unwrap();
+    let runtime = CoordRuntime::new(
+        Some(dir.path().to_owned()),
+        Arc::new(crate::gateway::event_bus::GatewayEventBus::new()),
+    );
+    host.facade().attach_coord_runtime(runtime.clone()).unwrap();
+    let old = runtime.acquire().await.unwrap();
+    let task = old
+        .create_task(NewCoordTask {
+            team_id: None,
+            subject: "withdraw".into(),
+            description: String::new(),
+            owner: Some("worker".into()),
+            priority: Priority::Normal,
+            blocked_by: vec![],
+            metadata: json!({}),
+        })
+        .await
+        .unwrap();
+    let retired = runtime.task_retirement();
+    let (entered, mut at_commit) = tokio::sync::mpsc::unbounded_channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let store = old.clone();
+    let claim = tokio::spawn(BEFORE_COMMIT.scope(
+        Box::new(move || {
+            entered.send(()).unwrap();
+            let _ = wait.recv();
+        }),
+        async move { store.claim_scheduled_task(&task, ScheduledClaim::Run).await },
+    ));
+    at_commit.recv().await.unwrap();
+    let close = host.clone().close_and_await();
+    tokio::pin!(close);
+    if close_host {
+        assert!(futures::poll!(&mut close).is_pending());
+    } else {
+        assert!(handlers.unregister("teams.list_tasks"));
+    }
+    let ordered = !retired.is_cancelled();
+    let denied = matches!(
+        futures::poll!(old.get_task("missing")),
+        std::task::Poll::Ready(Err(_))
+    );
+    release.send(()).unwrap();
+    assert!(claim.await.unwrap().unwrap().is_some());
+    assert!(close.await.source_joined);
+    assert!(retired.is_cancelled());
+    assert!(denied, "old handle accepted after withdrawal");
+    assert!(ordered, "runtime retired inside an admitted commit");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn collaboration_round2_host_close_during_commit() {
+    withdraw_during_commit(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn collaboration_round2_last_operation_during_commit() {
+    withdraw_during_commit(false).await;
+}
