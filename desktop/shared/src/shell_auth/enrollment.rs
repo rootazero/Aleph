@@ -8,7 +8,7 @@ mod wire;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 pub use wire::{
     serve_local_enrollment, EnrollmentChannel, EnrollmentEndpoint, EnrollmentOffer, HostEnrollment,
-    HostEnrollmentOffer, MAX_CREDENTIAL,
+    HostEnrollmentMenu, ReadyHostEnrollment, MAX_CREDENTIAL,
 };
 
 /// The private exchange is unavailable on platforms without an accepted transport adapter.
@@ -25,6 +25,10 @@ pub fn serve_local_enrollment(
     Err(super::identity::IdentityError::PlatformUnavailable)
 }
 
+pub const MAX_ENROLLMENT_CHOICES: usize = 64;
+/// Only wakes the next Unix handshake. It carries no identity or authorization.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub const REOPEN_REQUEST: u8 = 1;
 pub const ENROLLMENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

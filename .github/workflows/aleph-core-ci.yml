@@ -299,6 +299,16 @@ jobs:
       - name: Run sandbox tests
         run: cargo test -p alephcore --lib sandbox
 
+      - name: Verify macOS Shell operator and authentication lifetimes
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest scripts.tests.test_nsh_package.DeveloperIdPackaging
+          cargo check --locked -p alephcore --bin aleph-server --features local-shell-auth
+          cargo test --locked -p aleph-desktop --lib --features local-shell-auth -- shell_auth platform::enrollment_tests | tee "$RUNNER_TEMP/mac-desktop.log"
+          python3 qa/sandbox/replay_shell_gates.py --mac-core "$RUNNER_TEMP/core.log" --mac-desktop "$RUNNER_TEMP/mac-desktop.log"
+
       - name: Verify Shell consent and fixed-input provider contracts
         if: runner.os == 'Linux'
         shell: bash
@@ -312,11 +322,43 @@ jobs:
             done
           }
           require_shell_tests "$RUNNER_TEMP/core.log" \
+            builtin_tools::bash_exec::tests::every_process_action_face_reaches_the_journal_resolver \
+            extension::manifest::inputs::tests::rejects_different_bytes_when_path_metadata_matches \
+            secrets::ssh_config::unix::tests::pinned_files_reject_different_bytes_when_metadata_matches \
+            gateway::interfaces::wechat::delivery_tests::guarded_send_stops_after_unreadable_receipt \
+            gateway::interfaces::wechat::delivery_tests::guarded_send_never_reposts_a_redirect_or_trusts_its_body \
+            gateway::interfaces::wechat::delivery_tests::ordinary_send_retries_after_unreadable_receipt \
+            gateway::interfaces::wechat::delivery_tests::guarded_send_continues_after_successful_receipt \
+            gateway::interfaces::wechat::delivery_tests::guarded_send_stops_after_source_revoked_during_http_receipt \
+            gateway::interfaces::telegram::bot_instance::tests::guarded_send_refuses_redirects_while_ordinary_delivery_follows \
+            gateway::interfaces::telegram::delivery::tests::shell_delivery_stops_on_partial_text_or_attachment_failure \
+            gateway::interfaces::telegram::delivery::tests::guarded_media_requires_complete_matching_receipts \
+            gateway::interfaces::feishu::bound::tests::staged_image_waits_for_the_filesystem_before_publication \
+            gateway::interfaces::feishu::bound::tests::feishu_adapter_stages_media_and_maps_rate_limit_and_stream_settlement \
             builtin_tools::bash_interaction::tests::git_prompt_binds_the_question_and_the_object_format \
             exec::approval::channel_bridge::tests::native_channel_approval_rechecks_revocation_after_transport_wait \
             exec::approval::channel_bridge::tests::retired_shell_approval_cannot_resolve_a_fresh_identical_card \
+            exec::approval::channel_bridge::tests::cancelled_ordinary_delivery_unregisters_before_expiring_the_mirror \
+            gateway::interfaces::queued_write::tests::shell_queue_preserves_ordinary_writes_when_a_full_socket_loses_authority \
+            gateway::interfaces::queued_write::tests::shell_queue_keeps_revoked_bytes_out_of_the_socket \
+            gateway::interfaces::queued_write::tests::shell_queue_skips_cancelled_binary_frames_without_losing_the_next_reply \
+            gateway::interfaces::webhook::process::tests::shell_queue_revocation_skips_webhook_send_before_child_dispatch \
+            gateway::interfaces::webhook::process::tests::shell_queue_webhook_consumes_late_reply_after_cancellation \
+            gateway::interfaces::webhook::process::tests::shell_queue_webhook_retires_blocked_pipe_before_next_frame \
+            gateway::interfaces::nostr::message_ops::ops::tests::shell_queue_reconnect_keeps_only_the_unsubmitted_relay_head \
+            gateway::interfaces::nostr::message_ops::ops::tests::shell_queue_keeps_a_relay_ack_live_before_a_guarded_frame \
+            gateway::interfaces::queued_write::tests::shell_queue_fences_cancelled_stale_and_partial_writes \
+            exec::approval::channel_bridge::tests::cancelled_shell_approval_retires_the_mirrored_card \
             gateway::channel_registry::binding::ingress::tests::shell_channel_rechecks_source_while_ordinary_replies_keep_lineage \
             gateway::desktop_capability::shell_auth::enrollment::tests::local_enrollment_drains_automation_and_cancels_before_key_access \
+            gateway::desktop_capability::shell_auth::enrollment::tests::shell_operator_never_issues_a_challenge_after_the_launch_deadline \
+            gateway::desktop_capability::shell_auth::enrollment::tests::shell_operator_shutdown_and_binding_commit_share_one_boundary \
+            gateway::desktop_capability::shell_auth::enrollment::wire::tests::local_enrollment_requires_one_live_session_matching_the_private_link \
+            gateway::security::store::shell_operators::tests::local_enrollment_rejects_a_recreated_requester_before_key_access \
+            gateway::security::store::tests::shell_operator_management_survives_catalog_removal_without_crossing_accounts \
+            gateway::security::store::tests::shell_operator_menu_restricts_existing_binding_to_its_operator_account_and_generation \
+            gateway::desktop_capability::shell_auth::tests::native_handoff_never_starts_a_cold_helper \
+            gateway::desktop_capability::shell_auth::tests::native_handoff_rechecks_private_proof_when_publishing \
             gateway::desktop_capability::shell_auth::tests::native_handoff_cannot_publish_when_requester_recheck_fails \
             gateway::execution_engine::shell_authority::tests::shell_authority_denial_always_precedes_prompt \
             gateway::execution_engine::shell_dialogue::tests::shell_dialogue_rejects_replaced_repository_before_dispatch \
@@ -329,19 +371,43 @@ jobs:
             sandbox::provider::transport::tests::shell_channel_retired_while_waiting_for_writer_never_queues_an_execute \
             tools::scoped::dispatch::tests::shell_channel_approval_never_fans_out_to_global_observers \
             sandbox::shell_policy::tests::shell_policy_approval_binds_one_frame_and_never_discloses_it
-          cargo test --locked -p aleph-desktop --lib shell_auth | tee "$RUNNER_TEMP/desktop-shell.log"
+          cargo test --locked -p aleph-slot-api --lib | tee "$RUNNER_TEMP/slot.log"
+          require_shell_tests "$RUNNER_TEMP/slot.log" \
+            error_kind::tests::a_fence_id_cannot_change_the_error_or_its_recovery_hint
+          cargo test --locked -p aleph-client --lib | tee "$RUNNER_TEMP/client.log"
+          require_shell_tests "$RUNNER_TEMP/client.log" \
+            credential_store::os::explicit_retry_reconnects_after_secret_service_startup_failure
+          cargo check --locked -p alephcore --bin aleph-server --features local-shell-auth
+          cargo test --locked -p aleph-desktop --features local-shell-auth --lib -- shell_auth platform::enrollment_tests | tee "$RUNNER_TEMP/desktop-shell.log"
+          python3 -IB qa/sandbox/test_local_debian_install.py
           require_shell_tests "$RUNNER_TEMP/desktop-shell.log" \
+            shell_auth::identity::linux::development_desktop_requires_a_local_seat_or_the_test_host_xrdp_service \
+            shell_auth::identity::linux::temporary::tests::cancellation_without_a_terminal_reply_retires_the_caller \
+            shell_auth::install::local_debian::cancellation_does_not_queue_behind_a_blocking_install \
+            shell_auth::identity::linux::temporary::tests::only_fresh_polkit_challenges_can_precede_or_follow_consent \
+            shell_auth::proof_tests::retired_development_inventory_is_no_longer_a_valid_receipt \
             shell_auth::enrollment::wire::tests::enrollment_wire_requires_device_admission_before_key_access \
+            shell_auth::enrollment::wire::tests::macos_enrollment_keeps_isolation_after_core_cancels_until_host_returns \
+            shell_auth::enrollment::wire::tests::management_connection_rejects_enrollment_hidden_in_alternatives \
+            platform::enrollment_tests::enrollment_keeps_automation_blocked_until_the_platform_closes \
+            shell_auth::enrollment::wire::tests::enrollment_delivers_every_choice_across_bounded_frames \
+            shell_auth::enrollment::wire::tests::enrollment_rejects_an_oversized_menu_before_reading_any_choices \
+            shell_auth::enrollment::wire::tests::enrollment_choices_reject_ambiguous_local_selection \
             shell_auth::enrollment::wire::tests::enrollment_launch_rejects_an_expired_link_before_reading_the_nonce \
             shell_auth::enrollment::wire::tests::enrollment_launch_rejects_an_unexpected_kernel_peer_before_sending_nonce \
             shell_auth::enrollment::wire::tests::enrollment_launch_sends_no_nonce_to_a_live_unverified_child \
             shell_auth::identity::release::tests::shell_auth_installed_release_refuses_the_uninstalled_test_process \
+            shell_auth::install::tests::retired_install_never_accepts_a_core_release \
+            shell_auth::install::tests::installation_preserves_the_earlier_core_release_deadline \
             shell_auth::install::tests::install_rejects_drift_before_consent_or_after_release \
+            shell_auth::github::tests::github_readback_cannot_extend_the_saved_grant \
             shell_auth::proof_tests::github_login_opens_only_the_official_url_and_requires_guarded_storage_and_fresh_readback \
             shell_auth::proof_tests::unlock_requires_current_session_and_fresh_protected_key_use
           cargo test --locked -p aleph-sandbox-provider-ipc -p aleph-sandbox-provider -p aleph-feishu-provider-ipc | tee "$RUNNER_TEMP/shell-ipc.log"
           require_shell_tests "$RUNNER_TEMP/shell-ipc.log" \
             duplex::tests::queued_shell_send_rechecks_admission_after_the_writer_unblocks \
+            duplex::tests::cancelled_shell_snapshot_releases_an_unwritten_frame_without_closing_ipc \
+            duplex::tests::cancelled_shell_send_during_flush_closes_ipc_without_resuming_flush \
             duplex::tests::shell_send_rechecks_between_partial_writes_and_closes_on_revocation \
             sandbox::shell_lifecycle::launch_tests::shell_channel_cancel_while_waiting_for_core_prevents_creation \
             sandbox::shell_lifecycle::launch_tests::shell_channel_lost_core_after_grant_cannot_launch \
@@ -355,7 +421,13 @@ jobs:
       # Cheap to close (the targets are already linked for `--lib`, and the
       # tests themselves finish in well under a second).
       - name: Run binary-target tests
-        run: cargo test -p alephcore --bins
+        shell: bash
+        run: |
+          set -eo pipefail
+          cargo test -p alephcore --bins | tee "$RUNNER_TEMP/bins.log"
+          if [[ $RUNNER_OS == Linux ]]; then
+            python3 qa/sandbox/replay_shell_gates.py --bins "$RUNNER_TEMP/bins.log"
+          fi
 
       # `--test '*'` runs every binary in tests/, rather than a hand-kept list
       # of names. The list is what let 6 of the 132 targets that existed then run
@@ -718,7 +790,16 @@ jobs:
           nsh check interfaces/panel
           node --test interfaces/panel/web/host.test.mjs interfaces/panel/modules/nebulaViewport.test.mjs
 
+      - name: Build the Panel for packaged shell tests
+        run: nsh build interfaces/panel -o interfaces/panel/out-bundle
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nsh-shell-test-bundle
+          path: interfaces/panel/out-bundle/
+          if-no-files-found: error
+
   desktop-shell:
+    needs: panel-tsx
     name: Desktop Shell Check (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -743,8 +824,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-4-dev libssl-dev
 
-      - name: Clippy
-        run: cargo clippy --locked -p aleph-nsh-shell --all-targets -- -D warnings
-
+      - uses: actions/download-artifact@v8
+        with:
+          name: nsh-shell-test-bundle
+          path: interfaces/panel/out-bundle
       - name: Test desktop host and shell
-        run: cargo test --locked -p aleph-desktop-host -p aleph-nsh-shell
+        shell: bash
+        run: |
+          set -eo pipefail
+          cargo test --locked -p aleph-desktop-host -p aleph-nsh-shell
+          cargo test --locked -p aleph-nsh-shell --features packaged-tsx-panel --lib | tee "$RUNNER_TEMP/nsh.log"
+          if [[ "$RUNNER_OS" == Linux || "$RUNNER_OS" == macOS ]]; then
+            python3 qa/sandbox/replay_shell_gates.py --nsh "$RUNNER_TEMP/nsh.log"
+          fi
+
+      - name: Clippy
+        run: |
+          cargo clippy --locked -p aleph-nsh-shell --all-targets --features packaged-tsx-panel --no-deps -- -D warnings
+          cargo clippy --locked -p aleph-nsh-shell --all-targets -- -D warnings

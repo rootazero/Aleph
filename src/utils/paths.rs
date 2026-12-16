@@ -2171,7 +2171,7 @@ mod tests {
     #[test]
     fn test_get_all_skills_dirs() {
         let temp_dir = TempDir::new().unwrap();
-        let project = temp_dir.path().join("project");
+        let project = temp_dir.path().canonicalize().unwrap().join("project");
         std::fs::create_dir_all(&project).unwrap();
 
         // Create .git
@@ -2315,6 +2315,14 @@ mod tests {
         for dir in [&parent_skill, &nearby, &compat] {
             std::fs::create_dir_all(dir).unwrap();
         }
+        // On case-insensitive volumes both spellings resolve to the same
+        // directory. Discovery keeps the first matching spelling only.
+        let lowercase = child.join(".claude/skills");
+        let compat = if lowercase.is_dir() {
+            lowercase
+        } else {
+            compat
+        };
         assert_eq!(
             collect_project_skills_dirs(&child, None),
             [nearby.clone(), compat.clone()]
@@ -2442,7 +2450,7 @@ mod tests {
     #[test]
     fn test_get_all_skills_dirs_subdir() {
         let temp_dir = TempDir::new().unwrap();
-        let project = temp_dir.path().join("project");
+        let project = temp_dir.path().canonicalize().unwrap().join("project");
         let subdir = project.join("src").join("lib");
         std::fs::create_dir_all(&subdir).unwrap();
 
@@ -2558,7 +2566,7 @@ mod tests {
         use crate::extension::visibility::ScopeKey;
         let _home = IsolatedAlephHome::new();
         let temp_dir = TempDir::new().unwrap();
-        let project = temp_dir.path().join("project");
+        let project = temp_dir.path().canonicalize().unwrap().join("project");
         std::fs::create_dir_all(&project).unwrap();
         std::fs::create_dir(project.join(".git")).unwrap();
         let aleph_skills = project.join(".aleph").join("skills");

@@ -24,7 +24,7 @@ pub(crate) type Stopper = Box<dyn Fn() -> Result<bool, String> + Send + Sync>;
 pub(crate) struct LocalService {
     launcher: Arc<Launcher>,
     stopper: Arc<Stopper>,
-    ownership: Arc<dyn Fn() -> bool + Send + Sync>,
+    ownership: Arc<dyn Fn(bool) -> Option<bool> + Send + Sync>,
     phase: Arc<watch::Sender<ServerPhase>>,
     /// Whether an attempt is in flight. Held while the phase changes, so an
     /// attempt that settles cannot overwrite the start of a newer one.
@@ -42,7 +42,7 @@ impl LocalService {
         Self {
             launcher: Arc::new(launcher),
             stopper: Arc::new(stopper),
-            ownership: Arc::new(|| false),
+            ownership: Arc::new(|_| Some(false)),
             phase: Arc::new(watch::Sender::new(ServerPhase::Starting)),
             running: Arc::new((Mutex::new(false), Condvar::new())),
         }
@@ -50,7 +50,17 @@ impl LocalService {
 
     /// The `aleph-server` next to this executable, as the packaged app
     /// ships it; a compatible server already listening is used as it is.
-    pub(crate) fn bundled(mode: BundledMode) -> Self {
+    pub(crate) fn bundled(
+        mode: BundledMode,
+        #[cfg(all(
+            feature = "embedded-core",
+            feature = "tsx-panel",
+            any(target_os = "linux", target_os = "macos")
+        ))]
+        menu: Option<
+            tokio::sync::mpsc::Sender<Vec<crate::shell_operator::NativeEnrollmentSelection>>,
+        >,
+    ) -> Self {
         use aleph_desktop_host::local_server::{ensure_compatible_ready, BundledServer};
 
         #[derive(Default)]
@@ -64,15 +74,16 @@ impl LocalService {
         let owned = Arc::new(Mutex::new(Bundled::default()));
         let child = owned.clone();
         let ownership = owned.clone();
-        Self::new(
+        let mut service = Self::new(
             Box::new(move || {
-                tokio::runtime::Builder::new_current_thread()
+                let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
-                    .map_err(|_| "could not initialize the local service runtime".to_owned())?
-                    .block_on(async {
-                        let mut bundled = child.lock().unwrap();
-                        bundled.owns_listener = false;
+                    .map_err(|_| "could not initialize the local service runtime".to_owned())?;
+                // The attempt guard serializes launch and stop. Publish ownership only after readiness.
+                let mut bundled = std::mem::take(&mut *child.lock().unwrap());
+                let outcome = runtime.block_on(async {
+                        // A failed Hello does not replace a previously confirmed child.
                         #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "tsx-panel"))]
                         let mut prepared = None;
                         let listener_pid: Option<u32> = match &mode {
@@ -84,12 +95,13 @@ impl LocalService {
                             BundledMode::DesktopIpc(hello) => {
                                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                                 {
-                                    let Bundled { child, enrollment, .. } = &mut *bundled;
+                                    let Bundled { child, enrollment, owns_listener } = &mut bundled;
                                     Some(
                                         aleph_desktop_host::local_server::ensure_desktop_ready_with_enrollment(
                                             child, hello, || {
                                                 enrollment.take();
-                                                prepared = shell_enrollment::EnrollmentLaunch::prepare();
+                                                *owns_listener = false;
+                                                prepared = menu.as_ref().and_then(|_| shell_enrollment::EnrollmentLaunch::prepare());
                                                 prepared.as_ref().map(|launch| launch.endpoint())
                                             },
                                         )
@@ -116,12 +128,14 @@ impl LocalService {
                             .is_some_and(|pid| listener_pid.is_none_or(|listener| listener == pid));
                         #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "tsx-panel"))]
                         if let (Some(launch), Some(pid)) = (prepared, listener_pid) {
-                            if Some(pid) == child_pid {
-                                bundled.enrollment = launch.start(pid);
+                            if let Some(menu) = menu.as_ref().filter(|_| Some(pid) == child_pid) {
+                                bundled.enrollment = launch.start(pid, menu.clone());
                             }
                         }
                         Ok(bundled.owns_listener)
-                    })
+                    });
+                *child.lock().unwrap() = bundled;
+                outcome
             }),
             Box::new(move || {
                 let mut bundled = owned.lock().unwrap();
@@ -138,29 +152,62 @@ impl LocalService {
                 bundled.owns_listener = false;
                 Ok(running)
             }),
-        )
-        // Readiness and shutdown hold the child lock; status calls must not block the UI.
-        .with_ownership(move || {
-            ownership.try_lock().is_ok_and(|mut bundled| {
+        );
+        // Only a worker restarting the child may wait behind a status reader.
+        service.ownership = Arc::new(move |wait| {
+            let mut bundled = match ownership.try_lock() {
+                Err(std::sync::TryLockError::WouldBlock) if wait => ownership.lock().ok()?,
+                Ok(bundled) => bundled,
+                Err(std::sync::TryLockError::WouldBlock) => return None,
+                Err(std::sync::TryLockError::Poisoned(_)) => return Some(false),
+            };
+            Some(
                 bundled.owns_listener
                     && bundled
                         .child
                         .as_mut()
-                        .is_some_and(|server| server.running_pid().is_ok_and(|pid| pid.is_some()))
-            })
-        })
+                        .is_some_and(|server| server.running_pid().is_ok_and(|pid| pid.is_some())),
+            )
+        });
+        service
     }
 
-    pub(crate) fn with_ownership(
+    #[cfg(test)]
+    pub(crate) fn with_ownership<T: Into<Option<bool>>>(
         mut self,
-        ownership: impl Fn() -> bool + Send + Sync + 'static,
+        ownership: impl Fn() -> T + Send + Sync + 'static,
     ) -> Self {
-        self.ownership = Arc::new(ownership);
+        self.ownership = Arc::new(move |_| ownership().into());
         self
     }
 
+    #[cfg(all(
+        any(test, feature = "tsx-panel"),
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    pub(crate) async fn watch_launch(&self, owner: tokio_util::sync::CancellationToken) {
+        while self.running.0.try_lock().map_or(true, |starting| {
+            *starting || (self.ownership)(false) != Some(false)
+        }) {
+            tokio::select! {
+                _ = owner.cancelled() => return,
+                _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
+            }
+        }
+        owner.cancel();
+    }
+
+    #[cfg(all(
+        any(test, feature = "tsx-panel"),
+        any(target_os = "linux", target_os = "macos")
+    ))]
     pub(crate) fn owns_child(&self) -> bool {
-        (self.ownership)()
+        self.check_child(false)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn check_child(&self, wait: bool) -> bool {
+        !matches!(self.phase(), ServerPhase::Failed(_)) && (self.ownership)(wait) == Some(true)
     }
 
     /// Waits for any in-flight startup before stopping the child. Call off the
@@ -178,6 +225,10 @@ impl LocalService {
         let (attempt, settled) = &*self.running;
         let active = attempt.lock().unwrap();
         let _active = settled.wait_while(active, |active| *active).unwrap();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if restart && !self.check_child(true) {
+            return Ok(false);
+        }
         let stopped = (self.stopper)()?;
         if stopped && restart {
             self.phase.send_replace(ServerPhase::Starting);
@@ -355,6 +406,83 @@ mod tests {
             outcome.recv_timeout(Duration::from_secs(5)).unwrap(),
             Err("shutdown failed".into())
         );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_queued_restart_waits_for_the_status_reader_after_hello() {
+        let (entered, waiting) = mpsc::channel();
+        let owned = Arc::new(Mutex::new(true));
+        let reader = owned.lock().unwrap();
+        let check = owned.clone();
+        let mut service = LocalService::new(Box::new(|| Ok(true)), Box::new(|| Ok(true)));
+        service.ownership = Arc::new(move |wait| {
+            let result = check.try_lock().ok().map(|guard| *guard);
+            entered.send(()).unwrap();
+            result.or_else(|| wait.then(|| *check.lock().unwrap()))
+        });
+        service.publish_outcome(&Ok(true));
+        let restart = std::thread::spawn(move || service.restart_owned());
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        drop(reader);
+        assert_eq!(restart.join().unwrap(), Ok(true));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_failed_probe_disables_restart_but_does_not_retire_the_same_live_child() {
+        let owner = tokio_util::sync::CancellationToken::new();
+        let service = LocalService::new(
+            Box::new(|| Err("hello timed out".into())),
+            Box::new(|| Ok(true)),
+        )
+        .with_ownership(|| true);
+        service.start();
+        assert!(matches!(settled(&service), ServerPhase::Failed(_)));
+        assert!(!service.owns_child());
+        assert_eq!(service.restart_owned(), Ok(false));
+        assert!(matches!(service.phase(), ServerPhase::Failed(_)));
+        let watching = service.watch_launch(owner.clone());
+        assert!(tokio::time::timeout(Duration::from_millis(25), watching)
+            .await
+            .is_err());
+        assert!(!owner.is_cancelled());
+        service.publish_outcome(&Ok(true));
+        assert!(service.owns_child());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn losing_an_owned_core_retires_the_parked_menu_without_a_click() {
+        use std::time::Duration;
+        use tokio_util::sync::CancellationToken;
+        let owner = CancellationToken::new();
+        let service = LocalService::new(Box::new(|| Ok(true)), Box::new(|| Ok(true)))
+            .with_ownership(|| false);
+        tokio::time::timeout(Duration::from_secs(2), service.watch_launch(owner.clone()))
+            .await
+            .expect("dead child left an idle menu");
+        assert!(owner.is_cancelled());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_pending_readiness_check_does_not_retire_the_live_launch() {
+        let (service, finish, _) = gated(Ok(true));
+        let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let owned = ready.clone();
+        let service = service.with_ownership(move || owned.load(Ordering::Acquire));
+        service.start();
+        let owner = tokio_util::sync::CancellationToken::new();
+        let observation = service.watch_launch(owner.clone());
+        tokio::pin!(observation);
+        let during = tokio::time::timeout(Duration::from_millis(30), &mut observation).await;
+        ready.store(true, Ordering::Release);
+        finish.send(()).unwrap();
+        assert_eq!(settled(&service), ServerPhase::Ready);
+        assert!(during.is_err() && !owner.is_cancelled());
+        owner.cancel();
+        observation.await;
     }
 
     #[test]

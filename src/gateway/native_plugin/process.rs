@@ -250,6 +250,17 @@ impl Drop for CancelUnfinished<'_> {
     }
 }
 
+pub(super) fn private_launch_dir(prefix: &str) -> std::io::Result<TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir()
+}
+
 pub(super) fn private_command(executable: &Path, state: &Path) -> Result<Command> {
     let home = state.join("home");
     let temp = state.join("tmp");

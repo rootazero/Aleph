@@ -466,6 +466,7 @@ enum ShutdownState {
 
 pub(super) struct ShutdownRequest {
     state: Mutex<ShutdownState>,
+    enrollment: Arc<alephcore::gateway::desktop_capability::EnrollmentLifetime>,
     policy: Option<Arc<PolicyEngine>>,
     sandbox_provider: Option<Arc<alephcore::sandbox::provider::SandboxProvider>>,
 }
@@ -478,9 +479,16 @@ impl ShutdownRequest {
     ) -> Self {
         Self {
             state: Mutex::new(ShutdownState::Listening(shutdown)),
+            enrollment: Arc::default(),
             policy,
             sandbox_provider,
         }
+    }
+
+    pub(super) fn enrollment_lifetime(
+        &self,
+    ) -> Arc<alephcore::gateway::desktop_capability::EnrollmentLifetime> {
+        Arc::clone(&self.enrollment)
     }
 
     fn claim(&self, source: ShutdownSource) -> Option<ShutdownSource> {
@@ -493,6 +501,7 @@ impl ShutdownRequest {
             ShutdownState::Finished => return None,
             ShutdownState::Listening(_) => {}
         }
+        self.enrollment.retire();
         let ShutdownState::Listening(shutdown) =
             std::mem::replace(&mut *state, ShutdownState::Claimed(source))
         else {
@@ -555,6 +564,7 @@ impl ShutdownRequest {
         if matches!(*state, ShutdownState::Claimed(_)) {
             return true;
         }
+        self.enrollment.retire();
         *state = ShutdownState::Finished;
         if let Some(provider) = &self.sandbox_provider {
             provider.seal_admission();
@@ -680,6 +690,29 @@ mod tests {
 
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
+        }
+    }
+
+    #[test]
+    fn shutdown_retires_local_enrollment_before_terminal_cleanup() {
+        for source in [
+            Some(ShutdownSource::DesktopHost),
+            Some(ShutdownSource::DaemonRpc),
+            Some(ShutdownSource::CtrlC),
+            Some(ShutdownSource::Sigterm),
+            None,
+        ] {
+            let (shutdown, _control, _ready) =
+                alephcore::gateway::server::GatewayRunControl::channel();
+            let request = ShutdownRequest::new(shutdown, None, None);
+            let enrollment = request.enrollment_lifetime().child_token();
+            assert!(!enrollment.is_cancelled());
+            if let Some(source) = source {
+                assert!(request.claim(source).is_some());
+            } else {
+                assert!(!request.finish_serving());
+            }
+            assert!(enrollment.is_cancelled());
         }
     }
 

@@ -1,12 +1,11 @@
 //! Native-only presentation and one-shot selection of a private enrollment offer.
 
 use aleph_desktop::shell_auth::enrollment::{
-    BindingAction, EnrollmentEndpoint, EnrollmentPurpose, HostEnrollment, HostEnrollmentOffer,
-    NativeEnrollmentIntent, MAX_CREDENTIAL,
+    BindingAction, EnrollmentEndpoint, EnrollmentPurpose, HostEnrollment, NativeEnrollmentIntent,
 };
 use aleph_desktop::shell_auth::identity::{IdentityError, VerifiedRelease};
-use nsh_core::element::desktop::MenuItem;
-use nsh_core::prelude::{blocking, cleanup, spawn};
+use nsh_core::element::{desktop::MenuItem, reactive::Owner};
+use nsh_core::prelude::{blocking, spawn};
 use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -31,8 +30,25 @@ pub struct PrivateEnrollmentLink {
 /// no serialized representation or Panel handler for this value.
 #[derive(Clone)]
 pub struct NativeEnrollmentSelection {
-    review: Review,
+    choice: Option<(Review, NativeEnrollmentIntent)>,
     permit: Arc<Mutex<Option<Permit>>>,
+    retired: CancellationToken,
+    view_closed: CancellationToken,
+    reopen: Option<Arc<Reopen>>,
+}
+
+type Exchange = Box<dyn FnOnce() -> Result<Vec<NativeEnrollmentSelection>, IdentityError> + Send>;
+type OpenMenu = Arc<
+    Mutex<
+        dyn FnMut(CancellationToken) -> Result<Vec<NativeEnrollmentSelection>, IdentityError>
+            + Send,
+    >,
+>;
+
+struct Reopen {
+    owner: CancellationToken,
+    exchange: Mutex<Option<OpenMenu>>,
+    attempt: Mutex<Option<CancellationToken>>,
 }
 
 impl NativeEnrollmentSelection {
@@ -49,11 +65,11 @@ impl NativeEnrollmentSelection {
             link.retired,
             link.expires,
         )?;
-        let offer = host.prepare()?;
-        if offer.intent() != &intent {
+        let selection = Self::from_authenticated(host, link.device_credential)?;
+        if selection.choice.as_ref().map(|(_, scope)| scope) != Some(&intent) {
             return Err(IdentityError::InvalidProof);
         }
-        Self::from_offer(offer, link.device_credential)
+        Ok(selection)
     }
 
     /// Keep Core's authenticated scope, generation and endpoint through native selection.
@@ -61,82 +77,271 @@ impl NativeEnrollmentSelection {
         host: HostEnrollment,
         device_credential: Zeroizing<String>,
     ) -> Result<Self, IdentityError> {
-        Self::from_offer(host.prepare()?, device_credential)
-    }
-
-    fn from_offer(
-        offer: HostEnrollmentOffer,
-        device_credential: Zeroizing<String>,
-    ) -> Result<Self, IdentityError> {
-        if !(1..=MAX_CREDENTIAL).contains(&device_credential.len()) {
+        let menu = host.wait_for_local_menu()?.local_menu(&device_credential)?;
+        if menu.choices().count() != 1 {
             return Err(IdentityError::InvalidProof);
         }
-        let (retired, expires) = offer.lifetime();
-        let retire_on_drop = retired.clone().drop_guard();
-        let review = Review::new(
-            offer.intent(),
-            offer.account().to_owned(),
-            hex::encode(offer.archive_fingerprint()),
-            offer.generation(),
-        );
-        let selection = Self {
-            review,
-            permit: Arc::new(Mutex::new(Some(Permit {
+        Self::from_menu(menu)
+            .pop()
+            .ok_or(IdentityError::InvalidProof)
+    }
+
+    pub(crate) fn from_menu(
+        menu: aleph_desktop::shell_auth::enrollment::HostEnrollmentMenu,
+    ) -> Vec<Self> {
+        let (retired, expires) = menu.lifetime();
+        let view_closed = CancellationToken::new();
+        let intents: Vec<_> = menu.choices().cloned().collect();
+        let account = menu.account().to_owned();
+        let archive = hex::encode(menu.archive_fingerprint());
+        let generation = menu.generation();
+        let permit = Arc::new(Mutex::new(Some(Permit {
+            retire_on_drop: retired.clone().drop_guard(),
+            retired: retired.clone(),
+            expires,
+            execute: Box::new(move |selected| menu.select(selected)),
+        })));
+        intents
+            .into_iter()
+            .map(|intent| Self {
+                choice: Some((
+                    Review::new(&intent, account.clone(), archive.clone(), generation),
+                    intent,
+                )),
+                permit: permit.clone(),
+                view_closed: view_closed.clone(),
+                reopen: None,
                 retired: retired.clone(),
-                retire_on_drop,
-                expires,
-                execute: Box::new(move || offer.complete(&device_credential)),
-            }))),
-        };
-        Ok(selection)
+            })
+            .collect()
     }
 
-    fn take(&self) -> Option<Permit> {
-        self.permit.lock().ok()?.take().filter(Permit::is_current)
+    fn take(
+        &self,
+        visible: bool,
+    ) -> Option<impl FnOnce() -> Result<NonZeroU64, IdentityError> + Send + 'static> {
+        if !self.can_report(visible) {
+            return None;
+        }
+        let permit = self.permit.lock().ok()?.take().filter(Permit::is_current)?;
+        let intent = self.choice.as_ref()?.1.clone();
+        Some(move || permit.run(intent))
     }
 
-    fn item(&self, refresh: impl Fn() + Clone + 'static) -> Option<MenuItem> {
-        if !self
-            .permit
-            .lock()
-            .ok()?
-            .as_ref()
-            .is_some_and(Permit::is_current)
+    #[cfg(any(
+        test,
+        all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos"))
+    ))]
+    pub(crate) fn check_unlock(active: bool, deadline: Instant) -> Result<(), IdentityError> {
+        if !active {
+            return Err(IdentityError::Retired);
+        }
+        if Instant::now() >= deadline {
+            return Err(IdentityError::AccountUnverified);
+        }
+        Ok(())
+    }
+
+    #[cfg(any(
+        test,
+        all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos"))
+    ))]
+    pub(crate) fn after_ready(
+        menu: Result<Vec<Self>, IdentityError>,
+    ) -> Result<Vec<Self>, IdentityError> {
+        if !matches!(
+            menu,
+            Err(IdentityError::AccountUnverified | IdentityError::PeerClosed)
+        ) {
+            return menu;
+        }
+        Ok(vec![Self::retry_only()])
+    }
+
+    #[cfg(any(
+        test,
+        all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos"))
+    ))]
+    pub(crate) fn retry_only() -> Self {
+        let retired = CancellationToken::new();
+        retired.cancel();
+        Self {
+            choice: None,
+            permit: Arc::new(Mutex::new(None)),
+            retired,
+            view_closed: CancellationToken::new(),
+            reopen: None,
+        }
+    }
+
+    #[cfg(any(
+        test,
+        all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos"))
+    ))]
+    pub(crate) fn allow_reopen(
+        &mut self,
+        owner: CancellationToken,
+        exchange: impl FnMut(CancellationToken) -> Result<Vec<Self>, IdentityError> + Send + 'static,
+    ) {
+        self.set_reopen(owner, Arc::new(Mutex::new(exchange)));
+    }
+
+    fn set_reopen(&mut self, owner: CancellationToken, exchange: OpenMenu) {
+        self.reopen = Some(Arc::new(Reopen {
+            attempt: Mutex::new(None),
+            owner,
+            exchange: Mutex::new(Some(exchange)),
+        }));
+    }
+
+    pub(crate) fn park(&self) -> Option<Self> {
+        let slot = self.reopen.as_ref()?;
+        let open = slot.exchange.lock().ok()?.take()?;
+        self.retire();
+        if slot.owner.is_cancelled() {
+            return None;
+        }
+        let mut parked = self.clone();
+        parked.view_closed = CancellationToken::new();
+        parked.set_reopen(slot.owner.clone(), open);
+        Some(parked)
+    }
+
+    fn can_reopen(&self) -> bool {
+        self.retired.is_cancelled()
+            && !self.view_closed.is_cancelled()
+            && self.reopen.as_ref().is_some_and(|slot| {
+                !slot.owner.is_cancelled()
+                    && slot.exchange.lock().is_ok_and(|f| f.is_some())
+                    && slot.attempt.lock().is_ok_and(|a| a.is_none())
+            })
+    }
+
+    fn take_reopen(&self) -> Option<Exchange> {
+        if !self.can_reopen() {
+            return None;
+        }
+        let slot = self.reopen.as_ref()?;
+        let exchange = slot.exchange.lock().ok()?.clone()?;
+        let owner = slot.owner.clone();
+        let closed = self.view_closed.clone();
+        let attempt = owner.child_token();
+        let mut pending = slot.attempt.lock().ok()?;
+        if pending.is_some() || closed.is_cancelled() {
+            return None;
+        }
+        *pending = Some(attempt.clone());
+        drop(pending);
+        let slot = slot.clone();
+        Some(Box::new(move || {
+            let mut open = exchange.lock().map_err(|_| IdentityError::Retired)?;
+            if attempt.is_cancelled() || closed.is_cancelled() {
+                return Err(IdentityError::Retired);
+            }
+            let result = open(attempt);
+            slot.attempt
+                .lock()
+                .map_err(|_| IdentityError::Retired)?
+                .take();
+            if owner.is_cancelled() || closed.is_cancelled() {
+                return Err(IdentityError::Retired);
+            }
+            result
+        }))
+    }
+
+    fn can_report(&self, visible: bool) -> bool {
+        visible && !self.view_closed.is_cancelled()
+    }
+
+    fn item(
+        &self,
+        window: Owner,
+        refresh: impl Fn() + Clone + 'static,
+        visible: impl Fn() -> bool + Clone + 'static,
+    ) -> Option<MenuItem> {
+        if self.view_closed.is_cancelled()
+            || !self
+                .permit
+                .lock()
+                .ok()?
+                .as_ref()
+                .is_some_and(Permit::is_current)
         {
             return None;
         }
         let selection = self.clone();
-        Some(self.review.item(move || {
-            let Some(permit) = selection.take() else {
+        let (review, _) = self.choice.as_ref()?;
+        let action = review.action;
+        Some(review.item(move || {
+            let Some(permit) = selection.take(visible()) else {
                 refresh();
                 return;
             };
             refresh();
-            let action = selection.review.action;
-            let result = blocking(move || permit.run());
-            spawn(async move {
-                let message = match result.await {
-                    Ok(Ok(generation)) => match action {
-                        BindingAction::Enroll => {
-                            format!("Enrolled binding generation {generation}.")
-                        }
-                        BindingAction::Inspect => {
-                            format!("Current binding generation is {generation}.")
-                        }
-                        BindingAction::Revoke { .. } => {
-                            format!("Revoked binding generation {generation}.")
-                        }
-                    },
-                    _ => "Aleph could not confirm the binding result.".into(),
-                };
-                let _ = nsh_base::alert_dialog()
-                    .title("Shell Authority")
-                    .description(message)
-                    .action("close", "OK")
-                    .show()
-                    .await;
+            let selection = selection.clone();
+            let visible = visible.clone();
+            in_window(window, move || {
+                let result = blocking(permit);
+                spawn(async move {
+                    let outcome = result.await;
+                    if !selection.can_report(visible()) {
+                        return;
+                    }
+                    let message = match outcome {
+                        Ok(Ok(generation)) => match action {
+                            BindingAction::Enroll => {
+                                format!("Enrolled binding generation {generation}.")
+                            }
+                            BindingAction::Inspect => {
+                                format!("Current binding generation is {generation}.")
+                            }
+                            BindingAction::Revoke { .. } => {
+                                format!("Revoked binding generation {generation}.")
+                            }
+                        },
+                        _ => "Aleph could not confirm the binding result.".into(),
+                    };
+                    let _ = nsh_base::alert_dialog()
+                        .title("Shell Authority")
+                        .description(message)
+                        .action("close", "OK")
+                        .show()
+                        .await;
+                });
             });
         }))
+    }
+
+    pub(crate) fn retire(&self) {
+        self.view_closed.cancel();
+        if let Some(slot) = &self.reopen {
+            if let Ok(mut attempt) = slot.attempt.lock() {
+                if let Some(stop) = attempt.take() {
+                    stop.cancel();
+                }
+            }
+            if let Ok(mut pending) = slot.exchange.lock() {
+                pending.take();
+            }
+        }
+        self.cancel_offer();
+    }
+
+    fn cancel_offer(&self) {
+        self.retired.cancel();
+        if let Ok(mut pending) = self.permit.lock() {
+            pending.take();
+        }
+    }
+
+    #[cfg(all(
+        feature = "embedded-core",
+        feature = "tsx-panel",
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    pub(crate) fn launch_token(&self) -> Option<CancellationToken> {
+        Some(self.reopen.as_ref()?.owner.clone())
     }
 
     pub(crate) fn watch(&self, refresh: impl Fn() + 'static) {
@@ -147,42 +352,109 @@ impl NativeEnrollmentSelection {
         }) else {
             return;
         };
-        let pending = Arc::clone(&self.permit);
-        let on_cleanup = retired.clone();
-        let clear = move || {
-            on_cleanup.cancel();
-            if let Ok(mut pending) = pending.lock() {
-                pending.take();
-            }
-        };
-        cleanup(clear.clone());
+        let selection = self.clone();
         spawn(async move {
             tokio::select! {
                 _ = retired.cancelled() => {}
                 _ = tokio::time::sleep_until(expires.into()) => {}
             }
-            clear();
+            selection.cancel_offer();
             refresh();
         });
     }
 }
 
+pub(crate) fn menu_visibility(
+    read: impl Fn() -> Option<bool> + 'static,
+) -> nsh_core::prelude::Signal<Option<bool>> {
+    let visible = nsh_core::prelude::signal(None);
+    nsh_core::element::effect(move || visible.set(read()));
+    visible
+}
+
+pub(crate) fn active_menu(
+    group: &mut Vec<NativeEnrollmentSelection>,
+    local: bool,
+    visible: Option<bool>,
+) -> bool {
+    if local && visible != Some(false) {
+        // Before the first native report, retain the offer without publishing it.
+        return visible.is_some();
+    }
+    let parked = group.first().and_then(|first| first.park());
+    for old in group.drain(..) {
+        old.retire();
+    }
+    group.extend(parked);
+    false
+}
+
 pub(crate) fn menu(
+    window: Owner,
     selections: &[NativeEnrollmentSelection],
+    publish: impl Fn(Vec<NativeEnrollmentSelection>) + Clone + 'static,
     refresh: impl Fn() + Clone + 'static,
+    visible: impl Fn() -> bool + Clone + 'static,
 ) -> Option<MenuItem> {
-    let items: Vec<_> = selections
+    let mut items: Vec<_> = selections
         .iter()
-        .filter_map(|selection| selection.item(refresh.clone()))
+        .filter_map(|selection| selection.item(window, refresh.clone(), visible.clone()))
         .collect();
+    if let Some(old) = selections
+        .first()
+        .filter(|old| items.is_empty() && old.can_reopen())
+        .cloned()
+    {
+        items.push(MenuItem::new("Reopen local bindings").on_select(move || {
+            if !visible() {
+                return;
+            }
+            let Some(exchange) = old.take_reopen() else {
+                return;
+            };
+            refresh();
+            let visible = visible.clone();
+            let old = old.clone();
+            let publish = publish.clone();
+            let refresh = refresh.clone();
+            in_window(window, move || {
+                let result = blocking(exchange);
+                spawn(async move {
+                    let result = result.await;
+                    refresh();
+                    if !old.can_report(visible()) {
+                        return;
+                    }
+                    if let Ok(Ok(fresh)) = result {
+                        publish(fresh);
+                    } else {
+                        let _ = nsh_base::alert_dialog()
+                        .title("Shell Authority")
+                        .description(
+                            "Could not verify a fresh local connection. No action was replayed.",
+                        )
+                        .action("close", "OK")
+                        .show()
+                        .await;
+                    }
+                });
+            });
+        }));
+    }
     (!items.is_empty()).then(|| MenuItem::submenu("Shell Authority", items))
+}
+
+fn in_window(owner: Owner, task: impl FnOnce()) {
+    if owner.is_live() {
+        owner.run(task);
+    }
 }
 
 struct Permit {
     retired: CancellationToken,
     retire_on_drop: DropGuard,
     expires: Instant,
-    execute: Box<dyn FnOnce() -> Result<NonZeroU64, IdentityError> + Send>,
+    execute: Box<dyn FnOnce(NativeEnrollmentIntent) -> Result<NonZeroU64, IdentityError> + Send>,
 }
 
 impl Permit {
@@ -190,7 +462,7 @@ impl Permit {
         !self.retired.is_cancelled() && Instant::now() < self.expires
     }
 
-    fn run(self) -> Result<NonZeroU64, IdentityError> {
+    fn run(self, intent: NativeEnrollmentIntent) -> Result<NonZeroU64, IdentityError> {
         if !self.is_current() {
             return Err(IdentityError::Retired);
         }
@@ -199,7 +471,7 @@ impl Permit {
             execute,
             ..
         } = self;
-        let result = execute();
+        let result = execute(intent);
         drop(retire_on_drop);
         result
     }
