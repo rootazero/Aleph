@@ -811,7 +811,9 @@ const BUDGETED: [&str; 15] = [
 /// session view. The same 15 production files now measure 5743 lines (−41).
 /// 2026-12-16 — Ordered controls and shared request projections, including
 /// the terminal grace turn, bring the same 15 files to 5699 lines (−44).
-const CEILING: usize = 5699;
+/// 2026-12-16 — Share grace request fitting and settle screened input at
+/// the verified boundary. The same 15 files now measure 5684 lines (−15).
+const CEILING: usize = 5684;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

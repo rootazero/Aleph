@@ -5,7 +5,7 @@ use super::{
     folds::FoldTrigger,
     manual::{compact_ranges_with_trigger, view_cost, view_revision, ManualCompactOptions},
     summary_utils::SUMMARIZER_INPUT_TOKEN_BUDGET,
-    view::{manual_span, project, HydratedSnapshot, ViewBudget, ViewFold},
+    view::{manual_span, project, project_screened, HydratedSnapshot, ViewBudget, ViewFold},
 };
 use crate::{
     context::{
@@ -387,8 +387,8 @@ impl<'a> RequestHistory<'a> {
         Ok(outcome.compacted)
     }
 
-    /// Fit the full rendered retry, preserving the entire transient suffix.
-    pub(super) fn fit_retry(
+    /// Fit a retry or terminal grace request, preserving the entire transient suffix.
+    pub(crate) fn fit_retry(
         &self,
         budget: &ContextBudget,
         system: &str,
@@ -427,30 +427,14 @@ impl<'a> RequestHistory<'a> {
                 build_projected_prompt(rows, rows.len(), &self.events, current_turn);
             budget.peek_pressure(&messages, "", 0).used_tokens as u64
         };
+        let screened = self.rewritten.then_some(self.rows.as_slice());
         loop {
-            let mut view = project(&s.raw, &s.folds, &s.budget(available, &cost)).map_err(|e| {
+            let limit = s.budget(available, &cost);
+            let mut view = project_screened(&s.raw, &s.folds, &limit, screened).map_err(|e| {
                 anyhow::anyhow!(
                     "{e}. Recover originals with session_decompress or use a larger context window"
                 )
             })?;
-            // Preserve guardrail rewrites without replacing a paging notice
-            // with the original at the same sequence number.
-            if self.rewritten {
-                for row in &mut view.rows {
-                    if view
-                        .omitted
-                        .binary_search_by_key(&row.seq, |span| span.0)
-                        .is_ok()
-                    {
-                        continue;
-                    }
-                    let i = self
-                        .rows
-                        .binary_search_by_key(&row.seq, |r| r.seq)
-                        .map_err(|_| SessionError::FoldChanged)?;
-                    row.clone_from(&self.rows[i]);
-                }
-            }
             restore_interruptions(&mut view.rows, &self.events);
             let (mut messages, _) =
                 build_projected_prompt(&view.rows, view.rows.len(), &self.events, current_turn);
@@ -461,7 +445,7 @@ impl<'a> RequestHistory<'a> {
             }
             // Wrapping and reasoning replay can differ for an isolated group.
             // Strictly lower the last candidate cost to make progress.
-            available = view.usage.checked_sub((used-ceiling) as u64).ok_or_else(|| {
+            available = view.usage.checked_sub((used - ceiling) as u64).ok_or_else(|| {
                 anyhow::anyhow!("required history exceeds context capacity; use session_decompress or a larger window")
             })?;
         }
