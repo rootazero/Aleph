@@ -129,7 +129,13 @@ PII policy needs the complete stream, live text can remain pending until exit.
 不支持错误。`bash read` 可扣留上下文尚不完整的内容。PII 策略需要完整输出流时，实时文本
 可能会等任务结束后再发布。
 
+[输出缓冲区实测 / Output buffer measurements](../superpowers/runs/2026-12-16-shell-tail.md)
+
 **交互终端的可用条件 / Interactive terminal availability**
+
+[输入行校验](../../crates/aleph-sandbox-provider-ipc/src/lib.rs)按接收方声明的字段合并分块。只有完整行可写入。布尔、颜色和 128 字节文本由测试进程验证，生产环境未发布 example-cli。
+
+[Line validation](../../crates/aleph-sandbox-provider-ipc/src/lib.rs) accumulates chunks against the receiver's declared field and delivers complete lines only. A test child exercises booleans, colours and 128-byte text. Production does not advertise example-cli.
 
 [Provider 握手](../../crates/aleph-sandbox-provider/src/session.rs)只在 Linux 或 macOS 开启 `debug_assertions`、协商了观测扩展且能打开 PTY 时发布 `GitObjectType`。Core 只读取已准入的活跃连接。冷启动时查询工具定义不会启动 Provider。关闭沙箱、常规发行构建和 Windows 均不提供此终端。原有 `stdin_profile` 各自判断可用性。
 
