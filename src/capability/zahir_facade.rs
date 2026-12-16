@@ -2514,16 +2514,20 @@ impl Zahir for ZahirFacade {
         crate::capability::events::ScopedEventSubscription,
         crate::capability::events::EventError,
     > {
-        let mut subscription = self.events.subscribe_scoped(scope, filter.clone());
-        if let Some(id) = filter.resource.filter(|id| {
-            id.namespace == "aleph/agents"
-                && self
-                    .provider_adapter
-                    .entry(id)
-                    .is_some_and(|entry| entry.collaboration.is_some())
-        }) {
-            subscription.source = Some(self.collaboration_subscription(id)?);
-        }
+        let source = filter
+            .resource
+            .as_ref()
+            .filter(|id| {
+                id.namespace == "aleph/agents"
+                    && matches!(
+                        id.name.as_str(),
+                        "tasks" | "teams" | "group_chat" | "workflow" | "subagents"
+                    )
+            })
+            .map(|id| self.collaboration_subscription(id.clone()))
+            .transpose()?;
+        let mut subscription = self.events.subscribe_scoped(scope, filter);
+        subscription.source = source;
         Ok(subscription)
     }
 

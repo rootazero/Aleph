@@ -165,6 +165,85 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn collaboration_round1_disabled_tree_is_private_and_does_not_revive_handles() {
+        use crate::capability::{
+            ownership::OwnershipTree, projection_host::ProjectionHost, provider::ProviderState,
+        };
+        use crate::gateway::handlers::HandlerRegistry;
+        use crate::tools::registry::ToolHandlerRegistry;
+        let root = unique_session_key();
+        let (dir, sess) = sessions();
+        create_session(&sess, &root, Some("alice")).await;
+        let capability = Arc::new(SubagentsCapability::default());
+        capability
+            .configure_provider(dir.path().join("aleph-server"), true, None, 1)
+            .await;
+        register(&capability, "request", &root);
+        let host =
+            ProjectionHost::mount(ToolHandlerRegistry::new(), Arc::new(OwnershipTree::new()));
+        assert!(host.wait_until_ready().await);
+        let mut handlers = HandlerRegistry::empty();
+        let source = capability.clone();
+        handlers.register("subagent.tree", move |req| {
+            let source = source.clone();
+            let sess = sess.clone();
+            async move { handle_tree(req, sess, source.view()).await }
+        });
+        let config = tokio::sync::RwLock::new(crate::Config::default());
+        host.mount_collaboration(&mut handlers, &capability, &config.read().await.execution)
+            .unwrap();
+        let old = handlers.bind_operation("subagent.tree").unwrap();
+        config.write().await.execution.subagents_enabled = false;
+        capability.sync_provider_config(&config).await.unwrap();
+        assert!(handlers.bind_operation("subagent.tree").is_err());
+        assert_eq!(
+            capability.ensure_enabled().await.unwrap_err(),
+            aleph_protocol::subagents_provider::ProviderFault::Unavailable(
+                "Subagents is disabled".into()
+            )
+        );
+        let addressed = tree_request(Some(&root));
+        assert_eq!(
+            CALLER_USER
+                .scope(Some("alice".into()), handlers.handle(&addressed))
+                .await
+                .result
+                .unwrap()["count"],
+            1
+        );
+        assert!(CALLER_USER
+            .scope(Some("bob".into()), handlers.handle(&addressed))
+            .await
+            .error
+            .is_some());
+        assert_eq!(
+            CALLER_USER
+                .scope(Some("bob".into()), handlers.handle(&tree_request(None)))
+                .await
+                .result
+                .unwrap()["count"],
+            0
+        );
+        assert_eq!(capability.worker_state(), ProviderState::Disabled);
+        config.write().await.execution.subagents_enabled = true;
+        capability.sync_provider_config(&config).await.unwrap();
+        assert!(old.invoke(&host.facade(), addressed.clone()).await.is_err());
+        assert!(handlers.handle(&addressed).await.result.is_some());
+        assert_eq!(capability.worker_state(), ProviderState::Cold);
+        config.write().await.execution.subagents_enabled = false;
+        capability.sync_provider_config(&config).await.unwrap();
+        host.mount_collaboration(
+            &mut HandlerRegistry::empty(),
+            &capability,
+            &config.read().await.execution,
+        )
+        .unwrap();
+        assert!(handlers.handle(&addressed).await.error.is_some());
+        capability.shutdown().await;
+        let _ = host.close_and_await().await;
+    }
+
     fn tree_request(root_session: Option<&str>) -> JsonRpcRequest {
         JsonRpcRequest {
             jsonrpc: "2.0".to_string(),

@@ -115,6 +115,9 @@ impl ToolRegistry for BuiltinToolRegistry {
                 return Box::pin(async move {
                     {
                         let config = config.read().await;
+                        if tool_name == "subagent" && !config.execution.subagents_enabled {
+                            return Err(AlephError::tool("Subagents is disabled"));
+                        }
                         let action = arguments.get("action").and_then(Value::as_str);
                         if config
                             .execution

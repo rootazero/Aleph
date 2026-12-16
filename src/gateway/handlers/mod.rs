@@ -1478,7 +1478,7 @@ impl HandlerRegistry {
         let dispatch = async {
             match handler {
                 Some(RegisteredHandler::Placeholder(handler)) => handler(request.clone()).await,
-                Some(RegisteredHandler::Plain(_))
+                Some(RegisteredHandler::Plain(handler))
                     if self.collaboration.is_some() && is_collaboration_method(&request.method) =>
                 {
                     let unavailable = || {
@@ -1499,7 +1499,10 @@ impl HandlerRegistry {
                             .invoke(&facade, request.clone())
                             .await
                             .unwrap_or_else(|_| unavailable()),
-                        Err(_) => unavailable(),
+                        Err(_) => facade
+                            .disabled_subagent_tree(request, handler)
+                            .await
+                            .unwrap_or_else(unavailable),
                     }
                 }
                 Some(RegisteredHandler::Plain(handler)) => match panel_context {

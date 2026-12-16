@@ -35,6 +35,13 @@ pub(crate) struct Operation {
     pub handler: Weak<crate::gateway::handlers::RpcHandler>,
 }
 impl Operation {
+    fn dependencies(&self, contract: &Contract) -> &'static [&'static str] {
+        match self.method.as_str() {
+            "teams.delete" | "teams.get" => &["tasks"],
+            _ => contract.dependencies,
+        }
+    }
+
     pub fn visible(&self) -> bool {
         self.handler.strong_count() > 0
             && match caller_identity::current_caller_role().as_deref() {
@@ -131,6 +138,18 @@ impl ZahirFacade {
             .expect("native collaboration source");
         let operations = handlers.collaboration_operations(contract.owns);
         if operations.is_empty() {
+            let id = &registration.descriptor.id;
+            if let Some(binding) = self
+                .provider_adapter
+                .entry(id)
+                .and_then(|entry| entry.collaboration)
+            {
+                self.provider_adapter.registry.withdraw_collaboration(
+                    &self.tree,
+                    id,
+                    &binding.token,
+                );
+            }
             return Ok(());
         }
         let mut fingerprint = Sha256::new();
@@ -160,6 +179,14 @@ impl ZahirFacade {
         let entry = self.provider_adapter.entry(&id(name))?;
         let binding = entry.collaboration.as_ref()?;
         self.tree.registration_generation(&binding.token)?;
+        if binding.retired.is_cancelled()
+            || !binding
+                .operations
+                .iter()
+                .any(|op| op.handler.strong_count() > 0)
+        {
+            return None;
+        }
         Some(entry.provider.is_ready())
     }
 
@@ -230,6 +257,35 @@ impl ZahirFacade {
         }
     }
 
+    // Only a fresh Gateway snapshot may read history while execution is disabled.
+    pub(crate) async fn disabled_subagent_tree(
+        &self,
+        request: &JsonRpcRequest,
+        handler: &HandlerFn,
+    ) -> Option<JsonRpcResponse> {
+        if request.method != "subagent.tree" {
+            return None;
+        }
+        let entry = self.provider_adapter.entry(&id("subagents"))?;
+        let binding = entry.collaboration?;
+        let snapshot = entry.provider.snapshot();
+        if snapshot.0 != ProviderState::Disabled
+            || !binding.operations.iter().any(|op| {
+                op.method == request.method
+                    && op.visible()
+                    && op.handler.ptr_eq(&Arc::downgrade(handler))
+            })
+        {
+            return None;
+        }
+        let generation = self.tree.registration_generation(&binding.token)?;
+        let response = handler(request.clone()).await;
+        (!binding.retired.is_cancelled()
+            && entry.provider.snapshot() == snapshot
+            && self.tree.registration_generation(&binding.token) == Some(generation))
+        .then_some(response)
+    }
+
     pub(crate) fn bind_collaboration(
         &self,
         method: &str,
@@ -257,9 +313,8 @@ impl ZahirFacade {
         if self.tree.registration_generation(&binding.token) != Some(lease.owner_generation) {
             return Err(ResolveError::StaleOwner);
         }
-        let dependencies = binding
-            .contract
-            .dependencies
+        let dependencies = binding.operations[index]
+            .dependencies(&binding.contract)
             .iter()
             .map(|name| {
                 self.resolve(Reference {
@@ -267,7 +322,14 @@ impl ZahirFacade {
                     visibility: Default::default(),
                 })
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>();
+        // teams.get can omit task data. Capture its dependency at bind time so
+        // an old handle cannot acquire a replacement source during invocation.
+        let dependencies = match dependencies {
+            Ok(leases) => Some(leases),
+            Err(_) if method == "teams.get" => None,
+            Err(error) => return Err(error),
+        };
         Ok(BoundOperation {
             caller: (
                 caller_identity::current_caller_role(),
@@ -289,7 +351,7 @@ pub(crate) struct BoundOperation {
     provider: ProviderHandle,
     binding: Arc<Binding>,
     index: usize,
-    dependencies: Vec<BackendLease>,
+    dependencies: Option<Vec<BackendLease>>,
 }
 impl BoundOperation {
     fn validate(&self, facade: &ZahirFacade) -> Result<(), ResolveError> {
@@ -303,7 +365,7 @@ impl BoundOperation {
             return Err(ResolveError::NotVisible);
         }
         facade.validate_lease(&self.lease)?;
-        for dependency in &self.dependencies {
+        for dependency in self.dependencies.as_ref().ok_or(ResolveError::Unknown)? {
             facade.validate_lease(dependency)?;
         }
         if !self.binding.operations[self.index].visible() {
@@ -312,13 +374,23 @@ impl BoundOperation {
         Ok(())
     }
     pub(crate) async fn invoke(
-        self,
+        mut self,
         facade: &Arc<ZahirFacade>,
         request: JsonRpcRequest,
     ) -> Result<JsonRpcResponse, ResolveError> {
         let operation = &self.binding.operations[self.index];
         if operation.method != request.method {
             return Err(ResolveError::NotVisible);
+        }
+        if request.method == "teams.get"
+            && request
+                .params
+                .as_ref()
+                .and_then(|p| p.get("include_tasks"))
+                .and_then(|v| v.as_bool())
+                == Some(false)
+        {
+            self.dependencies = Some(Vec::new());
         }
         let handler = operation.handler.upgrade().ok_or(ResolveError::Unknown)?;
         let call = CapabilityCallContext::from_trusted_parts(
@@ -448,24 +520,28 @@ impl ZahirFacade {
             {
                 continue;
             }
-            let depends = binding.contract.dependencies;
-            let blocked: Vec<_> = depends
-                .iter()
-                .filter(|name| self.collaboration_enabled(name) != Some(true))
-                .collect();
             let mut operations = Vec::new();
             let mut events = vec![json!({"type":"invoked","subject":binding.contract.event})];
             for operation in binding.operations.iter().filter(|op| op.visible()) {
                 let method = &operation.method;
+                let depends = operation.dependencies(&binding.contract);
+                let blocked: Vec<_> = depends
+                    .iter()
+                    .filter(|name| self.collaboration_enabled(name) != Some(true))
+                    .collect();
                 let permission = if crate::gateway::method_admin::method_requires_admin(method) {
                     "operator"
                 } else {
                     "member"
                 };
-                operations.push(json!({
+                let mut description = json!({
                     "method":method, "permission":permission, "params":{"type":"object"},
                     "returns":"JsonRpcResponse", "requires":depends, "blocked_by":blocked,
-                }));
+                });
+                if method == "teams.get" {
+                    description["without_dependencies"] = json!({"include_tasks":false});
+                }
+                operations.push(description);
                 let change = match method.as_str() {
                     "group_chat.start" => "session_created",
                     "group_chat.end" => "session_ended",

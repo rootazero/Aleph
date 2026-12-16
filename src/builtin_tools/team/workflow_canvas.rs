@@ -337,3 +337,58 @@ mod tests {
         assert!(doc.nodes.is_empty());
     }
 }
+
+#[tokio::test]
+async fn collaboration_round1_tasks_disabled_blocks_canvas_import_and_export() {
+    use crate::executor::{BuiltinToolConfig, BuiltinToolRegistry, ToolRegistry};
+    use crate::tasks::coordination::store::SqliteCoordTaskStore;
+    let _home = crate::utils::paths::IsolatedAlephHome::new();
+    let tasks = Arc::new(SqliteCoordTaskStore::new(
+        rusqlite::Connection::open_in_memory().unwrap(),
+    ));
+    tasks.migrate().await.unwrap();
+    let teams = Arc::new(crate::teams::store::SqliteTeamStore::new(
+        rusqlite::Connection::open_in_memory().unwrap(),
+    ));
+    teams.migrate().await.unwrap();
+    teams.insert_team_with_id("T", "T").await.unwrap();
+    let config = Arc::new(tokio::sync::RwLock::new(crate::Config::default()));
+    config.write().await.execution.tasks_enabled = false;
+    let registry = BuiltinToolRegistry::with_config(BuiltinToolConfig {
+        config: Some(config.clone()),
+        coord_task_store: Some(tasks.clone()),
+        team_store: Some(teams),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let import = serde_json::json!({"action":"import","team_id":"T","canvas":{"nodes":[{"type":"text","id":"step","text":"test","x":0,"y":0,"width":200,"height":100}],"edges":[]}});
+    let export = serde_json::json!({"action":"export","team_id":"T"});
+    let write = registry
+        .execute_tool("team_workflow_canvas", import.clone())
+        .await;
+    let read = registry
+        .execute_tool("team_workflow_canvas", export.clone())
+        .await;
+    assert!(
+        write.is_err() && read.is_err(),
+        "import={write:?} export={read:?}"
+    );
+    assert!(tasks
+        .list_tasks(Default::default())
+        .await
+        .unwrap()
+        .is_empty());
+    config.write().await.execution.tasks_enabled = true;
+    registry
+        .execute_tool("team_workflow_canvas", import)
+        .await
+        .unwrap();
+    assert_eq!(
+        registry
+            .execute_tool("team_workflow_canvas", export)
+            .await
+            .unwrap()["node_count"],
+        1
+    );
+}

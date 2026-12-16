@@ -140,12 +140,13 @@ impl SubagentsCapability {
     }
 
     pub(crate) async fn ensure_enabled(&self) -> Result<(), ProviderFault> {
+        self.supervisor.ensure_enabled().await?;
         if !self.ingress.is_ready() {
             return Err(ProviderFault::Unavailable(
                 "Subagents admission is closed".into(),
             ));
         }
-        self.supervisor.ensure_enabled().await
+        Ok(())
     }
 
     pub(crate) async fn acquire(
@@ -215,12 +216,14 @@ impl SubagentsCapability {
 
     pub async fn replace_provider(&self, revision: String) -> Result<(), ProviderFault> {
         let mut selected = self.settings_apply.lock().await;
-        set_enabled(&self.ingress, false);
-        self.delivery_enabled.send_replace(false);
+        // The supervisor serializes acquisition with validation and retirement.
+        // Rotate the ingress generation only after the new selection commits.
         self.supervisor.replace(Some(revision.clone())).await?;
-        *selected = Some(revision);
-        set_enabled(&self.ingress, true);
-        self.delivery_enabled.send_replace(true);
+        if selected.as_ref() != Some(&revision) {
+            *selected = Some(revision);
+            set_enabled(&self.ingress, false);
+            set_enabled(&self.ingress, true);
+        }
         Ok(())
     }
 
@@ -387,5 +390,26 @@ mod tests {
         capability.shutdown().await;
         assert!(capability.delivery.lock().await.is_none());
         assert!(!capability.ensure_initialized().await);
+    }
+}
+
+#[tokio::test]
+async fn collaboration_round1_rejected_replacement_preserves_admission_and_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    for enabled in [false, true] {
+        let capability = SubagentsCapability::default();
+        capability
+            .configure_provider(dir.path().join("aleph-server"), enabled, None, 1)
+            .await;
+        let before = capability.ingress.snapshot();
+        assert!(capability
+            .replace_provider("not-installed".into())
+            .await
+            .is_err());
+        assert_eq!(capability.ingress.snapshot(), before);
+        assert_eq!(capability.configured_admission(), enabled);
+        assert_eq!(*capability.delivery_enabled.borrow(), enabled);
+        assert_eq!(capability.ensure_enabled().await.is_ok(), enabled);
+        capability.shutdown().await;
     }
 }

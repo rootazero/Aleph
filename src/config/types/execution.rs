@@ -247,7 +247,9 @@ impl ExecutionConfig {
             "workflow_step_review" => {
                 self.workflow_enabled && self.tasks_enabled && self.teams_enabled
             }
-            "team_workflow_canvas" => self.workflow_enabled && self.teams_enabled,
+            "team_workflow_canvas" => {
+                self.workflow_enabled && self.tasks_enabled && self.teams_enabled
+            }
             "team_task_control" | "team_delegate" => self.tasks_enabled && self.teams_enabled,
             name if name.starts_with("task_") => self.tasks_enabled,
             name if name.starts_with("team_") => self.teams_enabled,

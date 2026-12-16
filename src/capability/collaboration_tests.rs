@@ -532,3 +532,95 @@ async fn collaboration_sources_follow_registration_roundtable_end_uses_the_sessi
         .contains("private topic"));
     let _ = host.close_and_await().await;
 }
+
+struct RoundOneOperator;
+#[async_trait::async_trait]
+impl super::event_audience::CapabilityEventAccess for RoundOneOperator {
+    async fn admits(&self, record: &super::events::CapabilityEventRecord) -> bool {
+        matches!(
+            record.audience(),
+            super::event_audience::EventAudience::OperatorOnly
+        )
+    }
+}
+
+fn subscribe_teams(
+    facade: &super::zahir_facade::ZahirFacade,
+) -> Result<super::events::ScopedEventSubscription, super::events::EventError> {
+    facade.subscribe_events(
+        super::event_audience::TrustedEventScope::from_access(Arc::new(RoundOneOperator)),
+        super::events::EventFilter {
+            resource: Some(super::collaboration::id("teams")),
+            ..Default::default()
+        },
+    )
+}
+
+#[tokio::test]
+async fn collaboration_round1_subscription_gap_never_follows_replacement() {
+    let host = ProjectionHost::mount(ToolHandlerRegistry::new(), Arc::new(OwnershipTree::new()));
+    assert!(host.wait_until_ready().await);
+    let facade = host.facade();
+    let subagents = Arc::new(SubagentsCapability::default());
+    let dir = tempfile::tempdir().unwrap();
+    let (mut handlers, _) = operations(subagents.clone(), dir.path()).await;
+    host.mount_collaboration(&mut handlers, &subagents, &Default::default())
+        .unwrap();
+    assert!(handlers.unregister("teams.list"));
+    let gap = subscribe_teams(&facade);
+    let (mut replacement, _) = operations(subagents.clone(), dir.path()).await;
+    host.mount_collaboration(&mut replacement, &subagents, &Default::default())
+        .unwrap();
+    let mut live = subscribe_teams(&facade).unwrap();
+    let req = JsonRpcRequest::with_id("teams.list", Some(json!({})), json!(1));
+    assert!(replacement.handle(&req).await.error.is_none());
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(2), live.recv())
+            .await
+            .unwrap()
+            .is_ok()
+    );
+    assert!(
+        matches!(gap, Err(super::events::EventError::Closed)),
+        "subscription during withdrawal must fail"
+    );
+    let _ = host.close_and_await().await;
+}
+
+#[tokio::test]
+async fn collaboration_round1_empty_remount_retires_live_registry() {
+    let host = ProjectionHost::mount(ToolHandlerRegistry::new(), Arc::new(OwnershipTree::new()));
+    assert!(host.wait_until_ready().await);
+    let facade = host.facade();
+    let subagents = Arc::new(SubagentsCapability::default());
+    let dir = tempfile::tempdir().unwrap();
+    let (mut handlers, _) = operations(subagents.clone(), dir.path()).await;
+    host.mount_collaboration(&mut handlers, &subagents, &Default::default())
+        .unwrap();
+    let bound = handlers.bind_operation("teams.list").unwrap();
+    let mut old = subscribe_teams(&facade).unwrap();
+    let req = JsonRpcRequest::with_id("teams.list", Some(json!({})), json!(1));
+    host.mount_collaboration(
+        &mut HandlerRegistry::empty(),
+        &subagents,
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(
+        facade.describe_collaboration(&Scope::default()).is_empty(),
+        "old registry retained"
+    );
+    assert_eq!(facade.collaboration_enabled("teams"), None);
+    assert!(handlers.handle(&req).await.error.is_some());
+    host.mount_collaboration(&mut handlers, &subagents, &Default::default())
+        .unwrap();
+    assert!(bound.invoke(&facade, req.clone()).await.is_err());
+    assert!(handlers.handle(&req).await.error.is_none());
+    assert!(matches!(
+        old.recv().await,
+        Err(super::events::EventError::Closed)
+    ));
+    drop(handlers);
+    assert_eq!(facade.collaboration_enabled("teams"), None);
+    let _ = host.close_and_await().await;
+}

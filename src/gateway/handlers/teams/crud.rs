@@ -549,3 +549,98 @@ pub async fn handle_agent_teams(
 
     JsonRpcResponse::success(request.id, json!({ "teams": enriched }))
 }
+
+#[tokio::test]
+async fn collaboration_round1_tasks_disabled_denies_cascade_before_team_mutation() {
+    use crate::capability::{ownership::OwnershipTree, projection_host::ProjectionHost};
+    use crate::gateway::{handlers::HandlerRegistry, subagents::SubagentsCapability};
+    use crate::tasks::coordination::store::SqliteCoordTaskStore;
+    use crate::teams::{
+        artifacts::SqliteArtifactStore, events::SqliteEventLogStore, messages::SqliteMessageStore,
+        store::SqliteTeamStore, SqliteSnapshotStore,
+    };
+    use crate::tools::registry::ToolHandlerRegistry;
+    let host = ProjectionHost::mount(ToolHandlerRegistry::new(), Arc::new(OwnershipTree::new()));
+    assert!(host.wait_until_ready().await);
+    let mut handlers = HandlerRegistry::empty();
+    let teams = Arc::new(SqliteTeamStore::new(
+        rusqlite::Connection::open_in_memory().unwrap(),
+    ));
+    teams.migrate().await.unwrap();
+    teams.insert_team_with_id("T", "T").await.unwrap();
+    let tasks = Arc::new(SqliteCoordTaskStore::new(
+        rusqlite::Connection::open_in_memory().unwrap(),
+    ));
+    tasks.migrate().await.unwrap();
+    let task = tasks
+        .create_task(crate::tasks::coordination::NewCoordTask {
+            team_id: Some("T".into()),
+            subject: "owned".into(),
+            description: String::new(),
+            owner: None,
+            priority: Default::default(),
+            blocked_by: vec![],
+            metadata: json!({}),
+        })
+        .await
+        .unwrap();
+    let check_tasks = tasks.clone();
+    let snapshots = Arc::new(SqliteSnapshotStore::new_from_shared(
+        tasks.connection_handle(),
+    ));
+    let events = Arc::new(SqliteEventLogStore::new_in_memory().await);
+    let messages = Arc::new(SqliteMessageStore::new_in_memory().await);
+    let artifacts = Arc::new(SqliteArtifactStore::new_in_memory().await);
+    let (t, c) = (teams.clone(), tasks.clone());
+    handlers.register("teams.get", move |req| {
+        handle_get(req, t.clone(), c.clone())
+    });
+    let (t, c) = (teams.clone(), tasks.clone());
+    handlers.register("teams.list_tasks", move |req| {
+        super::handle_list_tasks(req, t.clone(), c.clone())
+    });
+    let t = teams.clone();
+    handlers.register("teams.delete", move |req| {
+        handle_delete(
+            req,
+            t.clone(),
+            tasks.clone(),
+            messages.clone(),
+            events.clone(),
+            artifacts.clone(),
+            snapshots.clone(),
+            Arc::new(GatewayEventBus::new()),
+        )
+    });
+    let subagents = SubagentsCapability::default();
+    let mut config = crate::config::types::ExecutionConfig::default();
+    config.tasks_enabled = false;
+    host.mount_collaboration(&mut handlers, &subagents, &config)
+        .unwrap();
+    let request = |method: &str, params| JsonRpcRequest::with_id(method, Some(params), json!(1));
+    let plain = request("teams.get", json!({"team_id":"T","include_tasks":false}));
+    let detail = request("teams.get", json!({"team_id":"T"}));
+    let delete = request("teams.delete", json!({"team_id":"T"}));
+    assert!(handlers
+        .handle(&plain)
+        .await
+        .result
+        .unwrap()
+        .get("tasks")
+        .is_none());
+    let detail_denied = handlers.handle(&detail).await.error.is_some();
+    teams.disband_team("T").await.unwrap();
+    let delete_denied = handlers.handle(&delete).await.error.is_some();
+    let preserved = teams.get_team("T").await.unwrap().is_some()
+        && check_tasks.get_task(&task.id).await.unwrap().is_some();
+    assert!(
+        detail_denied && delete_denied && preserved,
+        "detail_denied={detail_denied} delete_denied={delete_denied} preserved={preserved}"
+    );
+    config.tasks_enabled = true;
+    host.facade().apply_collaboration(&config, &mut Vec::new());
+    assert!(handlers.handle(&detail).await.result.unwrap()["tasks"].is_array());
+    assert!(handlers.handle(&delete).await.error.is_none());
+    assert!(teams.get_team("T").await.unwrap().is_none());
+    let _ = host.close_and_await().await;
+}
