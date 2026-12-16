@@ -262,6 +262,58 @@ fn verify_import_target(
 enum RawInsert {
     Live { ignore: bool },
     Legacy { distilled: Option<bool> },
+    Filtered,
+}
+
+enum InsertOutcome {
+    Written,
+    Ignored,
+    Refilter(Vec<usize>),
+}
+
+/// A claim is deliberately not a foreign key to the ephemeral queue. Neither
+/// processing nor user deletion should make a previously seen fact new again.
+fn claim_sources(
+    tx: &rusqlite::Transaction<'_>,
+    raw: &RawMemory,
+) -> Result<Vec<usize>, AlephError> {
+    if !raw.source_spans.is_empty() && !raw.valid_source_spans() {
+        return Err(storage_error("invalid capture source spans"));
+    }
+    if raw.source_keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut insert = tx
+        .prepare_cached(
+            "INSERT INTO raw_source_claims(digest) VALUES (?1) ON CONFLICT(digest) DO NOTHING",
+        )
+        .map_err(storage_error)?;
+    let mut claimed = Vec::new();
+    for (i, key) in raw.source_keys.iter().enumerate() {
+        if raw.session_id.as_ref() != Some(&key.session)
+            || key.session.is_empty()
+            || key.branch.is_empty()
+            || key.seq == 0
+        {
+            return Err(storage_error("invalid capture source identity"));
+        }
+        let identity = serde_json::to_vec(&(
+            "raw-source-v1",
+            &raw.agent_id,
+            &key.session,
+            &key.branch,
+            key.seq,
+        ))
+        .map_err(storage_error)?;
+        if insert
+            .execute([compute_sha256(&identity)])
+            .map_err(storage_error)?
+            == 0
+        {
+            claimed.push(i);
+        }
+    }
+    Ok(claimed)
 }
 
 impl MarkdownSessionStore {
@@ -301,14 +353,15 @@ impl MarkdownSessionStore {
             },
         )
         .await
+        .map(|outcome| matches!(outcome, InsertOutcome::Written))
     }
 
     async fn insert_markdown_raw(
         &self,
         raw: &RawMemory,
         mode: RawInsert,
-    ) -> Result<bool, AlephError> {
-        let raw = raw.clone();
+    ) -> Result<InsertOutcome, AlephError> {
+        let mut raw = raw.clone();
         self.with_raw_db(move |db, base| {
             // Serializes first-writer-wins across independent store instances,
             // not just tasks sharing the same in-process mutex.
@@ -317,7 +370,24 @@ impl MarkdownSessionStore {
                 .map_err(storage_error)?;
             if let RawInsert::Legacy { distilled } = mode {
                 if verify_import_target(&tx, base, &raw, distilled)? {
-                    return Ok(false);
+                    return Ok(InsertOutcome::Ignored);
+                }
+            }
+            let claimed = claim_sources(&tx, &raw)?;
+            if !claimed.is_empty() {
+                match mode {
+                    // Dropping the transaction releases even the new claims.
+                    // No plugin runs under a database lock.
+                    RawInsert::Filtered => return Ok(InsertOutcome::Refilter(claimed)),
+                    RawInsert::Legacy { .. } => {
+                        return Err(storage_error("import overlaps captured sources"))
+                    }
+                    RawInsert::Live { .. } => {
+                        let Some(unseen) = raw.without_claimed_lines(&claimed)? else {
+                            return Ok(InsertOutcome::Ignored);
+                        };
+                        raw = unseen;
+                    }
                 }
             }
             let file_id = uuid::Uuid::new_v4().to_string();
@@ -346,7 +416,7 @@ impl MarkdownSessionStore {
                 )
                 .map_err(storage_error)?;
             if inserted == 0 {
-                return Ok(false);
+                return Ok(InsertOutcome::Ignored);
             }
             if let RawInsert::Legacy {
                 distilled: Some(distilled),
@@ -367,7 +437,7 @@ impl MarkdownSessionStore {
             // committed reference to a partially written body. Orphan recovery
             // and index rebuild are intentionally outside this store phase.
             tx.commit().map_err(storage_error)?;
-            Ok(true)
+            Ok(InsertOutcome::Written)
         })
         .await
     }
@@ -593,6 +663,13 @@ impl RawMemoryStore for MarkdownSessionStore {
         self.insert_markdown_raw(raw, RawInsert::Live { ignore: false })
             .await
             .map(|_| ())
+    }
+
+    async fn try_insert_captured(&self, raw: &RawMemory) -> Result<Vec<usize>, AlephError> {
+        match self.insert_markdown_raw(raw, RawInsert::Filtered).await? {
+            InsertOutcome::Refilter(claimed) => Ok(claimed),
+            InsertOutcome::Written | InsertOutcome::Ignored => Ok(Vec::new()),
+        }
     }
 
     async fn insert_raw_memory_or_ignore(&self, raw: &RawMemory) -> Result<(), AlephError> {

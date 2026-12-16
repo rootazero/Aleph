@@ -273,6 +273,52 @@ impl RawMemory {
             })
     }
 
+    /// Remove claimed lines from the trusted input only. Gaps between keyed
+    /// ranges are legacy messages, including any newlines inside those messages.
+    pub(crate) fn without_claimed_lines(
+        &self,
+        claimed: &[usize],
+    ) -> Result<Option<Self>, AlephError> {
+        // A complete replay of an indivisible batch needs no slicing. Mixed
+        // legacy lines in a splittable batch must still pass through capture.
+        if !self.source_keys.is_empty()
+            && (self.source_spans.is_empty() || self.attachment_text.is_some())
+            && claimed.iter().copied().eq(0..self.source_keys.len())
+        {
+            return Ok(None);
+        }
+        if claimed.is_empty()
+            || !self.valid_source_spans()
+            || self.attachment_text.is_some()
+            || claimed.iter().any(|&i| i >= self.source_keys.len())
+        {
+            return Err(AlephError::other(
+                "cannot split an indivisible capture batch",
+            ));
+        }
+        let mut next = self.clone();
+        next.content.clear();
+        next.source_keys.clear();
+        next.source_spans.clear();
+        let mut cursor = 0;
+        for (i, &(start, end)) in self.source_spans.iter().enumerate() {
+            if cursor < start {
+                next.push_session_line(&self.content[cursor..start - 1], None);
+            }
+            if !claimed.contains(&i) {
+                let offset = next.content.len() + usize::from(!next.content.is_empty());
+                next.push_session_line(&self.content[start..end], None);
+                next.source_keys.push(self.source_keys[i].clone());
+                next.source_spans.push((offset, next.content.len()));
+            }
+            cursor = end + 1;
+        }
+        if cursor < self.content.len() {
+            next.push_session_line(&self.content[cursor..], None);
+        }
+        Ok((!next.content.is_empty()).then_some(next))
+    }
+
     pub(crate) fn restore_sources_after_capture(&mut self, original: &Self) {
         self.source_keys.clone_from(&original.source_keys);
         if self.content == original.content
@@ -381,6 +427,13 @@ pub trait RawMemoryStore: Send + Sync {
 
     /// Insert a raw memory record.
     async fn insert_raw_memory(&self, raw: &RawMemory) -> Result<(), AlephError>;
+
+    /// Commit a filtered batch or return the already claimed source indices
+    /// without writing anything. A retry must be filtered from trusted input.
+    async fn try_insert_captured(&self, raw: &RawMemory) -> Result<Vec<usize>, AlephError> {
+        self.insert_raw_memory(raw).await?;
+        Ok(Vec::new())
+    }
 
     /// Like `insert_raw_memory`, but silently discards unique-constraint
     /// violations (first writer wins). Callers must re-read after the call to
