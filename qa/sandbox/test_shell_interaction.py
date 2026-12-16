@@ -151,6 +151,19 @@ class ShellMeasurementTests(unittest.TestCase):
         with self.assertRaisesRegex(MeasurementError, 'first_read_stderr'):
             job.send(ToolReceipt(tool_output(json.dumps(row)), 2, 3))
 
+    def test_single_streaming_run_captures_bounded_read_and_cancel(self):
+        from argparse import Namespace
+        with tempfile.TemporaryDirectory() as tmp:
+            args = Namespace(binary=Path(__file__), out=Path(tmp), count=1, warmups=0,
+                             streaming=True, read_ms=3500)
+            build = dict(server_sha256='s', provider_sha256='p', provider_manifest_sha256='m')
+            with patch.object(probe, 'build_evidence', return_value=build), patch.object(probe, 'capture') as run:
+                self.assertEqual(probe.baseline(args), 0)
+            result = json.loads((args.out / 'baseline.json').read_text())
+            self.assertEqual([w.name for w in run.await_args.args[2]], ['short', 'staged', 'cancel'])
+            self.assertEqual(run.await_args.kwargs['read_ms'], 3500)
+            self.assertEqual(result['invocation'][-2:], ['--read-ms', '3500'])
+
     def test_windows_wait_comparison_uses_bounded_reads_only_before_release(self):
         from windows_shell_wait import stream_job
         work = Workload('short', 'qa-unit', 'powershell')
