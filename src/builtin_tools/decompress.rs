@@ -1368,6 +1368,10 @@ mod tests {
             if cut.is_none() {
                 let conn = rusqlite::Connection::open(&path).unwrap();
                 for sql in [
+                    r#"UPDATE session_events SET payload_json='{"type":"from_the_future","ignorable":true}'
+                       WHERE seq=3 AND event_type='tool_execution_tracked'"#,
+                    r#"UPDATE session_events SET payload_json='{"type":"session_woken","at":1,"prior_head":2}'
+                       WHERE seq=3 AND event_type='tool_execution_tracked'"#,
                     "UPDATE session_events SET payload_json='{}' WHERE seq=3",
                     "DELETE FROM session_events WHERE seq=3",
                 ] {
