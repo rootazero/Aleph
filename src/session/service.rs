@@ -10,6 +10,9 @@ use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
 use crate::session::events::{EventSeq, Retire, SessionEvent, SessionEventRecord, TurnId};
 use crate::session::tool_execution::ToolExecutionCommit;
 
+/// Only Core may obtain the store backing an authenticated request.
+pub struct RawStoreAccess(pub(crate) ());
+
 pub type SessionId = crate::routing::session_key::SessionKey;
 
 #[derive(Debug, thiserror::Error)]
@@ -79,6 +82,10 @@ pub trait SessionService: Send + Sync + 'static {
         Err(SessionError::Storage(
             "atomic fold commit unavailable".into(),
         ))
+    }
+
+    fn raw_store(&self, _: RawStoreAccess) -> Option<Arc<dyn super::store::SessionEventStore>> {
+        None
     }
 
     /// Trusted Core primitive. Adapters must use the authenticated raw view.

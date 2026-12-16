@@ -325,7 +325,7 @@ pub(crate) fn view_revision(
     Ok(format!("{head}.{key}"))
 }
 
-fn view_cost(rows: &[SessionEventRecord]) -> u64 {
+pub(super) fn view_cost(rows: &[SessionEventRecord]) -> u64 {
     rows.iter()
         .filter_map(|r| event_to_message(&r.event))
         .map(|m| estimate_tokens_smart(&cap_transcript_text(&m.transcript_text())) as u64)
@@ -343,6 +343,34 @@ pub(crate) async fn compact_ranges(
     ranges: Option<&[(u64, u64)]>,
     expected: Option<&str>,
     cancel: &tokio_util::sync::CancellationToken,
+) -> anyhow::Result<ManualCompactOutcome> {
+    compact_ranges_with_trigger(
+        caller,
+        service,
+        summarizer,
+        fabric,
+        session_id,
+        opts,
+        ranges,
+        expected,
+        cancel,
+        FoldTrigger::ManualCommand,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn compact_ranges_with_trigger(
+    caller: &AuthenticatedCaller,
+    service: &dyn SessionService,
+    summarizer: Option<&ContextCompactor>,
+    fabric: Option<&crate::context::fabric::ContextFabric>,
+    session_id: &SessionId,
+    opts: &ManualCompactOptions,
+    ranges: Option<&[(u64, u64)]>,
+    expected: Option<&str>,
+    cancel: &tokio_util::sync::CancellationToken,
+    trigger: FoldTrigger,
 ) -> anyhow::Result<ManualCompactOutcome> {
     crate::session::raw_view::authorize(caller, session_id)?;
     anyhow::ensure!(!cancel.is_cancelled(), "compaction cancelled");
@@ -500,7 +528,12 @@ pub(crate) async fn compact_ranges(
             ));
         }
 
-        let summary_content = format!("{SUMMARY_MARKER}\n{SUMMARY_FRAMING}\n\n{body}");
+        let framing = if trigger == FoldTrigger::PressureEscalation {
+            "(Earlier turns condensed to fit the context window. Historical context only.)"
+        } else {
+            SUMMARY_FRAMING
+        };
+        let summary_content = format!("{SUMMARY_MARKER}\n{framing}\n\n{body}");
         let tokens_after =
             estimate_tokens_smart(&format!("[Historical summary]\n{summary_content}"));
         if tokens_after >= tokens_before {
@@ -554,8 +587,12 @@ pub(crate) async fn compact_ranges(
                 fold_id,
                 from_seq: span.0,
                 to_seq: span.1,
-                strategy: FoldStrategy::Manual,
-                trigger: FoldTrigger::ManualCommand,
+                strategy: if trigger == FoldTrigger::PressureEscalation {
+                    FoldStrategy::AutoLlm
+                } else {
+                    FoldStrategy::Manual
+                },
+                trigger,
                 folded_tokens: original_tokens,
                 summary_tokens: tokens_after as u64,
                 owner: Some(owner),
@@ -611,7 +648,8 @@ pub(crate) async fn compact_ranges(
         tokens_before,
         tokens_after,
         instructed = instructions.is_some(),
-        "manual compaction: committed a versioned history fold",
+        ?trigger,
+        "committed a versioned history fold",
     );
 
     Ok(ManualCompactOutcome {

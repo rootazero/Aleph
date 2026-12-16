@@ -351,6 +351,10 @@ impl SessionService for InProcessActorSessionService {
             .map(|outcome| outcome.receipt.clone())
             .ok_or_else(|| SessionError::AppendOutcomeUnknown("missing fold receipt".into()))
     }
+    fn raw_store(&self, _: super::service::RawStoreAccess) -> Option<Arc<dyn SessionEventStore>> {
+        Some(self.store.clone())
+    }
+
     async fn raw_snapshot(&self, id: &SessionId) -> Result<super::RawSnapshot, SessionError> {
         let Some(sender) = self.sender_for(id).await else {
             return super::raw_view::load(self.store.as_ref(), id).await;

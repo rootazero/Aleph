@@ -285,3 +285,260 @@ async fn view_continue_same_run_archive_failure_preserves_receipt_and_dedup() {
         assert_eq!(output.metadata.source, Some(ToolResultSource::Gap(gap)));
     }
 }
+
+#[tokio::test]
+async fn view_continue_same_run_request_window_preserves_tail_and_detects_new_input() {
+    use crate::context::budget::{ContextBudget, ContextBudgetConfig};
+    use crate::context::compact::request::RequestHistory;
+    use crate::context::fabric::{AuthenticatedCaller, ContextFabric, ContextMode};
+    use crate::extension::registry::PluginRegistry;
+    use crate::providers::message::UnifiedMessage;
+    use crate::session::{
+        in_process::InProcessActorSessionService,
+        store::{migrate_add_session_events, SessionEventStore, SqliteEventStore},
+    };
+
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    migrate_add_session_events(&conn).unwrap();
+    let store = Arc::new(SqliteEventStore::new(conn));
+    let session = InProcessActorSessionService::new(store.clone());
+    let fabric = ContextFabric::builder(Arc::new(tokio::sync::RwLock::new(PluginRegistry::new())))
+        .policy_store(store.clone())
+        .build();
+    let id = SessionId::main(uuid::Uuid::new_v4().to_string());
+    let caller = AuthenticatedCaller::from_host_boundary(id.to_key_string()).unwrap();
+    let user = |text: &str| SessionEvent::UserMessage {
+        turn_id: uuid::Uuid::new_v4(),
+        content: MessageContent {
+            text: text.into(),
+            blocks: vec![],
+            thinking: None,
+            thinking_signature: None,
+        },
+        synthetic: false,
+        author_user_id: None,
+        at: now_ms(),
+    };
+    for text in [
+        "original-goal",
+        &"old detail ".repeat(800),
+        "latest-correction",
+    ] {
+        session.emit_event(&id, user(text)).await.unwrap();
+    }
+    let budget = ContextBudget::new(&ContextBudgetConfig {
+        token_budget: 400,
+        warning_threshold: 0.7,
+        critical_threshold: 0.85,
+        token_estimate_ratio: 3.5,
+        fresh_tail_count: 1,
+        summarizer_input_budget: 48000,
+        circuit_breaker_max: 2,
+        max_splits: 3,
+        fold_nudge_growth_tokens: 50000,
+    });
+    for mode in [ContextMode::Off, ContextMode::PluginOnly] {
+        store.set_context_mode(&caller, mode).await.unwrap();
+        let history = RequestHistory::load(&session, Some(&fabric), &id)
+            .await
+            .unwrap();
+        assert!(!history.can_fold());
+        let (mut messages, tail) = history.render();
+        messages.push(UnifiedMessage::user("recall-marker"));
+        let tail = &messages[messages.len() - tail - 1..];
+        let fitted = history.window(&budget, "system", 40, tail, 400).unwrap();
+        let payload = fitted
+            .iter()
+            .map(|m| m.transcript_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        for marker in [
+            "original-goal",
+            "latest-correction",
+            "recall-marker",
+            "session_decompress",
+        ] {
+            assert_eq!(payload.matches(marker).count(), 1, "{payload}");
+        }
+        assert!(!payload.contains("old detail"));
+        assert!(budget.peek_pressure(&fitted, "system", 40).used_tokens <= 400);
+        assert!(history.window(&budget, "system", 40, tail, 40).is_err());
+        assert!(history.current(&session, &id).await.unwrap());
+        session.emit_event(&id, user("new-input")).await.unwrap();
+        assert!(!history.current(&session, &id).await.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn view_continue_same_run_ephemeral_uses_own_store_without_fabric() {
+    use crate::context::compact::request::RequestHistory;
+    use crate::context::fabric::ContextFabric;
+    use crate::extension::registry::PluginRegistry;
+    let (session, id) = fresh_session("projection").await;
+    let history = RequestHistory::load(session.as_ref(), None, &id)
+        .await
+        .unwrap();
+    assert!(!history.can_fold());
+    assert_eq!(history.render().0[0].transcript_text(), "go");
+    let other =
+        ContextFabric::builder(Arc::new(tokio::sync::RwLock::new(PluginRegistry::new()))).build();
+    assert!(RequestHistory::load(session.as_ref(), Some(&other), &id)
+        .await
+        .is_err());
+}
+
+struct RequestProbe {
+    reply: &'static str,
+    payloads: Mutex<Vec<String>>,
+}
+
+impl crate::providers::AiProvider for RequestProbe {
+    fn process<'a>(
+        &'a self,
+        payload: crate::providers::adapter::RequestPayload<'a>,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = crate::error::Result<crate::providers::adapter::ProviderResponse>,
+                > + Send
+                + 'a,
+        >,
+    > {
+        self.payloads.lock().unwrap().push(
+            payload
+                .messages
+                .iter()
+                .map(|msg| msg.transcript_text())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        Box::pin(async move {
+            Ok(crate::providers::adapter::ProviderResponse::text_only(
+                self.reply.to_string(),
+            ))
+        })
+    }
+    fn name(&self) -> &str {
+        "request-probe"
+    }
+    fn color(&self) -> &str {
+        "#000000"
+    }
+}
+
+#[tokio::test]
+async fn view_continue_same_run_pressure_commits_and_rebuilds_the_first_payload() {
+    use crate::context::budget::{ContextBudget, ContextBudgetConfig};
+    use crate::context::compact::compactor::ContextCompactor;
+    use crate::context::fabric::{AuthenticatedCaller, ContextFabric, ContextMode};
+    use crate::extension::registry::PluginRegistry;
+    for mode in [
+        ContextMode::BuiltinAllowed,
+        ContextMode::Off,
+        ContextMode::PluginOnly,
+    ] {
+        let (session, id) = fresh_session("pressure").await;
+        let store = session
+            .raw_store(crate::session::service::RawStoreAccess(()))
+            .unwrap();
+        let caller = AuthenticatedCaller::from_host_boundary(id.to_key_string()).unwrap();
+        store.set_context_mode(&caller, mode).await.unwrap();
+        let fabric =
+            ContextFabric::builder(Arc::new(tokio::sync::RwLock::new(PluginRegistry::new())))
+                .policy_store(store)
+                .build();
+        for text in [
+            "old-only-detail ".repeat(2000),
+            "corrected-target".to_string(),
+        ] {
+            session
+                .emit_event(
+                    &id,
+                    SessionEvent::UserMessage {
+                        turn_id: uuid::Uuid::new_v4(),
+                        content: MessageContent {
+                            text,
+                            blocks: vec![],
+                            thinking: None,
+                            thinking_signature: None,
+                        },
+                        synthetic: false,
+                        author_user_id: None,
+                        at: now_ms(),
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let probe = |reply: &'static str| {
+            Arc::new(RequestProbe {
+                reply,
+                payloads: Mutex::new(vec![]),
+            })
+        };
+        let llm = probe("done");
+        let summary = probe("<summary>completed-work-marker</summary>");
+        let mut deps = minimal_deps(
+            session.clone(),
+            super::stability::hanging_tool_service(),
+            llm.clone(),
+        );
+        deps.context_budget = Some(Arc::new(tokio::sync::Mutex::new(ContextBudget::new(
+            &ContextBudgetConfig {
+                token_budget: 2000,
+                warning_threshold: 0.7,
+                critical_threshold: 0.85,
+                token_estimate_ratio: 3.5,
+                fresh_tail_count: 1,
+                summarizer_input_budget: 48000,
+                circuit_breaker_max: 2,
+                max_splits: 3,
+                fold_nudge_growth_tokens: 50000,
+            },
+        ))));
+        deps.recall_context = Some("run-recall-marker".into());
+        deps.context_fabric = Some(Arc::new(fabric));
+        deps.context_compactor = Some(Arc::new(ContextCompactor::new(
+            summary.clone(),
+            Default::default(),
+        )));
+        AgentHarness::new(deps)
+            .run_turn_internal(
+                &id,
+                &mut ReceiptCallback(None),
+                0,
+                0,
+                &mut Default::default(),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let automatic = mode == ContextMode::BuiltinAllowed;
+        let live = session.get_events(&id, None, None).await.unwrap();
+        assert_eq!(
+            live.iter()
+                .filter(|r| matches!(r.event, SessionEvent::ViewFoldsCommitted { .. }))
+                .count(),
+            usize::from(automatic)
+        );
+        assert_eq!(
+            summary.payloads.lock().unwrap().len(),
+            usize::from(automatic)
+        );
+        let calls = llm.payloads.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        let sent = &calls[0];
+        assert_eq!(
+            sent.matches("completed-work-marker").count(),
+            usize::from(automatic)
+        );
+        assert_eq!(
+            sent.matches("session_decompress").count(),
+            usize::from(!automatic)
+        );
+        assert!(!sent.contains("old-only-detail"));
+        assert!(!sent.contains("at the user's request"));
+        assert_eq!(sent.matches("corrected-target").count(), 1);
+        assert_eq!(sent.matches("run-recall-marker").count(), 1);
+    }
+}
