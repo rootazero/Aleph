@@ -492,6 +492,21 @@ def exercise(binary, home, output, port, captures, endpoints):
     print(json.dumps(proof), flush=True)
 
 
+def fixture_server(server, home, endpoints):
+    binary = home.parent / "fixture-server"
+    policy = '(version 1)(allow default)(deny network-outbound (remote ip "*:*"))(allow network-outbound (remote ip "localhost:*"))'
+    sandbox = (
+        f"/usr/bin/sandbox-exec -p {shlex.quote(policy)} "
+        if sys.platform == "darwin"
+        else ""
+    )
+    binary.write_text(
+        f'#!/bin/sh\nexport HTTP_PROXY={endpoints["chat"]}\nexec {sandbox}{shlex.quote(str(server.resolve()))} "$@"\n'
+    )
+    binary.chmod(0o700)
+    return binary
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
@@ -507,15 +522,5 @@ if __name__ == "__main__":
         mocks(args.output) as (requests, endpoints),
     ):
         configure(profile, gateway_port, endpoints)
-        binary = profile.parent / "fixture-server"
-        policy = '(version 1)(allow default)(deny network-outbound (remote ip "*:*"))(allow network-outbound (remote ip "localhost:*"))'
-        sandbox = (
-            f"/usr/bin/sandbox-exec -p {shlex.quote(policy)} "
-            if sys.platform == "darwin"
-            else ""
-        )
-        binary.write_text(
-            f'#!/bin/sh\nexport HTTP_PROXY={endpoints["chat"]}\nexec {sandbox}{shlex.quote(str(args.server.resolve()))} "$@"\n'
-        )
-        binary.chmod(0o700)
+        binary = fixture_server(args.server, profile, endpoints)
         exercise(binary, profile, args.output, gateway_port, requests, endpoints)
