@@ -385,10 +385,11 @@ async def measure_turn(rpc, model, workload, warmups, evidence, loads=LOADS, *, 
                                 "first_job_after_gateway_start": index == 0, **sample})
 
 
-async def capture(server, root, workloads, warmups, evidence):
+async def capture(server, root, workloads, warmups, evidence, *, loads=OUTPUT_LOADS, read_ms=None):
     async with running_gateway(server, root, not workloads[0].whole_output, evidence) as gateway:
         for workload in workloads:
-            await measure_turn(*gateway, workload, warmups, evidence, OUTPUT_LOADS)
+            await measure_turn(*gateway, workload, warmups, evidence, loads,
+                               job=partial(measure_job, read_ms=read_ms))
 
 
 INPUT_KINDS = ('commit', 'tree', 'blob', 'tag', 'missing')
@@ -548,8 +549,10 @@ def baseline(args):
     if receipt.exists():
         raise FileExistsError(receipt)
     shell = "powershell" if os.name == "nt" else "posix"
+    read_ms = getattr(args, "read_ms", None)
+    loads = LOADS if read_ms is not None else OUTPUT_LOADS
     workloads = [Workload(name, f"shell-qa-{index:04d}-{name}", shell, whole_output=not args.streaming)
-                 for index in range(args.warmups + args.count) for name in OUTPUT_LOADS]
+                 for index in range(args.warmups + args.count) for name in loads]
     evidence = {
         "schema_version": 1, "status": "failed", "build": {},
         "host": {"platform": platform.platform(), "logical_cpu_count": os.cpu_count(),
@@ -571,7 +574,9 @@ def baseline(args):
             first_output_ms="launch tool sent to receipt of complete output from wait after release",
             incremental_read_ms="cursor read tool sent to receipt of both stages after job exit",
         )
-    for name in OUTPUT_LOADS:
+    if read_ms is not None:
+        evidence["invocation"].extend(["--read-ms", str(read_ms)])
+    for name in loads:
         template = Workload(name, "TRIAL", shell)
         launch, release = template.commands()
         evidence["workloads"][name] = {"launch_command": launch, "release_command": release,
@@ -586,13 +591,14 @@ def baseline(args):
                              "runner_sha256": sha256(Path(__file__))}
         phase = "gateway_run"
         with fixture_directory(prefix="aleph-shell-baseline-") as directory:
-            asyncio.run(capture(server, Path(directory).resolve(), workloads, args.warmups, evidence))
+            asyncio.run(capture(server, Path(directory).resolve(), workloads, args.warmups, evidence,
+                                loads=loads, read_ms=read_ms))
         evidence["status"] = "complete"
     except MeasurementError as error:
         evidence["failure"] = str(error)
     except Exception as error:
         evidence["failure"] = f"{phase}:{type(error).__name__}"
-    evidence["distributions"] = distributions(evidence["samples"], OUTPUT_LOADS)
+    evidence["distributions"] = distributions(evidence["samples"], loads)
     write_evidence(receipt, evidence)
     print(receipt)
     return 0 if evidence["status"] == "complete" else 1
@@ -728,6 +734,8 @@ def main():
     modes = parser.add_subparsers(dest="mode", required=True)
     command = modes.add_parser("baseline", help="capture one installed baseline or candidate build")
     command.add_argument("--binary", type=Path, required=True, help="aleph-server with installed Sandbox provider")
+    command.add_argument("--read-ms", type=int,
+                         help="run the strict streaming suite including cancellation with bounded initial reads")
     paired = modes.add_parser("compare", help="alternate isolated Gateway jobs in matched pairs")
     paired.add_argument('--measure-input', action='store_true',
                         help='alternate verified Git input round trips on macOS or Linux')
@@ -753,9 +761,10 @@ def main():
                                  help="time 30 validated input round trips after the first five")
     gateway_command.add_argument("--out", type=Path, required=True, help="directory for gateway.json")
     args = parser.parse_args()
-    if args.mode == 'compare' and args.candidate_read_ms is not None and (
-            not args.streaming or not 1 <= args.candidate_read_ms <= 10000):
-        parser.error('--candidate-read-ms requires --streaming and a value from 1 to 10000')
+    for option in ('read_ms', 'candidate_read_ms'):
+        window = getattr(args, option, None)
+        if window is not None and (not args.streaming or not 1 <= window <= 10000):
+            parser.error(f"--{option.replace('_', '-')} requires --streaming and a value from 1 to 10000")
     if args.mode == 'compare' and args.measure_input and (sys.platform not in ('darwin', 'linux') or args.streaming):
         parser.error('input comparison requires macOS or Linux and cannot use --streaming')
     if args.mode in ("baseline", "compare") and (args.count < 1 or args.warmups < 0):
