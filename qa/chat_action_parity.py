@@ -5,15 +5,19 @@ import json
 import os
 import re
 import shlex
+import sqlite3
 import subprocess
+from contextlib import closing
 import sys
 import tarfile
+from copy import deepcopy
 from pathlib import Path
 
 from chat_action_panel import SPEC, exercise_panel
-from chat_action_routes import observe
+from chat_action_routes import local_calls, observe
 from chat_action_pty import exercise_tui
 from thinking_dual import (
+    Refused,
     configure,
     desktop_profile,
     fixture_env,
@@ -23,6 +27,62 @@ from thinking_dual import (
     paired_web_rpc,
     toggle,
 )
+
+
+def live_effects(binary, home, port, output, local, web):
+    key = new(web)
+    observed = []
+    for writer, reader, mode in [(web, local, "off"), (local, web, "on"), (web, local, None)]:
+        writer("sessions.patch", {"session_key": key, "metadata": {"memory_mode": mode}})
+        history = reader("chat.history", {"session_key": key, "limit": 1})
+        assert history["session"].get("memory_mode") == mode, history.get("session")
+        observed.append(history["session"].get("memory_mode", "default"))
+    refresh = []
+    for call in (web, local):
+        # The fixture has no credentials. Its per-provider failure must never
+        # trigger a refresh of every provider or contact an external model.
+        row = call("providers.modelsRefresh", {"provider": "fixture"})["providers"]
+        assert len(row) == 1 and row[0]["provider"] == "fixture" and not row[0]["ok"], row
+        assert call("providers.catalog", {"view": "all"})["items"]
+        refresh.append(row[0]["kind"])
+    assert refresh == ["missing_credential", "missing_credential"], refresh
+    with closing(sqlite3.connect(home / "data" / "security.db")) as db, db:
+        db.execute("INSERT INTO users (user_id, display_name, role, status, created_at) VALUES ('u-member', 'QA', 'member', 'active', 1700000000)")
+    with paired_web_rpc(binary, home.parent, fixture_env(home), home, port, "u-member") as member:
+        catalogs = [member("commands.list", {"interface": client}) for client in ("panel", "tui")]
+        assert catalogs[0]["actions"] == catalogs[1]["actions"]
+        denied = {}
+        for method, params in [
+            ("sessions.patch", {"session_key": key, "metadata": {"memory_mode": "on"}}),
+            ("providers.modelsRefresh", {"provider": "fixture"}),
+            ("browser.viewer.grant.issue", {"resource_id": "res_live_1", "permissions": ["frames"]}),
+        ]:
+            try:
+                member(method, params)
+            except Refused as error:
+                denied[method] = error.args[0]["code"]
+                if method == "providers.modelsRefresh":
+                    assert "requires operator privileges" in error.args[0]["message"]
+                    print("成员刷新拒绝", error.args[0]["message"], flush=True)
+            else:
+                raise AssertionError(method)
+        assert web("chat.history", {"session_key": key, "limit": 1})["session"].get("memory_mode") is None
+        effects = dict(memory=observed, refresh=refresh, denied=denied, member_actions=len(catalogs[0]["actions"]))
+        (output / "effects.json").write_text(json.dumps(effects, indent=2))
+        print(effects, flush=True)
+    assert denied["sessions.patch"] == -32009 and denied["browser.viewer.grant.issue"] == -32008, denied
+    assert denied["providers.modelsRefresh"] == -32000, denied
+    for method, params, code in [
+        ("browser.viewer.grant.issue", {"resource_id": "res_live_1", "permissions": ["frames"]}, -32008),
+        ("browser.viewer.grant.issue", {"resource_id": "res_live_1", "permissions": ["frames", "navigate"]}, -32601),
+        ("browser.viewer.grant.revoke", {"grant_id": "fixture"}, -32008),
+    ]:
+        try:
+            web(method, params)
+        except Refused as error:
+            assert error.args[0]["code"] == code, error
+        else:
+            raise AssertionError(method)
 
 
 def compare(args):
@@ -95,6 +155,8 @@ def compare(args):
                     "缺少双端可分派动作目录"
                 )
                 assert new(web) and new(local)
+                if not args.sources:
+                    live_effects(binary, home, port, output, local, web)
         if not args.sources:
             dispatch(output, binary, snapshots)
 
@@ -119,6 +181,14 @@ def dispatch(output, binary, snapshots):
     panel_ids, tui_ids = (index(snapshots[name]) for name in ("panel", "tui"))
     assert panel_ids == tui_ids, panel_ids.keys() ^ tui_ids.keys()
     print("相同授权目录", len(panel_ids), flush=True)
+    # These additional rows are confined to scripted clients. Never install or
+    # execute a plugin on the operator's machine, or mix them into catalog.json.
+    snapshots = deepcopy(snapshots)
+    for snapshot in snapshots.values():
+        names = ["fixture-report", "report-alias"]
+        snapshot["commands"].extend(dict(name=name, is_namespace=False, source_type="plugin", internal_id="fixture.report", hint="fixture", param_hint="<report-id>") for name in names)
+        snapshot["actions"].append(dict(id="rpc:plugin:fixture.report", names=names, contexts=["chat"], argument_hint="<report-id>", default_keys=[], target=dict(authorized=dict(source="plugin", internal_id="fixture.report"))))
+        index(snapshot)
     env = dict(os.environ)
     env.setdefault("CARGO_TARGET_DIR", str(output.parent / "targets"))
     env["ALEPH_ACTION_FIXTURE"] = str(output / "tui.json")
@@ -153,8 +223,7 @@ def dispatch(output, binary, snapshots):
         ("chat." + key, word) for key, word in re.findall(r"TUI_LOCAL (\S+) (\S+)", tui)
     }
     assert local == received, local ^ received
-    assert "action_parity_local_success_and_state ... ok" in tui
-    assert "action_parity_local_calls_and_rejections ... ok" in tui
+    assert "TUI_REFRESH " in tui and "TUI_CALL " in tui and "0 failed" in tui
     run(output, "tui-build.log", ["cargo", "build", "-p", "aleph-tui"], env)
     exercise_tui(binary, output / "pty")
     panel = run(
@@ -163,41 +232,32 @@ def dispatch(output, binary, snapshots):
         ["nsh", "test", "interfaces/panel/App.test.tsx", "--filter", "action_parity"],
         {k: v for k, v in env.items() if k != "CARGO_TARGET_DIR"},
     )
-    assert "0 failed" in panel and "disconnects only the local client" in panel
-    scenarios = {
-        "agents context": "opens the session view",
-        "requests help": "request and help invoke",
-        "sessions resume": "opens session search",
-        "pick-model": "model refresh retains",
-        "jump-user retry": "local failures keep",
-        "new": "closes the named session",
-        "tool-output": "inspects exactly the requested call",
-        "todo": "follows plan navigation",
-        "browser": "lists native tabs",
-        "providers": "filters the authorized catalogue",
-        "detail verbose": "independent visible state",
-        "clear diff tools": "presentation commands clear",
-        "memory-mode compress compact usage replays replay": "local aliases invoke",
-        "undo": "undo uses server ordinals",
-        "stop abort": "targets only the live reply",
-        "quit q exit": "disconnects only the local client",
-    }
-    proven = {"cwd", "tier", "mode", "theme", "config"}
-    for words, test in scenarios.items():
-        assert any(
-            line.startswith("✓") and test in line for line in panel.splitlines()
-        ), test
-        proven.update(words.split())
-    names = {word for _, word in local}
-    assert names == proven, names ^ proven
+    assert "0 failed" in panel
+    baseline = json.loads((output.parent / "before/baseline.json").read_text())
+    canonical = {a["names"][0] for a in panel_ids.values() if a["target"] == "local" and a["names"]}
+    aliases = {name for a in panel_ids.values() if a["target"] == "local" for name in a["names"][1:]}
+    assert len(baseline["local"]) == 32 and len(baseline["aliases"]) == 5
+    assert canonical | {"think"} == set(baseline["local"])
+    assert aliases == set(baseline["aliases"])
+    assert set(panel_ids["rpc:builtin:thinking.select"]["names"]) == {"think", "thinking"}
+    assert set(baseline["shell"]) <= panel_ids.keys()
     verified = exercise_panel(snapshots["panel"], output)
     generated = (output / "panel-dispatch.log").read_text()
+    calls = local_calls(tui, generated)
+    (output / "local-effects.json").write_text(json.dumps(calls, indent=2))
     routes = observe(panel_ids, tui, panel, generated, SPEC)
     (output / "keyboard-dispatch.json").write_text(json.dumps(routes, indent=2))
     print("本地事件分派验证（含自定义键，不含 Panel 菜单和宿主截获验证）", len(routes))
     (output / "local-dispatch.json").write_text(json.dumps(sorted(local), indent=2))
     tui_dispatch = set(re.findall(r"TUI_DISPATCH (\S+) ([^\n]+)", tui))
     assert verified == tui_dispatch, verified ^ tui_dispatch
+    observed = {}
+    for client, log in [("TUI", tui), ("PANEL", generated)]:
+        rows = [json.loads(value) for value in re.findall(client + r"_EFFECT (\[.*\])", log)]
+        assert len(rows) == len(verified) and {(a, w) for a, w, *_ in rows} == verified, (client, len(rows))
+        observed[client] = sorted(rows)
+    assert observed["PANEL"] == observed["TUI"]
+    (output / "dispatch-effects.json").write_text(json.dumps(observed, indent=2))
     (output / "dispatch.json").write_text(json.dumps(sorted(verified), indent=2))
     print("按授权目录逐项执行的动态名称", len(verified))
     run(

@@ -105,6 +105,9 @@ impl CommandEntry {
             .cloned()
             .unwrap_or_default();
 
+        // Formal entries precede runtime aliases. Keep the first owner of each
+        // path, allowing a bare alias and its namespace to coexist.
+        let mut seen = std::collections::HashSet::new();
         commands
             .iter()
             .filter(|entry| {
@@ -115,6 +118,16 @@ impl CommandEntry {
                     && entry["source_type"] == "builtin")
             })
             .filter_map(Self::parse_one)
+            .filter_map(|mut root| {
+                let name = root.name.to_ascii_lowercase();
+                if root.is_namespace {
+                    root.children
+                        .retain(|c| seen.insert(format!("{name} {}", c.name.to_ascii_lowercase())));
+                    Some(root)
+                } else {
+                    seen.insert(name).then_some(root)
+                }
+            })
             .collect()
     }
 
@@ -167,7 +180,7 @@ impl CommandEntry {
         let mut flat = None;
         for root in entries.iter().filter(|e| e.name.eq_ignore_ascii_case(name)) {
             if !root.is_namespace {
-                flat = Some(root);
+                flat.get_or_insert(root);
             } else if let Some(found) = root
                 .children
                 .iter()

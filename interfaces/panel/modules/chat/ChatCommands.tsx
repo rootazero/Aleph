@@ -28,7 +28,7 @@ export function ChatCommands(props: {
   draft: () => string;
   load: () => Promise<CommandGroup[]>;
   chinese: () => boolean;
-  select: (text: string) => void;
+  select: (text: string, choice: Choice) => void;
   /** The mode ids Core's catalogue offers, for the local `/mode` command. */
   thinking?: () => string[];
   modeIds?: () => string[];
@@ -60,8 +60,8 @@ export function ChatCommands(props: {
       }
       thinkingNames.set(commands.filter(c => c.internal_id === "thinking.select" && c.source_type === "builtin").map(c => c.name));
       const gateway = commands.filter((entry) => entry !== configure && !["thinking", "think"].includes(entry.name)).flatMap((group) => group.is_namespace
-        ? (group.children ?? []).map(({ name, hint, param_hint }) => ({ syntax: `/${group.name} ${name}`, hint, param_hint }))
-        : [{ syntax: `/${group.name}`, hint: group.hint, param_hint: group.param_hint }]);
+        ? (group.children ?? []).map(child => ({ ...child, syntax: `/${group.name} ${child.name}` }))
+        : [{ ...group, syntax: `/${group.name}` }]);
       const localSyntax = new Set(local.map(({ syntax }) => syntax));
       choices.set([...local, ...gateway.filter(({ syntax }) => !localSyntax.has(syntax.toLowerCase()))]);
     } catch (failure) {
@@ -124,7 +124,7 @@ export function ChatCommands(props: {
             <Scroll>
               <Each of={matches()} key={(choice) => choice.syntax}>{(choice) => (
                 <PanelAction tone="quiet" accessibilityLabel={choice().syntax} onPress={() => {
-                  if (props.sdk.active()) props.select(`${choice().syntax}${choice().param_hint ? " " : ""}`);
+                  if (props.sdk.active()) props.select(`${choice().syntax}${choice().param_hint ? " " : ""}`, choice());
                 }} class="flex-row justify-start gap-2">
                   <Text class="shrink-0 text-sm font-medium text-foreground">{choice().syntax}</Text>
                   <Text class="flex-1 truncate text-xs text-muted-foreground">

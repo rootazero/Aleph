@@ -12,6 +12,19 @@ export type ChatAction = {
 
 /** Keep Core's tree for namespace navigation and the mode and thinking metadata. */
 export function mergeActions(tree: CommandGroup[], actions?: ChatAction[]): CommandGroup[] {
+  const seen = new Set<string>();
+  tree = tree.map(group => group.is_namespace ? { ...group, children: group.children?.filter(child => {
+    const name = `${group.name} ${child.name}`.toLowerCase();
+    if (seen.has(name)) return false;
+    seen.add(name);
+    return true;
+  }) } : group).filter(entry => {
+    if (entry.is_namespace) return true;
+    const name = entry.name.toLowerCase();
+    if (seen.has(name)) return false;
+    seen.add(name);
+    return true;
+  });
   if (!actions) return tree;
   const result = new Map<string, CommandGroup>();
   for (const action of actions) {
@@ -48,6 +61,7 @@ export type ActionHost = {
   retry(text: string): Promise<void>;
   stop(): Promise<void>;
   quit(): Promise<void>;
+  providers(query: string, ids: string[]): void;
   view(name: string, arg: string): void;
 };
 
@@ -94,8 +108,8 @@ export async function dispatchAction(host: ActionHost, action: ChatAction, arg: 
     }
     case "memory-mode": {
       if (!arg) {
-        const history = await invoke("chat.history", { ...session(), limit: 1 }) as { session?: { metadata?: { memory_mode?: string } } };
-        return history.session?.metadata?.memory_mode ?? "default";
+        const history = await invoke("chat.history", { ...session(), limit: 1 }) as { session?: { memory_mode?: string | null } };
+        return history.session?.memory_mode ?? "default";
       }
       if (!["on", "off", "default"].includes(arg)) throw new Error("/memory-mode on|off|default");
       await invoke("sessions.patch", { ...session(), metadata: { memory_mode: arg === "default" ? null : arg } });
@@ -118,7 +132,7 @@ export async function dispatchAction(host: ActionHost, action: ChatAction, arg: 
       const names = PanelModel.matchingChatProviders(data, arg) as string[] | null;
       if (!names) throw new Error("Provider catalogue unreadable");
       if (!names.length) throw new Error("No matching providers");
-      return names.join(" · ");
+      return host.providers(arg, names);
     }
     default: return host.view(name, arg);
   }

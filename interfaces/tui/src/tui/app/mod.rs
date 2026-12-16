@@ -1517,8 +1517,24 @@ impl AppState {
         matched
     }
 
-    /// Open the command palette, pre-populated with root-level commands.
+    /// A refresh must never silently transfer the highlighted command to a new owner.
     pub fn replace_commands(&mut self, commands: Vec<CommandEntry>) {
+        let selected = self
+            .palette
+            .as_ref()
+            .and_then(PaletteState::selected_command);
+        let changed = selected.as_deref().is_some_and(|cmd| {
+            let (name, args) =
+                super::command_tree::split_palette_input(cmd.trim_start_matches('/'));
+            let identity = |tree: &[CommandEntry]| {
+                CommandEntry::resolve(tree, name, args).map(|c| c.identity.clone())
+            };
+            identity(&self.gateway_commands) != identity(&commands)
+        });
+        if changed {
+            self.close_overlay();
+            self.add_system_message("Commands changed. Reopen the palette.".into());
+        }
         self.known_gateway_names.extend(
             self.gateway_commands
                 .iter()

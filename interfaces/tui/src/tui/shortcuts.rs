@@ -37,6 +37,20 @@ fn normalize(text: &str) -> Option<String> {
     Some(modifiers.join("+"))
 }
 
+#[cfg(test)]
+#[test]
+fn action_parity_reserved_shortcuts_cannot_be_reassigned() {
+    for chord in ["ctrl+a", "ctrl+k", "ctrl+r", "ctrl+x", "ctrl+s", "ctrl+end"] {
+        let resolved =
+            Shortcuts::resolve(&[("chat.quit".into(), Binding::Key(chord.into()))].into());
+        assert_ne!(
+            resolved.0.get(chord).map(String::as_str),
+            Some("chat.quit"),
+            "{chord}"
+        );
+    }
+}
+
 impl Shortcuts {
     pub(super) fn load() -> Self {
         let overrides = std::env::var("ALEPH_TUI_KEYBINDINGS")
@@ -86,7 +100,21 @@ impl Shortcuts {
                 .filter(|r| r.problem.is_none())
                 .filter_map(|r| {
                     let key = r.key?;
-                    if matches!(key.as_str(), "ctrl+c" | "ctrl+j" | "shift+tab") {
+                    // Keep widget shortcuts and the textarea's editing keys out
+                    // of the global override pool, even if a default is cleared.
+                    let owner = match key.as_str() {
+                        "ctrl+k" => "shell.palette",
+                        "ctrl+d" => "chat.quit",
+                        "ctrl+p" => "chat.requests",
+                        "ctrl+end" => "chat.bottom",
+                        "ctrl+c" | "ctrl+j" | "shift+tab" | "ctrl+s" | "ctrl+r" | "ctrl+x"
+                        | "ctrl+a" | "ctrl+b" | "ctrl+e" | "ctrl+f" | "ctrl+h" | "ctrl+m"
+                        | "ctrl+n" | "ctrl+u" | "ctrl+v" | "ctrl+w" | "ctrl+y" | "ctrl+["
+                        | "ctrl+]" | "alt+b" | "alt+d" | "alt+f" | "alt+h" | "alt+v" | "alt+<"
+                        | "alt+>" => return None,
+                        _ => &r.id,
+                    };
+                    if owner != r.id {
                         return None;
                     }
                     Some((key, r.id))

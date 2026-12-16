@@ -2,7 +2,7 @@
 // the same list, while TSX owns RPC lifetimes and composer interaction.
 import { batch, cleanup, computed, effect, horizontalSizeClass, Image, keymap, platform, reduceMotion, Scroll, signal, type InputRef, type Signal, type ViewRef, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { ChatModel } from "aleph/panel";
+import { ChatModel, PanelModel } from "aleph/panel";
 import type { Density, DiffViewMode } from "../shell/prefs";
 import { claimBandWorkspace, PanelAction, panelCard, PanelEmpty, PanelFloat, PanelInput, PanelStatus, PanelTabs, touchLayout } from "../ui";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
@@ -12,6 +12,7 @@ import type { ComposerVoiceScope } from "./voiceTurn";
 import { readOutcome, type OutcomeRef, type SessionOutcome } from "./chat/SessionActivity";
 import { TranscriptList } from "./chat/TranscriptList";
 import { ChatAgentPicker } from "./chat/ChatAgentPicker";
+import { openPublishedBrowser } from "./chat/publishedBrowser";
 import { defaultKey, deviceActions } from "../shell/commands";
 import { dispatchAction, mergeActions } from "./chat/chatActions";
 import { ChatCommands, loadChatCommands, type CommandGroup } from "./chat/ChatCommands";
@@ -1646,6 +1647,11 @@ export function Chat(props: {
 
   let catalog: { agent: string | null; session: string | null; revision?: number; promise: Promise<CommandGroup[]> } | null = null;
   const knownNames = new Map<string, string>();
+  let selectedCommand: { word: string; identity: string } | null = null;
+  effect(() => {
+    const current = draft().trimStart().toLowerCase().replace(/\s+/g, " ");
+    if (selectedCommand && !`${current} `.startsWith(`/${selectedCommand.word} `)) selectedCommand = null;
+  });
   const pluginBindings = new Map<string, { word: string; release: () => void }>();
   function bindPluginCommands(entries: CommandGroup[]) {
     const visible = new Map<string, string>();
@@ -1670,6 +1676,7 @@ export function Chat(props: {
         const epoch = conversationEpoch;
         void commands().then(() => {
           if (!sdk.active() || epoch !== conversationEpoch || pluginBindings.get(id)?.word !== word || !canShortcut() || hasFollowUpDraft() || !canSend()) return;
+          selectedCommand = { word: word.toLowerCase(), identity: knownNames.get(word.toLowerCase())! };
           draft.set(`/${word}`);
           void send();
         }).catch(report);
@@ -1700,7 +1707,14 @@ export function Chat(props: {
     return promise;
   };
 
-  const sendDraftMessage = (text: string) => sendMessage(text, undefined, hasQueuedWork() ? "queue" : undefined);
+  effect(() => {
+    sessionKey(); newChatAgent(); directory.snapshot()?.revision;
+    const saved = sdk.hasBoundChatCommands();
+    catalog = null;
+    bindPluginCommands([]);
+    if (saved && sdk.active()) void commands().catch(() => {});
+  });
+  const sendDraftMessage = (text: string, insert?: "force_insert") => sendMessage(text, undefined, insert ?? (hasQueuedWork() ? "queue" : undefined));
   const runTierCommand = async (value: string | undefined) => {
     const epoch = conversationEpoch;
     const revision = draftRevision;
@@ -1751,6 +1765,33 @@ export function Chat(props: {
     initialDirectory.set(choice.action === "reset" ? null : choice.path);
     if (command) draft.set("");
   };
+  type Providers = { ids: string[]; selected: string; query: string; busy: boolean };
+  const providers = signal<Providers | null>(null);
+  effect(() => { sessionKey(); providers.set(null); });
+  const refreshProvider = async () => {
+    const current = providers();
+    if (!current || current.busy || !canShortcut()) return;
+    const loading = { ...current, busy: true };
+    providers.set(loading);
+    const valid = () => providers() === loading && sdk.active();
+    try {
+      const result = await sdk.invoke("providers.modelsRefresh", { provider: current.selected }) as { providers: {provider: string; ok: boolean; stale: boolean; error?: string}[] };
+      if (!valid()) return;
+      const row = result.providers.find(item => item.provider === current.selected);
+      notice.set(!row ? `No refresh result for ${current.selected}` : !row.ok ? row.error || "Refresh failed" : row.stale ? "Showing cached models" : "Models refreshed");
+      const catalog = await sdk.invoke("providers.catalog", { view: "all" });
+      if (!valid()) return;
+      const ids = PanelModel.matchingChatProviders(catalog, current.query) as string[] | null;
+      if (!ids?.length) { providers.set(null); notice.set("No matching providers"); return; }
+      providers.set({ ...current, ids, selected: ids.includes(current.selected) ? current.selected : ids[0] });
+    } catch (error) {
+      if (valid()) { providers.set(current); report(error); }
+    }
+  };
+  effect(() => {
+    if (providers()) cleanup(keymap.bind(defaultKey("chat.refresh-provider")!, () => { void refreshProvider(); }, { when: "always", overFocused: true }));
+  });
+
   const actionView = (name: string, arg: string, entries: CommandGroup[]) => {
     const option = (values: string[]) => {
       if (!values.includes(arg)) throw new Error(`/${name} ${values.join("|")}`);
@@ -1837,6 +1878,7 @@ export function Chat(props: {
   const send = async (insert?: "force_insert") => {
     if (actionPending || !sdk.active() || composing || thinking.open() || thinking.busy()) return;
     const input = draft();
+    providers.set(null);
     const thinkingCommand = /^\/(thinking|think)(?:\s+(.+))?$/is.exec(input.trim());
     if (thinkingCommand) {
       if (!canSend()) return;
@@ -1890,19 +1932,19 @@ export function Chat(props: {
     const text = input.trim();
     // Only the appearance parser may claim these words. In particular,
     // trimming a multiline paste must not turn it into a settings command.
-    if (/^\/(?:config|theme)(?:\s|$)/i.test(text)) return sendDraftMessage(text);
+    if (/^\/(?:config|theme)(?:\s|$)/i.test(text)) return sendDraftMessage(text, insert);
     const tier = /^\/tier(?:\s+(.+))?$/is.exec(text);
     if (tier) return runTierCommand(tier[1]);
     const command = parseModeCommand(text);
     if (command) return runModeCommand(command);
-    if (insert) return sendMessage(text, undefined, insert);
     const match = /^\/([^\s/]+)(?:\s+(.*))?$/s.exec(text);
-    if (!match) return sendDraftMessage(text);
+    if (!match) return sendDraftMessage(text, insert);
     const epoch = conversationEpoch;
     const unchanged = () => sdk.active() && epoch === conversationEpoch && draft().trim() === text;
     let entries: CommandGroup[];
     const word = match[1].toLowerCase();
     const child = match[2]?.trim().split(/\s+/)[0]?.toLowerCase();
+    const pinned = selectedCommand;
     const previous = knownNames.get(word);
     const previousChild = child ? knownNames.get(`${word} ${child}`) : undefined;
     const isLocal = deviceActions.some(action => action.names.includes(word));
@@ -1915,6 +1957,10 @@ export function Chat(props: {
     if (!unchanged()) return;
     const rootEntries = entries.filter(c => c.name.toLowerCase() === word);
     const entry = rootEntries.find(c => c.children?.some(item => item.name.toLowerCase() === child)) ?? rootEntries.find(c => !c.is_namespace) ?? rootEntries[0];
+    const selectedChild = entry?.children?.find(c => c.name.toLowerCase() === child);
+    if (pinned && (pinned.word !== (selectedChild ? `${word} ${child}` : word) || !entry || pinned.identity !== commandIdentity(selectedChild ?? entry))) {
+      notice.set(`Unavailable command /${match[1]}`); return;
+    }
     const action = entry?.action;
     if (action) {
       const name = action.names[0];
@@ -1934,14 +1980,20 @@ export function Chat(props: {
       actionPending = true;
       const session = sessionKey();
       try {
-        if (name === "browser" && browserAvailable() && match[2]?.trim()) {
-          const result = await sdk.invokeOnConnection("browser.workspace", { action: "list" }) as { type: string; tabs?: BrowserWorkspaceTab[] };
+        if (name === "browser" && match[2]?.trim()) {
+          const id = match[2].trim();
+          const result = browserAvailable() ? await sdk.invokeOnConnection("browser.workspace", { action: "list" }) as { type: string; tabs?: BrowserWorkspaceTab[] } : null;
           if (!unchanged()) return;
-          if (result?.type !== "tabs" || !result.tabs?.some(tab => tab.id === match[2].trim())) throw new Error("Browser resource unavailable.");
-          requestedTabs = result.tabs;
+          if (result?.type === "tabs" && result.tabs?.some(tab => tab.id === id)) requestedTabs = result.tabs;
+          else {
+            await openPublishedBrowser(sdk, id, unchanged);
+            if (unchanged()) draft.set("");
+            return;
+          }
         }
         const result = await dispatchAction({ session, current: unchanged,
           invoke: (method, params) => sdk.invoke(method, params), reload: () => load(),
+          providers: (query, ids) => providers.set({ query, ids, selected: ids[0], busy: false }),
           view: (word, argument) => actionView(word, argument, entries),
           stop: async () => { if (!activeRun()) throw new Error("No active run."); await stop(); },
           quit: async () => {
@@ -1961,13 +2013,13 @@ export function Chat(props: {
       } finally { actionPending = false; }
       return;
     }
-    const selectedChild = entry?.children?.find(c => c.name.toLowerCase() === child);
-    if ((previous && !selectedChild && (!entry || previous !== commandIdentity(entry))) ||
-        (previousChild && (!selectedChild || previousChild !== commandIdentity(selectedChild)))) {
+    if (!pinned && ((previous && !selectedChild && (!entry || previous !== commandIdentity(entry))) ||
+        (previousChild && (!selectedChild || previousChild !== commandIdentity(selectedChild))))) {
+      selectedCommand = previousChild ? {word: `${word} ${child}`, identity: previousChild} : {word, identity: previous!};
       notice.set(`Unavailable command /${match[1]}`); return;
     }
     const mode = entry?.mode_action;
-    if (mode?.kind !== "set") return sendDraftMessage(text);
+    if (mode?.kind !== "set") return sendDraftMessage(text, insert);
     const argument = match[2]?.trim();
     const modes = entries.flatMap((entry) => entry.mode_action?.kind === "set" ? [entry.mode_action.id] : []);
     const usage = `/mode ${[...modes, "default"].join(" | ")}`;
@@ -2032,6 +2084,13 @@ export function Chat(props: {
       }, { when: "always", overFocused: true }));
     }
     if (!thinking.focused()) return;
+    if (canShortcut() && (showCommands() || canForceInsert())) {
+      cleanup(keymap.bind("escape", () => {
+        if (!canShortcut() || !thinking.focused()) return;
+        if (showCommands()) dismissedCommandDraft.set(draft());
+        else if (canForceInsert()) void forceInsert();
+      }, { when: "always", overFocused: true }));
+    }
     cleanup(keymap.bind(defaultKey("chat.newline")!, () => {
       if (canShortcut() && thinking.focused()) draft.set(`${draft()}\n`);
     }, { when: "always", overFocused: true }));
@@ -2047,7 +2106,7 @@ export function Chat(props: {
   const desktop = () => props.desktop !== undefined && horizontalSizeClass() !== "compact";
   const wideComposer = () => horizontalSizeClass() !== "compact" && (props.desktop !== undefined || platform.os === "web");
   const enlargedCompact = () => !wideComposer() && props.fontFactor() > 1;
-  const showCommands = () => (desktop() || /^\/think/i.test(draft().trimStart())) && !fullscreen() && !sending() && !directory.busy()
+  const showCommands = () => !fullscreen() && !sending() && !directory.busy()
     && draft().trimStart().startsWith("/") && !isAppearanceCommand(draft())
     && parseDirectoryCommand(draft()) === null && draft() !== dismissedCommandDraft();
   const chinese = props.chinese;
@@ -2677,6 +2736,15 @@ export function Chat(props: {
         <If when={!fullscreen() && !projectConversation()}>
           <DirectoryStatus state={directory} chinese={chinese()} draftPath={sessionKey() ? null : initialDirectory()} disabled={workingDirectoryDisabled()} />
         </If>
+        <If when={providers()}>{current => <View class="gap-1">
+          <Scroll class="max-h-40"><Each of={current().ids}>{id => <PanelAction onPress={() => providers.set({ ...current(), selected: id() })} disabled={current().busy}>
+            <Text class={id() === current().selected ? "font-bold" : ""}>{id()}</Text>
+          </PanelAction>}</Each></Scroll>
+          <View class="flex-row gap-2">
+            <PanelAction disabled={current().busy} onPress={() => { void refreshProvider(); }}><Text>{chinese() ? "刷新提供方" : "Refresh provider"}</Text></PanelAction>
+            <PanelAction onPress={() => providers.set(null)}><Text>{chinese() ? "关闭" : "Close"}</Text></PanelAction>
+          </View>
+        </View>}</If>
         <If when={notice()}>{(text) => <PanelStatus error message={text()} />}</If>
         <If when={appearanceReceipt()}>{(text) => <PanelStatus message={text()} />}</If>
         <If when={!!appearanceMenu()}>
@@ -2791,7 +2859,8 @@ export function Chat(props: {
           <ChatCommands sdk={sdk} draft={draft} load={commands} thinking={thinking.levels}
             chinese={chinese} modeIds={() => modeCatalog()?.ids ?? []}
             ensureCatalog={() => { void loadModeCatalog(); }}
-            select={(text) => {
+            select={(text, choice) => {
+              selectedCommand = choice.internal_id ? { word: choice.syntax.slice(1).toLowerCase(), identity: commandIdentity(choice) } : null;
               batch(() => { dismissedCommandDraft.set(text); draft.set(text); });
               focusComposer();
             }} />

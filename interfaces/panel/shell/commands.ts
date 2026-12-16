@@ -46,9 +46,23 @@ export function recordedChord(event: KeyEvent, apple: boolean): string | null {
 
 export type BindingProblem = "invalid" | { conflict: string } | { reserved: string };
 
+function fixedOwner(key: string | null) {
+  if (!key) return null;
+  // Ctrl+J belongs only to the focused editor. Outside it existing device
+  // bindings (including the focus filter) retain that chord.
+  const fixed = [
+    ["chat.bottom", "Scroll to bottom"], ["chat.save-default", "Save thinking default"],
+    ["chat.cycle", "Cycle thinking"], ["chat.cancel", "Stop reply"],
+    ["chat.refresh-provider", "Refresh provider"], ["chat.dismiss-request", "Cancel questions"],
+  ];
+  return fixed.find(([id]) => PanelModel.normalizeKeystroke(defaultKey(id)!, APPLE) === key)?.[1];
+}
+
 export function validateBinding(id: string, text: string, resolved: ResolvedKey[]): BindingProblem | null {
   const key = PanelModel.normalizeKeystroke(text, APPLE);
   if (key === null) return "invalid";
+  const fixed = fixedOwner(key);
+  if (fixed) return { conflict: fixed };
   const owner = resolved.find((entry) => entry.id !== id && entry.key === key && !entry.problem);
   if (owner) return { conflict: owner.id };
   try {
@@ -113,7 +127,11 @@ export type KeyedCommand = Pick<CommandSpec, "id" | "label" | "defaultKey">;
 
 export function resolveKeys(commands: KeyedCommand[], stored: string): ResolvedKey[] {
   const listed = commands.map((command) => ({ id: command.id, defaultKey: command.defaultKey ?? null }));
-  return PanelModel.resolveBindings(listed, stored, APPLE) as ResolvedKey[];
+  const keys = PanelModel.resolveBindings(listed, stored, APPLE) as ResolvedKey[];
+  return keys.map(entry => {
+    const conflict = fixedOwner(entry.key);
+    return conflict ? { ...entry, problem: { conflict } } : entry;
+  });
 }
 
 /**

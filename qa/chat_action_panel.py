@@ -2,6 +2,8 @@
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -169,7 +171,10 @@ for (const [id, word, mode] of CASES as [string, string, boolean][]) {
       "chat.history": () => ({ session_key: "s-1", session: { mode: null }, messages: [{role:"assistant", content:"Earlier answer"}] }),
       "chat.send": fail, "sessions.patch": fail,
     }).handlers);
-    const text = `/${word}${mode ? "" : " probe"}`;
+    const spec = liveCatalog.actions.find(a => a.id === id)!;
+    expect(spec.contexts).toEqual(["chat"]);
+    const examples: Record<string, string> = { "[topic]": " release review", "<skill-id>": " fixture.skill", "[on|off|status]": " status", "<objective>": " review release notes", "<report-id>": " fixture-42" };
+    const text = `/${word}${examples[spec.argument_hint ?? ""] ?? ""}`;
     await app.type("label:Message", text);
     await app.press("Send");
     const method = mode ? "sessions.patch" : "chat.send";
@@ -182,6 +187,7 @@ for (const [id, word, mode] of CASES as [string, string, boolean][]) {
       expect((sent[0].metadata as { session_mode: string }).session_mode).toBe(word);
     }
     await app.waitFor(mode ? "Could not confirm the conversation’s mode." : "A send may have reached Aleph. Check Sessions before sending again.");
+    console.log("PANEL_EFFECT", JSON.stringify([id, word, mode ? text : sent[0].message, mode ? method : "turn", sent[0].session_key]));
     if (mode) return;
     const accepted = await openChat(chatGateway({ "commands.list": () => liveCatalog }).handlers);
     await accepted.type("label:Message", text);
@@ -192,6 +198,69 @@ for (const [id, word, mode] of CASES as [string, string, boolean][]) {
   });
 }
 """
+
+
+BYPASS_TESTS = r'''
+test("action_dispatch unknown extra reaches the normal message path", async () => {
+  const app = await openChat(chatGateway({"commands.list": () => ({commands: []})}).handlers);
+  await app.type("label:Message", "/extra");
+  await app.press("Send");
+  await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
+  expect(rpcParams(app, "chat.send")[0]?.message).toBe("/extra");
+});
+test("action_dispatch resume never opens a new turn", async () => {
+  const app = await openChat(chatGateway().handlers);
+  await app.type("label:Message", "/resume");
+  await app.press("Send");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  await app.waitFor("label:Search conversations");
+});
+test("action_dispatch ctrl+y cannot submit a draft", async () => {
+  const app = await openChat(chatGateway().handlers);
+  await app.type("label:Message", "keep this draft");
+  await app.keyboard.press("ctrl+y");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  expect(app.value("label:Message")).toBe("keep this draft");
+});
+'''
+
+
+def instrument_panel(directory):
+    # Preserve the production module graph and host capabilities. Only the test
+    # copy emits traces, and only for the synthetic inputs of this fixture.
+    for name in ["modules", "shell", "ui", "web"]:
+        shutil.copytree(PANEL / name, directory / name, ignore=shutil.ignore_patterns("target", "node_modules", "dist", "*.test.*"))
+    for name in ["theme.json", "App.tsx"]:
+        shutil.copy(PANEL / name, directory)
+    config = json.loads((PANEL / "nsh.json").read_text())
+    config["rust"] = ".."
+    (directory / "nsh.json").write_text(json.dumps(config))
+    path = directory / "modules/Chat.tsx"
+    text = path.read_text()
+    for anchor, trace in [
+        ('if (appearance) {', 'console.log("PANEL_LOCAL", input.trim().split(/\\s/)[0].slice(1).toLowerCase(), "chat." + input.trim().split(/\\s/)[0].slice(1).toLowerCase());'),
+        ('const row = result.providers.find(item => item.provider === current.selected);', 'console.log("PANEL_REFRESH", JSON.stringify({provider: current.selected}));'),
+        ('if (cwdArgument !== null) {', 'console.log("PANEL_LOCAL cwd chat.cwd");'),
+        ('if (tier) return runTierCommand(tier[1]);', None),
+        ('const command = parseModeCommand(text);', 'if (command) console.log("PANEL_LOCAL mode chat.mode");'),
+        ('actionPending = true;\n      const session = sessionKey();', 'console.log("PANEL_LOCAL", word, action.id);'),
+        ('const mode = entry?.mode_action;', '''if (entry) {
+          const leaf = selectedChild ?? entry;
+          console.log("PANEL_RPC", `rpc:${leaf.source_type ?? "builtin"}:${leaf.internal_id ?? leaf.name}`, selectedChild ? `${entry.name} ${selectedChild.name}` : entry.name);
+        }'''),
+    ]:
+        assert text.count(anchor) == 1, anchor
+        if trace is None:
+            text = text.replace(anchor, 'if (tier) console.log("PANEL_LOCAL tier chat.tier");' + anchor)
+        else:
+            text = text.replace(anchor, anchor + '\n      ' + trace)
+    callback = 'invoke: (method, params) => sdk.invoke(method, params), reload: () => load(),'
+    assert text.count(callback) == 1
+    text = text.replace(callback, '''invoke: (method, params) => {
+            console.log("PANEL_CALL", JSON.stringify([text, method, params]));
+            return sdk.invoke(method, params);
+          }, reload: () => load(),''')
+    path.write_text(text)
 
 
 def exercise_panel(snapshot, output, limit=None):
@@ -210,8 +279,11 @@ def exercise_panel(snapshot, output, limit=None):
     # NSH resolves test imports and host declarations relative to the module.
     with tempfile.NamedTemporaryFile(
         mode="w", dir=PANEL, prefix="ActionFixture", suffix=".test.tsx"
-    ) as temp:
-        source = (PANEL / "App.test.tsx").read_text()
+    ) as temp, tempfile.TemporaryDirectory(dir=PANEL, prefix="ActionProbe") as stage:
+        directory = Path(stage)
+        instrument_panel(directory)
+        source = (PANEL / "App.test.tsx").read_text().replace('open("./App.tsx"', f'open("./{directory.name}/App.tsx"')
+        source = source.replace("action_parity ", "action_dispatch action_parity ")
         # Run the established host scenarios as well as the catalog-driven calls.
         for title in [
             "appearance_config keeps the theme alias and interactive choices local",
@@ -259,7 +331,7 @@ def exercise_panel(snapshot, output, limit=None):
                 1,
             )
             spec += '\ntest("action_dispatch rebound ' + title + case + "\n});\n"
-        temp.write(source + spec)
+        temp.write(source + spec + BYPASS_TESTS)
         temp.flush()
         log = output / "panel-dispatch.log"
         with log.open("w") as stream:
@@ -277,4 +349,7 @@ def exercise_panel(snapshot, output, limit=None):
             line.startswith("✓") and f"action_dispatch {action} {word} (" in line
             for line in lines
         ), word
-    return {(a, word) for a, word, _ in cases}
+    observed = set(re.findall(r"PANEL_RPC (\S+) ([^\r\n]+)", log.read_text()))
+    expected = {(a, word) for a, word, _ in cases}
+    assert expected <= observed, expected - observed
+    return expected & observed

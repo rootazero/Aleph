@@ -14555,7 +14555,9 @@ test("action_parity keyboard cancels only the active question", async () => {
 });
 
 test("action_parity keyboard composer newline does not send", async () => {
-  const app = await openChat(chatGateway().handlers);
+  const app = await openChat(chatGateway().handlers, { platform: "linux", storage: {
+    [PREFS_KEY]: JSON.stringify({ version: 1, keybindings: { "shell.settings": { key: "mod+j" } } }),
+  } });
   await app.type("label:Message", "multi");
   await app.keyboard.press("ctrl+j");
   expect(app.value("label:Message")).toBe("multi\n");
@@ -14601,9 +14603,6 @@ for (const revoked of [false, true]) test(`action_parity plugin shortcut recheck
   const app = await openChat(chatGateway({
     "commands.list": () => ({ commands: visible ? [{ name: "sample-plugin", source_type: "plugin", internal_id: "fixture.run", hint: "Example" }] : [] }),
   }).handlers, { storage: { [PREFS_KEY]: JSON.stringify({ version: 1, keybindings: { "aleph:chat/rpc:plugin:fixture.run": { key: "mod+j" } } }) } });
-  await app.type("label:Message", "/sample");
-  await app.waitFor("label:/sample-plugin");
-  await app.clear("label:Message");
   visible = !revoked;
   await app.keyboard.press("mod+j");
   await app.waitUntil(() => rpcCalls(app, "commands.list") >= 2);
@@ -14615,6 +14614,174 @@ for (const revoked of [false, true]) test(`action_parity plugin shortcut recheck
     await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
     expect(rpcParams(app, "chat.send")[0].message).toBe("/sample-plugin");
   }
+});
+
+for (const via of ["button", "escape"]) test(`action_parity force insert ${via} honors abort and revoked identity`, async () => {
+  let visible = true;
+  const app = await openChat(chatGateway({
+    "chat.history": () => ({ session_key: "s-1", queue_controls: true, active_run: "observed", messages: [{ role: "assistant", content: "Earlier answer" }] }),
+    "commands.list": () => ({ commands: visible ? [{ name: "sample-plugin", source_type: "plugin", internal_id: "fixture.run", hint: "Example" }] : [] }),
+  }).handlers);
+  await app.type("label:Message", "/sample");
+  if (via === "button") await app.press("label:/sample-plugin");
+  else {
+    await app.waitFor("label:/sample-plugin");
+    await app.type("label:Message", "-plugin");
+    await app.keyboard.press("escape");
+    expect(app.shows("label:/sample-plugin")).toBe(false);
+    expect(rpcCalls(app, "chat.send")).toBe(0);
+  }
+  visible = false;
+  async function insert() {
+    if (via === "button") await app.press("label:Force insert");
+    else await app.keyboard.press("escape");
+  }
+  await insert();
+  await app.waitFor("Unavailable command /sample-plugin");
+  expect(app.value("label:Message")?.trim()).toBe("/sample-plugin");
+  await app.clear("label:Message");
+  await app.type("label:Message", "/abort");
+  if (via === "escape") await app.keyboard.press("escape");
+  await insert();
+  await app.waitUntil(() => rpcCalls(app, "chat.abort") === 1);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("action_parity cannot retarget an old plugin draft on retry", async () => {
+  let id = "a";
+  const app = await openChat(chatGateway({ "commands.list": () => ({ commands: [{ name: "alias", source_type: "plugin", internal_id: id, hint: id }] }) }).handlers);
+  await app.type("label:Message", "/ali");
+  await app.press("label:/alias");
+  id = "b";
+  await app.submit("label:Message");
+  await app.waitFor("Unavailable command /alias");
+  const count = rpcCalls(app, "commands.list");
+  await app.submit("label:Message");
+  await app.waitUntil(() => rpcCalls(app, "commands.list") > count);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  await app.clear("label:Message");
+  await app.type("label:Message", "/ali");
+  await app.press("label:/alias");
+  await app.submit("label:Message");
+  await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
+});
+
+test("action_parity plugin shortcut reloads the active session authorization", async () => {
+  const app = await openChat(chatGateway({
+    "sessions.list": () => ({ sessions: [
+      {key: "s-1", label: "Release notes", message_count: 3}, {key: "s-2", label: "Build notes", message_count: 2},
+    ], count: 2 }),
+    "chat.history": params => ({ session_key: (params as {session_key:string}).session_key, messages: [{role:"assistant", content:"Earlier answer"}] }),
+    "commands.list": params => ({ commands: (params as {session_key:string}).session_key === "s-1"
+      ? [{ name: "demo", source_type: "plugin", internal_id: "first", hint: "Canonical" }] : [] }),
+  }).handlers, {storage: { [PREFS_KEY]: JSON.stringify({ version: 1, keybindings: { "aleph:chat/rpc:plugin:first": { key: "mod+j" } } }) }});
+  await app.press("label:Open chat Build notes");
+  await app.waitUntil(() => rpcParams(app, "commands.list").some(p => p.session_key === "s-2"));
+  await app.keyboard.press("mod+j");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  await app.press("label:Open chat Release notes");
+  await app.waitUntil(() => rpcParams(app, "commands.list").filter(p => p.session_key === "s-1").length >= 2);
+  await app.keyboard.press("mod+j");
+  await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
+  expect(rpcParams(app, "chat.send")[0].session_key).toBe("s-1");
+});
+
+test("action_parity canonical demo wins over a differently cased alias", async () => {
+  const storage = { [PREFS_KEY]: JSON.stringify({ version: 1, keybindings: {
+    "aleph:chat/rpc:plugin:other": { key: "alt+g" }, "aleph:chat/rpc:plugin:first": { key: "mod+j" },
+  } }) };
+  const app = await openChat(chatGateway({ "commands.list": () => ({ commands: [
+    { name: "demo", source_type: "plugin", internal_id: "first", hint: "Canonical" },
+    { name: "DEMO", source_type: "plugin", internal_id: "other", hint: "Alias" },
+  ] }) }).handlers, { storage });
+  await app.keyboard.press("alt+g");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  await app.keyboard.press("mod+j");
+  await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
+  expect(rpcParams(app, "chat.send")[0].message).toBe("/demo");
+});
+
+test("action_parity compact discovers plugin commands", async () => {
+  const app = await openChat(chatGateway({ "commands.list": () => ({ commands: [{ name: "sample-plugin", source_type: "plugin", internal_id: "a", hint: "Example" }] }) }).handlers, { width: 390 });
+  await app.type("label:Message", "/sam");
+  await app.press("label:/sample-plugin");
+  expect(app.value("label:Message")?.trim()).toBe("/sample-plugin");
+});
+
+test("action_parity /memory-mode reads session wire values after patch", async () => {
+  let mode: string | null = null;
+  const app = await openChat(chatGateway({
+    "chat.history": () => ({ session_key: "s-1", session: { memory_mode: mode }, messages: [{ role: "assistant", content: "Earlier answer" }] }),
+    "sessions.patch": params => { mode = (params as {metadata: {memory_mode: string | null}}).metadata.memory_mode; return {}; },
+  }).handlers);
+  for (const word of ["off", "on", "default"]) {
+    await submitLocal(app, `/memory-mode ${word}`);
+    expect(mode).toBe(word === "default" ? null : word);
+    await submitLocal(app, "/memory-mode");
+    await app.waitFor(word);
+  }
+});
+
+test("action_parity keyboard provider refresh retains filtering and selected id", async () => {
+  let denied = false;
+  const app = await openChat(chatGateway({
+    "providers.catalog": () => ({items: [actionProvider("second", "elsewhere"), actionProvider("also", "local"), actionProvider("fixture-match", "local")]}),
+    "providers.modelsRefresh": () => denied ? new FixtureRefusal("refresh denied") : ({providers: [{provider:"fixture-match", ok:true}]}),
+  }).handlers);
+  await submitLocal(app, "/providers LOCAL");
+  await app.waitFor("fixture-match");
+  await app.press("fixture-match");
+  await app.keyboard.press("ctrl+r");
+  await app.waitUntil(() => rpcCalls(app, "providers.catalog") === 2);
+  expect(rpcParams(app, "providers.modelsRefresh")).toEqual([{provider: "fixture-match"}]);
+  expect(app.shows("second")).toBe(false);
+  denied = true;
+  await app.keyboard.press("ctrl+r");
+  await app.waitFor("refresh denied");
+  expect(rpcParams(app, "providers.modelsRefresh")[1]).toEqual({provider: "fixture-match"});
+});
+
+test("action_parity /browser requests Frames for a published resource and revokes failed launches", async () => {
+  let denied = false;
+  const app = await openChat({ ...chatGateway({
+    "browser.workspace": () => ({type:"tabs", tabs:[{id:"chosen", generation:1, url:"about:blank"}]}),
+    "browser.viewer.resource.list": () => ({resources: [{resource_id: "res_live_1", expires_at_ms: Date.now() + 60000}]}),
+    "browser.viewer.grant.issue": () => denied ? new FixtureRefusal("denied") : ({grant_id: "test", launch_url: "https://wrong.test/#grant_id=test&nonce=fixture"}),
+    "browser.viewer.grant.revoke": () => ({}),
+  }).handlers, "aleph.connection": () => ({...CONNECTED, browser_origin: "https://aleph.test", native_browser_workspace:true}) });
+  await app.type("label:Message", "/browser res_live_1");
+  await app.submit("label:Message");
+  await app.waitUntil(() => rpcCalls(app, "browser.viewer.grant.revoke") === 1);
+  expect(rpcParams(app, "browser.viewer.grant.issue")).toEqual([{resource_id:"res_live_1",permissions:["frames"]}]);
+  expect(rpcParams(app, "browser.viewer.grant.revoke")).toEqual([{grant_id:"test"}]);
+  denied = true;
+  await app.submit("label:Message");
+  await app.waitUntil(() => rpcCalls(app, "browser.viewer.grant.issue") === 2);
+  expect(rpcCalls(app, "browser.viewer.grant.revoke")).toBe(1);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+for (const platform of ["linux", "web"] as const) test(`action_parity /browser opens only the issuer URL for the authorized resource on ${platform}`, async () => {
+  const launch_url = "https://aleph.test/viewer/browser#grant_id=test&nonce=fixture";
+  const app = await openChat({ ...chatGateway({
+    "browser.viewer.resource.list": () => ({resources: [{resource_id: "res_live_1", expires_at_ms: Date.now() + 60000}]}),
+    "browser.viewer.grant.issue": () => ({grant_id: "test", launch_url}),
+  }).handlers, "aleph.connection": () => ({...CONNECTED, ...(platform === "web" ? {endpoint: "https://aleph.test"} : {browser_origin: "https://aleph.test"})}) }, {platform});
+  await submitLocal(app, "/browser res_live_1");
+  expect(rpcParams(app, "browser.viewer.grant.issue")).toEqual([{resource_id:"res_live_1",permissions:["frames"]}]);
+  expect(app.openedUrls()).toEqual([launch_url]);
+  expect(rpcCalls(app, "browser.viewer.grant.revoke")).toBe(0);
+});
+
+test("action_parity fixed transcript key conflicts in settings", async () => {
+  const app = await openPanel({ platform: "linux", host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: JSON.stringify({ version: 1 }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Shortcuts");
+  await app.type("label:Shortcut for Settings", "ctrl+end");
+  await app.submit("label:Shortcut for Settings");
+  await app.waitFor("Conflicts with Scroll to bottom");
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings?.["shell.settings"]).toBeUndefined();
 });
 
 test("action_parity revoked plugin completions cannot become chat messages", async () => {

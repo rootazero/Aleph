@@ -248,6 +248,11 @@ pub(super) const V1_METHODS: &[&str] = &[
     "extensions.install",
     "extensions.toggle",
     "extensions.uninstall",
+    // The Panel can view published frames through the existing verified-user
+    // issuer. Resource decisions remain outside the chat surface.
+    "browser.viewer.resource.list",
+    "browser.viewer.grant.issue",
+    "browser.viewer.grant.revoke",
     "browser_config.get",
     "browser_config.update",
     "environments.list",
@@ -415,6 +420,9 @@ fn v1_request_mounted(request: &crate::gateway::protocol::JsonRpcRequest) -> boo
     use serde_json::Value;
 
     match request.method.as_str() {
+        "browser.viewer.grant.issue" => request.params.as_ref().is_some_and(|params| {
+            params.get("permissions") == Some(&serde_json::json!(["frames"]))
+        }),
         "trace.by_runs" => request.params.as_ref().is_some_and(|params| {
             params.get("thoughts_only").and_then(Value::as_bool) == Some(true)
                 && params.get("run_ids").and_then(Value::as_array).is_some_and(
