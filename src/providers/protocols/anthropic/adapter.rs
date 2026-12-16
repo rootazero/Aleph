@@ -303,79 +303,29 @@ impl ProtocolAdapter for AnthropicProtocol {
             raw_temperature,
         );
 
-        // Build thinking config if enabled.
-        //
-        // Claude 4.6/4.7 use adaptive thinking — the model picks its own budget
-        // per turn, controlled by `output_config.effort` rather than a static
-        // `budget_tokens`. Manual budgets are deprecated on these models.
-        // Older models still take the legacy `{type: "enabled", budget_tokens}`.
-        //
-        // Signed thinking blocks from prior assistant turns are replayed verbatim
-        // by `convert_messages` (see ContentBlock::Thinking handling), so multi-turn
-        // tool_use conversations keep thinking enabled across turns.
-        let adaptive = Self::supports_adaptive_thinking(actual_model);
-        let (thinking, adaptive_effort): (Option<ThinkingBlock>, Option<&'static str>) =
-            match payload.think_level.as_ref() {
-                // Explicit `Off` on an adaptive (4.6+) model: these models
-                // think by DEFAULT, so omitting the `thinking` field leaves it
-                // enabled — the caller's "off" would be silently ignored. Emit
-                // `{type:"disabled"}` to actually turn it off (pi parity:
-                // `thinkingEnabled === false → thinking:{type:"disabled"}`).
-                // Generation-5 models get no `thinking` field at all — what
-                // that does per model (on some it still thinks) is stated on
-                // `omits_disabled_thinking`. Older/non-adaptive models
-                // default to no-thinking, so the generic arms below disable
-                // them by omission as before.
-                Some(crate::agents::thinking::ThinkLevel::Off) if adaptive => {
-                    if Self::omits_disabled_thinking(actual_model) {
-                        (None, None)
-                    } else {
-                        (
-                            Some(ThinkingBlock {
-                                thinking_type: "disabled".to_string(),
-                                budget_tokens: None,
-                                display: None,
-                            }),
-                            None,
-                        )
-                    }
-                }
-                Some(level) if adaptive => {
-                    match Self::map_think_level_to_adaptive_effort(level, actual_model) {
-                        Some(eff) => (
-                            Some(ThinkingBlock {
-                                thinking_type: "adaptive".to_string(),
-                                budget_tokens: None,
-                                display: Some("summarized".to_string()),
-                            }),
-                            Some(eff),
-                        ),
-                        None => (None, None),
-                    }
-                }
-                // Legacy `{type:"enabled", budget_tokens}` thinking (Claude
-                // 3.7–4.5). Gated on the model actually having a thinking mode:
-                // Claude 3.5 / 3.0 have none and 400 on this block, so a cheap
-                // non-reasoning model carrying a configured think level must
-                // omit it rather than fail the whole request.
-                Some(level) if Self::supports_extended_thinking(actual_model) => (
-                    Self::map_think_level(level).map(|budget| ThinkingBlock {
-                        thinking_type: "enabled".to_string(),
-                        budget_tokens: Some(budget),
-                        display: None,
-                    }),
-                    None,
-                ),
-                // Known non-thinking model: ignore the think level entirely.
-                Some(_) => (None, None),
-                None => (None, None),
-            };
-
-        // Legacy thinking carves `budget_tokens` out of `max_tokens`; Anthropic
-        // 400s when the budget meets/exceeds the cap. Raise the cap to keep a
-        // visible answer's worth of output above the budget. No-op for adaptive
-        // thinking (budget_tokens: None) and for non-thinking turns.
-        let max_tokens = Self::adjust_max_tokens_for_thinking_budget(max_tokens, thinking.as_ref());
+        use crate::providers::model_catalog::{ThinkingProfile, ThinkingWire};
+        let (max_tokens, wire) = if let Some(level) = payload.think_level {
+            let profile = ThinkingProfile::for_protocol("anthropic", actual_model, config);
+            let resolved = profile
+                .resolve(level, max_tokens)
+                .map_err(|error| AlephError::invalid_config(error.to_string()))?;
+            (profile.output_limit(max_tokens), resolved.wire)
+        } else {
+            (max_tokens, ThinkingWire::Omit)
+        };
+        let block = |kind: &str, budget_tokens| {
+            Some(ThinkingBlock {
+                thinking_type: kind.to_string(),
+                budget_tokens,
+                display: (kind == "adaptive").then(|| "summarized".to_string()),
+            })
+        };
+        let (thinking, adaptive_effort) = match wire {
+            ThinkingWire::ClaudeDisabled => (block("disabled", None), None),
+            ThinkingWire::ClaudeAdaptive(effort) => (block("adaptive", None), Some(effort)),
+            ThinkingWire::ClaudeBudget(budget) => (block("enabled", Some(budget)), None),
+            _ => (None, None),
+        };
 
         // Convert tool definitions to Anthropic format. Tool names must satisfy
         // Anthropic's regex `^[a-zA-Z][a-zA-Z0-9_-]{0,127}$`; we sanitize on
@@ -537,10 +487,14 @@ impl ProtocolAdapter for AnthropicProtocol {
                 effort: Some(e.to_string()),
             })
             .or_else(|| {
-                config.effort.as_ref().map(|e| OutputConfig {
-                    // rust-doctor-disable-next-line excessive-clone
-                    effort: Some(e.clone()),
-                })
+                config
+                    .effort
+                    .as_ref()
+                    .filter(|_| payload.think_level.is_none())
+                    .map(|e| OutputConfig {
+                        // rust-doctor-disable-next-line excessive-clone
+                        effort: Some(e.clone()),
+                    })
             });
 
         let request_body = MessagesRequest {

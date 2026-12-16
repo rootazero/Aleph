@@ -103,8 +103,8 @@ fn map_think_level_to_adaptive_effort_downgrades_xhigh_on_4_6() {
             &ThinkLevel::XHigh,
             "claude-opus-4-6"
         ),
-        Some("max"),
-        "4.6 rejects xhigh — should downgrade to max",
+        Some("high"),
+        "4.6 rejects xhigh — fall back to the lower high level",
     );
     assert_eq!(
         AnthropicProtocol::map_think_level_to_adaptive_effort(
@@ -184,7 +184,7 @@ fn build_request_keeps_legacy_thinking_on_pre_4_6_models() {
     let body = build_body(&payload, &config);
     // Legacy `enabled` + `budget_tokens` on pre-4.6
     assert_eq!(body["thinking"]["type"], "enabled");
-    assert_eq!(body["thinking"]["budget_tokens"], 10000);
+    assert_eq!(body["thinking"]["budget_tokens"], 8192);
     // No output_config without config-level effort
     assert!(body.get("output_config").is_none());
 }
@@ -265,7 +265,7 @@ fn build_request_strips_sampling_params_on_4_7_even_without_thinking() {
 }
 
 #[test]
-fn build_request_xhigh_on_4_6_downgrades_to_max_in_effort() {
+fn build_request_xhigh_on_4_6_downgrades_to_high_in_effort() {
     use crate::agents::thinking::ThinkLevel;
     use crate::providers::message::UnifiedMessage;
     let msgs = [UnifiedMessage::user("Hi")];
@@ -275,8 +275,8 @@ fn build_request_xhigh_on_4_6_downgrades_to_max_in_effort() {
 
     let body = build_body(&payload, &config);
     assert_eq!(
-        body["output_config"]["effort"], "max",
-        "4.6 rejects xhigh — effort must be downgraded to max"
+        body["output_config"]["effort"], "high",
+        "4.6 rejects xhigh — max is a distinct, higher level"
     );
 }
 
@@ -326,22 +326,18 @@ fn build_request_disabled_thinking_keeps_temperature_on_4_6() {
 }
 
 #[test]
-fn build_request_omits_thinking_on_gen5_model_when_off() {
+fn build_request_floors_forced_thinking_on_gen5_when_off() {
     use crate::agents::thinking::ThinkLevel;
     use crate::providers::message::UnifiedMessage;
     let msgs = [UnifiedMessage::user("Hi")];
-    // Generation-5 `Off` omits the field; what that does per model is stated
-    // on `AnthropicProtocol::omits_disabled_thinking`.
+    // Fable has no off switch. Request its lowest supported effort.
     let payload = RequestPayload::new(&msgs).with_think_level(Some(ThinkLevel::Off));
     let mut config = ProviderConfig::test_config("claude-fable-5");
     config.api_key = Some("sk-ant-api-test".to_string());
 
     let body = build_body(&payload, &config);
-    assert!(
-        body.get("thinking").is_none(),
-        "fable-5 + Off → thinking field omitted, got {:?}",
-        body.get("thinking")
-    );
+    assert_eq!(body["thinking"]["type"], "adaptive");
+    assert_eq!(body["output_config"]["effort"], "low");
 }
 
 #[test]
@@ -389,74 +385,100 @@ fn build_request_omits_thinking_on_legacy_model_when_off() {
     );
 }
 
-// ── max_tokens vs legacy thinking budget guard (Gap B) ──────────────────────
-
 #[test]
-fn adjust_max_tokens_raises_cap_above_legacy_budget() {
-    use crate::providers::anthropic::ThinkingBlock;
-    let thinking = ThinkingBlock {
-        thinking_type: "enabled".to_string(),
-        budget_tokens: Some(20_000),
-        display: None,
-    };
-    // 16k default cap <= 20k budget → bumped to budget + 1024 reserve.
-    let adjusted =
-        AnthropicProtocol::adjust_max_tokens_for_thinking_budget(16_384, Some(&thinking));
-    assert_eq!(adjusted, 21_024);
-}
-
-#[test]
-fn adjust_max_tokens_keeps_cap_when_already_above_budget() {
-    use crate::providers::anthropic::ThinkingBlock;
-    let thinking = ThinkingBlock {
-        thinking_type: "enabled".to_string(),
-        budget_tokens: Some(10_000),
-        display: None,
-    };
-    let adjusted =
-        AnthropicProtocol::adjust_max_tokens_for_thinking_budget(16_384, Some(&thinking));
-    assert_eq!(
-        adjusted, 16_384,
-        "no thinking budget overflow → cap untouched"
-    );
-}
-
-#[test]
-fn adjust_max_tokens_ignores_adaptive_and_absent_thinking() {
-    use crate::providers::anthropic::ThinkingBlock;
-    // Adaptive thinking: budget_tokens None → never adjusts.
-    let adaptive = ThinkingBlock {
-        thinking_type: "adaptive".to_string(),
-        budget_tokens: None,
-        display: Some("summarized".to_string()),
-    };
-    assert_eq!(
-        AnthropicProtocol::adjust_max_tokens_for_thinking_budget(8_192, Some(&adaptive)),
-        8_192
-    );
-    // No thinking at all → unchanged.
-    assert_eq!(
-        AnthropicProtocol::adjust_max_tokens_for_thinking_budget(8_192, None),
-        8_192
-    );
-}
-
-#[test]
-fn build_request_raises_max_tokens_for_high_legacy_thinking() {
+fn thinking_wire_matrix_claude_request_guards() {
     use crate::agents::thinking::ThinkLevel;
     use crate::providers::message::UnifiedMessage;
     let msgs = [UnifiedMessage::user("Hi")];
-    // High → budget 20000 on a pre-4.6 (legacy) model with the default 16k cap.
+    let payload = RequestPayload::new(&msgs).with_think_level(Some(ThinkLevel::Medium));
+    for model in [
+        "claude-unknown-9",
+        "claude-opus-4-7-fake",
+        "claude-3-7-sonnet",
+    ] {
+        let mut config = ProviderConfig::test_config(model);
+        if model == "claude-3-7-sonnet" {
+            config.base_url = Some("https://gateway.invalid".into());
+            config.model_defs.push(
+                serde_json::from_value(
+                    serde_json::json!({"id":model,"thinking_level_map":{"medium":"invalid"}}),
+                )
+                .unwrap(),
+            );
+        }
+        let body = build_body(&payload, &config);
+        assert!(body.get("thinking").is_none(), "{model}");
+        assert!(body.get("output_config").is_none(), "{model}");
+    }
+    let body = build_body(
+        &payload,
+        &ProviderConfig::test_config("claude-sonnet-4-6-20251110"),
+    );
+    assert_eq!(body["output_config"]["effort"], "medium");
+}
+
+#[test]
+fn thinking_wire_matrix_claude_off_request() {
+    use crate::agents::thinking::ThinkLevel;
+    use crate::providers::message::UnifiedMessage;
+    let msgs = [UnifiedMessage::user("Hi")];
+    let payload = RequestPayload::new(&msgs).with_think_level(Some(ThinkLevel::Off));
+    for model in [
+        "claude-sonnet-5",
+        "claude-opus-5",
+        "claude-fable-5",
+        "claude-opus-5-5",
+        "claude-mythos-5-1",
+    ] {
+        let mut config = ProviderConfig::test_config(model);
+        config.effort = Some("max".into());
+        let body = build_body(&payload, &config);
+        if matches!(model, "claude-sonnet-5" | "claude-opus-5") {
+            assert_eq!(body["thinking"]["type"], "disabled", "{model}");
+            assert!(body.get("output_config").is_none());
+        } else {
+            assert_eq!(body["thinking"]["type"], "adaptive", "{model}");
+            assert_eq!(body["output_config"]["effort"], "low");
+        }
+    }
+}
+
+#[test]
+fn thinking_wire_matrix_anthropic() {
+    use crate::agents::thinking::ThinkLevel;
+    use crate::providers::message::UnifiedMessage;
+    let msgs = [UnifiedMessage::user("Hi")];
+    let mut config = ProviderConfig::test_config("claude-opus-4-7");
+    config.effort = Some("high".into());
+    let payload = RequestPayload::new(&msgs).with_think_level(Some(ThinkLevel::Max));
+    let body = build_body(&payload, &config);
+    assert_eq!(body["output_config"]["effort"], "max");
+    assert_eq!(body["thinking"]["type"], "adaptive");
+    assert!(body["thinking"].get("budget_tokens").is_none());
+    let off = RequestPayload::new(&msgs).with_think_level(Some(ThinkLevel::Off));
+    assert!(build_body(&off, &config).get("output_config").is_none());
+    let legacy = payload
+        .with_model(Some("claude-3-7-sonnet".into()))
+        .with_max_tokens(Some(4096));
+    let body = build_body(&legacy, &config);
+    assert_eq!(body["max_tokens"], 4096);
+    assert_eq!(body["thinking"]["budget_tokens"], 3072);
+    assert!(body.get("output_config").is_none());
+}
+
+#[test]
+fn build_request_limits_budget_for_high_legacy_thinking() {
+    use crate::agents::thinking::ThinkLevel;
+    use crate::providers::message::UnifiedMessage;
+    let msgs = [UnifiedMessage::user("Hi")];
+    // A high budget must also leave room for an answer.
     let payload = RequestPayload::new(&msgs).with_think_level(Some(ThinkLevel::High));
     let mut config = ProviderConfig::test_config("claude-3-7-sonnet");
     config.api_key = Some("sk-ant-api-test".to_string());
 
     let body = build_body(&payload, &config);
-    assert_eq!(body["thinking"]["budget_tokens"], 20_000);
-    assert_eq!(
-        body["max_tokens"], 21_024,
-        "max_tokens must exceed budget_tokens or Anthropic 400s"
-    );
+    assert_eq!(body["thinking"]["budget_tokens"], 15_360);
+    assert_eq!(body["max_tokens"], 16_384);
 }
 
 #[test]
@@ -464,7 +486,7 @@ fn build_request_legacy_thinking_under_cap_keeps_max_tokens() {
     use crate::agents::thinking::ThinkLevel;
     use crate::providers::message::UnifiedMessage;
     let msgs = [UnifiedMessage::user("Hi")];
-    // Medium → budget 10000, well under the explicit 16k cap.
+    // Medium fits under the explicit 16k cap.
     let payload = RequestPayload::new(&msgs)
         .with_think_level(Some(ThinkLevel::Medium))
         .with_max_tokens(Some(16_384));

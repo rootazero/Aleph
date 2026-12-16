@@ -1,8 +1,8 @@
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
-import { batch, cleanup, computed, effect, horizontalSizeClass, Image, platform, reduceMotion, Scroll, signal, type InputRef, type Signal, type ViewRef, Text, View } from "nsh";
+import { batch, cleanup, computed, effect, horizontalSizeClass, Image, keymap, platform, reduceMotion, Scroll, signal, type InputRef, type Signal, type ViewRef, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { ChatModel } from "aleph/panel";
+import { ChatModel, PanelModel } from "aleph/panel";
 import type { Density, DiffViewMode } from "../shell/prefs";
 import { claimBandWorkspace, PanelAction, panelCard, PanelEmpty, PanelFloat, PanelInput, PanelStatus, PanelTabs, touchLayout } from "../ui";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
@@ -12,6 +12,9 @@ import type { ComposerVoiceScope } from "./voiceTurn";
 import { readOutcome, type OutcomeRef, type SessionOutcome } from "./chat/SessionActivity";
 import { TranscriptList } from "./chat/TranscriptList";
 import { ChatAgentPicker } from "./chat/ChatAgentPicker";
+import { openPublishedBrowser } from "./chat/publishedBrowser";
+import { defaultKey, deviceActions } from "../shell/commands";
+import { dispatchAction, mergeActions } from "./chat/chatActions";
 import { ChatCommands, loadChatCommands, type CommandGroup } from "./chat/ChatCommands";
 import { ChatHero } from "./chat/ChatHero";
 import type { ChatSidebarContent } from "../shell/ChatSidebar";
@@ -29,12 +32,12 @@ import { ContextVial } from "./chat/ContextVial";
 import { VoiceOrb } from "./chat/VoiceOrb";
 import { vialLevel, vialShort, vialState, vialStatus } from "./chat/vialLevel";
 import { CanvasLibrary } from "./chat/CanvasLibrary";
-import { BrowserWorkspace } from "./chat/BrowserWorkspace";
+import { BrowserWorkspace, type BrowserWorkspaceTab } from "./chat/BrowserWorkspace";
 import { DesignPreview, type DesignCapture } from "./chat/DesignPreview";
 import type { CanvasAttachment, CanvasSendResult } from "./chat/CanvasEditor";
 import { ConversationFiles, createConversationFiles, exportConversationArtifact } from "./chat/ConversationFiles";
 import { ModelPicker, type ChatModelChoice } from "./chat/ModelPicker";
-import { ReasoningPicker } from "./chat/ReasoningPicker";
+import { createThinking, ReasoningPicker } from "./chat/ReasoningPicker";
 import { ChatSessionOptions, readExecutionTierCatalog } from "./chat/ChatSessionOptions";
 import { modeLabel, modeRouteLabel, readModeCatalog } from "./chat/modeCommands";
 import { modeRouteForTurn, parseModeCommand, resolveModeValue, type ModeCatalog, type ModeCommand, type ModeRoute } from "./chat/sessionModes";
@@ -84,7 +87,7 @@ type History = {
   recoverable_drafts?: RecoverableDraft[];
   queue_controls?: boolean;
   session?: {
-    agent_id?: string | null; think_level?: string | null; mode?: string | null; fixed_mode?: string | null;
+    agent_id?: string | null; mode?: string | null; fixed_mode?: string | null;
     default_mode?: string | null; mode_route?: ModeRoute | null; exec_tier?: string | null; project_id?: string | null;
     last_run?: { run_id?: string | null } | null;
   };
@@ -103,6 +106,7 @@ export type ToolRow = {
   tool_call_id: string;
   display_name: string;
   args_text: string;
+  working?: boolean;
   status: "pending" | "running" | "ok" | "error";
   duration_ms: number | null;
   has_diff: boolean;
@@ -215,6 +219,7 @@ export function Chat(props: {
   const canvasMounted = signal(routeCanvas() !== null);
   const requestedCanvas = signal(routeCanvas());
   const browserTab = signal<string | null>(null);
+  let requestedTabs: BrowserWorkspaceTab[] | undefined;
   const unreadFiles = signal(0);
   type CanvasReveal = { run: string; session?: string; seq: number; id: string };
   let dismissedCanvasRun: string | null = null;
@@ -250,6 +255,7 @@ export function Chat(props: {
     workspaceOpener = null;
     canvasMounted.set(false);
     requestedCanvas.set(null);
+    requestedTabs = undefined;
     browserTab.set(null);
     unreadFiles.set(0);
     dismissedCanvasRun = null;
@@ -288,9 +294,17 @@ export function Chat(props: {
   };
   cleanup(() => props.setReaderMode(false));
   const model = new ChatModel();
+  const layoutOverride = signal<string | null>(null);
+  const expandedTools = signal<{ value: boolean } | null>(null);
+  const jumpUser = signal<{ key: string } | null>(null);
+  const toolMode = signal("all");
+  const cleared = signal<Set<string>>(new Set());
+  let openModelPicker: ((query: string) => void) | undefined;
+  let taskIndex = 0;
+  let actionPending = false;
   const diff: DiffSource = {
     splitAt: (width) => {
-      const mode = props.diffViewMode();
+      const mode = layoutOverride() ?? props.diffViewMode();
       return mode !== "unified" && width / props.fontFactor() >= (mode === "auto" ? 800 : 480);
     },
     read: (key, expanded, split) => model.diffView(key, expanded, split) as Change[],
@@ -342,6 +356,8 @@ export function Chat(props: {
   const resetGroups = () => {
     groups.clear();
     groupAnchors.clear();
+    cleared.set(new Set());
+    jumpUser.set(null);
     visibleKeys.set([]);
     groupRevision.update((revision) => revision + 1);
   };
@@ -379,6 +395,10 @@ export function Chat(props: {
   const activeRun = signal<string | null>(null);
   const plan = signal<Plan | null>(null);
   const planExpanded = signal(false);
+  const tasksVisible = signal(true);
+  const visiblePlan = () => tasksVisible() ? plan() : null;
+  const verbose = signal(false);
+  let detail = "brief";
   const children = signal<ChildActivityNode[]>([]);
   const settling = signal<{ key: string; run: string } | null>(null);
   const pendingReveals = new Set<string>();
@@ -423,9 +443,10 @@ export function Chat(props: {
   const newChatAgent = signal<string | null>(firstTurn?.agent ?? null);
   const sessionMode = signal<string | null>(firstTurn?.mode ?? null);
   const draftTier = signal<{ value: string; submitted: boolean } | null>(firstTurn?.tier ? { value: firstTurn.tier, submitted: false } : null);
+  let selectedCommand = observedComposer?.selectedCommand ?? null;
   const rememberComposer = (key: string | null) => {
     sdk.rememberChatComposer(key, {
-      text: draft(), files: attachments.files(),
+      text: draft(), files: attachments.files(), selectedCommand,
       ...(key === null ? { firstTurn: { agent: newChatAgent(), mode: sessionMode(), tier: draftTier()?.value ?? null, directory: initialDirectory() } } : {}),
     });
   };
@@ -441,6 +462,7 @@ export function Chat(props: {
     // Session changes restore explicitly; lease settlements update the live composer.
     if (key === observedSession && retained && retained !== observedComposer) {
       batch(() => {
+        selectedCommand = retained.selectedCommand ?? null;
         draft.set(retained.text);
         if (key === null) initialDirectory.set(retained.firstTurn?.directory ?? null);
         if (retained.transferred && retained.transferFiles) attachments.transfer(retained.transferFiles);
@@ -474,7 +496,6 @@ export function Chat(props: {
     });
   };
   const selectedModel = signal<ChatModelChoice | null>(null);
-  const reasoning = signal<string | null>(null);
   const inheritedMode = signal<string | null>(null);
   let defaultModeRevision = 0;
   const fixedMode = signal<string | null>(null);
@@ -590,7 +611,10 @@ export function Chat(props: {
   const renderPlan = (patch: PlanPatch | null) => {
     if (!patch || patch.plan === undefined) return;
     const next = patch as Plan;
-    if (!next.plan && !next.planRetry) planExpanded.set(false);
+    if (!next.plan && !next.planRetry) {
+      planExpanded.set(false);
+      taskIndex = 0;
+    }
     plan.set(next.plan || next.planRetry ? next : null);
   };
   const acceptPlan = (generation: number, event: object) => {
@@ -670,7 +694,6 @@ export function Chat(props: {
     hasSessionRecord = false;
     batch(() => {
       clearActivity();
-      reasoning.set(null);
       sessionMode.set(null);
       fixedMode.set(null);
       modeRoute.set(null);
@@ -785,7 +808,6 @@ export function Chat(props: {
         if (history.session && typeof history.session === "object") {
           hasSessionRecord = true;
           sessionAgent.set(history.session.agent_id ?? null);
-          reasoning.set(history.session.think_level ?? null);
           if (optionRequest === sessionOptionRead) applyModeAndTier(key, history.session);
         } else if (optionRequest === sessionOptionRead) modeRoute.set(null);
         if (!snapshot.activeRun && liveRevision === revision && !snapshot.unconfirmedRuns.length) {
@@ -1000,6 +1022,16 @@ export function Chat(props: {
         else flushReveal();
       }
       apply(patch, true);
+      if (event.topic === "stream.chat_tool" && run && data?.run_id === run) {
+        const delta = data as { tool_call_id?: string; change?: { kind?: string } };
+        if (delta.change?.kind === "working" && delta.tool_call_id) {
+          const entry = rows.get(`tool/${run}/${delta.tool_call_id}`);
+          const row = entry?.();
+          if (entry && row?.kind === "tool" && row.status === "running" && !row.working) {
+            entry.set({ ...row, working: true });
+          }
+        }
+      }
       if (admitted) {
         haltLabel.set(null);
         companionComplete.set(false);
@@ -1111,9 +1143,9 @@ export function Chat(props: {
       retryProvenance.set(null);
       lastCommittedPrompt.set(null);
       modeHelp.set(null);
+      selectedCommand = retained?.selectedCommand ?? null;
       draft.set(retained?.text ?? "");
       selectedModel.set(null);
-      reasoning.set(null);
       if (key === null && retained?.firstTurn) newChatAgent.set(retained.firstTurn.agent);
       sessionMode.set(restored?.mode ?? null);
       fixedMode.set(null);
@@ -1206,6 +1238,7 @@ export function Chat(props: {
     const update = data as { session_key?: unknown; origin_run_id?: unknown } | null;
     const key = sessionKey();
     if (!key || update?.session_key !== key) return;
+    thinking.refresh();
     deferredSessionOptionRefresh = { key, epoch: conversationEpoch };
     if (!update.origin_run_id && !roomProjectId()) void refreshTitle(true).finally(flushSessionOptionRefresh);
     else flushSessionOptionRefresh();
@@ -1213,10 +1246,10 @@ export function Chat(props: {
   cleanup(stopSessionUpdates);
   if (sessionTitle() === null) void refreshTitle();
 
-  const selectSessionOption = async (field: "think_level" | "session_mode" | "exec_tier", value: string | null) => {
+  const selectSessionOption = async (field: "session_mode" | "exec_tier", value: string | null) => {
     if (sending() || savingSessionOption() || activeRun() || waitingForAdmission() || recovering() ||
       (field === "session_mode" && fixedMode())) return false;
-    const option = { think_level: reasoning, session_mode: sessionMode, exec_tier: sessionTier }[field];
+    const option = { session_mode: sessionMode, exec_tier: sessionTier }[field];
     const key = sessionKey();
     if (!key || !hasSessionRecord) {
       if (field === "exec_tier") draftTier.set(value === null ? null : { value, submitted: false });
@@ -1246,7 +1279,7 @@ export function Chat(props: {
           denyHistory(key);
           historyFailed.set(true);
         }
-        const label = { think_level: "reasoning depth", session_mode: "mode", exec_tier: "execution permissions" }[field];
+        const label = { session_mode: "mode", exec_tier: "execution permissions" }[field];
         notice.set(failure instanceof RpcError && failure.code === SESSION_BUSY
           ? failure.message : `Could not confirm the conversation’s ${label}.`);
       }
@@ -1470,7 +1503,6 @@ export function Chat(props: {
     const selected = selectedModel();
     if (selected) options.model_override = { kind: "qualified", provider: selected.provider, model: selected.model };
     if (!hasSessionRecord) {
-      if (reasoning() !== null) options.thinking = reasoning();
       if (sessionMode() !== null) options.mode = sessionMode();
       const tier = draftTier();
       if (tier && !tier.submitted) options.exec_tier = tier.value;
@@ -1565,6 +1597,7 @@ export function Chat(props: {
           initialDirectory.set(null);
           const retained = sdk.chatComposer(result.session_key);
           if (retained) {
+            selectedCommand = retained.selectedCommand ?? null;
             draft.set(retained.text);
             attachments.replace(retained.files as DraftFile[]);
           }
@@ -1628,19 +1661,74 @@ export function Chat(props: {
     sendMessageInternal(text, canvasAttachments, queueMode);
 
   let catalog: { agent: string | null; session: string | null; revision?: number; promise: Promise<CommandGroup[]> } | null = null;
+  const knownNames = new Map<string, string>();
+  effect(() => {
+    const current = draft().trimStart().toLowerCase().replace(/\s+/g, " ");
+    if (selectedCommand && !`${current} `.startsWith(`/${selectedCommand.word} `)) selectedCommand = null;
+  });
+  const pluginBindings = new Map<string, { word: string; release: () => void }>();
+  function bindPluginCommands(entries: CommandGroup[]) {
+    const visible = new Map<string, string>();
+    for (const root of entries) {
+      if (root.action || ["thinking", "think"].includes(root.name)) continue;
+      for (const leaf of root.is_namespace ? root.children ?? [] : [root]) {
+        if (!leaf.source_type || leaf.source_type === "builtin" || !leaf.internal_id) continue;
+        const id = `rpc:${leaf.source_type}:${leaf.internal_id}`;
+        if (!visible.has(id)) visible.set(id, root.is_namespace ? `${root.name} ${leaf.name}` : root.name);
+      }
+    }
+    for (const [id, current] of pluginBindings) {
+      if (visible.get(id) === current.word) continue;
+      current.release();
+      pluginBindings.delete(id);
+    }
+    for (const [id, word] of visible) {
+      if (pluginBindings.has(id)) continue;
+      const release = sdk.commands.register({ id, label: `/${word}`, run: () => {
+        if (pluginBindings.get(id)?.word !== word || !canShortcut() || !canSend() || hasFollowUpDraft() || actionPending) return;
+        // Always revalidate the identity before submitting a saved shortcut.
+        const epoch = conversationEpoch;
+        void commands().then(() => {
+          if (!sdk.active() || epoch !== conversationEpoch || pluginBindings.get(id)?.word !== word || !canShortcut() || hasFollowUpDraft() || !canSend()) return;
+          selectedCommand = { word: word.toLowerCase(), identity: knownNames.get(word.toLowerCase())! };
+          draft.set(`/${word}`);
+          void send();
+        }).catch(report);
+      }});
+      pluginBindings.set(id, { word, release });
+    }
+  }
+  const commandIdentity = (entry: { source_type?: string; internal_id?: string }) => JSON.stringify([entry.source_type, entry.internal_id]);
   const commands = () => {
     const session = sessionKey();
     const agent = session ? null : newChatAgent();
     const revision = directory.snapshot()?.revision;
     if (catalog?.agent === agent && catalog.session === session && catalog.revision === revision) return catalog.promise;
-    const promise = loadChatCommands(sdk, agent, session).finally(() => {
+    const promise = loadChatCommands(sdk, agent, session).then(entries => {
+      if (catalog?.promise === promise && sdk.active() && sessionKey() === session && (session || agent === newChatAgent())) {
+        bindPluginCommands(entries);
+        for (const entry of entries) {
+          const root = entry.name.toLowerCase();
+          knownNames.set(entry.is_namespace ? `${root} ` : root, commandIdentity(entry));
+          for (const child of entry.children ?? []) knownNames.set(`${root} ${child.name.toLowerCase()}`, commandIdentity(child));
+        }
+      }
+      return entries;
+    }).finally(() => {
       if (catalog?.promise === promise) catalog = null;
     });
     catalog = { agent, session, revision, promise };
     return promise;
   };
 
-  const sendDraftMessage = (text: string) => sendMessage(text, undefined, hasQueuedWork() ? "queue" : undefined);
+  effect(() => {
+    sessionKey(); newChatAgent(); directory.snapshot()?.revision;
+    const saved = sdk.hasBoundChatCommands();
+    catalog = null;
+    bindPluginCommands([]);
+    if (saved && sdk.active()) void commands().catch(() => {});
+  });
+  const sendDraftMessage = (text: string, insert?: "force_insert") => sendMessage(text, undefined, insert ?? (hasQueuedWork() ? "queue" : undefined));
   const runTierCommand = async (value: string | undefined) => {
     const epoch = conversationEpoch;
     const revision = draftRevision;
@@ -1691,9 +1779,135 @@ export function Chat(props: {
     initialDirectory.set(choice.action === "reset" ? null : choice.path);
     if (command) draft.set("");
   };
+  type Providers = { ids: string[]; selected: string; query: string; busy: boolean };
+  const providers = signal<Providers | null>(null);
+  effect(() => { sessionKey(); providers.set(null); });
+  const refreshProvider = async () => {
+    const current = providers();
+    if (!current || current.busy || !canShortcut()) return;
+    const loading = { ...current, busy: true };
+    providers.set(loading);
+    const valid = () => providers() === loading && sdk.active();
+    try {
+      const result = await sdk.invoke("providers.modelsRefresh", { provider: current.selected }) as { providers: {provider: string; ok: boolean; stale: boolean; error?: string}[] };
+      if (!valid()) return;
+      const row = result.providers.find(item => item.provider === current.selected);
+      notice.set(!row ? `No refresh result for ${current.selected}` : !row.ok ? row.error || "Refresh failed" : row.stale ? "Showing cached models" : "Models refreshed");
+      const catalog = await sdk.invoke("providers.catalog", { view: "all" });
+      if (!valid()) return;
+      const ids = PanelModel.matchingChatProviders(catalog, current.query) as string[] | null;
+      if (!ids?.length) { providers.set(null); notice.set("No matching providers"); return; }
+      providers.set({ ...current, ids, selected: ids.includes(current.selected) ? current.selected : ids[0] });
+    } catch (error) {
+      if (valid()) { providers.set(current); report(error); }
+    }
+  };
+  effect(() => {
+    if (providers()) cleanup(keymap.bind(defaultKey("chat.refresh-provider")!, () => { void refreshProvider(); }, { when: "always", overFocused: true }));
+  });
+
+  const actionView = (name: string, arg: string, entries: CommandGroup[]) => {
+    const option = (values: string[]) => {
+      if (!values.includes(arg)) throw new Error(`/${name} ${values.join("|")}`);
+      return arg;
+    };
+    switch (name) {
+      case "help": notice.set(entries.map(e => `/${e.name} ${e.param_hint ?? ""}`).join(" · ")); break;
+      case "new": startConversation(); break;
+      case "clear": cleared.set(new Set(visibleKeys())); break;
+      case "detail":
+        if (!arg) { notice.set(`Detail: ${detail} (usage: /detail brief|full)`); break; }
+        detail = option(["brief", "full"]);
+        expandedTools.set({ value: detail === "full" });
+        notice.set(`Detail: ${detail}`);
+        break;
+      case "diff": layoutOverride.set(option(["auto", "unified", "split"])); break;
+      case "verbose":
+        verbose.update(value => !value);
+        notice.set(`Verbose mode: ${verbose() ? "on" : "off"}`);
+        break;
+      case "tools":
+        if (arg) {
+          toolMode.set(option(["off", "new", "all", "verbose"]));
+          expandedTools.set({ value: arg === "verbose" });
+        }
+        notice.set(`tools ${toolMode()}`);
+        break;
+      case "sessions":
+        if (!showAndFocusSessions(true)) sdk.navigate("aleph:overview", { section: "sessions", session_key: sessionKey() });
+        break;
+      case "pick-model":
+        if (!openModelPicker) throw new Error("Model picker unavailable");
+        openModelPicker(arg); break;
+      case "agents": {
+        const key = sessionKey();
+        if (!key) throw new Error("No session attached.");
+        void loadChildren(key);
+        openWorkspaceFrom("activity");
+        break;
+      }
+      case "context":
+        if (!sessionKey()) throw new Error("No session attached.");
+        showContext.set(true); break;
+      case "requests":
+        if (!approvals.pendingCount() && !clarification.pending()) throw new Error("No pending requests.");
+        if (approvals.pendingCount()) openWorkspaceFrom("approvals");
+        else focusComposer();
+        break;
+      case "browser":
+        if (!browserAvailable()) throw new Error("Browser workspace unavailable on this host");
+        browserTab.set(arg || null); openWorkspaceFrom("browser"); break;
+      case "todo": {
+        const tasks = plan()?.plan?.items ?? [];
+        if (!arg) {
+          tasksVisible.update(value => !value);
+          notice.set(tasksVisible() ? "Tasks panel shown." : "Tasks panel hidden. /todo to bring it back.");
+          break;
+        }
+        if (arg === "retry") return retryPlan();
+        if (!tasks.length) throw new Error("No tasks in this session.");
+        if (arg === "next" || arg === "prev") {
+          taskIndex = Math.min(tasks.length - 1, Math.max(0, taskIndex + (arg === "next" ? 1 : -1)));
+          notice.set(`${taskIndex + 1}. ${tasks[taskIndex].text}`);
+          planExpanded.set(true);
+        } else planExpanded.set(option(["expand", "collapse"]) === "expand");
+        tasksVisible.set(true);
+        break;
+      }
+      case "jump-user": case "tool-output": {
+        const key = [...keys()].reverse().find(key => {
+          const row = rows.get(key)?.();
+          return name === "jump-user" ? row?.kind === "text" && row.role === "user" : row?.kind === "tool" && row.tool_call_id === arg;
+        });
+        if (!key) throw new Error("No matching message in this conversation.");
+        cleared.set(new Set());
+        if (name === "jump-user") jumpUser.set({ key });
+        else { toolMode.set("all"); inspectTool.set({ key }); }
+        break;
+      }
+      default: throw new Error(`Unavailable command /${name}`);
+    }
+  };
+
   const send = async (insert?: "force_insert") => {
-    if (!sdk.active() || composing) return;
+    if (actionPending || !sdk.active() || composing || thinking.open() || thinking.busy()) return;
     const input = draft();
+    providers.set(null);
+    const thinkingCommand = /^\/(thinking|think)(?:\s+(.+))?$/is.exec(input.trim());
+    if (thinkingCommand) {
+      if (!canSend()) return;
+      const epoch = conversationEpoch;
+      const selected = selectedModel();
+      const word = thinkingCommand[1].toLowerCase();
+      const entries = await commands().catch(() => []);
+      if (epoch !== conversationEpoch || draft() !== input || selected !== selectedModel() || !sdk.active()) return;
+      if (!entries.some(c => c.name === word && c.internal_id === "thinking.select" && c.source_type === "builtin")) {
+        notice.set(chinese() ? "推理命令不可用。" : "Thinking command unavailable.");
+        return;
+      }
+      if (await thinking.command(thinkingCommand[2]?.trim() ?? "", word === "think") && draft() === input) draft.set("");
+      return;
+    }
     const appearance = dispatchAppearanceCommand(sdk, input, chinese());
     if (appearance) {
       const epoch = conversationEpoch;
@@ -1730,25 +1944,97 @@ export function Chat(props: {
       return;
     }
     const text = input.trim();
+    // Only the appearance parser may claim these words. In particular,
+    // trimming a multiline paste must not turn it into a settings command.
+    if (/^\/(?:config|theme)(?:\s|$)/i.test(text)) return sendDraftMessage(text, insert);
     const tier = /^\/tier(?:\s+(.+))?$/is.exec(text);
     if (tier) return runTierCommand(tier[1]);
     const command = parseModeCommand(text);
     if (command) return runModeCommand(command);
-    if (insert) return sendMessage(text, undefined, insert);
     const match = /^\/([^\s/]+)(?:\s+(.*))?$/s.exec(text);
-    if (!match) return sendDraftMessage(text);
+    if (!match) return sendDraftMessage(text, insert);
     const epoch = conversationEpoch;
     const unchanged = () => sdk.active() && epoch === conversationEpoch && draft().trim() === text;
     let entries: CommandGroup[];
+    const word = match[1].toLowerCase();
+    const child = match[2]?.trim().split(/\s+/)[0]?.toLowerCase();
+    const pinned = selectedCommand;
+    const previous = knownNames.get(word);
+    const previousChild = child ? knownNames.get(`${word} ${child}`) : undefined;
+    const isLocal = deviceActions.some(action => action.names.includes(word));
     try {
-      entries = await commands();
+      entries = isLocal ? mergeActions(word === "help" ? await commands() : [], deviceActions) : await commands();
     } catch {
       if (unchanged()) notice.set(chinese() ? "无法读取命令，请重试。" : "Could not read commands. Try again.");
       return;
     }
     if (!unchanged()) return;
-    const mode = entries.find((entry) => entry.name === match[1].toLowerCase())?.mode_action;
-    if (mode?.kind !== "set") return sendDraftMessage(text);
+    const rootEntries = entries.filter(c => c.name.toLowerCase() === word);
+    const entry = rootEntries.find(c => c.children?.some(item => item.name.toLowerCase() === child)) ?? rootEntries.find(c => !c.is_namespace) ?? rootEntries[0];
+    const selectedChild = entry?.children?.find(c => c.name.toLowerCase() === child);
+    if (pinned && (pinned.word !== (selectedChild ? `${word} ${child}` : word) || !entry || pinned.identity !== commandIdentity(selectedChild ?? entry))) {
+      notice.set(`Unavailable command /${match[1]}`); return;
+    }
+    const action = entry?.action;
+    if (action) {
+      const name = action.names[0];
+      if (attachments.files().length || composing || thinking.open() || actionPending) {
+        notice.set("Submit the command on its own. Your draft and attachments were kept.");
+        return;
+      }
+      if (["new", "undo", "retry", "compress", "memory-mode", "pick-model", "quit"].includes(name) && !canSend()) {
+        notice.set("Wait for the current operation to finish."); return;
+      }
+      if (name === "replay" && match[2]?.trim() && activeRun()) {
+        notice.set("Wait for this run to settle before opening a replay."); return;
+      }
+      if ((name === "new" || name === "sessions") && projectConversation()) {
+        notice.set("Project conversation is fixed."); return;
+      }
+      actionPending = true;
+      const session = sessionKey();
+      try {
+        if (name === "browser" && match[2]?.trim()) {
+          const id = match[2].trim();
+          const result = browserAvailable() ? await sdk.invokeOnConnection("browser.workspace", { action: "list" }) as { type: string; tabs?: BrowserWorkspaceTab[] } : null;
+          if (!unchanged()) return;
+          if (result?.type === "tabs" && result.tabs?.some(tab => tab.id === id)) requestedTabs = result.tabs;
+          else {
+            await openPublishedBrowser(sdk, id, unchanged);
+            if (unchanged()) draft.set("");
+            return;
+          }
+        }
+        const result = await dispatchAction({ session, current: unchanged,
+          invoke: (method, params) => sdk.invoke(method, params), reload: () => load(),
+          providers: (query, ids) => providers.set({ query, ids, selected: ids[0], busy: false }),
+          view: (word, argument) => actionView(word, argument, entries),
+          checkedPrompt,
+          stop: async () => { if (!activeRun()) throw new Error("No active run."); await stop(true); },
+          quit: async () => {
+            if (!sdk.quitClient) throw new Error("Disconnect unavailable");
+            draft.set("");
+            try { await sdk.quitClient(); } catch (failure) {
+              if (sdk.active() && epoch === conversationEpoch && !draft()) draft.set(input);
+              throw failure;
+            }
+          },
+          select: key => { draft.set(""); if (!switchConversation(key)) throw new Error("Could not open session"); },
+          retry: async text => { draft.set(text); await sendMessage(text); },
+        }, action, match[2]?.trim() ?? "");
+        if (unchanged()) { draft.set(""); if (result) notice.set(result); }
+      } catch (failure) {
+        if (sdk.active() && epoch === conversationEpoch) report(failure);
+      } finally { actionPending = false; }
+      return;
+    }
+    if (!pinned && ((previous && !selectedChild && (!entry || previous !== commandIdentity(entry))) ||
+        (previousChild && (!selectedChild || previousChild !== commandIdentity(selectedChild))))) {
+      selectedCommand = previousChild ? {word: `${word} ${child}`, identity: previousChild} : {word, identity: previous!};
+      notice.set(`Unavailable command /${match[1]}`); return;
+    }
+    const mode = entry?.mode_action;
+    if (mode?.kind !== "set") return sendDraftMessage(text, insert);
     const argument = match[2]?.trim();
     const modes = entries.flatMap((entry) => entry.mode_action?.kind === "set" ? [entry.mode_action.id] : []);
     const usage = `/mode ${[...modes, "default"].join(" | ")}`;
@@ -1774,7 +2060,7 @@ export function Chat(props: {
   };
   const forceInsert = () => send("force_insert");
 
-  const stop = async () => {
+  const stop = async (propagate = false) => {
     const runId = activeRun();
     if (!runId) return;
     const epoch = conversationEpoch;
@@ -1784,10 +2070,50 @@ export function Chat(props: {
       const receipt = await sdk.invoke("chat.abort", { run_id: runId, session_key: sessionKey() }) as { dropped?: number } | null;
       if (receipt?.dropped && current()) void load();
     } catch (failure) {
+      if (propagate) throw failure;
       if (current()) report(failure);
     }
   };
-  sdk.commands.register({ id: "stop", label: "Stop reply", run: () => void stop() });
+  const canShortcut = () => sdk.chatForeground() && !composing && !thinking.open() && !thinking.busy() && !voiceOpen() && !appearanceMenu() && !tierPickerOpen() && !fullscreen() && !team() && !thoughtTarget() && !workspaceOpen() && !showContext();
+  sdk.commands.register({ id: "stop", label: "Stop reply", run: () => { if (canShortcut()) void stop(); } });
+  for (const action of deviceActions) {
+    const name = action.names[0];
+    if (!name || ["stop", "sessions"].includes(name)) continue;
+    sdk.commands.register({ id: name, label: `/${name}`, defaultKey: defaultKey(action.id), run: () => {
+      if (!canShortcut() || hasFollowUpDraft() || actionPending) return;
+      draft.set(`/${name}`);
+      if (!action.argument_hint || action.argument_hint.startsWith("[")) void send();
+      else focusComposer();
+    } });
+  }
+  effect(() => {
+    if (!canShortcut()) return;
+    if (clarification.pending()) {
+      cleanup(keymap.bind(defaultKey("chat.dismiss-request")!, () => {
+        if (canShortcut() && !clarification.blocked() && clarification.pending() && !draft() && !clarification.answer()) clarification.cancel();
+      }, { when: "always", overFocused: true }));
+      return;
+    }
+    if (activeRun() && !draft() && thinking.focused()) {
+      cleanup(keymap.bind(defaultKey("chat.cancel")!, () => {
+        if (canShortcut() && activeRun() && !draft()) void stop();
+      }, { when: "always", overFocused: true }));
+    }
+    if (!thinking.focused()) return;
+    if (canShortcut() && (showCommands() || canForceInsert())) {
+      cleanup(keymap.bind("escape", () => {
+        if (!canShortcut() || !thinking.focused()) return;
+        if (showCommands()) dismissedCommandDraft.set(draft());
+        else if (canForceInsert()) void forceInsert();
+      }, { when: "always", overFocused: true }));
+    }
+    cleanup(keymap.bind(defaultKey("chat.newline")!, () => {
+      if (canShortcut() && thinking.focused()) draft.set(`${draft()}\n`);
+    }, { when: "always", overFocused: true }));
+  });
+  sdk.commands.register({ id: "expand", label: "Toggle tool groups", defaultKey: defaultKey("chat.expand"), run: () => {
+    if (canShortcut()) expandedTools.set({ value: !expandedTools()?.value });
+  } });
 
   const conversationName = () => sessionTitle() ?? sessionKey() ?? "New conversation";
   const contextLevel = () => vialLevel(occupancy());
@@ -1796,7 +2122,7 @@ export function Chat(props: {
   const desktop = () => props.desktop !== undefined && horizontalSizeClass() !== "compact";
   const wideComposer = () => horizontalSizeClass() !== "compact" && (props.desktop !== undefined || platform.os === "web");
   const enlargedCompact = () => !wideComposer() && props.fontFactor() > 1;
-  const showCommands = () => desktop() && !fullscreen() && !sending() && !directory.busy()
+  const showCommands = () => !fullscreen() && !sending() && !directory.busy()
     && draft().trimStart().startsWith("/") && !isAppearanceCommand(draft())
     && parseDirectoryCommand(draft()) === null && draft() !== dismissedCommandDraft();
   const chinese = props.chinese;
@@ -1867,6 +2193,22 @@ export function Chat(props: {
   });
   const composersBlocked = () => sending() || directory.busy() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending() ||
     (clearing() !== null && clearing() === sessionKey());
+  const thinking = createThinking({ sdk, session: sessionKey, model: selectedModel, agent: newChatAgent, chinese,
+    focus: focusComposer, notice: text => notice.set(text), disabled: () => composersBlocked() || savingSessionOption(),
+    shortcut: () => canSend() && !showCommands() && !voiceOpen() && !workspaceOpen() && !team() && !thoughtTarget() && !appearanceMenu(),
+    prepareSession: async (key, current) => {
+      const path = initialDirectory();
+      if (!path || projectConversation()) return;
+      await directory.prepareSession(key, path, current);
+      if (initialDirectory() !== path) throw new Error(chinese() ? "工作目录已变更，请重试。" : "Working directory changed. Try again.");
+    },
+    bind: key => {
+      if (!sdk.rememberChat(key)) throw new Error("Could not bind the new session");
+      ++conversationEpoch;
+      model.reset(key);
+      sessionKey.set(key);
+    },
+  });
   const workingDirectoryDisabled = () => !canSubmit() || voiceOpen() || directory.snapshot()?.state === "restricted";
   const selectedDirectory = () => {
     if (sessionKey() === null) return initialDirectory();
@@ -2008,18 +2350,20 @@ export function Chat(props: {
       dismissedCommandDraft.set("");
     });
   };
-  const retryLastPrompt = () => {
+  const checkedPrompt = (prompt: { run: string; text: string } | null): string => {
     const provenance = retryProvenance();
-    const prompt = lastCommittedPrompt();
-    if (!provenance || provenance.session !== sessionKey() || !prompt || provenance.run !== prompt.run || provenance.text !== prompt.text) {
-      notice.set(chinese() ? "无法确认上次提示的完整输入来源。" : "The previous prompt input provenance is unavailable.");
-      return;
+    if (!provenance || provenance.session !== sessionKey() || !prompt?.text.trim() || provenance.run !== prompt.run || provenance.text !== prompt.text) {
+      throw new Error(chinese() ? "无法确认上次提示的完整输入来源。" : "The previous prompt input provenance is unavailable.");
     }
     if (provenance.attachments) {
-      notice.set(chinese() ? "无法重建上次提示所需的附件。" : "The attachments required by the previous prompt cannot be reconstructed.");
-      return;
+      throw new Error(chinese() ? "无法重建上次提示所需的附件。" : "The attachments required by the previous prompt cannot be reconstructed.");
     }
-    void sendMessageInternal(prompt.text, undefined, undefined, true);
+    return prompt.text;
+  };
+  const retryLastPrompt = () => {
+    try {
+      void sendMessageInternal(checkedPrompt(lastCommittedPrompt()), undefined, undefined, true);
+    } catch (failure) { report(failure); }
   };
   const conversationActions = () => <If when={sessionKey() && historyReady()}>
     <ComposerPopover open={conversationActionsOpen()} change={(open) => {
@@ -2053,10 +2397,10 @@ export function Chat(props: {
       </View>
     </ComposerPopover>
   </If>;
-  const pickModel = () => <ModelPicker sdk={sdk} selected={selectedModel()} select={(choice) => selectedModel.set(choice)}
+  const pickModel = () => <ModelPicker sdk={sdk} request={show => { openModelPicker = show; }} selected={selectedModel()} select={(choice) => selectedModel.set(choice)}
     disabled={composersBlocked()} compact={wideComposer()} chinese={desktop() && chinese()} />;
-  const pickReasoning = () => <ReasoningPicker sdk={sdk} level={reasoning()} compact={wideComposer()} chinese={desktop() && chinese()}
-    select={(value) => selectSessionOption("think_level", value)} disabled={composersBlocked() || savingSessionOption()} />;
+  const pickReasoning = () => <ReasoningPicker state={thinking} compact={wideComposer()} chinese={chinese()}
+    disabled={composersBlocked() || savingSessionOption()} />;
   const pickMode = () => <ChatSessionOptions sdk={sdk} kind="mode" value={fixedMode() ?? sessionMode()}
     fixed={fixedMode() !== null} chinese={chinese()} inheritedMode={inheritedMode} loadModes={() => loadModeCatalog(true)}
     select={(value) => selectSessionOption("session_mode", value)} disabled={composersBlocked() || savingSessionOption()} />;
@@ -2101,12 +2445,12 @@ export function Chat(props: {
     focusSessions.set({ search });
     return true;
   };
-  if (props.desktop) {
-    sdk.commands.register({
-      id: "find-conversation", label: chinese() ? "搜索对话" : "Find conversation",
-      defaultKey: "mod+shift+k", run: () => { showAndFocusSessions(true); },
-    });
-  }
+  sdk.commands.register({
+    id: "find-conversation", label: chinese() ? "搜索对话" : "Find conversation",
+    defaultKey: defaultKey("chat.sessions"), run: () => {
+      if (canShortcut() && !projectConversation() && !showAndFocusSessions(true)) sdk.navigate("aleph:overview", { section: "sessions", session_key: sessionKey() });
+    },
+  });
   const desktopControls = props.desktop;
   if (desktopControls) {
     desktopControls.setSidebarToggle(() => {
@@ -2365,7 +2709,8 @@ export function Chat(props: {
         <If when={loading()}><Text class="text-muted-foreground">Loading conversation…</Text></If>
         <If when={!loading() && historyReady()}>
           <If when={desktop() && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}
-            else={<TranscriptList keys={visibleKeys} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase} typingSpeed={props.typingSpeed}
+            else={<TranscriptList keys={() => visibleKeys().filter(k => !cleared().has(k) && (toolMode() !== "off" || rows.get(k)?.()?.kind !== "tool"))}
+            jumpUser={jumpUser} verbose={verbose} showProgress={() => toolMode() !== "new"} expandedTools={expandedTools} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase} typingSpeed={props.typingSpeed}
             onRevealPending={onRevealPending} fullscreen={fullscreen} inspectRequest={inspectTool} dismissInspectRequest={() => inspectTool.set(null)} setFullscreen={setFullscreen}
             liveArrivals={liveArrivals} followRequest={followRequest}
             outcome={outcome} canViewOutcome={canViewOutcome} onOutcomeVisible={onOutcomeVisible} chinese={chinese}
@@ -2409,6 +2754,15 @@ export function Chat(props: {
         <If when={!fullscreen() && !projectConversation()}>
           <DirectoryStatus state={directory} chinese={chinese()} draftPath={sessionKey() ? null : initialDirectory()} disabled={workingDirectoryDisabled()} />
         </If>
+        <If when={providers()}>{current => <View class="gap-1">
+          <Scroll class="max-h-40"><Each of={current().ids}>{id => <PanelAction onPress={() => providers.set({ ...current(), selected: id() })} disabled={current().busy}>
+            <Text class={id() === current().selected ? "font-bold" : ""}>{id()}</Text>
+          </PanelAction>}</Each></Scroll>
+          <View class="flex-row gap-2">
+            <PanelAction disabled={current().busy} onPress={() => { void refreshProvider(); }}><Text>{chinese() ? "刷新提供方" : "Refresh provider"}</Text></PanelAction>
+            <PanelAction onPress={() => providers.set(null)}><Text>{chinese() ? "关闭" : "Close"}</Text></PanelAction>
+          </View>
+        </View>}</If>
         <If when={notice()}>{(text) => <PanelStatus error message={text()} />}</If>
         <If when={appearanceReceipt()}>{(text) => <PanelStatus message={text()} />}</If>
         <If when={!!appearanceMenu()}>
@@ -2480,7 +2834,7 @@ export function Chat(props: {
           </View>
         </If>
         <If when={!fullscreen() && visibleWorkspace() !== "activity" && historyReady() && !waitingForAdmission() ? sessionKey() : null}>
-          <Activity plan={plan} nodes={children} canOpen={canChangeConversation} fontFactor={props.fontFactor} openChild={openChild}
+          <Activity plan={visiblePlan} nodes={children} canOpen={canChangeConversation} fontFactor={props.fontFactor} openChild={openChild}
             chinese={chinese} planExpanded={planExpanded} togglePlan={() => planExpanded.update((open) => !open)} retryPlan={retryPlan} />
         </If>
         <If when={!fullscreen() && (queuedFollowUps().length > 0 || recoverableDrafts().length > 0)}>
@@ -2519,29 +2873,31 @@ export function Chat(props: {
             }}</Each>
           </Scroll></PanelFloat>
         </If>
+        <If when={showCommands()}>
+          <ChatCommands sdk={sdk} draft={draft} load={commands} thinking={thinking.levels}
+            chinese={chinese} modeIds={() => modeCatalog()?.ids ?? []}
+            ensureCatalog={() => { void loadModeCatalog(); }}
+            select={(text, choice) => {
+              selectedCommand = choice.internal_id ? { word: choice.syntax.slice(1).toLowerCase(), identity: commandIdentity(choice) } : null;
+              batch(() => { dismissedCommandDraft.set(text); draft.set(text); });
+              focusComposer();
+            }} />
+        </If>
         {/* Keep the composer mounted across card and compact layouts so focus and composition survive resizing. */}
         <View class={fullscreen() ? "hidden" : wideComposer()
           ? `${panelCard()} gap-1.5 px-3 py-2` : enlargedCompact() ? "gap-1" : "flex-row items-end gap-2"}>
           <If when={!wideComposer() && !enlargedCompact()}>{companion}</If>
           <If when={!wideComposer() && !enlargedCompact()}>{attach}</If>
-          <If when={showCommands()}>
-            <ChatCommands sdk={sdk} draft={draft} load={commands}
-              chinese={chinese} modeIds={() => modeCatalog()?.ids ?? []}
-              ensureCatalog={() => { void loadModeCatalog(); }}
-              select={(text) => {
-                batch(() => { dismissedCommandDraft.set(text); draft.set(text); });
-                focusComposer();
-              }} />
-          </If>
           <PanelInput
             ref={(node) => { composer = node; }}
             value={draft()}
             onChange={({ value }) => {
               batch(() => { dismissedCommandDraft.set(null); draft.set(value); });
             }}
-            onCompositionChange={({ composing: active }) => { composing = active; }}
+            onFocus={() => thinking.focused.set(true)} onBlur={() => thinking.focused.set(false)}
+            onCompositionChange={({ composing: active }) => { composing = active; thinking.composing.set(active); }}
             onKeyPress={({ key }) => {
-              if (key !== "Escape" || composing) return;
+              if (key !== "Escape" || composing || thinking.open()) return;
               if (showCommands()) dismissedCommandDraft.set(draft());
               else if (canForceInsert()) void forceInsert();
               else if (!activeRun()) showAndFocusSessions(false);
@@ -2549,7 +2905,7 @@ export function Chat(props: {
             onSubmit={() => {
               // GTK submits only after its input method declines Enter. IBus
               // can commit the text without reporting the end of preedit to JS.
-              if (platform.os === "linux") composing = false;
+              if (platform.os === "linux") { composing = false; thinking.composing.set(false); }
               void send();
             }}
             multiline
@@ -2607,13 +2963,13 @@ export function Chat(props: {
           </View>
         </If>
         <If when={visibleWorkspace() === "browser"}>
-          <BrowserWorkspace sdk={sdk} selectedTab={browserTab()} onSelectTab={browserTab.set}
+          <BrowserWorkspace sdk={sdk} selectedTab={browserTab()} initialTabs={requestedTabs} onSelectTab={browserTab.set}
             onBinding={(available) => { if (!available) browserTab.set(null); }} />
         </If>
         <If when={visibleWorkspace() === "activity"}>
           <Scroll class="flex-1 min-h-0" scrollbar>
             <View class="gap-2 p-3">
-              <Activity plan={plan} nodes={children} canOpen={canChangeConversation}
+              <Activity plan={visiblePlan} nodes={children} canOpen={canChangeConversation}
                 fontFactor={props.fontFactor} expanded openChild={openChild} chinese={chinese} retryPlan={retryPlan} />
               <If when={recentTools().length > 0} else={
                 <PanelEmpty text={chinese() ? "暂无近期工具调用" : "No recent tool calls"} />

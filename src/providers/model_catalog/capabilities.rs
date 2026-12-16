@@ -1583,6 +1583,21 @@ pub fn capabilities_for(model: &str) -> Option<ModelCapabilities> {
         .map(|(_, caps)| *caps)
 }
 
+/// Neither a request nor a budget declaration can raise a known model ceiling.
+pub(super) fn thinking_output_limit(
+    model: &str,
+    def: Option<&crate::config::types::provider::ModelDef>,
+) -> u32 {
+    let catalog = capabilities_for(model)
+        .map(|caps| caps.max_output_tokens)
+        .filter(|v| *v > 0);
+    catalog
+        .into_iter()
+        .chain(def.and_then(|d| d.max_output_tokens))
+        .min()
+        .unwrap_or(u32::MAX)
+}
+
 /// Canonical id prefixes of models whose signed thinking blocks are bound to
 /// the conversation prefix that produced them ("preserved thinking"): editing
 /// or removing an earlier turn invalidates every later block, and enforced

@@ -6,13 +6,13 @@
 
 **别在这里维护一个数目**——上一版标题写着「三根」而表里已经不止三行。全部**正交**，且**不是每一根都有 pill**：见「谁在拨」列。
 
-前五根共用一套机制：值住在 `SessionMetadata.identity_meta.custom[<key>]`，precedence 一律 **请求 > 会话 > 全局**，请求携带的值会被**盖回会话**（所以选择活过它所在的那一轮），解析各在 `src/gateway/execution_engine/turn_*.rs` 的孪生模块里。加第六根之前先读那五个文件里任意一个——它们逐行同形是有意的。
+前五项在 `SessionMetadata.identity_meta.custom[<key>]` 保存会话覆盖。`src/gateway/execution_engine/turn_*.rs` 解析请求和会话值，并按各项规则决定是否写回。思考档位还区分认证主体的交互默认与未指定的后台调用。
 
 | 旋钮 | 值 | 管什么 | 谁在拨 | 单一源 |
 |---|---|---|---|---|
 | **执行档位 Exec Tier** | `Plan` / `Ask` / `Auto`(默认) / `Full` | 工具执行**审批**。读工具**声明的元数据**（幂等/destructive），不认名字；未知工具在 `Ask` 档 fail-closed。**`Plan` 是只读规划档，仅会话可选**（`builtin_tiers()` 装机三档 vs `session_tiers()` 四档）：mutating 一律拒绝，人类在 `scratchpad(action='request_approval')` 批准后**同一轮当场**交回 restore 档。⚠️ `Plan` 的拒绝是**地板**（`effective_permission` rung 0），排在 explicit `[policies.tool_permissions]` 条目**之上**——一条 `"bash"="allow"` 掀不翻它；其余三档的 explicit 优先逐字节不变 | Panel pill + `chat.send{exec_tier}` + TUI `/tier` | `src/tools/scoped/`（唯一强制点）+ `src/tools/plan_gate.rs` → [SECURITY.md](SECURITY.md) |
 | **会话模式 Session Mode** | `auto` (默认 / default) / `chat` / `work` / `code` / `design` | 下一轮工具呈现和提示语 / Next-turn tool presentation and prompt | Panel picker · Panel/TUI `/auto`, `/chat`, `/work`, `/code`, `/design`, `/mode` · `sessions.patch` · `session_set_mode` | `src/config/types/policies/session_mode.rs` · [MODE_SYSTEM.md](MODE_SYSTEM.md) |
-| **推理档 Think Level** | `off`…`xhigh`，**未设=不发指令** | 模型被要求想多深（reasoning token 按 output 计费） | Panel pill + `chat.send{thinking}` + `self_config` + TUI `/think` | `src/agents/thinking.rs` + `src/gateway/execution_engine/turn_thinking.rs` |
+| **[思考档位](THINKING_LEVELS.md)** | `off` 至 `max`，交互根请求按请求、会话、主体默认、`medium` 依次取值 | 可选项和有效档位由实际模型与端点决定 | Panel 和 TUI 的 `/thinking`，兼容 `/think` | `src/gateway/thinking.rs` + `src/gateway/execution_engine/turn_thinking.rs` |
 | **记忆模式 Memory Mode** | `on` / `off`（默认跟 `[memory] enabled`） | 这一轮 prompt **注入**不注入 curated memory / 笔记索引 / 召回。**不闸工具、不闸写** | Panel pill + `chat.send{memory}` + TUI `/memory-mode` | `src/memory/session_memory_mode.rs` + `src/orchestrator/harness_bridge/prompt_build.rs`（唯一闸点）→ FEATURE_LOCATOR §5.23 |
 | **模型 pin Model Pin** | 可用的 provider/model 对；省略 provider 时必须能唯一解析 model ID | 从下一轮起生效；当前轮显式选模优先。失效 pin 整对忽略但不改保存值。 / Applies from the next turn; an explicit turn selection wins. An unavailable pin is ignored, not rewritten. | `select_model` 是唯一写入工具；Web/TUI 的会话选择走 `/model`，`sessions.patch` 不接受此键 | `src/providers/session_model_handle.rs` + `src/gateway/session_model_pin.rs` + `src/orchestrator/harness_bridge/runner_impl.rs::bind_model_directive` |
 | **繁忙输入 Busy Input** | `Steer`(默认) / `Interrupt` / `Queue` | 会话已有 run 在跑时新消息怎么办 | **per-channel 配置**（channel 实例配置块里的扁平键 `busy_input_mode`，经 `ChannelPolicyConfig` 解析）+ 三个写死的生产者（team run / OpenAI 兼容面 / 续跑，全钉 `queue`）。**Panel 靠手势而非旋钮**：`＋`/Enter = 客户端幽灵队列（≈Queue，且可 ↑ 撤回）· 轮边界自动 flush = Steer（服务端默认档）· `⚡`/Esc = abort + 重排（≈Interrupt） | `src/gateway/busy_queue/` → FEATURE_LOCATOR §4.8 |

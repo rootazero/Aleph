@@ -27,6 +27,7 @@ pub(crate) enum ResourceOrder {
     Network,
     Authorization,
     SessionPlan,
+    Thinking,
     Search,
     ChannelInstance,
     ChannelService,

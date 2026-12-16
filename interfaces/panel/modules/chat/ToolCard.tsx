@@ -57,7 +57,7 @@ export function ToolCard(props: {
         <View class="flex-row flex-wrap items-center justify-between gap-1">
           <Text class="text-sm text-foreground">{title()}</Text>
           <View class="flex-row gap-2">
-            <Text style={{ color: token(statusRole[row().status]) || token("muted-foreground") }}>{status[row().status]}</Text>
+            <Text style={{ color: token(statusRole[row().status]) || token("muted-foreground") }}>{row().working ? "In progress" : status[row().status]}</Text>
             <If when={row().duration_ms !== null}><PanelMeta numeric>{`${row().duration_ms} ms`}</PanelMeta></If>
           </View>
         </View>

@@ -691,6 +691,16 @@ async fn validate_live(
         return Err(viewer_denied_response(id));
     }
     let viewer_method = is_browser_viewer_method(method);
+    if viewer_method
+        && peer.bound.is_some_and(|bound| {
+            !matches!(
+                &bound.authority,
+                BoundAuthority::Web(super::web_v1::WebAuthority::Device(_))
+            )
+        })
+    {
+        return Err(viewer_denied_response(id));
+    }
     let denial = crate::gateway::caller_identity::with_caller_identity(
         live.role.clone(),
         live.user.clone(),

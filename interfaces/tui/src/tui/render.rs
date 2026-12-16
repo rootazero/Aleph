@@ -159,6 +159,7 @@ pub fn render(frame: &mut Frame, state: &mut AppState, textarea: &TextArea) {
             .filter(|_| state.current_run.is_some())
             .map(|t| t.elapsed()),
         knobs: state.session_knobs(),
+        thinking: state.thinking.available(),
     };
     status.render(frame, status_area);
 
@@ -169,6 +170,7 @@ pub fn render(frame: &mut Frame, state: &mut AppState, textarea: &TextArea) {
     if let Some(picker) = &state.session_picker {
         render_session_picker(frame, picker, input_area);
     }
+    super::widgets::thinking_picker::render(frame, state, input_area);
     if let Some(picker) = &state.provider_picker {
         render_provider_picker(frame, picker, input_area);
     }
