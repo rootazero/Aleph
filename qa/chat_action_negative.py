@@ -10,12 +10,11 @@ from chat_action_panel import BYPASS_TESTS, SPEC, instrument_panel, trace_keys, 
 from chat_action_routes import PANEL, check_parser, observe, receiver_routes, command_tree
 
 
-def negative_run(output, name, source, labels):
-    with tempfile.NamedTemporaryFile(mode="w", dir=PANEL, prefix="BrokenDispatch", suffix=".test.tsx") as temp:
-        temp.write(source)
-        temp.flush()
-        result = subprocess.run(["nsh", "test", temp.name, "--filter", "action_dispatch"],
-                                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+def negative_run(directory, output, name, source, labels):
+    fixture = directory / 'BrokenDispatch.test.tsx'
+    fixture.write_text(source)
+    result = subprocess.run(["nsh", "test", str(fixture), "--filter", "action_dispatch"],
+                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     (output / name).write_text(result.stdout)
     assert result.returncode != 0 and f"{len(labels)} failed" in result.stdout, result.stdout[-1000:]
     for label in labels:
@@ -24,7 +23,7 @@ def negative_run(output, name, source, labels):
     return result.stdout
 
 
-def broken_shell(output, catalog):
+def broken_shell(directory, output, catalog):
     body = SPEC.split("for (const web of", 1)[1].split('test("action_dispatch grouped tools', 1)[0]
     scenarios = {
         "extra": 'commands.push({...commands[0], id:"shell.extra"});',
@@ -39,13 +38,14 @@ def broken_shell(output, catalog):
     for label, mutation in scenarios.items():
         source += "for (const web of" + body.replace("[false, true]", "[false]").replace(
             "shell callbacks", label).replace("const slots =", mutation + "\n  const slots =")
-    negative_run(output, "negative-shell.log", source, scenarios)
+    negative_run(directory, output, "negative-shell.log", source, scenarios)
 
 
-def broken_chat(output, catalog):
-    with tempfile.TemporaryDirectory(dir=PANEL, prefix="BrokenChat") as stage:
+def broken_dispatch(output, catalog):
+    with tempfile.TemporaryDirectory(dir=PANEL.parent, prefix="BrokenChat") as stage:
         directory = Path(stage)
         instrument_panel(directory)
+        broken_shell(directory, output, catalog)
         chat = directory / "modules/Chat.tsx"
         text = chat.read_text()
         anchor = "const text = input.trim();"
@@ -64,7 +64,7 @@ def broken_chat(output, catalog):
         assert source.count(anchor) == 1
         actions.write_text(source.replace(anchor, anchor + ' return;'))
         trace_keys(directory)
-        source = (PANEL / "App.test.tsx").read_text().replace('open("./App.tsx"', f'open("./{directory.name}/App.tsx"')
+        source = (PANEL / "App.test.tsx").read_text()
         source += BYPASS_TESTS.replace('ctrl+y', 'ctrl+z') + unknown_tests(directory, catalog)
         source += '''
 test("action_dispatch providers must reach the catalog", async () => {
@@ -74,7 +74,7 @@ test("action_dispatch providers must reach the catalog", async () => {
   expect(rpcParams(app, "providers.catalog")).toEqual([{view: "all"}]);
 });
 '''
-        return negative_run(output, "negative-chat.log", source,
+        return negative_run(directory, output, "negative-chat.log", source,
                             ["unknown extra", "resume never", "ctrl+z cannot", "unknown /onlyhere", "unknown /extra", "providers must reach"])
 
 
@@ -116,8 +116,7 @@ def verify(output):
     check_parser(received, parsed)
     parsed['PANEL']['/report-alias fixture-42']['tool'] = 'other-plugin'
     rejected('插件别名误投', check_parser, received, parsed)
-    broken_shell(output, catalog)
-    extra = broken_chat(output, catalog)
+    extra = broken_dispatch(output, catalog)
     for key in ("ctrl+y", "ctrl+z"):
         registration = next(row for row in extra.splitlines() if row == f"PANEL_REGISTER unowned {key}")
         rejected(key, observe, specs, tui, generated + "\n" + registration)
