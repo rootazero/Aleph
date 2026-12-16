@@ -1183,6 +1183,23 @@ impl PanelModel {
         normalize(&text, apple)
     }
 
+    /// Match the TUI provider picker, including model and alias searches.
+    pub fn matching_chat_providers(result: JsonValue, query: String) -> JsonValue {
+        use aleph_protocol::providers::{rank_entries, CatalogResult};
+        let Ok(catalog) = serde_json::from_value::<CatalogResult>(result) else {
+            return JsonValue::Null;
+        };
+        json!(rank_entries(&catalog.items, &query)
+            .iter()
+            .map(|entry| &catalog.items[entry.index].id)
+            .collect::<Vec<_>>())
+    }
+
+    /// Local commands and device defaults remain available without a connection.
+    pub fn chat_actions() -> JsonValue {
+        serde_json::json!(aleph_protocol::chat_actions::catalog(&[]))
+    }
+
     /// Each command's effective key, in input order:
     /// `[{ id, key, source, problem }]` with `source` one of
     /// `default|user|cleared` and `problem` `null`, `"invalid"` or

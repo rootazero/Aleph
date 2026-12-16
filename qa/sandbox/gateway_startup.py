@@ -23,7 +23,13 @@ def configure_shell(root, port, model_port):
     config, env = configure(root, port, model_port)
     # Runtime discovery must not start a toolchain download in a disposable HOME.
     env["RUSTUP_AUTO_INSTALL"] = "0"
-    if os.name != "nt":
+    if os.name == "nt":
+        # Expand protected credential paths inside the disposable profile.
+        for name, leaf in (("APPDATA", "Roaming"), ("LOCALAPPDATA", "Local")):
+            directory = Path(env["USERPROFILE"]) / "AppData" / leaf
+            directory.mkdir(parents=True, exist_ok=True)
+            env[name] = str(directory)
+    else:
         env["PATH"] = "/bin:/usr/bin:/usr/sbin:/sbin"
     return config, env
 

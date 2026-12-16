@@ -48,12 +48,10 @@ pub(crate) const PENDING_APPROVAL: &str =
 ///
 /// An inline command is a shell run as the daemon's user, outside the
 /// sandbox and the `[sandbox.command_policy]` floor, whose output the model
-/// reads. The historical removed `/moa` arms had the same operator-only
-/// channel-face rule; this path runs only for an OPERATOR (`role_is_operator`: loopback and authorized
-/// clients; a channel's chat-tier sender is a guest), and only on a turn
-/// whose tool gate would not deny the model its own shell (`bash`): an
-/// approved command would otherwise be the very shell the operator switched
-/// off.
+/// reads. Only an operator (loopback or an authorized client) may run one,
+/// and the turn's tool gate must allow `bash` without a prompt. Inline
+/// expansion has no per-launch prompt. A stored approval for the template
+/// text cannot satisfy `Ask` for the current launch.
 ///
 /// `bash` is the tool gate's own answer for `bash` on this turn — the global,
 /// agent and channel policies merged, and the tier, so a `plan` turn and a
@@ -61,10 +59,8 @@ pub(crate) const PENDING_APPROVAL: &str =
 /// the command face hands in `TurnPermissions::builtin_permission`, the one
 /// its run's tool gate is built from; the skill face reads what the tool gate
 /// itself answered (`ScopedToolService::permission_for`, published as
-/// `tools::turn_context::TURN_INLINE_SHELL`). `Ask` on `bash` does not
-/// withhold: the command's consent entry is its own question, asked once per
-/// text. The body still renders; each inline command is a placeholder naming
-/// the reason.
+/// `tools::turn_context::TURN_INLINE_SHELL`). The body still renders with
+/// a placeholder explaining why each command was withheld.
 #[must_use]
 pub(crate) fn inline_shell_refusal(
     caller_role: Option<&str>,
@@ -73,7 +69,11 @@ pub(crate) fn inline_shell_refusal(
     if !crate::tools::turn_context::role_is_operator(caller_role) {
         return Some("inline commands run only for an operator");
     }
-    (bash == PermissionAction::Deny).then_some("this turn's permissions deny `bash`")
+    match bash {
+        PermissionAction::Allow => None,
+        PermissionAction::Ask => Some("this turn requires approval for each `bash` launch"),
+        PermissionAction::Deny => Some("this turn's permissions deny `bash`"),
+    }
 }
 
 /// What a withheld `` !`cmd` `` leaves in the text: the command as written
@@ -199,10 +199,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_an_operator_on_a_turn_that_does_not_deny_bash_runs_inline_commands() {
-        use PermissionAction::{Allow, Ask, Deny};
+    fn only_an_operator_with_bash_allowed_may_run_inline_commands() {
+        use PermissionAction::{Allow, Deny};
         assert_eq!(inline_shell_refusal(None, Allow), None);
-        assert_eq!(inline_shell_refusal(Some("operator"), Ask), None);
+        assert_eq!(inline_shell_refusal(Some("operator"), Allow), None);
         assert_eq!(
             inline_shell_refusal(Some("guest"), Allow),
             Some("inline commands run only for an operator")
@@ -215,6 +215,16 @@ mod tests {
             inline_shell_refusal(Some("operator"), Deny),
             Some("this turn's permissions deny `bash`")
         );
+    }
+
+    #[test]
+    fn ask_withholds_inline_commands_even_for_operators() {
+        for role in [None, Some("operator")] {
+            assert_eq!(
+                inline_shell_refusal(role, PermissionAction::Ask),
+                Some("this turn requires approval for each `bash` launch")
+            );
+        }
     }
 
     #[test]

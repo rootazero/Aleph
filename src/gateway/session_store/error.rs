@@ -12,6 +12,8 @@ pub enum SessionStoreError {
     NotFound(String),
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("Thinking preference or model changed")]
+    ThinkingConflict,
     #[error("Unsupported operation on this backend")]
     Unsupported,
     /// The session exists but is in a terminal state (stopped) and cannot be

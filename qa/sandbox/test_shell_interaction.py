@@ -7,8 +7,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import shell_interaction as probe
 
 from shell_interaction import (
     BaselineModel, MeasurementError, ToolReceipt, Workload, distribution, measure_job, write_evidence,
@@ -28,8 +31,159 @@ def read_output(cursor, stdout="", *, status="running", lost=None, withheld=None
 
 
 class ShellMeasurementTests(unittest.TestCase):
+    def test_fixture_preserves_measurement_failure_and_reports_cleanup(self):
+        with patch.object(tempfile, 'TemporaryDirectory') as factory:
+            factory.return_value.cleanup.side_effect = PermissionError('busy')
+            with self.assertRaisesRegex(MeasurementError, 'first_read_tool') as caught:
+                with probe.fixture_directory(prefix='test-'):
+                    raise MeasurementError('first_read_tool')
+            self.assertIn('PermissionError', caught.exception.__notes__[0])
+            with self.assertRaises(PermissionError):
+                with probe.fixture_directory(prefix='test-'):
+                    pass
+
     def setUp(self):
         self.workload = Workload("staged", "qa-unit", "posix")
+
+    def test_cancel_only_schedule_has_five_warmups_and_thirty_alternating_pairs(self):
+        order = probe.paired_order(30, 5, streaming=True, loads=('cancel',))
+        self.assertEqual(len(order), 70)
+        self.assertEqual({work.name for _, work in order}, {'cancel'})
+        for index in range(35):
+            pair = order[2 * index:2 * index + 2]
+            self.assertEqual(pair[0][1], pair[1][1])
+            self.assertEqual(pair[0][0], 'base' if index % 2 else 'candidate')
+            self.assertNotEqual(pair[0][0], pair[1][0])
+
+    def test_windows_fixed_schedule_retains_failures_and_correct_warmup_boundary(self):
+        import windows_shell_wait as diagnostic
+        from unittest.mock import AsyncMock
+        work = Workload('cancel', 'shell-qa-0005-cancel', 'powershell')
+        item = {'samples': [{} for _ in range(5)]}
+        with patch.object(probe, 'measure_turn', AsyncMock(side_effect=MeasurementError('read_tool'))) as run:
+            with self.assertRaisesRegex(MeasurementError, '^read_tool$'):
+                asyncio.run(diagnostic.stream_turn((None, None), work, item, ('cancel',), 3500, False))
+            asyncio.run(diagnostic.stream_turn((None, None), work, item, ('cancel',), 3500, True))
+            self.assertEqual(run.await_args.kwargs['job'].keywords, {'read_ms': 3500})
+        self.assertEqual(len(item['samples']), 6)
+        self.assertEqual(item['samples'][-1], {'workload': 'cancel', 'trial': work.token,
+                                               'failure': 'read_tool', 'warmup': False})
+
+    def test_windows_diagnostic_preserves_strict_checks_and_counts_warnings(self):
+        from windows_shell_wait import wait_job
+        work = Workload('short', 'qa-unit', 'powershell', True)
+        for change in ({}, {'exit_code': 1}, {'stdout': 'missing'}, {'stderr_truncated_bytes': 1},
+                       {'truncated': True}, {'success': False}):
+            job = wait_job(work)
+            next(job)
+            ack = tool_output(json.dumps({'status': 'starting', 'process_id': 7}))
+            self.assertEqual(job.send(ToolReceipt(ack, 0, 1))[0]['process_id'], 7)
+            output = tool_output(work.first + work.second) | {'stderr': 'warning'} | change
+            receipt = ToolReceipt(output, 2, 3_000_000)
+            with self.assertRaises(MeasurementError):
+                probe.tool_stdout(receipt, 'strict')
+            if change:
+                with self.assertRaises(MeasurementError):
+                    job.send(receipt)
+            else:
+                with self.assertRaises(StopIteration) as done:
+                    job.send(receipt)
+                self.assertEqual(done.exception.value, {'completion_ms': 3, 'stderr_present': True})
+
+    def test_windows_stream_counts_only_exact_drive_error_and_checks_both_cursors(self):
+        from windows_shell_wait import stream_job, DRIVE_ERRORS
+        work = Workload('short', 'qa-unit', 'powershell')
+        warning = DRIVE_ERRORS[0]
+        for extra in ('', 'other error\n'):
+            job = stream_job(work)
+            next(job)
+            job.send(ToolReceipt(tool_output(json.dumps({'process_id': 7, 'status': 'starting'})), 0, 1))
+            output = read_output('a', work.first)
+            row = json.loads(output['stdout'])
+            row['stderr']['text'] = warning + extra
+            receipt = ToolReceipt(tool_output(json.dumps(row)), 2, 3)
+            with self.assertRaises(MeasurementError):
+                probe.read_result(receipt, 'strict', 7)
+            if extra:
+                with self.assertRaises(MeasurementError):
+                    job.send(receipt)
+                continue
+            job.send(receipt)
+            job.send(ToolReceipt(tool_output() | {'stderr': warning}, 4, 5))
+            args, _ = job.send(ToolReceipt(tool_output(work.first + work.second) | {'stderr': warning}, 6, 7))
+            self.assertEqual(args['cursor'], 'a')
+            with self.assertRaises(StopIteration) as done:
+                job.send(ToolReceipt(read_output('b', work.second, status='done'), 8, 9))
+            self.assertEqual(done.exception.value['drive_diagnostics'], ['read', 'release', 'wait'])
+
+    def test_first_read_retries_empty_fragments_and_checks_the_completed_line(self):
+        work = Workload('short', 'qa-unit', 'powershell')
+        for name in ('stdout', 'stderr'):
+            job = probe.measure_job(work, read_ms=3500)
+            next(job)
+            job.send(ToolReceipt(tool_output(json.dumps({'process_id': 7, 'status': 'starting'})), 0, 1))
+            row = json.loads(read_output('a')['stdout'])
+            row[name]['pending'] = True
+            retry, deferred = job.send(ToolReceipt(tool_output(json.dumps(row)), 2, 3))
+            self.assertTrue(deferred)
+            self.assertEqual(retry['cursor'], 'a')
+            if name == 'stdout':
+                release, _ = job.send(ToolReceipt(read_output('b', work.first), 4, 5))
+                self.assertIn('cmd', release)
+            else:
+                row[name].update(text='warning', pending=False)
+                with self.assertRaisesRegex(MeasurementError, 'first_read_stderr'):
+                    job.send(ToolReceipt(tool_output(json.dumps(row)), 4, 5))
+            with self.assertRaisesRegex(MeasurementError, 'incremental_read_stream'):
+                row[name].update(text='', pending=True)
+                probe.read_result(ToolReceipt(tool_output(json.dumps(row)), 6, 7), 'incremental_read', 7)
+
+    def test_strict_bounded_read_rejects_startup_stderr(self):
+        work = Workload('short', 'qa-unit', 'powershell')
+        job = probe.measure_job(work, read_ms=3500)
+        next(job)
+        ack = tool_output(json.dumps({'process_id': 7, 'status': 'starting'}))
+        first, _ = job.send(ToolReceipt(ack, 0, 1))
+        self.assertEqual(first['yield_ms'], 3500)
+        view = read_output('a', work.first)
+        row = json.loads(view['stdout'])
+        row['stderr']['text'] = 'unexpected startup message'
+        with self.assertRaisesRegex(MeasurementError, 'first_read_stderr'):
+            job.send(ToolReceipt(tool_output(json.dumps(row)), 2, 3))
+
+    def test_single_streaming_run_captures_bounded_read_and_cancel(self):
+        from argparse import Namespace
+        with tempfile.TemporaryDirectory() as tmp:
+            args = Namespace(binary=Path(__file__), out=Path(tmp), count=1, warmups=0,
+                             streaming=True, read_ms=3500)
+            build = dict(server_sha256='s', provider_sha256='p', provider_manifest_sha256='m')
+            with patch.object(probe, 'build_evidence', return_value=build), patch.object(probe, 'capture') as run:
+                self.assertEqual(probe.baseline(args), 0)
+            result = json.loads((args.out / 'baseline.json').read_text())
+            self.assertEqual([w.name for w in run.await_args.args[2]], ['short', 'staged', 'cancel'])
+            self.assertEqual(run.await_args.kwargs['read_ms'], 3500)
+            self.assertEqual(result['invocation'][-2:], ['--read-ms', '3500'])
+
+    def test_windows_wait_comparison_uses_bounded_reads_only_before_release(self):
+        from windows_shell_wait import stream_job
+        work = Workload('short', 'qa-unit', 'powershell')
+        for window in (None, 3500):
+            job = stream_job(work, read_ms=window)
+            start, _ = next(job)
+            self.assertNotIn('yield_ms', start)
+            ack = tool_output(json.dumps({'process_id': 7, 'status': 'starting'}))
+            first, _ = job.send(ToolReceipt(ack, 0, 1))
+            self.assertEqual(first.get('yield_ms'), window)
+            second, retry = job.send(ToolReceipt(read_output('a'), 2, 3))
+            self.assertEqual(second.get('yield_ms'), window)
+            self.assertTrue(retry)
+            self.assertEqual(second['cursor'], 'a')
+            release, _ = job.send(ToolReceipt(read_output('b', work.first), 4, 5))
+            self.assertNotIn('yield_ms', release)
+            job.send(ToolReceipt(tool_output(), 6, 7))
+            final, _ = job.send(ToolReceipt(tool_output(work.first + work.second), 8, 9))
+            self.assertNotIn('yield_ms', final)
+            self.assertEqual(final['cursor'], 'b')
 
     def test_input_samples_alternate_pairs_and_keep_partial_failure(self):
         from shell_interaction import measure_inputs
@@ -59,7 +213,12 @@ class ShellMeasurementTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             _, env = configure(Path(root), 45321, 45322)
             self.assertEqual(env.get("RUSTUP_AUTO_INSTALL"), "0")
-            if os.name != "nt":
+            if os.name == "nt":
+                for name in ("APPDATA", "LOCALAPPDATA"):
+                    directory = Path(env[name])
+                    self.assertTrue(directory.is_dir() and directory.is_relative_to(env["USERPROFILE"]))
+                self.assertNotEqual(env["APPDATA"], env["LOCALAPPDATA"])
+            else:
                 self.assertEqual(env["PATH"].split(os.pathsep), ["/bin", "/usr/bin", "/usr/sbin", "/sbin"])
 
     def test_times_launch_first_output_and_nonempty_continuation(self):
@@ -82,7 +241,30 @@ class ShellMeasurementTests(unittest.TestCase):
             job.send(ToolReceipt(read_output("cursor-last", self.workload.second, status="done"), 41_000_000, 46_000_000))
         self.assertEqual(done.exception.value, {
             "launch_ack_ms": 3.0, "first_output_ms": 16.0, "incremental_read_ms": 5.0, "first_read_attempts": 2,
+            "completion_ms": 28.0,
         })
+
+    def test_cancellation_requires_confirmed_cleanup_of_the_same_job(self):
+        for final in ({"process_id": 7, "status": "stopping"}, {"process_id": 8, "status": "killed"},
+                      {"process_id": 7, "status": "killed"}):
+            job = measure_job(Workload("cancel", "qa-cancel", "posix"))
+            next(job)
+            def receipt(status, sent=0, received=1):
+                return ToolReceipt(tool_output(json.dumps(status)), sent, received)
+            job.send(receipt({"process_id": 7, "status": "starting"}))
+            kill, _ = job.send(ToolReceipt(read_output("ready", self.workload.first), 2, 3))
+            self.assertEqual(kill, {"process_id": 7, "process_action": "kill"})
+            wait, _ = job.send(receipt({"process_id": 7, "status": "stopping"}, 4, 5))
+            self.assertEqual(wait["process_action"], "wait")
+            if final == {"process_id": 7, "status": "killed"}:
+                reread, _ = job.send(receipt(final, 6, 8_000_004))
+                self.assertEqual(reread, {"process_action": "read", "process_id": 7})
+                with self.assertRaises(StopIteration) as done:
+                    job.send(ToolReceipt(read_output("last", self.workload.first, status="killed"), 9_000_000, 11_000_000))
+                self.assertEqual(done.exception.value, {"cancel_to_cleanup_ms": 8.0})
+            else:
+                with self.assertRaisesRegex(MeasurementError, "cleanup"):
+                    job.send(receipt(final))
 
     def test_private_output_stays_pending_until_terminal_read(self):
         workload = Workload("short", "qa-private", "posix", whole_output=True)
@@ -155,6 +337,161 @@ class ShellMeasurementTests(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text()), {"status": "complete"})
 
 
+class ShellPolicyEvidenceTests(unittest.TestCase):
+    def test_shell_policy_evidence(self):
+        result = {"warmups": 5, "count": 30, "order": [], "measure_input": False,
+                  "base": {"samples": []}, "candidate": {"samples": []}}
+        for side, work in probe.paired_order(30, 5):
+            result["order"].append([side, work.token])
+            result[side]["samples"].append({"trial": work.token, "workload": work.name,
+                "warmup": len(result[side]["samples"]) < 5 * len(probe.LOADS),
+                **dict.fromkeys(probe.metrics_for(work.name), 2 if side == "base" else 1)})
+        result["pairs"] = probe.matched_pairs(result)
+        self.assertEqual(result["warmups"], 5)
+        for name in probe.LOADS:
+            for side in ("base", "candidate"):
+                samples = [s for s in result[side]["samples"] if s["workload"] == name and not s["warmup"]]
+                self.assertGreaterEqual(len(samples), 30)
+        self.assertEqual(result["pairs"]["short"]["completion_ms"]["p95_base_over_candidate"], 2)
+        self.assertIsNone(result["pairs"]["git_input"])
+        result["pairs"]["git_input"] = {"speedup": 100}
+        with self.assertRaisesRegex(MeasurementError, "unsupported|mismatch"):
+            probe.matched_pairs(result)
+        del result["pairs"]
+        result["candidate"]["samples"].pop()
+        with self.assertRaisesRegex(MeasurementError, "incomplete_pair"):
+            probe.matched_pairs(result)
+
+    def test_fixed_git_pairs_exclude_unmeasured_workloads_and_validate_trials(self):
+        async def reply(_):
+            return 1_000_000
+        evidence = {"warmups": 5, "count": 30, "order": [], "measure_input": True,
+                    "base": {"samples": []}, "candidate": {"samples": []}}
+        asyncio.run(probe.measure_inputs({"base": reply, "candidate": reply}, 30, 5, evidence))
+        pairs = probe.matched_pairs(evidence)
+        self.assertEqual(pairs["git_input"]["input_ms"]["p50_base_over_candidate"], 1)
+        self.assertIsNone(pairs["cancel"])
+        self.assertIsNone(pairs["interactive_terminal"])
+        smoke = {"warmups": 0, "count": 1, "order": [], "measure_input": True,
+                 "base": {"samples": []}, "candidate": {"samples": []}}
+        asyncio.run(probe.measure_inputs({"base": reply, "candidate": reply}, 1, 0, smoke))
+        self.assertIsNone(probe.matched_pairs(smoke))
+        smoke["pairs"] = pairs
+        with self.assertRaisesRegex(MeasurementError, "unsupported_sample_count"):
+            probe.matched_pairs(smoke)
+        evidence["base"]["samples"][11]["object_type"] = "wrong"
+        with self.assertRaisesRegex(MeasurementError, "incomplete_pair_sample"):
+            probe.matched_pairs(evidence)
+
+    def test_shell_policy_config_preserves_the_other_layers(self):
+        import tomllib
+        from nsh_panel_gateway import shell_policy_config
+        with tempfile.TemporaryDirectory() as tmp:
+            config, _ = probe.configure(Path(tmp), 43123, 43124)
+            for deny in ("global", "agent", "desktop_ipc", "gateway_panel"):
+                data = tomllib.loads(config.read_text(encoding="utf-8") + shell_policy_config(deny))
+                policies = data["policies"]
+                layers = {"global": policies["tool_permissions"],
+                          "agent": data["agents"]["list"][0]["tool_permissions"], **policies["panel_ingress"]}
+                self.assertEqual({name for name, rule in layers.items() if rule["overrides"]["bash"] == "deny"}, {deny})
+
+    def test_installation_checks_each_manifest_and_records_failed_attempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for side in ("base", "candidate"):
+                server = root / side / "aleph-server"
+                directory = server.parent / "aleph-providers/sandbox/bundled"
+                directory.mkdir(parents=True)
+                server.write_bytes(b"server")
+                (directory.parent / "default-revision").write_text("bundled")
+                provider = directory / "aleph-sandbox-provider"
+                provider.write_bytes(side.encode())
+                (directory / "manifest.json").write_text(json.dumps({"sha256": probe.sha256(provider)}))
+                build = probe.build_evidence(server)
+                self.assertEqual(build["provider_sha256"], probe.sha256(provider))
+            provider.write_bytes(b"changed")
+            with self.assertRaisesRegex(MeasurementError, "provider_mismatch"):
+                probe.build_evidence(server)
+            args = probe.argparse.Namespace(base=server, candidate=server, out=root / "failed", count=30,
+                                            warmups=5, streaming=False, measure_input=False)
+            self.assertEqual(probe.compare(args), 1)
+            receipt = json.loads((args.out / "compare.json").read_text())
+            self.assertEqual(receipt["failure_count"], 1)
+            self.assertEqual(receipt["failure"], "provider_mismatch")
+            self.assertNotIn("pairs", receipt)
+
+    def test_dual_transport_requires_observed_counts_and_both_origins(self):
+        from nsh_panel_gateway import check_shell_policy
+        rows = [{"origin": origin, "tier": tier, "denied_by": denied_by,
+                 "prompts": int(tier == "ask" and not denied_by),
+                 "effects": int(not denied_by and tier in ("auto", "full"))}
+                for origin in ("desktop_ipc", "gateway_panel")
+                for denied_by in (None, "global", "agent", "ingress")
+                for tier in (("plan", "ask", "auto", "full") if not denied_by else ("full",))]
+        result = check_shell_policy(rows, [0, 0])
+        self.assertEqual(result["desktop_network_listeners"], 0)
+        self.assertEqual(result["denied_effects"], 0)
+        self.assertEqual(result["prompts"], 2)
+        web = [row for row in rows if row["origin"] == "gateway_panel"]
+        separate = check_shell_policy(web, [], gateway_only=True)
+        self.assertNotIn("desktop_network_listeners", separate)
+        self.assertEqual(separate["prompts"], 1)
+        for samples, listeners in ((web[:-1], []), (rows, []), (web, [0])):
+            with self.assertRaises(RuntimeError):
+                check_shell_policy(samples, listeners, gateway_only=True)
+        with self.assertRaises(RuntimeError):
+            check_shell_policy(web, [])
+        for samples, listeners in ((rows, []), (rows, [0, 1]), (rows[1:], [0]),
+                (rows[:-1] + [rows[-1] | {"effects": 1}], [0]),
+                (rows[:-1] + [rows[-1] | {"prompts": 1}], [0])):
+            with self.assertRaises(RuntimeError):
+                check_shell_policy(samples, listeners)
+
+    def test_unpublished_interaction_requires_a_specific_refusal(self):
+        from types import SimpleNamespace
+        import gateway_shell_interaction as gateway
+        model = SimpleNamespace(schema={}, bash_description="bash", tool_results=[])
+        for block in (None, {"is_error": True, "content": "unrelated error"},
+                      {"is_error": False, "content": "invalid protected Bash request"}):
+            with patch.object(gateway, "turn", return_value=("session", block)), \
+                    patch.object(gateway, "check_hidden_actions"):
+                with self.assertRaisesRegex(gateway.GatewayProbeError, "unpublished_terminal_not_refused"):
+                    asyncio.run(gateway.check_unbound_shell(None, model))
+
+    def test_windows_dual_transport_probes_the_actual_binary(self):
+        evidence = {"turns": [], "desktop_tcp_samples": [], "build": {"server_sha256": "a" * 64}}
+        with patch.object(probe.sys, "platform", "win32"), patch(
+            "nsh_desktop_ipc_smoke.shell_policy_desktop", side_effect=RuntimeError("desktop_startup_failed")
+        ) as start:
+            with self.assertRaisesRegex(RuntimeError, "desktop_startup_failed"):
+                asyncio.run(probe.capture_policy(Path("server.exe"), evidence))
+            start.assert_called_once()
+        self.assertEqual(evidence["turns"], [])
+
+    def test_desktop_refusal_differs_from_an_unrelated_startup_error(self):
+        from nsh_desktop_ipc_smoke import shell_policy_desktop
+        for diagnostic, reason in ((b'Error: "Desktop IPC is unavailable on this platform"',
+                                    'desktop_ipc_unavailable'), (b'other error', 'desktop_startup_failed')):
+            with patch('nsh_desktop_ipc_smoke.subprocess.Popen') as launch:
+                def exit_early(*args, **kwargs):
+                    kwargs['stderr'].write(diagnostic)
+                    return launch.return_value
+                launch.side_effect = exit_early
+                launch.return_value.__enter__.return_value.poll.return_value = 1
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    with shell_policy_desktop(Path('test'), Path('.'), Path('config'), {}, expected='x'):
+                        self.fail('unavailable binary must not yield a client')
+
+    def test_listener_count_uses_the_owned_child(self):
+        from nsh_desktop_ipc_smoke import desktop_network_listeners
+        from unittest.mock import Mock
+        windows = Mock()
+        windows.tcp_listener_count.return_value = 2
+        with patch.dict(sys.modules, nsh_desktop_ipc_windows=windows), patch.object(sys, 'platform', 'win32'):
+            self.assertEqual(desktop_network_listeners(1234), 2)
+        windows.tcp_listener_count.assert_called_once_with(1234)
+
+
 def tool_arguments(frames):
     events = [json.loads(line[6:]) for line in frames.decode().splitlines() if line.startswith("data: ")]
     tool = next(event["content_block"]["id"] for event in events if event["type"] == "content_block_start")
@@ -162,7 +499,65 @@ def tool_arguments(frames):
     return tool, json.loads(delta)
 
 
+@unittest.skipUnless(sys.platform == 'win32', 'Windows TCP owner tables')
+class WindowsListenerTests(unittest.TestCase):
+    def test_counts_only_listeners_owned_by_desktop_pid(self):
+        import socket
+        from nsh_desktop_ipc_smoke import desktop_network_listeners
+
+        pid = os.getpid()
+        with patch('subprocess.Popen', side_effect=AssertionError('external process')):
+            initial = desktop_network_listeners(pid)
+            with socket.socket(socket.AF_INET) as v4, socket.socket(socket.AF_INET6) as v6:
+                v4.bind(('127.0.0.1', 0))
+                v6.bind(('::1', 0))
+                self.assertEqual(desktop_network_listeners(pid), initial)
+                v4.listen(1)
+                self.assertEqual(desktop_network_listeners(pid), initial + 1)
+                v6.listen(1)
+                self.assertEqual(desktop_network_listeners(pid), initial + 2)
+                self.assertEqual(desktop_network_listeners(0xffffffff), 0)
+            self.assertEqual(desktop_network_listeners(pid), initial)
+
+
 class ModelFixtureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_live_ingress_requires_readback_and_observed_effects(self):
+        from nsh_panel_gateway import check_live_ingress
+
+        for defect in (None, 'stale', 'other_changed', 'still_exposed', 'extra_write'):
+            state = {'desktop_ipc': 'allow', 'gateway_panel': 'deny'}
+            changes = []
+
+            async def call(method, params):
+                if method == 'config.update_tool_permissions':
+                    rule = params['panel_ingress']['desktop_ipc']
+                    state['desktop_ipc'] = rule['overrides']['bash']
+                    changes.append(state['desktop_ipc'])
+                elif method == 'config.get_tool_permissions':
+                    if defect == 'stale':
+                        state['desktop_ipc'] = 'allow'
+                    if defect == 'other_changed':
+                        state['gateway_panel'] = 'allow'
+                else:
+                    self.fail(method)
+                return {'panel_ingress': {origin: {kind: {'overrides': {'bash': action}}
+                                                   for kind in ('configured', 'effective')}
+                                          for origin, action in state.items()}}
+
+            async def turn(*args):
+                allowed = state['desktop_ipc'] == 'allow'
+                return {'tool_sent': allowed or defect == 'still_exposed', 'prompts': 0,
+                        'effects': int(allowed) + int(defect == 'extra_write')}
+
+            with self.subTest(defect=defect), patch('nsh_panel_gateway.shell_policy_turn', new=turn):
+                check = check_live_ingress(call, None, None, 'desktop_ipc')
+                if defect:
+                    with self.assertRaisesRegex(RuntimeError, 'shell_policy_live'):
+                        await check
+                else:
+                    self.assertEqual([r['effects'] for r in await check], [0, 1])
+                    self.assertEqual(changes, ['deny', 'allow'])
+
     @unittest.skipUnless(os.name == "posix" and shutil.which("sh"), "requires a POSIX fixture shell")
     async def test_loopback_model_drives_a_two_stage_synthetic_command(self):
         model = BaselineModel()
@@ -214,6 +609,111 @@ class ModelFixtureTests(unittest.IsolatedAsyncioTestCase):
                     if process.returncode is None:
                         process.kill()
                         await process.wait()
+
+    async def test_pending_approval_must_not_survive_restoration(self):
+        from gateway_shell_interaction import GitDialogueModel
+        from nsh_panel_gateway import shell_policy_turn
+        model = GitDialogueModel()
+        state = {'desktop_ipc': 'allow', 'gateway_panel': 'deny'}
+        events = []
+        command_prefix = 'bash: '
+        refusal = 'permission denied for tool bash: Shell authority is unavailable or changed (policy).'
+
+        async def call(method, params):
+            if method == 'chat.send':
+                model.sent = True
+                return {'session_key': 's', 'run_id': 'r'}
+            if method == 'exec.approvals.pending':
+                return {'pending': [{'record': {
+                    'command': command_prefix + model.arguments['cmd'], 'session_key': 's', 'id': 'a',
+                    'allowed_decisions': ['allow-once', 'deny'],
+                }}]}
+            if method == 'exec.approval.resolve':
+                events.append(params['decision'])
+                model.future.set_result({'is_error': True, 'content': refusal})
+                return {'ok': True}
+            if method == 'chat.history':
+                return {'active_run': False, 'messages': [{'role': 'assistant', 'run_id': 'r'}]}
+            if method == 'config.update_tool_permissions':
+                rule = params['panel_ingress']['desktop_ipc']['overrides']['bash']
+                events.append(rule)
+                state['desktop_ipc'] = rule
+            else:
+                self.assertEqual(method, 'config.get_tool_permissions')
+            return {'panel_ingress': {name: {kind: {'overrides': {'bash': rule}}
+                                             for kind in ('configured', 'effective')}
+                                      for name, rule in state.items()}}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            row = await shell_policy_turn(call, model, Path(tmp), 'desktop_ipc', 'ask', 'restored',
+                                          approve_fixture=True)
+            self.assertEqual(events, ['deny', 'allow', 'allow-once'])
+            self.assertEqual((row['prompts'], row['effects']), (1, 0))
+            refusal = 'not authorized: nobody was asked (Unavailable). Do not retry: refused.'
+            with self.assertRaisesRegex(RuntimeError, 'stale_approval_reason'):
+                await shell_policy_turn(call, model, Path(tmp), 'desktop_ipc', 'ask', 'restored',
+                                        approve_fixture=True)
+            command_prefix = 'different: '
+            events.clear()
+            with self.assertRaisesRegex(RuntimeError, 'unexpected_approval'):
+                await shell_policy_turn(call, model, Path(tmp), 'desktop_ipc', 'ask', 'restored',
+                                        approve_fixture=True)
+            self.assertEqual(events, [])
+
+    async def test_policy_turn_counts_a_declined_prompt_and_independent_effects(self):
+        from gateway_shell_interaction import GitDialogueModel
+        from nsh_panel_gateway import shell_policy_turn
+        model = GitDialogueModel()
+        decisions = []
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            async def call(method, params):
+                if method == "chat.send":
+                    self.assertEqual(params["channel"], "gui:chat")
+                    model.sent = True
+                    if params["exec_tier"] == "auto":
+                        command = model.arguments["cmd"]
+                        if os.name == "nt":
+                            self.assertIn("Add-Content -Value observed -LiteralPath", command)
+                            marker = Path(command.split("'", 2)[1])
+                            self.assertEqual(marker.parent, root / "home/.aleph/workspaces/main")
+                            marker.parent.mkdir(parents=True, exist_ok=True)
+                        else:
+                            marker = root / command.split()[-1]
+                        marker.write_text("observed\n")
+                        model.future.set_result({"content": json.dumps(tool_output())})
+                    return {"session_key": "session", "run_id": "run"}
+                if method == "exec.approvals.pending":
+                    self.assertFalse(model.future.done(), "completed calls must not poll pending approvals")
+                    return {"pending": [
+                        {"record": {"session_key": "session", "id": "approval"}}]}
+                if method == "exec.approval.resolve":
+                    decisions.append(params)
+                    model.future.set_result({"is_error": True, "content": "denied"})
+                    return {"ok": True}
+                self.assertEqual(method, "chat.history")
+                return {"active_run": False, "messages": [{"role": "assistant", "run_id": "run"}]}
+
+            ask = await shell_policy_turn(call, model, root, "desktop_ipc", "ask", None)
+            auto = await shell_policy_turn(call, model, root, "gateway_panel", "auto", None)
+            self.assertEqual(decisions, [{"id": "approval", "decision": "deny"}])
+            self.assertEqual((ask["effects"], ask["prompts"], auto["effects"], auto["prompts"]), (0, 1, 1, 0))
+
+    async def test_shortcut_attempt_rejects_an_unrelated_execution_error(self):
+        from gateway_shell_interaction import GitDialogueModel
+        from nsh_panel_gateway import shell_policy_turn
+        model = GitDialogueModel()
+        async def call(method, params):
+            if method == "chat.send":
+                self.assertTrue(params["message"].startswith("/bash --cmd "))
+                model.sent = True
+                model.future.set_result({"is_error": True, "content": "provider failed to start"})
+                return {"session_key": "session", "run_id": "run"}
+            if method == "exec.approvals.pending":
+                return {"pending": []}
+            return {"active_run": False, "messages": [{"role": "assistant", "run_id": "run"}]}
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(RuntimeError, "missing_refusal"):
+            await shell_policy_turn(call, model, Path(tmp), "gateway_panel", "full", "ingress")
 
     async def test_deferred_read_reuses_cursor_but_issues_fresh_tool_id(self):
         model = BaselineModel()

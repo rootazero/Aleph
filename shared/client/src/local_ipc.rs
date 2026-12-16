@@ -15,8 +15,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 #[cfg(windows)]
 pub mod windows;
 
-// Do not expose the Windows endpoint until its native security gates pass.
-pub const AVAILABLE: bool = cfg!(unix);
+pub const AVAILABLE: bool = cfg!(any(unix, windows));
 
 pub const MAX_FRAME_BYTES: u32 = DEFAULT_MAX_PAYLOAD_BYTES;
 pub const MAX_INFLIGHT: u32 = 8;
@@ -391,6 +390,12 @@ pub mod unix {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn windows_desktop_ipc_available_in_standard_builds() {
+        assert!(std::hint::black_box(super::AVAILABLE));
+    }
+
     use super::*;
     use tokio::io::AsyncWriteExt;
 

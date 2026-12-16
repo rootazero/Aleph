@@ -206,14 +206,39 @@ impl<'a> StartedGateway<'a> {
 
 /// Start the gateway server
 pub async fn start_server(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
+    start_server_with_shell_catalog(
+        args,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        None,
+    )
+    .await
+}
+
+/// The trusted launcher supplies a live catalog through the same capability that
+/// guards enrollment, target discovery and release.
+pub async fn start_server_with_shell_catalog(
+    args: &Args,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] private_catalog: Option<
+        Arc<dyn aleph_desktop::platform::ShellAuthCapability>,
+    >,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut startup_resources = builder::StartupResources::new();
-    let result = start_server_body(args, &mut startup_resources).await;
+    let result = start_server_body(
+        args,
+        &mut startup_resources,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        private_catalog,
+    )
+    .await;
     startup_resources.finish(result).await
 }
 
 async fn start_server_body(
     args: &Args,
     startup_resources: &mut builder::StartupResources,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] private_catalog: Option<
+        Arc<dyn aleph_desktop::platform::ShellAuthCapability>,
+    >,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use alephcore::gateway::server::GatewayConfig as ServerConfig;
 
@@ -1565,12 +1590,20 @@ async fn start_server_body(
         server.set_canvas_store(canvas_store.clone());
     }
 
-    let computer_use_provider = Arc::new(
-        alephcore::gateway::desktop_capability::provider::ComputerUseProvider::bundled(
-            std::env::current_exe()?,
-            (&app_config.read().await.policies.computer_use).into(),
-        ),
-    );
+    use alephcore::gateway::desktop_capability::provider::ComputerUseProvider;
+    let server_path = std::env::current_exe()?;
+    let intent = (&app_config.read().await.policies.computer_use).into();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let computer_use_provider = if let Some(host) = private_catalog.filter(|_| {
+        args.desktop_enrollment.is_some() && auth_bundle.security_store_fallback.is_none()
+    }) {
+        ComputerUseProvider::bundled_with_shell_auth(server_path, intent, host)
+    } else {
+        ComputerUseProvider::bundled(server_path, intent)
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let computer_use_provider = ComputerUseProvider::bundled(server_path, intent);
+    let computer_use_provider = Arc::new(computer_use_provider);
     alephcore::install_computer_use_provider(computer_use_provider.clone());
     startup_resources.install_computer_use(computer_use_provider.clone());
     projection_host
@@ -2252,6 +2285,25 @@ async fn start_server_body(
         wakeup_tasks.clone(),
     )?;
     let clarification_manager = Arc::new(alephcore::clarification::ClarificationManager::new());
+    // Use the same live provider handle as the orchestrator, including env-only deployments.
+    let thinking = agent_result.agent_registry.clone().and_then(|agents| {
+        let providers: Arc<dyn alephcore::providers::DefaultProviderHandle> =
+            if let Some(registry) = agent_result.multi_registry.clone() {
+                registry
+            } else {
+                Arc::new(alephcore::providers::StaticDefault::new(
+                    agent_result.default_provider.clone()?,
+                ))
+            };
+        Some(Arc::new(
+            alephcore::gateway::thinking::ThinkingResource::new(
+                projection_host.clone(),
+                session_store.clone(),
+                agents,
+                providers,
+            ),
+        ))
+    });
     register_session_handlers(
         &mut server,
         &session_store,
@@ -2261,6 +2313,7 @@ async fn start_server_body(
         exec_approval_manager.clone(),
         clarification_manager.clone(),
         Some(app_config.clone()),
+        thinking,
         args.daemon,
     );
     // Artifact metadata (`artifacts.list`, `session.export_html`). The byte

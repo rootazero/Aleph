@@ -168,13 +168,15 @@ fn prefix_bound_models_on_first_party_carry_the_binding_beta_at_every_level() {
     }
 }
 
-/// The controls live in the header only. The body's `thinking` is exactly
-/// what the think level made it before the controls existed — in particular
-/// no level and a generation-5 `Off` both stay an omitted field.
+/// The beta belongs to the header only. Compare models under the same endpoint
+/// policy so a host's independent effort restrictions cannot mask a regression.
 #[test]
 fn the_binding_beta_never_changes_the_thinking_field() {
     assert!(thinking_of("claude-opus-5-5", None, None).is_null());
-    assert!(thinking_of("claude-mythos-5-1", None, Some(ThinkLevel::Off)).is_null());
+    assert_eq!(
+        thinking_of("claude-mythos-5-1", None, Some(ThinkLevel::Off))["type"],
+        "adaptive"
+    );
 
     let msgs = [UnifiedMessage::user("hi")];
     let payload = RequestPayload::new(&msgs).with_think_level(Some(ThinkLevel::High));
@@ -185,15 +187,14 @@ fn the_binding_beta_never_changes_the_thinking_field() {
     );
     assert_eq!(body["output_config"]["effort"], "high");
 
-    // Same field with and without the beta: a host that never gets the
-    // header serializes the identical `thinking`.
     for model in BINDING_MODELS {
         for level in LEVELS {
             assert_eq!(
                 thinking_of(model, None, level),
-                thinking_of(model, Some(BEDROCK), level),
+                thinking_of("claude-fable-5", None, level),
                 "{model} / {level:?}: the header must not reshape `thinking`"
             );
+            assert!(thinking_of(model, Some(BEDROCK), level).is_null());
         }
     }
 }
