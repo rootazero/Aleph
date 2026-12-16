@@ -239,6 +239,7 @@ pub(crate) struct ProjectedView {
     pub usage: u64,
     /// Whole selectable units. Adjacent units may be combined, never split.
     pub eligible: Vec<Span>,
+    pub excluded: Vec<(Span, &'static str)>,
     pub visible_ids: Vec<u64>,
 }
 
@@ -455,6 +456,89 @@ fn exchanges<'a>(raw: &'a RawSnapshot, budget: &ViewBudget) -> Result<Vec<Group<
     Ok(groups)
 }
 
+pub(crate) fn manual_view(
+    raw: &HydratedSnapshot,
+    folds: &[ViewFold],
+    live_events: &[SessionEventRecord],
+) -> Result<ProjectedView, ViewError> {
+    let mut view = project(
+        raw,
+        folds,
+        &ViewBudget {
+            available: u64::MAX,
+            pinned: raw.manual_pins(),
+            live_events,
+            cost: &|rows| {
+                rows.iter()
+                    .filter_map(|r| super::session_split::event_to_message(&r.event))
+                    .map(|m| {
+                        crate::context::budget::pressure::estimate_tokens_smart(
+                            &m.transcript_text(),
+                        ) as u64
+                    })
+                    .sum()
+            },
+        },
+    )?;
+    let children = child_calls(live_events);
+    view.gaps.retain(|&(a, b)| {
+        !raw.raw.events.iter().any(|r| {
+            r.seq >= a && r.seq <= b && call_key(&r.event).is_some_and(|k| children.contains(&k))
+        })
+    });
+    Ok(view)
+}
+
+/// Validate every replacement against the same exchange graph before generation.
+pub(super) fn manual_ranges(
+    raw: &HydratedSnapshot,
+    folds: &[ViewFold],
+    budget: &ViewBudget,
+    ranges: &[Span],
+    limit: u64,
+) -> Result<Vec<(Span, Vec<String>)>, ViewError> {
+    let groups = apply_folds(raw, exchanges(&raw.raw, budget)?, folds)?;
+    if ranges.is_empty() || ranges.windows(2).any(|w| w[0].1 >= w[1].0) {
+        return Err(ViewError::InvalidFold);
+    }
+    ranges
+        .iter()
+        .map(|&span| {
+            let start = groups
+                .binary_search_by_key(&span.0, |g| g.span.0)
+                .map_err(|_| ViewError::InvalidFold)?;
+            let end = groups
+                .binary_search_by_key(&span.1, |g| g.span.1)
+                .map_err(|_| ViewError::InvalidFold)?;
+            if start > end || (start == end && groups[start].folded) {
+                return Err(ViewError::InvalidFold);
+            }
+            let mut remaining = limit;
+            let mut children = Vec::new();
+            for (i, g) in groups[start..=end].iter().enumerate() {
+                if !g.foldable || (i != 0 && g.break_before) {
+                    return Err(ViewError::InvalidFold);
+                }
+                remaining = remaining
+                    .checked_sub((budget.cost)(&g.rows))
+                    .ok_or(ViewError::InvalidFold)?;
+                if g.folded {
+                    children.push(
+                        folds
+                            .iter()
+                            .find(|f| f.record.span() == g.span)
+                            .ok_or(ViewError::InvalidFold)?
+                            .record
+                            .fold_id
+                            .clone(),
+                    );
+                }
+            }
+            Ok((span, children))
+        })
+        .collect()
+}
+
 /// Choose a contiguous run of eligible originals. A prior root or hidden
 /// boundary ends this run even when projected rows look adjacent.
 pub(super) fn manual_span(
@@ -650,12 +734,31 @@ pub(crate) fn project(
         gaps: raw.raw.gaps.clone(),
         usage,
         eligible: vec![],
+        excluded: vec![],
         visible_ids: vec![],
     };
     let mut omitted: Option<Span> = None;
     for (i, group) in groups.into_iter().enumerate() {
         if group.foldable {
             view.eligible.push(group.span);
+        } else {
+            for (_, span) in page_segments(&group) {
+                let gap = raw
+                    .raw
+                    .gaps
+                    .iter()
+                    .any(|&(a, b)| a <= span.1 && b >= span.0);
+                let reason = if gap {
+                    "missing original"
+                } else if group.required {
+                    "pinned or pending exchange"
+                } else if group.pages.len() > 1 {
+                    "segmented exchange"
+                } else {
+                    "latest closed exchange"
+                };
+                view.excluded.push((span, reason));
+            }
         }
         if !group.required && i < cut {
             for (split, page) in page_segments(&group) {

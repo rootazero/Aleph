@@ -269,6 +269,53 @@ pub async fn compact_session_with_fabric(
     session_id: &SessionId,
     opts: &ManualCompactOptions,
 ) -> anyhow::Result<ManualCompactOutcome> {
+    let caller = AuthenticatedCaller::from_host_boundary(session_id.to_key_string())?;
+    compact_ranges(
+        &caller,
+        service,
+        summarizer,
+        fabric,
+        session_id,
+        opts,
+        None,
+        None,
+        &tokio_util::sync::CancellationToken::new(),
+    )
+    .await
+}
+
+pub(crate) fn view_revision(
+    policy: &crate::context::fabric::PolicySnapshot,
+    raw: &crate::session::raw_view::RawRevision,
+) -> String {
+    policy.cache_key(
+        &raw.branch,
+        &format!("{}:{}", raw.head, raw.generation),
+        BUILTIN_VERSION,
+    )
+}
+
+fn view_cost(rows: &[SessionEventRecord]) -> u64 {
+    rows.iter()
+        .filter_map(|r| event_to_message(&r.event))
+        .map(|m| estimate_tokens_smart(&cap_transcript_text(&m.transcript_text())) as u64)
+        .sum()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn compact_ranges(
+    caller: &AuthenticatedCaller,
+    service: &dyn SessionService,
+    summarizer: Option<&ContextCompactor>,
+    fabric: Option<&crate::context::fabric::ContextFabric>,
+    session_id: &SessionId,
+    opts: &ManualCompactOptions,
+    ranges: Option<&[(u64, u64)]>,
+    expected: Option<&str>,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> anyhow::Result<ManualCompactOutcome> {
+    crate::session::raw_view::authorize(caller, session_id)?;
+    anyhow::ensure!(!cancel.is_cancelled(), "compaction cancelled");
     let Some(_bracket) = CompactionBracket::try_acquire(session_id) else {
         // Every other skip reports the live log it left alone. This is the one
         // that never took a snapshot to count, so it reads the log once rather
@@ -286,20 +333,24 @@ pub async fn compact_session_with_fabric(
     let Some(fabric) = fabric else {
         return Ok(skip("context fabric unavailable"));
     };
-    let caller = AuthenticatedCaller::from_host_boundary(session_id.to_key_string())?;
-    let policy = fabric.policy_for(&caller).await?;
+    let policy = fabric.policy_for(caller).await?;
     if policy.mode == ContextMode::Off {
         return Ok(skip("context mode is off"));
     }
-    let revision = crate::session::raw_view::authorized_snapshot(service, &caller, session_id)
+    let revision = crate::session::raw_view::authorized_snapshot(service, caller, session_id)
         .await?
         .revision;
-    let prior = read_folds(fabric, &caller, session_id, &policy, &revision).await?;
+    anyhow::ensure!(
+        expected.is_none_or(|token| token == view_revision(&policy, &revision)),
+        "stale context revision"
+    );
+    let prior = read_folds(fabric, caller, session_id, &policy, &revision).await?;
     let store = fabric.session_store().ok_or_else(super::commit::rejected)?;
     let raw =
-        HydratedSnapshot::hydrate(store.as_ref(), &caller, session_id, &revision, &prior.folds)
+        HydratedSnapshot::hydrate(store.as_ref(), caller, session_id, &revision, &prior.folds)
             .await?;
-    let live = service.get_events(session_id, None, None).await?;
+    let live =
+        crate::session::store::projection_events(store.as_ref(), session_id, &revision).await?;
     if service.raw_snapshot(session_id).await?.revision != revision {
         return Ok(skip("conversation changed while preparing summary"));
     }
@@ -307,12 +358,7 @@ pub async fn compact_session_with_fabric(
         available: u64::MAX,
         pinned: raw.manual_pins(),
         live_events: &live,
-        cost: &|rows| {
-            rows.iter()
-                .filter_map(|r| event_to_message(&r.event))
-                .map(|m| estimate_tokens_smart(&cap_transcript_text(&m.transcript_text())) as u64)
-                .sum()
-        },
+        cost: &view_cost,
     };
     let events = project(&raw, &prior.folds, &budget)?.rows;
     let keep_tokens = opts
@@ -320,162 +366,200 @@ pub async fn compact_session_with_fabric(
         .unwrap_or_else(manual_keep_tokens)
         .clamp(MIN_KEEP_TOKENS, MAX_KEEP_TOKENS);
 
-    let Some(cut) = select_cut(&events, keep_tokens) else {
-        return Ok(ManualCompactOutcome::skipped(
-            events.len(),
-            "conversation already fits the verbatim tail budget",
-        ));
-    };
-
     let input_budget = summarizer.map_or(SUMMARIZER_INPUT_TOKEN_BUDGET, |c| {
         c.summarizer_input_budget()
-    });
-    let Some(span) = manual_span(
-        &raw,
-        &prior.folds,
-        &budget,
-        events[cut - 1].seq,
-        input_budget as u64,
-    )?
-    else {
-        return Ok(skip("no eligible original history"));
+    }) as u64;
+    let (selected, cut) = if let Some(spans) = ranges {
+        (
+            super::view::manual_ranges(&raw, &prior.folds, &budget, spans, input_budget)?,
+            events.partition_point(|row| row.seq <= spans.last().expect("validated nonempty").1),
+        )
+    } else {
+        let Some(cut) = select_cut(&events, keep_tokens) else {
+            return Ok(ManualCompactOutcome::skipped(
+                events.len(),
+                "conversation already fits the verbatim tail budget",
+            ));
+        };
+        let Some(span) = manual_span(
+            &raw,
+            &prior.folds,
+            &budget,
+            events[cut - 1].seq,
+            input_budget,
+        )?
+        else {
+            return Ok(skip("no eligible original history"));
+        };
+        (vec![(span, vec![])], cut)
     };
-    let start = events.partition_point(|r| r.seq < span.0);
-    let end = events.partition_point(|r| r.seq <= span.1);
-    let dropped: Vec<UnifiedMessage> = events[start..end]
-        .iter()
-        .filter_map(|r| event_to_message(&r.event))
-        .collect();
-    if dropped.is_empty() {
-        return Ok(ManualCompactOutcome::skipped(
-            events.len(),
-            "nothing summarizable before the verbatim tail",
-        ));
-    }
-
-    // Estimate the visible transcript only. Hidden reasoning is not L1 input.
-    let tokens_before: usize = dropped
-        .iter()
-        .map(|m| estimate_tokens_smart(&m.transcript_text()))
-        .sum();
-
-    // Anchor on the live task from the KEPT tail, exactly like every other
-    // drain site. The user's explicit directive outranks it inside the prompt.
-    let tail: Vec<UnifiedMessage> = events[cut..]
-        .iter()
-        .filter_map(|r| event_to_message(&r.event))
-        .collect();
-    let focus = task_focus(&tail);
+    let mut replacements = Vec::new();
+    let mut bodies = Vec::new();
+    let mut count = 0;
+    let mut total_before = 0usize;
     let instructions = opts
         .instructions
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-
-    match fabric.revalidate_policy(&caller, &policy).await {
-        Ok(()) => {}
-        Err(ContextFabricError::PolicyChanged) => return Ok(skip(CHANGED)),
-        Err(error) => return Err(error.into()),
-    }
-    let (body, owner) = match fabric
-        .summarize_slice(
-            &dropped,
-            focus.as_deref(),
-            instructions,
-            summarizer,
-            &caller,
-            None,
-        )
-        .await
-    {
-        Ok(result) => result,
-        Err(ContextFabricError::PolicyChanged) => return Ok(skip(CHANGED)),
-        Err(ContextFabricError::NoSummary) => return Ok(skip("no usable summary")),
-        Err(e) => return Err(e.into()),
-    };
-    let body = cap_summary_lines(body, MAX_SUMMARY_LINES);
-    if body.trim().is_empty() {
-        return Ok(ManualCompactOutcome::skipped(
-            events.len(),
-            "summarizer produced no usable summary; conversation left intact",
-        ));
-    }
-
-    let summary_content = format!("{SUMMARY_MARKER}\n{SUMMARY_FRAMING}\n\n{body}");
-    let tokens_after = estimate_tokens_smart(&format!("[Historical summary]\n{summary_content}"));
-    if tokens_after >= tokens_before {
-        return Ok(ManualCompactOutcome::skipped(
-            events.len(),
-            "the summary would not be smaller than the turns it replaces",
-        ));
-    }
-
-    match fabric.revalidate_policy(&caller, &policy).await {
-        Ok(()) => {}
-        Err(ContextFabricError::PolicyChanged) => return Ok(skip(CHANGED)),
-        Err(error) => return Err(error.into()),
-    }
-    let (owner, producer_version) = match owner {
-        ContextOwner::Plugin(key) => {
-            let registry = fabric.fold_registry();
-            let guard = registry.read().await;
-            let Some(registration) = guard.resolve_context(&key) else {
-                return Ok(skip(CHANGED));
-            };
-            let version = registration.descriptor.implementation_version.clone();
-            (key, version)
+    for (span, children) in selected {
+        anyhow::ensure!(!cancel.is_cancelled(), "compaction cancelled");
+        let start = events.partition_point(|r| r.seq < span.0);
+        let end = events.partition_point(|r| r.seq <= span.1);
+        let dropped: Vec<UnifiedMessage> = events[start..end]
+            .iter()
+            .filter_map(|r| event_to_message(&r.event))
+            .collect();
+        if dropped.is_empty() {
+            return Ok(ManualCompactOutcome::skipped(
+                events.len(),
+                "nothing summarizable before the verbatim tail",
+            ));
         }
-        ContextOwner::Builtin | ContextOwner::BuiltinFallback { .. }
-            if policy.mode == ContextMode::BuiltinAllowed =>
+
+        // Estimate the visible transcript only. Hidden reasoning is not L1 input.
+        let tokens_before: usize = dropped
+            .iter()
+            .map(|m| estimate_tokens_smart(&m.transcript_text()))
+            .sum();
+
+        // Anchor on the live task from the KEPT tail, exactly like every other
+        // drain site. The user's explicit directive outranks it inside the prompt.
+        let tail: Vec<UnifiedMessage> = events[cut..]
+            .iter()
+            .filter_map(|r| event_to_message(&r.event))
+            .collect();
+        let focus = task_focus(&tail);
+        if service.raw_snapshot(session_id).await?.revision != revision {
+            return Ok(skip(CHANGED));
+        }
+        match fabric.revalidate_policy(caller, &policy).await {
+            Ok(()) => {}
+            Err(ContextFabricError::PolicyChanged) => return Ok(skip(CHANGED)),
+            Err(error) => return Err(error.into()),
+        }
+        let (body, owner) = match fabric
+            .summarize_slice(
+                &dropped,
+                focus.as_deref(),
+                instructions,
+                summarizer,
+                caller,
+                Some(cancel),
+            )
+            .await
         {
-            (BUILTIN_FOLD_OWNER.to_owned(), BUILTIN_VERSION.to_owned())
+            Ok(result) => result,
+            Err(ContextFabricError::PolicyChanged) => return Ok(skip(CHANGED)),
+            Err(ContextFabricError::NoSummary) => return Ok(skip("no usable summary")),
+            Err(e) => return Err(e.into()),
+        };
+        let body = cap_summary_lines(body, MAX_SUMMARY_LINES);
+        if body.trim().is_empty() {
+            return Ok(ManualCompactOutcome::skipped(
+                events.len(),
+                "summarizer produced no usable summary; conversation left intact",
+            ));
         }
-        _ => return Ok(skip("no authorized summary producer")),
-    };
-    let fold_id = uuid::Uuid::new_v4().to_string();
-    let fold = ViewFold {
-        record: FoldRecord {
-            summary_ref: fold_id.clone(),
-            fold_id,
-            from_seq: span.0,
-            to_seq: span.1,
-            strategy: FoldStrategy::Manual,
-            trigger: FoldTrigger::ManualCommand,
-            folded_tokens: tokens_before as u64,
-            summary_tokens: tokens_after as u64,
-            owner: Some(owner),
-            at: crate::session::events::now_ms(),
-        },
-        branch: revision.branch.clone(),
-        producer_version,
-        source_digest: raw.source_digest(span)?,
-        children: vec![],
-        summary: summary_content,
-    };
+
+        let summary_content = format!("{SUMMARY_MARKER}\n{SUMMARY_FRAMING}\n\n{body}");
+        let tokens_after =
+            estimate_tokens_smart(&format!("[Historical summary]\n{summary_content}"));
+        if tokens_after >= tokens_before {
+            return Ok(ManualCompactOutcome::skipped(
+                events.len(),
+                "the summary would not be smaller than the turns it replaces",
+            ));
+        }
+
+        match fabric.revalidate_policy(caller, &policy).await {
+            Ok(()) => {}
+            Err(ContextFabricError::PolicyChanged) => return Ok(skip(CHANGED)),
+            Err(error) => return Err(error.into()),
+        }
+        let (owner, producer_version) = match owner {
+            ContextOwner::Plugin(key) => {
+                let registry = fabric.fold_registry();
+                let guard = registry.read().await;
+                let Some(registration) = guard.resolve_context(&key) else {
+                    return Ok(skip(CHANGED));
+                };
+                let version = registration.descriptor.implementation_version.clone();
+                (key, version)
+            }
+            ContextOwner::Builtin | ContextOwner::BuiltinFallback { .. }
+                if policy.mode == ContextMode::BuiltinAllowed =>
+            {
+                (BUILTIN_FOLD_OWNER.to_owned(), BUILTIN_VERSION.to_owned())
+            }
+            _ => return Ok(skip("no authorized summary producer")),
+        };
+        // A parent replaces the visible child summaries but covers all their
+        // original tokens. The receipt accounts for the incremental gain.
+        let mut original_tokens = tokens_before as u64;
+        for id in &children {
+            let child = &prior
+                .folds
+                .iter()
+                .find(|f| &f.record.fold_id == id)
+                .ok_or_else(super::commit::rejected)?
+                .record;
+            original_tokens = original_tokens
+                .checked_sub(child.summary_tokens)
+                .and_then(|n| n.checked_add(child.folded_tokens))
+                .ok_or_else(super::commit::rejected)?;
+        }
+        let fold_id = uuid::Uuid::new_v4().to_string();
+        let fold = ViewFold {
+            record: FoldRecord {
+                summary_ref: fold_id.clone(),
+                fold_id,
+                from_seq: span.0,
+                to_seq: span.1,
+                strategy: FoldStrategy::Manual,
+                trigger: FoldTrigger::ManualCommand,
+                folded_tokens: original_tokens,
+                summary_tokens: tokens_after as u64,
+                owner: Some(owner),
+                at: crate::session::events::now_ms(),
+            },
+            branch: revision.branch.clone(),
+            producer_version,
+            source_digest: raw.source_digest(span)?,
+            children,
+            summary: summary_content,
+        };
+        count += end - start;
+        total_before += tokens_before;
+        replacements.push(fold);
+        bodies.push(body);
+    }
     let proposal = FoldProposal::new(
         fabric,
-        &caller,
+        caller,
         session_id,
         policy,
         revision,
         uuid::Uuid::new_v4().to_string(),
-        vec![fold],
+        replacements,
         budget.pinned,
-        tokio_util::sync::CancellationToken::new(),
+        cancel.child_token(),
     )?;
-    match service.commit_folds(proposal).await {
-        Ok(_) => {}
+    let receipt = match service.commit_folds(proposal).await {
+        Ok(receipt) => receipt,
         Err(SessionError::FoldChanged) => return Ok(skip(CHANGED)),
         Err(error) => return Err(error.into()),
-    }
+    };
     fabric
         .notify_lifecycle(
             crate::context::fabric::ContextLifecycleEvent::FoldRecorded,
-            &caller,
+            caller,
             None,
         )
         .await;
-    let cut = end - start;
+    let cut = count;
+    let tokens_before = total_before;
+    let tokens_after = total_before.saturating_sub(receipt.saved as usize);
     crate::thinker::prompt_builder::cache_monitor::global_cache_monitor().notify_compaction(Some(
         &crate::thinker::prompt_builder::cache_monitor::cache_scope(
             session_id.agent_id(),
@@ -498,7 +582,7 @@ pub async fn compact_session_with_fabric(
         events_kept: events.len() - cut,
         tokens_before,
         tokens_after,
-        summary: body,
+        summary: bodies.join("\n"),
         skipped_reason: None,
     })
 }
@@ -1006,6 +1090,208 @@ mod tests {
         });
         parked.release.notify_one();
         parked_compactor(&parked)
+    }
+    #[tokio::test]
+    async fn view_tool_contract_atomic_ranges() {
+        let (service, store, sid) = seeded_session(10).await;
+        let fabric = test_fabric(&store);
+        let caller = AuthenticatedCaller::from_host_boundary(sid.to_key_string()).unwrap();
+        let revision = service.raw_snapshot(&sid).await.unwrap().revision;
+        let version = view_revision(&fabric.policy_for(&caller).await.unwrap(), &revision);
+        let opts = tail_budget_opts();
+        let parked = std::sync::Arc::new(ParkingSummarizer::new());
+        let compactor = parked_compactor(&parked);
+        let cancel = tokio_util::sync::CancellationToken::new();
+        for (ranges, token) in [
+            (vec![(2, 4), (5, 20)], version.as_str()),
+            (vec![(2, 4), (4, 6)], version.as_str()),
+            (vec![(2, 4)], "stale"),
+        ] {
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                compact_ranges(
+                    &caller,
+                    &service,
+                    Some(&compactor),
+                    Some(&fabric),
+                    &sid,
+                    &opts,
+                    Some(&ranges),
+                    Some(token),
+                    &cancel,
+                ),
+            )
+            .await
+            .expect("invalid ranges reached the summarizer");
+            assert!(result.is_err());
+            assert_eq!(service.raw_snapshot(&sid).await.unwrap().revision, revision);
+        }
+        let ranges = [(2, 4), (6, 8)];
+        let interrupted = cancel.child_token();
+        let cancelled = compact_ranges(
+            &caller,
+            &service,
+            Some(&compactor),
+            Some(&fabric),
+            &sid,
+            &opts,
+            Some(&ranges),
+            Some(&version),
+            &interrupted,
+        );
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(cancelled, async {
+                parked.entered.notified().await;
+                parked.release.notify_one();
+                parked.entered.notified().await;
+                interrupted.cancel();
+                parked.release.notify_one();
+            })
+        })
+        .await
+        .expect("the second summary must observe cancellation");
+        assert!(!result.is_ok_and(|outcome| outcome.compacted));
+        assert!(!cancel.is_cancelled());
+        assert_eq!(service.raw_snapshot(&sid).await.unwrap().revision, revision);
+        let parked = std::sync::Arc::new(ParkingSummarizer::new());
+        let compactor = parked_compactor(&parked);
+        let run = compact_ranges(
+            &caller,
+            &service,
+            Some(&compactor),
+            Some(&fabric),
+            &sid,
+            &opts,
+            Some(&ranges),
+            Some(&version),
+            &cancel,
+        );
+        let (outcome, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(run, async {
+                for _ in 0..2 {
+                    parked.entered.notified().await;
+                    parked.release.notify_one();
+                }
+            })
+        })
+        .await
+        .expect("both ranges should reach the summarizer");
+        let outcome = outcome.unwrap();
+        assert!(outcome.compacted);
+        let current = service.raw_snapshot(&sid).await.unwrap().revision;
+        assert_eq!(current.head, revision.head + 1);
+        let committed = read_folds(
+            &fabric,
+            &caller,
+            &sid,
+            &fabric.policy_for(&caller).await.unwrap(),
+            &current,
+        )
+        .await
+        .unwrap();
+        assert_eq!(committed.folds.len(), 2);
+        assert_eq!(committed.receipts.len(), 1);
+        assert_eq!(outcome.tokens_saved() as u64, committed.receipts[0].saved);
+        cancel.cancel();
+        assert!(compact_ranges(
+            &caller,
+            &service,
+            Some(&compactor),
+            Some(&fabric),
+            &sid,
+            &opts,
+            Some(&[(9, 11)]),
+            None,
+            &cancel
+        )
+        .await
+        .is_err());
+        assert_eq!(service.raw_snapshot(&sid).await.unwrap().revision, current);
+    }
+    #[tokio::test]
+    async fn view_tool_contract_nested_expansion_is_read_only() {
+        use crate::builtin_tools::{ContextStatusTool, SessionDecompressTool};
+        use crate::tools::AlephTool;
+        use serde_json::json;
+        let (service, store, id) = seeded_session(12).await;
+        let fabric = Arc::new(test_fabric(&store));
+        let key = id.to_key_string();
+        let caller = AuthenticatedCaller::from_host_boundary(key.clone()).unwrap();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let compact = async |span| {
+            let ranges = [span];
+            compact_ranges(
+                &caller,
+                &service,
+                Some(&ready_compactor("historical migration".into())),
+                Some(&fabric),
+                &id,
+                &tail_budget_opts(),
+                Some(&ranges),
+                None,
+                &cancel,
+            )
+            .await
+            .unwrap()
+        };
+        assert!(compact((3, 5)).await.compacted);
+        assert!(compact((2, 8)).await.compacted);
+        let revision_before = service.raw_snapshot(&id).await.unwrap().revision;
+        let parent = crate::context::fabric::tool_admission::with_tool_admission(
+            Some(fabric.clone()),
+            key.clone(),
+            cancel.clone(),
+            async {
+                let status = ContextStatusTool
+                    .call(serde_json::from_value(json!({})).unwrap())
+                    .await
+                    .unwrap();
+                let parent = status["folds"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|f| !f["children"].as_array().unwrap().is_empty())
+                    .unwrap()["fold_id"]
+                    .clone();
+                let one = SessionDecompressTool::new()
+                    .call(serde_json::from_value(json!({"fold_id":parent,"depth":1})).unwrap())
+                    .await
+                    .unwrap();
+                assert!(one.rendered.contains("[Historical summary]"));
+                let raw = SessionDecompressTool::new()
+                    .call(serde_json::from_value(json!({"fold_id":parent})).unwrap())
+                    .await
+                    .unwrap();
+                assert!(!raw.rendered.contains("[Historical summary]"));
+                assert!(raw.rendered.contains("request 1"));
+                parent
+            },
+        )
+        .await;
+        let revision_after_expand = service.raw_snapshot(&id).await.unwrap().revision;
+        assert_eq!(revision_after_expand, revision_before);
+        crate::context::fabric::tool_admission::with_tool_admission(
+            Some(fabric.clone()),
+            SessionId::main("other").to_key_string(),
+            cancel.clone(),
+            async {
+                assert!(ContextStatusTool
+                    .call(serde_json::from_value(json!({"fold_id":parent})).unwrap())
+                    .await
+                    .is_err());
+                assert!(SessionDecompressTool::new()
+                    .call(serde_json::from_value(json!({"fold_id":parent})).unwrap())
+                    .await
+                    .is_err());
+            },
+        )
+        .await;
+        let off = store
+            .set_context_mode(&caller, ContextMode::Off)
+            .await
+            .unwrap();
+        assert!(!compact((9, 11)).await.compacted);
+        assert_eq!(store.context_policy(&caller).await.unwrap(), off);
     }
     #[tokio::test]
     async fn manual_compact_is_one_store_transaction() {

@@ -288,6 +288,7 @@ pub use select_model::{SelectModelArgs, SelectModelOutput, SelectModelTool};
 pub use self_manage::{SelfManageArgs, SelfManageOutput, SelfManageTool};
 pub use session_complete::{SessionCompleteArgs, SessionCompleteResult, SessionCompleteTool};
 pub use session_search::{SessionSearchArgs, SessionSearchOutput, SessionSearchTool};
+pub use sessions::context_view::{ContextStatusArgs, ContextStatusTool};
 pub use sessions::*;
 pub use skill_reader::{
     ListSkillsArgs, ListSkillsOutput, ListSkillsTool, ReadSkillArgs, ReadSkillOutput,

@@ -525,10 +525,29 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         let registry = self.tool_registry.clone();
         let policy = self.capability_policy.clone();
         let name = tool_id.to_owned();
-        let scoped_request =
-            (selected || matches!(tool_id, "cron_manage" | "loop")).then(|| request.clone());
+        let scoped_request = (selected
+            || matches!(
+                tool_id,
+                "cron_manage"
+                    | "loop"
+                    | "session_compact"
+                    | "session_decompress"
+                    | "context_status"
+                    | "ctx_search"
+            ))
+        .then(|| request.clone());
         let owner_cancel = tokio_util::sync::CancellationToken::new();
         let _cancel_on_drop = owner_cancel.clone().drop_guard();
+        let context_scope = matches!(
+            tool_id,
+            "session_compact" | "session_decompress" | "context_status" | "ctx_search"
+        )
+        .then(|| {
+            (
+                request.session_key.to_key_string(),
+                owner_cancel.child_token(),
+            )
+        });
         let execution = async move {
             let owner = crate::tools::fs_scope::with_fs_scope(Some(fs_scope), async move {
                 execution_journal
@@ -547,6 +566,25 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     })
                     .await
             });
+            let owner = async move {
+                if let Some((key, cancel)) = context_scope {
+                    let fabric = crate::extension::try_extension_manager().map(|manager| {
+                        std::sync::Arc::new(
+                            crate::context::fabric::ContextFabric::builder(
+                                manager.plugin_registry_handle(),
+                            )
+                            .handler_resolver(manager.context_handler_resolver())
+                            .build(),
+                        )
+                    });
+                    crate::context::fabric::tool_admission::with_tool_admission(
+                        fabric, key, cancel, owner,
+                    )
+                    .await
+                } else {
+                    owner.await
+                }
+            };
             let owner = crate::tools::turn_context::TURN_SESSION_MODE.scope(mode, owner);
             let task = if let Some(request) = scoped_request {
                 // These controls read the caller scope and delivery route on the owner task.
@@ -1261,6 +1299,25 @@ mod arg_mapping_tests {
     use super::build_tool_arguments;
     use crate::executor::create_tool_boxed;
     use crate::tool_metadata::aliases::SHORTHAND_ALIASES;
+
+    #[test]
+    fn view_tool_contract_compaction_aliases_keep_free_text() {
+        for alias in ["compact", "compress"] {
+            let target = crate::tool_metadata::aliases::resolve_shorthand(alias).unwrap();
+            assert_eq!(target, "session_compact");
+            for input in ["", "keep the active request"] {
+                let args =
+                    build_tool_arguments(target, input, &format!("/{alias} {input}")).unwrap();
+                let args: crate::builtin_tools::sessions::SessionCompactArgs =
+                    serde_json::from_value(args).unwrap();
+                assert_eq!(
+                    args.instructions.as_deref(),
+                    (!input.is_empty()).then_some(input)
+                );
+                assert!(args.ranges.is_none() && args.revision.is_none());
+            }
+        }
+    }
 
     #[test]
     fn cron_manage_positional_and_flag_forms_bind_typed_action() {

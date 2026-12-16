@@ -1,12 +1,5 @@
-//! `SessionDecompressTool` — verbatim restoration of a folded span (Context
-//! Fabric, spec 2026-10-01 §3.1b).
-//!
-//! A manual `/compact` replaces a span of this session's events with a summary
-//! and soft-retires the span (`Retire::Through`): the rows stay on disk, the
-//! FTS mirror survives, and the fold is made addressable by
-//! [`crate::context::compact::folds`]. This tool is the way back: by `fold_id`
-//! (or the most recent fold when omitted) it re-reads the retired rows and
-//! renders them as a verbatim transcript, one line per content-bearing event.
+//! Read-only expansion of authorized view folds, raw pages and old checkpoints.
+//! The host supplies session authority. A fold ID is only a selector.
 //!
 //! # Channel discipline
 //!
@@ -41,24 +34,29 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::sessions::context_view::{failure, Host, ReadView};
 use super::{notify_tool_result, notify_tool_start};
 use crate::context::budget::pressure::{chars_for_result_token_budget, estimate_tokens_smart};
 use crate::error::{AlephError, Result};
 use crate::session::events::EventSeq;
+use crate::session::events::SessionEventRecord;
+#[cfg(test)]
 use crate::session::service::SessionId;
 use crate::session::store::{
     event_content_text, EventContent, FoldRecoverySnapshot, FoldRestoreSpan, FoldSpanStatus,
-    SessionEventStore,
 };
 use crate::tools::AlephTool;
+
+#[cfg(test)]
+use crate::session::store::SessionEventStore;
 
 /// Arguments for the `session_decompress` tool.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 pub struct SessionDecompressArgs {
-    /// Injected by registry — serialized session key (internal, hidden from LLM schema)
-    #[serde(default)]
-    #[schemars(skip)]
-    pub __session_key: String,
+    /// Fold (default), or history for an authorized original sequence range.
+    pub source: Option<RestoreSource>,
+    /// Number of layers to open. 1 retains child summaries. Omit for originals.
+    pub depth: Option<usize>,
 
     /// Which fold to restore (from `session_compact` output or a prior
     /// decompress). Omit to restore the MOST RECENT fold.
@@ -83,6 +81,14 @@ pub struct SessionDecompressArgs {
     /// Token cap on the serialized result. Cannot exceed the read backstop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreSource {
+    #[default]
+    Fold,
+    History,
 }
 
 /// Output from the `session_decompress` tool.
@@ -125,17 +131,7 @@ impl SessionDecompressTool {
 #[async_trait]
 impl AlephTool for SessionDecompressTool {
     const NAME: &'static str = "session_decompress";
-    const DESCRIPTION: &'static str =
-        "Verbatim-restore a folded (compacted) span of THIS session. After session_compact, the \
-         folded turns live on as a summary; this tool brings back the exact original events of \
-         one fold — pass fold_id, or omit it to restore the most recent fold. Long folds page: \
-         max_tokens bounds one serialized page. To continue, keep fold_id and to_seq, pass \
-         next_from_seq as from_seq, and pass next_from_byte as from_byte only when present. \
-         Division of labor: recall_events SEARCHES this session's past by keyword, \
-         ctx_search retrieves offloaded tool OUTPUT, session_search covers OTHER sessions — use \
-         this tool when you need the folded span itself, word for word. It errors honestly when \
-         the fold_id is unknown, when the page bounds leave the fold's span, or when the span \
-         was erased by clear/rewind (hard retirement is not restorable).";
+    const DESCRIPTION: &'static str = "Read this session without changing its view. source=history takes inclusive from_seq and to_seq for originals. source=fold (default) opens fold_id or the latest fold. depth=1 retains child summaries, omitted depth restores originals. max_tokens caps each serialized page. Continue with the same source, fold_id, depth and to_seq, passing next_from_seq as from_seq and next_from_byte as from_byte when present.";
 
     type Args = SessionDecompressArgs;
     type Output = SessionDecompressResult;
@@ -143,29 +139,8 @@ impl AlephTool for SessionDecompressTool {
     async fn call(&self, args: Self::Args) -> Result<Self::Output> {
         notify_tool_start(Self::NAME, args.fold_id.as_deref().unwrap_or("(latest)"));
 
-        if args.__session_key.is_empty() {
-            return Err(AlephError::tool(
-                "session_decompress: no session context available (session key not injected)",
-            ));
-        }
-        let session_id = SessionId::from_key_string(&args.__session_key).ok_or_else(|| {
-            AlephError::tool(format!(
-                "session_decompress: failed to parse session key '{}'",
-                args.__session_key
-            ))
-        })?;
-        let store = crate::session::store::global_session_event_store().ok_or_else(|| {
-            AlephError::tool(
-                "session_decompress: session event log not available in this deployment",
-            )
-        })?;
-
-        // Fold ids are derived from the CANONICAL key string (the manual
-        // compaction path derives them from `to_key_string()`), so normalize
-        // before resolving — a legacy-shaped incoming key would otherwise
-        // derive ids that match nothing.
-        let canonical_key = session_id.to_key_string();
-        let out = decompress_fold_span(store.as_ref(), &session_id, &canonical_key, &args).await;
+        let host = Host::current()?;
+        let out = restore(&host, &args).await;
         match &out {
             Ok(r) => notify_tool_result(
                 Self::NAME,
@@ -178,8 +153,176 @@ impl AlephTool for SessionDecompressTool {
     }
 }
 
-/// Keep fold discovery, erase authorization, and page construction inside
-/// the same read snapshot; notify lifecycle consumers only after releasing it.
+/// Revalidate the projection before delivery and after lifecycle observers.
+async fn restore(host: &Host, args: &SessionDecompressArgs) -> Result<SessionDecompressResult> {
+    let history = args.source == Some(RestoreSource::History);
+    let view = host.read(!history && host.fabric.is_some()).await?;
+    let folds = &view.committed.folds;
+    let fold = match &args.fold_id {
+        Some(id) => folds.iter().find(|f| &f.record.fold_id == id),
+        None => folds.last(),
+    };
+    let page = if history {
+        if args.depth.is_some() || args.fold_id.is_some() {
+            return Err(failure("history takes only original range coordinates"));
+        }
+        let (Some(start), Some(end)) = (args.from_seq, args.to_seq) else {
+            return Err(failure("history requires from_seq and to_seq"));
+        };
+        let projected = view.project(&[]).await?;
+        let raw = crate::session::raw_view::load(view.store.as_ref(), &host.id)
+            .await
+            .map_err(failure)?;
+        if raw.revision != view.revision
+            || start > end
+            || projected.visible_ids.binary_search(&start).is_err()
+            || projected.visible_ids.binary_search(&end).is_err()
+            || raw.events.iter().any(|r| {
+                start <= r.seq
+                    && r.seq <= end
+                    && projected.visible_ids.binary_search(&r.seq).is_err()
+            })
+            || raw.gaps.iter().any(|&(a, b)| a <= end && b >= start)
+        {
+            return Err(failure("original range unavailable or segmented"));
+        }
+        render_rows(&projected.rows, "", start, end, args)?
+    } else if let Some(fold) = fold {
+        let (a, b) = fold.record.span();
+        let start = args.from_seq.unwrap_or(a);
+        let end = args.to_seq.unwrap_or(b);
+        if start < a
+            || end > b
+            || start > end
+            || args.depth == Some(0)
+            || (args.from_byte.is_some() && (args.fold_id.is_none() || args.from_seq.is_none()))
+        {
+            return Err(failure("invalid fold range, depth or cursor"));
+        }
+        let mut retained = Vec::new();
+        if let Some(depth) = args.depth {
+            let mut layer = fold.children.clone();
+            for _ in 1..depth {
+                if layer.is_empty() {
+                    break;
+                }
+                layer = folds
+                    .iter()
+                    .filter(|f| layer.contains(&f.record.fold_id))
+                    .flat_map(|f| f.children.clone())
+                    .collect();
+            }
+            for child in folds.iter().filter(|f| layer.contains(&f.record.fold_id)) {
+                let (left, right) = child.record.span();
+                if (left < start && start <= right) || (left <= end && end < right) {
+                    return Err(failure("page splits a child summary"));
+                }
+                retained.extend(
+                    folds
+                        .iter()
+                        .filter(|f| left <= f.record.from_seq && f.record.to_seq <= right)
+                        .cloned(),
+                );
+            }
+        }
+        let projected = view.project(&retained).await?;
+        render_rows(&projected.rows, &fold.record.fold_id, start, end, args)?
+    } else {
+        // Only pre-view checkpoint records are recognized by the legacy reader.
+        // A copied private marker never resolves here.
+        legacy_page(&view, args).await?
+    };
+    view.check().await?;
+    if !page.fold_id.is_empty() {
+        crate::context::fabric::tool_admission::notify_current_lifecycle(
+            crate::context::fabric::ContextLifecycleEvent::RestoreRequested,
+        )
+        .await;
+        view.check().await?;
+    }
+    Ok(page)
+}
+
+fn render_rows(
+    rows: &[SessionEventRecord],
+    id: &str,
+    start: u64,
+    end: u64,
+    args: &SessionDecompressArgs,
+) -> Result<SessionDecompressResult> {
+    let backstop = crate::tools::result_processing::read_backstop_tokens();
+    let cap = args.max_tokens.unwrap_or(backstop).min(backstop);
+    let mut page = SessionDecompressResult {
+        fold_id: id.into(),
+        from_seq: start,
+        to_seq: end,
+        rendered: String::new(),
+        truncated: false,
+        next_from_seq: None,
+        next_from_byte: None,
+        note: None,
+    };
+    let budget = PageBudget {
+        tokens: cap,
+        max_bytes: chars_for_result_token_budget(cap).saturating_mul(4),
+    };
+    let mut pending = None;
+    let mut offset = args.from_byte;
+    for row in rows.iter().filter(|r| start <= r.seq && r.seq <= end) {
+        let Some((label, body)) = event_content_text(&row.event) else {
+            continue;
+        };
+        if offset.is_some() && row.seq != start {
+            return Err(invalid_byte_offset());
+        }
+        let byte = offset.take().unwrap_or(0);
+        if let Some(line) = pending.take() {
+            if finish_line(&mut page, line, Some(row.seq), cap)?.is_break() {
+                break;
+            }
+        }
+        let mut window = BodyWindow::new(byte, budget.window_bytes());
+        let text = window.body(&body)?;
+        if append_event(&mut page, row.seq, label, text, byte, budget, &mut pending)?.is_break() {
+            break;
+        }
+    }
+    if offset.is_some() {
+        return Err(invalid_byte_offset());
+    }
+    if let Some(line) = pending {
+        let _ = finish_line(&mut page, line, None, cap)?;
+    }
+    if page.rendered.is_empty() {
+        page.note = Some("No readable content in this range".into());
+    }
+    checked_page(page, cap)
+}
+
+async fn legacy_page(
+    view: &ReadView<'_>,
+    args: &SessionDecompressArgs,
+) -> Result<SessionDecompressResult> {
+    let mut result = None;
+    view.store
+        .with_fold_recovery(&view.host.id, &mut |snapshot| {
+            if snapshot.raw_snapshot()?.revision != view.revision {
+                return Err(crate::session::service::SessionError::FoldChanged);
+            }
+            result = Some(build_page(
+                snapshot,
+                view.host.caller.session_id(),
+                args,
+                &view.live,
+            ));
+            Ok(())
+        })
+        .await
+        .map_err(restore_storage_error)?;
+    result.ok_or_else(|| failure("missing recovery snapshot"))?
+}
+
+#[cfg(test)]
 pub(crate) async fn decompress_fold_span(
     store: &dyn SessionEventStore,
     session_id: &SessionId,
@@ -189,7 +332,7 @@ pub(crate) async fn decompress_fold_span(
     let mut built_page = None;
     store
         .with_fold_recovery(session_id, &mut |snapshot| {
-            built_page = Some(build_page(snapshot, session_key, args));
+            built_page = Some(build_page(snapshot, session_key, args, &[]));
             Ok(())
         })
         .await
@@ -216,7 +359,12 @@ fn build_page(
     snapshot: &dyn FoldRecoverySnapshot,
     session_key: &str,
     args: &SessionDecompressArgs,
+    live: &[SessionEventRecord],
 ) -> Result<SessionDecompressResult> {
+    let children = crate::context::compact::event_snap::child_calls(live);
+    if args.depth == Some(0) {
+        return Err(failure("invalid depth"));
+    }
     if args.from_byte.is_some() && (args.fold_id.is_none() || args.from_seq.is_none()) {
         return Err(AlephError::tool(
             "session_decompress: from_byte requires fold_id and from_seq",
@@ -296,6 +444,15 @@ fn build_page(
     let mut pending = None;
     let status = snapshot
         .visit_verified_span(span, &mut |record| {
+            if crate::session::tool_execution::call_key(&record.event)
+                .is_some_and(|key| children.contains(&key))
+            {
+                if args.from_seq.is_some() || args.to_seq.is_some() {
+                    render_error = Some(failure("segmented original range"));
+                    return ControlFlow::Break(());
+                }
+                return ControlFlow::Continue(());
+            }
             let body = event_content_text(&record.event);
             let byte = match offset.take() {
                 Some(byte) if record.seq == start && body.is_some() => byte,
@@ -1047,6 +1204,73 @@ mod tests {
         assert!(err.to_string().contains("hard-retired"), "{err}");
     }
 
+    #[tokio::test]
+    async fn view_tool_contract_legacy_children_need_a_verified_span() {
+        use crate::session::tool_execution::ToolExecutionKey;
+        let db = tempfile::tempdir().unwrap();
+        let path = db.path().join("events.sqlite");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        migrate_add_session_events(&conn).unwrap();
+        let store = Arc::new(SqliteEventStore::new(conn));
+        let key = "agent:main:peer:legacy-children";
+        let id = session(key);
+        let child = tool_result_ev("child", serde_json::json!("private child result"));
+        let SessionEvent::ToolResult { turn_id, .. } = &child else {
+            unreachable!()
+        };
+        let identity = |call: &str| ToolExecutionKey {
+            turn_id: *turn_id,
+            call_id: call.into(),
+        };
+        let tracked = SessionEvent::ToolExecutionTracked {
+            key: identity("child"),
+            parent: Some(identity("parent")),
+            operation_owner_user_id: None,
+            at: 1,
+        };
+        compacted_session(
+            &store,
+            key,
+            vec![user_ev("visible text"), tracked, child],
+            3,
+            true,
+        )
+        .await;
+        let host = Host {
+            caller: crate::context::fabric::AuthenticatedCaller::from_host_boundary(
+                id.to_key_string(),
+            )
+            .unwrap(),
+            id: id.clone(),
+            fabric: Some(Arc::new(
+                crate::context::fabric::ContextFabric::builder(Arc::new(tokio::sync::RwLock::new(
+                    crate::extension::registry::PluginRegistry::new(),
+                )))
+                .policy_store(store.clone())
+                .build(),
+            )),
+            cancel: tokio_util::sync::CancellationToken::new(),
+        };
+        let page = restore(&host, &args_all()).await.unwrap();
+        assert!(page.rendered.contains("visible text"));
+        assert!(!page.rendered.contains("private child"));
+        assert!(restore(
+            &host,
+            &SessionDecompressArgs {
+                from_seq: Some(3),
+                ..args_all()
+            }
+        )
+        .await
+        .is_err());
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute(
+            "UPDATE session_events SET payload_json='invalid' WHERE seq=2",
+            [],
+        )
+        .unwrap();
+        assert!(restore(&host, &args_all()).await.is_err());
+    }
     #[tokio::test]
     async fn witnessed_corrupt_suffix_fails_only_when_needed() {
         let temp = tempfile::tempdir().unwrap();

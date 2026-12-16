@@ -13,10 +13,10 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
-struct AdmissionFrame {
-    fabric: Option<Arc<ContextFabric>>,
-    caller: AuthenticatedCaller,
-    cancel: CancellationToken,
+pub(crate) struct AdmissionFrame {
+    pub(crate) fabric: Option<Arc<ContextFabric>>,
+    pub(crate) caller: AuthenticatedCaller,
+    pub(crate) cancel: CancellationToken,
 }
 
 tokio::task_local! {
@@ -57,9 +57,12 @@ fn current_frame() -> Result<Option<AdmissionFrame>, ContextFabricError> {
         .transpose()
 }
 
-/// The actual harness session, including delegated child runs.
-pub(crate) fn current_context_caller() -> Option<AuthenticatedCaller> {
-    current_frame().ok().flatten().map(|frame| frame.caller)
+/// Return an isolated child token. Never mask an invalid host frame as absence.
+pub(crate) fn context_access() -> Result<Option<AdmissionFrame>, ContextFabricError> {
+    Ok(current_frame()?.map(|mut frame| {
+        frame.cancel = frame.cancel.child_token();
+        frame
+    }))
 }
 
 #[cfg(test)]
