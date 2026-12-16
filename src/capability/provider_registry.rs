@@ -90,6 +90,8 @@ pub enum ProviderRegistryError {
     SkillCatalogRequired,
     #[error("collaboration source requires a mounted handler registry")]
     CollaborationMountRequired,
+    #[error("collaboration drain failed: {0}")]
+    CollaborationDrain(String),
     #[error("collaboration source cannot acquire ownership: {0:?}")]
     OwnershipConflict(CapabilityId),
 }

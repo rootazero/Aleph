@@ -54,6 +54,17 @@ impl Operation {
     }
 }
 
+/// Serialize replacement with live settings, never with the registry lock.
+/// Only withdrawn entries awaiting cleanup are retained here.
+#[derive(Default)]
+pub(super) struct Lifecycle {
+    pub change: tokio::sync::Mutex<()>,
+    pending: std::sync::Mutex<Vec<ProviderEntry>>,
+    runtime: std::sync::OnceLock<Weak<crate::tasks::coordination::runtime::CoordRuntime>>,
+    roundtable:
+        std::sync::OnceLock<Weak<tokio::sync::Mutex<crate::group_chat::GroupChatOrchestrator>>>,
+}
+
 pub(crate) struct Binding {
     pub contract: Contract,
     pub operations: Vec<Operation>,
@@ -200,6 +211,10 @@ impl ZahirFacade {
         &self,
         orchestrator: &crate::gateway::handlers::group_chat::SharedOrchestrator,
     ) {
+        let _ = self
+            .collaboration
+            .roundtable
+            .set(Arc::downgrade(orchestrator));
         if let Some(binding) = self
             .provider_adapter
             .entry(&id("group_chat"))
@@ -213,6 +228,7 @@ impl ZahirFacade {
         &self,
         runtime: Arc<crate::tasks::coordination::runtime::CoordRuntime>,
     ) -> crate::error::Result<()> {
+        let _ = self.collaboration.runtime.set(Arc::downgrade(&runtime));
         for name in ["tasks", "teams", "workflow"] {
             if let Some(entry) = self.provider_adapter.entry(&id(name)) {
                 if let Some(binding) = entry.collaboration {
@@ -247,11 +263,110 @@ impl ZahirFacade {
         })
     }
 
+    async fn reconcile_source(entry: &ProviderEntry, enabled: bool) -> Result<(), String> {
+        let binding = entry.collaboration.as_ref().expect("collaboration source");
+        let name = entry.descriptor.id.name.as_str();
+        let provider = &entry.provider;
+        let _apply = binding.apply.lock().await;
+        if !enabled && provider.is_ready() {
+            // Closing admission is ordered after every accepted commit and
+            // before every subsequent claim. No I/O under provider locks.
+            let _gate = match binding.runtime.get() {
+                Some(runtime) => Some(runtime.admission.write().await),
+                None => None,
+            };
+            provider
+                .transition(ProviderState::Stopping)
+                .map_err(|error| error.to_string())?;
+        }
+        if provider.state() == ProviderState::Stopping {
+            binding.calls.close();
+            binding.calls.wait().await;
+            if let Some(orch) = binding.roundtable.get().and_then(Weak::upgrade) {
+                orch.lock().await.stop().await;
+            }
+            if let Some(runtime) = binding.runtime.get() {
+                if let Err(error) = runtime.stop_source(name).await {
+                    *binding
+                        .stop_error
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        Some(error.to_string());
+                    return Err(error.to_string());
+                }
+            }
+            provider
+                .transition(ProviderState::Stopped)
+                .map_err(|error| error.to_string())?;
+            provider
+                .transition(ProviderState::Disabled)
+                .map_err(|error| error.to_string())?;
+            *binding
+                .stop_error
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
+        if enabled && !binding.retired.is_cancelled() {
+            binding.calls.reopen();
+            set_enabled(provider, true);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn drain_withdrawn(&self) -> Result<(), ProviderRegistryError> {
+        loop {
+            let entry = self
+                .collaboration
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .first()
+                .cloned();
+            let Some(entry) = entry else { return Ok(()) };
+            Self::reconcile_source(&entry, false)
+                .await
+                .map_err(ProviderRegistryError::CollaborationDrain)?;
+            self.collaboration
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(0);
+        }
+    }
+
+    pub(super) async fn prepare_replacement(&self) -> Result<(), ProviderRegistryError> {
+        self.drain_withdrawn().await?;
+        for name in ["tasks", "teams", "workflow", "group_chat"] {
+            if let Some(entry) = self
+                .provider_adapter
+                .entry(&id(name))
+                .filter(|e| e.collaboration.is_some())
+            {
+                Self::reconcile_source(&entry, false)
+                    .await
+                    .map_err(ProviderRegistryError::CollaborationDrain)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn restore_collaboration(&self) -> Result<(), ProviderRegistryError> {
+        if let Some(runtime) = self.collaboration.runtime.get().and_then(Weak::upgrade) {
+            self.attach_coord_runtime(runtime)
+                .map_err(|e| ProviderRegistryError::CollaborationDrain(e.to_string()))?;
+        }
+        if let Some(orch) = self.collaboration.roundtable.get().and_then(Weak::upgrade) {
+            self.attach_roundtable(&orch);
+        }
+        Ok(())
+    }
+
     pub(crate) async fn apply_collaboration(
         &self,
         config: &ExecutionConfig,
         applied: &mut Vec<&'static str>,
     ) {
+        let _change = self.collaboration.change.lock().await;
         for (name, enabled, target) in [
             ("tasks", config.tasks_enabled, live_apply::TASKS_TARGET),
             (
@@ -269,71 +384,47 @@ impl ZahirFacade {
             let Some(entry) = self.provider_adapter.entry(&id(name)) else {
                 continue;
             };
-            let Some(binding) = entry.collaboration else {
+            let Some(binding) = entry.collaboration.as_ref() else {
                 continue;
             };
-            let _apply = binding.apply.lock().await;
             if binding.retired.is_cancelled() {
                 continue;
             }
-            let provider = entry.provider;
-            if !enabled
-                && provider.is_ready()
-                && provider.transition(ProviderState::Stopping).is_err()
+            if Self::reconcile_source(&entry, enabled).await.is_ok()
+                && !binding.retired.is_cancelled()
+                && entry.provider.is_ready() == enabled
             {
-                continue;
-            }
-            if provider.state() == ProviderState::Stopping {
-                binding.calls.close();
-                binding.calls.wait().await;
-                if let Some(orch) = binding.roundtable.get().and_then(Weak::upgrade) {
-                    orch.lock().await.stop().await;
-                }
-                if let Some(runtime) = binding.runtime.get() {
-                    if let Err(error) = runtime.stop_source(name).await {
-                        *binding
-                            .stop_error
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                            Some(error.to_string());
-                        continue;
-                    }
-                }
-                if provider.transition(ProviderState::Stopped).is_err()
-                    || provider.transition(ProviderState::Disabled).is_err()
-                {
-                    continue;
-                }
-                *binding
-                    .stop_error
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-            }
-            if enabled {
-                binding.calls.reopen();
-                set_enabled(&provider, true);
-            }
-            if !binding.retired.is_cancelled() && provider.is_ready() == enabled {
                 applied.push(target);
             }
         }
     }
 
+    fn withdraw_binding(&self, entry: &ProviderEntry, binding: &Binding) {
+        if self.provider_adapter.registry.withdraw_collaboration(
+            &self.tree,
+            &entry.descriptor.id,
+            &binding.token,
+        ) && (binding.runtime.get().is_some() || binding.roundtable.get().is_some())
+        {
+            self.collaboration
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(entry.clone());
+        }
+    }
+
     pub(super) fn close_collaboration(&self) {
         for entry in self.provider_adapter.entries() {
-            if let Some(binding) = entry.collaboration {
-                self.provider_adapter.registry.withdraw_collaboration(
-                    &self.tree,
-                    &entry.descriptor.id,
-                    &binding.token,
-                );
+            if let Some(binding) = entry.collaboration.as_ref() {
+                self.withdraw_binding(&entry, binding);
             }
         }
     }
 
-    pub(crate) fn withdraw_operation(&self, method: &str, handler: &HandlerFn) {
+    pub(crate) fn withdraw_operation(self: &Arc<Self>, method: &str, handler: &HandlerFn) {
         for entry in self.provider_adapter.entries() {
-            let Some(binding) = entry.collaboration else {
+            let Some(binding) = entry.collaboration.as_ref() else {
                 continue;
             };
             if binding
@@ -345,11 +436,16 @@ impl ZahirFacade {
                     .iter()
                     .any(|op| op.method != method && op.handler.strong_count() > 0)
             {
-                self.provider_adapter.registry.withdraw_collaboration(
-                    &self.tree,
-                    &entry.descriptor.id,
-                    &binding.token,
-                );
+                self.withdraw_binding(&entry, binding);
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    let facade = self.clone();
+                    handle.spawn(async move {
+                        let _change = facade.collaboration.change.lock().await;
+                        if let Err(error) = facade.drain_withdrawn().await {
+                            tracing::warn!(%error,"collaboration withdrawal pending");
+                        }
+                    });
+                }
             }
         }
     }

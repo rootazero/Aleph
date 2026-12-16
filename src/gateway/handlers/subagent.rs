@@ -192,6 +192,7 @@ mod tests {
         });
         let config = tokio::sync::RwLock::new(crate::Config::default());
         host.mount_collaboration(&mut handlers, &capability, &config.read().await.execution)
+            .await
             .unwrap();
         let old = handlers.bind_operation("subagent.tree").unwrap();
         config.write().await.execution.subagents_enabled = false;
@@ -238,6 +239,7 @@ mod tests {
             &capability,
             &config.read().await.execution,
         )
+        .await
         .unwrap();
         assert!(handlers.handle(&addressed).await.error.is_some());
         capability.shutdown().await;

@@ -80,7 +80,7 @@ impl From<MaterializedTeam> for TeamFromTemplateOutput {
 #[derive(Clone)]
 pub struct TeamFromTemplateTool {
     team_store: Arc<dyn TeamStore>,
-    coord_store: Arc<dyn CoordTaskStore>,
+    coord_store: Option<Arc<dyn CoordTaskStore>>,
     registry: Arc<AgentRegistry>,
     agent_manager: Option<Arc<AgentManager>>,
     session_store: Arc<dyn SessionStore>,
@@ -97,7 +97,7 @@ impl TeamFromTemplateTool {
 
     pub fn new(
         team_store: Arc<dyn TeamStore>,
-        coord_store: Arc<dyn CoordTaskStore>,
+        coord_store: impl Into<Option<Arc<dyn CoordTaskStore>>>,
         registry: Arc<AgentRegistry>,
         agent_manager: Option<Arc<AgentManager>>,
         session_store: Arc<dyn SessionStore>,
@@ -105,7 +105,7 @@ impl TeamFromTemplateTool {
     ) -> Self {
         Self {
             team_store,
-            coord_store,
+            coord_store: coord_store.into(),
             registry,
             agent_manager,
             session_store,
@@ -146,7 +146,7 @@ impl AlephTool for TeamFromTemplateTool {
 
         let deps = MaterializeDeps {
             team_store: Arc::clone(&self.team_store),
-            coord_store: Arc::clone(&self.coord_store),
+            coord_store: self.coord_store.clone(),
             registry: Arc::clone(&self.registry),
             agent_manager: self.agent_manager.clone(),
             session_store: Arc::clone(&self.session_store),

@@ -249,6 +249,20 @@ pub(in crate::teams::dispatcher) fn task_run_metadata(
     m
 }
 
+fn spawn_execution<F: std::future::Future + Send + 'static>(
+    completion: Option<&tokio_util::task::TaskTracker>,
+    execution: F,
+) -> tokio_util::task::AbortOnDropHandle<F::Output>
+where
+    F::Output: Send + 'static,
+{
+    let handle = match completion {
+        Some(tracker) => tracker.spawn(execution),
+        None => tokio::spawn(execution),
+    };
+    tokio_util::task::AbortOnDropHandle::new(handle)
+}
+
 /// Execute `task_text` as the resolved [`MemberDispatchTarget`] (within
 /// `team_id`), scoped to a task-specific session, bounded by `timeout_secs`.
 /// `isolate_workspace` requests a per-task git worktree (best-effort —
@@ -291,6 +305,7 @@ pub(crate) async fn execute_member_task(
     model_override: Option<crate::gateway::model_override::ModelOverride>,
     think_level: Option<String>,
     task_mode: TaskMode,
+    completion: Option<&tokio_util::task::TaskTracker>,
 ) -> MemberRunOutcome {
     // ACP-backed members short-circuit through the adapter pool — they
     // never visit the in-process registry, never take a worktree handle.
@@ -495,7 +510,7 @@ pub(crate) async fn execute_member_task(
     // Dropping the dispatcher future must not detach a run from its checkout owner.
     let usage_run =
         crate::teams::usage_run::TeamUsageRun::new(team_id, &session_key, Some(task_id));
-    let mut handle = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+    let mut handle = spawn_execution(completion, async move {
         let run_id = request.run_id.clone();
         usage_run
             .scope(
@@ -503,7 +518,7 @@ pub(crate) async fn execute_member_task(
                 adapter_for_exec.execute(request, agent_for_exec, emitter),
             )
             .await
-    }));
+    });
     let timeout_duration = std::time::Duration::from_secs(timeout_secs);
     let outcome = match tokio::time::timeout(timeout_duration, &mut handle).await {
         Ok(Ok(Ok(()))) => {
@@ -557,10 +572,14 @@ pub(crate) async fn execute_member_task(
                         task_id = %task_id,
                         "member harness did not finish within cancellation grace; active checkout owners defer cleanup"
                     );
-                    handle.abort();
+                    if !handle.is_finished() {
+                        handle.abort();
+                        let _ = (&mut handle).await;
+                    }
                 }
             } else {
                 handle.abort();
+                let _ = (&mut handle).await;
             }
             // Keep what it produced. The per-task session is durable and the
             // messages are already written, so the same one-line read the
@@ -1286,6 +1305,7 @@ mod acp_tests {
                     declared,
                     inherited: Some(SessionMode::Design),
                 },
+                None,
             )
             .await;
             assert_eq!(outcome.status, MemberRunStatus::Failed);
@@ -1325,5 +1345,40 @@ mod acp_tests {
         assert_eq!(outcome.status, MemberRunStatus::Failed);
         assert!(!marker.exists(), "disabled team harness launched");
         assert!(outcome.error.unwrap().contains("harness_denied"));
+    }
+}
+
+#[cfg(test)]
+mod execution_lifecycle_tests {
+    use super::*;
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn collaboration_round1_member_cleanup_is_part_of_drain() {
+        struct Cleanup(
+            tokio::sync::mpsc::UnboundedSender<()>,
+            std::sync::mpsc::Receiver<()>,
+        );
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+                let _ = self.1.recv();
+            }
+        }
+        let tracker = tokio_util::task::TaskTracker::new();
+        let (entered, mut cleaning) = tokio::sync::mpsc::unbounded_channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let cleanup = Cleanup(entered, wait);
+        let execution = spawn_execution(Some(&tracker), async move {
+            let _cleanup = cleanup;
+            std::future::pending::<()>().await;
+        });
+        drop(execution);
+        cleaning.recv().await.unwrap();
+        tracker.close();
+        let drain = tracker.wait();
+        tokio::pin!(drain);
+        let blocked = futures::poll!(&mut drain).is_pending();
+        release.send(()).unwrap();
+        drain.await;
+        assert!(blocked);
     }
 }

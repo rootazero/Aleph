@@ -155,10 +155,9 @@ impl TeamDispatcher {
         for task in selected {
             let workflow = task.metadata.get("workflow_run_id").is_some();
             if workflow
-                && self
-                    .workflow
-                    .get()
-                    .is_some_and(|source| !source.available())
+                && self.runtime.get().is_some_and(|runtime| {
+                    !runtime.upgrade().is_some_and(|r| r.workflow_available())
+                })
             {
                 continue;
             }
@@ -232,11 +231,19 @@ impl TeamDispatcher {
                 .insert(task.id.clone(), (owner.clone(), claim_id.clone()));
             let task_id = task.id.clone();
             let dispatcher = Arc::clone(self);
-            let child = launch.spawn(async move {
-                let result =
-                    AssertUnwindSafe(dispatcher.run_task(task, owner, dispatch_target, permit))
-                        .catch_unwind()
-                        .await;
+            let attempt = (task_id.clone(), claim_id.clone());
+            let completion = tokio_util::task::TaskTracker::new();
+            let execution = completion.clone();
+            let child = launch.spawn(completion.track_future(async move {
+                let result = AssertUnwindSafe(dispatcher.run_task(
+                    task,
+                    owner,
+                    dispatch_target,
+                    permit,
+                    &execution,
+                ))
+                .catch_unwind()
+                .await;
                 if let Err(panic) = result {
                     tracing::error!(%task_id, ?panic, "dispatcher run_task panicked");
                 }
@@ -246,8 +253,8 @@ impl TeamDispatcher {
                 }
                 drop(running);
                 dispatcher.signal();
-            });
-            self.track(workflow, child);
+            }));
+            self.track(workflow, Some(attempt), completion, child);
         }
     }
 
@@ -312,6 +319,7 @@ impl TeamDispatcher {
         owner: String,
         target: MemberDispatchTarget,
         _permit: OwnedSemaphorePermit,
+        completion: &tokio_util::task::TaskTracker,
     ) {
         let task_id = task.id.clone();
         let team_id = task.team_id.clone().unwrap_or_default();
@@ -395,6 +403,7 @@ impl TeamDispatcher {
             model_override,
             think_level,
             task_mode,
+            Some(completion),
         )
         .await;
 
@@ -475,11 +484,17 @@ impl TeamDispatcher {
                 }
                 if backoff > 0 {
                     let signal = Arc::clone(&self.signal);
-                    let timer = tokio::spawn(async move {
+                    let completion = tokio_util::task::TaskTracker::new();
+                    let timer = completion.spawn(async move {
                         tokio::time::sleep(std::time::Duration::from_secs(backoff)).await;
                         signal.notify_one();
                     });
-                    self.track(task.metadata.get("workflow_run_id").is_some(), timer);
+                    self.track(
+                        task.metadata.get("workflow_run_id").is_some(),
+                        None,
+                        completion,
+                        timer,
+                    );
                 }
             }
         }

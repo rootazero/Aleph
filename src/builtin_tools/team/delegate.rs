@@ -481,6 +481,7 @@ impl AlephTool for TeamDelegateTool {
                 None,
                 None,
                 direct_task_mode(),
+                None,
             );
             tokio::pin!(member_run);
             let cancelled = async {

@@ -69,7 +69,7 @@ pub struct MaterializedTeam {
 #[derive(Clone)]
 pub struct MaterializeDeps {
     pub team_store: Arc<dyn TeamStore>,
-    pub coord_store: Arc<dyn CoordTaskStore>,
+    pub coord_store: Option<Arc<dyn CoordTaskStore>>,
     pub registry: Arc<AgentRegistry>,
     pub agent_manager: Option<Arc<AgentManager>>,
     pub session_store: Arc<dyn SessionStore>,
@@ -92,6 +92,19 @@ pub async fn materialize_template(
             "team_name must not be empty".into(),
         ));
     }
+
+    // Both tools.invoke and teams.create_from_template reach this exact parsed
+    // template. Acquire dependencies before even provisioning the leader.
+    let _admission = if tpl.tasks.is_empty() {
+        None
+    } else {
+        deps.coord_store
+            .as_ref()
+            .ok_or_else(|| TeamTemplateError::Materialize("Tasks unavailable".into()))?
+            .admit_template()
+            .await
+            .map_err(|error| TeamTemplateError::Materialize(error.to_string()))?
+    };
 
     let goal = req
         .goal
@@ -267,6 +280,8 @@ pub async fn materialize_template(
 
         let coord_task = deps
             .coord_store
+            .as_ref()
+            .expect("task template admitted above")
             .create_task(NewCoordTask {
                 team_id: Some(team.id.clone()),
                 subject: substitute(&task.subject, &vars),
@@ -611,6 +626,52 @@ mod tests {
         TeamTemplate, TemplateLeader, TemplateMember, TemplatePriority, TemplateTask,
     };
     use crate::teams::templates::TemplateRegistry;
+
+    #[tokio::test]
+    async fn collaboration_round1_template_checks_its_own_dependencies_before_writing() {
+        use crate::gateway::session_store::sqlite_backend::{
+            SqliteSessionStore, SqliteSessionStoreConfig,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let teams = Arc::new(crate::teams::store::SqliteTeamStore::new(
+            rusqlite::Connection::open_in_memory().unwrap(),
+        ));
+        teams.migrate().await.unwrap();
+        let deps = MaterializeDeps {
+            team_store: teams.clone(),
+            coord_store: None,
+            registry: Arc::new(AgentRegistry::new()),
+            agent_manager: None,
+            session_store: Arc::new(
+                SqliteSessionStore::new(SqliteSessionStoreConfig {
+                    db_path: dir.path().join("sessions.db"),
+                    ..Default::default()
+                })
+                .unwrap(),
+            ),
+        };
+        let request = |template| MaterializeRequest {
+            template,
+            team_name: "team".into(),
+            description: None,
+            goal: None,
+            current_agent_id: "main".into(),
+        };
+        let mut template = dag_template();
+        template.members.clear();
+        template.tasks.truncate(1);
+        let error = materialize_template(&deps, request(template.clone()))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("Tasks unavailable"));
+        assert!(teams.list_teams().await.unwrap().is_empty());
+        template.tasks.clear();
+        let team = materialize_template(&deps, request(template))
+            .await
+            .unwrap();
+        assert!(team.task_ids.is_empty());
+        assert_eq!(teams.list_teams().await.unwrap().len(), 1);
+    }
 
     fn dag_template() -> TeamTemplate {
         TeamTemplate {

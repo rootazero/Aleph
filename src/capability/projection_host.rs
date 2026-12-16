@@ -1037,13 +1037,16 @@ impl ProjectionHost {
     }
 
     /// Publish only phase-two handlers, retaining the Gateway as their owner.
-    pub fn mount_collaboration(
+    pub async fn mount_collaboration(
         &self,
         handlers: &mut crate::gateway::handlers::HandlerRegistry,
         subagents: &crate::gateway::subagents::SubagentsCapability,
         config: &crate::config::types::ExecutionConfig,
     ) -> Result<(), crate::capability::provider_registry::ProviderRegistryError> {
         use super::collaboration::{ingress, set_enabled};
+        let facade = self.facade();
+        let _change = facade.collaboration.change.lock().await;
+        facade.prepare_replacement().await?;
         let _publish = self
             .inner
             .publish
@@ -1052,7 +1055,6 @@ impl ProjectionHost {
         if self.inner.closed.load(Ordering::Acquire) {
             return Err(crate::capability::provider_registry::ProviderRegistryError::CollaborationMountRequired);
         }
-        let facade = self.facade();
         handlers.bind_collaboration_facade(&facade);
         for (registration, enabled) in [
             (
@@ -1078,6 +1080,7 @@ impl ProjectionHost {
             }
             facade.publish_collaboration(handlers, registration)?;
         }
+        facade.restore_collaboration()?;
         Ok(())
     }
 
@@ -2015,6 +2018,9 @@ fn start_shutdown(inner: &Arc<HostInner>) {
                 Some(task) => task.await.is_err(),
                 None => false,
             };
+            let _change = owned.facade.collaboration.change.lock().await;
+            let drain_failed = owned.facade.drain_withdrawn().await.is_err();
+            let source_failed = source_failed || drain_failed;
             let outcome = ProjectionShutdownOutcome {
                 source_joined: !(source_failed || channel_failed),
                 applier_joined: !applier_failed,

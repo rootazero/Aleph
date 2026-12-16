@@ -14,6 +14,7 @@ async fn collaboration_sources_follow_registration() {
     let dir = tempfile::tempdir().unwrap();
     let (mut handlers, mut requests) = operations(subagents.clone(), dir.path()).await;
     host.mount_collaboration(&mut handlers, &subagents, &Default::default())
+        .await
         .unwrap();
     for (_, req) in &requests {
         let response = handlers.handle(req).await;
@@ -121,6 +122,7 @@ async fn collaboration_sources_follow_registration() {
         assert!(handlers.unregister(&req.method));
         assert!(facade.resolve(reference.clone()).is_err());
         host.mount_collaboration(&mut replacement, &subagents, &Default::default())
+            .await
             .unwrap();
         assert!(facade.validate_lease(&lease).is_err());
         assert!(old.invoke(&facade, req.clone()).await.is_err());
@@ -160,6 +162,7 @@ async fn collaboration_sources_follow_registration_settings() {
     let subagents = Arc::new(SubagentsCapability::default());
     let (mut handlers, requests) = operations(subagents.clone(), dir.path()).await;
     host.mount_collaboration(&mut handlers, &subagents, &Default::default())
+        .await
         .unwrap();
     let facade = host.facade();
     let patcher = Arc::new(
@@ -423,6 +426,7 @@ async fn collaboration_sources_follow_registration_review_only_publishes_committ
     let subagents = Arc::new(SubagentsCapability::default());
     let (mut handlers, requests) = operations(subagents.clone(), dir.path()).await;
     host.mount_collaboration(&mut handlers, &subagents, &Default::default())
+        .await
         .unwrap();
     let mut events = facade
         .subscribe_events(
@@ -475,6 +479,7 @@ async fn collaboration_sources_follow_registration_roundtable_end_uses_the_sessi
     let subagents = SubagentsCapability::default();
     let mut handlers = HandlerRegistry::new();
     host.mount_collaboration(&mut handlers, &subagents, &Default::default())
+        .await
         .unwrap();
     assert!(host
         .facade()
@@ -505,6 +510,7 @@ async fn collaboration_sources_follow_registration_roundtable_end_uses_the_sessi
         handlers::group_chat::handle_end(req, orch.clone())
     });
     host.mount_collaboration(&mut handlers, &subagents, &Default::default())
+        .await
         .unwrap();
     let req = JsonRpcRequest::with_id(
         "group_chat.end",
@@ -565,11 +571,13 @@ async fn collaboration_round1_subscription_gap_never_follows_replacement() {
     let dir = tempfile::tempdir().unwrap();
     let (mut handlers, _) = operations(subagents.clone(), dir.path()).await;
     host.mount_collaboration(&mut handlers, &subagents, &Default::default())
+        .await
         .unwrap();
     assert!(handlers.unregister("teams.list"));
     let gap = subscribe_teams(&facade);
     let (mut replacement, _) = operations(subagents.clone(), dir.path()).await;
     host.mount_collaboration(&mut replacement, &subagents, &Default::default())
+        .await
         .unwrap();
     let mut live = subscribe_teams(&facade).unwrap();
     let req = JsonRpcRequest::with_id("teams.list", Some(json!({})), json!(1));
@@ -596,6 +604,7 @@ async fn collaboration_round1_empty_remount_retires_live_registry() {
     let dir = tempfile::tempdir().unwrap();
     let (mut handlers, _) = operations(subagents.clone(), dir.path()).await;
     host.mount_collaboration(&mut handlers, &subagents, &Default::default())
+        .await
         .unwrap();
     let bound = handlers.bind_operation("teams.list").unwrap();
     let mut old = subscribe_teams(&facade).unwrap();
@@ -605,6 +614,7 @@ async fn collaboration_round1_empty_remount_retires_live_registry() {
         &subagents,
         &Default::default(),
     )
+    .await
     .unwrap();
     assert!(
         facade.describe_collaboration(&Scope::default()).is_empty(),
@@ -613,6 +623,7 @@ async fn collaboration_round1_empty_remount_retires_live_registry() {
     assert_eq!(facade.collaboration_enabled("teams"), None);
     assert!(handlers.handle(&req).await.error.is_some());
     host.mount_collaboration(&mut handlers, &subagents, &Default::default())
+        .await
         .unwrap();
     assert!(bound.invoke(&facade, req.clone()).await.is_err());
     assert!(handlers.handle(&req).await.error.is_none());
@@ -642,6 +653,7 @@ async fn collaboration_cold_start_and_stop_cancels_inflight_rpc() {
     });
     let mut config = crate::Config::default().execution;
     host.mount_collaboration(&mut handlers, &subagents, &config)
+        .await
         .unwrap();
     let facade = host.facade();
     let request = JsonRpcRequest {
@@ -678,6 +690,7 @@ async fn collaboration_cold_start_and_stop() {
     let mut config = crate::Config::default().execution;
     config.tasks_enabled = false;
     host.mount_collaboration(&mut handlers, &subagents, &config)
+        .await
         .unwrap();
     let runtime = CoordRuntime::new(
         Some(home.join("data")),
@@ -738,7 +751,43 @@ async fn collaboration_cold_start_and_stop() {
         fresh.get_task(&row.id).await.unwrap().unwrap().status,
         CoordTaskStatus::Pending
     );
-    host.mount_collaboration(&mut handlers, &subagents, &config)
-        .unwrap();
+    let old_call = super::collaboration::CallGuard::acquire(&facade, ["tasks"]).unwrap();
+    let old_connection = runtime.connection_weak().await;
+    let (entered, started) = tokio::sync::oneshot::channel();
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let (late, mut result) = tokio::sync::oneshot::channel();
+    runtime.spawn_team_event(true, async move {
+        entered.send(()).unwrap();
+        let _ = wait.await;
+        let _ = late.send(());
+    });
+    started.await.unwrap();
+    {
+        let remount = host.mount_collaboration(&mut handlers, &subagents, &config);
+        tokio::pin!(remount);
+        assert!(futures::poll!(&mut remount).is_pending());
+        assert!(fresh.get_task(&row.id).await.is_err());
+        assert!(runtime.acquire().await.is_err());
+        drop(old_call);
+        remount.await.unwrap();
+    }
+    assert!(old_connection.upgrade().is_none());
+    assert!(release.send(()).is_err());
+    assert_eq!(
+        result.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+    );
     assert!(fresh.get_task(&row.id).await.is_err());
+    let replacement = runtime
+        .acquire()
+        .await
+        .expect("replacement must accept new work");
+    assert_eq!(
+        replacement.get_task(&row.id).await.unwrap().unwrap().status,
+        CoordTaskStatus::Paused
+    );
+    replacement
+        .control_task(&row.id, crate::tasks::coordination::TaskControl::Resume)
+        .await
+        .unwrap();
 }

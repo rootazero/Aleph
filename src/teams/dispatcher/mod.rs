@@ -141,10 +141,20 @@ impl Default for DispatcherConfig {
     }
 }
 
+/// The launch and its nested adapter execution share one completion boundary.
+#[derive(Clone)]
+struct DispatchChild {
+    workflow: bool,
+    attempt: Option<(CoordTaskId, ClaimId)>,
+    abort: tokio::task::AbortHandle,
+    completion: tokio_util::task::TaskTracker,
+}
+
 /// Autonomous DAG dispatcher for team coordination tasks.
 pub struct TeamDispatcher {
-    children: std::sync::Mutex<Vec<(bool, tokio::task::JoinHandle<()>)>>,
-    pub(crate) workflow: std::sync::OnceLock<crate::tasks::coordination::runtime::Source>,
+    children: std::sync::Mutex<Vec<DispatchChild>>,
+    pub(crate) runtime:
+        std::sync::OnceLock<std::sync::Weak<crate::tasks::coordination::runtime::CoordRuntime>>,
     pub(crate) coord_store: Arc<dyn CoordTaskStore>,
     pub(crate) team_store: Arc<dyn TeamStore>,
     pub(crate) artifact_store: Option<Arc<dyn ArtifactStore>>,
@@ -188,7 +198,7 @@ impl TeamDispatcher {
         let semaphore = Arc::new(Semaphore::new(config.max_concurrent));
         Self {
             children: Default::default(),
-            workflow: Default::default(),
+            runtime: Default::default(),
             coord_store,
             team_store,
             artifact_store,
@@ -221,68 +231,86 @@ impl TeamDispatcher {
         self.signal.notify_one();
     }
 
-    fn track(&self, workflow: bool, handle: tokio::task::JoinHandle<()>) {
+    fn track(
+        &self,
+        workflow: bool,
+        attempt: Option<(CoordTaskId, ClaimId)>,
+        completion: tokio_util::task::TaskTracker,
+        handle: tokio::task::JoinHandle<()>,
+    ) {
         let mut children = self
             .children
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        children.retain(|(_, child)| !child.is_finished());
-        children.push((workflow, handle));
+        children.retain(|child| !child.completion.is_empty());
+        children.push(DispatchChild {
+            workflow,
+            attempt,
+            completion,
+            abort: handle.abort_handle(),
+        });
     }
 
-    pub(crate) async fn drain(
-        &self,
-        workflow_only: bool,
-        store: &dyn CoordTaskStore,
-    ) -> crate::error::Result<()> {
-        let running = self.running.lock().await.clone();
-        let mut stopped = Vec::new();
-        for (task_id, (_, claim)) in running {
-            if workflow_only
-                && !store
-                    .get_task(&task_id)
-                    .await?
-                    .is_some_and(|t| t.metadata.get("workflow_run_id").is_some())
-            {
-                continue;
-            }
-            if let Err(error) = self
-                .context
-                .execution_adapter()
-                .cancel(claim.as_str())
-                .await
-            {
-                if !matches!(
-                    error,
-                    crate::gateway::execution_engine::ExecutionError::RunNotFound(_)
-                ) {
-                    tracing::warn!(%error, "member cancel failed, aborting tracked execution");
-                }
-            }
-            stopped.push(task_id);
-        }
-        let mut children = {
-            let mut tracked = self
+    pub(crate) async fn drain(&self, workflow_only: bool) -> crate::error::Result<()> {
+        // Membership is captured at launch. Storage may be unavailable during
+        // shutdown and must never be needed to find the affected attempts.
+        let mut failure = None;
+        for timers in [false, true] {
+            // An attempt can enqueue a retry before it exits, so snapshot timers last.
+            let children: Vec<_> = self
                 .children
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (cancel, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut *tracked)
-                .into_iter()
-                .partition(|(workflow, _)| !workflow_only || *workflow);
-            *tracked = keep;
-            cancel
-        };
-        for (_, child) in &children {
-            child.abort();
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .filter(|child| {
+                    (!workflow_only || child.workflow) && child.attempt.is_none() == timers
+                })
+                .cloned()
+                .collect();
+            let results = futures::future::join_all(children.into_iter().map(|child| async move {
+                if let Some((_, claim)) = &child.attempt {
+                    if !child.completion.is_empty() {
+                        if let Err(error) = self
+                            .context
+                            .execution_adapter()
+                            .cancel(claim.as_str())
+                            .await
+                        {
+                            // RunNotFound can precede registration. Only actual
+                            // completion makes it safe to forget this attempt.
+                            if !child.completion.is_empty() {
+                                return Err(crate::error::AlephError::other(format!(
+                                    "cancel member {}: {error}",
+                                    claim.as_str()
+                                )));
+                            }
+                        }
+                    }
+                }
+                child.abort.abort();
+                child.completion.close();
+                child.completion.wait().await;
+                if let Some((id, claim)) = child.attempt {
+                    let mut running = self.running.lock().await;
+                    if running
+                        .get(&id)
+                        .is_some_and(|(_, current)| *current == claim)
+                    {
+                        running.remove(&id);
+                    }
+                }
+                Ok(())
+            }))
+            .await;
+            for error in results.into_iter().filter_map(Result::err) {
+                failure.get_or_insert(error);
+            }
         }
-        for (_, child) in children.drain(..) {
-            let _ = child.await;
-        }
-        let mut running = self.running.lock().await;
-        for id in stopped {
-            running.remove(&id);
-        }
-        Ok(())
+        self.children
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|child| !child.completion.is_empty());
+        failure.map_or(Ok(()), Err)
     }
 
     /// The receiver is owned by this loop and disappears when it exits.
@@ -316,5 +344,129 @@ impl TeamDispatcher {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod lifecycle_tests {
+    use super::*;
+    use crate::gateway::{execution_engine::ExecutionError, ExecutionAdapter};
+    use crate::tasks::coordination::{NewCoordTask, Priority, ScheduledClaim};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    pub(crate) struct Adapter(pub AtomicUsize);
+    #[async_trait::async_trait]
+    impl ExecutionAdapter for Adapter {
+        async fn execute(
+            &self,
+            _: crate::gateway::execution_engine::RunRequest,
+            _: Arc<crate::gateway::agent_instance::AgentInstance>,
+            _: Arc<dyn crate::gateway::event_emitter::EventEmitter + Send + Sync>,
+        ) -> Result<(), ExecutionError> {
+            std::future::pending().await
+        }
+        async fn cancel(&self, _: &str) -> Result<(), ExecutionError> {
+            match self.0.fetch_add(1, Ordering::SeqCst) {
+                0 => Err(ExecutionError::Failed("cancel unavailable".into())),
+                1 => Err(ExecutionError::RunNotFound("late registration".into())),
+                _ => Ok(()),
+            }
+        }
+        async fn get_status(&self, _: &str) -> Option<crate::gateway::execution_engine::RunStatus> {
+            None
+        }
+        async fn active_run_count(&self) -> usize {
+            0
+        }
+    }
+    pub(crate) async fn dispatcher(
+        dir: &std::path::Path,
+        store: Arc<dyn CoordTaskStore>,
+    ) -> (Arc<TeamDispatcher>, Arc<Adapter>) {
+        use crate::gateway::session_store::sqlite_backend::{
+            SqliteSessionStore, SqliteSessionStoreConfig,
+        };
+        let adapter = Arc::new(Adapter::default());
+        let context = GatewayContext::new(
+            Arc::new(
+                SqliteSessionStore::new(SqliteSessionStoreConfig {
+                    db_path: dir.join("sessions.db"),
+                    ..Default::default()
+                })
+                .unwrap(),
+            ),
+            Arc::new(crate::gateway::AgentRegistry::new()),
+            adapter.clone(),
+            Arc::new(crate::gateway::inter_agent_policy::AgentToAgentPolicy::permissive()),
+        );
+        let teams =
+            crate::teams::SqliteTeamStore::new(rusqlite::Connection::open_in_memory().unwrap());
+        teams.migrate().await.unwrap();
+        let dispatcher = Arc::new(TeamDispatcher::new(
+            store,
+            Arc::new(teams),
+            None,
+            None,
+            context,
+            Arc::new(crate::projects::ProjectStore::new(
+                rusqlite::Connection::open_in_memory().unwrap(),
+            )),
+            Default::default(),
+            Default::default(),
+        ));
+        (dispatcher, adapter)
+    }
+    pub(crate) async fn running(dispatcher: &Arc<TeamDispatcher>) -> String {
+        let store = &dispatcher.coord_store;
+        let task = store
+            .create_task(NewCoordTask {
+                team_id: None,
+                subject: "active".into(),
+                description: String::new(),
+                owner: Some("worker".into()),
+                priority: Priority::Normal,
+                blocked_by: vec![],
+                metadata: serde_json::json!({"workflow_run_id":"test"}),
+            })
+            .await
+            .unwrap();
+        let claim = store
+            .claim_scheduled_task(&task, ScheduledClaim::Run)
+            .await
+            .unwrap()
+            .unwrap();
+        dispatcher
+            .running
+            .lock()
+            .await
+            .insert(task.id.clone(), ("worker".into(), claim.claim_id().clone()));
+        let completion = tokio_util::task::TaskTracker::new();
+        let child = completion.spawn(std::future::pending());
+        dispatcher.track(
+            true,
+            Some((task.id.clone(), claim.claim_id().clone())),
+            completion,
+            child,
+        );
+        task.id
+    }
+    #[tokio::test]
+    async fn collaboration_round1_cancel_retry_keeps_running_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            crate::tasks::coordination::store::SqliteCoordTaskStore::new(
+                rusqlite::Connection::open_in_memory().unwrap(),
+            ),
+        );
+        store.migrate().await.unwrap();
+        let (d, _) = dispatcher(dir.path(), store.clone()).await;
+        let id = running(&d).await;
+        for _ in 0..2 {
+            assert!(d.drain(true).await.is_err());
+            assert!(d.running.lock().await.contains_key(&id));
+        }
+        d.drain(true).await.unwrap();
+        assert!(d.running.lock().await.is_empty());
     }
 }

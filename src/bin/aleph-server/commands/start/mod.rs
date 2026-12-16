@@ -3426,12 +3426,10 @@ async fn start_server_body(
         (shared_orch, gc_executor)
     };
 
+    let collaboration_config = app_config.read().await.execution.clone();
     projection_host
-        .mount_collaboration(
-            server.handlers_mut(),
-            &subagents,
-            &app_config.read().await.execution,
-        )
+        .mount_collaboration(server.handlers_mut(), &subagents, &collaboration_config)
+        .await
         .map_err(std::io::Error::other)?;
 
     projection_host.facade().attach_roundtable(&shared_orch);

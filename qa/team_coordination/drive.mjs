@@ -65,6 +65,19 @@ try {
         && ['stream.run_complete', 'stream.run_error'].includes(frame.topic)));
       assert.equal(done.topic, 'stream.run_complete', JSON.stringify(done));
       console.log(JSON.stringify({ delegated: true }));
+    } else if (priorTeam === 'templates') {
+      const create = (rpcMode, template, team_name) => rpcMode
+        ? request('teams.create_from_template', { template, team_name, idempotency_key: team_name })
+        : request('tools.invoke', { tool_name: 'team_from_template', agent_id: 'main', arguments: { template, team_name } });
+      for (const rpcMode of [false, true]) {
+        const ok = await create(rpcMode, 'plain', `plain-${rpcMode}`);
+        assert.ok(ok.result, JSON.stringify(ok));
+        const rejected = await create(rpcMode, 'with-task', `disabled-${rpcMode}`);
+        assert.ok(rejected.error, JSON.stringify(rejected));
+      }
+      const rows = (await rpc('teams.list')).teams;
+      assert.deepEqual(rows.map(row => row.name).sort(), ['plain-false', 'plain-true']);
+      console.log(JSON.stringify({ checked: true }));
     } else if (priorTeam === 'chat') {
       await change('group_chat', false);
       assert.ok((await request('group_chat.list')).error);

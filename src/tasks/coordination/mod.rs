@@ -843,6 +843,14 @@ pub(crate) fn verdict_admissible(status: CoordTaskStatus) -> bool {
 /// Async persistence interface for coordination tasks.
 #[async_trait]
 pub trait CoordTaskStore: Send + Sync {
+    /// Native stores have no provider lifecycle. A deferred store must hold its
+    /// dependencies through materialization, including the initial team write.
+    async fn admit_template(
+        &self,
+    ) -> crate::error::Result<Option<tokio::sync::OwnedRwLockReadGuard<()>>> {
+        Ok(None)
+    }
+
     // --- Task CRUD ---
 
     async fn create_task(&self, task: NewCoordTask) -> crate::error::Result<CoordTask>;

@@ -11,6 +11,7 @@ use crate::teams::{
 use crate::teams::{dispatcher::TeamDispatcher, sessions::SessionCoordinator};
 use rusqlite::Connection;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use tokio::sync::{Mutex, OwnedMutexGuard, RwLock};
 use tokio_util::sync::CancellationToken;
@@ -63,21 +64,23 @@ impl Drop for Worker {
 }
 
 struct Slot<T> {
-    source: OnceLock<Source>,
+    source: std::sync::RwLock<Option<Source>>,
     value: RwLock<Option<T>>,
 }
 impl<T> Default for Slot<T> {
     fn default() -> Self {
         Self {
-            source: OnceLock::new(),
+            source: Default::default(),
             value: RwLock::new(None),
         }
     }
 }
 impl<T> Slot<T> {
-    fn source(&self) -> Result<&Source> {
+    fn source(&self) -> Result<Source> {
         self.source
-            .get()
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
             .ok_or_else(|| failure("collaboration source not mounted"))
     }
 }
@@ -176,7 +179,7 @@ impl TeamsRuntime {
         let mut slot = self.db.value.write().await;
         source.validate(generation)?;
         if slot.is_none() {
-            let conn = open(source, self.directory.clone(), "teams.db").await?;
+            let conn = open(&source, self.directory.clone(), "teams.db").await?;
             SqliteTeamStore::migrate_connection(&conn)?;
             SqliteArtifactStore::migrate_connection(&conn)?;
             SqliteEventLogStore::migrate_connection(&conn)?;
@@ -205,7 +208,11 @@ impl TeamsRuntime {
 
 pub struct CoordRuntime {
     task: Slot<SqliteCoordTaskStore>,
-    workflow: OnceLock<Source>,
+    workflow: Slot<()>,
+    // Stop takes the write side only for the transition to Stopping. Never
+    // hold a provider, registry or configuration lock across database work.
+    pub(crate) admission: Arc<RwLock<()>>,
+    resume_dispatch: AtomicBool,
     teams: Arc<TeamsRuntime>,
     bus: Arc<GatewayEventBus>,
     owner: Weak<Self>,
@@ -218,6 +225,8 @@ impl CoordRuntime {
         Arc::new_cyclic(|owner| Self {
             task: Slot::default(),
             workflow: Default::default(),
+            admission: Default::default(),
+            resume_dispatch: Default::default(),
             teams: Arc::new(TeamsRuntime {
                 directory,
                 ..Default::default()
@@ -241,11 +250,11 @@ impl CoordRuntime {
         needs_tasks: bool,
         work: impl std::future::Future<Output = ()> + Send + 'static,
     ) {
-        let Some(teams) = self.teams.db.source.get() else {
+        let Ok(teams) = self.teams.db.source() else {
             return;
         };
         let tasks = if needs_tasks {
-            let Some(tasks) = self.task.source.get() else {
+            let Ok(tasks) = self.task.source() else {
                 return;
             };
             Some(tasks)
@@ -272,6 +281,7 @@ impl CoordRuntime {
     }
 
     pub fn install_dispatcher(&self, dispatcher: &Arc<TeamDispatcher>) {
+        let _ = dispatcher.runtime.set(self.owner.clone());
         let _ = self.dispatcher.set(Arc::downgrade(dispatcher));
     }
     pub fn install_sweeper(&self, coordinator: &Arc<SessionCoordinator>) {
@@ -307,26 +317,26 @@ impl CoordRuntime {
         *worker = Some(Worker { cancel, join });
     }
     pub(crate) fn mount(&self, name: &str, source: Source) -> Result<()> {
-        if name == "workflow" {
-            self.workflow
-                .set(source.clone())
-                .map_err(|_| failure("workflow already mounted"))?;
-            if let Some(dispatcher) = self.dispatcher.get().and_then(Weak::upgrade) {
-                dispatcher
-                    .workflow
-                    .set(source)
-                    .map_err(|_| failure("workflow source already mounted"))?;
-            }
-            return Ok(());
-        }
         let target = match name {
             "tasks" => &self.task.source,
             "teams" => &self.teams.db.source,
+            "workflow" => &self.workflow.source,
             _ => return Ok(()),
         };
-        target
-            .set(source)
-            .map_err(|_| failure("collaboration store already mounted"))
+        let mut current = target
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if current
+            .as_ref()
+            .is_some_and(|previous| !previous.retired.is_cancelled())
+        {
+            return Err(failure("collaboration store already mounted"));
+        }
+        *current = Some(source);
+        Ok(())
+    }
+    pub(crate) fn workflow_available(&self) -> bool {
+        self.workflow.source().is_ok_and(|s| s.available())
     }
     pub(crate) fn teams(&self) -> Arc<TeamsRuntime> {
         self.teams.clone()
@@ -337,9 +347,23 @@ impl CoordRuntime {
             generation: None,
         })
     }
+    #[cfg(test)]
+    pub(crate) async fn connection_weak(&self) -> Weak<Mutex<Connection>> {
+        Arc::downgrade(
+            &self
+                .task
+                .value
+                .read()
+                .await
+                .as_ref()
+                .unwrap()
+                .connection_handle(),
+        )
+    }
     pub async fn acquire(&self) -> Result<Arc<dyn CoordTaskStore>> {
-        let generation = self.task.source()?.provider.generation();
-        drop(self.store(Some(generation)).await?);
+        let source = self.task.source()?;
+        let generation = (source.clone(), source.provider.generation());
+        drop(self.store(Some(&generation)).await?);
         Ok(Arc::new(TaskEntry {
             runtime: self
                 .owner
@@ -350,10 +374,16 @@ impl CoordRuntime {
     }
     async fn store(
         &self,
-        generation: Option<u64>,
+        generation: Option<&(Source, u64)>,
     ) -> Result<tokio::sync::RwLockReadGuard<'_, Option<SqliteCoordTaskStore>>> {
         let source = self.task.source()?;
-        let generation = generation.unwrap_or_else(|| source.provider.generation());
+        let generation = match generation {
+            Some((original, generation)) if original.provider.same_instance(&source.provider) => {
+                *generation
+            }
+            Some(_) => return Err(failure("collaboration source replaced")),
+            None => source.provider.generation(),
+        };
         source.validate(generation)?;
         let slot = self.task.value.read().await;
         if slot.is_some() {
@@ -364,7 +394,7 @@ impl CoordRuntime {
         let mut slot = self.task.value.write().await;
         source.validate(generation)?;
         if slot.is_none() {
-            let conn = open(source, self.teams.directory.clone(), "coord.db").await?;
+            let conn = open(&source, self.teams.directory.clone(), "coord.db").await?;
             let store = SqliteCoordTaskStore::new(conn).with_event_bus(self.bus.clone());
             store.migrate().await?;
             source.validate(generation)?;
@@ -379,22 +409,23 @@ impl CoordRuntime {
         if selected.team_id.is_some() && !self.teams.db.source()?.available() {
             return Err(failure("Teams is stopping"));
         }
-        if selected.metadata.get("workflow_run_id").is_some()
-            && !self.workflow.get().is_some_and(Source::available)
-        {
+        if selected.metadata.get("workflow_run_id").is_some() && !self.workflow_available() {
             return Err(failure("Workflow is stopping"));
         }
         Ok(())
     }
     pub async fn stop(&self) -> Result<()> {
         use crate::capability::provider::ProviderState;
-        let provider = &self.task.source()?.provider;
+        let admission = self.admission.write().await;
+        let source = self.task.source()?;
+        let provider = &source.provider;
         if provider.is_ready() {
             provider
                 .transition(ProviderState::Stopping)
                 .map_err(failure)?;
         }
-        let calls = &self.task.source()?.calls;
+        drop(admission);
+        let calls = &source.calls;
         calls.close();
         calls.wait().await;
         self.stop_source("tasks").await?;
@@ -418,8 +449,10 @@ impl CoordRuntime {
     }
     pub(crate) async fn stop_source(&self, name: &str) -> Result<()> {
         let mut worker = self.worker.lock().await;
-        let active = worker.is_some();
-        Worker::stop(&mut worker).await?;
+        if name == "workflow" && worker.is_some() {
+            self.resume_dispatch.store(true, Ordering::Release);
+        }
+        let loop_result = Worker::stop(&mut worker).await;
         if matches!(name, "tasks" | "teams") {
             if let Some(sink) = self.notifier.get().and_then(Weak::upgrade) {
                 sink.discard_pending().await;
@@ -428,7 +461,7 @@ impl CoordRuntime {
         if name == "teams" {
             Worker::stop(&mut *self.teams.sweeper.lock().await).await?;
         }
-        {
+        let pause = async {
             let slot = self.task.value.read().await;
             if let Some(store) = slot.as_ref() {
                 for task in store.list_tasks(Default::default()).await? {
@@ -455,18 +488,28 @@ impl CoordRuntime {
                     };
                     store.update_task_if_current(&task, update).await?;
                 }
-                if let Some(dispatcher) = self.dispatcher.get().and_then(Weak::upgrade) {
-                    dispatcher.drain(name == "workflow", store).await?;
-                }
             }
-        }
+            Ok::<_, AlephError>(())
+        };
+        // Even failed persistence must not leave a member running. A retry
+        // still owns the dispatcher intent and any unconfirmed attempts.
+        let drain = async {
+            if let Some(dispatcher) = self.dispatcher.get().and_then(Weak::upgrade) {
+                dispatcher.drain(name == "workflow").await?;
+            }
+            Ok::<_, AlephError>(())
+        };
+        let (pause_result, drain_result) = tokio::join!(pause, drain);
+        loop_result?;
+        drain_result?;
+        pause_result?;
         match name {
             "tasks" => self.release().await?,
             "teams" => self.teams.stop().await,
             _ => (),
         }
         drop(worker);
-        if active && name == "workflow" {
+        if name == "workflow" && self.resume_dispatch.swap(false, Ordering::AcqRel) {
             self.wake();
         }
         Ok(())
@@ -475,21 +518,31 @@ impl CoordRuntime {
 
 struct TaskEntry {
     runtime: Arc<CoordRuntime>,
-    generation: Option<u64>,
+    generation: Option<(Source, u64)>,
 }
 
 macro_rules! task_operations {
     ($($(#[$attr:meta])* $method:ident($($param:ident : $ty:ty),*) -> $result:ty $(=> $wake:ident)?;)*) => {
         #[async_trait::async_trait]
         impl CoordTaskStore for TaskEntry {
+            async fn admit_template(&self) -> Result<Option<tokio::sync::OwnedRwLockReadGuard<()>>> {
+                let lease = self.runtime.admission.clone().read_owned().await;
+                if !self.runtime.teams.db.source()?.available() { return Err(failure("Teams unavailable")); }
+                drop(self.runtime.store(self.generation.as_ref()).await?);
+                Ok(Some(lease))
+            }
             async fn claim_scheduled_task(
                 &self,
                 selected: &CoordTask,
                 claim: ScheduledClaim,
             ) -> Result<Option<ClaimedTask>> {
-                let store = self.runtime.store(self.generation).await?;
-                let admit = || self.runtime.admit_claim(selected);
-                admit()?;
+                let store = self.runtime.store(self.generation.as_ref()).await?;
+                self.runtime.admit_claim(selected)?;
+                let admit = || {
+                    let permit = self.runtime.admission.try_read().map_err(|_| failure("collaboration stopping"))?;
+                    self.runtime.admit_claim(selected)?;
+                    Ok(permit)
+                };
                 store::claim_with_admission(
                     store.as_ref().expect("initialized"), selected, claim,
                     None,
@@ -497,7 +550,7 @@ macro_rules! task_operations {
                 ).await
             }
             $( $(#[$attr])* async fn $method(&self, $($param: $ty),*) -> Result<$result> {
-                let store = self.runtime.store(self.generation).await?;
+                let store = self.runtime.store(self.generation.as_ref()).await?;
                 let result = store.as_ref().expect("initialized").$method($($param),*).await;
                 $(if result.is_ok() {self.runtime.$wake();})?
                 result
@@ -548,6 +601,9 @@ task_operations! {
     list_team_journals(team_id: &str) -> Vec<TaskExitJournal>;
     delete_team_tasks(team_id: &str) -> usize;
 }
+
+#[cfg(test)]
+tokio::task_local! {pub(super) static BEFORE_COMMIT: Box<dyn Fn() + Send>;}
 
 #[cfg(test)]
 mod tests {
@@ -649,4 +705,114 @@ mod tests {
             .unwrap()
             .is_none());
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn collaboration_round1_claim_commit_orders_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = CoordRuntime::new(
+            Some(dir.path().to_owned()),
+            Arc::new(GatewayEventBus::new()),
+        );
+        let provider = crate::capability::collaboration::ingress("tasks");
+        runtime
+            .mount(
+                "tasks",
+                Source {
+                    provider: provider.clone(),
+                    calls: Default::default(),
+                    retired: Default::default(),
+                },
+            )
+            .unwrap();
+        let store = runtime.acquire().await.unwrap();
+        let task = store
+            .create_task(NewCoordTask {
+                team_id: None,
+                subject: "commit".into(),
+                description: String::new(),
+                owner: Some("agent".into()),
+                priority: Priority::Normal,
+                blocked_by: vec![],
+                metadata: serde_json::json!({}),
+            })
+            .await
+            .unwrap();
+        let (entered, mut at_commit) = tokio::sync::mpsc::unbounded_channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let claim = tokio::spawn(BEFORE_COMMIT.scope(
+            Box::new(move || {
+                entered.send(()).unwrap();
+                let _ = wait.recv();
+            }),
+            async move { store.claim_scheduled_task(&task, ScheduledClaim::Run).await },
+        ));
+        at_commit.recv().await.unwrap();
+        let stop = runtime.stop();
+        tokio::pin!(stop);
+        assert!(futures::poll!(&mut stop).is_pending());
+        let still_ready = provider.is_ready();
+        release.send(()).unwrap();
+        assert!(claim.await.unwrap().unwrap().is_some());
+        stop.await.unwrap();
+        assert!(
+            still_ready,
+            "stopping became visible before an admitted commit"
+        );
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn collaboration_round1_pause_failure_still_cancels_and_restores_dispatch() {
+    use crate::teams::dispatcher::lifecycle_tests::{dispatcher, running};
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = CoordRuntime::new(
+        Some(dir.path().to_owned()),
+        Arc::new(GatewayEventBus::new()),
+    );
+    for name in ["tasks", "teams", "workflow"] {
+        runtime
+            .mount(
+                name,
+                Source {
+                    provider: crate::capability::collaboration::ingress(name),
+                    calls: Default::default(),
+                    retired: Default::default(),
+                },
+            )
+            .unwrap();
+    }
+    let store = runtime.acquire().await.unwrap();
+    let (d, adapter) = dispatcher(dir.path(), store).await;
+    running(&d).await;
+    runtime.install_dispatcher(&d);
+    let cancel = CancellationToken::new();
+    *runtime.worker.lock().await = Some(Worker {
+        join: tokio::spawn(cancel.clone().cancelled_owned()),
+        cancel,
+    });
+    let db = runtime
+        .task
+        .value
+        .read()
+        .await
+        .as_ref()
+        .unwrap()
+        .connection_handle();
+    db.lock()
+        .await
+        .execute_batch("ALTER TABLE coord_tasks RENAME TO unavailable")
+        .unwrap();
+    assert!(runtime.stop_source("workflow").await.is_err());
+    assert_eq!(adapter.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    db.lock()
+        .await
+        .execute_batch("ALTER TABLE unavailable RENAME TO coord_tasks")
+        .unwrap();
+    assert!(runtime.stop_source("workflow").await.is_err());
+    runtime.stop_source("workflow").await.unwrap();
+    assert!(runtime.worker.lock().await.is_some());
+    Worker::stop(&mut *runtime.worker.lock().await)
+        .await
+        .unwrap();
 }

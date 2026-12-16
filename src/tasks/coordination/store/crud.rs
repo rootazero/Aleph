@@ -731,12 +731,12 @@ pub(super) async fn claim_scheduled_task_at(
     claim_with_admission(store, selected, claim, Some(now), || Ok(())).await
 }
 
-pub(in crate::tasks::coordination) async fn claim_with_admission(
+pub(in crate::tasks::coordination) async fn claim_with_admission<G: Send>(
     store: &SqliteCoordTaskStore,
     selected: &CoordTask,
     claim: ScheduledClaim,
     now: Option<u64>,
-    admit: impl FnOnce() -> Result<()> + Send,
+    admit: impl FnOnce() -> Result<G> + Send,
 ) -> Result<Option<ClaimedTask>> {
     let now = now.unwrap_or_else(now_epoch);
     let Some(owner) = selected.owner.as_deref() else {
@@ -802,7 +802,11 @@ pub(in crate::tasks::coordination) async fn claim_with_admission(
             .ok_or_else(|| not_found_err(&format!("task {}", selected.id)))?;
         // Admission may have closed while this claim waited for SQLite.
         // Roll the task and attempt back together if its source has stopped.
-        admit()?;
+        // Retain the lifecycle read permit through commit. The database lock
+        // was acquired first, so a queued SQLite waiter has no admission yet.
+        let _permit = admit()?;
+        #[cfg(test)]
+        let _ = super::super::runtime::BEFORE_COMMIT.try_with(|hook| hook());
         tx.commit().map_err(db_err)?;
         (previous, task)
     };

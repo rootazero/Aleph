@@ -214,22 +214,17 @@ impl BuiltinToolRegistry {
             let member_remove =
                 TeamMemberRemoveTool::new(Arc::clone(store), current_agent_id.clone());
 
-            // team_from_template reuses the same agent_registry + session_store
-            // wiring that team_create depends on, so we construct it here once
-            // the TeamStore + CoordTaskStore guard is satisfied.
-            let from_template = sm_for_teams
-                .as_ref()
-                .zip(config.coord_task_store.as_ref())
-                .map(|(sm, coord_store)| {
-                    TeamFromTemplateTool::new(
-                        Arc::clone(store),
-                        Arc::clone(coord_store),
-                        Arc::clone(&agent_registry),
-                        config.agent_manager.clone(),
-                        Arc::clone(sm),
-                        current_agent_id.clone(),
-                    )
-                });
+            // Only a parsed template with a task DAG requires Tasks.
+            let from_template = sm_for_teams.as_ref().map(|sm| {
+                TeamFromTemplateTool::new(
+                    Arc::clone(store),
+                    config.coord_task_store.clone(),
+                    Arc::clone(&agent_registry),
+                    config.agent_manager.clone(),
+                    Arc::clone(sm),
+                    current_agent_id.clone(),
+                )
+            });
 
             // Register parameter schemas for team tools
             {

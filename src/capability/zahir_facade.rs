@@ -272,6 +272,7 @@ impl ConstraintFactsSource for SpecialPolicyFacts {
 
 /// The one live [`Zahir`] implementation.
 pub struct ZahirFacade {
+    pub(super) collaboration: super::collaboration::Lifecycle,
     adapter: ToolBackendAdapter,
     pub(super) provider_adapter: ProviderBackendAdapter,
     browser: Option<crate::capability::browser_source::BrowserCapabilitySource>,
@@ -303,6 +304,7 @@ impl ZahirFacade {
     ) -> Arc<Self> {
         let facade = Arc::new(Self {
             adapter: ToolBackendAdapter { registry },
+            collaboration: Default::default(),
             provider_adapter: ProviderBackendAdapter::new(providers),
             browser: None,
             voice: None,
@@ -351,6 +353,7 @@ impl ZahirFacade {
     ) -> Arc<Self> {
         let facade = Arc::new(Self {
             adapter: ToolBackendAdapter { registry },
+            collaboration: Default::default(),
             provider_adapter: ProviderBackendAdapter::new(ProviderRegistry::new()),
             browser: None,
             voice: None,
@@ -424,6 +427,7 @@ impl ZahirFacade {
         }
         let facade = Arc::new(Self {
             adapter: ToolBackendAdapter { registry },
+            collaboration: Default::default(),
             provider_adapter: ProviderBackendAdapter::new(providers),
             browser: browser.cloned(),
             mcp_source: OnceLock::new(),
@@ -461,6 +465,7 @@ impl ZahirFacade {
             .expect("memory provider must be registered once");
         let facade = Arc::new(Self {
             adapter: ToolBackendAdapter { registry },
+            collaboration: Default::default(),
             provider_adapter: ProviderBackendAdapter::new(providers),
             browser: None,
             voice: None,

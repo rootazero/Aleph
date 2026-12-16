@@ -88,6 +88,12 @@ def verify(binary, root, model):
         step('standby')
         check_workers(home, 0)
         assert not opened(pid)
+        templates = home / 'teams/templates'
+        templates.mkdir(parents=True, exist_ok=True)
+        leader = '[leader]\nid = "self"\n'
+        (templates / 'plain.toml').write_text(leader)
+        (templates / 'with-task.toml').write_text(leader + '[[tasks]]\nkey = "t"\nowner = "self"\nsubject = "work"\n')
+        assert step('templates')['checked']
         team = step('chat')['team_id']
         assert not (home / 'data/coord.db').exists()
         assert step('enable')['enabled']

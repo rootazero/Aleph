@@ -621,6 +621,7 @@ mod collaboration_tests {
         let mut config = crate::config::types::ExecutionConfig::default();
         config.tasks_enabled = false;
         host.mount_collaboration(&mut handlers, &subagents, &config)
+            .await
             .unwrap();
         let request =
             |method: &str, params| JsonRpcRequest::with_id(method, Some(params), json!(1));
