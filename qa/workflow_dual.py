@@ -24,7 +24,7 @@ from auto_mode_gateway import (
     write_config,
 )
 from chat_session_activity import finished
-from gateway_network_access import SET, Rpc, assert_state, boot, edit, native_endpoint
+from gateway_network_access import SET, Rpc, assert_rpc_error, assert_state, boot, edit, native_endpoint
 from gateway_network_live import wait_state
 
 TEMPLATE = 'qa-probe'
@@ -916,12 +916,12 @@ def exercise_collect(binary, output, evidence):
             async def call(method, params):
                 return await asyncio.to_thread(rpc, method, params)
 
-            for name in ('qa-cycle', 'qa-collect'):
-                sent = rpc('chat.send', {'message': f'/workflow run {name} graph', 'mode': 'work', 'stream': True})
-                asyncio.run(finished(call, sent))
-                if name == 'qa-cycle':
-                    row['cycle_tasks'] = len(snapshot(home)['tasks'])
-                    assert row['cycle_tasks'] == 0, row
+            row['rejection'] = assert_rpc_error(rpc, 'chat.send', {
+                'message': '/workflow run qa-cycle graph', 'mode': 'work', 'stream': True,
+            }, 'Workflow template is unavailable or invalid')
+            check_no_team(snapshot(home))
+            sent = rpc('chat.send', {'message': '/workflow run qa-collect graph', 'mode': 'work', 'stream': True})
+            asyncio.run(finished(call, sent))
             deadline = time.monotonic() + 30
             while True:
                 tasks = snapshot(home)['tasks']
