@@ -813,7 +813,9 @@ const BUDGETED: [&str; 15] = [
 /// the terminal grace turn, bring the same 15 files to 5699 lines (−44).
 /// 2026-12-16 — Share grace request fitting and settle screened input at
 /// the verified boundary. The same 15 files now measure 5684 lines (−15).
-const CEILING: usize = 5684;
+/// 2026-12-16 — Share automatic fold recovery with overflow retries.
+/// The same 15 files now measure 5676 lines (−8).
+const CEILING: usize = 5676;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

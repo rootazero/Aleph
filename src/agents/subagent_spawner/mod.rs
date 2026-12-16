@@ -1466,6 +1466,8 @@ fn child_context_triple(
             crate::extension::try_extension_manager()
                 .map(|manager| manager.plugin_registry_handle())
         }),
+        base.session
+            .raw_store(crate::session::service::RawStoreAccess(())),
     )
 }
 
@@ -1507,6 +1509,7 @@ type ContextTriple = (
 ///   `SessionCompactor` accumulates over a conversation's life. A child session
 ///   is born empty and dies within the spawn, so there is nothing to reuse; the
 ///   wiring would be a lookup that always misses.
+#[allow(clippy::too_many_arguments)]
 fn build_context_triple(
     cfg: Option<&crate::context::budget::ContextBudgetConfig>,
     llm: &Arc<dyn AiProvider>,
@@ -1521,6 +1524,7 @@ fn build_context_triple(
     // where nobody would notice, because the parent is already waiting.
     cancel: CancellationToken,
     registry: Option<Arc<tokio::sync::RwLock<crate::extension::registry::PluginRegistry>>>,
+    store: Option<Arc<dyn crate::session::SessionEventStore>>,
 ) -> ContextTriple {
     use crate::context::compact::compactor::{CompactorConfig, ContextCompactor};
     let Some(cfg) = cfg else {
@@ -1561,6 +1565,10 @@ fn build_context_triple(
     let mut builder = crate::context::fabric::ContextFabric::builder(registry)
         .native_pipeline(pipeline)
         .compactor(compactor.clone());
+    // Children inherit the session service, which may be isolated from the global store.
+    if let Some(store) = store {
+        builder = builder.policy_store(store);
+    }
     if let Some(manager) = crate::extension::try_extension_manager() {
         builder = builder.handler_resolver(manager.context_handler_resolver());
     }

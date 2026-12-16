@@ -3,7 +3,7 @@
 
 use super::{compactor::ContextCompactor, request::RequestHistory};
 use crate::context::budget::ContextBudget;
-use crate::context::fabric::ContextFabric;
+use crate::context::fabric::{ContextFabric, ContextFabricError};
 use crate::error::AlephError;
 use crate::guardrails::GuardrailRegistry;
 use crate::providers::adapter::{ProviderResponse, StopReason};
@@ -33,6 +33,7 @@ pub struct RescueCx<'a> {
     pub suffix: Vec<UnifiedMessage>,
     /// Never restore a known overflowing input on an empty or resume retry.
     pub overflow_ceiling: usize,
+    pub originals_only: bool,
     pub started: std::time::Instant,
     pub fabric: Option<&'a ContextFabric>,
     pub budget: Option<&'a Arc<Mutex<ContextBudget>>>,
@@ -121,8 +122,13 @@ impl RescueCx<'_> {
         let mut compacted = false;
         loop {
             anyhow::ensure!(!cancel.is_cancelled(), "context retry cancelled");
-            let mut history = match RequestHistory::load(self.service, self.fabric, self.session_id)
-                .await
+            let mut history = match RequestHistory::load_for_request(
+                self.service,
+                self.fabric,
+                self.session_id,
+                self.originals_only,
+            )
+            .await
             {
                 Err(e) if matches!(e.downcast_ref(), Some(SessionError::FoldChanged)) => continue,
                 result => result?,
@@ -163,16 +169,18 @@ impl RescueCx<'_> {
                 .await?;
             anyhow::ensure!(!cancel.is_cancelled(), "context retry cancelled");
             if overflow && !compacted && history.can_fold() {
-                match history
-                    .compact(self.service, self.session_id, self.compactor, cancel)
-                    .await
+                if history
+                    .fold_or_reload(
+                        self.service,
+                        self.session_id,
+                        self.compactor,
+                        cancel,
+                        &mut self.originals_only,
+                    )
+                    .await?
                 {
-                    Ok(true) => {
-                        compacted = true;
-                        continue;
-                    }
-                    Err(_) => tracing::warn!("reactive fold unavailable; using authorized window"),
-                    Ok(false) => (),
+                    compacted = !self.originals_only;
+                    continue;
                 }
             }
             let (mut messages, transient) = history.render();
@@ -261,7 +269,9 @@ async fn retry<H: RescueHost>(
         biased;
         _ = cancel.cancelled() => return Err(host.cancelled()),
         result = cx.project_retry(messages, overflow, cancel) => {
-            if cancel.is_cancelled() { return Err(host.cancelled()); }
+            if cancel.is_cancelled() || matches!(result.as_ref().err().and_then(|e| e.downcast_ref()), Some(ContextFabricError::Cancelled)) {
+                return Err(host.cancelled());
+            }
             result.map_err(|error| AlephError::other(format!("context retry failed: {error}")))?
         },
     };

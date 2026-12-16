@@ -538,7 +538,11 @@ pub(crate) async fn compact_ranges_for_dispatch(
         {
             Ok(result) => result,
             Err(ContextFabricError::PolicyChanged) => return Ok(skip(CHANGED)),
-            Err(ContextFabricError::NoSummary) => return Ok(skip("no usable summary")),
+            // Automatic callers must distinguish producer failure from an
+            // ineligible span or a valid summary with no token savings.
+            Err(ContextFabricError::NoSummary) if trigger != FoldTrigger::PressureEscalation => {
+                return Ok(skip("no usable summary"));
+            }
             Err(e) => return Err(e.into()),
         };
         let body = cap_summary_lines(body, MAX_SUMMARY_LINES);
