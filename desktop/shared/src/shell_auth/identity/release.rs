@@ -136,10 +136,19 @@ impl VerifiedRelease {
 
     #[cfg(unix)]
     pub fn from_unix_installation(role: PeerRole) -> Result<Self, IdentityError> {
+        Self::from_installation(role, Path::new(super::platform::INSTALL_ROOT))
+    }
+
+    #[cfg(windows)]
+    pub fn from_windows_installation(role: PeerRole) -> Result<Self, IdentityError> {
+        Self::from_installation(role, &super::windows::trust::program_files()?)
+    }
+
+    #[cfg(any(unix, windows))]
+    fn from_installation(role: PeerRole, root: &Path) -> Result<Self, IdentityError> {
         let invalid = IdentityError::ReleaseUnverified;
         let app: App = serde_json::from_slice(APP_CONFIG).map_err(|_| invalid)?;
         let platform = Platform::current()?;
-        let root = Path::new(super::platform::INSTALL_ROOT);
         let executable = platform
             .members(&app.version)
             .into_iter()
@@ -149,10 +158,16 @@ impl VerifiedRelease {
         if std::env::current_exe().map_err(|_| invalid)? != executable {
             return Err(IdentityError::InstallUntrusted);
         }
+        #[cfg(windows)]
+        let image = super::windows::trust::trusted_image(&executable)?;
+        #[cfg(unix)]
         let image = super::unix::protected_image(&executable)?;
         // The signed archive sits beside the application. Placing it inside the
         // sealed bundle would change the bytes that the manifest authenticates.
+        #[cfg(unix)]
         let evidence = root.join(".aleph-shell-release");
+        #[cfg(windows)]
+        let evidence = root.join("Aleph/.aleph-shell-release");
         let manifest = read_protected(&evidence.join("aleph-update.json"), MAX_MANIFEST)?;
         let signature = read_protected(&evidence.join("latest.json.sig"), 128)?;
         let archive = read_protected(&evidence.join(platform.asset_name(&app)), MAX_ARCHIVE)?;
@@ -232,10 +247,13 @@ impl VerifiedRelease {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn read_protected(path: &Path, limit: usize) -> Result<Vec<u8>, IdentityError> {
     let invalid = IdentityError::ReleaseUnverified;
+    #[cfg(unix)]
     let file = super::unix::protected_image(path)?;
+    #[cfg(windows)]
+    let file = super::windows::trust::protected_file(path)?;
     let size = file.metadata().map_err(|_| invalid)?.len();
     if size == 0 || size > limit as u64 {
         return Err(invalid);
