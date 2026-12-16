@@ -354,7 +354,12 @@ pub(crate) async fn apply_step(
     };
     match (action, task.status) {
         (WorkflowAction::Cancel, status) if !status.is_terminal() => {
-            cancel_step(store, task).await?
+            // The user already receives the control receipt. Suppress the
+            // extra terminal push in the same transaction as cancellation.
+            change(store, task, Some(Cancelled), Some(TaskMetadataUpdate(serde_json::json!({
+                crate::workflow::WORKFLOW_NOTIFIED_KEY: crate::workflow::compile::now_epoch_secs(),
+                crate::workflow::WORKFLOW_NOTIFIED_BY_KEY: crate::workflow::NOTIFIED_BY_CANCEL,
+            })))).await?
         }
         (WorkflowAction::Pause, Pending | Blocked) => {
             change(store, task, Some(Paused), patch(None)).await?

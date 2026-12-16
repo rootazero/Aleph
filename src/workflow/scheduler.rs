@@ -41,6 +41,7 @@ struct Snapshot {
     channel_tool_permissions: Option<String>,
     workspace: Option<PathBuf>,
     inherited_mode: Option<SessionMode>,
+    notification_origin: Option<(String, String)>,
     session_created_at: i64,
 }
 
@@ -55,7 +56,20 @@ struct Binding {
 
 impl Binding {
     async fn authorize(&self, sessions: &dyn SessionStore) -> Option<Granted> {
+        self.authorize_route(sessions, None).await
+    }
+
+    async fn authorize_route(
+        &self,
+        sessions: &dyn SessionStore,
+        route: Option<&(String, String)>,
+    ) -> Option<Granted> {
         let session = sessions.get_metadata(&self.key).await.ok()??;
+        if route.is_some_and(|(channel, conversation)| {
+            !super::launch::verified_route(&session, channel, conversation)
+        }) {
+            return None;
+        }
         let scope = session
             .scope_id
             .clone()
@@ -268,7 +282,15 @@ impl WorkflowScheduler {
                 }
             }
         };
-        tokio::select! { _ = shutdown.cancelled() => {}, _ = worker => {} }
+        let notifications = async {
+            loop {
+                if let Err(error) = self.notify_settled().await {
+                    tracing::warn!(%error, "Workflow notification scan failed");
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        };
+        tokio::select! { _ = shutdown.cancelled() => {}, _ = worker => {}, _ = notifications => {} }
         for (_, item) in self.active.lock().await.drain() {
             item.cancel.cancel();
         }
@@ -298,6 +320,44 @@ impl WorkflowScheduler {
             }
         }
         Ok(sent)
+    }
+
+    pub(crate) async fn notify_settled(&self) -> Result<()> {
+        use super::clarify::{send_if, Delivery};
+        use crate::gateway::channel::{ChannelId, OutboundMessage};
+        for (generation, run) in self.store.workflow_notifications().await? {
+            let (snapshot, binding) = match Self::decode(&run) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    tracing::warn!(%error, run_id = %run.run, "Invalid workflow notification");
+                    self.store.claim_workflow_notification(generation).await?;
+                    continue;
+                }
+            };
+            let Some(route) = snapshot.notification_origin.filter(|_| !snapshot.ordered) else {
+                self.store.claim_workflow_notification(generation).await?;
+                continue;
+            };
+            let channel = ChannelId::new(&route.0);
+            if self.channels.get(&channel).await.is_none() {
+                self.store.defer_workflow_notification(generation).await?;
+                continue;
+            }
+            let summary = super::settlement_summary(&snapshot.manifest.name, &run.run, &run.tasks);
+            let message = OutboundMessage::text(route.1.clone(), summary);
+            let delivery = send_if(&self.channels, &channel, message, async {
+                let authorized = binding
+                    .authorize_route(self.sessions.as_ref(), Some(&route))
+                    .await
+                    .is_some();
+                Ok(self.store.claim_workflow_notification(generation).await? && authorized)
+            })
+            .await?;
+            if matches!(delivery, Delivery::Unconfirmed) {
+                tracing::warn!(run_id = %run.run, "Workflow terminal delivery unconfirmed");
+            }
+        }
+        Ok(())
     }
 
     fn cancel(&self, dispatch: &DispatchRef) {
@@ -355,19 +415,9 @@ impl WorkflowScheduler {
         Ok(DispatchState::Settled(outcome))
     }
 
-    async fn advance(
-        &self,
-        run: &WorkflowRun,
-        active: &mut HashMap<String, Active>,
-    ) -> Result<usize> {
+    fn decode(run: &WorkflowRun) -> Result<(Snapshot, Binding)> {
         let snapshot: Snapshot = serde_json::from_str(&run.snapshot)
             .map_err(|e| AlephError::invalid_input(format!("Invalid workflow snapshot: {e}")))?;
-        let def = snapshot.manifest.to_def();
-        if snapshot.ordered {
-            def.validate_ordered()?
-        } else {
-            def.validate()?
-        }
         let key = SessionKey::from_key_string(&run.root)
             .ok_or_else(|| AlephError::invalid_input("Invalid workflow root"))?;
         let binding = Binding {
@@ -377,6 +427,21 @@ impl WorkflowScheduler {
             role: snapshot.caller_role.clone(),
             created_at: snapshot.session_created_at,
         };
+        Ok((snapshot, binding))
+    }
+
+    async fn advance(
+        &self,
+        run: &WorkflowRun,
+        active: &mut HashMap<String, Active>,
+    ) -> Result<usize> {
+        let (snapshot, binding) = Self::decode(run)?;
+        let def = snapshot.manifest.to_def();
+        if snapshot.ordered {
+            def.validate_ordered()?
+        } else {
+            def.validate()?
+        }
         let grant = binding.authorize(self.sessions.as_ref()).await;
         let mut tasks = HashMap::new();
         for task in &run.tasks {

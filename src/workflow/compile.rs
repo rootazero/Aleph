@@ -428,7 +428,8 @@ pub(super) fn lower_session(
         team_id: None,
         run_id: &graph.run_id,
         clarify_ctx,
-        notification_origin: if ordered { None } else { clarify_ctx },
+        // Only the immutable session snapshot carries verified outbound authority.
+        notification_origin: None,
         pins: Some(&pins),
         strategy_frame: strategy.map(render_workflow_global_frame),
         origin_session: Some(&graph.root),
@@ -438,13 +439,7 @@ pub(super) fn lower_session(
         .into_iter()
         .map(|index| {
             let step = &def.steps[index];
-            let mut seen = std::collections::HashSet::new();
-            let deps = step
-                .depends_on
-                .iter()
-                .filter(|dep| seen.insert(dep.as_str()))
-                .cloned()
-                .collect();
+            let deps = step.dependencies().cloned().collect();
             let mut task = lowering.task(step, deps);
             task.metadata[WORKFLOW_DEFINITION_REVISION_KEY] = json!(graph.revision);
             task
@@ -492,13 +487,10 @@ pub async fn materialize(
     for &idx in &order {
         let step = &def.steps[idx];
 
-        let mut blocked_by = Vec::new();
-        for dep in &step.depends_on {
-            let id = id_map[dep.as_str()].clone();
-            if !blocked_by.contains(&id) {
-                blocked_by.push(id);
-            }
-        }
+        let blocked_by = step
+            .dependencies()
+            .map(|dep| id_map[dep.as_str()].clone())
+            .collect();
         let created = store.create_task(lowering.task(step, blocked_by)).await?;
         id_map.insert(step.id.as_str(), created.id.clone());
         task_ids.push(created.id);
@@ -868,6 +860,51 @@ mod tests {
                 step("write", "writer", &["gather"]),
             ],
         }
+    }
+
+    #[tokio::test]
+    async fn session_collect_edges_reject_cycles_and_propagate_failure() {
+        let mut def = linear_def();
+        let mut join = collect_step("join", &["write", "gather", "write"]);
+        join.depends_on = vec!["gather".into()];
+        def.steps.insert(0, join);
+        def.steps[2].depends_on = vec!["join".into()];
+        assert!(def.validate().unwrap_err().to_string().contains("cycle"));
+        def.steps[2].depends_on.clear();
+        let mut graph = CompiledLaunch::new(
+            "root",
+            "actor",
+            "scope",
+            "message",
+            "r1",
+            ("agent", true),
+            json!({}),
+        )
+        .unwrap();
+        lower_session(
+            &mut graph,
+            &crate::workflow::WorkflowManifest::from_def(&def),
+            &RunInputs::default(),
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(graph.tasks[2].blocked_by, ["gather", "write"]);
+        assert_eq!(
+            crate::workflow::collect::collect_task_meta(&graph.tasks[2].metadata)
+                .unwrap()
+                .collect_from,
+            ["write", "gather", "write"]
+        );
+        let store = setup_store().await;
+        let run = store.commit_launch(&graph).await.unwrap();
+        let source = store.get_task(&run.task_ids[1]).await.unwrap().unwrap();
+        crate::workflow::control::cancel_step(&store, &source)
+            .await
+            .unwrap();
+        let join = store.get_task(&run.task_ids[2]).await.unwrap().unwrap();
+        assert_eq!(join.status, CoordTaskStatus::Unsatisfiable);
     }
 
     #[tokio::test]
@@ -2251,25 +2288,8 @@ mod tests {
         .await
         .unwrap();
         // The collect step's row carries the sentinel owner + meta.
-        // We look it up by its `workflow_step` metadata key because the
-        // collect step has no `depends_on` (its blockers live in
-        // `collect_from`, not the DAG) — so a topological `last()` would
-        // land on `c`, an agent step, not the synth itself.
-        let mut synth_id = None;
-        for id in &mat.task_ids {
-            let task = store.get_task(id).await.unwrap().unwrap();
-            if task
-                .metadata
-                .get(WORKFLOW_STEP_KEY)
-                .and_then(|v| v.as_str())
-                == Some("synth")
-            {
-                synth_id = Some(id.clone());
-                break;
-            }
-        }
-        let synth_id = synth_id.expect("collect step in task_ids");
-        let synth = store.get_task(&synth_id).await.unwrap().unwrap();
+        let synth_id = mat.task_ids.last().unwrap();
+        let synth = store.get_task(synth_id).await.unwrap().unwrap();
         assert_eq!(synth.owner.as_deref(), Some(COLLECT_OWNER));
         let meta = collect_task_meta(&synth.metadata).expect("collect meta present");
         assert_eq!(meta.collect_from, vec!["b".to_string(), "c".to_string()]);

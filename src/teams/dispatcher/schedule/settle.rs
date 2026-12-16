@@ -151,29 +151,7 @@ pub(crate) fn should_rearm_on_reopen(
 /// otherwise — a structural classification, not a judgement. Failed steps are
 /// listed (bounded) so the user can react without a follow-up `status` call.
 fn render_run_summary(name: &str, run_id: &str, team_id: &str, tasks: &[CoordTask]) -> String {
-    // Status counts, first-seen order.
-    let mut counts: Vec<(&'static str, usize)> = Vec::new();
-    for task in tasks {
-        let key = task.status.as_str();
-        match counts.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, n)) => *n += 1,
-            None => counts.push((key, 1)),
-        }
-    }
-    let breakdown: Vec<String> = counts
-        .into_iter()
-        .map(|(k, n)| format!("{n} {k}"))
-        .collect();
-
-    let all_clean = tasks.iter().all(|t| t.status.satisfies_dependency());
-    let icon = if all_clean { "✅" } else { "⚠️" };
-    let rid_short: String = run_id.chars().take(8).collect();
-
-    let mut out = format!(
-        "{icon} Workflow '{name}' finished (run {rid_short}): {} step(s) — {}",
-        tasks.len(),
-        breakdown.join(", ")
-    );
+    let mut out = crate::workflow::settlement_summary(name, run_id, tasks);
 
     // Failed-step details, bounded: at most 3 lines, 160 chars of error each.
     let mut failed_lines = 0usize;

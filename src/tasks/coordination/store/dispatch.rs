@@ -1,6 +1,7 @@
 //! Workflow-only reads and the durable send boundary. Generic task metadata
 //! never identifies a run, its owner, a step or a prior dispatch.
 mod ledger;
+mod notifications;
 pub use ledger::DispatchRef;
 
 use super::{helpers::db_err, row_decode::load_task, SqliteCoordTaskStore};
@@ -18,6 +19,7 @@ pub(crate) struct WorkflowRun {
 }
 
 pub(super) fn migrate(conn: &Connection) -> Result<()> {
+    notifications::migrate(conn).map_err(db_err)?;
     ledger::migrate(conn).map_err(db_err)?;
     super::runs::repair_cancelled_workflow_runs(conn)
 }

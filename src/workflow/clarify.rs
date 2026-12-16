@@ -119,20 +119,33 @@ pub(crate) async fn send(
     channel: &crate::gateway::channel::ChannelId,
     message: crate::gateway::channel::OutboundMessage,
 ) -> crate::error::Result<Delivery> {
+    send_if(channels, channel, message, async {
+        let current = store.get_task(&claim.id).await?;
+        Ok(current.is_some_and(|task| {
+            task.scope == claim.scope
+                && task.status == CoordTaskStatus::Paused
+                && task.claim_id.as_ref() == Some(claim.claim_id())
+                && task.metadata == claim.metadata
+                && clarify_delivery_pending_at(&task.metadata).is_some()
+        }))
+    })
+    .await
+}
+
+/// Both workflow outputs must retain their own durable retry authority.
+pub(super) async fn send_if(
+    channels: &crate::gateway::channel_registry::ChannelRegistry,
+    channel: &crate::gateway::channel::ChannelId,
+    message: crate::gateway::channel::OutboundMessage,
+    current: impl std::future::Future<Output = crate::error::Result<bool>>,
+) -> crate::error::Result<Delivery> {
     use crate::gateway::{
         channel::ChannelError,
         channel_registry::{binding::ChannelBindingError, AttemptKind, BoundSendMode},
     };
     let attempt = async {
         let captured = channels.capture_bound_channel(channel).await;
-        let current = store.get_task(&claim.id).await?;
-        if !current.is_some_and(|task| {
-            task.scope == claim.scope
-                && task.status == CoordTaskStatus::Paused
-                && task.claim_id.as_ref() == Some(claim.claim_id())
-                && task.metadata == claim.metadata
-                && clarify_delivery_pending_at(&task.metadata).is_some()
-        }) {
+        if !current.await? {
             return Ok(Delivery::Stale);
         }
         let result = match captured {
@@ -153,7 +166,7 @@ pub(crate) async fn send(
         match result {
             Ok(_) => Ok(Delivery::Confirmed),
             Err(error) => {
-                tracing::warn!(%error, task_id = %claim.id, "Workflow clarification delivery unconfirmed");
+                tracing::warn!(%error, "Workflow channel delivery unconfirmed");
                 Ok(Delivery::Unconfirmed)
             }
         }

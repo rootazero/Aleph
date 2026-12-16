@@ -68,6 +68,7 @@ async fn tick(
         None,
     );
     assert_eq!(scheduler.tick().await.unwrap(), 0);
+    scheduler.notify_settled().await.unwrap();
 }
 
 async fn launch(
@@ -88,7 +89,8 @@ async fn launch(
         message,
         "revision",
         ("personal", false),
-        json!({"session_created_at":created_at,"manifest":manifest,"ordered":false,"input":""}),
+        json!({"session_created_at":created_at,"manifest":manifest,"ordered":false,"input":"",
+            "notification_origin": ["telegram", "123"]}),
     )
     .unwrap();
     let question = ClarifyTaskMeta {
@@ -147,6 +149,10 @@ async fn confirmed_question_survives_reopen_and_only_the_launch_user_can_answer_
     };
     let store = Arc::new(open());
     store.migrate().await.unwrap();
+    sessions
+        .set_source_channel(&key, "telegram", Some("123"))
+        .await
+        .unwrap();
     let task = launch(&store, &session.key, session.created_at, "confirmed").await;
     let channels = Arc::new(ChannelRegistry::new());
     let (replies, mut sent) = tokio::sync::mpsc::unbounded_channel();
@@ -185,11 +191,11 @@ async fn confirmed_question_survives_reopen_and_only_the_launch_user_can_answer_
             .is_empty());
     }
     let router = InboundMessageRouter::new(
-        channels,
+        channels.clone(),
         Arc::new(SqlitePairingStore::in_memory().unwrap()),
         RoutingConfig::default(),
     )
-    .with_session_store(sessions)
+    .with_session_store(sessions.clone())
     .with_workflow_clarify(store.clone(), Arc::new(tokio::sync::Notify::new()));
     let mut invalid = reply(key.clone());
     invalid.is_authorized = false;
@@ -216,6 +222,25 @@ async fn confirmed_question_survives_reopen_and_only_the_launch_user_can_answer_
     let done = store.get_task(&task.id).await.unwrap().unwrap();
     assert_eq!(done.status, CoordTaskStatus::Completed);
     assert_eq!(done.result.as_deref(), Some("production"));
+    assert!(sent.try_recv().is_err());
+    drop(router);
+    drop(store);
+    let reopened = Arc::new(open());
+    reopened.migrate().await.unwrap();
+    let peer = Arc::new(open());
+    peer.migrate().await.unwrap();
+    tokio::join!(
+        tick(reopened.clone(), sessions.clone(), channels.clone()),
+        tick(peer, sessions.clone(), channels.clone()),
+    );
+    let summary = sent.try_recv().unwrap();
+    assert_eq!(summary.conversation_id.as_str(), "123");
+    assert!(summary.text.contains("1 completed"));
+    assert!(!summary.text.contains("production"));
+    drop(reopened);
+    let reopened = Arc::new(open());
+    reopened.migrate().await.unwrap();
+    tick(reopened, sessions, channels).await;
     assert!(sent.try_recv().is_err());
 }
 

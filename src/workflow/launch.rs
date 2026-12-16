@@ -77,6 +77,39 @@ fn launch_rechecks_access_and_incarnation_after_model_decisions() {
     assert!(check(&session).is_err());
 }
 
+#[test]
+fn notification_requires_a_real_matching_session_route() {
+    use crate::gateway::session_store::types::{SessionMetadata, ORIGIN_CONVERSATION_KEY};
+    let mut session = SessionMetadata {
+        key: "root".into(),
+        ..Default::default()
+    };
+    assert!(!verified_route(&session, "telegram", "123"));
+    let mut identity = crate::gateway::session_manager::SessionIdentityMeta::owner("telegram");
+    identity
+        .custom
+        .insert(ORIGIN_CONVERSATION_KEY.into(), serde_json::json!("123"));
+    session.identity_meta = Some(identity);
+    assert!(verified_route(&session, "telegram", "123"));
+    assert!(!verified_route(&session, "other", "123"));
+    assert!(!verified_route(&session, "telegram", "456"));
+    session.key = "123".into();
+    assert!(!verified_route(&session, "telegram", "123"));
+}
+
+/// Panel requests may supply a channel name and use the session key as a
+/// synthetic conversation. Neither confers authority to send outside Core.
+pub(super) fn verified_route(
+    session: &crate::gateway::session_store::types::SessionMetadata,
+    channel: &str,
+    conversation: &str,
+) -> bool {
+    conversation != session.key
+        && !conversation.trim().is_empty()
+        && session.origin_channel().as_deref() == Some(channel)
+        && session.origin_conversation().as_deref() == Some(conversation)
+}
+
 fn verify_origin(
     session: &crate::gateway::session_store::types::SessionMetadata,
     principal: &str,
@@ -97,7 +130,11 @@ fn verify_origin(
 }
 
 impl LaunchContext {
-    async fn session_created_at(&self, turn: &UserTurn, expected: Option<i64>) -> Result<i64> {
+    async fn verified_session(
+        &self,
+        turn: &UserTurn,
+        expected: Option<i64>,
+    ) -> Result<crate::gateway::session_store::types::SessionMetadata> {
         let key = crate::routing::session_key::SessionKey::from_key_string(turn.root())
             .ok_or_else(unavailable)?;
         let session = self
@@ -106,7 +143,8 @@ impl LaunchContext {
             .await
             .map_err(|_| unavailable())?
             .ok_or_else(unavailable)?;
-        verify_origin(&session, turn.principal(), turn.scope(), expected)
+        verify_origin(&session, turn.principal(), turn.scope(), expected)?;
+        Ok(session)
     }
 
     async fn preflight(
@@ -184,7 +222,7 @@ pub(crate) async fn replay_ordered(
         store,
         plan,
         &turn,
-        ctx.session_created_at(&turn, None).await?,
+        ctx.verified_session(&turn, None).await?.created_at,
     )
     .await
 }
@@ -218,7 +256,7 @@ where
 {
     let turn = current_user_turn().ok_or_else(unavailable)?;
     let ctx = turn.launch_context.get().ok_or_else(unavailable)?;
-    let session_created_at = ctx.session_created_at(&turn, None).await?;
+    let session_created_at = ctx.verified_session(&turn, None).await?.created_at;
     if let Some(saved) = existing(store, &plan, &turn, session_created_at).await? {
         return Ok(saved);
     }
@@ -255,8 +293,16 @@ where
         clarification.as_ref(),
         strategy.as_ref(),
     )?;
-    ctx.session_created_at(&turn, Some(session_created_at))
+    let session = ctx
+        .verified_session(&turn, Some(session_created_at))
         .await?;
+    if !plan.ordered
+        && routing.session_key.to_key_string() == turn.root()
+        && verified_route(&session, &routing.channel_id, &routing.conversation_id)
+    {
+        graph.snapshot["notification_origin"] =
+            serde_json::json!([routing.channel_id, routing.conversation_id]);
+    }
     if !current_user_turn().is_some_and(|live| Arc::ptr_eq(&live, &turn)) {
         return Err(unavailable());
     }
