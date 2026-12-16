@@ -13,6 +13,11 @@
 use crate::providers::AiProvider;
 use crate::sync_primitives::Arc;
 
+/// Keeps the provider routing table stable for a synchronous commit.
+pub trait RouteGuard {}
+impl RouteGuard for () {}
+impl<T> RouteGuard for std::sync::MutexGuard<'_, T> {}
+
 /// Resolves the current default provider on demand.
 ///
 /// The orchestrator harness holds this instead of a frozen `Arc<dyn AiProvider>`
@@ -21,6 +26,12 @@ use crate::sync_primitives::Arc;
 pub trait DefaultProviderHandle: Send + Sync {
     /// Return the provider currently configured as default.
     fn current(&self) -> Arc<dyn AiProvider>;
+
+    /// Unsupported handles cannot authorize a route-dependent write.
+    /// Readers must remain callable while the guard is held.
+    fn lock_routes(&self) -> Option<Box<dyn RouteGuard + '_>> {
+        None
+    }
 
     /// Live names of every registered provider, for auto-derived failover.
     ///
@@ -61,6 +72,10 @@ impl StaticDefault {
 }
 
 impl DefaultProviderHandle for StaticDefault {
+    fn lock_routes(&self) -> Option<Box<dyn RouteGuard + '_>> {
+        Some(Box::new(()))
+    }
+
     fn current(&self) -> Arc<dyn AiProvider> {
         self.0.clone()
     }

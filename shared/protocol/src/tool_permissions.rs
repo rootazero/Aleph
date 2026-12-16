@@ -3,7 +3,7 @@
 //!
 //! This method has two response shapes, and the difference is a role decision:
 //! a member gets the session DIALS and the ids each dial can take; an operator
-//! also gets the two server-global policy axes Settings → Policies edits. The
+//! also gets the global and per-ingress policies Settings → Policies edits. The
 //! server narrows by REMOVAL — so a new field joins the member response unless
 //! it is named in [`OPERATOR_ONLY_KEYS`], which is the right default for a
 //! response that is otherwise entirely dial vocabulary — but it means the
@@ -60,7 +60,7 @@ pub const MEMBER_VISIBLE_KEYS: &[&str] = &[
 /// A client must tolerate their absence — decoding must not fail, and the
 /// surface that renders them is admin-gated anyway (`update_tool_permissions`
 /// is not carved out of `config.`).
-pub const OPERATOR_ONLY_KEYS: &[&str] = &["default", "overrides"];
+pub const OPERATOR_ONLY_KEYS: &[&str] = &["default", "overrides", "panel_ingress"];
 
 /// Every key the full (operator) response carries.
 #[must_use]

@@ -17,6 +17,7 @@ pub(in crate::commands::start) fn register_session_handlers(
     // override through it. Optional because the whole config handle is: the
     // model catalogue answers without it.
     app_config: Option<Arc<tokio::sync::RwLock<alephcore::Config>>>,
+    thinking: Option<Arc<alephcore::gateway::thinking::ThinkingResource>>,
     daemon: bool,
 ) {
     use alephcore::gateway::handlers::research;
@@ -172,6 +173,17 @@ pub(in crate::commands::start) fn register_session_handlers(
             async move { session_handlers::handle_directory(req, store, runs, config, bus).await }
         });
     }
+    if let Some(resource) = thinking.clone() {
+        let read = resource.clone();
+        server.handlers_mut().register("thinking.get", move |req| {
+            let resource = read.clone();
+            async move { resource.handle(req).await }
+        });
+        server.handlers_mut().register("thinking.set", move |req| {
+            let resource = resource.clone();
+            async move { resource.handle(req).await }
+        });
+    }
     {
         let store = Arc::clone(session_store);
         let runs = run_manager.clone();
@@ -180,7 +192,10 @@ pub(in crate::commands::start) fn register_session_handlers(
             .register("sessions.patch", move |req| {
                 let store = Arc::clone(&store);
                 let runs = runs.clone();
-                async move { session_handlers::handle_patch_db(req, store, runs).await }
+                let thinking = thinking.clone();
+                async move {
+                    session_handlers::handle_patch_with_thinking(req, store, runs, thinking).await
+                }
             });
     }
     register_handler!(

@@ -1,4 +1,5 @@
 import { cleanup, Clipboard, effect, keymap, List, reduceMotion, signal, Text, untracked, View, type ListRef, type ScrollEvent, type Signal, type ViewRef } from "nsh";
+import { defaultKey } from "../../shell/commands";
 import { PanelAction, PanelEmpty, PanelStatus } from "../../ui";
 import type { ChatRow, Scrollback, ToolRow } from "../Chat";
 import type { OutcomeRef, SessionOutcome } from "./SessionActivity";
@@ -8,11 +9,15 @@ import { MessageBody, type Diagram } from "./MessageBody";
 import type { RevealPhase } from "./liveTextReveal";
 import { outputReader } from "./output";
 import { ToolCard } from "./ToolCard";
+import { readThoughtBlocks } from "./ThoughtReader";
 import { createTranscriptFollow } from "./transcriptFollow";
 
 type Reader = ReturnType<typeof outputReader>;
 
 function TranscriptItem(props: {
+  sdk: PanelSdk;
+  session: () => string | null;
+  verbose?: () => boolean;
   row: () => ChatRow | undefined;
   bindBody: (key: string, ref?: ViewRef) => void;
   layoutBody: (key: string) => void;
@@ -35,6 +40,19 @@ function TranscriptItem(props: {
     const row = props.row();
     return row?.kind === "text" ? row : null;
   };
+  const thoughts = signal("");
+  effect(() => {
+    thoughts.set("");
+    if (!props.verbose?.()) return;
+    const session = props.session();
+    const run = body()?.settled_run_id;
+    if (!session || !run || props.sdk.connection().state !== "connected") return;
+    let active = true;
+    cleanup(() => { active = false; });
+    void readThoughtBlocks(props.sdk, { session, run }).then(blocks => {
+      if (active && props.sdk.active()) thoughts.set(blocks.map(block => block.text).join("\n"));
+    }, () => { if (active) thoughts.set("Thought blocks unavailable."); });
+  });
   const tool = () => props.row() as ToolRow;
   const bodyRef = signal<ViewRef | undefined>(undefined);
   effect(() => {
@@ -74,8 +92,10 @@ function TranscriptItem(props: {
                 typingSpeed={props.typingSpeed} onRevealPending={props.onRevealPending} layout={props.diagram} />
             </View>
             <If when={body()?.settled_run_id}>
-              {(run) => <PanelAction tone="quiet" class="self-start"
-                onPress={() => props.onThoughts(run())} label="Thought blocks" />}
+              {(run) => <View class="gap-1">
+                <If when={thoughts()}><Text class="text-xs text-muted-foreground">{thoughts()}</Text></If>
+                <PanelAction tone="quiet" class="self-start" onPress={() => props.onThoughts(run())} label="Thought blocks" />
+              </View>}
             </If>
           </If>
         </View>
@@ -122,6 +142,10 @@ export function TranscriptList(props: {
   loadOlder: () => void;
   reloadLatest: () => void;
   canLoadOlder: () => boolean;
+  jumpUser?: () => { key: string } | null;
+  verbose?: () => boolean;
+  showProgress: () => boolean;
+  expandedTools?: () => { value: boolean } | null;
   diagram: (source: string) => Diagram;
   diff: DiffSource;
 }) {
@@ -279,7 +303,7 @@ export function TranscriptList(props: {
     });
   });
   effect(() => {
-    if (props.canJump()) cleanup(keymap.bind("ctrl+end", jump, { when: "always", overFocused: true }));
+    if (props.canJump()) cleanup(keymap.bind(defaultKey("chat.bottom")!, jump, { when: "always", overFocused: true }));
   });
 
   const close = (key: string) => {
@@ -297,6 +321,22 @@ export function TranscriptList(props: {
       open.set(new Map(open()).set(key, outputReader(props.sdk, props.session, () => open().has(key))));
     }
   };
+  let applied: { value: boolean } | null = null;
+  effect(() => {
+    const request = props.expandedTools?.();
+    if (!request) return;
+    const keys = props.callKeys();
+    untracked(() => {
+      const next = request === applied ? new Map(expanded()) : new Map<string, boolean>();
+      applied = request;
+      for (const key of keys) {
+        if (next.has(key) || props.row(key)?.().kind !== "tool") continue;
+        next.set(key, request.value);
+        if (request.value !== open().has(key)) toggle(key);
+      }
+      expanded.set(next);
+    });
+  });
   const position = (key: string) => {
     const index = props.keys().indexOf(props.groupAnchor(key));
     if (index >= 0) {
@@ -304,6 +344,10 @@ export function TranscriptList(props: {
       list?.scrollToIndex({ index, animated: false, viewPosition: 0 });
     }
   };
+  effect(() => {
+    const target = props.jumpUser?.();
+    if (target) untracked(() => position(target.key));
+  });
   const leaveFullscreen = () => {
     const key = props.fullscreen();
     if (!key) return;
@@ -352,11 +396,14 @@ export function TranscriptList(props: {
     });
   });
   keymap.bind("escape", leaveFullscreen, { when: "always", passThrough: true });
-  const renderItem = (key: () => string) => <TranscriptItem bindBody={bindBody} layoutBody={layoutBody} row={() => props.row(key())?.()}
+  const renderItem = (key: () => string) => <TranscriptItem bindBody={bindBody} layoutBody={layoutBody} row={() => {
+    const row = props.row(key())?.();
+    return row?.kind === "tool" && row.working && !props.showProgress() ? { ...row, working: false } : row;
+  }}
     reveal={() => following() && !reduceMotion() ? props.revealPhase(key()) : "immediate"} typingSpeed={props.typingSpeed}
     onRevealPending={(pending) => props.onRevealPending(key(), pending)}
     reader={(call) => open().get(call)} diff={props.diff} diagram={props.diagram} fullscreen={props.fullscreen}
-    bindLauncher={bindLauncher} onToggle={toggle} onFullscreen={toggleFullscreen} onThoughts={props.onThoughts}
+    sdk={props.sdk} session={props.session} verbose={props.verbose} bindLauncher={bindLauncher} onToggle={toggle} onFullscreen={toggleFullscreen} onThoughts={props.onThoughts}
     retryLastPrompt={props.retryLastPrompt} canRetryLastPrompt={key() === tail()} />;
   cleanup(() => {
     stop();
@@ -435,7 +482,7 @@ export function TranscriptList(props: {
         <PanelAction onPress={jump} class="self-end flex-row items-center gap-2">
           <Text class="text-sm text-foreground">Jump to bottom</Text>
           <If when={newRows() > 0}><Text class="text-xs tabular-nums text-foreground" accessibilityLiveRegion="polite">{newRows()} new</Text></If>
-          <Text class="text-xs text-muted-foreground">{keymap.label("ctrl+end")}</Text>
+          <Text class="text-xs text-muted-foreground">{keymap.label(defaultKey("chat.bottom")!)}</Text>
         </PanelAction>
       </If>
     </View>

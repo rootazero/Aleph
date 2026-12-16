@@ -27,11 +27,11 @@ fn test_map_think_level() {
     assert_eq!(AnthropicProtocol::map_think_level(&ThinkLevel::Off), None);
     assert_eq!(
         AnthropicProtocol::map_think_level(&ThinkLevel::Medium),
-        Some(10000)
+        Some(8192)
     );
     assert_eq!(
         AnthropicProtocol::map_think_level(&ThinkLevel::High),
-        Some(20000)
+        Some(16384)
     );
 }
 

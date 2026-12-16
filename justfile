@@ -257,7 +257,13 @@ check-phase5:
 # Wiring parity guards: catch "severed wire" drift where both ends exist but the
 # connection is missing. Each is a grep-level diff against a triaged baseline —
 # green now, fails only on a NEW severance. See the 2026-07-15 wire audit.
-check-wiring: check-rpc-wiring check-tool-wiring check-config-wiring check-discovery-wiring check-event-wiring check-domain-wiring check-exec-wiring check-executor-wiring check-export-wiring check-seam-wiring check-capability-wiring check-extension-wiring check-fetch-wiring check-gateway-wiring check-doc-wiring
+check-wiring: check-chat-actions check-rpc-wiring check-tool-wiring check-config-wiring check-discovery-wiring check-event-wiring check-domain-wiring check-exec-wiring check-executor-wiring check-export-wiring check-seam-wiring check-capability-wiring check-extension-wiring check-fetch-wiring check-gateway-wiring check-doc-wiring
+
+check-chat-actions:
+    python3 qa/chat_action_parity.py --self-test
+
+test-chat-actions server output: check-chat-actions
+    python3 qa/chat_action_parity.py "{{server}}" "{{output}}"
 
 # RPC: no Panel rpc_call / rate-lane classifier may name a method with no handler
 # (→ METHOD_NOT_FOUND / phantom rate-lane guard).
@@ -508,6 +514,7 @@ test-e2e: panel-tsx-stage
     output=$(mktemp -d "$PWD/target/qa/provider-settings.XXXXXXXX")
     server="$PWD/target/debug/aleph-server"
     web="$PWD/target/nsh-web-panel"
+    just test-chat-actions "$server" "$output/chat-actions"
     for scenario in provider-settings embedding-settings; do
         python3 qa/nsh_s2_shell/run.py --server "$server" --web "$web" --web-only \
             --out "$output/$scenario" "--$scenario"

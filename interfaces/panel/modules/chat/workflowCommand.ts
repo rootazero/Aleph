@@ -12,7 +12,7 @@ export function chatTurnInput(message: string, receipt?: string) {
 
 export function gatewayChoices(group: CommandGroup, chinese: boolean) {
   if (group.is_namespace) {
-    return (group.children ?? []).map(({ name, hint, param_hint }) => ({ syntax: `/${group.name} ${name}`, hint, param_hint }));
+    return (group.children ?? []).map(({ name, ...choice }) => ({ syntax: `/${group.name} ${name}`, ...choice }));
   }
   if (group.name === "workflow") {
     return [
@@ -22,5 +22,6 @@ export function gatewayChoices(group: CommandGroup, chinese: boolean) {
         hint: chinese ? "运行已保存的模板，无需团队" : "Start a saved template without a team" },
     ];
   }
-  return [{ syntax: `/${group.name}`, hint: group.hint, param_hint: group.param_hint }];
+  const { name, hint, param_hint, internal_id, source_type } = group;
+  return [{ syntax: `/${name}`, hint, param_hint, ...(internal_id ? { internal_id, source_type } : {}) }];
 }

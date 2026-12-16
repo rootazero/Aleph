@@ -34,6 +34,9 @@
 //! default is correct, because absence here is a real state rather than a
 //! server that forgot to send something.
 
+pub const THINKING_SELECT: &str = "thinking.select";
+pub const THINKING_COMMANDS: [&str; 2] = ["thinking", "think"];
+
 use serde::{Deserialize, Serialize};
 
 /// A child command within a namespace (`session` → `new`, `list`, …).

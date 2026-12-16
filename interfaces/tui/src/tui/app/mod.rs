@@ -56,6 +56,7 @@ use super::widgets::sticky_user::StickyUserState;
 pub enum Action {
     /// No-op, nothing to do
     None,
+    Reconnect,
     /// Quit the application
     Quit,
     /// Tick event (drives spinner animation, etc.)
@@ -435,11 +436,16 @@ impl PaletteState {
         {
             return Some(format!("/{}", self.input));
         }
-        Some(if self.args.is_empty() {
-            command.to_string()
-        } else {
-            format!("{command} {}", self.args)
-        })
+        Some(
+            if self.args.is_empty()
+                || command.starts_with("/thinking ")
+                || command.starts_with("/think ")
+            {
+                command.to_string()
+            } else {
+                format!("{command} {}", self.args)
+            },
+        )
     }
 }
 
@@ -772,6 +778,7 @@ pub struct AppState {
     pub transcript_needs_resync: bool,
     /// Incremented on a session replacement to reject late hydration.
     pub transcript_generation: u64,
+    pub(super) accepted_prompt: Option<super::commands::AcceptedPrompt>,
     /// Rows the viewport is above the bottom of the transcript. `0` is
     /// "parked at the bottom, following the stream".
     ///
@@ -991,7 +998,9 @@ pub struct AppState {
     pub tool_progress_mode: ToolProgressMode,
 
     // -- Gateway commands (fetched at startup, tree-structured) --
+    pub known_gateway_names: HashSet<String>,
     pub gateway_commands: Vec<CommandEntry>,
+    pub(super) thinking: super::widgets::thinking_picker::Picker,
 
     // -- Tasks + agents visualization --
     pub plan: PlanView,
@@ -1041,6 +1050,7 @@ pub struct AppState {
     pub btw: BtwOverlay,
 
     // -- Control --
+    pub(super) shortcuts: super::shortcuts::Shortcuts,
     pub ctrl_c_count: u8,
     pub spinner_frame: usize,
     pub should_quit: bool,
@@ -1083,6 +1093,7 @@ impl AppState {
             user_receipt: None,
 
             transcript_generation: 0,
+            accepted_prompt: None,
             scroll_offset: 0,
             mouse: false,
             regions: crate::tui::regions::RegionTable::default(),
@@ -1131,7 +1142,9 @@ impl AppState {
             step_overrides: HashSet::new(),
             verbose: false,
             tool_progress_mode: ToolProgressMode::default(),
+            known_gateway_names: HashSet::new(),
             gateway_commands: Vec::new(),
+            thinking: Default::default(),
 
             plan,
             plan_generation: 0,
@@ -1152,6 +1165,7 @@ impl AppState {
             approval: None,
             btw: BtwOverlay::default(),
 
+            shortcuts: super::shortcuts::Shortcuts::load(),
             ctrl_c_count: 0,
             spinner_frame: 0,
             should_quit: false,
@@ -1303,6 +1317,7 @@ impl AppState {
         // Hydration regenerates local entry IDs. An identical ID and text
         // cannot prove that a restored row is the original accepted turn.
         self.user_receipt = None;
+        self.accepted_prompt = None;
         self.messages = result.transcript;
         self.transcript_needs_resync = false;
         if self.plan.needs_retry() {
@@ -1312,7 +1327,11 @@ impl AppState {
             self.add_system_message("Showing available history; some recorded steps are unavailable. Reconnect to refresh.".into());
         }
         self.step_overrides.clear();
-        self.invalidate_rendered_lines();
+        if self.tool_progress_mode == crate::tui::slash::ToolProgressMode::Verbose {
+            self.set_tools_expanded(true);
+        } else {
+            self.invalidate_rendered_lines();
+        }
         true
     }
 
@@ -1428,12 +1447,19 @@ impl AppState {
             TranscriptEntry::Step(step) => step.tools.iter().any(|row| !row.expanded),
             _ => false,
         });
+        self.set_tools_expanded(any_folded);
+    }
+
+    pub fn set_tools_expanded(&mut self, expanded: bool) {
         for message in self.messages.iter_mut() {
             match message {
-                TranscriptEntry::Tool(row) => row.expanded = any_folded,
+                TranscriptEntry::Tool(row) => row.expanded = expanded,
                 TranscriptEntry::Step(step) => {
+                    if !step.tools.is_empty() {
+                        self.step_overrides.remove(&step.id);
+                    }
                     for row in &mut step.tools {
-                        row.expanded = any_folded;
+                        row.expanded = expanded;
                     }
                 }
                 _ => {}
@@ -1523,7 +1549,32 @@ impl AppState {
         matched
     }
 
-    /// Open the command palette, pre-populated with root-level commands.
+    /// A refresh must never silently transfer the highlighted command to a new owner.
+    pub fn replace_commands(&mut self, commands: Vec<CommandEntry>) {
+        let selected = self
+            .palette
+            .as_ref()
+            .and_then(PaletteState::selected_command);
+        let changed = selected.as_deref().is_some_and(|cmd| {
+            let (name, args) =
+                super::command_tree::split_palette_input(cmd.trim_start_matches('/'));
+            let identity = |tree: &[CommandEntry]| {
+                CommandEntry::resolve(tree, name, args).map(|c| c.identity.clone())
+            };
+            identity(&self.gateway_commands) != identity(&commands)
+        });
+        if changed {
+            self.close_overlay();
+            self.add_system_message("Commands changed. Reopen the palette.".into());
+        }
+        self.known_gateway_names.extend(
+            self.gateway_commands
+                .iter()
+                .map(|c| c.name.to_ascii_lowercase()),
+        );
+        self.gateway_commands = commands;
+    }
+
     pub fn open_command_palette(&mut self) {
         let all = self.palette_display_entries(&[]);
         self.palette = Some(PaletteState {
@@ -1686,6 +1737,8 @@ impl AppState {
             _ => None,
         }) {
             self.sticky_user.jump_to_entry(&self.session_key, id);
+        } else {
+            self.add_system_message("No matching message in this conversation.".into());
         }
     }
 
@@ -2472,6 +2525,8 @@ impl AppState {
     /// off the working indicator and reports the turn as over, which is the one
     /// thing this screen does not know.
     pub fn on_disconnected(&mut self) {
+        self.user_receipt = None;
+        self.accepted_prompt = None;
         self.directory.invalidate(None);
         self.plan_subscription = None;
         self.plan
@@ -2519,6 +2574,7 @@ impl AppState {
     /// The caller then appends the fetched `chat.history` transcript.
     pub fn switch_session(&mut self, session_key: &str) {
         self.user_receipt = None;
+        self.accepted_prompt = None;
         self.sticky_user.clear();
         self.tool_output = None;
         if session_key != self.session_key {
@@ -2658,6 +2714,7 @@ impl AppState {
         // Keep the reducer's active run and de-duplication cursors: a display
         // reset is neither a cancellation nor proof that a run has finished.
         self.messages.clear_display();
+        self.accepted_prompt = None;
         self.user_receipt = None;
         self.transcript_generation = self.transcript_generation.wrapping_add(1);
         self.invalidate_rendered_lines();

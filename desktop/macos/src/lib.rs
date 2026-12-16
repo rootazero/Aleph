@@ -15,6 +15,7 @@ mod escape_listener;
 mod permission;
 mod pim;
 mod screen;
+pub mod shell_auth;
 mod sleep_inhibitor;
 mod system;
 mod voice_capture;

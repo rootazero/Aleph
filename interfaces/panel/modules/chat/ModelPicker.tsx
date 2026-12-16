@@ -1,4 +1,5 @@
-import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { cleanup, effect, keymap, Scroll, signal, Text, View } from "nsh";
+import { defaultKey } from "../../shell/commands";
 import type { PanelSdk } from "../../shell/sdk";
 import { PanelAction, PanelStatus } from "../../ui";
 import { ComposerChoice, ComposerPopover } from "./ComposerPopover";
@@ -12,6 +13,7 @@ export type ChatModelChoice = {
 
 export function ModelPicker(props: {
   sdk: PanelSdk;
+  request?: (show: (query: string) => void) => void;
   selected: ChatModelChoice | null;
   select: (choice: ChatModelChoice | null) => void;
   disabled: boolean;
@@ -25,7 +27,17 @@ export function ModelPicker(props: {
   const useAgent = () => props.chinese ? "使用代理模型" : "Use Agent model";
   cleanup(() => { generation += 1; });
 
-  async function open() {
+  props.request?.(query => { if (!props.disabled) void open(query); });
+  let queryFilter = "";
+  effect(() => {
+    if (!opened() || props.disabled) return;
+    cleanup(keymap.bind(defaultKey("chat.refresh-provider")!, () => {
+      if (props.sdk.chatForeground() && !props.disabled) void open(queryFilter);
+    }, { when: "always" }));
+  });
+
+  async function open(query = "") {
+    queryFilter = query;
     const request = ++generation;
     choices.set(null);
     failed.set(false);
@@ -34,7 +46,7 @@ export function ModelPicker(props: {
       const response = await props.sdk.invoke("chat.models.list") as { items?: ChatModelChoice[] } | null;
       if (request !== generation || !props.sdk.active()) return;
       if (!Array.isArray(response?.items)) throw new Error("Invalid model list");
-      choices.set(response.items);
+      choices.set(response.items.filter(choice => `${choice.provider_label} ${choice.model_label} ${choice.model}`.toLowerCase().includes(query.toLowerCase())));
     } catch {
       if (request === generation && props.sdk.active()) failed.set(true);
     }

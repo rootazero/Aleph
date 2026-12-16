@@ -384,20 +384,26 @@ pub fn get_session_model(session_key: &str) -> Option<SessionModelPref> {
 /// Read the live preference and its ordering generation as one snapshot.
 #[must_use]
 pub fn get_session_model_snapshot(session_key: &str) -> SessionModelSnapshot {
-    map()
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(session_key)
-        .map_or(
-            SessionModelSnapshot {
-                pref: None,
-                generation: 0,
-            },
-            |state| SessionModelSnapshot {
-                pref: state.pref.clone(),
-                generation: state.generation,
-            },
-        )
+    snapshot_for(
+        &map().read().unwrap_or_else(|e| e.into_inner()),
+        session_key,
+    )
+}
+
+fn snapshot_for(
+    models: &HashMap<String, SessionModelState>,
+    session_key: &str,
+) -> SessionModelSnapshot {
+    models.get(session_key).map_or(
+        SessionModelSnapshot {
+            pref: None,
+            generation: 0,
+        },
+        |state| SessionModelSnapshot {
+            pref: state.pref.clone(),
+            generation: state.generation,
+        },
+    )
 }
 
 /// Drop a session's preference (revert to the agent/flow default).
@@ -557,8 +563,56 @@ pub fn selectable_models() -> Option<std::sync::Arc<SelectableModelsSnapshot>> {
 }
 
 #[cfg(test)]
+type Catalog = RwLock<std::sync::Arc<SelectableModelsSnapshot>>;
+
+/// Carry the live catalog (including scoped test publications) into the
+/// blocking storage worker. Acquire both read guards only at commit time.
+pub(crate) enum ModelCatalog {
+    Live,
+    #[cfg(test)]
+    Scoped(Option<std::sync::Arc<Catalog>>),
+}
+
+pub(crate) struct ModelRoutes<'a> {
+    pins: std::sync::RwLockReadGuard<'static, HashMap<String, SessionModelState>>,
+    catalog: Option<std::sync::RwLockReadGuard<'a, std::sync::Arc<SelectableModelsSnapshot>>>,
+}
+
+impl ModelCatalog {
+    pub(crate) fn current() -> Self {
+        #[cfg(test)]
+        if let Ok(slot) = TEST_SELECTABLE_MODELS.try_with(Clone::clone) {
+            return Self::Scoped(slot);
+        }
+        Self::Live
+    }
+
+    pub(crate) fn lock(&self) -> ModelRoutes<'_> {
+        let catalog = match self {
+            Self::Live => PINNABLE_PROVIDERS.get(),
+            #[cfg(test)]
+            Self::Scoped(slot) => slot.as_deref(),
+        };
+        ModelRoutes {
+            pins: map().read().unwrap_or_else(|e| e.into_inner()),
+            catalog: catalog.map(|slot| slot.read().unwrap_or_else(|e| e.into_inner())),
+        }
+    }
+}
+
+impl ModelRoutes<'_> {
+    pub(crate) fn pin(&self, key: &str) -> SessionModelSnapshot {
+        snapshot_for(&self.pins, key)
+    }
+
+    pub(crate) fn catalog(&self) -> Option<&SelectableModelsSnapshot> {
+        self.catalog.as_deref().map(|snapshot| snapshot.as_ref())
+    }
+}
+
+#[cfg(test)]
 tokio::task_local! {
-    static TEST_SELECTABLE_MODELS: Option<RwLock<std::sync::Arc<SelectableModelsSnapshot>>>;
+    static TEST_SELECTABLE_MODELS: Option<std::sync::Arc<Catalog>>;
 }
 
 /// Explicit task-scoped installation avoids global-test races, including
@@ -570,7 +624,8 @@ pub(crate) async fn with_test_selectable_models<T>(
 ) -> T {
     TEST_SELECTABLE_MODELS
         .scope(
-            snapshot.map(|snapshot| RwLock::new(std::sync::Arc::new(snapshot))),
+            snapshot
+                .map(|snapshot| std::sync::Arc::new(RwLock::new(std::sync::Arc::new(snapshot)))),
             future,
         )
         .await

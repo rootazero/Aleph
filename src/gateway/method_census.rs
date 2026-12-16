@@ -460,6 +460,8 @@ pub(crate) mod tests {
         ("sessions.list", Class::Open),
         ("sessions.new", Class::Open),
         ("sessions.patch", Class::Open),
+        ("thinking.get", Class::Open),
+        ("thinking.set", Class::Open),
         ("sessions.preview", Class::Open),
         ("sessions.reset", Class::Open),
         ("sessions.directory", Class::Open),

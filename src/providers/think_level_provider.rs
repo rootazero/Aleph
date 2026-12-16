@@ -40,7 +40,8 @@ use crate::providers::adapter::{ProviderResponse, RequestPayload};
 use crate::providers::AiProvider;
 use crate::sync_primitives::Arc;
 
-/// Wraps an [`AiProvider`], stamping `payload.think_level` before delegating.
+/// Wraps an [`AiProvider`], stamping the original intent on each request.
+/// Fallback can switch endpoints. Only the selected adapter may resolve it.
 /// The stamp is unconditional — it pins the declared depth over anything the
 /// caller set, mirroring `ModelOverrideProvider`'s pin semantics.
 pub struct ThinkLevelProvider {
@@ -97,6 +98,13 @@ impl AiProvider for ThinkLevelProvider {
 
     fn behavior_hint(&self) -> Option<Cow<'_, str>> {
         self.inner.behavior_hint()
+    }
+
+    fn thinking_target(
+        &self,
+        model: Option<&str>,
+    ) -> Option<crate::providers::model_catalog::ThinkingTarget> {
+        self.inner.thinking_target(model)
     }
 
     fn serving_model_hint(&self) -> Option<Cow<'_, str>> {
@@ -160,7 +168,7 @@ mod tests {
             }
         }
 
-        let provider = ThinkLevelProvider::new(Arc::new(Spy(stamped.clone())), ThinkLevel::XHigh);
+        let provider = ThinkLevelProvider::new(Arc::new(Spy(stamped.clone())), ThinkLevel::Max);
         let msgs = [UnifiedMessage::user("hi")];
         let payload = RequestPayload::new(&msgs);
         assert!(payload.think_level.is_none(), "precondition");
@@ -168,8 +176,8 @@ mod tests {
         let _ = provider.process(payload).await;
         assert_eq!(
             *stamped.lock().unwrap_or_else(|e| e.into_inner()),
-            Some(ThinkLevel::XHigh),
-            "the inner provider must receive the declared level"
+            Some(ThinkLevel::Max),
+            "the inner provider must receive the original level before fallback"
         );
     }
 

@@ -1,0 +1,3297 @@
+{
+  "status": "complete",
+  "order": [
+    [
+      "candidate",
+      "shell-qa-0000-short"
+    ],
+    [
+      "base",
+      "shell-qa-0000-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0000-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0000-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0000-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0000-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0001-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0001-short"
+    ],
+    [
+      "base",
+      "shell-qa-0001-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0001-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0001-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0001-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0002-short"
+    ],
+    [
+      "base",
+      "shell-qa-0002-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0002-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0002-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0002-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0002-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0003-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0003-short"
+    ],
+    [
+      "base",
+      "shell-qa-0003-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0003-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0003-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0003-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0004-short"
+    ],
+    [
+      "base",
+      "shell-qa-0004-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0004-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0004-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0004-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0004-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0005-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0005-short"
+    ],
+    [
+      "base",
+      "shell-qa-0005-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0005-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0005-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0005-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0006-short"
+    ],
+    [
+      "base",
+      "shell-qa-0006-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0006-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0006-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0006-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0006-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0007-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0007-short"
+    ],
+    [
+      "base",
+      "shell-qa-0007-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0007-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0007-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0007-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0008-short"
+    ],
+    [
+      "base",
+      "shell-qa-0008-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0008-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0008-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0008-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0008-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0009-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0009-short"
+    ],
+    [
+      "base",
+      "shell-qa-0009-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0009-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0009-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0009-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0010-short"
+    ],
+    [
+      "base",
+      "shell-qa-0010-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0010-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0010-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0010-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0010-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0011-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0011-short"
+    ],
+    [
+      "base",
+      "shell-qa-0011-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0011-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0011-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0011-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0012-short"
+    ],
+    [
+      "base",
+      "shell-qa-0012-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0012-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0012-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0012-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0012-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0013-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0013-short"
+    ],
+    [
+      "base",
+      "shell-qa-0013-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0013-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0013-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0013-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0014-short"
+    ],
+    [
+      "base",
+      "shell-qa-0014-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0014-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0014-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0014-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0014-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0015-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0015-short"
+    ],
+    [
+      "base",
+      "shell-qa-0015-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0015-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0015-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0015-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0016-short"
+    ],
+    [
+      "base",
+      "shell-qa-0016-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0016-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0016-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0016-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0016-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0017-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0017-short"
+    ],
+    [
+      "base",
+      "shell-qa-0017-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0017-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0017-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0017-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0018-short"
+    ],
+    [
+      "base",
+      "shell-qa-0018-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0018-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0018-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0018-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0018-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0019-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0019-short"
+    ],
+    [
+      "base",
+      "shell-qa-0019-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0019-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0019-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0019-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0020-short"
+    ],
+    [
+      "base",
+      "shell-qa-0020-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0020-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0020-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0020-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0020-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0021-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0021-short"
+    ],
+    [
+      "base",
+      "shell-qa-0021-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0021-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0021-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0021-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0022-short"
+    ],
+    [
+      "base",
+      "shell-qa-0022-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0022-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0022-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0022-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0022-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0023-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0023-short"
+    ],
+    [
+      "base",
+      "shell-qa-0023-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0023-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0023-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0023-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0024-short"
+    ],
+    [
+      "base",
+      "shell-qa-0024-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0024-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0024-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0024-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0024-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0025-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0025-short"
+    ],
+    [
+      "base",
+      "shell-qa-0025-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0025-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0025-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0025-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0026-short"
+    ],
+    [
+      "base",
+      "shell-qa-0026-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0026-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0026-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0026-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0026-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0027-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0027-short"
+    ],
+    [
+      "base",
+      "shell-qa-0027-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0027-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0027-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0027-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0028-short"
+    ],
+    [
+      "base",
+      "shell-qa-0028-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0028-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0028-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0028-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0028-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0029-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0029-short"
+    ],
+    [
+      "base",
+      "shell-qa-0029-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0029-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0029-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0029-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0030-short"
+    ],
+    [
+      "base",
+      "shell-qa-0030-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0030-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0030-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0030-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0030-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0031-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0031-short"
+    ],
+    [
+      "base",
+      "shell-qa-0031-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0031-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0031-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0031-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0032-short"
+    ],
+    [
+      "base",
+      "shell-qa-0032-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0032-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0032-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0032-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0032-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0033-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0033-short"
+    ],
+    [
+      "base",
+      "shell-qa-0033-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0033-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0033-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0033-cancel"
+    ],
+    [
+      "candidate",
+      "shell-qa-0034-short"
+    ],
+    [
+      "base",
+      "shell-qa-0034-short"
+    ],
+    [
+      "candidate",
+      "shell-qa-0034-staged"
+    ],
+    [
+      "base",
+      "shell-qa-0034-staged"
+    ],
+    [
+      "candidate",
+      "shell-qa-0034-cancel"
+    ],
+    [
+      "base",
+      "shell-qa-0034-cancel"
+    ]
+  ],
+  "streaming": true,
+  "host": "Linux-6.12.121+deb13-amd64-x86_64-with-glibc2.41",
+  "candidate_read_ms": 3500,
+  "count": 30,
+  "warmups": 5,
+  "runner_sha256": "4282b815c51c94a93d640ee024ea8ba24b40e7219d2e6947e769541c5937e334",
+  "measure_input": false,
+  "failure_count": 0,
+  "timing": {
+    "completion_ms": "launch tool sent to receipt of validated terminal output from wait",
+    "first_output_ms": "launch tool sent to receipt of the first output in a live cursor read",
+    "cancel_to_cleanup_ms": "kill tool sent to wait receipt confirming killed for the same job",
+    "input_ms": "fixed Git input through validated reply including any one-shot approval RPC"
+  },
+  "base": {
+    "samples": [
+      {
+        "workload": "short",
+        "trial": "shell-qa-0000-short",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": true,
+        "launch_ack_ms": 243.98072,
+        "first_output_ms": 317.440793,
+        "completion_ms": 480.384813,
+        "incremental_read_ms": 73.400538,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0000-staged",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 73.739834,
+        "first_output_ms": 144.391256,
+        "completion_ms": 375.501757,
+        "incremental_read_ms": 81.498602,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0000-cancel",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 136.221773
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0001-short",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 74.242807,
+        "first_output_ms": 142.361805,
+        "completion_ms": 304.134536,
+        "incremental_read_ms": 69.703999,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0001-staged",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 75.072394,
+        "first_output_ms": 147.536261,
+        "completion_ms": 305.966983,
+        "incremental_read_ms": 76.277888,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0001-cancel",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 144.431328
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0002-short",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 75.952057,
+        "first_output_ms": 146.133519,
+        "completion_ms": 303.633933,
+        "incremental_read_ms": 71.426504,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0002-staged",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 72.199636,
+        "first_output_ms": 139.354957,
+        "completion_ms": 297.978275,
+        "incremental_read_ms": 71.345092,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0002-cancel",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 140.342086
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0003-short",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 80.679556,
+        "first_output_ms": 167.852938,
+        "completion_ms": 362.426166,
+        "incremental_read_ms": 71.243462,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0003-staged",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 72.513171,
+        "first_output_ms": 140.880988,
+        "completion_ms": 299.411139,
+        "incremental_read_ms": 69.206755,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0003-cancel",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 133.00249
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0004-short",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 73.573945,
+        "first_output_ms": 140.615202,
+        "completion_ms": 291.485552,
+        "incremental_read_ms": 67.699006,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0004-staged",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.518212,
+        "first_output_ms": 133.337797,
+        "completion_ms": 292.604545,
+        "incremental_read_ms": 70.2331,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0004-cancel",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 133.937183
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0005-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 73.259046,
+        "first_output_ms": 138.171886,
+        "completion_ms": 298.16475,
+        "incremental_read_ms": 69.552997,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0005-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 75.133817,
+        "first_output_ms": 144.10446,
+        "completion_ms": 302.097268,
+        "incremental_read_ms": 73.386515,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0005-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 143.885518
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0006-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 70.431264,
+        "first_output_ms": 136.932136,
+        "completion_ms": 290.752651,
+        "incremental_read_ms": 69.275845,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0006-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 109.861353,
+        "first_output_ms": 185.132741,
+        "completion_ms": 361.079789,
+        "incremental_read_ms": 76.910082,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0006-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 155.73392
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0007-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 70.615188,
+        "first_output_ms": 141.350294,
+        "completion_ms": 311.412705,
+        "incremental_read_ms": 72.662119,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0007-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 72.60126,
+        "first_output_ms": 146.864891,
+        "completion_ms": 300.07267,
+        "incremental_read_ms": 70.744357,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0007-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 140.349595
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0008-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.868396,
+        "first_output_ms": 137.136575,
+        "completion_ms": 296.416262,
+        "incremental_read_ms": 69.068633,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0008-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 75.810209,
+        "first_output_ms": 145.22234,
+        "completion_ms": 297.572337,
+        "incremental_read_ms": 68.91909,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0008-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 138.607816
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0009-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 67.956975,
+        "first_output_ms": 132.787751,
+        "completion_ms": 281.473875,
+        "incremental_read_ms": 67.48249,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0009-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.184446,
+        "first_output_ms": 133.978604,
+        "completion_ms": 290.601352,
+        "incremental_read_ms": 72.437143,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0009-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 136.086005
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0010-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.708118,
+        "first_output_ms": 135.189927,
+        "completion_ms": 286.19625,
+        "incremental_read_ms": 69.079912,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0010-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 84.623786,
+        "first_output_ms": 162.144898,
+        "completion_ms": 321.952751,
+        "incremental_read_ms": 69.715209,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0010-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 135.31754
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0011-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 69.021504,
+        "first_output_ms": 136.93528,
+        "completion_ms": 292.144726,
+        "incremental_read_ms": 69.361441,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0011-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 72.571957,
+        "first_output_ms": 146.246939,
+        "completion_ms": 300.545521,
+        "incremental_read_ms": 70.691306,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0011-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 135.744875
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0012-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 67.817176,
+        "first_output_ms": 134.577858,
+        "completion_ms": 286.726678,
+        "incremental_read_ms": 72.28911,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0012-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 76.22267,
+        "first_output_ms": 144.305685,
+        "completion_ms": 301.783903,
+        "incremental_read_ms": 72.212803,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0012-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 132.6198
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0013-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 66.484658,
+        "first_output_ms": 137.224642,
+        "completion_ms": 312.887723,
+        "incremental_read_ms": 71.048053,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0013-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 71.485437,
+        "first_output_ms": 140.127414,
+        "completion_ms": 296.238639,
+        "incremental_read_ms": 71.091797,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0013-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 133.956824
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0014-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 69.541055,
+        "first_output_ms": 137.907302,
+        "completion_ms": 291.310047,
+        "incremental_read_ms": 69.224639,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0014-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 73.410192,
+        "first_output_ms": 142.949452,
+        "completion_ms": 296.911431,
+        "incremental_read_ms": 72.210631,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0014-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 139.27478
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0015-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.744287,
+        "first_output_ms": 138.718766,
+        "completion_ms": 295.753683,
+        "incremental_read_ms": 67.601262,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0015-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 70.431578,
+        "first_output_ms": 137.841717,
+        "completion_ms": 306.184555,
+        "incremental_read_ms": 80.552635,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0015-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 143.763452
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0016-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 69.22107,
+        "first_output_ms": 139.488522,
+        "completion_ms": 292.974317,
+        "incremental_read_ms": 70.845995,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0016-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 75.12928,
+        "first_output_ms": 174.212115,
+        "completion_ms": 351.560429,
+        "incremental_read_ms": 104.220314,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0016-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 143.745368
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0017-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 76.301008,
+        "first_output_ms": 147.907807,
+        "completion_ms": 318.703021,
+        "incremental_read_ms": 75.361354,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0017-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 74.978178,
+        "first_output_ms": 143.739154,
+        "completion_ms": 293.779792,
+        "incremental_read_ms": 73.248624,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0017-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 151.597742
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0018-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 67.637374,
+        "first_output_ms": 141.577368,
+        "completion_ms": 296.745822,
+        "incremental_read_ms": 70.698756,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0018-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 70.079783,
+        "first_output_ms": 136.320104,
+        "completion_ms": 291.238314,
+        "incremental_read_ms": 69.737114,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0018-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 142.756378
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0019-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 69.000909,
+        "first_output_ms": 135.402017,
+        "completion_ms": 291.73765,
+        "incremental_read_ms": 70.501424,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0019-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 74.990902,
+        "first_output_ms": 147.844788,
+        "completion_ms": 302.153735,
+        "incremental_read_ms": 71.086294,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0019-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 135.645398
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0020-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 75.183072,
+        "first_output_ms": 151.620952,
+        "completion_ms": 307.11855,
+        "incremental_read_ms": 73.558236,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0020-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 76.464559,
+        "first_output_ms": 147.997281,
+        "completion_ms": 362.40884,
+        "incremental_read_ms": 70.941882,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0020-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 133.454701
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0021-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 67.918055,
+        "first_output_ms": 135.056065,
+        "completion_ms": 284.253425,
+        "incremental_read_ms": 68.627876,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0021-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 73.858635,
+        "first_output_ms": 142.575738,
+        "completion_ms": 306.574941,
+        "incremental_read_ms": 70.234754,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0021-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 135.463135
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0022-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.17967,
+        "first_output_ms": 137.684173,
+        "completion_ms": 302.297308,
+        "incremental_read_ms": 67.505234,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0022-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 70.529045,
+        "first_output_ms": 144.689721,
+        "completion_ms": 294.2759,
+        "incremental_read_ms": 70.026866,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0022-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 139.672051
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0023-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.968979,
+        "first_output_ms": 137.416784,
+        "completion_ms": 289.961966,
+        "incremental_read_ms": 69.893789,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0023-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 70.007811,
+        "first_output_ms": 141.412723,
+        "completion_ms": 300.327065,
+        "incremental_read_ms": 78.451036,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0023-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 156.922069
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0024-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.904054,
+        "first_output_ms": 138.34205,
+        "completion_ms": 291.603745,
+        "incremental_read_ms": 71.59658,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0024-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 70.105487,
+        "first_output_ms": 143.211224,
+        "completion_ms": 305.350423,
+        "incremental_read_ms": 71.204624,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0024-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 146.576106
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0025-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.317776,
+        "first_output_ms": 135.865535,
+        "completion_ms": 287.820908,
+        "incremental_read_ms": 71.265874,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0025-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 69.708326,
+        "first_output_ms": 138.77327,
+        "completion_ms": 298.739094,
+        "incremental_read_ms": 82.178495,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0025-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 138.017022
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0026-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.14207,
+        "first_output_ms": 136.587645,
+        "completion_ms": 294.271821,
+        "incremental_read_ms": 67.6083,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0026-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 71.154404,
+        "first_output_ms": 137.95363,
+        "completion_ms": 289.645149,
+        "incremental_read_ms": 80.673705,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0026-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 143.481666
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0027-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 67.318647,
+        "first_output_ms": 132.680363,
+        "completion_ms": 287.994813,
+        "incremental_read_ms": 74.100943,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0027-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 73.887377,
+        "first_output_ms": 140.872508,
+        "completion_ms": 293.840532,
+        "incremental_read_ms": 72.358206,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0027-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 140.447465
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0028-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 69.201627,
+        "first_output_ms": 138.912656,
+        "completion_ms": 295.923598,
+        "incremental_read_ms": 73.830679,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0028-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 77.133646,
+        "first_output_ms": 146.745065,
+        "completion_ms": 303.694147,
+        "incremental_read_ms": 75.915785,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0028-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 143.583551
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0029-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 70.197132,
+        "first_output_ms": 143.713668,
+        "completion_ms": 307.762169,
+        "incremental_read_ms": 70.78806,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0029-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 75.337149,
+        "first_output_ms": 144.394961,
+        "completion_ms": 301.935709,
+        "incremental_read_ms": 70.818998,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0029-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 140.968214
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0030-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.227517,
+        "first_output_ms": 136.272883,
+        "completion_ms": 293.81452,
+        "incremental_read_ms": 69.16049,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0030-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 77.397008,
+        "first_output_ms": 147.365175,
+        "completion_ms": 299.937825,
+        "incremental_read_ms": 72.896287,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0030-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 139.80127
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0031-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 71.227824,
+        "first_output_ms": 137.686052,
+        "completion_ms": 287.677585,
+        "incremental_read_ms": 72.682886,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0031-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 72.544472,
+        "first_output_ms": 143.171386,
+        "completion_ms": 298.062123,
+        "incremental_read_ms": 73.851854,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0031-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 138.551828
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0032-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 70.06949,
+        "first_output_ms": 136.514783,
+        "completion_ms": 294.688206,
+        "incremental_read_ms": 73.359273,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0032-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 72.311235,
+        "first_output_ms": 140.536099,
+        "completion_ms": 300.217773,
+        "incremental_read_ms": 71.189255,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0032-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 145.863437
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0033-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 69.038927,
+        "first_output_ms": 141.045277,
+        "completion_ms": 297.985108,
+        "incremental_read_ms": 69.512542,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0033-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 74.873813,
+        "first_output_ms": 147.072978,
+        "completion_ms": 306.668495,
+        "incremental_read_ms": 74.679688,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0033-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 141.713726
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0034-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 71.19626,
+        "first_output_ms": 140.81138,
+        "completion_ms": 325.248213,
+        "incremental_read_ms": 69.412308,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0034-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 76.019814,
+        "first_output_ms": 147.576882,
+        "completion_ms": 304.585836,
+        "incremental_read_ms": 71.690113,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0034-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 138.405254
+      }
+    ],
+    "server_sha256": "72a96dfcb165341b327f09da5666baa8e0136348dda36a17d8dd369d41d2e4bc",
+    "provider_sha256": "85396b37fca18e9c5be793b02e349bb86154c28c8e2ba993e3d28d8d78e3c9f9",
+    "provider_manifest_sha256": "02a0d98855076eeebba7222bdd604a988a5d455fd594311deb77a3ad4e64e3b2",
+    "gateway_cold_ready_ms": 540.709692,
+    "distributions": {
+      "short": {
+        "launch_ack_ms": {
+          "count": 30,
+          "p50": 68.968979,
+          "p95": 75.183072
+        },
+        "first_output_ms": {
+          "count": 30,
+          "p50": 137.416784,
+          "p95": 147.907807
+        },
+        "completion_ms": {
+          "count": 30,
+          "p50": 293.81452,
+          "p95": 318.703021
+        },
+        "incremental_read_ms": {
+          "count": 30,
+          "p50": 69.893789,
+          "p95": 74.100943
+        },
+        "first_read_attempts": {
+          "count": 30,
+          "p50": 1,
+          "p95": 1
+        }
+      },
+      "staged": {
+        "launch_ack_ms": {
+          "count": 30,
+          "p50": 73.858635,
+          "p95": 84.623786
+        },
+        "first_output_ms": {
+          "count": 30,
+          "p50": 144.10446,
+          "p95": 174.212115
+        },
+        "completion_ms": {
+          "count": 30,
+          "p50": 300.327065,
+          "p95": 361.079789
+        },
+        "incremental_read_ms": {
+          "count": 30,
+          "p50": 72.210631,
+          "p95": 82.178495
+        },
+        "first_read_attempts": {
+          "count": 30,
+          "p50": 1,
+          "p95": 1
+        }
+      },
+      "cancel": {
+        "cancel_to_cleanup_ms": {
+          "count": 30,
+          "p50": 139.80127,
+          "p95": 155.73392
+        }
+      }
+    },
+    "gateway_peak_rss_bytes": 382640128
+  },
+  "candidate": {
+    "samples": [
+      {
+        "workload": "short",
+        "trial": "shell-qa-0000-short",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": true,
+        "launch_ack_ms": 238.415059,
+        "first_output_ms": 317.488947,
+        "completion_ms": 485.922924,
+        "incremental_read_ms": 71.01655,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0000-staged",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 71.539424,
+        "first_output_ms": 136.618582,
+        "completion_ms": 289.886834,
+        "incremental_read_ms": 69.195378,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0000-cancel",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 150.199541
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0001-short",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 72.889359,
+        "first_output_ms": 143.510923,
+        "completion_ms": 322.746192,
+        "incremental_read_ms": 73.864673,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0001-staged",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 71.735868,
+        "first_output_ms": 140.289275,
+        "completion_ms": 301.465281,
+        "incremental_read_ms": 71.6379,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0001-cancel",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 143.19213
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0002-short",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 69.087917,
+        "first_output_ms": 137.322033,
+        "completion_ms": 295.736264,
+        "incremental_read_ms": 75.937681,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0002-staged",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 73.707454,
+        "first_output_ms": 151.799724,
+        "completion_ms": 308.057562,
+        "incremental_read_ms": 70.423445,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0002-cancel",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 140.044455
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0003-short",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 74.432155,
+        "first_output_ms": 144.316441,
+        "completion_ms": 304.486299,
+        "incremental_read_ms": 67.873839,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0003-staged",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 73.28566,
+        "first_output_ms": 138.610338,
+        "completion_ms": 290.704123,
+        "incremental_read_ms": 71.051772,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0003-cancel",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 142.349878
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0004-short",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 66.840798,
+        "first_output_ms": 131.544371,
+        "completion_ms": 281.112578,
+        "incremental_read_ms": 70.175867,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0004-staged",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 75.884277,
+        "first_output_ms": 142.964996,
+        "completion_ms": 298.510914,
+        "incremental_read_ms": 68.531776,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0004-cancel",
+        "deferrals": 0,
+        "warmup": true,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 143.34871
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0005-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.003958,
+        "first_output_ms": 136.148761,
+        "completion_ms": 295.271152,
+        "incremental_read_ms": 73.735306,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0005-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 77.881941,
+        "first_output_ms": 145.583629,
+        "completion_ms": 303.092726,
+        "incremental_read_ms": 71.041453,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0005-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 139.834777
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0006-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.797539,
+        "first_output_ms": 137.569991,
+        "completion_ms": 291.695482,
+        "incremental_read_ms": 69.659112,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0006-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.68814,
+        "first_output_ms": 136.325711,
+        "completion_ms": 288.1939,
+        "incremental_read_ms": 70.783931,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0006-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 138.144743
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0007-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 67.573463,
+        "first_output_ms": 141.630756,
+        "completion_ms": 294.026059,
+        "incremental_read_ms": 70.055173,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0007-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 73.214976,
+        "first_output_ms": 142.296915,
+        "completion_ms": 303.354837,
+        "incremental_read_ms": 75.402835,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0007-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 135.156924
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0008-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 69.430283,
+        "first_output_ms": 138.867767,
+        "completion_ms": 302.031377,
+        "incremental_read_ms": 72.104776,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0008-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 75.174159,
+        "first_output_ms": 146.145527,
+        "completion_ms": 332.531686,
+        "incremental_read_ms": 69.317982,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0008-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 141.348351
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0009-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 70.505715,
+        "first_output_ms": 152.008232,
+        "completion_ms": 312.367259,
+        "incremental_read_ms": 66.867804,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0009-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.49804,
+        "first_output_ms": 133.40235,
+        "completion_ms": 281.808585,
+        "incremental_read_ms": 72.514846,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0009-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 139.866938
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0010-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 70.045873,
+        "first_output_ms": 137.71378,
+        "completion_ms": 302.99998,
+        "incremental_read_ms": 67.898142,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0010-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 76.143664,
+        "first_output_ms": 147.89208,
+        "completion_ms": 297.122647,
+        "incremental_read_ms": 70.079212,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0010-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 142.697946
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0011-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.338347,
+        "first_output_ms": 165.052367,
+        "completion_ms": 337.573612,
+        "incremental_read_ms": 71.672003,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0011-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 69.533398,
+        "first_output_ms": 136.040153,
+        "completion_ms": 291.522182,
+        "incremental_read_ms": 70.808144,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0011-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 135.62632
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0012-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 77.436513,
+        "first_output_ms": 169.780424,
+        "completion_ms": 334.624608,
+        "incremental_read_ms": 73.788881,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0012-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 76.853722,
+        "first_output_ms": 148.307404,
+        "completion_ms": 298.206575,
+        "incremental_read_ms": 70.463584,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0012-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 133.656871
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0013-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 70.32379,
+        "first_output_ms": 142.786219,
+        "completion_ms": 297.390594,
+        "incremental_read_ms": 66.85629,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0013-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.890271,
+        "first_output_ms": 135.287555,
+        "completion_ms": 282.254712,
+        "incremental_read_ms": 69.18872,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0013-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 139.37927
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0014-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 70.852956,
+        "first_output_ms": 144.029119,
+        "completion_ms": 307.868146,
+        "incremental_read_ms": 70.385925,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0014-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 104.085453,
+        "first_output_ms": 181.782899,
+        "completion_ms": 346.186241,
+        "incremental_read_ms": 77.309762,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0014-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 135.873705
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0015-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 69.129045,
+        "first_output_ms": 134.926403,
+        "completion_ms": 289.371841,
+        "incremental_read_ms": 70.43361,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0015-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 103.323145,
+        "first_output_ms": 178.515965,
+        "completion_ms": 347.62542,
+        "incremental_read_ms": 73.784293,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0015-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 133.908172
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0016-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 70.354486,
+        "first_output_ms": 136.879398,
+        "completion_ms": 286.385641,
+        "incremental_read_ms": 67.493383,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0016-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 69.463093,
+        "first_output_ms": 134.568015,
+        "completion_ms": 294.147861,
+        "incremental_read_ms": 72.293753,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0016-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 137.788857
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0017-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 65.588244,
+        "first_output_ms": 129.984999,
+        "completion_ms": 277.634381,
+        "incremental_read_ms": 69.701985,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0017-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 70.713082,
+        "first_output_ms": 134.867508,
+        "completion_ms": 290.905818,
+        "incremental_read_ms": 69.828135,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0017-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 131.057015
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0018-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 65.145201,
+        "first_output_ms": 133.457951,
+        "completion_ms": 284.961964,
+        "incremental_read_ms": 66.925038,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0018-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 66.991814,
+        "first_output_ms": 132.761367,
+        "completion_ms": 284.984108,
+        "incremental_read_ms": 68.641926,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0018-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 143.457942
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0019-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 66.118094,
+        "first_output_ms": 131.531192,
+        "completion_ms": 282.196719,
+        "incremental_read_ms": 68.068937,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0019-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 73.558863,
+        "first_output_ms": 145.106314,
+        "completion_ms": 297.197229,
+        "incremental_read_ms": 70.431497,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0019-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 138.483749
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0020-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 72.551784,
+        "first_output_ms": 142.278672,
+        "completion_ms": 383.245417,
+        "incremental_read_ms": 85.022128,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0020-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 71.227364,
+        "first_output_ms": 138.627153,
+        "completion_ms": 301.449579,
+        "incremental_read_ms": 69.546816,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0020-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 132.550796
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0021-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 87.345061,
+        "first_output_ms": 156.743062,
+        "completion_ms": 310.997856,
+        "incremental_read_ms": 67.928397,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0021-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 70.693035,
+        "first_output_ms": 135.892004,
+        "completion_ms": 290.957679,
+        "incremental_read_ms": 72.512362,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0021-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 135.535377
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0022-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 67.25862,
+        "first_output_ms": 140.439993,
+        "completion_ms": 292.097184,
+        "incremental_read_ms": 67.664764,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0022-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 66.960641,
+        "first_output_ms": 134.252504,
+        "completion_ms": 281.997071,
+        "incremental_read_ms": 69.959532,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0022-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 135.115619
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0023-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 83.344717,
+        "first_output_ms": 160.632561,
+        "completion_ms": 333.865938,
+        "incremental_read_ms": 88.18384,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0023-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 72.2302,
+        "first_output_ms": 141.671526,
+        "completion_ms": 293.242764,
+        "incremental_read_ms": 70.162889,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0023-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 134.753714
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0024-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 72.289857,
+        "first_output_ms": 147.489813,
+        "completion_ms": 328.117028,
+        "incremental_read_ms": 68.400655,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0024-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 73.722393,
+        "first_output_ms": 140.714213,
+        "completion_ms": 293.465694,
+        "incremental_read_ms": 70.592257,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0024-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 154.58459
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0025-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 65.804391,
+        "first_output_ms": 130.546398,
+        "completion_ms": 286.02766,
+        "incremental_read_ms": 68.482434,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0025-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 71.867314,
+        "first_output_ms": 143.519471,
+        "completion_ms": 301.968412,
+        "incremental_read_ms": 87.338404,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0025-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 142.187094
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0026-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 66.247469,
+        "first_output_ms": 132.279752,
+        "completion_ms": 279.204383,
+        "incremental_read_ms": 67.375678,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0026-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.472848,
+        "first_output_ms": 133.447713,
+        "completion_ms": 294.410341,
+        "incremental_read_ms": 70.607876,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0026-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 137.039181
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0027-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 72.395533,
+        "first_output_ms": 142.241312,
+        "completion_ms": 292.99275,
+        "incremental_read_ms": 74.771449,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0027-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 67.033506,
+        "first_output_ms": 132.390478,
+        "completion_ms": 289.11513,
+        "incremental_read_ms": 72.546478,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0027-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 142.588892
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0028-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 66.237048,
+        "first_output_ms": 133.19204,
+        "completion_ms": 285.098565,
+        "incremental_read_ms": 68.364548,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0028-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.919702,
+        "first_output_ms": 136.883203,
+        "completion_ms": 287.462376,
+        "incremental_read_ms": 71.686551,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0028-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 137.437239
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0029-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 73.264192,
+        "first_output_ms": 145.008627,
+        "completion_ms": 305.72361,
+        "incremental_read_ms": 80.108363,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0029-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 69.014772,
+        "first_output_ms": 135.588124,
+        "completion_ms": 296.805509,
+        "incremental_read_ms": 71.988709,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0029-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 131.435934
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0030-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 71.916601,
+        "first_output_ms": 137.591397,
+        "completion_ms": 288.653677,
+        "incremental_read_ms": 71.603885,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0030-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.508537,
+        "first_output_ms": 133.39019,
+        "completion_ms": 281.56299,
+        "incremental_read_ms": 68.895591,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0030-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 136.546472
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0031-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.681709,
+        "first_output_ms": 140.920604,
+        "completion_ms": 293.522405,
+        "incremental_read_ms": 70.065208,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0031-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.880829,
+        "first_output_ms": 141.424096,
+        "completion_ms": 296.917625,
+        "incremental_read_ms": 70.87817,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0031-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 137.765475
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0032-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 66.003087,
+        "first_output_ms": 132.558426,
+        "completion_ms": 287.245082,
+        "incremental_read_ms": 68.336906,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0032-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.587053,
+        "first_output_ms": 138.335105,
+        "completion_ms": 299.888496,
+        "incremental_read_ms": 71.389054,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0032-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 137.848806
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0033-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 82.745866,
+        "first_output_ms": 151.483883,
+        "completion_ms": 328.081926,
+        "incremental_read_ms": 80.276302,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0033-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.609593,
+        "first_output_ms": 136.226587,
+        "completion_ms": 298.417398,
+        "incremental_read_ms": 71.762512,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0033-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 136.140331
+      },
+      {
+        "workload": "short",
+        "trial": "shell-qa-0034-short",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 68.686569,
+        "first_output_ms": 137.617207,
+        "completion_ms": 306.761224,
+        "incremental_read_ms": 72.886694,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "staged",
+        "trial": "shell-qa-0034-staged",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "launch_ack_ms": 73.649373,
+        "first_output_ms": 138.667385,
+        "completion_ms": 286.929543,
+        "incremental_read_ms": 69.454927,
+        "first_read_attempts": 1
+      },
+      {
+        "workload": "cancel",
+        "trial": "shell-qa-0034-cancel",
+        "deferrals": 0,
+        "warmup": false,
+        "first_job_after_gateway_start": false,
+        "cancel_to_cleanup_ms": 143.494671
+      }
+    ],
+    "server_sha256": "dbcf50067d543d9a927128486c53d30c8b5a4a4d18cab481061e8b4556e6c33d",
+    "provider_sha256": "b1f5c708f2d4c5445608342bfd7a99182e40da05b30673e96103881851f02edd",
+    "provider_manifest_sha256": "6b911299ae536a89f0bd3f5a5118365138aeb4ae2fe8756f25185db3a92820d1",
+    "gateway_cold_ready_ms": 512.931258,
+    "distributions": {
+      "short": {
+        "launch_ack_ms": {
+          "count": 30,
+          "p50": 69.129045,
+          "p95": 83.344717
+        },
+        "first_output_ms": {
+          "count": 30,
+          "p50": 138.867767,
+          "p95": 165.052367
+        },
+        "completion_ms": {
+          "count": 30,
+          "p50": 294.026059,
+          "p95": 337.573612
+        },
+        "incremental_read_ms": {
+          "count": 30,
+          "p50": 69.701985,
+          "p95": 85.022128
+        },
+        "first_read_attempts": {
+          "count": 30,
+          "p50": 1,
+          "p95": 1
+        }
+      },
+      "staged": {
+        "launch_ack_ms": {
+          "count": 30,
+          "p50": 69.533398,
+          "p95": 103.323145
+        },
+        "first_output_ms": {
+          "count": 30,
+          "p50": 136.883203,
+          "p95": 178.515965
+        },
+        "completion_ms": {
+          "count": 30,
+          "p50": 294.147861,
+          "p95": 346.186241
+        },
+        "incremental_read_ms": {
+          "count": 30,
+          "p50": 70.783931,
+          "p95": 77.309762
+        },
+        "first_read_attempts": {
+          "count": 30,
+          "p50": 1,
+          "p95": 1
+        }
+      },
+      "cancel": {
+        "cancel_to_cleanup_ms": {
+          "count": 30,
+          "p50": 137.437239,
+          "p95": 143.494671
+        }
+      }
+    },
+    "gateway_peak_rss_bytes": 382054400
+  },
+  "pairs": {
+    "short": {
+      "launch_ack_ms": {
+        "p50_base_over_candidate": 0.9976845333245961,
+        "p95_base_over_candidate": 0.902073637132873
+      },
+      "first_output_ms": {
+        "p50_base_over_candidate": 0.9895513333918592,
+        "p95_base_over_candidate": 0.8961265426747863
+      },
+      "completion_ms": {
+        "p50_base_over_candidate": 0.9992805433616346,
+        "p95_base_over_candidate": 0.9440993302521524
+      },
+      "incremental_read_ms": {
+        "p50_base_over_candidate": 1.0027517724208286,
+        "p95_base_over_candidate": 0.8715489101848874
+      },
+      "first_read_attempts": {
+        "p50_base_over_candidate": 1.0,
+        "p95_base_over_candidate": 1.0
+      }
+    },
+    "staged": {
+      "launch_ack_ms": {
+        "p50_base_over_candidate": 1.0622037340962396,
+        "p95_base_over_candidate": 0.8190206173069935
+      },
+      "first_output_ms": {
+        "p50_base_over_candidate": 1.0527548803778355,
+        "p95_base_over_candidate": 0.9758909518260734
+      },
+      "completion_ms": {
+        "p50_base_over_candidate": 1.0210071355915793,
+        "p95_base_over_candidate": 1.0430217791353529
+      },
+      "incremental_read_ms": {
+        "p50_base_over_candidate": 1.020155704548254,
+        "p95_base_over_candidate": 1.0629769497932227
+      },
+      "first_read_attempts": {
+        "p50_base_over_candidate": 1.0,
+        "p95_base_over_candidate": 1.0
+      }
+    },
+    "cancel": {
+      "cancel_to_cleanup_ms": {
+        "p50_base_over_candidate": 1.0172008039247644,
+        "p95_base_over_candidate": 1.085294101270144
+      }
+    },
+    "git_input": null,
+    "interactive_terminal": null
+  }
+}

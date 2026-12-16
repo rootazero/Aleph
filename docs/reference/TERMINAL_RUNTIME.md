@@ -2,6 +2,21 @@
 
 本文件描述当前终端能力。原先的 herdr 风格运行时 agent 探测、状态仲裁、观察工具和 agent 面板已经移除；历史设计与实现记录保留在 `docs/superpowers/` 中，不再作为现行架构契约。
 
+## 作业与会话 / Jobs and sessions
+
+| 入口 / Surface | 标识和归属 / Identity and ownership |
+|---|---|
+| 人工终端 / Human terminal | `pty.*` 使用 Gateway PTY 会话 ID，检查连接权限和会话归属。 / The Gateway checks connection authority and PTY session ownership. |
+| `bash` 的 `interactive` 模式 / Interactive Bash | Sandbox Provider 持有独立终端。Core 以 `process_id` 标识作业，以一次性 `input_id` 绑定当前可写状态。 / The Sandbox Provider owns a separate terminal. Core binds a job to `process_id` and each writable state to a fresh `input_id`. |
+
+`pty.attach` 不能接管交互式 Bash 作业。重新连接可按 PTY 规则恢复人工终端画面，不能恢复旧作业的输入授权。当前只协商固定 Git 查询，详见[可用条件](SANDBOX.md#shell-safety--shell-安全)和[输入参数](TOOL_SYSTEM.md#code-execution)。
+
+`pty.attach` cannot take over an interactive Bash job. Reconnecting can restore a human terminal view under PTY rules. It cannot restore write authority over a previous job. Only the fixed Git query is negotiated. See [availability](SANDBOX.md#shell-safety--shell-安全) and [input arguments](TOOL_SYSTEM.md#code-execution).
+
+模型只能通过 [Gateway 适配器](../../src/capability/tool_adapters.rs) 的 `terminal_capability` 查询人工会话列表。模型使用 [Bash 工具](../../src/tools/scoped/mod.rs) 公布的 `interactive` 和 `write_stdin` 操作自己的沙箱作业。人工会话 ID 不能作为作业的输入许可。
+
+The model can only list operator sessions through the [Gateway adapter](../../src/capability/tool_adapters.rs) for `terminal_capability`. It uses `interactive` and `write_stdin` advertised by the [Bash tool](../../src/tools/scoped/mod.rs) for its own sandbox jobs. An operator session ID cannot authorize job input.
+
 ## 当前边界
 
 Core 的 `src/gateway/pty/` 持有公开会话、所有权和生命周期。`crates/aleph-terminal-provider/` 持有原生 PTY、唯一 VT screen、输入、尺寸、attach 快照、OSC 7 cwd、title 和退出事件。客户端通过 RPC 与事件维护 tab 选择并渲染 screen frame。

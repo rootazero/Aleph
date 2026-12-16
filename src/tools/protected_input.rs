@@ -29,6 +29,12 @@ pub(crate) fn is_protected(name: &str, args: &Value) -> bool {
             || (name.len() <= 48
                 && crate::tools::name_repair::repair_tool_name(name, &[target]).is_some())
     };
+    if targets("terminal_capability")
+        && !(args.get("operation").and_then(Value::as_str) == Some("list")
+            && args.as_object().is_some_and(|fields| fields.len() == 1))
+    {
+        return true;
+    }
     let private_field = [
         "stdin_profile",
         "record",
@@ -42,7 +48,9 @@ pub(crate) fn is_protected(name: &str, args: &Value) -> bool {
     ]
     .iter()
     .any(|key| args.get(*key).is_some());
-    if (!args.is_object() || private_field) && targets("bash") {
+    if (!args.is_object() || private_field || bash_interaction::has_terminal_fields(args))
+        && targets("bash")
+    {
         return true;
     }
     [
@@ -183,6 +191,25 @@ mod tests {
     }
 
     #[test]
+    fn model_terminal_operations_never_forward_human_session_data() {
+        for operation in ["spawn", "input", "attach", "history", "resize", "close"] {
+            let args = json!({"operation":operation, "data":"private"});
+            assert_eq!(
+                project_arguments("terminal_capability", &args),
+                Some(json!({"redacted":true}))
+            );
+        }
+        assert!(is_protected(
+            "terminal_capability",
+            &json!({"operation":"list", "data":"private"})
+        ));
+        assert!(!is_protected(
+            "terminal_capability",
+            &json!({"operation":"list"})
+        ));
+    }
+
+    #[test]
     fn ordinary_tool_arguments_need_no_projection() {
         for (name, input) in [
             ("bash", json!({"command": "pwd"})),
@@ -207,4 +234,19 @@ mod tests {
             assert_eq!(project_arguments(name, &input), None);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn shell_policy_frame_protected_before_deserialization() {
+    for request in [
+        json!({"cmd":"CANARY", "interactive":false}),
+        json!({"cmd":"CANARY", "input":"CANARY"}),
+        json!({"input_id":"CANARY"}),
+        json!({"process_action":"interrupt","process_id":7}),
+    ] {
+        let projected = project_arguments("bash", &request).unwrap();
+        assert!(!projected.to_string().contains("CANARY"));
+    }
+    assert!(project_arguments("other-tool", &json!({"input":"ordinary"})).is_none());
 }

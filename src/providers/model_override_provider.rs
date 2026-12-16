@@ -95,6 +95,13 @@ impl AiProvider for ModelOverrideProvider {
     }
 
     /// The stamped model IS the serving model — this wrapper exists to pin it.
+    fn thinking_target(
+        &self,
+        _model: Option<&str>,
+    ) -> Option<crate::providers::model_catalog::ThinkingTarget> {
+        self.inner.thinking_target(Some(&self.model))
+    }
+
     fn serving_model_hint(&self) -> Option<std::borrow::Cow<'_, str>> {
         Some(std::borrow::Cow::Borrowed(self.model.as_str()))
     }
