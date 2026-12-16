@@ -14,6 +14,22 @@ use futures::future::BoxFuture;
 use futures::stream;
 use futures::StreamExt;
 
+pub(in crate::harness) fn control_groups(names: &[&str]) -> Vec<std::ops::Range<usize>> {
+    let mut start = 0;
+    names
+        .chunk_by(|a, b| *a != "session_compact" && *b != "session_compact")
+        .map(|chunk| {
+            let range = start..start + chunk.len();
+            start = range.end;
+            range
+        })
+        .collect()
+}
+
+// A missing delivery must not be repeated even after a successful control
+// clears the recent failure set. Only successful calls have a reusable output.
+type BatchMemo = HashMap<(String, String), Option<ToolOutput>>;
+
 /// What one tool execute resolves to, before any event emission.
 type ExecOutcome = Result<ToolOutput, crate::tools::service::ToolError>;
 type JournaledOutcome =
@@ -243,47 +259,42 @@ impl AgentHarness {
             );
         }
         let parallel_enabled = matches!(self.deps.parallel_tool_concurrency, Some(n) if n >= 2);
-        let has_private_input = calls
-            .iter()
-            .any(|(_, private_input)| private_input.is_some());
-        let mut groups = Vec::new();
-        let mut canonical: Vec<String> = Vec::new();
+        let names: Vec<_> = calls.iter().map(|(call, _)| call.name.as_str()).collect();
+        let mut groups = control_groups(&names);
         let mut claims = Vec::new();
-        if parallel_enabled && calls.len() >= 2 && !has_private_input {
-            for (call, _) in &calls {
-                canonical.push(super::canonical_json_string(&call.arguments));
-                claims.push(
-                    self.deps
-                        .tools
-                        .call_concurrency_claim(&call.name, &call.arguments)
-                        .await,
-                );
-            }
-            // The serial memo owns within-batch duplicates.
+        if parallel_enabled && calls.len() >= 2 && calls.iter().all(|(_, input)| input.is_none()) {
+            let tools = &self.deps.tools;
             let mut seen = HashSet::new();
-            let has_duplicate = calls
-                .iter()
-                .zip(&canonical)
-                .any(|((call, _), canon)| !seen.insert((call.name.as_str(), canon.as_str())));
-            if !has_duplicate {
-                groups = crate::tools::concurrency::partition_parallel_groups(&claims);
+            for (call, _) in &calls {
+                seen.insert((&call.name, super::canonical_json_string(&call.arguments)));
+                let claim = tools
+                    .call_concurrency_claim(&call.name, &call.arguments)
+                    .await;
+                claims.push(claim);
             }
-        }
-        // Without a group of two, one serial group does the same work with one
-        // memo.
-        if !groups.iter().any(|&(start, end)| end - start >= 2) {
-            groups = vec![(0, calls.len())];
-            canonical.clear();
+            // Duplicates need the serial memo across all control boundaries.
+            let mut partitions = Vec::new();
+            if seen.len() == calls.len() {
+                for range in &groups {
+                    let slice = &claims[range.clone()];
+                    for (start, end) in crate::tools::concurrency::partition_parallel_groups(slice)
+                    {
+                        partitions.push(range.start + start..range.start + end);
+                    }
+                }
+            }
+            if partitions.iter().any(|range| range.len() >= 2) {
+                groups = partitions;
+            } else {
+                claims.clear();
+            }
         }
 
+        let mut memo = BatchMemo::new();
         let mut executed_count: usize = 0;
         let mut remaining = calls.into_iter();
-        for (start, end) in groups {
-            // Cancel checkpoint. Without it `/stop` still walks every remaining
-            // group: each call is logged, dispatched into an instant
-            // cancellation error and logged again, and the model reads those
-            // phantom failures next turn. Closing the pending blocks supplies
-            // the tool_use↔result pairing dispatch would have.
+        for range in groups {
+            // Close pending tool uses without dispatching phantom failures on `/stop`.
             if run_cancel.is_cancelled() {
                 let pending = remaining.by_ref().map(|(call, _)| call.id).collect();
                 let reason = UNSTARTED_CANCELLED;
@@ -291,11 +302,9 @@ impl AgentHarness {
                     .await;
                 break;
             }
-            let parallel = end - start >= 2 && !canonical.is_empty();
-            // Cooperative steer checkpoint, once per group: each check is a
-            // seq-ranged store read, and a parallel group is not interruptible
-            // mid-flight by design. A newer user message defers everything still
-            // pending. R7/R10: mechanical, no intent judgement here.
+            let parallel = range.len() >= 2 && !claims.is_empty();
+            // A newer user message defers every pending group. In-flight parallel
+            // groups are not interruptible, so read the tail once per boundary.
             if self.has_unanswered_user_message(session_id).await {
                 let deferred: Vec<NativeToolCall> =
                     remaining.by_ref().map(|(call, _)| call).collect();
@@ -304,14 +313,14 @@ impl AgentHarness {
                 self.record_activity().await;
                 break;
             }
-            let group: Vec<_> = remaining.by_ref().take(end - start).collect();
+            let group: Vec<_> = remaining.by_ref().take(range.len()).collect();
             executed_count += if parallel {
                 let group = group.into_iter().map(|(call, _)| call).collect();
                 self.act_parallel(
                     session_id,
                     turn_id,
                     group,
-                    &claims[start..end],
+                    &claims[range],
                     callback,
                     iteration,
                     budget_turn_id,
@@ -323,6 +332,7 @@ impl AgentHarness {
                     session_id,
                     turn_id,
                     group,
+                    &mut memo,
                     callback,
                     iteration,
                     budget_turn_id,
@@ -398,19 +408,13 @@ impl AgentHarness {
         session_id: &SessionId,
         turn_id: TurnId,
         tool_calls: Vec<(NativeToolCall, Option<serde_json::Value>)>,
+        memo: &mut BatchMemo,
         callback: &mut dyn HarnessCallback,
         iteration: usize,
         budget_turn_id: &crate::tools::turn_budget::TurnId,
         run_cancel: &CancellationToken,
     ) -> Result<usize, HarnessError> {
         let mut executed_count: usize = 0;
-
-        // Within-batch idempotency memo. Scoped to this single dispatch group:
-        // duplicate calls inside one group are deduplicated, but a legitimate
-        // cross-turn repeat (e.g. `read_file` after `write_file`, or any
-        // time-varying tool such as `get_current_time`) always re-executes
-        // against fresh state instead of replaying a stale result.
-        let mut tool_call_cache: HashMap<(String, String), ToolOutput> = HashMap::new();
 
         let mut remaining = tool_calls.into_iter();
         while let Some((call, private_input)) = remaining.next() {
@@ -429,7 +433,7 @@ impl AgentHarness {
                     turn_id,
                     call,
                     private_input,
-                    &tool_call_cache,
+                    memo,
                     callback,
                     iteration,
                 )
@@ -447,6 +451,8 @@ impl AgentHarness {
             let (execution, _in_flight_guard) =
                 self.execute_call(session_id, turn_id, &mut admitted, run_cancel.child_token());
             let (outcome, dur_ms) = execution.await;
+            let unavailable =
+                matches!(&outcome, Ok((Err(error), _)) if error.is_delivery_unavailable());
             let cache_key = admitted.cache_key;
             let committed = self
                 .commit_call(
@@ -462,10 +468,7 @@ impl AgentHarness {
                 )
                 .await?;
             executed_count += usize::from(committed.memo == Some(true));
-            // Cross-batch dedup: a success clears the failure set (the model
-            // has pivoted to a working strategy); only a NON-retryable failure
-            // enters it, because a timeout or transport blip says nothing about
-            // the call.
+            // Only non-retryable failures enter the cross-batch refusal set.
             match committed.memo {
                 Some(true) => self.clear_failures(),
                 Some(false) => {
@@ -475,8 +478,8 @@ impl AgentHarness {
                 }
                 None => {}
             }
-            if let (Some(key), Some(output)) = (cache_key, committed.output) {
-                tool_call_cache.insert(key, output);
+            if let Some(key) = cache_key.filter(|_| unavailable || committed.output.is_some()) {
+                memo.insert(key, committed.output);
             }
 
             // Record activity after each tool execution completes so the stall
@@ -496,7 +499,7 @@ impl AgentHarness {
         turn_id: TurnId,
         mut call: NativeToolCall,
         private_input: Option<serde_json::Value>,
-        memo: &HashMap<(String, String), ToolOutput>,
+        memo: &BatchMemo,
         callback: &mut dyn HarnessCallback,
         iteration: usize,
     ) -> Result<Admission, HarnessError> {
@@ -578,15 +581,11 @@ impl AgentHarness {
             )
         });
 
-        // Cross-batch dedup: refuse identical (tool, args) that already
-        // failed earlier in this run. The synthesized ToolError nudges
-        // the LLM to pivot instead of looping on the same deterministic
-        // failure (sandbox-blocked URL, quota-exhausted API, etc.). The
-        // failure set is cleared whenever any tool succeeds.
-        if cache_key
-            .as_ref()
-            .is_some_and(|(name, args)| self.is_recent_failure(name, args))
-        {
+        // A later success clears recent failures, but an unavailable result
+        // still blocks duplicate execution for the rest of this batch.
+        if cache_key.as_ref().is_some_and(|key| {
+            self.is_recent_failure(&key.0, &key.1) || matches!(memo.get(key), Some(None))
+        }) {
             tracing::warn!(
                 tool = %call.name,
                 call_id = %call.id,
@@ -601,7 +600,7 @@ impl AgentHarness {
         }
 
         // Parallel groups exclude duplicates. A serial memo hit has no new source.
-        if let Some(cached) = cache_key.as_ref().and_then(|key| memo.get(key)) {
+        if let Some(Some(cached)) = cache_key.as_ref().and_then(|key| memo.get(key)) {
             tracing::warn!(
                 tool = %call.name,
                 call_id = %call.id,

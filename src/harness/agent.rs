@@ -40,7 +40,7 @@ use crate::providers::adapter::NativeToolCall;
 use crate::session::events::{SessionEvent, SessionEventRecord, TurnId};
 use crate::session::service::SessionId;
 
-mod act;
+pub(super) mod act;
 mod control;
 mod guardrails;
 mod phases;
