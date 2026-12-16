@@ -622,6 +622,9 @@ impl SessionPatch {
                 ]
                 .iter()
                 .any(|key| metadata.contains_key(*key))
+                    || metadata
+                        .keys()
+                        .any(|key| key.trim_end_matches('_') == "__aleph_legacy_metadata")
             })
     }
 

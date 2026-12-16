@@ -52,6 +52,7 @@ pub struct ThinkingProfile {
     entries: Vec<(ThinkLevel, ThinkingWire)>,
     limit: u32,
     minimum: u32,
+    maximum: u32,
     forced_floor: Option<u32>,
 }
 
@@ -113,6 +114,7 @@ impl ThinkingProfile {
             entries: Vec::new(),
             limit: thinking_output_limit(&id, def),
             minimum: 1024,
+            maximum: u32::MAX,
             forced_floor: None,
         };
         let reasoning = def.and_then(|d| d.reasoning);
@@ -247,13 +249,14 @@ impl ThinkingProfile {
         maximum: u32,
         wire: fn(u32) -> ThinkingWire,
     ) {
+        self.maximum = maximum;
         for level in ThinkLevel::ALL.into_iter().skip(1) {
             let declared = mapped(map, level)
                 .and_then(|v| v.parse::<u32>().ok())
                 .filter(|v| *v >= self.minimum);
             // An explicit map grants only valid entries on an unverified host.
             if let Some(budget) = declared.or_else(|| native_budget(level).filter(|_| defaults)) {
-                self.entries.push((level, wire(budget.min(maximum))));
+                self.entries.push((level, wire(budget)));
             }
         }
     }
@@ -272,7 +275,9 @@ impl ThinkingProfile {
                 });
             }
             // Reserve a normal reply when possible, otherwise at least one token.
-            Ok(budget.min(limit.saturating_sub(1024).max(self.minimum)))
+            Ok(budget
+                .min(self.maximum)
+                .min(limit.saturating_sub(1024).max(self.minimum)))
         };
         Ok(match wire {
             ThinkingWire::ClaudeBudget(v) => ThinkingWire::ClaudeBudget(cap(v)?),

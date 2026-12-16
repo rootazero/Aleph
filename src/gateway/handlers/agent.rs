@@ -2710,9 +2710,6 @@ mod tests {
         );
     }
 
-    /// An unknown tier id is refused, not ignored. Dropping it would run the
-    /// turn at the GLOBAL tier — potentially weaker than the one the user
-    /// believes is armed, and silently so.
     #[tokio::test]
     async fn thinking_turn_origin_legacy_max_is_high() {
         let key = AgentRouter::new().route(None, None, None, None).await;
@@ -2739,6 +2736,7 @@ mod tests {
         }
     }
 
+    /// Reject unknown tiers so the global tier cannot silently take over.
     #[tokio::test]
     async fn build_run_request_rejects_an_unknown_exec_tier() {
         let session_key = AgentRouter::new().route(None, None, None, None).await;
