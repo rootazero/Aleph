@@ -86,20 +86,42 @@ pub async fn run_manual_compaction(
     .await
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static FIXTURE: (std::sync::Arc<dyn crate::session::SessionService>, std::sync::Arc<crate::context::fabric::ContextFabric>, fn() -> crate::context::compact::compactor::ContextCompactor);
+}
+
 async fn run(
     host: &Host,
     args: SessionCompactArgs,
     keep_tokens: Option<usize>,
 ) -> Result<ManualCompactOutcome> {
     host.check()?;
-    let service = crate::session::service::global_session_service()
-        .ok_or_else(|| failure("session service unavailable"))?;
-    let compactor = crate::context::compact::manual::manual_compactor();
+    let dependencies = || {
+        (
+            crate::session::service::global_session_service(),
+            host.fabric.clone(),
+            crate::context::compact::manual::manual_compactor(),
+        )
+    };
+    #[cfg(test)]
+    let (service, fabric, compactor) = FIXTURE
+        .try_with(|(s, f, make)| {
+            (
+                Some(s.clone()),
+                host.fabric.clone().or_else(|| Some(f.clone())),
+                Some(make()),
+            )
+        })
+        .unwrap_or_else(|_| dependencies());
+    #[cfg(not(test))]
+    let (service, fabric, compactor) = dependencies();
+    let service = service.ok_or_else(|| failure("session service unavailable"))?;
     crate::context::compact::manual::compact_ranges(
         &host.caller,
         service.as_ref(),
         compactor.as_ref(),
-        host.fabric.as_deref(),
+        fabric.as_deref(),
         &host.id,
         &ManualCompactOptions {
             instructions: args.instructions,

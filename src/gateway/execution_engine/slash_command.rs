@@ -963,7 +963,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
 
 /// Build tool arguments from slash command args, mapping to the correct field
 /// names for each tool's expected schema.
-fn build_tool_arguments(
+pub(crate) fn build_tool_arguments(
     tool_id: &str,
     args_str: &str,
     raw_input: &str,

@@ -286,13 +286,43 @@ pub async fn compact_session_with_fabric(
 
 pub(crate) fn view_revision(
     policy: &crate::context::fabric::PolicySnapshot,
-    raw: &crate::session::raw_view::RawRevision,
-) -> String {
-    policy.cache_key(
-        &raw.branch,
-        &format!("{}:{}", raw.head, raw.generation),
+    raw: &crate::session::RawSnapshot,
+    folds: &[ViewFold],
+    head: u64,
+) -> anyhow::Result<String> {
+    use sha2::{Digest, Sha256};
+    // A journal settlement advances the append cursor without invalidating
+    // the inspected prefix. New user input, edits and fold changes do invalidate it.
+    anyhow::ensure!(head <= raw.revision.head, "stale context revision");
+    let mut digest = Sha256::new();
+    digest.update(head.to_le_bytes());
+    digest.update(raw.revision.generation.to_le_bytes());
+    for row in &raw.events {
+        if row.seq <= head {
+            digest.update(serde_json::to_vec(row)?);
+        } else {
+            anyhow::ensure!(
+                !matches!(
+                    row.event,
+                    crate::session::events::SessionEvent::UserMessage { .. }
+                        | crate::session::events::SessionEvent::SystemMessage { .. }
+                ),
+                "stale context revision"
+            );
+        }
+    }
+    for gap in raw.gaps.iter().filter(|g| g.0 <= head) {
+        digest.update(serde_json::to_vec(gap)?);
+    }
+    for fold in folds {
+        digest.update(serde_json::to_vec(&fold.record)?);
+    }
+    let key = policy.cache_key(
+        &raw.revision.branch,
+        &hex::encode(digest.finalize()),
         BUILTIN_VERSION,
-    )
+    );
+    Ok(format!("{head}.{key}"))
 }
 
 fn view_cost(rows: &[SessionEventRecord]) -> u64 {
@@ -337,14 +367,22 @@ pub(crate) async fn compact_ranges(
     if policy.mode == ContextMode::Off {
         return Ok(skip("context mode is off"));
     }
-    let revision = crate::session::raw_view::authorized_snapshot(service, caller, session_id)
-        .await?
-        .revision;
-    anyhow::ensure!(
-        expected.is_none_or(|token| token == view_revision(&policy, &revision)),
-        "stale context revision"
-    );
-    let prior = read_folds(fabric, caller, session_id, &policy, &revision).await?;
+    let snapshot =
+        crate::session::raw_view::authorized_snapshot(service, caller, session_id).await?;
+    let prior = read_folds(fabric, caller, session_id, &policy, &snapshot.revision).await?;
+    if let Some(token) = expected {
+        let head = token
+            .split_once('.')
+            .and_then(|(n, _)| n.parse::<u64>().ok())
+            .ok_or_else(|| anyhow::anyhow!("stale context revision"))?;
+        anyhow::ensure!(
+            ranges.is_none_or(|r| r.iter().all(|span| span.1 <= head))
+                && token == view_revision(&policy, &snapshot, &prior.folds, head)?,
+            "stale context revision"
+        );
+    }
+    let revision = snapshot.revision;
+    drop(snapshot.events);
     let store = fabric.session_store().ok_or_else(super::commit::rejected)?;
     let raw =
         HydratedSnapshot::hydrate(store.as_ref(), caller, session_id, &revision, &prior.folds)
@@ -1091,13 +1129,210 @@ mod tests {
         parked.release.notify_one();
         parked_compactor(&parked)
     }
+    fn fixture_compactor() -> ContextCompactor {
+        ready_compactor("The earlier turns, condensed.".into())
+    }
+
+    #[tokio::test]
+    async fn view_tool_contract_journal_append_preserves_status_revision() {
+        use crate::builtin_tools::sessions::{
+            compact_tool::*,
+            context_view::{ContextStatusArgs, ContextStatusTool},
+        };
+        use crate::session::tool_execution::{ToolExecutionInputEvidence, ToolExecutionKey};
+        use crate::tools::{execution_journal::ExecutionJournal, AlephTool};
+        let (service, store, id) = seeded_session(10).await;
+        let service = std::sync::Arc::new(service);
+        let fabric = std::sync::Arc::new(test_fabric(&store));
+        let key = ToolExecutionKey {
+            turn_id: uuid::Uuid::new_v4(),
+            call_id: "status".into(),
+        };
+        let journal = ExecutionJournal::new(service.clone(), id.clone(), key.clone())
+            .with_entry_authorization(|| Ok(()));
+        journal
+            .open(SessionEvent::ToolCallRequested {
+                turn_id: key.turn_id,
+                call_id: key.call_id,
+                name: "context_status".into(),
+                input: serde_json::json!({}),
+                identity: None,
+                at: now_ms(),
+            })
+            .await
+            .unwrap();
+        FIXTURE
+            .scope(
+                (service.clone(), fabric.clone(), fixture_compactor),
+                crate::context::fabric::tool_admission::with_tool_admission(
+                    Some(fabric.clone()),
+                    id.to_key_string(),
+                    Default::default(),
+                    async {
+                        let status = || ContextStatusTool.call(ContextStatusArgs { fold_id: None });
+                        let value = ExecutionJournal::scope(
+                            Some(journal.clone()),
+                            ExecutionJournal::invoke(
+                                Some(journal.clone()),
+                                crate::capability::descriptor::CapabilityId {
+                                    namespace: crate::capability::backend::TOOL_NAMESPACE.into(),
+                                    name: "context_status".into(),
+                                },
+                                ToolExecutionInputEvidence::Withheld,
+                                Some(3),
+                                || Ok(()),
+                                async { Ok(status().await.unwrap()) },
+                            ),
+                        )
+                        .await
+                        .unwrap()
+                        .unwrap();
+                        journal.finish_operation(true).await.unwrap();
+                        let ranges: Vec<(u64, u64)> =
+                            serde_json::from_value(value["ranges"].clone()).unwrap();
+                        assert!(ranges.len() >= 4);
+                        let span = (ranges[0].0, ranges[2].1);
+                        let args = SessionCompactArgs {
+                            ranges: Some(vec![span]),
+                            revision: Some(value["revision"].as_str().unwrap().into()),
+                            ..Default::default()
+                        };
+                        let out = SessionCompactTool::new().call(args.clone()).await.unwrap();
+                        assert!(out.tokens_saved > 0);
+                        assert!(SessionCompactTool::new().call(args).await.is_err());
+                        let next = status().await.unwrap();
+                        assert!(!next["ranges"]
+                            .as_array()
+                            .unwrap()
+                            .contains(&serde_json::json!(span)));
+                        let args = SessionCompactArgs {
+                            ranges: Some(vec![ranges[3]]),
+                            revision: Some(next["revision"].as_str().unwrap().into()),
+                            ..Default::default()
+                        };
+                        service
+                            .emit_event(&id, user(0, "edit").event)
+                            .await
+                            .unwrap();
+                        assert!(SessionCompactTool::new().call(args).await.is_err());
+                    },
+                ),
+            )
+            .await;
+    }
+
+    #[tokio::test]
+    async fn view_tool_contract_independent_entry_receipts() {
+        use crate::builtin_tools::sessions::compact_tool::*;
+        use crate::gateway::{
+            protocol::JsonRpcRequest, session_store::SessionStore, SessionManager,
+            SessionManagerConfig,
+        };
+        use crate::tools::AlephTool;
+        for off in [false, true] {
+            let mut reference = None;
+            for entry in ["compact", "compress", "session.compact", "session_compact"] {
+                let (service, store, id) = seeded_session(160).await;
+                let service = std::sync::Arc::new(service);
+                let fabric = std::sync::Arc::new(test_fabric(&store));
+                let caller = AuthenticatedCaller::from_host_boundary(id.to_key_string()).unwrap();
+                if off {
+                    store
+                        .set_context_mode(&caller, ContextMode::Off)
+                        .await
+                        .unwrap();
+                }
+                let invoke = async {
+                    if entry == "session.compact" {
+                        let tmp = tempfile::tempdir().unwrap();
+                        let manager: std::sync::Arc<dyn SessionStore> = std::sync::Arc::new(
+                            SessionManager::new(SessionManagerConfig {
+                                db_path: tmp.path().join("meta.db"),
+                                ..Default::default()
+                            })
+                            .unwrap(),
+                        );
+                        manager.get_or_create(&id).await.unwrap();
+                        let response = crate::gateway::handlers::session::handle_compact_db(
+                            JsonRpcRequest {
+                                jsonrpc: "2.0".into(),
+                                method: entry.into(),
+                                id: Some(serde_json::json!(1)),
+                                params: Some(serde_json::json!({"session_key":id.to_key_string()})),
+                            },
+                            manager,
+                        )
+                        .await;
+                        assert!(response.error.is_none(), "{:?}", response.error);
+                        response.result.unwrap()["tokens_saved"].as_u64().unwrap()
+                    } else {
+                        let args = if entry == "session_compact" {
+                            SessionCompactArgs::default()
+                        } else {
+                            let target =
+                                crate::tool_metadata::aliases::resolve_shorthand(entry).unwrap();
+                            assert_eq!(target, SessionCompactTool::NAME);
+                            serde_json::from_value(
+                                crate::gateway::execution_engine::build_tool_arguments(
+                                    target,
+                                    "",
+                                    &format!("/{entry}"),
+                                )
+                                .unwrap(),
+                            )
+                            .unwrap()
+                        };
+                        crate::context::fabric::tool_admission::with_tool_admission(
+                            Some(fabric.clone()),
+                            id.to_key_string(),
+                            Default::default(),
+                            SessionCompactTool::new().call(args),
+                        )
+                        .await
+                        .unwrap()
+                        .tokens_saved as u64
+                    }
+                };
+                let saved = FIXTURE
+                    .scope((service.clone(), fabric.clone(), fixture_compactor), invoke)
+                    .await;
+                let events = service.get_events(&id, None, None).await.unwrap();
+                assert_eq!(live_fold_markers(&events), usize::from(!off));
+                assert_eq!(saved > 0, !off);
+                if !off {
+                    let revision = service.raw_snapshot(&id).await.unwrap().revision;
+                    let committed = read_folds(
+                        &fabric,
+                        &caller,
+                        &id,
+                        &fabric.policy_for(&caller).await.unwrap(),
+                        &revision,
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(committed.receipts.len(), 1);
+                    let receipt = &committed.receipts[0];
+                    assert_eq!(receipt.saved, saved);
+                    let actual = (receipt.ranges.clone(), saved, committed.folds.len());
+                    assert_eq!(reference.get_or_insert_with(|| actual.clone()), &actual);
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn view_tool_contract_atomic_ranges() {
         let (service, store, sid) = seeded_session(10).await;
         let fabric = test_fabric(&store);
         let caller = AuthenticatedCaller::from_host_boundary(sid.to_key_string()).unwrap();
         let revision = service.raw_snapshot(&sid).await.unwrap().revision;
-        let version = view_revision(&fabric.policy_for(&caller).await.unwrap(), &revision);
+        let version = view_revision(
+            &fabric.policy_for(&caller).await.unwrap(),
+            &service.raw_snapshot(&sid).await.unwrap(),
+            &[],
+            revision.head,
+        )
+        .unwrap();
         let opts = tail_budget_opts();
         let parked = std::sync::Arc::new(ParkingSummarizer::new());
         let compactor = parked_compactor(&parked);

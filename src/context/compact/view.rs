@@ -480,6 +480,9 @@ pub(crate) fn manual_view(
             },
         },
     )?;
+    // Existing roots are valid only inside a larger parent proposal.
+    view.eligible
+        .retain(|span| !folds.iter().any(|f| f.record.span() == *span));
     let children = child_calls(live_events);
     view.gaps.retain(|&(a, b)| {
         !raw.raw.events.iter().any(|r| {
