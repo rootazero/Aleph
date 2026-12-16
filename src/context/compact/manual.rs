@@ -1794,6 +1794,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn view_progress_slash_stop_waits_for_the_owner_and_keeps_a_winning_commit() {
+        use crate::builtin_tools::sessions::compact_tool::FIXTURE;
+        use crate::gateway::execution_engine::run_compact_alias;
+        use aleph_protocol::events::ContextProgressPhase as Phase;
+
+        fn slow() -> ContextCompactor {
+            parked_compactor(&Arc::new(ParkingSummarizer::new()))
+        }
+        for (alias, stop, make) in [
+            ("compact", Phase::Running, slow as fn() -> ContextCompactor),
+            ("compress", Phase::Committed, fixture_compactor),
+        ] {
+            let (service, store, id) = seeded_session(160).await;
+            let service = Arc::new(service);
+            let saved = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                FIXTURE.scope(
+                    (service.clone(), Arc::new(test_fabric(&store)), make),
+                    run_compact_alias(alias, &id, Some(stop)),
+                ),
+            )
+            .await
+            .expect("a stopped slash owner must settle");
+            let events = service.get_events(&id, None, None).await.unwrap();
+            assert_eq!(
+                live_fold_markers(&events),
+                usize::from(stop == Phase::Committed)
+            );
+            assert_eq!(saved > 0, stop == Phase::Committed);
+        }
+    }
+
+    #[tokio::test]
     async fn view_tool_contract_independent_entry_receipts() {
         use crate::builtin_tools::sessions::compact_tool::*;
         use crate::gateway::{
@@ -1839,8 +1872,10 @@ mod tests {
                         response.result.unwrap()["tokens_saved"].as_u64().unwrap()
                     } else {
                         if entry != "session_compact" {
-                            return crate::gateway::execution_engine::run_compact_alias(entry, &id)
-                                .await;
+                            return crate::gateway::execution_engine::run_compact_alias(
+                                entry, &id, None,
+                            )
+                            .await;
                         }
                         let args = SessionCompactArgs::default();
                         crate::context::fabric::tool_admission::with_tool_admission(

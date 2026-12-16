@@ -780,6 +780,11 @@ pub type FoldRecoveryReader<'a> =
 /// The fold reader exposes metadata and already-authorized rows only.
 #[doc(hidden)]
 pub trait FoldRecoverySnapshot {
+    /// A candidate revision is not a receipt. Recovery must still verify the
+    /// source and authorization inside the committed-fold read transaction.
+    fn fold_revision(&self, _epoch: u64) -> Result<Option<super::RawRevision>, SessionError> {
+        Ok(Some(self.raw_snapshot()?.revision))
+    }
     fn raw_snapshot(&self) -> Result<super::RawSnapshot, SessionError> {
         Err(SessionError::Storage("raw replay unavailable".into()))
     }
@@ -3923,14 +3928,20 @@ fn checkpoint_span(record: &SessionEventRecord) -> Option<(u64, u64)> {
 }
 
 impl FoldRecoverySnapshot for SqliteFoldRecovery<'_> {
+    fn fold_revision(&self, epoch: u64) -> Result<Option<super::RawRevision>, SessionError> {
+        let exists: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_view_folds WHERE session_id=?1 AND epoch=?2)",
+                params![self.session_key, epoch],
+                |row| row.get(0),
+            )
+            .map_err(recovery_sql_error)?;
+        exists.then(|| self.revision()).transpose()
+    }
+
     fn raw_snapshot(&self) -> Result<super::RawSnapshot, SessionError> {
-        let id: SessionId = serde_json::from_str(self.session_key)
-            .map_err(|e| SessionError::Storage(e.to_string()))?;
-        let revision = super::RawRevision {
-            head: observation::head_seq(self.conn, self.session_key)?,
-            generation: observation::retire_generation(self.conn, self.session_key)?,
-            branch: id.to_key_string(),
-        };
+        let revision = self.revision()?;
         // Like session_decompress, use Core evidence for both legacy and
         // producer-owned folds. No producer receives a grant from this read.
         let checkpoints: Vec<_> = self
@@ -4073,6 +4084,16 @@ impl FoldRecoverySnapshot for SqliteFoldRecovery<'_> {
 }
 
 impl SqliteFoldRecovery<'_> {
+    fn revision(&self) -> Result<super::RawRevision, SessionError> {
+        let id: SessionId = serde_json::from_str(self.session_key)
+            .map_err(|e| SessionError::Storage(e.to_string()))?;
+        Ok(super::RawRevision {
+            head: observation::head_seq(self.conn, self.session_key)?,
+            generation: observation::retire_generation(self.conn, self.session_key)?,
+            branch: id.to_key_string(),
+        })
+    }
+
     // Normal reads fail on live corruption. Diagnostic repair and cleanup
     // can skip it, but cannot use a damaged row as a recovery witness.
     fn fold_records(
@@ -5521,6 +5542,42 @@ mod tests {
             matches!(err, SessionError::Storage(_)),
             "expected Storage error on duplicate seq, got {err:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn view_progress_revision_uses_only_the_current_epoch_and_session() {
+        let store = make_store();
+        let sid = sample_session_id();
+        let at = now_ms();
+        store
+            .append(&sid, 7, &turn_started(uuid::Uuid::new_v4(), at), at)
+            .await
+            .unwrap();
+        let key = session_id_to_string(&sid).unwrap();
+        store.conn.lock().await.execute(
+            "INSERT INTO session_view_folds (session_id, epoch, request_id, input_digest, seq, reference, policy_key)
+             VALUES (?1, 3, 'request', 'digest', 7, 'reference', 'policy')",
+            [&key],
+        ).unwrap();
+        store
+            .with_fold_recovery(&sid, &mut |snapshot| {
+                assert!(snapshot.fold_revision(2)?.is_none());
+                let revision = snapshot.fold_revision(3)?.unwrap();
+                assert_eq!(revision.head, 7);
+                assert_eq!(revision.branch, sid.to_key_string());
+                assert_eq!(revision.generation, 0);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let other = SessionId::ephemeral("different");
+        store
+            .with_fold_recovery(&other, &mut |snapshot| {
+                assert!(snapshot.fold_revision(3)?.is_none());
+                Ok(())
+            })
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

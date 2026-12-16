@@ -32,15 +32,10 @@ use crate::orchestrator::{
 use crate::providers::message::{ContentBlock, UnifiedMessage};
 use crate::session::events::MessageContent;
 
-/// How long the `completion dropped` arm waits for the drain to hand back the
-/// terminal frame it prepared.
-///
-/// Only that arm is bounded. The two ordinary arms join the drain after the
-/// flow task has finished, so its event channel is on its way closed; this one
-/// runs precisely when the task died without answering, and a broadcast sender
-/// held somewhere else would otherwise park the join — and with it the run's
-/// last word — indefinitely.
-const TERMINAL_DRAIN_GRACE: Duration = Duration::from_secs(2);
+/// Bound terminal delivery when a dropped completion or interrupted slash
+/// command leaves a sender alive. Normal loop completion joins its drain
+/// after the flow task has finished and its channel is closing.
+pub(super) const TERMINAL_DRAIN_GRACE: Duration = Duration::from_secs(2);
 
 /// What a completed run is worth remembering, captured from the authoritative
 /// [`FlowOutcome`] so the gateway can persist it onto the assistant message and
