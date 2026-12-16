@@ -765,6 +765,7 @@ pub struct AppState {
     pub transcript_needs_resync: bool,
     /// Incremented on a session replacement to reject late hydration.
     pub transcript_generation: u64,
+    pub(super) accepted_prompt: Option<super::commands::AcceptedPrompt>,
     /// Rows the viewport is above the bottom of the transcript. `0` is
     /// "parked at the bottom, following the stream".
     ///
@@ -1077,6 +1078,7 @@ impl AppState {
             messages: Transcript::new(),
             transcript_needs_resync: false,
             transcript_generation: 0,
+            accepted_prompt: None,
             scroll_offset: 0,
             mouse: false,
             regions: crate::tui::regions::RegionTable::default(),
@@ -1306,7 +1308,11 @@ impl AppState {
             self.add_system_message("Showing available history; some recorded steps are unavailable. Reconnect to refresh.".into());
         }
         self.step_overrides.clear();
-        self.invalidate_rendered_lines();
+        if self.tool_progress_mode == crate::tui::slash::ToolProgressMode::Verbose {
+            self.set_tools_expanded(true);
+        } else {
+            self.invalidate_rendered_lines();
+        }
         true
     }
 
@@ -1422,12 +1428,19 @@ impl AppState {
             TranscriptEntry::Step(step) => step.tools.iter().any(|row| !row.expanded),
             _ => false,
         });
+        self.set_tools_expanded(any_folded);
+    }
+
+    pub fn set_tools_expanded(&mut self, expanded: bool) {
         for message in self.messages.iter_mut() {
             match message {
-                TranscriptEntry::Tool(row) => row.expanded = any_folded,
+                TranscriptEntry::Tool(row) => row.expanded = expanded,
                 TranscriptEntry::Step(step) => {
+                    if !step.tools.is_empty() {
+                        self.step_overrides.remove(&step.id);
+                    }
                     for row in &mut step.tools {
-                        row.expanded = any_folded;
+                        row.expanded = expanded;
                     }
                 }
                 _ => {}
@@ -2493,6 +2506,7 @@ impl AppState {
     /// off the working indicator and reports the turn as over, which is the one
     /// thing this screen does not know.
     pub fn on_disconnected(&mut self) {
+        self.accepted_prompt = None;
         self.directory.invalidate(None);
         self.plan_subscription = None;
         self.plan
@@ -2539,6 +2553,7 @@ impl AppState {
     /// Switch to a different session and reset transient chat/run UI state.
     /// The caller then appends the fetched `chat.history` transcript.
     pub fn switch_session(&mut self, session_key: &str) {
+        self.accepted_prompt = None;
         self.sticky_user.clear();
         self.tool_output = None;
         if session_key != self.session_key {

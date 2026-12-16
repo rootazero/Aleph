@@ -26,6 +26,13 @@ use super::command_tree;
 use super::gateway_error;
 use super::slash::{self, LocalCommand, SessionKnob as SlashKnob, ToolProgressMode};
 
+#[derive(Debug)]
+pub(super) struct AcceptedPrompt {
+    pub session: String,
+    pub run: String,
+    pub text: String,
+}
+
 fn accept_agent_run(
     state: &mut AppState,
     accepted: &AgentRunAccepted,
@@ -147,6 +154,11 @@ pub(super) async fn send_to_agent(
                 // A side question opened moments ago is waiting for the id of
                 // the run that answers it, and this is the only place that id
                 // exists. A stale acceptance belongs to the prior view.
+                state.accepted_prompt = Some(AcceptedPrompt {
+                    session: state.session_key.clone(),
+                    run: accepted.run_id.clone(),
+                    text: message.to_owned(),
+                });
                 state.btw.claim_pending_run(accepted.run_id);
             }
         }
@@ -607,7 +619,7 @@ pub(super) async fn execute_local_command(
         }
         LocalCommand::Stop => execute_stop(state, client).await,
         LocalCommand::Undo => {
-            execute_undo(state, client).await;
+            execute_undo(state, client, None).await;
         }
         LocalCommand::Retry => execute_retry(state, client).await,
         LocalCommand::Tools { mode } => execute_tools(state, mode),
@@ -2025,7 +2037,38 @@ fn keep_count_before_last_turn(result: &Value) -> Option<usize> {
     Some(total.saturating_sub(dropped_from_end))
 }
 
-async fn execute_undo(state: &mut AppState, client: &AlephClient) -> bool {
+fn retry_matches(state: &AppState, history: &Value, text: &str) -> bool {
+    let Some(prompt) = &state.accepted_prompt else {
+        return false;
+    };
+    let Some(rows) = history["messages"].as_array() else {
+        return false;
+    };
+    let Some(index) = rows.iter().rposition(|row| row["role"] == "user") else {
+        return false;
+    };
+    let user = &rows[index];
+    !prompt.run.is_empty()
+        && !text.trim().is_empty()
+        && history["total"]
+            .as_u64()
+            .is_some_and(|total| total >= rows.len() as u64)
+        && history["active_run"].is_null()
+        && history["session_key"] == state.session_key
+        && prompt.session == state.session_key
+        && prompt.text == text
+        && user["content"] == text
+        && user["run_id"] == prompt.run
+        && (user["attachments"].is_null()
+            || user["attachments"].as_array().is_some_and(Vec::is_empty))
+        && rows[index + 1..]
+            .iter()
+            .rev()
+            .find(|row| row["role"] == "assistant")
+            .is_some_and(|reply| reply["run_id"] == prompt.run)
+}
+
+async fn execute_undo(state: &mut AppState, client: &AlephClient, retry: Option<&str>) -> bool {
     if state.current_run.is_some() {
         state.add_system_message("Stop the active run first (/stop), then /undo.".to_string());
         return false;
@@ -2045,6 +2088,10 @@ async fn execute_undo(state: &mut AppState, client: &AlephClient) -> bool {
             return false;
         }
     };
+    if retry.is_some_and(|text| !retry_matches(state, &history, text)) {
+        state.add_system_message("Cannot verify the previous prompt and its attachments.".into());
+        return false;
+    }
     let Some(keep_count) = keep_count_before_last_turn(&history) else {
         state.add_system_message("Nothing to undo.".to_string());
         return false;
@@ -2084,7 +2131,7 @@ async fn execute_retry(state: &mut AppState, client: &AlephClient) {
 
     // Phase 1: undo the last turn — abort the retry if the revert didn't happen,
     // otherwise we'd re-send on top of the still-present old turn (duplicated turn).
-    if !execute_undo(state, client).await {
+    if !execute_undo(state, client, Some(&last_user)).await {
         return;
     }
 
@@ -2094,10 +2141,156 @@ async fn execute_retry(state: &mut AppState, client: &AlephClient) {
     send_to_agent(state, client, &last_user, "Retry send error").await;
 }
 
+#[cfg(test)]
+#[test]
+fn action_parity_tools_expand_grouped_settled_reads() {
+    use aleph_protocol::{StreamEvent, ToolResult};
+    use ratatui::{backend::TestBackend, Terminal};
+    use shared_ui_logic::transcript::{StepStatus, TranscriptEntry};
+    let mut state = AppState::new("s".into(), "m".into());
+    for seq in [1, 3] {
+        state.handle_gateway_event(StreamEvent::ToolStart {
+            run_id: "run-1".into(),
+            seq,
+            tool_name: "file_read".into(),
+            tool_id: format!("call-{seq}"),
+            params: serde_json::json!({"path":"lib.rs"}),
+        });
+        state.handle_gateway_event(StreamEvent::ToolEnd {
+            run_id: "run-1".into(),
+            seq: seq + 1,
+            tool_id: format!("call-{seq}"),
+            result: ToolResult::success("grouped-result"),
+            duration_ms: 150,
+        });
+    }
+    for entry in state.messages.iter_mut() {
+        if let TranscriptEntry::Step(step) = entry {
+            step.status = StepStatus::Settled;
+        }
+    }
+    let mut term = Terminal::new(TestBackend::new(100, 40)).unwrap();
+    for visible in [true, false] {
+        state.toggle_expand_all();
+        term.draw(|f| crate::tui::widgets::chat_area::render_chat_area(f, &mut state, f.area()))
+            .unwrap();
+        let screen = term
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect::<String>();
+        assert_eq!(screen.contains("grouped-result"), visible);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn action_parity_tools_stream_and_rebound_expand() {
+    use crate::tui::{
+        event::TermEvent, keys, shortcuts::Shortcuts, widgets::chat_area::render_chat_area,
+    };
+    use aleph_protocol::{StreamEvent, ToolResult};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::{backend::TestBackend, Terminal};
+    use shared_ui_logic::prefs::Binding;
+    use tui_textarea::TextArea;
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 60)).unwrap();
+    let mut screen = |state: &mut AppState| {
+        terminal
+            .draw(|frame| render_chat_area(frame, state, frame.area()))
+            .unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+    };
+    for mode in ["new", "all", "verbose", "off"] {
+        let mut state = AppState::new("s".into(), "m".into());
+        let slash::ParsedInput::Local(LocalCommand::Tools { mode: selected }) =
+            slash::parse_input(&format!("/tools {mode}"))
+        else {
+            panic!("{mode}")
+        };
+        execute_tools(&mut state, selected);
+        state.handle_gateway_event(StreamEvent::ToolStart {
+            run_id: "run-1".into(),
+            seq: 1,
+            tool_name: "bash".into(),
+            tool_id: "call-1".into(),
+            params: serde_json::json!({"command":"echo start-marker"}),
+        });
+        let start = screen(&mut state);
+        assert_eq!(
+            start.contains("start-marker"),
+            mode != "off",
+            "{mode} {}",
+            start.trim()
+        );
+        state.handle_gateway_event(StreamEvent::ToolUpdate {
+            run_id: "run-1".into(),
+            seq: 2,
+            tool_id: "call-1".into(),
+            progress: "In progress".into(),
+        });
+        let working = screen(&mut state);
+        assert_eq!(
+            working.contains("In progress"),
+            matches!(mode, "all" | "verbose"),
+            "{mode} {}",
+            working.trim()
+        );
+        let output = format!(
+            "{}tool result\n{}finished-marker",
+            "before\n".repeat(14),
+            "after\n".repeat(14)
+        );
+        state.handle_gateway_event(StreamEvent::ToolEnd {
+            run_id: "run-1".into(),
+            seq: 3,
+            tool_id: "call-1".into(),
+            result: ToolResult::success(&output),
+            duration_ms: 150,
+        });
+        let ended = screen(&mut state);
+        assert!(!ended.contains("In progress"));
+        assert_eq!(
+            ended.contains("finished-marker"),
+            mode != "off",
+            "{mode} {}",
+            ended.trim()
+        );
+        assert_eq!(
+            ended.contains("tool result"),
+            mode == "verbose",
+            "{mode} {}",
+            ended.trim()
+        );
+        if mode == "all" {
+            state.shortcuts =
+                Shortcuts::resolve(&[("chat.expand".into(), Binding::Key("alt+g".into()))].into());
+            for expanded in [true, false] {
+                let key = TermEvent::Key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::ALT));
+                match keys::handle_terminal_event(&mut state, &mut TextArea::default(), &key) {
+                    app::Action::ToggleExpandAll => state.toggle_expand_all(),
+                    _ => panic!("expand shortcut"),
+                }
+                assert_eq!(screen(&mut state).contains("tool result"), expanded);
+            }
+        }
+    }
+}
+
 fn execute_tools(state: &mut AppState, mode: Option<ToolProgressMode>) {
     match mode {
         Some(m) => {
             state.tool_progress_mode = m;
+            state.set_tools_expanded(m == ToolProgressMode::Verbose);
             state.add_system_message(format!("Tool progress: {m}"));
         }
         None => {
@@ -4079,6 +4272,48 @@ mod tests {
             assert!(!rpcs(&h.log, "sessions.directory")
                 .iter()
                 .any(|p| p["action"] == "create"));
+        }
+
+        #[tokio::test]
+        async fn action_parity_retry_requires_the_accepted_plain_text_run() {
+            for source in ["unknown", "different", "accepted"] {
+                let h = scripted_gateway(move |method, _| match method {
+                    "connect" => Ok(json!({"role":"operator"})),
+                    "agent.run" => Ok(json!({"session_key":"s","run_id":"r"})),
+                    "chat.history" => {
+                        let run = if source == "different" { "other" } else { "r" };
+                        Ok(json!({"session_key":"s", "total":7, "messages":[
+                            {"role":"user", "content":"same prompt", "run_id":run},
+                            {"role":"assistant", "content":"answer", "run_id":run}]}))
+                    }
+                    "session.truncate" => {
+                        Ok(json!({"messages_removed":2,"tokens_removed_estimate":50}))
+                    }
+                    _ => Err("unexpected method"),
+                })
+                .await;
+                let mut state = AppState::new("s".into(), "m".into());
+                if source == "unknown" {
+                    state.add_user_message("same prompt".into(), vec![]);
+                } else {
+                    submit_message(
+                        &mut state,
+                        &mut TextArea::default(),
+                        &h.client,
+                        "same prompt".into(),
+                    )
+                    .await;
+                }
+                let before = rpcs(&h.log, "agent.run").len();
+                execute_retry(&mut state, &h.client).await;
+                let safe = usize::from(source == "accepted");
+                let truncations = rpcs(&h.log, "session.truncate");
+                assert_eq!(truncations.len(), safe, "{source}");
+                assert_eq!(rpcs(&h.log, "agent.run").len(), before + safe, "{source}");
+                if safe == 1 {
+                    assert_eq!(truncations[0]["keep_count"], 5);
+                }
+            }
         }
 
         #[tokio::test]
