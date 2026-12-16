@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-from chat_action_panel import SPEC
+from chat_action_panel import BYPASS_TESTS, SPEC, instrument_panel
 from chat_action_routes import PANEL, TUI, observe
 
 
@@ -54,6 +54,32 @@ def broken_shell(output, catalog):
         print(f"真实 NSH 拒绝 {label}")
 
 
+def broken_chat(output):
+    with tempfile.TemporaryDirectory(dir=PANEL, prefix="BrokenChat") as stage, tempfile.NamedTemporaryFile(
+        mode="w", dir=PANEL, prefix="BrokenDispatch", suffix=".test.tsx"
+    ) as temp:
+        directory = Path(stage)
+        instrument_panel(directory)
+        chat = directory / "modules/Chat.tsx"
+        text = chat.read_text()
+        anchor = "const text = input.trim();"
+        assert text.count(anchor) == 1
+        text = text.replace(anchor, anchor + '''
+    if (text === "/extra") return;
+    if (text === "/resume") return sendDraftMessage(text);''')
+        text = text.replace('const forceInsert =', 'cleanup(keymap.bind({"ctrl+y": () => { void send(); }}, {when: "always", overFocused: true}));\n  const forceInsert =')
+        chat.write_text(text)
+        source = (PANEL / "App.test.tsx").read_text().replace('open("./App.tsx"', f'open("./{directory.name}/App.tsx"')
+        temp.write(source + BYPASS_TESTS)
+        temp.flush()
+        result = subprocess.run(["nsh", "test", temp.name, "--filter", "action_dispatch"], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        (output / "negative-chat.log").write_text(result.stdout)
+        assert result.returncode != 0 and "3 failed" in result.stdout, result.stdout[-1000:]
+        for label in ["unknown extra", "resume never", "ctrl+y cannot"]:
+            assert any(line.startswith("✗") and label in line for line in result.stdout.splitlines()), label
+            print("真实 NSH 拒绝", label)
+
+
 def verify(output):
     catalog = json.loads((output / "tui.json").read_text())
     specs = {action["id"]: action for action in catalog["actions"]}
@@ -63,8 +89,12 @@ def verify(output):
     ]
     observe(specs, tui, panel, generated, SPEC)
     broken_shell(output, catalog)
+    broken_chat(output)
     read = Path.read_text
     for path, before, after in [
+        (PANEL / "modules/Chat.tsx", 'const text = input.trim();', 'const text = input.trim(); if (text === "/extra") return;'),
+        (PANEL / "modules/Chat.tsx", 'const text = input.trim();', 'const text = input.trim(); if (text === "/resume") return sendDraftMessage(text);'),
+        (PANEL / "modules/Chat.tsx", 'const send = async', 'keymap.bind({"ctrl+y": () => focusComposer()}); const send = async'),
         (PANEL / "modules/Chat.tsx", 'case "todo":', 'case "extra": case "todo":'),
         (PANEL / "modules/Chat.tsx", 'case "agents":', 'case "lost":'),
         (TUI / "slash.rs", '"/agents" =>', '"/extra" | "/agents" =>'),
@@ -89,6 +119,8 @@ def verify(output):
                 print(f"拒绝 {path} {after} — {error}")
                 continue
         raise AssertionError(f"漏检 {path} {after}")
+    compact = next(line for line in generated.splitlines() if 'PANEL_CALL ["/compact a topic","session.compact"' in line)
+    assert '"session_key":"s-1"' in compact
     for label, t, p, g in [
         (
             "TUI 已注册但无处理结果",
@@ -106,7 +138,25 @@ def verify(output):
             "Panel 处理器无副作用",
             tui,
             panel.replace("keyboard composer newline", "skipped"),
-            generated,
+            generated.replace("keyboard composer newline", "skipped"),
+        ),
+        (
+            "Panel 改投错误会话",
+            tui,
+            panel,
+            generated.replace(compact, compact.replace('"session_key":"s-1"', '"session_key":"s-2"')),
+        ),
+        (
+            "Panel 刷新错误提供方",
+            tui,
+            panel,
+            generated.replace('PANEL_REFRESH {"provider":"fixture-match"}', 'PANEL_REFRESH {"provider":"other"}'),
+        ),
+        (
+            "Panel 缺少本地别名分派",
+            tui,
+            panel,
+            generated.replace("PANEL_LOCAL resume chat.sessions", "skipped"),
         ),
         (
             "Panel 缺少真实注册",

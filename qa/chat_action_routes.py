@@ -1,5 +1,6 @@
 """从真实处理器、成功的键盘事件用例和分派日志核验两端入口。"""
 
+import json
 import re
 from pathlib import Path
 
@@ -47,7 +48,7 @@ def panel_keys(panel_log, generated_log, generated_source):
         "keyboard request and help": ["chat.requests", "chat.help"],
         "keyboard cancels only": ["chat.dismiss-request"],
         "keyboard composer newline": ["chat.newline"],
-        "keyboard model refresh": ["chat.refresh-provider"],
+        "keyboard provider refresh retains": ["chat.refresh-provider"],
         "find conversation keeps": ["chat.sessions"],
         "thinking_picker keyboard selects once": [
             "chat.save-default",
@@ -92,6 +93,12 @@ def check_sources(specs):
         local | {"think", "thinking"},
     )
     chat = (PANEL / "modules/Chat.tsx").read_text()
+    send = chat.split("const send = async", 1)[1].split("const mode = entry?.mode_action", 1)[0]
+    # Exact comparisons ahead of resolution are special dispatch paths. Only
+    # the two single-line appearance commands own a separate local menu.
+    comparisons = re.findall(r'''(?:===?|!==?|startsWith\(|endsWith\()\s*['"`]/([\w-]+)''', send)
+    same("Panel 提前分派", set(comparisons), {"config", "theme"})
+    assert comparisons == ["config", "theme", "config"], comparisons
     view = chat.split("const actionView =")[1].split("const send =")[0]
     handlers = (PANEL / "modules/chat/chatActions.ts").read_text()
     same(
@@ -117,7 +124,7 @@ def check_sources(specs):
     )
     # Plain navigation keys are scoped to their widgets. Modified shortcuts must
     # pass through the catalog, including shortcuts added to a new widget.
-    direct = set(re.findall(r'keymap\.bind\(\s*"([^"]+)"', controls))
+    direct = set(re.findall(r'''['"`]((?:(?:ctrl|mod|cmd|shift|alt|meta)\+)+[^'"`\s]+|f\d+)['"`]''', controls, re.I))
     same(
         "Panel 绕过注册的快捷键",
         {key for key in direct if "+" in key or re.fullmatch(r"f\d+", key)},
@@ -132,8 +139,37 @@ def check_sources(specs):
             assert any(key in a["default_keys"] for a in specs.values()), line
 
 
+def local_calls(tui_log, generated_log):
+    # These parameters are fixed by independent user-facing tests. Compare the
+    # actual session, aliases, argument values and destination methods.
+    expected = [
+        ["/new closing topic", "sessions.new", {"session_key": "s-1", "topic": "closing topic"}],
+        ["/compact a topic", "session.compact", {"session_key": "s-1", "instructions": "a topic"}],
+        ["/compress another", "session.compact", {"session_key": "s-1", "instructions": "another"}],
+        ["/usage", "session.usage", {"session_key": "s-1"}],
+        ["/memory-mode off", "sessions.patch", {"session_key": "s-1", "metadata": {"memory_mode": "off"}}],
+        ["/replays", "trace.list", {"limit": 10}],
+        ["/replay abc", "trace.get", {"task_id": "abc"}],
+    ]
+    result = {}
+    for face, log in [("TUI", tui_log), ("PANEL", generated_log)]:
+        rows = [json.loads(line) for line in re.findall(face + r"_CALL (\[.*\])", log)]
+        for row in expected:
+            assert row in rows, (face, row, [r for r in rows if r[0] == row[0]])
+        result[face] = rows
+    return result
+
+
 def observe(specs, tui_log, panel_log, generated_log, generated_source):
+    local_calls(tui_log, generated_log)
     check_sources(specs)
+    expected_local = {(a["id"], word) for a in specs.values() if a["target"] == "local" for word in a["names"]}
+    panel_local = {(action, word) for word, action in re.findall(r"PANEL_LOCAL (\S+) (\S+)", generated_log)}
+    tui_local = {("chat." + key, word) for key, word in re.findall(r"TUI_LOCAL (\S+) (\S+)", tui_log)}
+    same("Panel 实际分派", panel_local, expected_local)
+    same("TUI 实际分派", tui_local, expected_local)
+    for face, log in [("PANEL", generated_log), ("TUI", tui_log)]:
+        assert re.findall(face + r"_REFRESH (\{.*\})", log) == ['{"provider":"fixture-match"}'], face
     panel = panel_keys(panel_log, generated_log, generated_source)
     tui = set(re.findall(r"TUI_KEY (\S+) (\S+)", tui_log))
     registrations = set(re.findall(r"TUI_REGISTER (\S+) (\S+)", tui_log))

@@ -3588,8 +3588,12 @@ mod tests {
             let h = scripted_gateway(|method, _| match method {
                 "connect" => Ok(json!({"role":"operator"})),
                 "sessions.new" => Ok(json!({"new_session_key":"s-2"})),
+                "providers.modelsRefresh" => {
+                    Ok(json!({"providers":[{"provider":"fixture-match","ok":true}]}))
+                }
                 "providers.catalog" => Ok(json!({"items":[
-                    app::sample_catalog_entry("local", &["fixture-match"]),
+                    app::sample_catalog_entry("also", &["local"]),
+                    app::sample_catalog_entry("fixture-match", &["local"]),
                     app::sample_catalog_entry("other", &["elsewhere"])
                 ]})),
                 "subagent.tree" => Ok(json!({"nodes":[{"node_id":"c-1", "depth":1,
@@ -3608,13 +3612,38 @@ mod tests {
                     execute_local_command(&mut state, &mut draft, &h.client, cmd).await
                 }};
             }
-            submit!("/providers fixture-MATCH");
+            submit!("/providers LOCAL");
             assert_eq!(rpcs(&h.log, "providers.catalog"), [json!({"view":"all"})]);
-            assert_eq!(state.provider_picker.as_ref().unwrap().rows.len(), 1);
+            let picker = state.provider_picker.as_mut().unwrap();
+            assert_eq!(picker.rows.len(), 2);
+            picker.selected = 1;
             assert_eq!(
                 state.provider_picker_refresh_target().as_deref(),
-                Some("local")
+                Some("fixture-match")
             );
+            refresh_picker_provider(&mut state, &h.client).await;
+            let refreshed = rpcs(&h.log, "providers.modelsRefresh");
+            assert_eq!(refreshed, [json!({"provider":"fixture-match"})]);
+            println!("TUI_REFRESH {}", refreshed[0]);
+            assert_eq!(rpcs(&h.log, "providers.catalog").len(), 2);
+            assert_eq!(state.provider_picker.as_ref().unwrap().rows.len(), 2);
+            let denied = scripted_gateway(|method, _| match method {
+                "connect" => Ok(json!({"role":"operator"})),
+                _ => Err("refresh denied"),
+            })
+            .await;
+            let messages = state.messages.len();
+            refresh_picker_provider(&mut state, &denied.client).await;
+            assert_eq!(
+                rpcs(&denied.log, "providers.modelsRefresh"),
+                [json!({"provider":"fixture-match"})]
+            );
+            assert_eq!(
+                state.provider_picker_refresh_target().as_deref(),
+                Some("fixture-match")
+            );
+            assert_eq!(state.messages.len(), messages + 1);
+            assert_eq!(state.provider_picker.as_ref().unwrap().rows.len(), 2);
             state.close_overlay();
             submit!("/agents");
             assert_eq!(
@@ -3695,10 +3724,10 @@ mod tests {
             })
             .await;
             for (line, method) in [
-                ("/new topic", "sessions.new"),
+                ("/new closing topic", "sessions.new"),
                 ("/usage", "session.usage"),
-                ("/compact note", "session.compact"),
-                ("/compress note", "session.compact"),
+                ("/compact a topic", "session.compact"),
+                ("/compress another", "session.compact"),
                 ("/memory-mode off", "sessions.patch"),
                 ("/tier ask", "sessions.patch"),
                 ("/mode work", "config.get_tool_permissions"),
@@ -3737,11 +3766,14 @@ mod tests {
                 assert_eq!(draft.lines(), ["preserved"]);
                 assert_eq!(s.session_key, "s-1");
                 assert!(rpcs(&h.log, "agent.run").is_empty());
+                println!("TUI_CALL {}", json!([line, method, sent[0]]));
                 match method {
-                    "session.compact" => assert_eq!(sent[0]["instructions"], "note"),
+                    "session.compact" => {
+                        assert_eq!(sent[0]["instructions"], line.split_once(' ').unwrap().1)
+                    }
                     "chat.abort" => assert_eq!(sent[0]["run_id"], "run-1"),
                     "trace.get" => assert_eq!(sent[0]["task_id"], "abc"),
-                    "sessions.new" => assert_eq!(sent[0]["topic"], "topic"),
+                    "sessions.new" => assert_eq!(sent[0]["topic"], "closing topic"),
                     _ => {}
                 }
             }
@@ -3811,7 +3843,7 @@ mod tests {
             let snapshot: Value = if let Ok(path) = std::env::var("ALEPH_ACTION_FIXTURE") {
                 serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
             } else {
-                json!({"commands":[{"name":"demo", "internal_id":"demo.run", "source_type":"plugin"}], "actions":[{"id":"rpc:plugin:demo.run","names":["demo"]}]})
+                json!({"commands":[{"name":"demo", "internal_id":"demo.run", "source_type":"plugin"}], "actions":[{"id":"rpc:plugin:demo.run","names":["demo"],"contexts":["chat"],"target":{"authorized":{"source":"plugin","internal_id":"demo.run"}}}]})
             };
             let entries = command_tree::CommandEntry::parse_from_json(&snapshot);
             let reply = snapshot.clone();
@@ -3854,11 +3886,16 @@ mod tests {
                     let mut s = AppState::new("s-1".into(), "m".into());
                     s.gateway_commands = entries.clone();
                     let mode = resolved.mode_action.is_some();
-                    let text = if mode {
-                        format!("/{word}")
-                    } else {
-                        format!("/{word} probe")
+                    assert_eq!(action["contexts"], json!(["chat"]));
+                    let argument = match action["argument_hint"].as_str() {
+                        Some("[topic]") => " release review",
+                        Some("<skill-id>") => " fixture.skill",
+                        Some("[on|off|status]") => " status",
+                        Some("<objective>") => " review release notes",
+                        Some("<report-id>") => " fixture-42",
+                        _ => "",
                     };
+                    let text = format!("/{word}{argument}");
                     assert!(
                         matches!(slash::parse_input(&text), slash::ParsedInput::Gateway(_)),
                         "{word}"
@@ -3883,9 +3920,46 @@ mod tests {
                     } else {
                         assert_eq!(sent[0]["metadata"]["session_mode"], word);
                     }
+                    let (source, identity) = &resolved.identity;
+                    assert_eq!(
+                        source.as_deref(),
+                        action["target"]["authorized"]["source"].as_str()
+                    );
+                    assert_eq!(
+                        Some(identity.as_deref().unwrap_or(&resolved.name)),
+                        action["target"]["authorized"]["internal_id"].as_str()
+                    );
                     println!("TUI_DISPATCH {id} {word}");
+                    println!(
+                        "TUI_EFFECT {}",
+                        json!([
+                            id,
+                            word,
+                            text,
+                            if mode { "sessions.patch" } else { "turn" },
+                            sent[0]["session_key"]
+                        ])
+                    );
                 }
             }
+        }
+
+        #[test]
+        fn action_parity_official_name_wins_case_insensitive_alias() {
+            use command_tree::CommandEntry;
+            let entries = CommandEntry::parse_from_json(&json!({"commands":[
+                {"name":"demo", "source_type":"plugin", "internal_id":"a"},
+                {"name":"DEMO", "source_type":"plugin", "internal_id":"b"},
+            ]}));
+            assert_eq!(
+                CommandEntry::resolve(&entries, "demo", "")
+                    .unwrap()
+                    .identity
+                    .1
+                    .as_deref(),
+                Some("a")
+            );
+            assert_eq!(CommandEntry::bound_command(&entries, "rpc:plugin:b"), None);
         }
 
         #[tokio::test]

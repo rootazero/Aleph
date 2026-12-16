@@ -222,6 +222,15 @@ fn handle_key_event(state: &mut AppState, textarea: &mut TextArea, key: KeyEvent
     {
         return Action::CloseOverlay;
     }
+    // Ctrl+K is kill-to-end in an occupied editor. Only an empty
+    // composer (or chat focus) delegates it to the command palette.
+    if state.focus == Focus::Input
+        && key.modifiers == KeyModifiers::CONTROL
+        && key.code == KeyCode::Char('k')
+        && (textarea.lines().len() > 1 || !textarea.lines()[0].is_empty())
+    {
+        return handle_input_key(state, textarea, key);
+    }
     if let Some(action) = handle_global_key(state, textarea, &key) {
         return action;
     }
@@ -496,7 +505,17 @@ fn handle_global_key(
             return Some(Action::LocalCommand(LocalCommand::Config("/config".into())))
         }
         Some("shell.scheme") => {
-            return Some(Action::LocalCommand(LocalCommand::Theme { name: None }))
+            use super::theme::{palette, select_theme};
+            let next = if palette().is_light() {
+                "amber"
+            } else {
+                "light"
+            };
+            match select_theme(next) {
+                Ok(()) => state.invalidate_rendered_lines(),
+                Err(error) => state.add_system_message(error),
+            }
+            return Some(Action::None);
         }
         Some("shell.reconnect") => return Some(Action::Reconnect),
         Some("chat.expand") => return Some(Action::ToggleExpandAll),
@@ -1375,6 +1394,31 @@ mod palette_key_tests {
     }
 
     #[test]
+    fn action_parity_editor_owns_kill_line_and_rebound_navigation() {
+        use shared_ui_logic::prefs::Binding;
+        let mut state = AppState::new("s".into(), "m".into());
+        let mut input = TextArea::default();
+        input.insert_str("abc");
+        input.move_cursor(tui_textarea::CursorMove::Jump(0, 1));
+        let ctrl = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
+        assert!(matches!(
+            handle_key_event(&mut state, &mut input, ctrl('k')),
+            Action::None
+        ));
+        assert_eq!(input.lines(), ["a"]);
+        assert_eq!(input.cursor(), (0, 1));
+        state.shortcuts = crate::tui::shortcuts::Shortcuts::resolve(
+            &[("chat.quit".into(), Binding::Key("ctrl+a".into()))].into(),
+        );
+        assert!(matches!(
+            handle_key_event(&mut state, &mut input, ctrl('a')),
+            Action::None
+        ));
+        assert_eq!(input.cursor(), (0, 0));
+        assert_eq!(input.lines(), ["a"]);
+    }
+
+    #[test]
     fn action_parity_rebound_shell_commands_use_terminal_views() {
         use shared_ui_logic::prefs::Binding;
         let mut state = AppState::new("s".into(), "m".into());
@@ -1387,10 +1431,13 @@ mod palette_key_tests {
             .into(),
         );
         let event = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::ALT);
-        assert!(matches!(
-            handle_key_event(&mut state, &mut input, event('g')),
-            Action::LocalCommand(LocalCommand::Theme { name: None })
-        ));
+        let was_light = crate::tui::theme::palette().is_light();
+        let result = handle_key_event(&mut state, &mut input, event('g'));
+        assert!(matches!(result, Action::None));
+        assert_ne!(crate::tui::theme::palette().is_light(), was_light);
+        assert!(state.theme_picker.is_none());
+        handle_key_event(&mut state, &mut input, event('g'));
+        assert_eq!(crate::tui::theme::palette().is_light(), was_light);
         assert!(matches!(
             handle_key_event(&mut state, &mut input, event('r')),
             Action::Reconnect
@@ -1471,10 +1518,7 @@ mod palette_key_tests {
                         dispatched,
                         Action::LocalCommand(LocalCommand::Config(_))
                     )),
-                    "shell.scheme" => assert!(matches!(
-                        dispatched,
-                        Action::LocalCommand(LocalCommand::Theme { name: None })
-                    )),
+                    "shell.scheme" => assert!(matches!(dispatched, Action::None)),
                     "shell.reconnect" => assert!(matches!(dispatched, Action::Reconnect)),
                     "chat.expand" => assert!(matches!(dispatched, Action::ToggleExpandAll)),
                     "chat.bottom" => assert!(matches!(dispatched, Action::ScrollToBottom)),

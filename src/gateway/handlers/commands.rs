@@ -141,8 +141,26 @@ fn build_command_tree(tools: Vec<UnifiedTool>) -> Vec<CommandTreeNode> {
     result
 }
 
+// Formal names precede aliases. Keep a bare /agent alongside /agent switch.
+fn disambiguate_chat_commands(tree: &mut Vec<CommandTreeNode>) {
+    let mut seen = std::collections::HashSet::new();
+    tree.retain_mut(|root| {
+        let name = root.name.to_ascii_lowercase();
+        if root.is_namespace {
+            root.children
+                .retain(|child| seen.insert(format!("{name} {}", child.name.to_ascii_lowercase())));
+            !root.children.is_empty()
+        } else {
+            seen.insert(name)
+        }
+    });
+}
+
 fn add_mode_commands(tree: &mut Vec<CommandTreeNode>) {
-    tree.retain(|node| node.name != "mode" && ModeChoice::from_id(&node.name).is_none());
+    tree.retain(|node| {
+        !node.name.eq_ignore_ascii_case("mode")
+            && ModeChoice::from_id(&node.name.to_ascii_lowercase()).is_none()
+    });
     let modes = builtin_modes();
     let choices = modes
         .iter()
@@ -402,6 +420,7 @@ pub async fn handle_list_from_registry(
             .iter()
             .any(|name| interface.trim().eq_ignore_ascii_case(name))
     }) {
+        disambiguate_chat_commands(&mut tree);
         add_mode_commands(&mut tree);
         use aleph_protocol::commands::{THINKING_COMMANDS, THINKING_SELECT};
         tree.retain(|node| {
@@ -791,6 +810,35 @@ mod tests {
         // Standalone commands come after namespaces
         assert_eq!(tree[2].name, "search");
         assert!(!tree[2].is_namespace);
+    }
+
+    #[test]
+    fn formal_name_wins_over_alias_in_both_chat_catalogs() {
+        use crate::tool_metadata::ToolSource;
+        let mut tree = build_command_tree(vec![
+            UnifiedTool::new("other", "other", "other", ToolSource::Builtin)
+                .with_aliases(["DEMO", "AUTO"]),
+            UnifiedTool::new("first", "demo", "first", ToolSource::Builtin),
+        ]);
+        disambiguate_chat_commands(&mut tree);
+        add_mode_commands(&mut tree);
+        assert_eq!(
+            tree.iter()
+                .filter(|entry| entry.name.eq_ignore_ascii_case("demo"))
+                .map(|entry| entry.internal_id.as_deref())
+                .collect::<Vec<_>>(),
+            vec![Some("first")]
+        );
+        assert!(!tree.iter().any(|entry| entry.name == "AUTO"));
+        let actions = aleph_protocol::chat_actions::catalog(&tree);
+        assert_eq!(
+            actions
+                .iter()
+                .find(|action| action.names.iter().any(|name| name == "demo"))
+                .unwrap()
+                .id,
+            "rpc:builtin:first"
+        );
     }
 
     #[test]

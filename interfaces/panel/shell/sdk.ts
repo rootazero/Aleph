@@ -179,6 +179,7 @@ export type ShellAccess = {
   rpc(method: string, params: Record<string, unknown>, voiceBinding?: string): Promise<unknown>;
   generation(): number;
   chatForeground?(): boolean;
+  hasBoundChatCommands?(): boolean;
   runAppearanceCommand?(input: string): Promise<string>;
   connection(): ConnectionState;
   navigate(key: string, intent?: Intent, fromWebRoute?: boolean): boolean;
@@ -285,6 +286,8 @@ export type PanelSdk = {
   readonly key: string;
   readonly generation: number;
   chatForeground(): boolean;
+  hasBoundChatCommands(): boolean;
+  revokeViewerGrant(id: string): Promise<void>;
   /** Local notice for a directly submitted /config command. */
   runAppearanceCommand?(input: string): Promise<string>;
   active(): boolean;
@@ -377,6 +380,10 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     generation,
     active: current,
     chatForeground: () => current() && (shell.chatForeground?.() ?? false),
+    hasBoundChatCommands: () => current() && !!shell.hasBoundChatCommands?.(),
+    async revokeViewerGrant(grant_id) {
+      if (shell.generation() === generation) await shell.rpc("browser.viewer.grant.revoke", { grant_id });
+    },
     runAppearanceCommand: key === CHAT_TAB && runAppearanceCommand ? async (input) => {
       if (!ownsChat()) throw new Error("disposed");
       return runAppearanceCommand(input);

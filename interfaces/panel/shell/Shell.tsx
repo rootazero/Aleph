@@ -451,6 +451,7 @@ export function Shell() {
     runAppearanceCommand: (input) => appearance.run(input),
     rpc,
     generation: () => generation(),
+    hasBoundChatCommands: () => !!prefs()?.stored.includes('"aleph:chat/rpc:'),
     chatForeground: () => lifecycle() === "active" && webForeground() && !settingsOpen() && !phoneOverlay(),
     connection: () => connection(),
     navigate(key, intent, fromWebRoute) {

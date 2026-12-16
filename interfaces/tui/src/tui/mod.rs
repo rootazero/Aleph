@@ -851,7 +851,7 @@ async fn main_loop<'c>(
                             let previous = state.palette.as_ref().and_then(|p| p.selected_command());
                             state.replace_commands(completed.result.as_ref().ok().map(command_tree::CommandEntry::parse_from_json).unwrap_or_default());
                             keys::recompute_palette_filter(state);
-                            if previous.is_some() && previous != state.palette.as_ref().and_then(|p| p.selected_command()) {
+                            if state.palette.is_some() && previous.is_some() && previous != state.palette.as_ref().and_then(|p| p.selected_command()) {
                                 state.close_overlay();
                                 state.add_system_message("Commands changed. Reopen the palette.".into());
                             }
@@ -1084,7 +1084,8 @@ async fn main_loop<'c>(
             };
             if catalog_request.as_ref() != Some(&tag) {
                 if catalog_request.is_some() {
-                    state.gateway_commands.clear();
+                    state.replace_commands(Vec::new());
+                    keys::recompute_palette_filter(state);
                 }
                 let mut params = json!({"interface": "tui"});
                 if revision.is_some() && !state.session_key.is_empty() {
@@ -1690,6 +1691,35 @@ mod tests {
     use aleph_client::CliError;
     use aleph_protocol::jsonrpc::{ADMIN_REQUIRED_MESSAGE, AUTH_REQUIRED};
     use aleph_protocol::providers::ProviderInfo;
+
+    #[test]
+    fn action_parity_palette_refresh_invalidates_replaced_selection() {
+        use super::{command_tree::CommandEntry, keys, AppState};
+        let tree = |id| {
+            CommandEntry::parse_from_json(
+                &serde_json::json!({"commands":[{"name":"alias", "source_type":"plugin", "internal_id":id}]}),
+            )
+        };
+        let mut state = AppState::new("s".into(), "m".into());
+        state.replace_commands(tree("a"));
+        state.open_command_palette();
+        state.palette.as_mut().unwrap().input = "alias".into();
+        keys::recompute_palette_filter(&mut state);
+        assert_eq!(
+            state
+                .palette
+                .as_ref()
+                .unwrap()
+                .selected_command()
+                .as_deref(),
+            Some("/alias")
+        );
+        state.replace_commands(tree("b"));
+        keys::recompute_palette_filter(&mut state);
+        assert!(state.palette.is_none());
+        state.replace_commands(Vec::new());
+        assert!(state.known_gateway_names.contains("alias"));
+    }
 
     #[test]
     fn cwd_command_event_subscription_retains_the_rendered_topics() {
