@@ -1,4 +1,5 @@
 use super::stability::{fresh_session, minimal_deps, HangingProvider};
+use crate::context::fabric::ContextTransformResult;
 use crate::harness::agent::act::control_groups;
 use crate::harness::{AgentHarness, HarnessCallback};
 use crate::providers::adapter::NativeToolCall;
@@ -604,30 +605,47 @@ async fn view_continue_same_run_reprojects_overflow_after_empty_and_resume() {
     }
 }
 
+fn plugin_result(output: serde_json::Value) -> ContextTransformResult {
+    use crate::context::fabric::ContextQuality;
+    let encoded = output.to_string();
+    ContextTransformResult {
+        input_fingerprint: String::new(),
+        output,
+        output_bytes: encoded.len() as u64,
+        output_tokens: crate::context::budget::pressure::estimate_tokens_smart(&encoded) as u64,
+        strategy: "test".into(),
+        continuation: None,
+        quality: ContextQuality::Exact,
+        degraded: None,
+    }
+}
+
 async fn check_projection(retry: RetryProbe) {
     use crate::context::budget::{ContextBudget, ContextBudgetConfig};
     use crate::context::compact::compactor::ContextCompactor;
-    use crate::context::fabric::{AuthenticatedCaller, ContextFabric, ContextMode};
-    use crate::extension::registry::PluginRegistry;
-    for mode in [
-        ContextMode::BuiltinAllowed,
-        ContextMode::Off,
-        ContextMode::PluginOnly,
+    use crate::context::fabric::{
+        runtime_task3_tests::{descriptor, handler, registry_for},
+        AuthenticatedCaller, ContextCapabilityMode, ContextFabric, ContextMode, ContextPhase,
+    };
+    use crate::providers::message::UnifiedMessage;
+    const PLUGIN_SUMMARY: &str = "plugin-work-marker";
+    for (mode, replace) in [
+        (ContextMode::BuiltinAllowed, false),
+        (ContextMode::Off, false),
+        (ContextMode::PluginOnly, false),
+        (ContextMode::PluginOnly, true),
     ] {
+        if replace && !matches!(retry, RetryProbe::First | RetryProbe::Overflow) {
+            continue;
+        }
         let (session, id) = fresh_session("pressure").await;
         let store = session
             .raw_store(crate::session::service::RawStoreAccess(()))
             .unwrap();
         let caller = AuthenticatedCaller::from_host_boundary(id.to_key_string()).unwrap();
         store.set_context_mode(&caller, mode).await.unwrap();
-        let fabric =
-            ContextFabric::builder(Arc::new(tokio::sync::RwLock::new(PluginRegistry::new())))
-                .policy_store(store)
-                .build();
-        for text in [
-            "old-only-detail ".repeat(2000),
-            "corrected-target".to_string(),
-        ] {
+        let old = "old-only-detail ".repeat(2000);
+        for text in [old.clone(), "corrected-target".to_string()] {
             session
                 .emit_event(
                     &id,
@@ -656,6 +674,36 @@ async fn check_projection(retry: RetryProbe) {
             })
         };
         let llm = probe("done", retry);
+        let plugin_calls = Arc::new(Mutex::new(Vec::new()));
+        let fabric = if replace {
+            let mut compaction = descriptor(
+                "summary",
+                ContextPhase::Compaction,
+                ContextCapabilityMode::Replace,
+            );
+            compaction.input_budget = crate::context::fabric::ContextBudget::new(48_000, 100_000);
+            let registry = registry_for(&caller, vec![("fold", compaction)]);
+            let calls = plugin_calls.clone();
+            let provider = llm.clone();
+            ContextFabric::builder(registry).handler(
+                "fold:summary",
+                handler(move |request| {
+                    let prior_requests = provider.payloads.lock().unwrap().len();
+                    let response = plugin_result(serde_json::json!(PLUGIN_SUMMARY));
+                    calls.lock().unwrap().push((
+                        prior_requests,
+                        request.phase,
+                        request.snapshot.unwrap().payload,
+                        response.output.clone(),
+                    ));
+                    Ok(response)
+                }),
+            )
+        } else {
+            ContextFabric::builder(registry_for(&caller, vec![]))
+        }
+        .policy_store(store)
+        .build();
         let summary = probe(
             "<summary>completed-work-marker</summary>",
             RetryProbe::First,
@@ -710,7 +758,8 @@ async fn check_projection(retry: RetryProbe) {
         .await;
         result.unwrap();
         assert!(!harness.has_unanswered_user_message(&id).await);
-        let automatic = mode == ContextMode::BuiltinAllowed && retry != RetryProbe::Empty;
+        let builtin = mode == ContextMode::BuiltinAllowed && retry != RetryProbe::Empty;
+        let automatic = builtin || replace;
         assert_eq!(
             progress
                 .iter()
@@ -725,10 +774,29 @@ async fn check_projection(retry: RetryProbe) {
                 .count(),
             usize::from(automatic)
         );
-        assert_eq!(
-            summary.payloads.lock().unwrap().len(),
-            usize::from(automatic)
-        );
+        assert_eq!(summary.payloads.lock().unwrap().len(), usize::from(builtin));
+        if replace {
+            let plugin_calls = plugin_calls.lock().unwrap();
+            assert_eq!(plugin_calls.len(), 1);
+            let (prior_requests, phase, payload, output) = &plugin_calls[0];
+            let overflow = retry == RetryProbe::Overflow;
+            assert_eq!(*prior_requests, usize::from(overflow));
+            assert_eq!(*phase, ContextPhase::Compaction);
+            let mut messages = vec![UnifiedMessage::user(old)];
+            if overflow {
+                messages.push(UnifiedMessage::user("corrected-target"));
+            }
+            assert_eq!(
+                payload,
+                &serde_json::json!({
+                    "messages": messages,
+                    "focus": if overflow { "late-correction" } else { "corrected-target" },
+                    "instructions": null,
+                    "summary": null,
+                })
+            );
+            assert_eq!(output.as_str(), Some(PLUGIN_SUMMARY));
+        }
         let calls = llm.payloads.lock().unwrap();
         assert_eq!(
             calls.len(),
@@ -739,6 +807,12 @@ async fn check_projection(retry: RetryProbe) {
             }
         );
         let sent = calls.last().unwrap();
+        assert_eq!(sent.matches(PLUGIN_SUMMARY).count(), usize::from(replace));
+        if replace && retry == RetryProbe::Overflow {
+            assert!(!calls[0].contains(PLUGIN_SUMMARY));
+            assert!(calls[0].contains("corrected-target"));
+            assert!(!sent.contains("corrected-target"));
+        }
         if retry != RetryProbe::First {
             assert!(calls[0].contains("old-only-detail"));
             if retry == RetryProbe::EmptyAfterOverflow {
@@ -765,7 +839,7 @@ async fn check_projection(retry: RetryProbe) {
         }
         assert_eq!(
             sent.matches("completed-work-marker").count(),
-            usize::from(automatic)
+            usize::from(builtin)
         );
         assert_eq!(
             sent.matches("session_decompress").count(),
@@ -789,24 +863,10 @@ async fn view_preflight_transforms_provider_payloads_without_compaction_grants()
         ContextCapabilityMode::{Compose, Interceptor, Observer, Replace},
         ContextFabric, ContextLifecycleEvent,
         ContextMode::{BuiltinAllowed, Off, PluginOnly},
-        ContextPhase, ContextQuality, ContextTransformResult,
+        ContextPhase,
     };
     use crate::providers::message::UnifiedMessage;
     use crate::thinker::nudges::GRACE_NUDGE_MAX_ITERATIONS;
-
-    fn result(output: serde_json::Value) -> ContextTransformResult {
-        let encoded = output.to_string();
-        ContextTransformResult {
-            input_fingerprint: String::new(),
-            output,
-            output_bytes: encoded.len() as u64,
-            output_tokens: crate::context::budget::pressure::estimate_tokens_smart(&encoded) as u64,
-            strategy: "test".into(),
-            continuation: None,
-            quality: ContextQuality::Exact,
-            degraded: None,
-        }
-    }
 
     for (mode, owner, retry, grace, fail) in [
         (PluginOnly, Replace, RetryProbe::Overflow, false, false),
@@ -864,7 +924,7 @@ async fn view_preflight_transforms_provider_payloads_without_compaction_grants()
                         .lock()
                         .unwrap()
                         .push(request.snapshot.unwrap().payload);
-                    Ok(result(serde_json::Value::Null))
+                    Ok(plugin_result(serde_json::Value::Null))
                 }),
             )
             .handler(
@@ -882,7 +942,7 @@ async fn view_preflight_transforms_provider_payloads_without_compaction_grants()
                         "edited-retry".into()
                     };
                     let output = serde_json::json!([UnifiedMessage::user(text)]);
-                    Ok(result(output))
+                    Ok(plugin_result(output))
                 }),
             )
             .build();
