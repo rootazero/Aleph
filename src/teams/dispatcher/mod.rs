@@ -21,7 +21,7 @@ pub(crate) mod lifecycle_tests {
     use crate::gateway::context::GatewayContext;
     use crate::gateway::{execution_engine::ExecutionError, ExecutionAdapter};
     use crate::sync_primitives::Arc;
-    use crate::tasks::coordination::CoordTaskStore;
+    use crate::tasks::coordination::{store::SqliteCoordTaskStore, CoordTaskStore};
     use crate::tasks::coordination::{NewCoordTask, Priority, ScheduledClaim};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -191,17 +191,22 @@ pub(crate) mod lifecycle_tests {
         d.drain(true).await.unwrap();
         assert!(d.running.lock().await.is_empty());
     }
-    #[tokio::test]
-    async fn one_scheduler_preserves_fairness_across_member_wakeups() {
+
+    async fn member_fixture(
+        dir: &std::path::Path,
+    ) -> (
+        Arc<TeamDispatcher>,
+        Arc<Adapter>,
+        Arc<SqliteCoordTaskStore>,
+        String,
+    ) {
         use crate::gateway::agent_instance::AgentInstanceConfig;
-        use crate::tasks::coordination::{store::SqliteCoordTaskStore, CoordTaskStatus};
         use crate::teams::types::{NewTeam, NewTeamMember};
-        let tmp = tempfile::tempdir().unwrap();
         let store = Arc::new(SqliteCoordTaskStore::new(
             rusqlite::Connection::open_in_memory().unwrap(),
         ));
         store.migrate().await.unwrap();
-        let (dispatcher, adapter) = dispatcher(tmp.path(), store.clone()).await;
+        let (dispatcher, adapter) = dispatcher(dir, store.clone()).await;
         // Skip the two cancellation failures exercised by the drain tests.
         adapter.0.store(2, Ordering::SeqCst);
         let teams = dispatcher.team_store.as_ref().unwrap();
@@ -225,15 +230,99 @@ pub(crate) mod lifecycle_tests {
             .register_config(
                 AgentInstanceConfig {
                     agent_id: "legacy".into(),
-                    workspace: tmp.path().join("workspace"),
-                    agent_dir: tmp.path().join("agent"),
+                    workspace: dir.join("workspace"),
+                    agent_dir: dir.join("agent"),
                     ..Default::default()
                 },
                 dispatcher.context.session_store().clone(),
             )
             .await;
+        (dispatcher, adapter, store, team.id)
+    }
+
+    #[tokio::test]
+    async fn one_scheduler_preserves_fairness_on_real_loop_wakeups() {
+        // Other tests publish to the process-wide GlobalBus concurrently.
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
+        tokio::time::pause();
+        for (timer, event) in [(true, false), (false, true), (true, true)] {
+            check_loop_wakeup(timer, event).await;
+        }
+    }
+
+    async fn check_loop_wakeup(timer: bool, event: bool) {
+        use crate::event::{AlephEvent, GlobalBus};
+        use futures::{stream::FuturesUnordered, StreamExt};
+        use std::time::Duration;
+        use tokio::time::{advance, Instant};
+        let tmp = tempfile::tempdir().unwrap();
+        let (dispatcher, _adapter, store, team_id) = member_fixture(tmp.path()).await;
+        let stop = tokio_util::sync::CancellationToken::new();
+        // FuturesUnordered only polls the loop again if its waker fired. Driving
+        // the queue here keeps both sources ready until the same select poll.
+        let mut worker = FuturesUnordered::new();
+        worker.push(tokio::task::unconstrained(
+            dispatcher.clone().run_loop(stop.clone()),
+        ));
+        let start = Instant::now();
+        let tick = Duration::from_secs(dispatcher.config.fallback_tick_secs);
+        assert!(futures::poll!(worker.next()).is_pending());
+
+        // Bypass create_task's assignment/update broadcasts only for fixture setup.
+        let id = "after-first-tick";
+        store.connection_handle().lock().await.execute(
+            r#"INSERT INTO coord_tasks (id, team_id, subject, description, status, owner, priority, metadata, created_at)
+               VALUES (?1, ?2, 'queued', '', 'pending', 'legacy', 'normal', '{"managed_by":"dispatcher"}', 1)"#,
+            [id, &team_id],
+        ).unwrap();
+        // Negative control: a queued row alone must not trigger a second dispatch.
+        advance(tick / 2).await;
+        assert!(futures::poll!(worker.next()).is_pending());
+        assert!(store.list_task_runs(id).await.unwrap().is_empty());
+        if timer {
+            advance(tick / 2 + Duration::from_millis(1)).await;
+            tokio::task::yield_now().await;
+        }
+        if event {
+            GlobalBus::global()
+                .broadcast(
+                    "coord_task_store",
+                    id,
+                    AlephEvent::TeamTaskAssigned {
+                        team_id,
+                        task_id: id.into(),
+                        assignee_id: "legacy".into(),
+                    },
+                )
+                .await;
+        }
+        assert_eq!(
+            Instant::now() - start,
+            if timer {
+                tick + Duration::from_millis(1)
+            } else {
+                tick / 2
+            }
+        );
+        assert!(futures::poll!(std::pin::pin!(dispatcher.signal.notified())).is_pending());
+        assert!(futures::poll!(worker.next()).is_pending());
+        let distinct_claims = store.list_task_runs(id).await.unwrap().len();
+        assert_eq!(distinct_claims, 1, "timer={timer}, event={event}");
+        stop.cancel();
+        assert_eq!(worker.next().await, Some(()));
+        dispatcher.drain(false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn one_scheduler_preserves_fairness_across_member_wakeups() {
+        use crate::tasks::coordination::CoordTaskStatus;
+        let tmp = tempfile::tempdir().unwrap();
+        let (dispatcher, adapter, store, team_id) = member_fixture(tmp.path()).await;
+        let teams = dispatcher.team_store.as_ref().unwrap();
         let create = |owner: &str, priority| NewCoordTask {
-            team_id: Some(team.id.clone()),
+            team_id: Some(team_id.clone()),
             subject: owner.into(),
             description: String::new(),
             owner: Some(owner.into()),
@@ -249,7 +338,7 @@ pub(crate) mod lifecycle_tests {
             .create_task(create("legacy", Priority::Low))
             .await
             .unwrap();
-        teams.remove_member(&team.id, "revoked").await.unwrap();
+        teams.remove_member(&team_id, "revoked").await.unwrap();
         let busy = dispatcher
             .semaphore
             .acquire_many(dispatcher.semaphore.available_permits() as u32 - 1)
