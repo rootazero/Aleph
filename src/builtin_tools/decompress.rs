@@ -131,7 +131,7 @@ impl SessionDecompressTool {
 #[async_trait]
 impl AlephTool for SessionDecompressTool {
     const NAME: &'static str = "session_decompress";
-    const DESCRIPTION: &'static str = "Read this session without changing its view. source=history takes inclusive from_seq and to_seq for originals. source=fold (default) opens fold_id or the latest fold. depth=1 retains child summaries, omitted depth restores originals. max_tokens caps each serialized page. Continue with the same source, fold_id, depth and to_seq, passing next_from_seq as from_seq and next_from_byte as from_byte when present.";
+    const DESCRIPTION: &'static str = "Use ctx_search to locate relevant text. Read this session without changing its view. source=history takes inclusive from_seq and to_seq for originals. source=fold (default) opens fold_id or the latest fold. depth=1 retains child summaries, omitted depth restores originals. max_tokens caps each serialized page. Continue with the same source, fold_id, depth and to_seq, passing next_from_seq as from_seq and next_from_byte as from_byte when present.";
 
     type Args = SessionDecompressArgs;
     type Output = SessionDecompressResult;
@@ -1249,11 +1249,18 @@ mod tests {
             key,
             vec![
                 user_ev(&format!("visible text{}", "λ".repeat(2000))),
+                SessionEvent::tool_call_requested(
+                    *turn_id,
+                    "child".into(),
+                    "search".into(),
+                    serde_json::json!({"query":"private child request"}),
+                    None,
+                ),
                 tracked,
                 child,
                 user_ev("last visible"),
             ],
-            4,
+            5,
             true,
         )
         .await;
@@ -1287,11 +1294,11 @@ mod tests {
             if !page.truncated {
                 break;
             }
-            assert!(matches!(page.next_from_seq, Some(1 | 4)));
+            assert!(matches!(page.next_from_seq, Some(1 | 5)));
             cursor.from_seq = page.next_from_seq;
             cursor.from_byte = page.next_from_byte;
             cursor.fold_id = Some(page.fold_id);
-            cursor.to_seq = Some(4);
+            cursor.to_seq = Some(5);
         }
         assert_eq!(recovered.matches('λ').count(), 2000);
         assert!(recovered.trim_end().ends_with("last visible"));
@@ -1306,7 +1313,7 @@ mod tests {
         .is_err());
         let conn = rusqlite::Connection::open(path).unwrap();
         conn.execute(
-            "UPDATE session_events SET payload_json='invalid' WHERE seq=2",
+            "UPDATE session_events SET payload_json='invalid' WHERE seq=3",
             [],
         )
         .unwrap();
