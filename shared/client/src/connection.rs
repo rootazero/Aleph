@@ -1102,12 +1102,26 @@ impl AlephClient {
         during_handshake: bool,
     ) -> CliResult<R> {
         let id = self.next_id();
-        let params_value = params.map(|p| serde_json::to_value(p)).transpose()?;
+        let params = params.map(serde_json::to_value).transpose()?;
+        let value = self
+            .request_value(socket, id, method, params, timeout, during_handshake)
+            .await?;
+        Ok(serde_json::from_value(value)?)
+    }
 
+    async fn request_value(
+        &self,
+        socket: &Socket,
+        id: String,
+        method: &str,
+        params: Option<Value>,
+        timeout: Duration,
+        during_handshake: bool,
+    ) -> CliResult<Value> {
         let request = JsonRpcRequest {
             jsonrpc: "2.0".to_string(),
             method: method.to_string(),
-            params: params_value,
+            params,
             id: Some(Value::String(id.clone())),
         };
 
@@ -1126,19 +1140,11 @@ impl AlephClient {
             pending.retain_until_reply();
         }
         // Disconnect after sending has unknown business outcome. Do not resend.
-        let result = pending.wait(timeout).await?;
-
-        match result {
-            Ok(value) => {
-                let result: R = serde_json::from_value(value)?;
-                Ok(result)
-            }
-            Err(error) => Err(CliError::Rpc {
-                code: error.code,
-                message: error.message,
-                data: error.data,
-            }),
-        }
+        pending.wait(timeout).await?.map_err(|error| CliError::Rpc {
+            code: error.code,
+            message: error.message,
+            data: error.data,
+        })
     }
 
     async fn finish_handshake(&self, socket: &Socket, config: &CliConfig) -> CliResult<()> {
@@ -1580,6 +1586,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn request_value_roundtrip() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            assert_eq!(
+                serve_handshake(&mut ws, "operator").await["method"],
+                "connect"
+            );
+            for (method, mut reply) in [
+                ("probe", serde_json::json!({"result": {"ok": true}})),
+                ("number", serde_json::json!({"result": "wrong type"})),
+                (
+                    "refused",
+                    serde_json::json!({"error": {
+                        "code": -32001, "message": "denied", "data": {"reason": "role"}
+                    }}),
+                ),
+            ] {
+                let frame = ws.next().await.unwrap().unwrap();
+                let req: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                assert_eq!(req["method"], method);
+                reply["jsonrpc"] = Value::from("2.0");
+                reply["id"] = req["id"].clone();
+                ws.send(Message::Text(reply.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let (client, _events) =
+            AlephClient::connect(&format!("ws://{addr}"), &CliConfig::default())
+                .await
+                .unwrap();
+        let socket = client.socket();
+        let timeout = Duration::from_secs(2);
+        let reply = client
+            .request_value(&socket, client.next_id(), "probe", None, timeout, false)
+            .await
+            .unwrap();
+        assert_eq!(reply, serde_json::json!({"ok": true}));
+
+        let bad_id = client
+            .id_counter
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .to_string();
+        let invalid = std::collections::BTreeMap::from([((1, 2), 3)]);
+        assert!(matches!(
+            client.call::<_, Value>("invalid", Some(invalid)).await,
+            Err(CliError::Json(_))
+        ));
+        // The failed call must leave its ID available and send no frame.
+        drop(socket.requests.reserve(bad_id, "invalid", false).unwrap());
+        assert!(matches!(
+            client.call_with_timeout::<(), u32>("number", None, timeout).await,
+            Err(CliError::Json(error)) if error.is_data()
+        ));
+        let err = client.call::<(), Value>("refused", None).await.unwrap_err();
+        let CliError::Rpc {
+            code,
+            message,
+            data,
+        } = err
+        else {
+            panic!("expected an RPC error, got {err:?}");
+        };
+        assert_eq!(code, -32001);
+        assert_eq!(message, "denied");
+        assert_eq!(data, Some(serde_json::json!({"reason": "role"})));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn a_handshake_reply_does_not_reopen_a_socket_already_closed() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1825,17 +1905,22 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
 
-        tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-            serve_handshake(&mut ws, "operator").await;
-            // Read the next request — so it is registered as pending on the
-            // client — and then die without answering it.
-            let _ = ws.next().await;
-            drop(ws);
-            // Keep the listener from being dropped before the client's socket
-            // close is delivered.
-            tokio::time::sleep(Duration::from_secs(3)).await;
+        let (done, mut finished) = oneshot::channel();
+        let server = tokio::spawn(async move {
+            let mut requests = 0;
+            loop {
+                let (stream, _) = tokio::select! {
+                    result = listener.accept() => result.unwrap(),
+                    _ = &mut finished => return requests,
+                };
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                serve_handshake(&mut ws, "operator").await;
+                let frame = ws.next().await.unwrap().unwrap();
+                let req: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                assert_eq!(req["method"], "noop");
+                requests += 1;
+                // Drop without answering, but keep accepting any retries.
+            }
         });
 
         let config = CliConfig::default();
@@ -1848,6 +1933,12 @@ mod tests {
             .call_with_timeout::<_, Value>("noop", None::<()>, Duration::from_secs(20))
             .await
             .expect_err("a request nobody can answer must not succeed");
+        done.send(()).unwrap();
+        assert_eq!(
+            server.await.unwrap(),
+            1,
+            "a sent request must not be retried"
+        );
 
         assert!(
             matches!(err, CliError::Disconnected(_)),
