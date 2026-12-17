@@ -1,0 +1,378 @@
+{
+  "first": [
+    136.445,
+    124.095,
+    158.54,
+    151.41,
+    {
+      "median": [
+        -22.424999999999983,
+        5.740000000000009
+      ],
+      "p95": [
+        -16.72,
+        3.1999999999999886
+      ]
+    }
+  ],
+  "second": [
+    110.465,
+    112.56,
+    133.75,
+    713.72,
+    {
+      "median": [
+        -4.27000000000001,
+        11.560000000000002
+      ],
+      "p95": [
+        -7.079999999999998,
+        590.75
+      ]
+    }
+  ],
+  "all": [
+    95.285,
+    95.17,
+    130.4,
+    126.67,
+    {
+      "median": [
+        -1.2750000000000057,
+        2.2050000000000125
+      ],
+      "p95": [
+        -10.019999999999996,
+        1.5699999999999932
+      ]
+    }
+  ],
+  "stage0": {
+    "rpc-engine_handler": [
+      0.556,
+      1.595
+    ],
+    "engine_handler-agent_selected": [
+      13.415,
+      14.747
+    ],
+    "agent_selected-panel_spawn": [
+      11.079,
+      19.461
+    ],
+    "panel_spawn-execute": [
+      8.425,
+      15.869
+    ],
+    "execute-admitted": [
+      7.557,
+      9.707
+    ],
+    "admitted-session_prepared": [
+      11.565,
+      13.884
+    ],
+    "session_prepared-loop": [
+      12.309,
+      16.71
+    ],
+    "loop-mode": [
+      2.778,
+      3.502
+    ],
+    "mode-resolved": [
+      6.437,
+      7.583
+    ],
+    "resolved-project": [
+      0.292,
+      0.632
+    ],
+    "project-tools_ok": [
+      8.433,
+      12.207
+    ],
+    "tools_ok-prompt": [
+      5.495,
+      7.444
+    ],
+    "prompt-prompt_done": [
+      12.245,
+      16.021
+    ],
+    "prompt_done-sizes": [
+      0.013,
+      0.017
+    ],
+    "sizes-budget": [
+      7.998,
+      10.159
+    ],
+    "budget-directive": [
+      5.83,
+      6.996
+    ],
+    "directive-text": [
+      9.104,
+      9.826
+    ],
+    "text-flushed": [
+      0.539,
+      0.844
+    ],
+    "definitions_union": [
+      8.637,
+      11.249
+    ],
+    "server": [
+      122.931,
+      149.708
+    ],
+    "first_ms": [
+      124.095,
+      151.41
+    ],
+    "definitions_count": [
+      3.0,
+      3
+    ]
+  },
+  "stage1": {
+    "rpc-engine_handler": [
+      0.242,
+      1.874
+    ],
+    "engine_handler-agent_selected": [
+      9.601,
+      22.79
+    ],
+    "agent_selected-panel_spawn": [
+      10.348,
+      26.829
+    ],
+    "panel_spawn-execute": [
+      7.658,
+      29.773
+    ],
+    "execute-admitted": [
+      7.091,
+      517.35
+    ],
+    "admitted-session_prepared": [
+      11.71,
+      24.334
+    ],
+    "session_prepared-loop": [
+      13.898,
+      31.252
+    ],
+    "loop-mode": [
+      2.496,
+      3.609
+    ],
+    "mode-resolved": [
+      5.254,
+      9.486
+    ],
+    "resolved-project": [
+      0.146,
+      0.395
+    ],
+    "project-tools_ok": [
+      8.151,
+      21.298
+    ],
+    "tools_ok-prompt": [
+      5.373,
+      8.707
+    ],
+    "prompt-prompt_done": [
+      4.7,
+      6.914
+    ],
+    "prompt_done-sizes": [
+      0.012,
+      0.014
+    ],
+    "sizes-budget": [
+      7.595,
+      10.055
+    ],
+    "budget-directive": [
+      5.568,
+      7.319
+    ],
+    "directive-text": [
+      8.61,
+      26.31
+    ],
+    "text-flushed": [
+      0.441,
+      0.59
+    ],
+    "definitions_union": [
+      7.757,
+      21.782
+    ],
+    "server": [
+      111.322,
+      709.527
+    ],
+    "first_ms": [
+      112.56,
+      713.72
+    ],
+    "definitions_count": [
+      3.0,
+      3
+    ]
+  },
+  "counts": {
+    "rpc": 256,
+    "engine_handler": 256,
+    "run": 512,
+    "agent_selected": 256,
+    "request_built": 256,
+    "panel_spawn": 256,
+    "execute": 256,
+    "admit": 256,
+    "admitted": 256,
+    "persist": 256,
+    "prepare_session": 256,
+    "session_prepared": 256,
+    "request_start": 480,
+    "adapter": 480,
+    "tool_map": 480,
+    "mapped": 480,
+    "to_value": 480,
+    "body": 480,
+    "serialize": 480,
+    "json_done": 480,
+    "send": 480,
+    "headers": 480,
+    "stream": 480,
+    "chunk": 2387,
+    "other_delta": 1408,
+    "content_read": 480,
+    "stream_end": 455,
+    "loop": 256,
+    "workspace": 256,
+    "permissions": 256,
+    "think_level": 256,
+    "memory": 256,
+    "history": 256,
+    "history_ok": 256,
+    "session_start": 256,
+    "skill": 256,
+    "media": 256,
+    "mode": 256,
+    "preference": 256,
+    "choice": 256,
+    "budget_set": 192,
+    "context": 192,
+    "context_ok": 192,
+    "snapshot": 192,
+    "declarations": 192,
+    "declared": 192,
+    "model": 192,
+    "model_done": 192,
+    "decision": 192,
+    "revalidate": 160,
+    "revalidated": 160,
+    "route_return": 192,
+    "fallback_done": 192,
+    "resolved": 256,
+    "mcp": 256,
+    "project": 256,
+    "registry": 256,
+    "visible": 256,
+    "definitions": 768,
+    "definitions_done": 768,
+    "lookup_done": 256,
+    "search": 256,
+    "allowed": 256,
+    "parent": 256,
+    "child": 256,
+    "serving": 256,
+    "tools_ok": 256,
+    "flow": 256,
+    "dispatch": 256,
+    "runner": 256,
+    "prompt": 256,
+    "skills": 256,
+    "recall": 256,
+    "identity": 256,
+    "extra": 256,
+    "mcp_prompt": 256,
+    "runtime": 256,
+    "catalog": 256,
+    "tool_names": 256,
+    "pressure": 256,
+    "resolve_context": 256,
+    "layout": 256,
+    "built": 256,
+    "prompt_done": 256,
+    "sizes": 256,
+    "miss": 256,
+    "convert": 256,
+    "converted": 256,
+    "record": 256,
+    "budget": 256,
+    "deps": 256,
+    "marker": 256,
+    "harness": 256,
+    "events": 256,
+    "events_done": 256,
+    "metadata": 256,
+    "hit": 256,
+    "estimate": 256,
+    "directive": 256,
+    "measured": 256,
+    "rescue": 256,
+    "text": 256,
+    "visible_text": 256,
+    "drain": 256,
+    "emit": 256,
+    "emitted": 256,
+    "web_chunk": 256,
+    "flushed": 256
+  },
+  "failure": [
+    [
+      0,
+      "candidate",
+      [
+        "TimeoutError",
+        "probe.py:184",
+        "contextlib.py:141",
+        "auto_mode_gateway.py:223",
+        "contextlib.py:141",
+        "model_usage_gateway.py:47",
+        "client.py:816",
+        "client.py:496",
+        "client.py:406",
+        "client.py:125"
+      ]
+    ],
+    [
+      3,
+      "candidate",
+      [
+        "TimeoutError",
+        "probe.py:184",
+        "contextlib.py:141",
+        "auto_mode_gateway.py:223",
+        "contextlib.py:141",
+        "model_usage_gateway.py:47",
+        "client.py:816",
+        "client.py:496",
+        "client.py:406",
+        "client.py:125"
+      ]
+    ]
+  ],
+  "hashes": {
+    "candidate": "418c1dd0241865d0c8e89f0259d3f200891066b242b7154e46c9d5765a914dbe",
+    "control": "fe6557de8e9d4ec9bf39d56757da93e45fb0153ccab2cc19019df8543f74caef"
+  }
+}
