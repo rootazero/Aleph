@@ -1,0 +1,92 @@
+diff --git a/src/capability/projection_host.rs b/src/capability/projection_host.rs
+index ef432e8585..1c6a60ba95 100644
+--- a/src/capability/projection_host.rs
++++ b/src/capability/projection_host.rs
+@@ -577,6 +577,7 @@ impl MountedChannels {
+         tree: &OwnershipTree,
+         snapshots: Vec<ChannelInstanceSnapshot>,
+     ) -> Result<(), String> {
++        eprintln!("Z9PROJECTION {}", serde_json::json!({"pid":std::process::id(),"instances":snapshots.iter().map(|row| (&row.id.0, format!("{:?}",row.generation))).collect::<Vec<_>>(),"types":self.supported_types.len()}));
+         let mut next: HashMap<_, _> = snapshots
+             .into_iter()
+             .map(|row| (channel_capability::instance_id(&row.id), Some(row)))
+diff --git a/src/gateway/channel_registry/instances.rs b/src/gateway/channel_registry/instances.rs
+index 7e7efc7bb4..94507ffc75 100644
+--- a/src/gateway/channel_registry/instances.rs
++++ b/src/gateway/channel_registry/instances.rs
+@@ -295,7 +295,10 @@ impl ChannelRegistry {
+                 ChannelRegistration::Legacy {
+                     publication_revision,
+                 } => *publication_revision,
+-                ChannelRegistration::Bound(bound) => bound.entry_revision,
++                ChannelRegistration::Bound(bound) => {
++                    eprintln!("Z9BOUND {}", serde_json::json!({"pid":std::process::id(),"id":id.as_str(),"revision":bound.entry_revision}));
++                    bound.entry_revision
++                },
+             };
+             rows.push(ChannelInstanceSnapshot {
+                 id,
+diff --git a/src/gateway/channel_registry/publication.rs b/src/gateway/channel_registry/publication.rs
+index c9d858f124..214c1aef13 100644
+--- a/src/gateway/channel_registry/publication.rs
++++ b/src/gateway/channel_registry/publication.rs
+@@ -152,6 +152,7 @@ pub(crate) async fn wait(
+                     return Err(ChannelPublishError::Superseded);
+                 }
+                 if applied.is_some_and(|n| n >= target.sequence) {
++                    z9_event("observed", Some(target), applied);
+                     return Ok(());
+                 }
+                 if failed.is_some_and(|n| n >= target.sequence) {
+@@ -196,6 +197,7 @@ impl ChannelPublisher {
+         }
+         let result = publish();
+         state.publication.complete(target, result.is_ok());
++        z9_event(if result.is_ok() { "published" } else { "failed" }, Some(target), None);
+         result.map(|()| true)
+     }
+ }
+@@ -304,7 +306,12 @@ impl ChannelRegistry {
+ // A commit by a concurrent request must never move this request's target.
+ type Target = Result<Option<ChannelRevision>, ChannelPublishError>;
+ type Writes = Arc<std::sync::Mutex<Target>>;
+-tokio::task_local! { static WRITES: Writes; }
++tokio::task_local! { static WRITES: Writes; static Z9_RPC: Option<serde_json::Value>; }
++fn z9_event(event: &str, target: Option<ChannelRevision>, applied: Option<u64>) {
++    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
++    let elapsed = START.get_or_init(std::time::Instant::now).elapsed().as_nanos();
++    eprintln!("Z9ACK {}", serde_json::json!({"pid":std::process::id(),"ns":elapsed,"event":event,"rpc":Z9_RPC.try_with(Clone::clone).ok().flatten(),"mount":target.map(|t| t.mount.to_string()),"seq":target.map(|t| t.sequence),"applied":applied}));
++}
+
+ impl Publication {
+     pub(super) fn capture_write(&self) {
+@@ -349,6 +356,7 @@ pub(crate) async fn confirmed_write<T>(
+     succeeded: impl FnOnce(&T) -> bool,
+ ) -> Result<T, ChannelPublishError> {
+     let Some(registry) = registry else {
++        z9_event("bypass", None, None);
+         return Ok(operation.await);
+     };
+     if WRITES.try_with(|_| ()).is_ok() {
+@@ -357,9 +365,11 @@ pub(crate) async fn confirmed_write<T>(
+     let writes = Arc::new(std::sync::Mutex::new(registry.publication_target()));
+     let result = WRITES.scope(writes.clone(), operation).await;
+     if !succeeded(&result) {
++        z9_event("rejected", None, None);
+         return Ok(result);
+     }
+     let target = (*writes.lock().unwrap())?;
++    z9_event("target", target, None);
+     if let Some(target) = target {
+         registry
+             .wait_published(target, publication_deadline())
+@@ -374,7 +384,8 @@ pub(crate) async fn confirm_channel_rpc(
+     operation: impl std::future::Future<Output = crate::gateway::protocol::JsonRpcResponse>,
+ ) -> crate::gateway::protocol::JsonRpcResponse {
+     use crate::gateway::protocol::{JsonRpcResponse, SERVICE_UNAVAILABLE};
+-    match confirmed_write(registry, operation, JsonRpcResponse::is_success).await {
++    let outcome = Z9_RPC.scope(id.clone(), confirmed_write(registry, operation, JsonRpcResponse::is_success)).await;
++    match outcome {
+         Ok(response) => response,
+         Err(error) => JsonRpcResponse::error(id, SERVICE_UNAVAILABLE, error.message()),
+     }
