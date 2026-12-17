@@ -72,20 +72,28 @@ struct Offloads {
 // reference. Recognize only complete markers for this invocation's blobs.
 fn is_call_marker(fragment: &str, call_id: &str, tool: &str) -> bool {
     use crate::tools::result_store::blob_file_name;
-    let Some((path, details)) = fragment
-        .split_once(")]")
-        .and_then(|(marker, _)| marker.rsplit_once(" ("))
-    else {
-        return false;
-    };
-    let Some((tokens, name)) = details.split_once(" tokens, ") else {
-        return false;
-    };
-    tokens.parse::<usize>().is_ok()
-        && offload_step(tool, name).is_some()
-        && path
-            .rsplit_once(['/', '\\'])
-            .is_some_and(|(_, file)| file == blob_file_name(call_id, name))
+    // A directory component can itself contain the closing delimiter.
+    let mut parts = fragment.split(")]").peekable();
+    while let Some(part) = parts.next() {
+        if parts.peek().is_none() {
+            break;
+        }
+        let Some((path, details)) = part.rsplit_once(" (") else {
+            continue;
+        };
+        let Some((tokens, name)) = details.split_once(" tokens, ") else {
+            continue;
+        };
+        if tokens.parse::<usize>().is_ok()
+            && offload_step(tool, name).is_some()
+            && path
+                .rsplit_once(['/', '\\'])
+                .is_some_and(|(_, file)| file == blob_file_name(call_id, name))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn offload_step(tool: &str, name: &str) -> Option<usize> {
@@ -1429,6 +1437,19 @@ fn char_byte_offset(text: &str, n: usize) -> usize {
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn raw_archive_marker_with_closing_delimiter_in_directory() {
+        let file = crate::tools::result_store::blob_file_name("call", "file_read");
+        let fragment = format!("/tmp/[cache (1)]/{file} (42 tokens, file_read)]");
+        assert!(is_call_marker(&fragment, "call", "file_read"));
+        assert!(!is_call_marker(&fragment, "other", "file_read"));
+        assert!(!is_call_marker(
+            fragment.trim_end_matches(")]"),
+            "call",
+            "file_read"
+        ));
+    }
 
     #[tokio::test]
     async fn raw_archive_roundtrip_literal_marker_prefix_with_and_without_offload() {

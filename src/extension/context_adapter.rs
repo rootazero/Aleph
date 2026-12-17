@@ -288,7 +288,7 @@ struct MountedContextHandler {
     registry: SharedRegistry,
 }
 
-fn now_seconds() -> u64 {
+pub(super) fn now_seconds() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| duration.as_secs())
@@ -1061,6 +1061,14 @@ mod tests {
         let late = crate::session::SessionId::ephemeral("first-issuance");
         let late_caller = AuthenticatedCaller::from_host_boundary(late.to_key_string()).unwrap();
         let late_ids = [first.descriptor.id.clone()];
+        // Simulate an approval that expired while waiting for the registry.
+        let mut expired = approval.clone();
+        expired.expires_at = now_seconds();
+        let issued = expired.expires_at - 1;
+        assert!(manager
+            .grant_context_capabilities(&key, &late_ids, &late_caller, expired, issued)
+            .await
+            .is_err());
         let lock = manager.load_guard.lock().await;
         let issuing = manager.grant_context_capabilities(
             &key,

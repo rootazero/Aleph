@@ -124,7 +124,7 @@ pub trait SessionEventStore: Send + Sync + 'static {
     async fn context_policy_lease(
         &self,
         _caller: &AuthenticatedCaller,
-    ) -> Result<(SessionContextPolicy, CancellationToken), SessionError> {
+    ) -> Result<(SessionContextPolicy, Arc<CancellationToken>), SessionError> {
         Err(SessionError::Storage(
             "context policy lease unavailable".into(),
         ))
@@ -1119,8 +1119,9 @@ pub fn migrate_add_session_events_fts(conn: &Connection) -> Result<(), AlephErro
 /// `gateway::session_manager`, `resilience::database::state_database`).
 pub struct SqliteEventStore {
     conn: Arc<Mutex<Connection>>,
-    // Access only while holding conn. Workers check a child token without I/O.
-    policy_leases: std::sync::Mutex<std::collections::HashMap<String, CancellationToken>>,
+    // Access only while holding conn. Active readers share the revocation token.
+    policy_leases:
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<CancellationToken>>>,
     #[cfg(test)]
     policy_read_pause:
         std::sync::Mutex<Option<(usize, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
@@ -1151,7 +1152,13 @@ impl SqliteEventStore {
     }
 
     fn invalidate_context_policy(&self, session: &str) {
-        if let Some(token) = self.policy_leases.lock().unwrap().remove(session) {
+        if let Some(token) = self
+            .policy_leases
+            .lock()
+            .unwrap()
+            .remove(session)
+            .and_then(|weak| weak.upgrade())
+        {
             token.cancel();
         }
     }
@@ -2715,16 +2722,24 @@ impl SessionEventStore for SqliteEventStore {
     async fn context_policy_lease(
         &self,
         caller: &AuthenticatedCaller,
-    ) -> Result<(SessionContextPolicy, CancellationToken), SessionError> {
+    ) -> Result<(SessionContextPolicy, Arc<CancellationToken>), SessionError> {
         let conn = self.conn.lock().await;
         let settings = context_policy_in_txn(&conn, caller.session_id())?;
-        let token = self
-            .policy_leases
-            .lock()
-            .unwrap()
-            .entry(caller.session_id().to_owned())
-            .or_default()
-            .child_token();
+        let mut leases = self.policy_leases.lock().unwrap();
+        let token = if let Some(token) = leases
+            .get(caller.session_id())
+            .and_then(std::sync::Weak::upgrade)
+        {
+            token
+        } else {
+            // Sweep idle sessions before growing the table, never evict live guards.
+            if leases.len() == leases.capacity() {
+                leases.retain(|_, weak| weak.strong_count() != 0);
+            }
+            let token = Arc::new(CancellationToken::new());
+            leases.insert(caller.session_id().to_owned(), Arc::downgrade(&token));
+            token
+        };
         Ok((settings, token))
     }
 
@@ -4900,6 +4915,31 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         migrate_add_session_events(&conn).unwrap();
         SqliteEventStore::new(conn)
+    }
+
+    #[tokio::test]
+    async fn policy_leases_release_idle_sessions_and_revoke_live_readers() {
+        let store = make_store();
+        let caller =
+            AuthenticatedCaller::from_host_boundary(sample_session_id().to_key_string()).unwrap();
+        let (_, first) = store.context_policy_lease(&caller).await.unwrap();
+        let (_, second) = store.context_policy_lease(&caller).await.unwrap();
+        for i in 0..128 {
+            let other = AuthenticatedCaller::from_host_boundary(
+                SessionKey::ephemeral(format!("idle-{i}")).to_key_string(),
+            )
+            .unwrap();
+            drop(store.context_policy_lease(&other).await.unwrap());
+        }
+        assert!(store.policy_leases.lock().unwrap().len() < 128);
+        store.invalidate_context_policy(caller.session_id());
+        assert!(first.is_cancelled() && second.is_cancelled());
+        assert!(!store
+            .context_policy_lease(&caller)
+            .await
+            .unwrap()
+            .1
+            .is_cancelled());
     }
 
     fn sample_session_id() -> SessionId {
