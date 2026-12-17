@@ -126,36 +126,36 @@ aleph-voice-provider-ipc → aleph-voice-types + aleph-generation-api
 
 ## 6. 第 1 步　纯壳开发入口
 
-只改桌面壳且已有兼容服务或可用产物时，可用 `just nsh-dev-fast`。修改服务、协议、Provider 或内嵌资源后仍用 `just nsh-dev`。快入口先提示完整命令，通过 `cargo metadata` 找到目标目录，将 `debug` 放到 PATH 首位，在 `desktop/nsh-shell` 执行 `nsh run` 并保留退出码。服务发现仍由宿主负责。若需要拉起服务，宿主查找可执行文件同目录，单靠 PATH 不能保证找到服务。
+只改桌面壳且已有兼容服务或可用产物时，可用 `just nsh-dev-fast`。修改服务、协议、Provider 或内嵌资源后仍用 `just nsh-dev`。完整入口先完成 `build-debug`，快入口先提示完整命令，随后都调用私有配方 `_nsh-dev-run`。该配方通过 `cargo metadata` 找到目标目录，将 `debug` 放到 PATH 首位，在 `desktop/nsh-shell` 执行 `nsh run` 并保留退出码。服务发现仍由宿主负责。若需要拉起服务，宿主查找可执行文件同目录，单靠 PATH 不能保证找到服务。
 
 ### 调用 `nsh run` 前的准备耗时
 
 | 目标文件 | 重构前中位耗时 | 重构后中位耗时 | 耗时变化 | 重构前重编crate | 重构后重编crate |
 |---|---:|---:|---:|---:|---:|
-| `justfile`，`nsh-dev` → `nsh-dev-fast` | 69.232215 s | 0.057873 s | −69.174342 s（−99.916%，1196.28× 快） | 1 包，2 个目标 | 0 |
+| `justfile`，`nsh-dev` → `nsh-dev-fast` | 69.232215 s | 0.070955 s | −69.161260 s（−99.898%，975.72× 快） | 1 包，2 个目标 | 0 |
 
 **此倍数仅适用于跳过前置工作的时间。** 两组均以同一个记录调用后立即退出的 `nsh run` 替身为终点。完整入口实际打包和暂存 Panel、选择服务与九个 Provider 构建并执行暂存。快入口只做提示、元数据查询和转交。未计入 NSH 编译壳、服务就绪或应用驻留，未编辑壳源码。第 2 节的真实编辑场景仍待测。
 
 | 命令 | 7 次墙钟秒，按原顺序 | 样本标准差 | 异常值 |
 |---|---|---:|---|
 | `just nsh-dev` | 71.093057 / 71.248861 / 74.878786 / 69.232215 / 68.700019 / 66.499451 / 63.928928 | 3.539278 s | 无 |
-| `just nsh-dev-fast` | 0.057675 / 0.059617 / 0.060496 / 0.058656 / 0.057873 / 0.057765 / 0.057873 | 0.001098 s | 无 |
+| `just nsh-dev-fast` | 0.077540 / 0.071756 / 0.071561 / 0.070955 / 0.068918 / 0.067046 / 0.067808 | 0.003501 s | 第 1 次偏高 |
 
-hyperfine 未告警，按第 2 节的 1.5 IQR 规则复查也无异常，保留全部样本，用未舍入值计算。两组各预热 1 次、正式 7 次，14 次均退出 0。先完整后快速，未交错，完整组后几轮逐渐变快。完整组预热另编了 8 个依赖，未计入中位数。
+hyperfine 未告警。按第 2 节的 1.5 IQR 规则，快组首轮偏高。保留全部样本，用未舍入值计算。两组各预热 1 次、正式 7 次，14 次均退出 0。共享启动配方后只重测快入口，沿用原基线。两组分时测量，未交错，机器负载和缓存状态可能变化，无法单独量化抽取配方的开销。完整组后几轮逐渐变快。完整组预热另编了 8 个依赖，未计入中位数。
 
 **重编范围**　表中仅统计 `build-debug` 的服务和 Provider 构建。完整组 7 次正式日志每次都只有 `Compiling alephcore`。另一次 `just panel-tsx-stage` 后对同一 Cargo 命令追加 `--timings --message-format=json`，得到 1117 个 fresh 和 2 个非 fresh 产物，后者为 `alephcore@26.9.1` 的 `alephcore`（rlib）和 `aleph-server`（bin）。该次 Cargo 耗时 52.07 s，单列诊断，未逐轮采集目标 JSON。快入口不调用这次构建。`scripts/nsh_web_package.sh:49–53` 每次替换 `target/nsh-web-panel`，而 `build.rs:70–71` 在 `bundled-web-panel` 下追踪该路径，这与未改源码也重编 Core 的现象一致。未单独隔离目录更新时间的影响。
 
 ### 复现与限制
 
-- 在隔离目录分别解出 `c84c9e6310` 的两份 `git archive`，候选替换为本步 `justfile`。逐一比对受跟踪文件，基线内容一致，候选仅该文件变化。`skills` 和 `plugins` 子模块均为空。macOS arm64，Rust/Cargo 1.99.1，Just 1.59.0，NSH 0.10.0，hyperfine 2.0.0。共用临时 `CARGO_HOME`，`CARGO_BUILD_JOBS=8`，各自设置 `CARGO_TARGET_DIR="$PWD/target"`。
+- 在隔离目录分别解出 `c84c9e6310` 的两份 `git archive`，基线使用原 `justfile`，候选替换为修复后的 `justfile`（Git blob `d8cdee59c858cb91fdc9db54980133f9b52afcc6`）。逐一比对受跟踪文件，基线内容一致，候选仅该文件变化。`skills` 和 `plugins` 子模块均为空。macOS arm64，Rust/Cargo 1.99.1，Just 1.59.0，NSH 0.10.0，hyperfine 2.0.0。共用临时 `CARGO_HOME`，`CARGO_BUILD_JOBS=8`，各自设置 `CARGO_TARGET_DIR="$PWD/target"`。
 - 本机 `nsh check` 生成 `.nsh/rust-describe`，原脚本复制锁文件到 `.nsh/rust` 时失败。仅在基线副本 `interfaces/panel/.nsh` 下建 `rust -> rust-describe` 软链，临时 PATH 使用匹配的 wasm-bindgen CLI 0.2.129，补齐生成工作区的缺包后离线测量。工作树未改这些配置。
-- 在 PATH 前放置 `nsh` 包装脚本，只有 `run` 校验当前目录和 PATH、追加调用记录并返回 0，其他命令委托真实 NSH。先运行完整入口备齐服务和九个 Provider。正式对照设 `CARGO_NET_OFFLINE=true`，依次在两份副本运行下列命令，`$d` 指向已导出的实验目录。原始数据位于本机 `/tmp/aleph-nsh-01.TP4QEQ` 的 `bench.sh`、`real-{base,fast}.{json,log}`、`invocations.log` 和 `timings.jsonl`，每组有 8 次转交。未采用模拟构建组数据。
+- 在 PATH 前放置 `nsh` 包装脚本，只有 `run` 校验当前目录和 PATH、追加调用记录并返回 0，其他命令委托真实 NSH。先运行完整入口备齐服务和九个 Provider。正式对照设 `CARGO_NET_OFFLINE=true`，两组分别在各自副本中运行下列命令。基线的 `$d` 为本机 `/tmp/aleph-nsh-01.TP4QEQ`，使用 `bench.sh`、`real-base.{json,log}`、`invocations.log` 和 `timings.jsonl`。最终候选的 `$d` 为其 `fix1` 子目录，使用该目录的 `bench.sh`、`real-fast.{json,log}` 和 `invocations.log`。每组有 8 次转交。上层 `real-fast.{json,log}` 保留 `07ea7f04a1` 的初版数据，未纳入本表。
 
 ```sh
 hyperfine --shell=sh --warmup 1 --runs 7 --export-json "$d/real-base.json" 'just nsh-dev >>"$d/real-base.log" 2>&1'
 hyperfine --shell=sh --warmup 1 --runs 7 --export-json "$d/real-fast.json" 'just nsh-dev-fast >>"$d/real-fast.log" 2>&1'
 ```
 
-**启动验证**　Bash 回归覆盖空格路径、无本地服务文件、先提示后转交、退出码 0 和 37，以及原入口仍依赖 `build-debug`。宿主与壳库测试共 148 通过、4 忽略。原样 `nsh run` 受 NSH 对 `vendor/nsh-platform-linux` 路径补丁的检查阻断。仅在另一探测副本移除 Linux、Windows 路径补丁并记录 `publish_outcome`，真实 macOS NSH 在限制外连的环境中复用兼容回环夹具得到 `Ok(false)`，缺服务时提示完整入口并报找不到 `aleph-server`，同目录有夹具时得到 `Ok(true)`。未改动的宿主库探测结论一致。只核验到宿主准入，未验证完整 Core、Panel 交互或原样仓库端到端启动。跨目标 LLVM IR 确认 Windows 文件名为 `aleph-server.exe`、Linux 为 `aleph-server`，未在这两个系统运行或验收发布包。
+**启动验证**　Bash 回归覆盖空格路径、无本地服务文件、先提示后转交、退出码 0 和 37，以及两入口的 `just --dry-run` 执行顺序和共享启动命令。以下宿主、平台和 NSH 验证沿用 `07ea7f04a1` 的记录，本次修复未重跑。宿主与壳库测试共 148 通过、4 忽略。原样 `nsh run` 受 NSH 对 `vendor/nsh-platform-linux` 路径补丁的检查阻断。仅在另一探测副本移除 Linux、Windows 路径补丁并记录 `publish_outcome`，真实 macOS NSH 在限制外连的环境中复用兼容回环夹具得到 `Ok(false)`，缺服务时提示完整入口并报找不到 `aleph-server`，同目录有夹具时得到 `Ok(true)`。未改动的宿主库探测结论一致。只核验到宿主准入，未验证完整 Core、Panel 交互或原样仓库端到端启动。跨目标 LLVM IR 确认 Windows 文件名为 `aleph-server.exe`、Linux 为 `aleph-server`，未在这两个系统运行或验收发布包。
 
 **决定**　保留独立快入口。原构建、测试、网络策略和打包路径不变，遇到缺失或陈旧产物切回 `just nsh-dev`。本步可独立回退。上述 NSH 路径兼容问题仍需单独处理。

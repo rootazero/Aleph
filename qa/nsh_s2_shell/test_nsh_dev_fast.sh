@@ -36,4 +36,14 @@ for STUB_STATUS in 0 37; do
          /^starting nsh stub$/ { started = hint }
          END { exit !started }' "$log"
 done
-just --show nsh-dev | grep -F 'nsh-dev: build-debug'
+just --show nsh-dev | grep -Fx 'nsh-dev: build-debug _nsh-dev-run'
+just --show nsh-dev-fast | grep -Fx 'nsh-dev-fast: && _nsh-dev-run'
+
+# Check the expanded order without invoking the real build.
+just --dry-run _nsh-dev-run >"$tmp/run" 2>&1
+just --dry-run build-debug >"$tmp/build" 2>&1
+just --dry-run nsh-dev >"$tmp/full" 2>&1
+just --dry-run nsh-dev-fast >"$tmp/fast" 2>&1
+cat "$tmp/build" "$tmp/run" | diff -u - "$tmp/full"
+head -n 1 "$tmp/fast" | grep -E 'just nsh-dev([^[:alnum:]_-]|$)'
+tail -n +2 "$tmp/fast" | diff -u "$tmp/run" -
