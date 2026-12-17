@@ -40,9 +40,7 @@ pub struct AgentCatalogLayer;
 /// Hoisted to a const so the guard below has something to read: a sentence that
 /// names a tool is a second copy of that tool's name, and this one is the copy
 /// the model acts on.
-const CATALOG_LEAD_SENTENCE: &str = "Delegate tasks to specialized sub-agents with the \
-     `subagent` tool; call `agent_info(agent_id)` first to see a candidate's full \
-     capabilities.\n\n";
+const CATALOG_LEAD_SENTENCE: &str = "Choose a role by its <when> with `subagent`. Set agent_type per batch item to override the batch default.\n\n";
 
 impl PromptLayer for AgentCatalogLayer {
     fn name(&self) -> &'static str {
@@ -70,23 +68,14 @@ impl PromptLayer for AgentCatalogLayer {
             _ => return,
         };
 
-        let visible: Vec<&AgentCatalogEntry> = agents
-            .iter()
-            .filter(|a| !a.description.is_empty())
-            .collect();
-
-        if visible.is_empty() {
-            return;
-        }
-
         output.push_str("## Available Agents\n\n");
         output.push_str(CATALOG_LEAD_SENTENCE);
-        output.push_str(&build_agent_catalog_xml(&visible));
+        output.push_str(&build_agent_catalog_xml(agents));
         output.push_str("\n\n");
     }
 }
 
-fn build_agent_catalog_xml(agents: &[&AgentCatalogEntry]) -> String {
+fn build_agent_catalog_xml(agents: &[AgentCatalogEntry]) -> String {
     let mut buf = String::from("<available_agents>\n");
     for agent in agents {
         buf.push_str("  <agent>\n");
@@ -195,7 +184,7 @@ mod tests {
     }
 
     #[test]
-    fn filters_empty_descriptions() {
+    fn includes_roles_without_descriptions() {
         let layer = AgentCatalogLayer;
         let entries = vec![
             make_entry("visible", "Has a description", None),
@@ -210,7 +199,7 @@ mod tests {
         layer.inject(&mut out, &input);
 
         assert!(out.contains("<id>visible</id>"));
-        assert!(!out.contains("<id>hidden</id>"));
+        assert!(out.contains("<id>hidden</id>"));
     }
 
     #[test]

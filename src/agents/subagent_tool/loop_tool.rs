@@ -102,7 +102,7 @@ impl SubagentTool {
                 },
                 "agent_type": {
                     "type": "string",
-                    "description": "The type of agent to use (e.g., 'explore', 'coder', 'researcher', 'plan', 'verify'). Defaults to 'default'."
+                    "description": "Select a role from available_agents. Defaults to 'default'."
                 },
                 "model": {
                     "type": "string",
@@ -170,7 +170,17 @@ impl LoopTool for SubagentTool {
     }
 
     fn schema(&self) -> Value {
-        Self::schema_value()
+        let mut schema = Self::schema_value();
+        let root = crate::projects::current_project_root();
+        let ids = self
+            .agent_resolution
+            .agent_registry
+            .spawnable_agent_ids(root.as_deref());
+        schema["properties"]["agent_type"]["description"] = json!(format!(
+            "Role (default: default). Available: {}. Each batch item can override it.",
+            ids.join(", ")
+        ));
+        schema
     }
 
     /// Resolve an `agent_type` to an `AgentDef`, or build the `ToolResult::Error`
@@ -889,6 +899,7 @@ impl LoopTool for SubagentTool {
                         .or(args.agent_type.as_deref());
                     let agent_def = match self.resolve_agent_or_error(
                         agent_type,
+                        args.spawn_context,
                         &format!("batch task {idx}: "),
                         project_root_ref,
                     ) {
@@ -1199,11 +1210,15 @@ impl LoopTool for SubagentTool {
         // 2. Resolve agent definition (per-run project overlay first).
         let project_root = crate::projects::current_project_root();
         let project_root_ref = project_root.as_deref();
-        let mut agent_def =
-            match self.resolve_agent_or_error(args.agent_type.as_deref(), "", project_root_ref) {
-                Ok(def) => def,
-                Err(err) => return err,
-            };
+        let mut agent_def = match self.resolve_agent_or_error(
+            args.agent_type.as_deref(),
+            args.spawn_context,
+            "",
+            project_root_ref,
+        ) {
+            Ok(def) => def,
+            Err(err) => return err,
+        };
         if crate::tools::scoped::is_pinned_worker_launch() {
             if !crate::sandbox::context::current_exec_workspace_binding()
                 .is_some_and(|binding| binding.is_owned_worktree())
@@ -1350,47 +1365,30 @@ impl SubagentTool {
     pub(super) fn resolve_agent_or_error(
         &self,
         agent_type: Option<&str>,
+        context: Option<crate::agents::SpawnContext>,
         error_prefix: &str,
         project_root_ref: Option<&std::path::Path>,
     ) -> Result<AgentDef, ToolResult> {
-        if let Some(t) = agent_type {
-            if let Some(def) = self
-                .agent_resolution
-                .agent_registry
-                .resolve_spawnable(t, project_root_ref)
-            {
-                return Ok(def);
-            }
-            let available = self
-                .agent_resolution
-                .agent_registry
-                .spawnable_agent_ids(project_root_ref)
-                .join(", ");
+        let registry = &self.agent_resolution.agent_registry;
+        let id = agent_type.unwrap_or("default");
+        let Some(def) = registry.resolve_spawnable(id, project_root_ref) else {
+            let available = registry.spawnable_agent_ids(project_root_ref).join(", ");
             return Err(ToolResult::Error {
                 error: format!(
-                    "{error_prefix}Unknown agent_type '{t}'. Available agents: {available}"
+                    "{error_prefix}Unknown agent_type '{id}'. Available agents: {available}"
                 ),
                 retryable: false,
             });
-        }
-        // The fallback goes through the SAME spawnability predicate as the
-        // explicit path (`resolve_spawnable`), not the raw overlay lookup: a
-        // Primary-mode "default" definition must not be spawnable as a
-        // sub-agent, and the two faces of one verb must share a predicate
-        // (the explicit branch above already uses it).
-        match self
-            .agent_resolution
-            .agent_registry
-            .resolve_spawnable("default", project_root_ref)
+        };
+        if matches!(def.id.as_str(), "verify" | "loop-auditor")
+            && context.is_some_and(|mode| !matches!(mode, crate::agents::SpawnContext::Isolated))
         {
-            Some(def) => Ok(def),
-            None => Err(ToolResult::Error {
-                error: format!(
-                    "{error_prefix}No spawnable default agent registered in AgentRegistry"
-                ),
+            return Err(ToolResult::Error {
+                error: format!("{error_prefix}{} requires isolated context. Put acceptance criteria and evidence references in task.", def.id),
                 retryable: false,
-            }),
+            });
         }
+        Ok(def)
     }
 
     /// Resolve a `team_name` to a team_id through the optional

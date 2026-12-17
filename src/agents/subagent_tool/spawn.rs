@@ -142,7 +142,12 @@ impl SubagentTool {
         let args = parse_supervised_args(input).map_err(BeforeDispatch)?;
         let project = crate::projects::current_project_root();
         let agent_def = self
-            .resolve_agent_or_error(args.agent_type.as_deref(), "", project.as_deref())
+            .resolve_agent_or_error(
+                args.agent_type.as_deref(),
+                args.spawn_context,
+                "",
+                project.as_deref(),
+            )
             .map_err(|result| match result {
                 ToolResult::Error { error, .. } => BeforeDispatch(error),
                 _ => BeforeDispatch("subagent role could not be resolved".to_owned()),

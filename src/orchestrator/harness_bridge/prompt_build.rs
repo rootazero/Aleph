@@ -631,24 +631,8 @@ impl AgentHarnessRunner {
         let runtime_capabilities = runtime_capabilities.filter(|s| !s.is_empty());
         let runtime_caps_phase_ms = runtime_caps_phase_start.elapsed().as_millis() as u64;
 
-        // Sub-agent catalog: surface the delegatable agents so `AgentCatalogLayer`
-        // (priority 1060) renders `<available_agents>`. This field had NO
-        // production population site — the layer was inert and the model
-        // discovered agents only reactively (by guessing an id and reading the
-        // error). The set, its precedence and its (now deterministic) render
-        // order live in `build_agent_catalog` below.
-        // Session-stable, so it sits in the cached stable prefix without
-        // re-keying. That sentence was aspirational until 2026-08-03: the layer
-        // declared `Dynamic` at priority 1704, so this content actually rode the
-        // uncached tail and was re-written at 1.25x whenever a genuinely volatile
-        // neighbour moved. The claim is now true — `AgentCatalogLayer::stability`
-        // says `Stable` and a test pins it. **A comment asserting where content
-        // lands is only as good as the layer that decides it; check the
-        // `stability()` before trusting one.**
-        let available_agents = build_agent_catalog(
-            self.agent_registry.list_subagents(),
-            crate::agents::visible_plugin_subagents(&visibility),
-        );
+        let available_agents =
+            build_agent_catalog(&self.agent_registry, visibility.project_root.as_deref());
         // Resolved BEFORE the bail-out below, not beside the other
         // `resolved_context` fields further down, because the bail-out is a
         // list of "is there anything to say" and a room's roster is one of the
@@ -1088,62 +1072,36 @@ async fn resolve_prompt_context(
     resolved_context
 }
 
-/// Assemble the delegatable sub-agent catalog rendered by
-/// `AgentCatalogLayer` (priority 1060).
-///
-/// The delegatable set is the builtin sub-agents (explore / coder /
-/// researcher / plan / verify) ∪ the registry's registered sub-agents (user /
-/// project defs, folded in by `register_from_dirs`) ∪ the plugin-shipped
-/// sub-agents published by `ExtensionManager::load_all` (bridged via
-/// `crate::agents::plugin_subagents`).
-///
-/// Precedence: registry entries win id collisions over builtins (a user
-/// override), and plugin agents fold in insert-if-absent so they never shadow
-/// a builtin/user/project id — mirroring `AgentRegistry::resolve`'s three
-/// passes so the catalog matches exactly what `delegate` can spawn.
-///
-/// ORDER is by id, not by insertion. The layer declares itself `Stable` and
-/// therefore rides the cached stable prefix, so a `HashMap`-ordered list would
-/// change the prompt bytes from one run to the next — the sort is what makes
-/// "stable" true of the CONTENT, not just of the layer's declaration. The
-/// sort does NOT change precedence: the insert order above still decides
-/// WHICH agent wins an id collision; the sort only fixes the ORDER the
-/// winners are listed in.
+/// Only the registry decides which definition a selector can launch.
 fn build_agent_catalog(
-    registry_subagents: Vec<crate::agents::AgentDef>,
-    plugin_subagents: Vec<crate::agents::AgentDef>,
+    registry: &crate::agents::AgentRegistry,
+    project_root: Option<&std::path::Path>,
 ) -> Option<Vec<crate::thinker::prompt_layer::AgentCatalogEntry>> {
-    use crate::agents::AgentMode;
-    let mut by_id: std::collections::HashMap<String, crate::agents::AgentDef> =
-        crate::agents::builtin_agents()
-            .into_iter()
-            .filter(|a| a.mode == AgentMode::SubAgent)
-            .map(|a| (a.id.clone(), a))
-            .collect();
-    for a in registry_subagents {
-        by_id.insert(a.id.clone(), a);
-    }
-    // Plugin sub-agents last, insert-if-absent (lowest precedence), and only
-    // those this session may see — the caller already applied `visibility`
-    // (the same value the skill snapshot used; same run).
-    for a in plugin_subagents {
-        if !by_id.contains_key(&a.id) {
-            by_id.insert(a.id.clone(), a);
-        }
-    }
-    if by_id.is_empty() {
+    let roles = registry.spawnable_roles(project_root);
+    if roles.is_empty() {
         return None;
     }
-    let mut entries: Vec<crate::thinker::prompt_layer::AgentCatalogEntry> = by_id
-        .into_values()
-        .map(|a| crate::thinker::prompt_layer::AgentCatalogEntry {
-            id: a.id,
-            description: a.description,
-            when_to_use: a.when_to_use,
-        })
-        .collect();
-    entries.sort_by(|a, b| a.id.cmp(&b.id));
-    Some(entries)
+    Some(
+        roles
+            .into_iter()
+            .map(|role| {
+                let mut description = role.description;
+                if role.source != crate::agents::AgentSource::Builtin {
+                    description = format!("[{:?}] {description}", role.source);
+                }
+                match role.id.as_str() {
+                    "explore" | "plan" => description.push_str(" (read-only, no commands)"),
+                    "verify" | "loop-auditor" => description.push_str(" (isolated context only)"),
+                    _ => {}
+                }
+                crate::thinker::prompt_layer::AgentCatalogEntry {
+                    id: role.id,
+                    description,
+                    when_to_use: role.when_to_use,
+                }
+            })
+            .collect(),
+    )
 }
 
 /// Resolve the hard per-run iteration cap for the harness loop.
@@ -1403,15 +1361,10 @@ mod agent_catalog_tests {
     /// therefore keeps. The order is now by id.
     #[test]
     fn the_agent_catalog_is_rendered_in_id_order() {
-        let registry = vec![
-            AgentDef::new("zeta-override", AgentMode::SubAgent).with_description("registry zeta"),
-            AgentDef::new("alpha-override", AgentMode::SubAgent).with_description("registry alpha"),
-        ];
-        let plugin =
-            vec![AgentDef::new("mid-plugin", AgentMode::SubAgent).with_description("plugin mid")];
-
-        let catalog = build_agent_catalog(registry, plugin).expect("the catalog is never empty");
-
+        let registry = crate::agents::AgentRegistry::with_builtins();
+        registry.register(AgentDef::new("zeta-override", AgentMode::SubAgent));
+        registry.register(AgentDef::new("alpha-override", AgentMode::SubAgent));
+        let catalog = build_agent_catalog(&registry, None).unwrap();
         let ids: Vec<&str> = catalog.iter().map(|e| e.id.as_str()).collect();
         let mut sorted = ids.clone();
         sorted.sort_unstable();
@@ -1422,36 +1375,24 @@ mod agent_catalog_tests {
     /// wins an id collision over the builtin, and a plugin entry still folds in
     /// insert-if-absent — it never shadows a builtin or a registry entry.
     #[test]
-    fn catalog_precedence_is_unchanged_by_the_sort() {
-        let registry = vec![
-            AgentDef::new("explore", AgentMode::SubAgent).with_description("registry explore")
-        ];
-        let plugin = vec![
-            AgentDef::new("explore", AgentMode::SubAgent).with_description("plugin explore"),
-            AgentDef::new("plugin-only", AgentMode::SubAgent).with_description("plugin only"),
-        ];
-
-        let catalog = build_agent_catalog(registry, plugin).expect("the catalog is never empty");
-
-        let explore = catalog
-            .iter()
-            .find(|e| e.id == "explore")
-            .expect("explore is a builtin sub-agent");
-        assert_eq!(
-            explore.description, "registry explore",
-            "a registry entry must still win an id collision over the builtin"
-        );
-
-        let plugin_only = catalog
-            .iter()
-            .find(|e| e.id == "plugin-only")
-            .expect("a plugin-only id must be present");
-        assert_eq!(plugin_only.description, "plugin only");
+    fn role_catalog_matches_dispatch_after_project_switch() {
+        let registry = crate::agents::AgentRegistry::with_builtins();
+        let project = tempfile::tempdir().unwrap();
+        let dir = project.path().join(".aleph/agents");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("explore.md"),
+            "---\nid: explore\ndescription: local scout\nwhen_to_use: trace project\n---\nbody",
+        )
+        .unwrap();
+        let catalog = build_agent_catalog(&registry, Some(project.path())).unwrap();
+        let explore = catalog.iter().find(|e| e.id == "explore").unwrap();
+        assert!(explore.description.contains("[Project] local scout"));
+        assert_eq!(explore.when_to_use.as_deref(), Some("trace project"));
+        let global = build_agent_catalog(&registry, None).unwrap();
+        assert!(!global.iter().any(|e| e.description.contains("local scout")));
     }
 
-    /// A Windows drive prefix (`C:`, `C:foo`) passes every other check but
-    /// escapes the agents directory on Windows; `file:stream` is the same
-    /// separator abused as an NTFS alternate data stream. Both are rejected.
     #[test]
     fn agent_path_components_reject_drive_prefixes_and_streams() {
         assert!(!is_safe_agent_path_component("C:"));

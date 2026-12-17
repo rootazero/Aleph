@@ -35,6 +35,22 @@ impl AllowlistToolService {
     /// The single policy answer for every face of this service.
     fn is_allowed(&self, name: &str) -> bool {
         self.agent_def.is_tool_allowed(name)
+            && (!self.read_only()
+                || matches!(name, "file_read" | "file_ops" | "search" | "web_fetch"))
+    }
+
+    fn read_only(&self) -> bool {
+        matches!(self.agent_def.id.as_str(), "explore" | "plan")
+    }
+
+    fn allows_call(&self, name: &str, input: &Value) -> bool {
+        self.is_allowed(name)
+            && (!self.read_only()
+                || name != "file_ops"
+                || matches!(
+                    input.get("operation").and_then(Value::as_str),
+                    Some("list" | "search" | "stats")
+                ))
     }
 
     /// Refuse a call the allowlist denies — recording it first.
@@ -62,7 +78,7 @@ impl ToolService for AllowlistToolService {
         self.inner.journals_tool_execution()
     }
     async fn execute(&self, name: &str, input: Value) -> Result<ToolOutput, ToolError> {
-        if !self.is_allowed(name) {
+        if !self.allows_call(name, &input) {
             return Err(self.deny(name, &input).await);
         }
         // The narrowed retrieval set rides down to the dispatch this delegates
@@ -84,7 +100,7 @@ impl ToolService for AllowlistToolService {
         // Run the allowlist check first so a disallowed tool returns the same
         // `PermissionDenied` error regardless of which call path the harness
         // took, then delegate to the inner cancel-aware path.
-        if !self.is_allowed(name) {
+        if !self.allows_call(name, &input) {
             return Err(self.deny(name, &input).await);
         }
         crate::tools::result_processing::with_recovery_tools(
@@ -105,7 +121,7 @@ impl ToolService for AllowlistToolService {
     ) -> (Result<ToolOutput, ToolError>, Option<Value>) {
         // Same allowlist gate as `execute_with_cancel`: a disallowed tool is
         // refused BEFORE dispatch, so it carries no replay-eligible marker.
-        if !self.is_allowed(name) {
+        if !self.allows_call(name, &input) {
             return (Err(self.deny(name, &input).await), None);
         }
         crate::tools::result_processing::with_recovery_tools(
@@ -197,7 +213,7 @@ impl ToolService for AllowlistToolService {
         // Disallowed tools are whole-world exclusive (never parallel); otherwise
         // forward the inner service's bounded scope so disjoint-path mutations
         // still parallelize for subagents.
-        if !self.is_allowed(name) {
+        if !self.allows_call(name, input) {
             return crate::tools::concurrency::ConcurrencyClaim::global();
         }
         self.inner.call_concurrency_claim(name, input).await

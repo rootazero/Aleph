@@ -328,6 +328,14 @@ fn scan_dir(dir: &Path, source: AgentSource) -> Result<Vec<AgentDef>, LoaderErro
     Ok(agents)
 }
 
+pub(super) fn load_user_overlay(home: &Path) -> Result<Vec<AgentDef>, LoaderError> {
+    let dir = home.join("data/agents");
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    scan_dir(&dir, AgentSource::User)
+}
+
 /// Load only the per-project agent overlay — no builtin/user tier.
 ///
 /// Returns an empty Vec if `<project>/.aleph/agents` does not exist.
@@ -355,11 +363,8 @@ pub fn load_agents(
         by_id.insert(agent.id.clone(), agent);
     }
 
-    let user_dir = home_dir.join("data/agents");
-    if user_dir.exists() {
-        for agent in scan_dir(&user_dir, AgentSource::User)? {
-            insert_with_shadow(&mut by_id, &mut shadows, agent, AgentSource::User);
-        }
+    for agent in load_user_overlay(home_dir)? {
+        insert_with_shadow(&mut by_id, &mut shadows, agent, AgentSource::User);
     }
 
     if let Some(proj_dir) = project_dir {

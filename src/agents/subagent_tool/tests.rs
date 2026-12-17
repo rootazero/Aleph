@@ -3390,3 +3390,113 @@ fn the_schema_enum_matches_the_accepted_context_values() {
         .collect();
     assert_eq!(advertised, accepted);
 }
+
+#[tokio::test]
+async fn role_boundaries_survive_batch() {
+    use crate::agents::allowlist_tool_service::AllowlistToolService;
+    let tool = make_tool();
+    for background in [false, true] {
+        let result = tool.execute(json!({
+            "agent_type": "unknown",
+            "batch_tasks": [{"task":"inspect", "agent_type":"explore"}, {"task":"design", "agent_type":"plan"}],
+            "run_in_background": background
+        }), CancellationToken::new()).await;
+        assert!(matches!(result, ToolResult::Success { .. }), "{result:?}");
+    }
+    for id in ["verify", "loop-auditor"] {
+        let role = tool
+            .resolve_agent_or_error(Some(id), None, "", None)
+            .unwrap();
+        assert_eq!(role.context_mode, crate::agents::ContextMode::Fresh);
+        for background in [false, true] {
+            let result = tool
+                .execute(
+                    json!({
+                        "agent_type": "coder", "context": "summary", "context_summary": "trust me",
+                        "batch_tasks": [{"task":"work"}, {"task":"review", "agent_type":id}],
+                        "run_in_background": background
+                    }),
+                    CancellationToken::new(),
+                )
+                .await;
+            assert!(
+                matches!(result, ToolResult::Error { ref error, .. } if error.contains("batch task 1") && error.contains("isolated")),
+                "{result:?}"
+            );
+        }
+    }
+    for id in ["plan", "explore"] {
+        let role = tool
+            .resolve_agent_or_error(Some(id), None, "", None)
+            .unwrap();
+        let tools = AllowlistToolService::new(Arc::new(NoopTestToolService), Arc::new(role));
+        for operation in ["list", "search", "stats"] {
+            let result = tools
+                .execute("file_ops", json!({"operation":operation, "path":"."}))
+                .await;
+            assert!(
+                matches!(result, Err(ToolError::NotFound { .. })),
+                "parent must still decide"
+            );
+        }
+        for operation in ["copy", "move", "mkdir", "organize", "batch_move", "unknown"] {
+            let input = json!({"operation":operation, "path":"file"});
+            let result = tools
+                .execute_with_cancel("file_ops", input.clone(), CancellationToken::new())
+                .await;
+            assert!(
+                matches!(result, Err(ToolError::PermissionDenied { .. })),
+                "{id}: {operation}"
+            );
+            let (result, _) = tools
+                .execute_with_cancel_effective("file_ops", input, CancellationToken::new())
+                .await;
+            assert!(
+                matches!(result, Err(ToolError::PermissionDenied { .. })),
+                "{id}: {operation}"
+            );
+        }
+        for (name, input) in [
+            ("bash", json!({"command":"touch file"})),
+            ("file_ops", json!({"operation":"delete", "path":"file"})),
+        ] {
+            assert!(
+                matches!(
+                    tools.execute(name, input).await,
+                    Err(ToolError::PermissionDenied { .. })
+                ),
+                "{id}: {name}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn role_catalog_matches_dispatch_in_project_errors_and_schema() {
+    let a = tempfile::tempdir().unwrap();
+    let dir = a.path().join(".aleph/agents");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("only-a.md"),
+        "---\nid: only-a\ndescription: specialist\nwhen_to_use: inspect\n---\nbody",
+    )
+    .unwrap();
+    let tool = make_tool();
+    crate::projects::with_project_root(Some(a.path().to_owned()), async {
+        let result = tool
+            .execute(
+                json!({"task":"inspect", "agent_type":"unknown"}),
+                CancellationToken::new(),
+            )
+            .await;
+        let ToolResult::Error { error, .. } = result else {
+            panic!("unknown role accepted")
+        };
+        assert!(error.contains("only-a"), "{error}");
+        assert!(tool.schema()["properties"]["agent_type"]
+            .to_string()
+            .contains("only-a"));
+    })
+    .await;
+    assert!(!tool.schema().to_string().contains("only-a"));
+}

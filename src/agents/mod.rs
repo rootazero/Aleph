@@ -39,7 +39,7 @@ pub mod sub_agents;
 pub use forwarding_trace_sink::ForwardingTraceSink;
 pub use registry::{
     builtin_agents, plugin_subagents, publish_plugin_subagents, visible_plugin_subagents,
-    AgentRegistry, PluginSubagent,
+    AgentRegistry, PluginSubagent, RolePin,
 };
 pub use run_context::{current_agent_id, with_agent_id};
 pub use runtime::{
