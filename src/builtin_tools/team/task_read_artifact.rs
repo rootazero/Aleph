@@ -99,6 +99,7 @@ impl AlephTool for TaskReadArtifactTool {
             Some(store) => store.get_task(&args.task_id).await?,
             None => None,
         };
+        let legacy = task.is_none();
         if let (Some(store), Some(task)) = (&self.coord_store, task) {
             crate::teams::task_access(
                 store.as_ref(),
@@ -129,10 +130,19 @@ impl AlephTool for TaskReadArtifactTool {
                 .get_artifact(artifact_id)
                 .await
                 .map_err(|e| AlephError::other(format!("Failed to read artifact: {e}")))?
-                .ok_or_else(|| AlephError::other(format!("Artifact '{artifact_id}' not found")))?;
+                .ok_or_else(|| {
+                    if legacy {
+                        unavailable()
+                    } else {
+                        AlephError::other(format!("Artifact '{artifact_id}' not found"))
+                    }
+                })?;
 
             // Verify the artifact belongs to the requested task
             if artifact.task_id != args.task_id {
+                if legacy {
+                    return Err(unavailable());
+                }
                 return Err(AlephError::other(format!(
                     "Artifact '{}' does not belong to task '{}'",
                     artifact_id, args.task_id
@@ -154,7 +164,78 @@ impl AlephTool for TaskReadArtifactTool {
                 .await
                 .map_err(|e| AlephError::other(format!("Failed to read artifacts: {e}")))?;
 
+            // A freeform task has no coordination row. Only its artifacts establish it exists.
+            if legacy && artifacts.is_empty() {
+                return Err(unavailable());
+            }
             Ok(TaskReadArtifactOutput { artifacts })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gateway::security::store::OWNER_USER_ID;
+    use crate::scope::{with_scope, ScopeAttribution};
+    use crate::tasks::coordination::store::SqliteCoordTaskStore;
+    use crate::teams::{
+        artifacts::{ArtifactType, NewArtifact, SqliteArtifactStore},
+        SqliteTeamStore,
+    };
+    use rusqlite::Connection;
+
+    #[tokio::test]
+    async fn legacy_owner_artifact_reads_preserve_freeform_records() {
+        let tasks = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap());
+        tasks.migrate().await.unwrap();
+        let teams = SqliteTeamStore::new(Connection::open_in_memory().unwrap());
+        teams.migrate().await.unwrap();
+        let artifacts = Arc::new(SqliteArtifactStore::new_in_memory().await);
+        let record = artifacts
+            .create_artifact(NewArtifact {
+                task_id: "legacy".into(),
+                agent_id: "writer".into(),
+                artifact_type: ArtifactType::Report,
+                title: "Report".into(),
+                content: "Existing report".into(),
+                status: Default::default(),
+                blocked_by: vec![],
+                assignee: None,
+                priority: 0,
+                metadata: serde_json::json!({}),
+            })
+            .await
+            .unwrap();
+        let tool = TaskReadArtifactTool::new(artifacts).with_team_store(
+            Some(Arc::new(tasks)),
+            Some(Arc::new(teams)),
+            "parent".into(),
+        );
+        with_scope(Some(ScopeAttribution::personal(OWNER_USER_ID)), async {
+            for artifact_id in [None, Some(record.id.clone())] {
+                let result = tool
+                    .call(TaskReadArtifactArgs {
+                        task_id: record.task_id.clone(),
+                        artifact_id,
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(result.artifacts.len(), 1);
+                assert_eq!(result.artifacts[0].id, record.id);
+            }
+            let wrong = tool
+                .call(TaskReadArtifactArgs {
+                    task_id: "absent".into(),
+                    artifact_id: Some(record.id),
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(
+                wrong.to_string(),
+                AlephError::invalid_input("task 'absent' not found").to_string()
+            );
+        })
+        .await;
     }
 }

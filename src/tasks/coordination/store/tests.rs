@@ -2566,6 +2566,65 @@ mod run_graph {
     }
 
     #[tokio::test]
+    async fn legacy_owner_artifact_list_is_scoped_to_parent_session() {
+        assert_legacy_owner_artifact_access(None).await;
+    }
+
+    #[tokio::test]
+    async fn legacy_owner_artifact_single_is_scoped_to_parent_session() {
+        assert_legacy_owner_artifact_access(Some("absent-artifact".into())).await;
+    }
+
+    async fn assert_legacy_owner_artifact_access(artifact_id: Option<String>) {
+        use crate::builtin_tools::team::{TaskReadArtifactArgs, TaskReadArtifactTool};
+        use crate::gateway::security::store::OWNER_USER_ID;
+        use crate::scope::{with_scope, ScopeAttribution};
+        use crate::teams::{artifacts::SqliteArtifactStore, SqliteTeamStore, TeamStore};
+        use crate::tools::{turn_context::TURN_CONTEXT, AlephTool};
+
+        let store = Arc::new(setup_store().await);
+        let (mut spec, mut drafts) = request("team", "personal");
+        spec.target = RunTarget::Personal {
+            parent_agent: "parent".into(),
+        };
+        spec.origin.user = OWNER_USER_ID.into();
+        spec.origin.project = None;
+        spec.origin.session = turn("parent").session_key.to_key_string();
+        let mut step = drafts.pop().unwrap();
+        step.task.team_id = None;
+        let receipt = store.commit_run(&spec, vec![step]).await.unwrap();
+        let id = &receipt.task_ids[0];
+        let teams = SqliteTeamStore::new(Connection::open_in_memory().unwrap());
+        teams.migrate().await.unwrap();
+        let tool = TaskReadArtifactTool::new(Arc::new(SqliteArtifactStore::new_in_memory().await))
+            .with_team_store(Some(store), Some(Arc::new(teams)), "parent".into());
+        let read = |id: &str| {
+            tool.call(TaskReadArtifactArgs {
+                task_id: id.to_owned(),
+                artifact_id: artifact_id.clone(),
+            })
+        };
+        with_scope(Some(ScopeAttribution::personal(OWNER_USER_ID)), async {
+            if artifact_id.is_none() {
+                let visible = TURN_CONTEXT.scope(turn("parent"), read(id)).await.unwrap();
+                assert!(visible.artifacts.is_empty());
+            }
+            TURN_CONTEXT
+                .scope(turn("other"), async {
+                    let hidden = read(id)
+                        .await
+                        .unwrap_err()
+                        .to_string()
+                        .replace(id, "absent");
+                    let missing = read("absent").await.unwrap_err().to_string();
+                    assert_eq!(hidden, missing);
+                })
+                .await;
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn run_access_is_scoped_on_every_surface() {
         use crate::builtin_tools::{TaskListArgs, TaskListTool};
         use crate::tools::AlephTool;
