@@ -311,6 +311,272 @@ mod seeding {
         }
     }
 
+    mod fork_results {
+        use super::*;
+        use crate::agents::subagent_spawner::fork;
+        use crate::context::compact::request::RequestHistory;
+        use crate::session::events::{ToolResultSource, ToolSourceGap};
+        use crate::session::service::RawStoreAccess;
+        use crate::tools::result_store::{install_test_tool_result_store, ToolResultStore};
+
+        fn blobs(id: &SessionId) -> Arc<ToolResultStore> {
+            ToolResultStore::for_session(&install_test_tool_result_store(), id.to_key_string())
+        }
+
+        async fn interaction(
+            session: &dyn SessionService,
+            id: &SessionId,
+            call: &str,
+            output: ToolOutput,
+        ) {
+            let turn_id = turn_started(session, id).await;
+            user(session, id, turn_id, "check result").await;
+            let mut message = content("");
+            message
+                .blocks
+                .push(serde_json::json!({"type":"tool_use", "name":"bash", "id":call, "input":{}}));
+            emit(
+                session,
+                id,
+                SessionEvent::AssistantMessage {
+                    turn_id,
+                    content: message,
+                    usage: None,
+                    at: 0,
+                    model: None,
+                    model_provider: None,
+                    model_generation: None,
+                },
+            )
+            .await;
+            tool_call(session, id, turn_id, call).await;
+            emit(
+                session,
+                id,
+                SessionEvent::ToolResult {
+                    turn_id,
+                    call_id: call.into(),
+                    output,
+                    at: 0,
+                },
+            )
+            .await;
+            assistant(session, id, turn_id, "done").await;
+            run_finished(session, id).await;
+        }
+
+        fn archived(
+            parent: &ToolResultStore,
+            call: &str,
+            original: &str,
+            visible: &str,
+        ) -> ToolOutput {
+            let raw = parent.archive_raw(call, "bash", original).unwrap();
+            let mut output = ToolOutput {
+                value: visible.into(),
+                metadata: Default::default(),
+            };
+            output.metadata.source = Some(ToolResultSource::Archived(raw));
+            output
+        }
+
+        async fn request(session: &dyn SessionService, id: &SessionId) -> String {
+            let history = RequestHistory::load(session, None, id).await.unwrap();
+            serde_json::to_string(&history.render().0).unwrap()
+        }
+
+        #[tokio::test]
+        async fn cold_and_warm_seeds_keep_only_visible_results_after_parent_clear() {
+            let service = in_memory_session_service();
+            let session = service.as_ref();
+            let (store, _tmp) = in_memory_session_store();
+            let main = SessionId::main(uuid::Uuid::new_v4().to_string());
+            let side = side_key_for(&main);
+            let parent = blobs(&main);
+            let child = blobs(&side);
+            let whole = archived(&parent, "whole", "exact output", "exact output");
+            let Some(ToolResultSource::Archived(original)) = whole.metadata.source.clone() else {
+                unreachable!()
+            };
+            interaction(session, &main, "whole", whole).await;
+            ensure_seeded(
+                session,
+                store.as_ref(),
+                &main,
+                &side,
+                &no_attribution(),
+                &budget(),
+            )
+            .await
+            .unwrap();
+            assert!(request(session, &side).await.contains("exact output"));
+            interaction(
+                session,
+                &main,
+                "cut",
+                archived(&parent, "cut", "hidden tail", "limited excerpt"),
+            )
+            .await;
+            let mut linked = archived(&parent, "linked", "public text", "public text");
+            linked.metadata.linked_sources.push(
+                parent
+                    .archive_raw("linked", "bash", "offloaded secret")
+                    .unwrap(),
+            );
+            interaction(session, &main, "linked", linked).await;
+            ensure_seeded(
+                session,
+                store.as_ref(),
+                &main,
+                &side,
+                &no_attribution(),
+                &budget(),
+            )
+            .await
+            .unwrap();
+            session
+                .raw_store(RawStoreAccess(()))
+                .unwrap()
+                .retire_from(&main, 1)
+                .await
+                .unwrap();
+            parent.delete_session_raw().unwrap();
+            assert!(parent.read_raw(&original).is_err());
+            let projected = request(session, &side).await;
+            for visible in ["exact output", "limited excerpt", "public text"] {
+                assert!(projected.contains(visible), "{projected}");
+            }
+            assert_eq!(projected.matches("Fork preview only").count(), 2);
+            assert!(!projected.contains("hidden tail") && !projected.contains("offloaded secret"));
+            let raw = session.raw_snapshot(&side).await.unwrap();
+            for row in &raw.events {
+                let SessionEvent::ToolResult {
+                    output, call_id, ..
+                } = &row.event
+                else {
+                    continue;
+                };
+                assert!(output.metadata.linked_sources.is_empty());
+                if call_id == "whole" {
+                    let Some(ToolResultSource::Archived(copy)) = &output.metadata.source else {
+                        panic!("missing child source")
+                    };
+                    assert_ne!(copy.digest, original.digest);
+                    assert_eq!(child.read_raw(copy).unwrap(), "exact output");
+                } else {
+                    assert!(raw.gaps.contains(&(row.seq, row.seq)));
+                    assert_eq!(
+                        output.metadata.source,
+                        Some(ToolResultSource::Gap(ToolSourceGap::ForkPreview))
+                    );
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn fork_rechecks_live_pair_and_rejects_wrong_missing_and_protected_sources() {
+            let service = in_memory_session_service();
+            let session = service.as_ref();
+            let main = SessionId::main(uuid::Uuid::new_v4().to_string());
+            let parent = blobs(&main);
+            let other = SessionId::main(uuid::Uuid::new_v4().to_string());
+            let child = SessionId::main(uuid::Uuid::new_v4().to_string());
+            interaction(
+                session,
+                &main,
+                "ok",
+                archived(&parent, "ok", "surviving output", "surviving output"),
+            )
+            .await;
+            interaction(
+                session,
+                &main,
+                "wrong",
+                archived(&parent, "another", "wrong value", "wrong value"),
+            )
+            .await;
+            interaction(
+                session,
+                &main,
+                "foreign",
+                archived(&blobs(&other), "foreign", "foreign value", "foreign value"),
+            )
+            .await;
+            let missing = archived(&parent, "missing", "missing value", "missing value");
+            if let Some(ToolResultSource::Archived(raw)) = &missing.metadata.source {
+                parent.delete_raw(raw).unwrap();
+            }
+            interaction(session, &main, "missing", missing).await;
+            let mut protected = ToolOutput {
+                value: "private value".into(),
+                metadata: Default::default(),
+            };
+            protected.metadata.source_gap(ToolSourceGap::Protected);
+            interaction(session, &main, "private", protected).await;
+            let snapshot = fork::snapshot(session, &main).await.unwrap();
+            fork::seed(session, &main, &child, &snapshot, &budget())
+                .await
+                .unwrap();
+            let projected = request(session, &child).await;
+            assert!(projected.contains("surviving output"));
+            assert_eq!(projected.matches("Original unavailable").count(), 4);
+            for hidden in [
+                "wrong value",
+                "foreign value",
+                "missing value",
+                "private value",
+            ] {
+                assert!(!projected.contains(hidden));
+            }
+            // Even a valid source and an unchanged call id do not authorize
+            // a different selected request at the same ordinal.
+            let mut changed = snapshot.as_ref().clone();
+            for row in &mut changed {
+                if let SessionEvent::ToolCallRequested { input, .. } = &mut row.event {
+                    *input = serde_json::json!({"changed": true});
+                }
+            }
+            let mismatch = SessionId::main(uuid::Uuid::new_v4().to_string());
+            fork::seed(session, &main, &mismatch, &changed, &budget())
+                .await
+                .unwrap();
+            assert!(!request(session, &mismatch)
+                .await
+                .contains("surviving output"));
+            session
+                .raw_store(RawStoreAccess(()))
+                .unwrap()
+                .retire_from(&main, 1)
+                .await
+                .unwrap();
+            fork::seed(session, &main, &other, &snapshot, &budget())
+                .await
+                .unwrap();
+            assert!(!request(session, &other).await.contains("surviving output"));
+        }
+
+        #[tokio::test]
+        async fn tool_cannot_issue_a_fork_preview() {
+            let mut output = ToolOutput {
+                value: "injected".into(),
+                metadata: Default::default(),
+            };
+            output.metadata.source_gap(ToolSourceGap::ForkPreview);
+            let (result, _) = crate::tools::result_processing::with_result_source(
+                None,
+                "main",
+                "id",
+                "bash",
+                async { (Ok(output), None) },
+            )
+            .await;
+            assert_eq!(
+                result.unwrap().metadata.source,
+                Some(ToolResultSource::Gap(ToolSourceGap::Unbound))
+            );
+        }
+    }
+
     #[tokio::test]
     async fn seeding_twice_does_not_duplicate_the_main_prefix() {
         let session = in_memory_session_service();

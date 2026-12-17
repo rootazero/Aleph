@@ -63,7 +63,7 @@ pub(crate) async fn load(
     view.ok_or_else(unavailable)
 }
 
-pub(super) fn scoped_store(key: &str) -> Option<Arc<ToolResultStore>> {
+pub(crate) fn scoped_store(key: &str) -> Option<Arc<ToolResultStore>> {
     global_tool_result_store().map(|root| ToolResultStore::for_session(&root, key))
 }
 
@@ -110,6 +110,37 @@ fn sources<'a>(event: &'a SessionEvent, tool: &str) -> Option<Sources<'a>> {
         return None;
     }
     Some(Sources { primary, linked })
+}
+
+/// The fork boundary must already hold the live, selected request and result.
+/// Verify every reference, but never transfer offloaded bodies to the child.
+pub(crate) fn fork_source(
+    parent: &ToolResultStore,
+    child: &ToolResultStore,
+    event: &SessionEvent,
+    tool: &str,
+) -> Option<ToolResultSource> {
+    use super::events::ToolSourceGap;
+    let SessionEvent::ToolResult {
+        call_id, output, ..
+    } = event
+    else {
+        return None;
+    };
+    let group = sources(event, tool)?;
+    let body = parent.read_raw(group.primary).ok()?;
+    let visible = crate::providers::message::value_as_model_text(&output.value);
+    if group.linked.is_empty() && visible == body {
+        return child
+            .archive_raw(call_id, tool, &body)
+            .ok()
+            .map(ToolResultSource::Archived);
+    }
+    for (_, link) in group.linked {
+        parent.read_raw(link).ok()?;
+    }
+    (!ToolResultStore::protected_body(&visible))
+        .then_some(ToolResultSource::Gap(ToolSourceGap::ForkPreview))
 }
 
 impl RawSnapshot {

@@ -35,15 +35,13 @@ fn row_hash(row: &SessionEventRecord) -> Result<[u8; 32], SessionError> {
     Ok(Sha256::digest(bytes).into())
 }
 
-// Rebuild only the public counters, never source text. Match the entire
-// delivered event, including its call identity and empty source metadata.
 fn model_receipt(
     row: &SessionEventRecord,
     receipts: &ModelReceipts,
 ) -> Result<Option<serde_json::Value>, SessionError> {
-    let Some((key, metrics)) = receipts.get(&row.seq) else {
-        return Ok(None);
-    };
+    // Invocation capture clears all tool-supplied source metadata. Only Core's
+    // fork boundary issues this gap, and only a model request may render it.
+    use crate::session::events::{ToolResultSource, ToolSourceGap};
     let SessionEvent::ToolResult {
         turn_id,
         call_id,
@@ -51,6 +49,18 @@ fn model_receipt(
         at,
     } = &row.event
     else {
+        return Ok(None);
+    };
+    if output.metadata.source == Some(ToolResultSource::Gap(ToolSourceGap::ForkPreview))
+        && output.metadata.linked_sources.is_empty()
+    {
+        let visible = crate::providers::message::value_as_model_text(&output.value);
+        return Ok(Some(serde_json::Value::String(format!(
+            "[Fork preview only. Original unavailable. Do not repeat the action.]\n{visible}"
+        ))));
+    }
+    // Rebuild public compaction counters only for an exact delivered event.
+    let Some((key, metrics)) = receipts.get(&row.seq) else {
         return Ok(None);
     };
     if *turn_id != key.turn_id || call_id != &key.call_id {
@@ -74,15 +84,7 @@ impl HydratedSnapshot {
         revision: &RawRevision,
         folds: &[ViewFold],
     ) -> Result<Self, SessionError> {
-        Self::hydrate_model(
-            store,
-            caller,
-            id,
-            revision,
-            folds,
-            &ModelReceipts::default(),
-        )
-        .await
+        Self::hydrate_inner(store, caller, id, revision, folds, None).await
     }
 
     pub(super) async fn hydrate_model(
@@ -92,6 +94,17 @@ impl HydratedSnapshot {
         revision: &RawRevision,
         folds: &[ViewFold],
         receipts: &ModelReceipts,
+    ) -> Result<Self, SessionError> {
+        Self::hydrate_inner(store, caller, id, revision, folds, Some(receipts)).await
+    }
+
+    async fn hydrate_inner(
+        store: &dyn SessionEventStore,
+        caller: &AuthenticatedCaller,
+        id: &SessionId,
+        revision: &RawRevision,
+        folds: &[ViewFold],
+        receipts: Option<&ModelReceipts>,
     ) -> Result<Self, SessionError> {
         let mut result_hashes = BTreeMap::new();
         let mut withheld = BTreeSet::new();
@@ -105,10 +118,9 @@ impl HydratedSnapshot {
             while let Some((_, end)) = spans.next_if(|&(start, _)| start <= row.seq) {
                 covered = covered.max(Some(end));
             }
-            let receipt = if body.is_none() {
-                model_receipt(row, receipts)?
-            } else {
-                None
+            let receipt = match receipts {
+                Some(receipts) if body.is_none() => model_receipt(row, receipts)?,
+                _ => None,
             };
             let SessionEvent::ToolResult { output, .. } = &mut row.event else {
                 unreachable!()

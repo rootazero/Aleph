@@ -423,6 +423,8 @@ pub enum ToolSourceGap {
     Unbound,
     Unavailable,
     Duplicate,
+    /// Core copied only the visible tool text. Never an original or a recovery grant.
+    ForkPreview,
 }
 
 /// Per-call side-channel: latency, cost, attached images, and the optional
