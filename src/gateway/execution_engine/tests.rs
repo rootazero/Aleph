@@ -2021,7 +2021,19 @@ pub(crate) async fn run_compact_alias(
         saved: Default::default(),
     });
     let catalog = Arc::new(crate::tool_metadata::ToolCatalog::new());
+    use crate::tool_metadata::{shorthand_aliases_for, ToolSource, UnifiedTool};
+    use crate::AlephTool;
     catalog.register_builtin_tools().await;
+    // Boot registers definition-backed aliases after the curated catalog.
+    let name = SessionCompactTool::NAME;
+    let compact = UnifiedTool::new(
+        format!("builtin:{name}"),
+        name,
+        SessionCompactTool::DESCRIPTION,
+        ToolSource::Builtin,
+    )
+    .with_aliases(shorthand_aliases_for(name));
+    catalog.register_with_conflict_resolution(compact).await;
     let engine = slash_engine(registry.clone());
     *engine.command_parser.write().await =
         Some(Arc::new(crate::command::CommandParser::new(catalog)));
