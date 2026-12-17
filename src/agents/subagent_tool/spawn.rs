@@ -185,6 +185,14 @@ impl SubagentTool {
                 }
             })?
             .ok_or_else(|| BeforeDispatch("native Subagents worker is unavailable".to_owned()))?;
+        let workflow = crate::gateway::subagents::check_workflow_dispatch(
+            dispatch_id,
+            self.memory.parent_session_id.as_deref(),
+            &agent_def.id,
+            lease.generation(),
+        )
+        .await
+        .map_err(BeforeDispatch)?;
         self.spawn_background_with_dispatch(
             agent_def,
             args.task,
@@ -198,7 +206,7 @@ impl SubagentTool {
             child_chain,
             cancel,
             Some(lease),
-            Some(dispatch_id),
+            Some((dispatch_id, workflow)),
         )?;
         Ok(())
     }
@@ -300,7 +308,7 @@ impl SubagentTool {
         child_chain: crate::harness::chain_context::ChainContext,
         harness_cancel: &CancellationToken,
         lease: Option<crate::gateway::subagents::Lease>,
-        supervised_dispatch: Option<&str>,
+        supervised_dispatch: Option<(&str, Option<crate::workflow::scheduler::DispatchGuard>)>,
     ) -> Result<String, BackgroundLaunchError> {
         use BackgroundLaunchError::{BeforeDispatch, Cancelled, ExistingDispatch};
 
@@ -308,9 +316,11 @@ impl SubagentTool {
         if harness_cancel.is_cancelled() {
             return Err(Cancelled);
         }
-        let request_id = supervised_dispatch
-            .map(str::to_owned)
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let (request_id, workflow) = match supervised_dispatch {
+            Some((id, guard)) => (id.to_owned(), guard),
+            None => (uuid::Uuid::new_v4().to_string(), None),
+        };
+        let wake_workflow = workflow.as_ref().map(|guard| guard.completion_signal());
 
         // Phase 0/1 — capture tree identity before `child_chain` is moved into
         // `build_runtime`. `root_session` is the owning top-level session (the
@@ -409,6 +419,7 @@ impl SubagentTool {
 
         let child_cancel = cancel_token.clone();
         let mut runtime = self.build_runtime(child_chain, cancel_token, true, lease.clone());
+        runtime.workflow = workflow;
         if let Some(harness_sink) = self.trace.trace_sink.clone() {
             let wrapper: std::sync::Arc<dyn crate::harness::TraceSink> = std::sync::Arc::new(
                 crate::agents::forwarding_trace_sink::ForwardingTraceSink::new(
@@ -423,7 +434,19 @@ impl SubagentTool {
 
         // X1 C2: capture on_delegation inputs before the task/registry are
         // moved into the spawned future.
-        let deleg_registry = self.memory.capture_registry.clone();
+        let archive =
+            crate::workflow::archive::WorkflowArchive::get(self.tools.session.as_ref()).cloned();
+        let delegation_child = crate::agents::subagent_spawner::background_child_session_key(
+            &agent_def.id,
+            &request_id,
+        );
+        let workflow_owned =
+            wake_workflow.is_some() || archive.as_ref().is_some_and(|a| a.caller().is_some());
+        let deleg_registry = self
+            .memory
+            .capture_registry
+            .clone()
+            .filter(|_| !workflow_owned);
         let deleg_memory_runtime = self.memory.memory_runtime.clone();
         // Shared source for the delegation-ctx (`_deleg_*`) and announce
         // (`announce_*`) bindings — one clone per field instead of two.
@@ -508,8 +531,18 @@ impl SubagentTool {
                         .await
                 })
                 .await;
-            let mut outcome = match result {
-                Ok(Ok(r)) => {
+            // A normal background batch can expose partial text. A Workflow
+            // receipt must distinguish it from a clean final answer, including
+            // after the live tracker has been evicted.
+            let workflow_receipt = match &result {
+                Ok(Ok(run)) if wake_workflow.is_some() => Some(run.workflow_receipt()),
+                _ => None,
+            };
+            let mut outcome = match (result, workflow_receipt.as_deref()) {
+                (Ok(Ok(_)), Some(label)) if label != "workflow_completed" => {
+                    CompletedOutcome::Err(format!("Workflow has no trusted final answer ({label})"))
+                }
+                (Ok(Ok(r)), _) => {
                     let mut final_text = r.final_text.unwrap_or_else(|| "(no output)".to_string());
                     // R8 honesty: `CompletedOutcome` (background_tracker) has no
                     // structured hit_limit slot, so a capped run annotates its
@@ -528,24 +561,26 @@ impl SubagentTool {
                         total_tokens: r.total_tokens,
                     }
                 }
-                Ok(Err(e)) => CompletedOutcome::Err(e),
-                Err(_panic) => CompletedOutcome::Err("Sub-agent panicked".to_string()),
+                (Ok(Err(e)), _) => CompletedOutcome::Err(e),
+                (Err(_panic), _) => CompletedOutcome::Err("Sub-agent panicked".to_string()),
             };
             let store = tracker.store();
             const UNKNOWN: &str = "EffectOutcomeUnknown";
-            let label = match &outcome {
-                CompletedOutcome::Ok { .. } => "completed",
-                CompletedOutcome::Err(error) if error.starts_with(UNKNOWN) => {
-                    "effect_outcome_unknown"
-                }
-                CompletedOutcome::Err(_) => {
-                    match crate::agents::background_tracker::lifecycle_from_outcome(&outcome) {
-                        NodeLifecycle::Cancelled => "cancelled",
-                        NodeLifecycle::TimedOut => "timed_out",
-                        _ => "failed",
+            let label = workflow_receipt
+                .as_deref()
+                .unwrap_or_else(|| match &outcome {
+                    CompletedOutcome::Ok { .. } => "completed",
+                    CompletedOutcome::Err(error) if error.starts_with(UNKNOWN) => {
+                        "effect_outcome_unknown"
                     }
-                }
-            };
+                    CompletedOutcome::Err(_) => {
+                        match crate::agents::background_tracker::lifecycle_from_outcome(&outcome) {
+                            NodeLifecycle::Cancelled => "cancelled",
+                            NodeLifecycle::TimedOut => "timed_out",
+                            _ => "failed",
+                        }
+                    }
+                });
             let no_notice_outcome = matches!(label, "cancelled" | "effect_outcome_unknown");
             let suppress_notice = supervised || no_notice_outcome;
             let persist = || {
@@ -654,7 +689,12 @@ impl SubagentTool {
                         effects.await;
                     }
                 }
-                if let Some(reg) = deleg_registry {
+                // The workflow observer owns capture even for disabled and cancelled children.
+                if let Some(reg) = deleg_registry.filter(|_| {
+                    !archive
+                        .as_ref()
+                        .is_some_and(|a| a.contains(&delegation_child))
+                }) {
                     let result_summary = match &outcome {
                         CompletedOutcome::Ok { final_text, .. } => final_text.clone(),
                         CompletedOutcome::Err(e) => format!("(error) {e}"),
@@ -672,6 +712,10 @@ impl SubagentTool {
                 }
             }
             tracker.mark_completed(&rid, outcome);
+            // Reconciliation must see the completed snapshot before the next tick.
+            if let Some(wake) = wake_workflow {
+                wake();
+            }
             // Emit the Settled tree event AFTER mark_completed so a panel
             // observing Settled can immediately query the tracker for the
             // result without racing ahead of the completed-map insert. R4

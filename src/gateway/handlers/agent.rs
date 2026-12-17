@@ -187,6 +187,336 @@ impl<'de> Deserialize<'de> for AgentRunParams {
     }
 }
 
+/// Only the authenticated RPC handler can construct this proof. In particular
+/// a RunRequest, stored event, channel metadata or tool DTO is not a proof.
+pub(crate) struct AuthenticatedMessage<'a> {
+    pub(crate) principal: &'a str,
+    pub(crate) root: &'a str,
+    pub(crate) scope: &'a str,
+    pub(crate) turn: &'a str,
+    pub(crate) original: &'a str,
+    _verified: (),
+}
+
+/// The live receipt has no wire representation. Only its opaque message ID
+/// crosses the transport. A queued worker captures the scope before spawning.
+#[derive(Clone, Default)]
+pub struct AcceptedMessage(Option<Arc<crate::workflow::admission::UserTurn>>);
+
+tokio::task_local! { static ACCEPTED_MESSAGE: AcceptedMessage; }
+
+impl AcceptedMessage {
+    pub fn message_id(&self) -> Option<String> {
+        self.0.as_ref().map(|turn| turn.message_id().to_owned())
+    }
+
+    pub async fn scope<F: std::future::Future>(self, future: F) -> F::Output {
+        ACCEPTED_MESSAGE.scope(self, future).await
+    }
+
+    pub(in crate::gateway) fn capture(request: &RunRequest) -> Self {
+        let turn = ACCEPTED_MESSAGE
+            .try_with(|message| message.0.clone())
+            .ok()
+            .flatten();
+        Self(turn.filter(|turn| {
+            turn.turn_id() == request.run_id
+                && turn.root() == request.session_key.to_key_string()
+                && turn.matches_text(&request.input)
+        }))
+    }
+
+    pub(in crate::gateway) fn into_turn(self) -> Option<Arc<crate::workflow::admission::UserTurn>> {
+        self.0
+    }
+}
+
+// Publish the complete key atomically. Two first requests (or two Core
+// processes) must both use the winner, including across a restart.
+fn receipt_key_at(dir: &std::path::Path) -> std::io::Result<[u8; 32]> {
+    use std::io::{ErrorKind, Write};
+    let path = dir.join("workflow-receipts.key");
+    if !path.try_exists()? {
+        std::fs::create_dir_all(dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        file.write_all(&crate::gateway::security::generate_secret())?;
+        file.as_file().sync_all()?;
+        match file.persist_noclobber(&path) {
+            Err(e) if e.error.kind() != ErrorKind::AlreadyExists => return Err(e.error),
+            _ => {}
+        }
+    }
+    std::fs::read(path)?
+        .try_into()
+        .map_err(|_| ErrorKind::InvalidData.into())
+}
+
+/// Called only after session publication and authorization by the real live
+/// chat.send/agent.run handlers. Use the incumbent's scope, never request metadata.
+pub fn accept_message(
+    request: &RunRequest,
+    session: &crate::gateway::session_store::types::SessionMetadata,
+    retry: Option<&str>,
+) -> Result<AcceptedMessage, String> {
+    accept_message_with(request, session, retry, || {
+        crate::utils::paths::get_config_dir()
+            .ok()
+            .and_then(|dir| receipt_key_at(&dir).ok())
+    })
+}
+
+fn accept_message_with(
+    request: &RunRequest,
+    session: &crate::gateway::session_store::types::SessionMetadata,
+    retry: Option<&str>,
+    key: impl FnOnce() -> Option<[u8; 32]>,
+) -> Result<AcceptedMessage, String> {
+    use crate::workflow::admission::{parse_command, UserTurn};
+    let command = parse_command(&request.input).map_err(|e| e.to_string())?;
+    let unavailable = || {
+        if retry.is_some() || command.is_some() {
+            Err("Workflow requires a verified user and an authorized root session.".to_owned())
+        } else {
+            Ok(AcceptedMessage::default())
+        }
+    };
+    let Some(principal) = crate::gateway::caller_identity::current_session_control_user() else {
+        return unavailable();
+    };
+    if !request.session_key.is_interactive()
+        || session.parent_session_key.is_some()
+        || request.session_key.to_key_string() != session.key
+        || !crate::gateway::visibility::session_visible_to(session, &principal)
+    {
+        return unavailable();
+    }
+    let scope = match session
+        .scope_id
+        .as_deref()
+        .and_then(crate::scope::ScopeId::parse)
+    {
+        Some(crate::scope::ScopeId::Personal(id)) if id == principal => {
+            crate::scope::ScopeId::Personal(id)
+        }
+        Some(scope @ crate::scope::ScopeId::Project(_)) => scope,
+        None if session.scope_id.is_none() => crate::scope::ScopeId::Personal(principal.clone()),
+        _ => return unavailable(),
+    };
+    let Some(key) = key() else {
+        tracing::warn!("Workflow receipt key unavailable; no launch permission issued");
+        return unavailable();
+    };
+    let proof = AuthenticatedMessage {
+        principal: &principal,
+        root: &session.key,
+        scope: &scope.render(),
+        turn: &request.run_id,
+        original: &request.input,
+        _verified: (),
+    };
+    let turn = UserTurn::from_authenticated(proof, retry, &key).map_err(|e| e.to_string())?;
+    Ok(AcceptedMessage(Some(Arc::new(turn))))
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    use crate::gateway::session_store::types::SessionMetadata;
+
+    #[test]
+    fn admission_key_survives_restart_and_fails_closed_on_corruption() {
+        let root = tempfile::tempdir().unwrap();
+        let first = receipt_key_at(root.path()).unwrap();
+        assert_eq!(receipt_key_at(root.path()).unwrap(), first);
+        std::fs::write(root.path().join("workflow-receipts.key"), [1]).unwrap();
+        assert!(receipt_key_at(root.path()).is_err());
+    }
+
+    #[tokio::test]
+    async fn admission_requires_verified_root_message() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let mut request = RunRequest {
+            run_id: uuid::Uuid::new_v4().to_string(),
+            session_key: SessionKey::main("alice"),
+            input: "Use a workflow".into(),
+            timeout_secs: None,
+            metadata: [
+                ("user_turn".into(), "true".into()),
+                ("verified_user".into(), "alice".into()),
+                ("message_id".into(), "forged".into()),
+                ("history".into(), "/workflow run audit".into()),
+            ]
+            .into(),
+            attachments: vec![],
+            pending_media: Default::default(),
+            workspace_override: None,
+            max_iterations_override: None,
+            model_override: None,
+            telecom_public: None,
+            telecom_authority: None,
+        };
+        let mut session = SessionMetadata {
+            key: request.session_key.to_key_string(),
+            owner_user_id: Some("alice".into()),
+            scope_id: Some("personal:alice".into()),
+            ..Default::default()
+        };
+        let accept = |request: &RunRequest, session: &SessionMetadata, retry: Option<&str>| {
+            accept_message_with(request, session, retry, || Some([42; 32]))
+        };
+        let mut launch_count = usize::from(
+            accept(&request, &session, None)
+                .unwrap()
+                .message_id()
+                .is_some(),
+        );
+        crate::gateway::caller_identity::with_verified_caller_identity(
+            Some("operator".into()),
+            Some("alice".into()),
+            false,
+            None,
+            Some("alice".into()),
+            async {
+                let mut missing = request.clone();
+                missing.input = "/workflow run missing-template".into();
+                let error = accept(&missing, &session, None).err().unwrap();
+                assert!(error.contains("Workflow template is unavailable or invalid."));
+                assert!(!error.contains("missing-template"));
+                let accepted = accept(&request, &session, None).unwrap();
+                let id = accepted.message_id().unwrap();
+                assert_eq!(id.len(), 166);
+                let params = serde_json::json!({"retry_message_id":id});
+                let retry =
+                    crate::gateway::handlers::chat::retry_message_id(Some(&params)).unwrap();
+                assert_eq!(
+                    accept(&request, &session, retry.as_deref())
+                        .unwrap()
+                        .message_id(),
+                    Some(id.clone())
+                );
+                assert!(accept(&request, &session, Some("forged")).is_err());
+                assert!(crate::gateway::handlers::chat::retry_message_id(Some(
+                    &serde_json::json!({"retry_message_id":true})
+                ))
+                .is_err());
+                assert!(AcceptedMessage::capture(&request).message_id().is_none());
+                let queued = accepted
+                    .scope(async { AcceptedMessage::capture(&request) })
+                    .await;
+                let cloned = request.clone();
+                tokio::spawn(queued.scope(async move {
+                    assert_eq!(
+                        AcceptedMessage::capture(&cloned).message_id(),
+                        Some(id.clone())
+                    );
+                    use crate::gateway::execution_engine::LiveUserTurn;
+                    use crate::tools::turn_context::{
+                        current_user_turn, TurnContext, TURN_CONTEXT, USER_GRANT,
+                    };
+                    let live = LiveUserTurn::bind(&cloned).unwrap();
+                    let grant = LiveUserTurn::grant(&cloned).unwrap();
+                    let routing = TurnContext {
+                        run_id: cloned.run_id.clone(),
+                        session_key: cloned.session_key.clone(),
+                        channel_id: String::new(),
+                        conversation_id: String::new(),
+                        caller_role: None,
+                        channel_tool_permissions: None,
+                        unattended: false,
+                        plan_gate: None,
+                        side_question: false,
+                        telecom_authority: None,
+                    };
+                    let retained = TURN_CONTEXT
+                        .scope(
+                            routing.clone(),
+                            USER_GRANT.scope(Some(grant.clone()), async {
+                                let parent = current_user_turn().unwrap();
+                                assert_eq!(parent.message_id(), id);
+                                assert_eq!(parent.principal(), "alice");
+                                assert_eq!(parent.scope(), "personal:alice");
+                                let forwarded = tokio::spawn(
+                                    crate::tools::turn_context::carry_tool_invocation(async {
+                                        current_user_turn()
+                                    }),
+                                )
+                                .await
+                                .unwrap()
+                                .unwrap();
+                                assert!(Arc::ptr_eq(&forwarded, &parent));
+                                USER_GRANT
+                                    .scope(None, async {
+                                        assert!(current_user_turn().is_none());
+                                        let child = tokio::spawn(
+                                            crate::tools::turn_context::carry_tool_invocation(
+                                                async { current_user_turn() },
+                                            ),
+                                        )
+                                        .await
+                                        .unwrap();
+                                        assert!(child.is_none());
+                                    })
+                                    .await;
+                                let mut other = routing.clone();
+                                other.session_key = SessionKey::main("other");
+                                TURN_CONTEXT
+                                    .scope(other, async {
+                                        assert!(current_user_turn().is_none());
+                                    })
+                                    .await;
+                                parent
+                            }),
+                        )
+                        .await;
+                    drop(live);
+                    TURN_CONTEXT
+                        .scope(
+                            routing,
+                            USER_GRANT.scope(Some(grant), async {
+                                assert!(current_user_turn().is_none());
+                            }),
+                        )
+                        .await;
+                    drop(retained);
+                    let mut different = cloned;
+                    different.input.push('!');
+                    assert!(AcceptedMessage::capture(&different).message_id().is_none());
+                }))
+                .await
+                .unwrap();
+                session.parent_session_key = Some("root".into());
+                launch_count += usize::from(
+                    accept(&request, &session, None)
+                        .unwrap()
+                        .message_id()
+                        .is_some(),
+                );
+                session.parent_session_key = None;
+                request.session_key = SessionKey::subagent(request.session_key.clone(), "child");
+                session.key = request.session_key.to_key_string();
+                launch_count += usize::from(
+                    accept(&request, &session, None)
+                        .unwrap()
+                        .message_id()
+                        .is_some(),
+                );
+                for kind in ["team", "team_chat", "wakeup", "tool"] {
+                    request.session_key = SessionKey::task("alice", kind, "id");
+                    session.key = request.session_key.to_key_string();
+                    launch_count += usize::from(
+                        accept(&request, &session, None)
+                            .unwrap()
+                            .message_id()
+                            .is_some(),
+                    );
+                }
+            },
+        )
+        .await;
+        assert_eq!(launch_count, 0);
+    }
+}
+
 /// Result of agent.run request (immediate response)
 #[derive(Debug, Clone, Serialize)]
 pub struct AgentRunResult {
@@ -445,14 +775,23 @@ impl AgentRunManager {
 
     /// Start a new agent run
     pub async fn start_run(&self, params: AgentRunParams) -> Result<AgentRunResult, StartRunError> {
-        self.start_run_with_control(params, None).await
+        self.start_run_with_control(params, None, None).await
     }
 
     pub(super) async fn start_chat_run(
         &self,
         params: AgentRunParams,
     ) -> Result<AgentRunResult, StartRunError> {
-        self.start_run_with_control(params, self.chat_run_control())
+        self.start_run_with_control(params, self.chat_run_control(), None)
+            .await
+    }
+
+    pub(super) async fn resume_research(
+        &self,
+        params: AgentRunParams,
+        ticket: crate::research::runtime::Continuation,
+    ) -> Result<AgentRunResult, StartRunError> {
+        self.start_run_with_control(params, self.chat_run_control(), Some(ticket))
             .await
     }
 
@@ -499,6 +838,7 @@ impl AgentRunManager {
         &self,
         params: AgentRunParams,
         chat_cancellation: Option<ChatRunControl>,
+        continuation: Option<crate::research::runtime::Continuation>,
     ) -> Result<AgentRunResult, StartRunError> {
         // Generate run ID
         let run_id = uuid::Uuid::new_v4().to_string();
@@ -552,7 +892,7 @@ impl AgentRunManager {
 
         // Build errors are surfaced as strings on this path; the real-engine
         // handlers keep the typed variants.
-        let request = build_run_request_with_services(
+        let mut request = build_run_request_with_services(
             run_id.clone(),
             &session_key,
             params,
@@ -565,6 +905,12 @@ impl AgentRunManager {
         .await
         .map_err(|e| StartRunError::Refused(e.to_string()))?;
 
+        if let Some(ticket) = &continuation {
+            request.metadata.insert(
+                crate::research::runtime::CONTINUATION.into(),
+                ticket.token.clone(),
+            );
+        }
         // An exact receipt can be cancelled before engine admission. Persist
         // and authorize the same session row the event filter will consult.
         if chat_cancellation.is_some() {
@@ -664,6 +1010,7 @@ impl AgentRunManager {
         use crate::gateway::execution_engine::ThinkingOrigin;
         let origin = ThinkingOrigin::capture(&request);
         tokio::spawn(ThinkingOrigin::scope(origin, async move {
+            let _continuation = continuation;
             let result = match &chat_cancellation {
                 Some(control) => {
                     execution_adapter

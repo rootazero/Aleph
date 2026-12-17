@@ -62,7 +62,8 @@ export type ActionHost = {
   reload(): Promise<void>;
   select(session: string): void;
   checkedPrompt(prompt: { run: string; text: string } | null): string;
-  retry(text: string): Promise<void>;
+  retry(text: string, receipt?: string): Promise<void>;
+  retryReceipt(): string | undefined;
   stop(): Promise<void>;
   quit(): Promise<void>;
   providers(query: string, ids: string[]): void;
@@ -106,6 +107,8 @@ export async function dispatchAction(host: ActionHost, action: ChatAction, arg: 
       const history = await invoke("chat.history", session()) as History;
       const turn = lastTurn(history);
       const text = name === "retry" ? host.checkedPrompt(history.session_key === session_key ? turn.prompt : null) : null;
+      const receipt = text !== null ? host.retryReceipt() : undefined;
+      if (text !== null && receipt) return host.retry(text, receipt);
       await invoke("session.truncate", { ...session(), keep_count: turn.keep_count });
       await host.reload();
       if (text !== null && host.current()) return host.retry(text);

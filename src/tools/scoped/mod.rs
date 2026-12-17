@@ -147,6 +147,7 @@ pub struct ScopedToolService {
     /// (sandbox escalation, `requires_confirmation`, `ask_user`) can route a
     /// prompt back to the originating channel.
     pub(super) turn_context: Option<crate::tools::turn_context::TurnContext>,
+    pub(super) user_grant: Option<crate::tools::turn_context::UserGrant>,
     pub(super) desktop_invocation: Option<crate::gateway::desktop_capability::DesktopInvocation>,
     pub(super) remote_clarification: Option<crate::gateway::execution_adapter::ChatRunCancellation>,
     pub(super) shell_ingress:
@@ -246,6 +247,8 @@ pub(crate) fn is_pinned_worker_launch() -> bool {
 
 impl ScopedToolService {
     async fn in_turn_scope<T>(&self, handler: impl std::future::Future<Output = T>) -> T {
+        let handler =
+            crate::tools::turn_context::USER_GRANT.scope(self.user_grant.clone(), handler);
         let Some(turn) = self.turn_context.clone() else {
             return handler.await;
         };
@@ -565,6 +568,12 @@ impl ToolService for ScopedToolService {
         input: Value,
         cancel: CancellationToken,
     ) -> Result<ToolOutput, ToolError> {
+        if self.session_mode == Some(crate::config::types::policies::SessionMode::Research) {
+            return Err(ToolError::PermissionDenied {
+                name: name.into(),
+                reason: "research requires a confirmed study plan".into(),
+            });
+        }
         let handler = self.in_turn_scope(self.dispatch_protected_shell(name, input, cancel));
         if let Some(parent) = crate::tools::execution_journal::ExecutionJournal::in_handler() {
             return parent.dispatch_child(name, handler).await;

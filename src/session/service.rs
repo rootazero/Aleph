@@ -59,6 +59,14 @@ pub struct SessionHandle {
 
 #[async_trait]
 pub trait SessionService: Send + Sync + 'static {
+    /// Per-service hook. Alternate implementations can explicitly decline archival.
+    fn workflow_archive_slot(
+        &self,
+    ) -> Option<&std::sync::OnceLock<std::sync::Arc<crate::workflow::archive::WorkflowArchive>>>
+    {
+        None
+    }
+
     /// Optional raw-memory writer shared by session-scoped runtime producers.
     fn raw_memory_writer(
         &self,

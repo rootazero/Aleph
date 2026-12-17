@@ -22,7 +22,7 @@ use crate::tools::AlephTool;
 /// Arguments for the `session_set_mode` tool
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct SessionSetModeArgs {
-    /// Target choice: auto, chat, work, code, or design.
+    /// auto, chat, work, code, design or research.
     pub mode: String,
 
     /// Injected by registry — serialized session key (internal, hidden from LLM schema)
@@ -55,10 +55,9 @@ impl SessionSetModeTool {
 impl AlephTool for SessionSetModeTool {
     const NAME: &'static str = "session_set_mode";
     const DESCRIPTION: &'static str =
-        "Switch this session to 'auto' (choose a mode each turn), 'chat' (conversation), \
-         'work' (office tasks), 'code' (software engineering), or 'design' (visual feedback \
-         and prototypes). Call only when the user asks to switch. The new tool surface takes \
-         effect on the NEXT turn, so finish or end this turn after switching.";
+        "Switch this session to 'auto' (per turn), 'chat' (conversation), 'work' (office), \
+         'code' (software), 'design' (visual prototypes), or 'research' (compare and cite sources). \
+         Call only when the user asks to switch. The change takes effect on the NEXT turn.";
 
     type Args = SessionSetModeArgs;
     type Output = SessionSetModeOutput;
@@ -142,6 +141,13 @@ mod tests {
         let def = AlephTool::definition(&tool);
 
         assert_eq!(def.name, "session_set_mode");
+        for preset in crate::config::types::policies::builtin_modes() {
+            assert!(
+                def.description.contains(&format!("'{}'", preset.id)),
+                "{}",
+                preset.id
+            );
+        }
         assert!(!def.requires_confirmation);
     }
 
@@ -192,19 +198,21 @@ mod tests {
         let _ = SessionStore::get_or_create(&*sm, &key).await.unwrap();
 
         let tool = SessionSetModeTool::new(Arc::clone(&sm) as Arc<dyn SessionStore>);
-        let result = tool
-            .call(SessionSetModeArgs {
-                mode: "code".into(),
-                __session_key: key.to_key_string(),
-            })
-            .await;
+        for mode in ["code", "research"] {
+            let result = tool
+                .call(SessionSetModeArgs {
+                    mode: mode.into(),
+                    __session_key: key.to_key_string(),
+                })
+                .await;
 
-        let err = format!("{}", result.expect_err("team session must be refused"));
-        assert!(!err.contains("`work`"), "{err}");
-        assert!(
-            err.contains("tools"),
-            "error must point at the real narrowing knob: {err}"
-        );
+            let err = format!("{}", result.expect_err("team session must be refused"));
+            assert!(!err.contains("`work`"), "{err}");
+            assert!(
+                err.contains("tools"),
+                "error must point at the real narrowing knob: {err}"
+            );
+        }
 
         // Nothing may have been persisted — a rejected call that still wrote
         // would leave a stale override waiting for the session to leave the team.
@@ -230,7 +238,7 @@ mod tests {
         let _ = SessionStore::get_or_create(&*sm, &key).await.unwrap();
 
         let tool = SessionSetModeTool::new(Arc::clone(&sm) as Arc<dyn SessionStore>);
-        for mode in ["code", "auto"] {
+        for mode in ["code", "research", "auto"] {
             let result = tool
                 .call(SessionSetModeArgs {
                     mode: mode.into(),

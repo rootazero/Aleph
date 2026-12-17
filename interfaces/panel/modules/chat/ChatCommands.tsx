@@ -3,6 +3,7 @@ import type { PanelSdk } from "../../shell/sdk";
 import { PanelAction, PanelFloat, PanelStatus } from "../../ui";
 import { mergeActions, type ChatAction } from "./chatActions";
 import { modeLabel } from "./modeCommands";
+import { gatewayChoices } from "./workflowCommand";
 
 type Command = { name: string; hint: string; param_hint?: string; internal_id?: string; source_type?: string };
 export type ModeAction = { kind: "set"; id: string } | { kind: "configure" };
@@ -59,9 +60,7 @@ export function ChatCommands(props: {
         local.push({ syntax: `/${configure.name} default`, hint: "Use the default conversation mode" });
       }
       thinkingNames.set(commands.filter(c => c.internal_id === "thinking.select" && c.source_type === "builtin").map(c => c.name));
-      const gateway = commands.filter((entry) => entry !== configure && !["thinking", "think"].includes(entry.name)).flatMap((group) => group.is_namespace
-        ? (group.children ?? []).map(child => ({ ...child, syntax: `/${group.name} ${child.name}` }))
-        : [{ ...group, syntax: `/${group.name}` }]);
+      const gateway = commands.filter((entry) => entry !== configure && !["thinking", "think"].includes(entry.name)).flatMap((group) => gatewayChoices(group, props.chinese()));
       const localSyntax = new Set(local.map(({ syntax }) => syntax));
       choices.set([...local, ...gateway.filter(({ syntax }) => !localSyntax.has(syntax.toLowerCase()))]);
     } catch (failure) {

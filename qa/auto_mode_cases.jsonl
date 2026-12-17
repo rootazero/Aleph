@@ -30,3 +30,19 @@
 {"expected":"chat","current":"Why do leaves change color in autumn?","previous_mode":null,"previous_user":null,"previous_answer":null}
 {"expected":"work","current":"Add a column for travel expenses.","previous_mode":"work","previous_user":"Put the project budget into a spreadsheet.","previous_answer":"Here is the budget sheet."}
 {"expected":"code","current":"先放下周报，修一下导出模块的空指针错误。","previous_mode":"work","previous_user":"起草一份项目周报。","previous_answer":"这是周报草稿。"}
+{"expected":"chat","current":"解释一下数据库事务隔离。","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"chat","current":"Look up the current stable PostgreSQL version.","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"research","current":"对照 PostgreSQL 和 MySQL 的官方文档，核查默认事务隔离级别的差异，逐条给出处。","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"research","current":"Compare the isolation guarantees claimed in these two database manuals. Cite the passages that support or contradict each claim.","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"work","current":"用我给出的测试数据整理一份数据库周报，按系统列出差异。","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"work","current":"Turn the supplied database measurements into a weekly report and spreadsheet.","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"code","current":"修复数据库驱动中的事务隔离错误，并添加回归测试。","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"code","current":"Fix our database driver's transaction isolation bug and run the tests.","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"design","current":"给事务隔离级别对比页做个可交互的视觉原型。","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"design","current":"Prototype a visual dashboard for comparing database isolation levels.","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"research","current":"再找独立来源核实第二项，保留反例。","previous_mode":"research","previous_user":"核查这两份财报的增长率是否一致。","previous_answer":"第二项的统计口径有分歧。"}
+{"expected":"research","current":"Check the conflicting figure against independent sources before we publish.","previous_mode":"work","previous_user":"Draft a weekly sales update.","previous_answer":"Two sheets disagree on net sales."}
+{"expected":"chat","current":"先不核查了，简单解释一下统计口径是什么意思。","previous_mode":"research","previous_user":"核查这两份财报。","previous_answer":"统计口径不同。"}
+{"expected":"work","current":"Now put those approved figures into a slide deck.","previous_mode":"research","previous_user":"Cross-check the revenue figures in both filings.","previous_answer":"These are the verified figures."}
+{"expected":"research","current":"继续","previous_mode":"research","previous_user":"对照几份官方文档核查事务隔离保证。","previous_answer":"第一处差异已核对，还需查证第二处。"}
+{"expected":"research","current":"Continue.","previous_mode":"research","previous_user":"Compare the two studies and cite conflicting evidence.","previous_answer":"The first claim is verified. The second still needs corroboration."}

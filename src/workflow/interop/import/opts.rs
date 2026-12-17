@@ -38,6 +38,7 @@ pub(super) struct AgentOpts {
     /// silently downgrades a gate that must touch reality into one that takes
     /// the model's word.
     pub(super) require_grounding: bool,
+    pub(super) human_approval_required: bool,
     /// Tolerant fan-in (`tolerateFailedDeps: true`). Recovered on the bare path
     /// for the same reason as the two above — it changes whether a step runs at
     /// all after an upstream failure, so a header-stripped round trip that
@@ -300,6 +301,9 @@ fn assign_bare_opt(opts: &mut AgentOpts, key: &str, raw: &str) {
             if raw == "true" {
                 opts.review = true;
             }
+        }
+        "humanApprovalRequired" | "human_approval_required" => {
+            opts.human_approval_required |= raw == "true";
         }
         "requireGrounding" => {
             if raw == "true" {

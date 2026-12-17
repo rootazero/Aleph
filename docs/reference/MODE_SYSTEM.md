@@ -1,4 +1,4 @@
-# 会话模式 / Session modes · Auto, Chat, Work, Code, Design
+# 会话模式 / Session modes · Auto, Chat, Work, Code, Design, Research
 
 > 2026-07-21 落地（v1）；同日 v2 深化轮（Workflow 调研 4 路 + 审计 3 路 + 对抗验证，
 > 19 项确认发现全部修复/落地）。Spec 与 v1 调研母本见
@@ -10,12 +10,12 @@
 
 `ModeChoice` defaults to Auto when unset and preserves a saved Work selection. Auto selects one executable `SessionMode` per eligible new human turn. Chat handles general conversation. Mode shapes tool presentation and the prompt. `ExecTier`, `tool_permissions`, and the sandbox govern execution authority.
 
-| | chat 聊天 | work 办公 | code 编码 | design 设计 |
-|---|---|---|---|---|
-| 定位 / Workflow | 对话与记忆 / Conversation and memory | 文档、表格、汇报与排期 / Documents, spreadsheets, reports and schedules | 软件开发 / Software development | 视觉需求、预览、迭代与交付 / Visual brief, preview, iteration, and delivery |
-| 工具呈现 / Tool presentation | 开发和操作类工具按需发现 / Discover development and operational tools on demand | 标准目录 / Standard catalog | `apply_patch`、`ctx_search`、`codemode` 与 `code_worker_*` 常驻 / Keeps the editing, search, composition and worker tools in the initial catalog | 预览、Canvas、文件编辑和发布工具常驻 / Keeps preview, canvas, editing, and publishing in the initial catalog |
+| | chat 聊天 | work 办公 | code 编码 | design 设计 | research 研究 |
+|---|---|---|---|---|---|
+| 定位 / Workflow | 对话与记忆 / Conversation and memory | 文档、表格、汇报与排期 / Documents, spreadsheets, reports and schedules | 软件开发 / Software development | 视觉需求、预览、迭代与交付 / Visual brief, preview, iteration, and delivery | 比较来源、查证与按需实测 / Compare, verify and measure on request |
+| 工具呈现 / Tool presentation | 开发和操作类工具按需发现 / Discover development and operational tools on demand | 标准目录 / Standard catalog | `apply_patch`、`ctx_search`、`codemode` 与 `code_worker_*` 常驻 / Keeps the editing, search, composition and worker tools in the initial catalog | 预览、Canvas、文件编辑和发布工具常驻 / Keeps preview, canvas, editing, and publishing in the initial catalog | 检索、文件读取和 `research_contribute` / Search, file reading and study contributions |
 
-`artifact_publish` 在所有模式保留。`tool_search` 可晋升延迟工具。右栏继续展示当前会话的产物和 Canvas。 / Every mode retains `artifact_publish`. `tool_search` can promote deferred tools. The workspace continues to show the conversation’s artifacts and canvas. [设计工作流 / Design workflow](DESIGN_WORKFLOW.md)
+Research 可用 `artifact_publish` 原样发布当前公开报告。存储明确失败后可重试，已成功或结果未知时阻止重复发布。私有报告需单独导出。`tool_search` 可晋升延迟工具。右栏继续展示当前会话的产物和 Canvas。 / Research allows `artifact_publish` for the exact current public report. Only a confirmed store failure permits a retry. Export private reports separately. `tool_search` can promote deferred tools. The workspace continues to show the conversation’s artifacts and canvas. [设计工作流 / Design workflow](DESIGN_WORKFLOW.md)
 
 **匹配语义（v2）**：族条目在 `_` 词边界匹配（`matches_family`——`desktop` 命中 `desktop`/`desktop_som`，
 永不命中 `desktops`；`goal` 不误伤 `goals_list`）；**MCP 限定名（`{server}__{tool}`）整体豁免**内建表
@@ -47,7 +47,7 @@ Tool search indexes the per-turn registry snapshot, including deferred tools. It
 
 **模式组件 / Components**
 
-服务在 [ProjectionHost](../../src/capability/projection_host.rs) 上挂载 [ModeHost](../../src/capability/mode.rs)。受信任的宿主代码通过 `ProjectionHost::modes()` 安装、替换或卸载四个既有 ID 对应的配置和 `mode.route`。替换配置可以更改路由用途与本轮执行提示，工具策略仍绑定已有 ID。模式配置向路由器只公开用途和 ID。安装接口留在进程内。卸载后目录和新路由候选移除该项，需要已卸载的模式时明确失败，包括需要回退到 Chat 时。路由返回前复验路由器和所选模式的租约。
+服务在 [ProjectionHost](../../src/capability/projection_host.rs) 上挂载 [ModeHost](../../src/capability/mode.rs)。受信任的宿主代码通过 `ProjectionHost::modes()` 安装、替换或卸载五个既有 ID 对应的配置和 `mode.route`。替换配置可以更改路由用途与本轮执行提示，工具策略仍绑定已有 ID。模式配置向路由器只公开用途和 ID。安装接口留在进程内。卸载后目录和新路由候选移除该项，需要已卸载的模式时明确失败，包括需要回退到 Chat 时。路由返回前复验路由器和所选模式的租约。
 
 The server mounts profiles and the router on the existing Zahir host. Trusted in-process callers use `ProjectionHost::modes()` to install, replace or remove a profile or `mode.route`. A replacement can change the public purpose and private execution instructions for an existing ID. The ID retains its tool policy. The router sees the IDs and public purposes of the profiles. Core revalidates the router and selected profile leases before returning. Removed profiles disappear from fresh catalogs. Even fallback fails explicitly if the required profile is absent.
 
@@ -89,7 +89,7 @@ The Panel sends draft choices with the first message, patches settings for exist
 
 **任务与恢复 / Tasks and recovery**
 
-[执行引擎](../../src/gateway/execution_engine/turn_mode.rs) 为每个新任务依次检查具体声明、显式委派的父轮模式、Chat。任务不读个人偏好，也不调用路由模型。声明只允许已安装的 `chat`、`work`、`code`、`design`。所需模式不可用时运行报错。新派发读取最新声明，已开始的运行及其恢复沿用原模式 ID。没有模式的旧快照按 Chat 处理。[会话快照](../../src/gateway/session_snapshot.rs)隐藏这类兼容回填，真实的 Auto 超时和无效输出仍显示回退原因。恢复时按当前上下文重建工具列表。任务、子代理和无人值守的轮次保留配置工具，不因保存了 Code 就开启交互式编程工具。
+[执行引擎](../../src/gateway/execution_engine/turn_mode.rs) 为每个新任务依次检查具体声明、显式委派的父轮模式、Chat。任务不读个人偏好，也不调用路由模型。声明只允许已安装的 `chat`、`work`、`code`、`design`、`research`。所需模式不可用时运行报错。新派发读取最新声明，已开始的运行及其恢复沿用原模式 ID。没有模式的旧快照按 Chat 处理。[会话快照](../../src/gateway/session_snapshot.rs)隐藏这类兼容回填，真实的 Auto 超时和无效输出仍显示回退原因。恢复时按当前上下文重建工具列表。任务、子代理和无人值守的轮次保留配置工具，不因保存了 Code 就开启交互式编程工具。
 
 For new tasks Core uses a concrete declaration, then an explicitly delegated parent mode, then Chat. Tasks skip personal preferences and inference. Declarations require an installed concrete ID. An unavailable required profile fails visibly. New dispatch reads edits. A resumed run keeps its recorded ID, defaulting to Chat for a legacy snapshot with no mode. The session snapshot suppresses that compatibility default and still reports actual Auto timeouts and invalid output. Resume rebuilds the tool view. Task, subagent and unattended contexts keep the configured tools even when the recorded mode is Code.
 
@@ -110,18 +110,13 @@ For new tasks Core uses a concrete declaration, then an explicitly delegated par
 
 Prompt assembly passes the execution mode and optional profile instruction to the dynamic operating envelope. The stable security prefix stays unchanged. Child contexts do not inherit the parent’s turn-specific instruction.
 
-**R8 工具**：`src/builtin_tools/sessions/set_mode_tool.rs`（`session_set_mode`，
-镜像 `session_rename` 的 8 个注册点：definitions/groups/struct_def/constructor/
-optional_tools/tool_registry_impl dispatch/sessions mod/别名无）。v2：描述携带
-whenToUse 目录（auto=按轮选择 / chat=快问答 / work=办公 / code=开发 / design=设计）+ "下轮生效、切后收尾当轮" 契约
-+ "用户要求才调用、任务明显超出当前模式时可**建议**"（Roo whenToUse + Cline 提案语义收敛）；
-并已入 `default_core_tools`（schema 常驻）。
+**会话工具 / Session tool** — [session_set_mode](../../src/builtin_tools/sessions/set_mode_tool.rs) 仅在用户要求切换时调用，新选择从下一轮生效。 / Call only at the user’s request. The new selection takes effect on the next turn.
 
-**全局默认 / Global default** — `[policies] mode` 接受 `auto`（默认 / default）、`chat`、`work`、`code` 或 `design`。`config.get_tool_permissions` 提供 `mode` 与 `modes`，`config.update_tool_permissions` 更新默认值。 / `config.get_tool_permissions` projects the default and catalog. `config.update_tool_permissions` updates the default.
+**全局默认 / Global default** — `[policies] mode` 接受 `auto`（默认 / default）、`chat`、`work`、`code`、`design` 或 `research`。`config.get_tool_permissions` 提供 `mode` 与 `modes`，`config.update_tool_permissions` 更新默认值。 / `config.get_tool_permissions` projects the default and catalog. `config.update_tool_permissions` updates the default.
 
 **Panel 与 TUI / Panel and TUI**
 
-- NSH Panel 提供模式选择器。Panel 和 TUI 从 Core 的 `commands.list` 发现 `/auto`、`/chat`、`/work`、`/code` 和 `/design`，并提供 `/mode` 查询、`/mode <id>` 切换和 `/mode default` 清除覆盖。`/mode` 的模式 ID 按 Core 目录精确匹配，带多余参数的直接别名显示用法。 / The NSH Panel composer offers a mode picker. Panel and TUI discover the available direct aliases through Core’s `commands.list`. Both provide mode help, selection, and reset through `/mode`. Mode IDs supplied to `/mode` match the Core catalog exactly. Direct aliases with extra arguments show usage. [Panel](../../interfaces/panel/modules/Chat.tsx) · [TUI](../../interfaces/tui/src/tui/commands.rs)
+- NSH Panel 提供模式选择器。Panel 和 TUI 从 Core 的 `commands.list` 发现 `/auto`、`/chat`、`/work`、`/code`、`/design` 和 `/research`，并提供 `/mode` 查询、`/mode <id>` 切换和 `/mode default` 清除覆盖。`/mode` 的模式 ID 按 Core 目录精确匹配，带多余参数的直接别名显示用法。 / The NSH Panel composer offers a mode picker. Panel and TUI discover the available direct aliases through Core’s `commands.list`. Both provide mode help, selection, and reset through `/mode`. Mode IDs supplied to `/mode` match the Core catalog exactly. Direct aliases with extra arguments show usage. [Panel](../../interfaces/panel/modules/Chat.tsx) · [TUI](../../interfaces/tui/src/tui/commands.rs)
 - 草稿在首个请求中携带显式模式。已持久化会话经 `sessions.patch` 写入 `metadata.session_mode` 并确认读回，活跃轮次返回 `SESSION_BUSY`。`stream.session_updated` 提示客户端刷新。首轮结束后若存储值不同，客户端显示 Core 读回值并提示重新选择。模型可通过 `session_set_mode` 为下一轮写入覆盖。 / A draft supplies its explicit mode on its first request. Saved sessions patch and confirm the override, with `SESSION_BUSY` during an active turn. The update event prompts clients to refresh. A first-turn mismatch shows the Core value and prompts the user to select again. The model tool can set an override for the next turn.
 - [团队会话](../../src/teams/run_mode.rs) 禁止通过会话更新、用户请求或模型工具覆盖模式。[会话快照](../../src/gateway/session_snapshot.rs) 的 `fixed_mode` 显示匹配运行的实际模式，无匹配记录时显示 Chat。任务来源不进入 Auto 路由提示。 / Team sessions reject mode overrides through patches, user requests and model tools. The locked value follows the matching run or shows Chat without a match. Task sources stay out of Auto route feedback.
 
@@ -146,7 +141,23 @@ QuickJS 每次使用独立 VM。脚本、单个宿主回复和总输出各限 64
 
 模型选择、执行审批、推理深度和会话压缩使用各自的配置。工具呈现按请求重建，项目目录和交付物继续使用 Project 与 Artifact 的授权流程。 / Model selection, approvals, reasoning depth, and compaction use their own settings. Tool presentation is rebuilt per request. Project directories and deliverables use Project and Artifact authorization.
 
-当前内置四种可执行模式。受信任宿主可替换已有 ID 的实现。 / Four concrete IDs are built in. A trusted host can replace an implementation for an existing ID.
+当前内置五种可执行模式。受信任宿主可替换已有 ID 的实现。 / Five concrete IDs are built in. A trusted host can replace an implementation for an existing ID.
+
+<a id="research"></a>
+
+### 研究 / Research
+
+通过 `/research`、`/mode research` 或 Auto 进入。每次新研究在原会话保存独立记录。右栏按本轮运行打开，历史记录需手动选择。首次改动草稿会请求暂停。若同一次运行刚结算了工具调用，右栏会用更新的修订号重试暂停。在途操作全部结算后才能保存。手动继续时保留原有偏好，并按私有研究处理当前会话历史。旧版本结论和报告保留待复核状态。进程中断后，[恢复协调器](../../src/gateway/resume_coordinator.rs) 修复对话记录，研究保持暂停。用户在右栏继续后才会重新执行。 / Start with a direct alias, a fixed mode or Auto. Each new study belongs to its conversation. The pane follows the current run or an explicit history selection. The first draft change requests a pause. If a tool settles first, the pane retries the pause against a newer revision of the same run. Save once in-flight work settles. Manual resume preserves preferences and treats current conversation history as private. Affected findings and prior reports remain available for review. After a crash, transcript recovery leaves the study paused until the owner resumes it in the pane.
+
+明确追问时，模型可先检查上一份研究，再用 `research_contribute` 的 `reference` 引用其 ID 和修订号。[Core](../../src/research/state.rs) 核对会话、属主、工作目录和状态。新记录沿用问题、来源范围、普通证据及排除项，重新查证结论并申请所需授权。暂停的研究须由用户继续。 / For an explicit follow-up the model may inspect and reference the latest completed or partial study by ID and revision. Core checks session, owner and workspace. The new study inherits questions, source scope, non-experiment evidence and exclusions. It needs fresh findings and approvals. Paused studies require manual resume.
+
+[研究能力](../../src/capability/research.rs) 和 [所有者操作](../../src/gateway/handlers/research.rs) 提供 `research.list`、`research.get`、`research.update`。提交需要修订号和命令 ID。发生冲突或收到 `research.changed` 时，[右栏](../../interfaces/panel/modules/chat/ResearchPane.tsx) 按会话、研究、运行和修订号回读。 / Owner requests use the same Core over Desktop IPC and paired Web. Writes carry a revision and command ID. Clients refresh from Core on conflicts and after change notifications.
+
+[证据与报告](../../src/research/report.rs) 区分直接证据、推断、争议和资料不足。摘要只能作线索。引用对应实际读取的正文、附件或实验回执。私有研究须确认供应商和具体外发词，完整网址单独确认。没有标明目标类型的旧授权不可沿用。选择仅本地会阻止搜索和抓取，模型仍使用当前提供商。导出时复查原会话所有权和引用可用性。 / Search snippets are leads. Reports cite observed texts, attachments or experiment receipts and distinguish direct claims, inference, disagreement and gaps. Private queries require confirmation of the provider and exact terms. Confirm full fetch URLs separately. Legacy grants without a destination type cannot be reused. Local-only blocks search and fetch. It does not change model hosting. Export rechecks ownership and citations.
+
+[预算](../../src/research/experiment.rs) 每项研究最多 20 次查询、40 次抓取、3 个在途操作。从首次预留起计时 30 分钟，暂停不重置。用户要求实测后，先在右栏检查并批准方案，再继续。默认一对基线与候选，最多五对。Core 仍检查工具权限、命令和工作目录。缺少沙箱或样本失败时不判胜负。 / Each study allows up to 20 queries, 40 fetches and three in-flight calls. The 30-minute clock starts at first reservation and survives pause. For requested measurements, approve the exact plan, then resume. The default is one pair and the maximum is five. Commands, directory and execution authority remain enforced. Missing or failed measurements cannot establish a winner.
+
+实验计划可列出最多 32 个在工作目录内已经读取的普通文件，合计不超过 8 MiB。Core 在每个样本前后校验文件内容和选定的环境变量。Shell 命令还可能读取未声明的输入。即使校验通过，报告也只列出观测均值，将输入隔离标为未验证，不自动判定胜负。已排除或未引用的实验不会写入新报告的附录。 / Declare up to 32 previously read regular files in the workspace, 8 MiB total. Core checks their contents and selected environment variables before and after each sample. Shell commands can read undeclared inputs. Even when these checks pass, the report gives observed means, marks input isolation as unverified and declares no winner. New appendices omit excluded or uncited experiments.
 
 ## 5. 排查 / Troubleshooting
 

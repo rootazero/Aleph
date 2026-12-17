@@ -3,7 +3,7 @@
 // result formatters.
 //
 // Extracted from `mod.rs` so the orchestrator file keeps only `run()` +
-// `main_loop`. Every `agent.run` invocation funnels through `send_to_agent`, the
+// `main_loop`. Every `agent.run` invocation funnels through `send_turn`, the
 // single shared send site.
 
 use serde_json::{json, Value};
@@ -90,17 +90,56 @@ pub(super) async fn submit_message(
 ) {
     state.ctrl_c_count = 0;
     state.push_send_history(message.clone());
-    if state.directory.draft().is_some() {
-        send_to_agent(state, client, &message, "Send error").await;
+    let receipt = if state.directory.draft().is_some() {
+        let receipt = send_turn(state, client, &message, "Send error", None).await;
         if state.directory.draft().is_some() {
             textarea.insert_str(&message);
             return;
         }
         state.add_user_message(message, vec![]);
+        receipt
     } else {
         state.add_user_message(message.clone(), vec![]);
-        send_to_agent(state, client, &message, "Send error").await;
-    }
+        send_turn(state, client, &message, "Send error", None).await
+    };
+    remember_user_receipt(state, receipt);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum RetryBinding {
+    Receipt(String),
+    Legacy,
+}
+
+fn remember_user_receipt(state: &mut AppState, receipt: Option<RetryBinding>) {
+    state.user_receipt =
+        receipt.and_then(|receipt| last_user_entry(state).map(|(id, _)| (id.to_owned(), receipt)));
+}
+
+// Keep the shared turn DTOs intact. Only Core can issue a message receipt.
+#[derive(serde::Serialize)]
+struct TurnRequest<'a> {
+    #[serde(flatten)]
+    turn: AgentRunRequest,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_message_id: Option<&'a str>,
+}
+
+#[derive(serde::Deserialize)]
+struct TurnAccepted {
+    #[serde(flatten)]
+    turn: AgentRunAccepted,
+    #[serde(default)]
+    message_id: Option<String>,
+}
+
+pub(super) async fn send_to_agent(
+    state: &mut AppState,
+    client: &AlephClient,
+    message: &str,
+    err_label: &str,
+) {
+    let _ = send_turn(state, client, message, err_label, None).await;
 }
 
 /// Send through `agent.run` or bind a new draft's directory with `chat.send`.
@@ -118,12 +157,13 @@ pub(super) async fn submit_message(
 /// `AgentRouter::route` mint a fresh epoch instead of failing). Adopting it
 /// keeps every later `/usage`, `/tier`, `/compress` and `chat.history` call
 /// addressing the conversation the user is actually in.
-pub(super) async fn send_to_agent(
+async fn send_turn(
     state: &mut AppState,
     client: &AlephClient,
     message: &str,
     err_label: &str,
-) {
+    retry_message_id: Option<&str>,
+) -> Option<RetryBinding> {
     let draft_mode = state.draft_mode.clone();
     let session_key_before_send = state.session_key.clone();
     let generation_before_send = state.transcript_generation;
@@ -134,10 +174,19 @@ pub(super) async fn send_to_agent(
         "agent.run"
     };
     let result = client
-        .call::<_, AgentRunAccepted>(method, Some(request))
+        .call::<_, TurnAccepted>(
+            method,
+            Some(TurnRequest {
+                turn: request,
+                retry_message_id,
+            }),
+        )
         .await;
     match result {
-        Ok(accepted) => {
+        Ok(TurnAccepted {
+            turn: accepted,
+            message_id,
+        }) => {
             // The key in this reply is the one the gateway ROUTED to, resolved
             // before the engine runs — so for a `/btw` it is the main
             // conversation's key, not the derived side key the run will
@@ -160,6 +209,13 @@ pub(super) async fn send_to_agent(
                     text: message.to_owned(),
                 });
                 state.btw.claim_pending_run(accepted.run_id);
+                return Some(
+                    match message_id.or_else(|| retry_message_id.map(str::to_owned)) {
+                        Some(id) if !id.trim().is_empty() => RetryBinding::Receipt(id),
+                        Some(_) => return None,
+                        None => RetryBinding::Legacy,
+                    },
+                );
             }
         }
         Err(e)
@@ -170,6 +226,7 @@ pub(super) async fn send_to_agent(
         }
         Err(_) => {}
     }
+    None
 }
 
 /// Send `text` to the agent, routing a side question to the `/btw` overlay and
@@ -259,7 +316,8 @@ pub(super) async fn dispatch_gateway_text(
         }
         _ => {
             state.add_user_message(text.to_string(), vec![]);
-            send_to_agent(state, client, text, err_label).await;
+            let receipt = send_turn(state, client, text, err_label, None).await;
+            remember_user_receipt(state, receipt);
         }
     }
 }
@@ -2124,21 +2182,51 @@ async fn execute_retry(state: &mut AppState, client: &AlephClient) {
         state.add_system_message("Stop the active run first (/stop), then /retry.".to_string());
         return;
     }
-    let Some(last_user) = last_user_message(state) else {
+    let Some((entry_id, last_user)) = last_user_entry(state) else {
         state.add_system_message("Nothing to retry.".to_string());
         return;
     };
+    let retry = state
+        .user_receipt
+        .as_ref()
+        .filter(|(id, _)| id == entry_id)
+        .map(|(_, receipt)| receipt.clone());
+    let last_user = last_user.to_owned();
 
-    // Phase 1: undo the last turn — abort the retry if the revert didn't happen,
-    // otherwise we'd re-send on top of the still-present old turn (duplicated turn).
-    if !execute_undo(state, client, Some(&last_user)).await {
+    if let Some(RetryBinding::Receipt(retry)) = &retry {
+        // Core validates the receipt in agent.run, including for free text.
+        // Truncation cannot be rolled back on rejection, and after acceptance
+        // it could remove the new turn. Echo the replay only once accepted.
+        if let Some(receipt) =
+            send_turn(state, client, &last_user, "Retry send error", Some(retry)).await
+        {
+            state.add_user_message(last_user.clone(), vec![]);
+            state.push_send_history(last_user);
+            remember_user_receipt(state, Some(receipt));
+        }
         return;
     }
 
-    // Phase 2: re-submit the captured user message via the shared send site
+    // Free text can also launch a workflow. Leave intent classification to
+    // Core and never downgrade a missing receipt to a new launch on a
+    // workflow-capable Gateway, including a freshly loaded session.
+    let command = last_user.split_whitespace().next().unwrap_or_default();
+    if command.eq_ignore_ascii_case("/workflow") || !matches!(retry, Some(RetryBinding::Legacy)) {
+        state.add_system_message(
+            "Cannot retry without the original receipt. Check the existing run before sending a new request.".into(),
+        );
+        return;
+    }
+
+    // Older gateways supply no receipt for ordinary chat. Preserve their
+    // undo-and-resend behavior, including aborting if undo failed.
+    if !execute_undo(state, client, Some(&last_user)).await {
+        return;
+    }
     state.add_user_message(last_user.clone(), vec![]);
     state.push_send_history(last_user.clone());
-    send_to_agent(state, client, &last_user, "Retry send error").await;
+    let receipt = send_turn(state, client, &last_user, "Retry send error", None).await;
+    remember_user_receipt(state, receipt);
 }
 
 #[cfg(test)]
@@ -2526,10 +2614,10 @@ fn current_knob_value(state: &AppState, knob: SlashKnob) -> Option<String> {
     .map(str::to_string)
 }
 
-/// Return a clone of the last User message's content, if any.
-fn last_user_message(state: &AppState) -> Option<String> {
+/// Match the receipt by entry ID even when consecutive turns have identical text.
+fn last_user_entry(state: &AppState) -> Option<(&str, &str)> {
     state.messages.iter().rev().find_map(|m| match m {
-        app::TranscriptEntry::UserText { text, .. } => Some(text.clone()),
+        app::TranscriptEntry::UserText { id, text, .. } => Some((id.as_str(), text.as_str())),
         _ => None,
     })
 }
@@ -4275,6 +4363,160 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn workflow_command_roundtrip_retries_only_the_selected_message() {
+            let text = " /workflow run MixedCase  原文  ";
+            let h = scripted_gateway(|method, params| match method {
+                "connect" => Ok(json!({"role":"operator"})),
+                "agent.run" if params.get("retry_message_id").is_some() => {
+                    Ok(json!({"session_key":"s","run_id":"retry"}))
+                }
+                "agent.run" => {
+                    Ok(json!({"session_key":"s","run_id":"r","message_id":"opaque.receipt"}))
+                }
+                _ => Err("unexpected method"),
+            })
+            .await;
+            let mut state = AppState::new("s".into(), "m".into());
+            dispatch_gateway_text(&mut state, &h.client, text, "Send error").await;
+            execute_retry(&mut state, &h.client).await;
+            assert!(rpcs(&h.log, "chat.history").is_empty());
+            assert!(rpcs(&h.log, "session.truncate").is_empty());
+            assert_eq!(state.messages.len(), 2);
+            let (entry_id, _) = last_user_entry(&state).unwrap();
+            assert_eq!(
+                state.user_receipt,
+                Some((
+                    entry_id.to_owned(),
+                    RetryBinding::Receipt("opaque.receipt".into())
+                ))
+            );
+            dispatch_gateway_text(&mut state, &h.client, text, "Send error").await;
+            let sends = rpcs(&h.log, "agent.run");
+            assert_eq!(sends.len(), 3);
+            for p in &sends {
+                assert_eq!(p["input"], text);
+                assert_eq!(p["session_key"], "s");
+                assert!(p.get("team_id").is_none());
+                assert!(p.get("workflow").is_none());
+            }
+            assert!(sends[0].get("retry_message_id").is_none());
+            assert_eq!(sends[1]["retry_message_id"], "opaque.receipt");
+            assert!(sends[2].get("retry_message_id").is_none());
+        }
+
+        #[tokio::test]
+        async fn workflow_command_roundtrip_restored_rows_cannot_reuse_local_receipts() {
+            let command = "  /WoRkFlOw\t run audit  原文  ";
+            let prompt = "Please run the audit workflow";
+            for (text, switch) in [
+                (command, true),
+                (command, false),
+                (prompt, true),
+                (prompt, false),
+            ] {
+                let h = scripted_gateway(|method, _| match method {
+                    "connect" => Ok(json!({"role":"operator"})),
+                    "agent.run" => {
+                        Ok(json!({"session_key":"s","run_id":"r","message_id":"original"}))
+                    }
+                    _ => Err("unexpected method"),
+                })
+                .await;
+                let mut state = AppState::new("s".into(), "m".into());
+                dispatch_gateway_text(&mut state, &h.client, text, "Send error").await;
+                assert!(state.user_receipt.is_some());
+                if switch {
+                    state.switch_session("other");
+                    state.switch_session("s");
+                } else {
+                    state.begin_reattach();
+                }
+                // A new transcript can assign the same local ID to a different turn.
+                let history = app::build_completed_history(
+                    state.session_key.clone(),
+                    state.transcript_generation,
+                    &[
+                        json!({"role":"user", "content":text}),
+                        json!({"role":"assistant", "content":"original answer"}),
+                    ],
+                    None,
+                    None,
+                );
+                assert!(state.apply_completed_hydration(history));
+                let before = state.messages.entries().to_vec();
+                execute_retry(&mut state, &h.client).await;
+                assert!(state.messages.entries().starts_with(&before));
+                assert!(notices(&state).join("\n").contains("receipt"));
+                assert!(rpcs(&h.log, "chat.history").is_empty());
+                assert!(rpcs(&h.log, "session.truncate").is_empty());
+                assert_eq!(rpcs(&h.log, "agent.run").len(), 1);
+            }
+        }
+
+        #[tokio::test]
+        async fn workflow_command_roundtrip_unknown_receipt_never_starts_a_new_run() {
+            let h = scripted_gateway(|method, _| match method {
+                "connect" => Ok(json!({"role":"operator"})),
+                _ => Err("unexpected method"),
+            })
+            .await;
+            let mut state = AppState::new("s".into(), "m".into());
+            state.add_user_message(" /WORKFLOW\nrun audit".into(), vec![]);
+            execute_retry(&mut state, &h.client).await;
+            assert!(notices(&state).join("\n").contains("receipt"));
+            state.switch_session("cold");
+            state.add_user_message("Run the audit workflow".into(), vec![]);
+            execute_retry(&mut state, &h.client).await;
+            assert!(notices(&state).join("\n").contains("receipt"));
+            state.switch_session("other");
+            state.gateway_commands = command_tree::CommandEntry::parse_from_json(&json!({
+                "commands": [{"name":"workflow", "is_namespace":false}]
+            }));
+            state.add_user_message("Please run the audit workflow".into(), vec![]);
+            execute_retry(&mut state, &h.client).await;
+            assert!(notices(&state).join("\n").contains("receipt"));
+            for method in ["chat.history", "session.truncate", "agent.run", "chat.send"] {
+                assert!(rpcs(&h.log, method).is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn workflow_command_roundtrip_rejection_keeps_the_turn_and_receipt() {
+            for text in ["/workflow run audit", "Please run the audit workflow"] {
+                let h = scripted_gateway(|method, p| match method {
+                    "connect" => Ok(json!({"role":"operator"})),
+                    "agent.run" if p.get("retry_message_id").is_some() => Err("stale template"),
+                    "agent.run" => {
+                        Ok(json!({"session_key":"s","run_id":"r","message_id":"original"}))
+                    }
+                    "chat.history" => Ok(json!({"messages":[{"role":"user"}]})),
+                    "session.truncate" => Ok(json!({})),
+                    _ => Err("unexpected method"),
+                })
+                .await;
+                let mut state = AppState::new("s".into(), "m".into());
+                dispatch_gateway_text(&mut state, &h.client, text, "Send error").await;
+                state.append_assistant_content("original answer");
+                let before = state.messages.entries().to_vec();
+                let receipt = state.user_receipt.clone();
+                for _ in 0..2 {
+                    execute_retry(&mut state, &h.client).await;
+                    assert!(state.messages.entries().starts_with(&before));
+                    assert_eq!(state.user_receipt, receipt);
+                    assert!(state.send_history.is_empty());
+                }
+                assert!(notices(&state).join("\n").contains("Retry send error"));
+                assert!(rpcs(&h.log, "session.truncate").is_empty());
+                let sends = rpcs(&h.log, "agent.run");
+                assert_eq!(sends.len(), 3);
+                for replay in &sends[1..] {
+                    assert_eq!(replay["retry_message_id"], "original");
+                    assert_eq!(replay["input"], text);
+                }
+            }
+        }
+
+        #[tokio::test]
         async fn action_parity_retry_requires_the_accepted_plain_text_run() {
             for source in ["unknown", "different", "accepted"] {
                 let h = scripted_gateway(move |method, _| match method {
@@ -4317,6 +4559,44 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn workflow_command_roundtrip_legacy_chat_retry_still_replaces_last_turn() {
+            let text = "Explain /workflow";
+            let h = scripted_gateway(move |method, _| match method {
+                "connect" => Ok(json!({"role":"operator"})),
+                "chat.history" => Ok(json!({"session_key":"s","total":2,"messages":[
+                    {"role":"user","content":text,"run_id":"r"},
+                    {"role":"assistant","content":"old reply","run_id":"r"}]})),
+                "session.truncate" => Ok(json!({})),
+                "agent.run" => Ok(json!({"session_key":"s","run_id":"r"})),
+                _ => Err("unexpected method"),
+            })
+            .await;
+            let mut state = AppState::new("s".into(), "m".into());
+            // An older gateway can list a workflow tool but omit retry receipts.
+            state.gateway_commands = command_tree::CommandEntry::parse_from_json(&json!({
+                "commands": [{"name":"workflow", "is_namespace":false}]
+            }));
+            submit_message(&mut state, &mut TextArea::default(), &h.client, text.into()).await;
+            state.append_assistant_content("old reply");
+            execute_retry(&mut state, &h.client).await;
+            assert_eq!(
+                rpcs(&h.log, "session.truncate"),
+                [json!({"session_key":"s","keep_count":0})]
+            );
+            let sends = rpcs(&h.log, "agent.run");
+            assert_eq!(sends.len(), 2);
+            assert_eq!(sends[1]["input"], text);
+            assert!(sends[1].get("retry_message_id").is_none());
+            assert_eq!(last_user_entry(&state).map(|(_, text)| text), Some(text));
+            state.switch_session("restored");
+            state.add_user_message("Run the audit workflow".into(), vec![]);
+            execute_retry(&mut state, &h.client).await;
+            assert_eq!(rpcs(&h.log, "session.truncate").len(), 1);
+            assert_eq!(rpcs(&h.log, "agent.run").len(), 2);
+            assert!(notices(&state).join("\n").contains("receipt"));
+        }
+
+        #[tokio::test]
         async fn cwd_command_draft_survives_declined_send_and_binds_only_once() {
             let mut first = true;
             let h = scripted_gateway(move |method, _| match method {
@@ -4341,10 +4621,10 @@ mod tests {
             let mut textarea = TextArea::default();
             submit_message(&mut state, &mut textarea, &h.client, "first".into()).await;
             assert_eq!(textarea.lines(), ["first"]);
-            assert!(last_user_message(&state).is_none());
+            assert!(last_user_entry(&state).is_none());
             for text in ["retry", "ordinary"] {
                 submit_message(&mut state, &mut TextArea::default(), &h.client, text.into()).await;
-                assert_eq!(last_user_message(&state).as_deref(), Some(text));
+                assert_eq!(last_user_entry(&state).map(|(_, text)| text), Some(text));
             }
             let sent = rpcs(&h.log, "chat.send");
             assert_eq!(sent.len(), 2);
@@ -6003,7 +6283,7 @@ mod last_run_face_tests {
     fn mode_catalog_accepts_future_ids_from_the_wire() {
         let catalog: super::ModeCatalog = serde_json::from_value(json!({
             "mode": "auto",
-            "modes": [{"id": "auto"}, {"id": "chat"}, {"id": "work"}, {"id": "code"}, {"id": "design"}]
+            "modes": [{"id": "auto"}, {"id": "chat"}, {"id": "work"}, {"id": "code"}, {"id": "design"}, {"id": "research"}]
         }))
         .expect("the member catalog shape decodes");
         assert_eq!(
@@ -6012,7 +6292,7 @@ mod last_run_face_tests {
                 .iter()
                 .map(|mode| mode.id.as_str())
                 .collect::<Vec<_>>(),
-            ["auto", "chat", "work", "code", "design"]
+            ["auto", "chat", "work", "code", "design", "research"]
         );
     }
 

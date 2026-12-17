@@ -50,6 +50,8 @@ on:
       - 'qa/nsh_s2_shell/run.py'
       - 'qa/chat_session_*.py'
       - 'qa/nsh_s3_chat/fixture_provider.py'
+      - 'qa/workflow_*.py'
+      - 'qa/test_workflow_*.py'
       - '.github/workflows/aleph-core-ci.yml'
   pull_request:
     paths:
@@ -99,11 +101,13 @@ on:
       - 'qa/nsh_s2_shell/run.py'
       - 'qa/chat_session_*.py'
       - 'qa/nsh_s3_chat/fixture_provider.py'
+      - 'qa/workflow_*.py'
+      - 'qa/test_workflow_*.py'
       - '.github/workflows/aleph-core-ci.yml'
 
 env:
   CARGO_TERM_COLOR: always
-  NSH_VERSION: v0.8.0
+  NSH_VERSION: v0.10.0
 
 jobs:
   test:
@@ -626,6 +630,10 @@ jobs:
           python qa/standalone_memory_delete_ipc.py --server target/debug/aleph-server --cli target/debug/aleph
           python -m unittest discover -s qa/sandbox -p 'test_*.py'
           python qa/auto_mode_dual.py target/debug/aleph-server "$RUNNER_TEMP/mode-dual"
+          python -m unittest discover -s qa -p 'test_workflow*.py'
+          cargo build --locked -p aleph-subagents-provider --bin aleph-subagents-provider
+          bash scripts/stage_development_provider.sh debug subagents
+          python qa/workflow_dual.py target/debug/aleph-server "$RUNNER_TEMP/workflow-dual"
           python qa/chat_session_activity.py target/debug/aleph-server "$RUNNER_TEMP/chat-activity"
           python qa/auto_mode_gateway.py target/debug/aleph-server "$RUNNER_TEMP/mode-ipc" --interrupts
 

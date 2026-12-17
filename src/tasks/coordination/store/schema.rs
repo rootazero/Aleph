@@ -18,6 +18,8 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
     conn.execute_batch("PRAGMA foreign_keys = ON;")
         .map_err(db_err)?;
 
+    super::archive::migrate(conn)?;
+
     // --- Legacy schema migration -------------------------------------------
     // Detect old `coord_teams` table whose FK on `coord_tasks.team_id`
     // blocks inserts (teams now live in teams.db).
@@ -189,6 +191,25 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
     add_column_if_missing(conn, "coord_tasks", "locked_by", "TEXT")?;
     add_column_if_missing(conn, "coord_tasks", "locked_at", "INTEGER")?;
     add_column_if_missing(conn, "coord_tasks", "claim_id", "TEXT")?;
+    for column in [
+        "root",
+        "principal",
+        "scope",
+        "message_id",
+        "revision",
+        "snapshot",
+        "task_ids",
+    ] {
+        add_column_if_missing(conn, "coord_workflow_runs", column, "TEXT")?;
+    }
+    add_column_if_missing(
+        conn,
+        "coord_workflow_runs",
+        "awaiting_loop",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    conn.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS coord_launch_identity ON coord_workflow_runs(root, principal, scope, message_id) WHERE root IS NOT NULL;").map_err(db_err)?;
+    migrate_scope(conn)?;
 
     // --- Per-attempt run history (additive) ---
     // Captures each dispatcher claim so the panel drawer can show what
@@ -302,6 +323,95 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
     add_column_if_missing(conn, "coord_task_journals", "updated_at", "INTEGER")?;
 
     super::workflow_settlement::migrate(conn)
+}
+
+/// Legacy team IDs are authoritative. Historical metadata (including
+/// `origin_session`) was editable and cannot prove a session binding.
+fn migrate_scope(conn: &Connection) -> crate::error::Result<()> {
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
+    add_column_if_missing(&tx, "coord_tasks", "scope_root", "TEXT")?;
+    add_column_if_missing(&tx, "coord_tasks", "scope_run", "TEXT")?;
+    let installed: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('coord_tasks') WHERE name = 'scope_step')",
+        [], |row| row.get(0),
+    ).map_err(db_err)?;
+    if !installed {
+        tx.execute_batch(
+            "ALTER TABLE coord_tasks ADD COLUMN scope_step TEXT CHECK (
+                (scope_root IS NULL OR (team_id IS NULL AND length(trim(scope_root)) > 0)) AND
+                ((scope_run IS NULL AND scope_step IS NULL) OR
+                 (scope_root IS NOT NULL AND scope_run IS NOT NULL AND scope_step IS NOT NULL AND
+                  length(trim(scope_run)) > 0 AND length(trim(scope_step)) > 0))
+            );",
+        )
+        .map_err(db_err)?;
+    }
+    tx.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_coord_task_step
+            ON coord_tasks(scope_root, scope_run, scope_step) WHERE scope_run IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS idx_coord_task_session
+            ON coord_tasks(scope_root, scope_run, status) WHERE scope_root IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS idx_workflow_ready ON coord_tasks(scope_run, scope_root)
+            WHERE team_id IS NULL AND scope_run IS NOT NULL AND status IN ('pending', 'in_progress');
+         CREATE TRIGGER IF NOT EXISTS coord_task_scope_immutable
+            BEFORE UPDATE OF team_id, scope_root, scope_run, scope_step ON coord_tasks
+            WHEN OLD.team_id IS NOT NEW.team_id OR OLD.scope_root IS NOT NEW.scope_root
+              OR OLD.scope_run IS NOT NEW.scope_run OR OLD.scope_step IS NOT NEW.scope_step
+            BEGIN SELECT RAISE(ABORT, 'immutable task scope'); END;
+         CREATE TRIGGER IF NOT EXISTS coord_task_edge_scope
+            BEFORE INSERT ON coord_task_dependencies
+            WHEN NOT EXISTS (
+                SELECT 1 FROM coord_tasks c JOIN coord_tasks p ON p.id = NEW.depends_on
+                WHERE c.id = NEW.task_id AND c.team_id IS p.team_id
+                  AND c.scope_root IS p.scope_root AND c.scope_run IS p.scope_run
+            )
+            BEGIN SELECT RAISE(ABORT, 'dependency is unavailable'); END;
+         CREATE TRIGGER IF NOT EXISTS coord_task_edge_immutable
+            BEFORE UPDATE OF task_id, depends_on ON coord_task_dependencies
+            WHEN OLD.task_id IS NOT NEW.task_id OR OLD.depends_on IS NOT NEW.depends_on
+            BEGIN SELECT RAISE(ABORT, 'immutable task dependency'); END;",
+    )
+    .map_err(db_err)?;
+    // Edges and scopes are immutable after creation. Snapshot legacy violations
+    // once, with a foreign key only to the child so deleting a foreign parent
+    // can never turn a hidden dependency into permission to run.
+    let quarantined: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='coord_quarantined_edges')",
+        [], |row| row.get(0),
+    ).map_err(db_err)?;
+    if !quarantined {
+        tx.execute_batch(
+            "CREATE TABLE coord_quarantined_edges (
+                task_id TEXT NOT NULL REFERENCES coord_tasks(id) ON DELETE CASCADE,
+                depends_on TEXT NOT NULL,
+                PRIMARY KEY (task_id, depends_on)
+             ) WITHOUT ROWID;
+             INSERT INTO coord_quarantined_edges
+                SELECT d.task_id, d.depends_on FROM coord_task_dependencies d
+                JOIN coord_tasks c ON c.id = d.task_id
+                LEFT JOIN coord_tasks p ON p.id = d.depends_on
+                WHERE p.id IS NULL OR c.team_id IS NOT p.team_id
+                   OR c.scope_root IS NOT p.scope_root OR c.scope_run IS NOT p.scope_run;
+             DROP VIEW IF EXISTS coord_scoped_edges;
+             CREATE VIEW coord_scoped_edges AS
+                SELECT d.rowid AS edge_order, d.task_id, d.depends_on
+                FROM coord_task_dependencies d
+                WHERE NOT EXISTS (SELECT 1 FROM coord_quarantined_edges q
+                    WHERE q.task_id = d.task_id AND q.depends_on = d.depends_on)
+                UNION ALL
+                SELECT NULL, task_id, NULL FROM coord_quarantined_edges;",
+        )
+        .map_err(db_err)?;
+    }
+    // Local database operators can diagnose migration gaps without disclosing rows to sessions.
+    tx.execute_batch(
+        "CREATE VIEW IF NOT EXISTS coord_scope_diagnostics AS
+            SELECT (SELECT count(*) FROM coord_tasks WHERE team_id IS NULL AND scope_root IS NULL)
+                AS unattributed_tasks,
+                (SELECT count(*) FROM coord_quarantined_edges) AS quarantined_edges;",
+    )
+    .map_err(db_err)?;
+    tx.commit().map_err(db_err)
 }
 
 /// Idempotently add a column to an existing table.

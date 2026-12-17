@@ -1368,6 +1368,18 @@ impl ScopedToolService {
                 return Err(ToolError::ClaimChanged { name: name.into() });
             }
         }
+        if self.session_mode == Some(crate::config::types::policies::SessionMode::Research)
+            && !(matches!(&routing, RoutingTarget::Inner)
+                && matches!(name, "tool_search" | "get_tool_schema")
+                && self.inner.is_request_local(name))
+            && !matches!(&routing, RoutingTarget::Canonical(entry, ..)
+                if entry.descriptor.source == crate::tools::service::ToolSource::Builtin)
+        {
+            return Err(ToolError::PermissionDenied {
+                name: name.into(),
+                reason: "research requires an admitted built-in tool".into(),
+            });
+        }
         *capture = Some(effective_input.clone());
         let admission = Arc::new(GateAdmissionToken::new(approved_by_operator_gate));
 
@@ -1890,7 +1902,7 @@ impl ScopedToolService {
                         outer.intersect(self.recovery_tools())
                     });
                 let (sender, receiver) = tokio::sync::oneshot::channel();
-                let owned = crate::memory::runtime::carry(async move {
+                let owned = crate::tools::turn_context::carry_tool_invocation(async move {
                     // The caller's oneshot may disappear while this owned task
                     // keeps running. Only actual owned completion frees the slot.
                     let _running_call = running_call;
@@ -2143,13 +2155,24 @@ impl ScopedToolService {
                         self.resource_visibility.clone(),
                     )
                 });
+            let research = (self.session_mode
+                == Some(crate::config::types::policies::SessionMode::Research))
+            .then(|| {
+                crate::research::runtime::Attempt::bind(
+                    self.turn_context.as_ref(),
+                    &entry.descriptor.name,
+                    &call_id,
+                    &input,
+                )
+            })
+            .transpose()?;
             // The canonical owner carries the admitted invocation's turn and
             // its optional desktop or A2A authority through settlement. Pin the
             // owner before adding the carried task-local scopes to keep the
             // handler future out of their stack frames.
-            let owned = crate::memory::runtime::carry(Box::pin(async move {
+            let owned = crate::tools::turn_context::carry_tool_invocation(Box::pin(async move {
                 let _running_call = running_call;
-                let result = crate::tools::dispatch_verdict::with_gate_admission(
+                let handler = crate::tools::dispatch_verdict::with_gate_admission(
                     &admission,
                     call_id,
                     proof_name,
@@ -2157,8 +2180,14 @@ impl ScopedToolService {
                     proof_input,
                     actor,
                     Box::pin(async move {
-                        let (target, generation) = (backend_lease.descriptor.id.clone(), backend_lease.owner_generation.0);
-                        let evidence = if desktop_invocation.as_ref().is_some_and(|call| call.is_mutation()) {
+                        let (target, generation) = (
+                            backend_lease.descriptor.id.clone(),
+                            backend_lease.owner_generation.0,
+                        );
+                        let evidence = if desktop_invocation
+                            .as_ref()
+                            .is_some_and(|call| call.is_mutation())
+                        {
                             ToolExecutionInputEvidence::Withheld
                         } else {
                             ToolExecutionInputEvidence::PublicJson(input.clone())
@@ -2175,7 +2204,15 @@ impl ScopedToolService {
                                 provider.clone(),
                                 entry_cancel.clone(),
                                 tokio::time::Instant::from_std(deadline),
-                                move || Self::validate_entry_after_journal(registry.as_deref(), &lease, &facade, &backend_lease, &cancel),
+                                move || {
+                                    Self::validate_entry_after_journal(
+                                        registry.as_deref(),
+                                        &lease,
+                                        &facade,
+                                        &backend_lease,
+                                        &cancel,
+                                    )
+                                },
                             ))
                         });
                         let invocation = crate::gateway::desktop_capability::scope_desktop_invocation(
@@ -2198,7 +2235,15 @@ impl ScopedToolService {
                         );
                         let invocation = async move {
                             match search_call {
-                                Some((call, visibility)) => crate::search::SEARCH_CALL.scope(call, crate::search::SEARCH_VISIBILITY.scope(visibility, invocation)).await,
+                                Some((call, visibility)) => {
+                                    crate::search::SEARCH_CALL
+                                        .scope(
+                                            call,
+                                            crate::search::SEARCH_VISIBILITY
+                                                .scope(visibility, invocation),
+                                        )
+                                        .await
+                                }
                                 None => invocation.await,
                             }
                         };
@@ -2207,35 +2252,48 @@ impl ScopedToolService {
                                 shell_ingress.clone().map(|source| source as Arc<dyn crate::sandbox::context::ShellSubmission>)
                                     .or_else(|| panel_submission.clone().map(|source| source as Arc<dyn crate::sandbox::context::ShellSubmission>)),
                                 invocation,
-                            ),
-                        );
-                        let invocation = Box::pin(crate::capability::codemode::with_invocation(mode, invocation));
+                            ));
+                        let invocation = Box::pin(crate::capability::codemode::with_invocation(
+                            mode, invocation,
+                        ));
                         let invocation = async move {
                             match acp_worker {
-                                Some(cancel) => super::PINNED_ACP_WORKER_CANCEL.scope(cancel, invocation).await,
+                                Some(cancel) => {
+                                    super::PINNED_ACP_WORKER_CANCEL
+                                        .scope(cancel, invocation)
+                                        .await
+                                }
                                 None => invocation.await,
                             }
                         };
                         let invocation = async move {
                             match remote_clarification {
-                                Some(run) => crate::builtin_tools::ask_user::REMOTE_CLARIFICATION
-                                    .scope(run, invocation)
-                                    .await,
+                                Some(run) => {
+                                    crate::builtin_tools::ask_user::REMOTE_CLARIFICATION
+                                        .scope(run, invocation)
+                                        .await
+                                }
                                 None => invocation.await,
                             }
                         };
                         let invocation = async move {
                             match domain_call {
-                                Some(call) => crate::capability::special_dispatch::DOMAIN_TOOL_CALL.scope(call, invocation).await,
+                                Some(call) => {
+                                    crate::capability::special_dispatch::DOMAIN_TOOL_CALL
+                                        .scope(call, invocation)
+                                        .await
+                                }
                                 None => invocation.await,
                             }
                         };
-                        let defer_provider_to_action = matches!(entry.descriptor.name.as_str(), "desktop" | "system");
+                        let defer_provider_to_action =
+                            matches!(entry.descriptor.name.as_str(), "desktop" | "system");
                         let invocation = crate::capability::computer_use::scope_invocation(
                             computer_use,
                             async {
                                 if !defer_provider_to_action {
-                                    crate::capability::computer_use::ensure_current_call(false).await?;
+                                    crate::capability::computer_use::ensure_current_call(false)
+                                        .await?;
                                 }
                                 invocation.await
                             },
@@ -2247,33 +2305,67 @@ impl ScopedToolService {
                             Some(generation),
                             || {
                                 Self::validate_entry_after_journal(
-                                    registry.as_deref(), &lease, &facade, &backend_lease, &entry_cancel,
+                                    registry.as_deref(),
+                                    &lease,
+                                    &facade,
+                                    &backend_lease,
+                                    &entry_cancel,
                                 )?;
-                                Self::admit_shell(&entry.descriptor.name, shell_ingress.as_deref(), panel_submission.as_deref(), ())?;
+                                Self::admit_shell(
+                                    &entry.descriptor.name,
+                                    shell_ingress.as_deref(),
+                                    panel_submission.as_deref(),
+                                    (),
+                                )?;
                                 if let Some(source) = shell_ingress.as_ref() {
-                                    source.bind_replies().ok_or_else(|| ToolError::PermissionDenied {
-                                        name: entry.descriptor.name.clone(),
-                                        reason: "The reply already belongs to another Shell scope.".into(),
+                                    source.bind_replies().ok_or_else(|| {
+                                        ToolError::PermissionDenied {
+                                            name: entry.descriptor.name.clone(),
+                                            reason:
+                                                "The reply already belongs to another Shell scope."
+                                                    .into(),
+                                        }
                                     })?;
                                 }
                                 Ok(())
                             },
                             Box::pin(invocation),
-                        ).await?;
+                        )
+                        .await?;
                         let release = Self::validate_output_authority(
-                            registry.as_deref(), &lease, &facade, &backend_lease, false,
+                            registry.as_deref(),
+                            &lease,
+                            &facade,
+                            &backend_lease,
+                            false,
                         );
-                        let output = Self::release_tool_output(result, release, &entry.descriptor.name, journaled)?;
-                        Self::admit_shell(&entry.descriptor.name, shell_ingress.as_deref(), panel_submission.as_deref(), output).map_err(|e| {
+                        let output = Self::release_tool_output(
+                            result,
+                            release,
+                            &entry.descriptor.name,
+                            journaled,
+                        )?;
+                        Self::admit_shell(
+                            &entry.descriptor.name,
+                            shell_ingress.as_deref(),
+                            panel_submission.as_deref(),
+                            output,
+                        )
+                        .map_err(|e| {
                             if journaled {
-                                ToolError::OutputWithheld { name: entry.descriptor.name.clone() }
+                                ToolError::OutputWithheld {
+                                    name: entry.descriptor.name.clone(),
+                                }
                             } else {
                                 e
                             }
                         })
                     }),
-                )
-                .await;
+                );
+                let result = match research {
+                    Some(attempt) => attempt.invoke(Box::pin(handler)).await,
+                    None => handler.await,
+                };
                 // The task owns the actual handler future and its captured
                 // proof/context through settlement. Observe before releasing
                 // the reservation even if the response waiter has disappeared.
@@ -2382,7 +2474,7 @@ impl ScopedToolService {
                 .await
             };
             if journaled {
-                let owner = tokio::spawn(crate::memory::runtime::carry(invoke));
+                let owner = tokio::spawn(crate::tools::turn_context::carry_tool_invocation(invoke));
                 owner
                     .await
                     .map_err(|_| ToolError::OutcomeUnknown { name })?
@@ -3572,6 +3664,18 @@ impl ScopedToolService {
             }
         }
 
+        // Only the host's current journal can issue an archive reference. Never
+        // accept one from a tool or infer one from a model-facing footer.
+        out.metadata.workflow_result = None;
+        let original = outcome
+            .reduced_from
+            .as_deref()
+            .unwrap_or(&outcome.model_facing);
+        if original != processed.text {
+            if let Some(journal) = ExecutionJournal::current() {
+                out.metadata.workflow_result = journal.retain_original(original).await;
+            }
+        }
         out.value = Value::String(processed.text);
         crate::context::fabric::tool_admission::notify_current_lifecycle(
             crate::context::fabric::ContextLifecycleEvent::ToolResultAdmitted,

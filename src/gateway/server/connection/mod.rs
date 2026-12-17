@@ -385,6 +385,9 @@ pub(super) const V1_METHODS: &[&str] = &[
     "sessions.directory",
     "chat.send",
     "chat.abort",
+    "research.list",
+    "research.get",
+    "research.update",
     "clarification.pending",
     "clarification.resolve",
     "exec.approvals.pending",
@@ -577,6 +580,26 @@ fn v1_teams_surface_is_exact_and_keeps_generic_tool_invocation_closed() {
             "{method}"
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn research_v1_mounts_only_the_user_controls_and_invalidation() {
+    use crate::gateway::{lane::Lane, protocol::JsonRpcRequest};
+
+    for (method, lane) in [
+        ("research.list", Lane::Query),
+        ("research.get", Lane::Query),
+        ("research.update", Lane::Mutate),
+    ] {
+        assert!(v1_request_mounted(&JsonRpcRequest::notification(
+            method, None
+        )));
+        assert_eq!(Lane::for_method(method), lane);
+    }
+    assert!(!v1_mounted("research.create"));
+    assert!(!v1_mounted("research_contribute"));
+    assert!(V1_EVENT_TOPICS.contains(&"research.changed"));
 }
 
 #[cfg(test)]
@@ -810,6 +833,7 @@ pub(super) const V1_FEATURES: &[aleph_protocol::system_hello::Feature] = &[
 /// topic after negotiation. Its raw source topics remain excluded.
 pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     aleph_protocol::plan::PLAN_CHANGED_TOPIC,
+    crate::gateway::event_emitter::research::TOPIC,
     aleph_protocol::thought::THOUGHT_TRANSLATION_TOPIC,
     "stream.run_accepted",
     "stream.response_chunk",

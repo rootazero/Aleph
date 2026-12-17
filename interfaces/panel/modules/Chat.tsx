@@ -16,6 +16,7 @@ import { openPublishedBrowser } from "./chat/publishedBrowser";
 import { defaultKey, deviceActions } from "../shell/commands";
 import { dispatchAction, mergeActions } from "./chat/chatActions";
 import { ChatCommands, loadChatCommands, type CommandGroup } from "./chat/ChatCommands";
+import { chatTurnInput, isWorkflowCommand } from "./chat/workflowCommand";
 import { ChatHero } from "./chat/ChatHero";
 import type { ChatSidebarContent } from "../shell/ChatSidebar";
 import { PaneFrame, PanelMeta } from "../ui";
@@ -47,6 +48,8 @@ import { createSessionDirectory, type DirectoryChoice, directoryPath, parseDirec
 import { Voice, type ComposerVoiceHold } from "./Voice";
 import { createExecutionApprovals, ExecutionApprovalList } from "./chat/ExecutionApprovals";
 import { ATTACHMENT_LIMIT_ERROR, attachmentsWithinLimit, encodedAttachmentsWithinLimit, createDraftAttachments, type DraftFile, draftAttachmentImage, draftAttachmentName, draftAttachmentPayload, withDesignFeedback } from "./chat/draftAttachments";
+import { ResearchPane } from "./chat/ResearchPane";
+import { listResearch, type ResearchIdentity } from "./chat/research";
 import { pinTrayArtifact, pinTrayDraft, WorkspaceTray } from "./chat/WorkspaceTray";
 import { Questionnaire } from "./chat/Questionnaire";
 import { dispatchAppearanceCommand, isAppearanceCommand } from "./chat/appearanceCommand";
@@ -212,9 +215,10 @@ export function Chat(props: {
   let queueRevision = 0;
   let submittingFollowUp = false;
   const routeCanvas = () => props.canvasRoute?.() ?? null;
-  type WorkspaceView = "files" | "canvas" | "browser" | "design" | "activity" | "approvals" | "tray";
+  type WorkspaceView = "files" | "canvas" | "browser" | "design" | "activity" | "approvals" | "tray" | "research";
   const workspace = signal<WorkspaceView>(routeCanvas() ? "canvas" : "files");
   const workspaceOpen = signal(routeCanvas() !== null);
+  const selectedResearch = signal<ResearchIdentity | null>(null);
   const inspectTool = signal<{ key: string } | null>(null);
   const canvasMounted = signal(routeCanvas() !== null);
   const requestedCanvas = signal(routeCanvas());
@@ -252,6 +256,7 @@ export function Chat(props: {
   const resetWorkspace = () => {
     hideWorkspace();
     workspace.set("files");
+    selectedResearch.set(null);
     workspaceOpener = null;
     canvasMounted.set(false);
     requestedCanvas.set(null);
@@ -264,6 +269,12 @@ export function Chat(props: {
   };
   const closeWorkspace = () => {
     dismissedCanvasRun = activeRun();
+    const key = sessionKey();
+    const run = activeRun();
+    if (key && run) {
+      const drafts = sdk.researchDrafts(key);
+      if (drafts) drafts.dismissedRun = run;
+    }
     const opener = workspaceOpener;
     hideWorkspace();
     const revision = workspaceRevision;
@@ -428,7 +439,7 @@ export function Chat(props: {
   const canResume = signal(false);
   const limited = signal(false);
   const notice = signal<string | null>(null);
-  const retryProvenance = signal<{ session: string; run: string; text: string; attachments: boolean } | null>(null);
+  const retryProvenance = signal<{ session: string; run: string; text: string; attachments: boolean; receipt?: string } | null>(null);
   const lastCommittedPrompt = signal<{ run: string; text: string } | null>(null);
   const draft = props.projectRoom?.draft ?? signal("");
   const dismissedCommandDraft = signal<string | null>(null);
@@ -1510,7 +1521,8 @@ export function Chat(props: {
     return options;
   };
 
-  const sendMessageInternal = async (text: string, canvasAttachments?: CanvasAttachment[], queueMode?: QueueMode, preserveDraft = false): Promise<CanvasSendResult> => {
+  const sendMessageInternal = async (text: string, canvasAttachments?: CanvasAttachment[], queueMode?: QueueMode, retry?: { receipt?: string }): Promise<CanvasSendResult> => {
+    const preserveDraft = retry !== undefined;
     const key = sessionKey();
     const interruptRun = queueMode === "force_insert" ? activeRun() : null;
     if (queueMode === "force_insert" && !canForceInsert()) return "refused";
@@ -1530,7 +1542,7 @@ export function Chat(props: {
     closeVoice();
     const sendIsStale = () => !sdk.active() || submittedEpoch !== conversationEpoch || key !== sessionKey();
     const params: Record<string, unknown> = {
-      ...conversationTurnOptions(), message, channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
+      ...conversationTurnOptions(), ...chatTurnInput(message, retry?.receipt), channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
     };
     if (key) params.session_key = key;
     else if (newChatAgent()) params.agent_id = newChatAgent();
@@ -1582,7 +1594,7 @@ export function Chat(props: {
         if (sdk.active() && sessionKey() === result.session_key) void load();
         return "sent";
       }
-      if (!queueMode) retryProvenance.set({ session: result.session_key, run: result.run_id, text: message,
+      if (!queueMode) retryProvenance.set({ session: result.session_key, run: result.run_id, text: message, receipt: result.message_id,
         attachments: submittedFiles.length > 0 || (canvasAttachments?.length ?? 0) > 0 });
       if (!sdk.rememberChat(result.session_key)) return "unknown";
       if (result.queue_controls === true) queueControls.set(true);
@@ -1951,10 +1963,12 @@ export function Chat(props: {
     if (tier) return runTierCommand(tier[1]);
     const command = parseModeCommand(text);
     if (command) return runModeCommand(command);
+    const original = text ? input : "";
+    if (isWorkflowCommand(input)) return sendDraftMessage(input, insert);
     const match = /^\/([^\s/]+)(?:\s+(.*))?$/s.exec(text);
-    if (!match) return sendDraftMessage(text, insert);
+    if (!match) return sendDraftMessage(original, insert);
     const epoch = conversationEpoch;
-    const unchanged = () => sdk.active() && epoch === conversationEpoch && draft().trim() === text;
+    const unchanged = () => sdk.active() && epoch === conversationEpoch && draft() === input;
     let entries: CommandGroup[];
     const word = match[1].toLowerCase();
     const child = match[2]?.trim().split(/\s+/)[0]?.toLowerCase();
@@ -2020,7 +2034,11 @@ export function Chat(props: {
             }
           },
           select: key => { draft.set(""); if (!switchConversation(key)) throw new Error("Could not open session"); },
-          retry: async text => { draft.set(text); await sendMessage(text); },
+          retryReceipt: () => retryProvenance()?.receipt,
+          retry: async (text, receipt) => {
+            if (receipt) await sendMessageInternal(text, undefined, undefined, { receipt });
+            else { draft.set(text); await sendMessage(text); }
+          },
         }, action, match[2]?.trim() ?? "");
         if (unchanged()) { draft.set(""); if (result) notice.set(result); }
       } catch (failure) {
@@ -2122,6 +2140,7 @@ export function Chat(props: {
   const desktop = () => props.desktop !== undefined && horizontalSizeClass() !== "compact";
   const wideComposer = () => horizontalSizeClass() !== "compact" && (props.desktop !== undefined || platform.os === "web");
   const enlargedCompact = () => !wideComposer() && props.fontFactor() > 1;
+  const stackedComposer = () => enlargedCompact() || horizontalSizeClass() === "compact";
   const showCommands = () => !fullscreen() && !sending() && !directory.busy()
     && draft().trimStart().startsWith("/") && !isAppearanceCommand(draft())
     && parseDirectoryCommand(draft()) === null && draft() !== dismissedCommandDraft();
@@ -2362,7 +2381,7 @@ export function Chat(props: {
   };
   const retryLastPrompt = () => {
     try {
-      void sendMessageInternal(checkedPrompt(lastCommittedPrompt()), undefined, undefined, true);
+      void sendMessageInternal(checkedPrompt(lastCommittedPrompt()), undefined, undefined, { receipt: retryProvenance()?.receipt });
     } catch (failure) { report(failure); }
   };
   const conversationActions = () => <If when={sessionKey() && historyReady()}>
@@ -2529,6 +2548,7 @@ export function Chat(props: {
   const workspaceTabs = () => [
     ...filesAvailable() ? [{ key: "files" as const, label: chinese() ? "文件" : "Files" }] : [],
     { key: "canvas" as const, label: chinese() ? "画布" : "Canvas" },
+    ...filesAvailable() ? [{ key: "research" as const, label: chinese() ? "研究" : "Research" }] : [],
     ...browserAvailable() ? [{ key: "browser" as const, label: chinese() ? "浏览器" : "Browser" }] : [],
     ...designAvailable() ? [{ key: "design" as const, label: chinese() ? "设计预览" : "Design preview" }] : [],
     ...trayAvailable() ? [{ key: "tray" as const, label: chinese() ? "托盘" : "Tray" }] : [],
@@ -2562,6 +2582,36 @@ export function Chat(props: {
     const visible = visibleWorkspace();
     if (visible && visible !== workspace()) selectWorkspace(visible);
   });
+  const researchRun = () => {
+    const run = activeRun();
+    const route = turnRoute();
+    return run && (effectiveMode() === "research" || (route?.mode === "research" && route.run_id === run)) ? run : null;
+  };
+  let discovery = 0;
+  const discoverResearch = async () => {
+    const request = ++discovery;
+    const run = researchRun();
+    const key = sessionKey();
+    const revision = workspaceRevision;
+    if (!run || !key || !filesAvailable() || workspaceOpen() || team() || fullscreen() || thoughtTarget() ||
+      !sdk.chatForeground() || sdk.researchDrafts(key)?.dismissedRun === run) return;
+    try {
+      const items = await listResearch(sdk, key);
+      const match = items.find(item => item.run_id === run);
+      if (!match || request !== discovery || !sdk.active() || !sdk.chatForeground() || revision !== workspaceRevision ||
+        key !== sessionKey() || run !== researchRun() || !filesAvailable() || workspaceOpen() || team() || fullscreen() || thoughtTarget()) return;
+      selectedResearch.set(match);
+      selectWorkspace("research");
+    } catch {
+      // Manual selection shows read errors without displacing another workspace.
+    }
+  };
+  effect(() => { void discoverResearch(); });
+  cleanup(sdk.on("research.changed", ({ topic, data }) => {
+    if (topic === "research.changed" && (data as { session_key?: string } | null)?.session_key === sessionKey() && !workspaceOpen()) {
+      void discoverResearch();
+    }
+  }));
   const filesSession = () => visibleWorkspace() === "files" ? sessionKey() : null;
   const designSession = () => visibleWorkspace() === "design" ? sessionKey() : null;
   const recentTools = () => keys().slice(-100).reverse().flatMap((key) => {
@@ -2574,6 +2624,7 @@ export function Chat(props: {
   const workspaceTitle = () => {
     switch (visibleWorkspace()) {
       case "files": return chinese() ? "会话文件" : "Conversation files";
+      case "research": return chinese() ? "研究" : "Research";
       case "canvas": return chinese() ? "画布库" : "Canvas library";
       case "browser": return chinese() ? "浏览器" : "Browser workspace";
       case "design": return chinese() ? "原型预览" : "Prototype preview";
@@ -2586,6 +2637,7 @@ export function Chat(props: {
   const workspaceCloseLabel = () => {
     switch (visibleWorkspace()) {
       case "files": return chinese() ? "关闭会话文件" : "Close conversation files";
+      case "research": return chinese() ? "关闭研究" : "Close research";
       case "canvas": return chinese() ? "关闭画布库" : "Close Canvas library";
       case "browser": return chinese() ? "返回对话" : "Back to Chat";
       case "design": return chinese() ? "关闭预览" : "Close preview";
@@ -2799,7 +2851,7 @@ export function Chat(props: {
           </View>
         </If>
         <If when={!fullscreen()}>
-          <Scroll class={!wideComposer() && (plan() || directory.correction()) ? "max-h-16 shrink-0" : "shrink-0"} scrollbar>
+          <Scroll class={wideComposer() ? "shrink-0" : plan() || directory.correction() ? "max-h-16 shrink-0" : "max-h-48 shrink-0"} scrollbar>
             <View class="gap-2">
               <Questionnaire state={clarification} fontFactor={props.fontFactor} />
               <If when={visibleWorkspace() !== "approvals" && historyReady() && !waitingForAdmission() && sessionKey()}>
@@ -2885,9 +2937,9 @@ export function Chat(props: {
         </If>
         {/* Keep the composer mounted across card and compact layouts so focus and composition survive resizing. */}
         <View class={fullscreen() ? "hidden" : wideComposer()
-          ? `${panelCard()} gap-1.5 px-3 py-2` : enlargedCompact() ? "gap-1" : "flex-row items-end gap-2"}>
-          <If when={!wideComposer() && !enlargedCompact()}>{companion}</If>
-          <If when={!wideComposer() && !enlargedCompact()}>{attach}</If>
+          ? `${panelCard()} gap-1.5 px-3 py-2` : stackedComposer() ? "gap-1" : "flex-row items-end gap-2"}>
+          <If when={!wideComposer() && !stackedComposer()}>{companion}</If>
+          <If when={!wideComposer() && !stackedComposer()}>{attach}</If>
           <PanelInput
             ref={(node) => { composer = node; }}
             value={draft()}
@@ -2914,10 +2966,10 @@ export function Chat(props: {
             accessibilityLabel={chinese() ? "消息" : "Message"}
             autoFocus
             appearance={wideComposer() ? "plain" : undefined}
-            class={wideComposer() ? "min-h-9 px-1 py-1.5" : enlargedCompact() ? "min-h-10" : "flex-1"}
+            class={wideComposer() ? "min-h-9 px-1 py-1.5" : stackedComposer() ? "min-h-10" : "flex-1"}
           />
           <If when={wideComposer()} else={<View class="flex-row flex-wrap items-center gap-1">
-            <If when={enlargedCompact()}>{companion}{attach}</If>
+            <If when={stackedComposer()}>{companion}{attach}</If>
             {conversationActions()}
             {submitFollowUp()}
             {voice()}
@@ -2951,6 +3003,10 @@ export function Chat(props: {
           {(key) => <ConversationFiles sessionKey={key()} projectId={activeProjectId()} sdk={sdk} chinese={chinese}
             files={conversationFiles} pin={trayAvailable() ? (id) => pinFile(key(), id) : undefined} />}
         </Each>
+        <If when={visibleWorkspace() === "research" ? sessionKey() : null}>{(key) =>
+          <ResearchPane sdk={sdk} sessionKey={key()} chinese={chinese} run={researchRun}
+            selected={selectedResearch()} onSelect={selectedResearch.set} />
+        }</If>
         <If when={visibleWorkspace() === "tray"}>
           <WorkspaceTray sdk={sdk} chinese={chinese()} capacity={attachments.capacity}
             attachmentTarget={() => attachments.picking() ? null : String(conversationEpoch)}

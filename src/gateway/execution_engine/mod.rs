@@ -435,6 +435,51 @@ pub struct RunRequest {
 ///    the user changed *after* the crash to tame the run.
 pub const RESUME_TIER_CEILING_KEY: &str = "resume_tier_ceiling";
 
+// Tool dispatch can spawn tasks. Bridge that hop only for an active engine
+// invocation and require its full session key, including the current epoch.
+type BoundUserTurn = std::sync::Arc<crate::workflow::admission::UserTurn>;
+pub(crate) struct LiveUserTurn(String);
+
+impl LiveUserTurn {
+    fn bindings() -> crate::sync_primitives::MutexGuard<'static, HashMap<String, BoundUserTurn>> {
+        use crate::sync_primitives::Mutex;
+        static LIVE: std::sync::OnceLock<Mutex<HashMap<String, BoundUserTurn>>> =
+            std::sync::OnceLock::new();
+        LIVE.get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(in crate::gateway) fn bind(request: &RunRequest) -> Option<Self> {
+        let turn =
+            crate::gateway::handlers::agent::AcceptedMessage::capture(request).into_turn()?;
+        let mut live = Self::bindings();
+        let std::collections::hash_map::Entry::Vacant(slot) = live.entry(request.run_id.clone())
+        else {
+            return None;
+        };
+        slot.insert(turn);
+        Some(Self(request.run_id.clone()))
+    }
+
+    pub(in crate::gateway) fn grant(
+        request: &RunRequest,
+    ) -> Option<crate::tools::turn_context::UserGrant> {
+        let turn = Self::lookup(&request.run_id, &request.session_key)?;
+        Some(std::sync::Arc::downgrade(&turn))
+    }
+
+    pub(crate) fn lookup(run_id: &str, session: &SessionKey) -> Option<BoundUserTurn> {
+        let turn = Self::bindings().get(run_id)?.clone();
+        (turn.root() == session.to_key_string()).then_some(turn)
+    }
+}
+impl Drop for LiveUserTurn {
+    fn drop(&mut self) {
+        Self::bindings().remove(&self.0);
+    }
+}
+
 impl RunRequest {
     /// Revalidate queued user selections against the live mounted-route publication.
     pub(crate) fn run_model_directive(
