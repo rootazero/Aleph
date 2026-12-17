@@ -1510,6 +1510,7 @@ mod tests {
         use crate::sync_primitives::Arc;
         use crate::tools::result_store::PERSISTED_REF_PREFIX;
         let (_guard, base) = crate::utils::scratch::scratch_root();
+        std::fs::create_dir(&base).expect("create parent of cache and raw archive");
         let store = ToolResultStore::for_session(
             &Arc::new(ToolResultStore::with_dir_for_tests(
                 base.join("[cache (1)] backup"),
