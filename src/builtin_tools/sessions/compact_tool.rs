@@ -343,6 +343,14 @@ mod view_tool_contract {
             )
             .unwrap();
             assert!(offload.sections.unwrap() > 0);
+            events.push(SessionEvent::ToolCallRequested {
+                turn_id,
+                call_id: call_id.clone(),
+                name: "bash".into(),
+                input: json!({"word":word}),
+                identity: None,
+                at: 1,
+            });
             if call.starts_with("hidden") {
                 events.push(SessionEvent::ToolExecutionTracked {
                     key: ToolExecutionKey {
@@ -357,14 +365,6 @@ mod view_tool_contract {
                     at: 0,
                 });
             }
-            events.push(SessionEvent::ToolCallRequested {
-                turn_id,
-                call_id: call_id.clone(),
-                name: "bash".into(),
-                input: json!({"word":word}),
-                identity: None,
-                at: 1,
-            });
             events.push(SessionEvent::ToolResult {
                 turn_id,
                 call_id,
@@ -383,6 +383,13 @@ mod view_tool_contract {
                 turn_id,
                 call_id: call_id.into(),
             };
+            events.push(SessionEvent::tool_call_requested(
+                turn_id,
+                call_id.into(),
+                "bash".into(),
+                json!({"word":"hiddenword"}),
+                None,
+            ));
             events.push(SessionEvent::ToolExecutionTracked {
                 key,
                 parent: Some(ToolExecutionKey {
