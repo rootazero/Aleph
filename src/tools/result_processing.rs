@@ -34,7 +34,7 @@ struct ResultCapture {
     offloads: crate::sync_primitives::Arc<crate::sync_primitives::Mutex<Offloads>>,
     call_id: String,
     tool: String,
-    body: std::cell::RefCell<Option<Result<String, ToolSourceGap>>>,
+    body: std::cell::RefCell<Option<Result<CapturedBody, ToolSourceGap>>>,
 }
 
 tokio::task_local! {
@@ -70,22 +70,67 @@ struct Offloads {
 
 // A literal prefix (for example in file_read of Rust source) is not a
 // reference. Recognize only complete markers for this invocation's blobs.
+#[derive(Clone)]
+struct CapturedBody {
+    text: String,
+    markers: usize,
+}
+
+impl CapturedBody {
+    fn new(value: &serde_json::Value, call_id: &str, tool: &str) -> Self {
+        let text = crate::providers::message::value_as_model_text(value).into_owned();
+        let markers = if text.contains(crate::tools::result_store::PERSISTED_REF_PREFIX) {
+            count_call_markers(value, call_id, tool)
+        } else {
+            0
+        };
+        Self { text, markers }
+    }
+}
+
+// Inspect decoded leaves before serialization can join unrelated fields.
+fn count_call_markers(value: &serde_json::Value, call_id: &str, tool: &str) -> usize {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => text
+            .split(crate::tools::result_store::PERSISTED_REF_PREFIX)
+            .skip(1)
+            .filter(|part| is_call_marker(part, call_id, tool))
+            .count(),
+        Value::Array(items) => items
+            .iter()
+            .map(|v| count_call_markers(v, call_id, tool))
+            .sum(),
+        Value::Object(fields) => fields
+            .values()
+            .map(|v| count_call_markers(v, call_id, tool))
+            .sum(),
+        _ => 0,
+    }
+}
+
 fn is_call_marker(fragment: &str, call_id: &str, tool: &str) -> bool {
     use crate::tools::result_store::blob_file_name;
-    // Only continue past a directory component, never into another JSON field.
+    // A directory component can contain the closing delimiter.
+    if fragment
+        .split_once(")]")
+        .is_some_and(|(start, _)| !start.contains(['/', '\\']))
+    {
+        return false;
+    }
     let mut rest = fragment;
     while let Some((part, suffix)) = rest.split_once(")]") {
         if let Some((path, details)) = part.rsplit_once(" (") {
             if let Some((tokens, name)) = details.split_once(" tokens, ") {
-                return tokens.parse::<usize>().is_ok()
+                if tokens.parse::<usize>().is_ok()
                     && offload_step(tool, name).is_some()
                     && path
                         .rsplit_once(['/', '\\'])
-                        .is_some_and(|(_, file)| file == blob_file_name(call_id, name));
+                        .is_some_and(|(_, file)| file == blob_file_name(call_id, name))
+                {
+                    return true;
+                }
             }
-        }
-        if !suffix.starts_with(['/', '\\']) {
-            break;
         }
         rest = suffix;
     }
@@ -111,21 +156,13 @@ impl Offloads {
         self,
         store: &ToolResultStore,
         call_id: &str,
-        tool: &str,
-        body: &str,
+        body: &CapturedBody,
     ) -> std::io::Result<Vec<(String, String)>> {
-        use crate::tools::result_store::PERSISTED_REF_PREFIX;
         use std::io::ErrorKind::InvalidData;
-        // No path from tool output is ever opened. Require a one-to-one match
-        // with exact markers minted by this invocation, even in nested JSON.
-        let markers = body
-            .split(PERSISTED_REF_PREFIX)
-            .skip(1)
-            .filter(|fragment| is_call_marker(fragment, call_id, tool));
-        if self.incomplete || markers.count() != self.by_step.len() {
+        if self.incomplete || body.markers != self.by_step.len() {
             return Err(InvalidData.into());
         }
-        let mut remaining = body;
+        let mut remaining = body.text.as_str();
         self.by_step
             .into_values()
             .map(|witness| {
@@ -203,7 +240,7 @@ pub(crate) fn capture_scoped_source(call_id: &str, tool: &str, value: &serde_jso
         let mut body = frame.body.borrow_mut();
         *body = Some(
             if frame.call_id == call_id && frame.tool == tool && body.is_none() {
-                Ok(crate::providers::message::value_as_model_text(value).into_owned())
+                Ok(CapturedBody::new(value, call_id, tool))
             } else {
                 Err(ToolSourceGap::Unbound)
             },
@@ -257,16 +294,16 @@ pub(crate) async fn with_result_source(
             (_, Some(Err(gap))) => ToolResultSource::Gap(gap),
             (None, _) => ToolResultSource::Gap(ToolSourceGap::Unbound),
             (Some(store), body) => {
-                let body = body.and_then(Result::ok).unwrap_or_else(|| {
-                    crate::providers::message::value_as_model_text(&output.value).into_owned()
-                });
+                let body = body
+                    .and_then(Result::ok)
+                    .unwrap_or_else(|| CapturedBody::new(&output.value, call_id, tool));
                 let call_id = call_id.to_owned();
                 let tool = tool.to_owned();
                 match tokio::task::spawn_blocking(move || {
                     let offloads =
                         std::mem::take(&mut *offloads.lock().unwrap_or_else(|e| e.into_inner()));
-                    let linked = offloads.verified_bodies(&store, &call_id, &tool, &body)?;
-                    store.archive_result(&call_id, &tool, &body, &linked)
+                    let linked = offloads.verified_bodies(&store, &call_id, &body)?;
+                    store.archive_result(&call_id, &tool, &body.text, &linked)
                 })
                 .await
                 {
@@ -1445,10 +1482,21 @@ mod tests {
             "file_read"
         ));
         assert!(!is_call_marker(&fragment, "other", "file_read"));
-        for unrelated in [r#"malformed)]","other":"/tmp/"#, "malformed)] see /tmp/"] {
-            let forged = format!("{unrelated}{file} (42 tokens, file_read)]");
-            assert!(!is_call_marker(&forged, "call", "file_read"));
+        let prefix = crate::tools::result_store::PERSISTED_REF_PREFIX;
+        for unrelated in ["malformed)]", "malformed)]/x", "/tmp/malformed)]/x"] {
+            let value = serde_json::json!({
+                "literal": format!("{prefix}{unrelated}"),
+                "other": format!("/tmp/{file} (42 tokens, file_read)]")
+            });
+            assert_eq!(count_call_markers(&value, "call", "file_read"), 0);
         }
+        let nested = serde_json::json!({"steps": [format!("{prefix}/tmp/[cache (1)] backup/{file} (42 tokens, file_read)]")]});
+        assert_eq!(count_call_markers(&nested, "call", "file_read"), 1);
+        assert!(!is_call_marker(
+            &format!("malformed)] see /tmp/{file} (42 tokens, file_read)]"),
+            "call",
+            "file_read"
+        ));
         assert!(!is_call_marker(
             fragment.trim_end_matches(")]"),
             "call",
@@ -1462,7 +1510,9 @@ mod tests {
         use crate::tools::result_store::PERSISTED_REF_PREFIX;
         let (_guard, base) = crate::utils::scratch::scratch_root();
         let store = ToolResultStore::for_session(
-            &Arc::new(ToolResultStore::with_dir_for_tests(base)),
+            &Arc::new(ToolResultStore::with_dir_for_tests(
+                base.join("[cache (1)] backup"),
+            )),
             "session",
         );
         let code = format!(
@@ -1473,7 +1523,7 @@ mod tests {
         for tool in ["file_read", "web_fetch"] {
             let value = serde_json::json!({
                 "content": code,
-                "literal": format!("{PERSISTED_REF_PREFIX}malformed)]"),
+                "literal": format!("{PERSISTED_REF_PREFIX}malformed)]/x"),
                 "other": format!("/tmp/{} (42 tokens, {tool})]", crate::tools::result_store::blob_file_name("call", tool)),
                 "title": "示例"
             });
