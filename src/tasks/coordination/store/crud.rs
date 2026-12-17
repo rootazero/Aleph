@@ -934,7 +934,7 @@ fn list_tasks_in_window(
             let legacy = "NOT EXISTS (SELECT 1 FROM coord_run_steps s WHERE s.task_id=t.id)";
             match selection {
                 TaskSelection::Scheduler => {
-                    where_clauses.push(format!("(t.team_id IS NOT NULL OR {legacy})"))
+                    where_clauses.push(format!("(t.team_id IS NOT NULL OR {legacy} OR EXISTS (SELECT 1 FROM coord_run_steps s JOIN coord_runs r ON s.run_id=r.run_id WHERE s.task_id=t.id AND json_extract(r.spec, '$.snapshot.launch_version')=1 AND json_type(r.spec, '$.target.personal')='object'))"))
                 }
                 TaskSelection::Visible {
                     teams,

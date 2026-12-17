@@ -399,6 +399,17 @@ impl TaskScheduler {
                 }
             };
             if should_stop {
+                if let Some(token) = self
+                    .children
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .find(|child| child.attempt.as_ref().is_some_and(|(_, id)| id == &claim))
+                    .and_then(|child| child.personal.clone())
+                {
+                    token.cancel();
+                    continue;
+                }
                 match self
                     .context
                     .execution_adapter()

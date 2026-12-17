@@ -1,0 +1,545 @@
+//! Personal workflows use the same claims and settlement as team workflows.
+use super::{
+    run::{RunSpec, RunTarget},
+    scheduler::TaskScheduler,
+    ClaimedTask,
+};
+use crate::routing::session_key::SessionKey;
+use crate::{
+    error::{AlephError, Result},
+    scope::authority::{FireAuthority, FireSubject, Granted},
+    teams::dispatcher::{MemberRunOutcome, MemberRunStatus},
+};
+use serde_json::json;
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
+
+fn unavailable() -> AlephError {
+    AlephError::invalid_input("Personal workflow parent or authorization unavailable")
+}
+
+impl TaskScheduler {
+    pub(super) async fn personal_authority(&self, spec: &RunSpec) -> Result<Granted> {
+        let RunTarget::Personal { parent_agent } = &spec.target else {
+            return Err(unavailable());
+        };
+        let key = SessionKey::from_key_string(&spec.origin.session).ok_or_else(unavailable)?;
+        if key.agent_id() != parent_agent || key.to_key_string() != spec.origin.session {
+            return Err(unavailable());
+        }
+        let row = self
+            .context
+            .session_store()
+            .get_metadata(&key)
+            .await
+            .map_err(|_| unavailable())?
+            .ok_or_else(unavailable)?;
+        let access = &spec.snapshot["access"];
+        let directory = row.identity_meta.as_ref().map(|meta| {
+            super::launch::digest(json!([
+                meta.custom.get(crate::projects::DIRECTORY_KEY),
+                meta.custom.get("project_root")
+            ]))
+        });
+        if access["directory"] != json!(directory)
+            || access["scope"] != json!(row.scope_id)
+            || access["owner"] != json!(row.owner_user_id)
+            || !crate::gateway::visibility::session_visible_to(&row, &spec.origin.user)
+        {
+            return Err(unavailable());
+        }
+        let subject = FireSubject {
+            owner: row.owner_user_id.as_deref(),
+            scope: row.scope_id.as_deref(),
+            author: Some(&spec.origin.user),
+            carried_role: access["role"].as_str(),
+        };
+        let mut grant = match crate::scope::authority::resolve(&subject) {
+            FireAuthority::Granted(g) if access["legacy"] == false && g.role_ceiling.is_none() => g,
+            FireAuthority::Legacy if access["legacy"] == true => Granted::legacy(&subject),
+            _ => return Err(unavailable()),
+        };
+        if grant.scope.is_none() && spec.origin.project.is_none() {
+            grant.scope = Some(crate::scope::ScopeAttribution::personal(&spec.origin.user));
+        }
+        Ok(grant)
+    }
+
+    async fn launch_personal(
+        &self,
+        claim: &ClaimedTask,
+        spec: &RunSpec,
+        dispatch_id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let key = SessionKey::from_key_string(&spec.origin.session).ok_or_else(unavailable)?;
+        let agent = self
+            .context
+            .agent_registry()
+            .get(key.agent_id())
+            .await
+            .ok_or_else(unavailable)?;
+        let grant = self.personal_authority(spec).await?;
+        let mut policy = std::collections::HashMap::new();
+        let access = &spec.snapshot["access"];
+        for (key, name) in [
+            ("role", "caller_role"),
+            (
+                "permissions",
+                crate::gateway::execution_engine::CHANNEL_TOOL_PERMISSIONS_KEY,
+            ),
+        ] {
+            if let Some(value) = access[key].as_str() {
+                policy.insert(name.to_string(), value.to_string());
+            }
+        }
+        grant.stamp(&mut policy);
+        let ws = &spec.snapshot["workspace"];
+        for (name, key) in [
+            ("directory", crate::projects::DIRECTORY_KEY),
+            (
+                "allowed_tools",
+                crate::gateway::execution_engine::slash_skill_scope::SLASH_SKILL_ALLOWED_TOOLS_KEY,
+            ),
+        ] {
+            if let Some(value) = ws[name].as_str() {
+                policy.insert(key.to_owned(), value.to_owned());
+            }
+        }
+        crate::gateway::execution_engine::TaskMode {
+            declared: super::task_execution_mode(&claim.metadata)?,
+            inherited: None,
+        }
+        .stamp(&mut policy);
+        let workspace = if let Some(path) = ws["path"].as_str() {
+            let evidence =
+                serde_json::from_value(ws["evidence"].clone()).map_err(|_| unavailable())?;
+            Some(crate::sandbox::context::ExecWorkspace::restore_directory(
+                path.into(),
+                Some(&evidence),
+            ))
+        } else {
+            None
+        };
+        let step = claim.metadata[crate::workflow::WORKFLOW_STEP_KEY]
+            .as_str()
+            .ok_or_else(unavailable)?;
+        let pin = &spec.snapshot["roles"][step];
+        let mut input = json!({
+            "agent_type":pin["id"], "task":claim.description, "context":"isolated",
+            "timeout_secs":super::timeout::effective_timeout_secs(&claim.metadata,self.config.task_timeout_secs)
+        });
+        if let Some(model) = claim.metadata[crate::workflow::WORKFLOW_MODEL_KEY].as_str() {
+            input["model"] = json!(model);
+        }
+        let mut request = crate::gateway::execution_engine::continuation_request(
+            &key,
+            claim.description.clone(),
+            policy,
+            workspace,
+            None,
+        );
+        request
+            .metadata
+            .insert("workflow_role_pin".into(), pin.to_string());
+        if cancel.is_cancelled()
+            || !self
+                .coord_store
+                .get_task(&claim.id)
+                .await?
+                .is_some_and(|t| {
+                    t.claim_id.as_ref() == Some(claim.claim_id())
+                        && t.status == super::CoordTaskStatus::InProgress
+                })
+        {
+            return Err(unavailable());
+        }
+        self.context
+            .execution_adapter()
+            .launch_loop_batch_item(request, agent, dispatch_id, input, cancel.clone())
+            .await
+            .map_err(|e| AlephError::other(e.to_string()))
+    }
+
+    pub(super) async fn execute_personal(
+        &self,
+        claim: &ClaimedTask,
+        spec: &RunSpec,
+        timeout: u64,
+        cancel: &CancellationToken,
+    ) -> MemberRunOutcome {
+        use crate::agents::background_tracker::{CompletedOutcome, WaitOutcome};
+        let id = claim.claim_id().as_str();
+        let scope = Some(spec.origin.session.as_str());
+        let tracker = self.context.subagents().tracker();
+        let fail = |status, reason: String| MemberRunOutcome {
+            status,
+            reply: None,
+            error: Some(reason),
+        };
+        if let Err(error) = self.launch_personal(claim, spec, id, cancel).await {
+            return fail(
+                if cancel.is_cancelled() {
+                    MemberRunStatus::Cancelled
+                } else {
+                    MemberRunStatus::Failed
+                },
+                error.to_string(),
+            );
+        }
+        let wait = tracker.wait(id, scope, Duration::from_secs(timeout));
+        let result = tokio::select! {
+            result=wait=>result,
+            _=cancel.cancelled()=>{tracker.cancel_in_scope(id,scope);tracker.wait(id,scope,Duration::from_secs(30)).await}
+        };
+        if cancel.is_cancelled() {
+            return fail(MemberRunStatus::Cancelled, "Workflow cancelled".into());
+        }
+        if matches!(result, WaitOutcome::TimedOut { .. }) {
+            cancel.cancel();
+            tracker.cancel_in_scope(id, scope);
+            return fail(MemberRunStatus::Timeout, "Workflow step timed out".into());
+        }
+        let terminal = tracker
+            .store()
+            .lookup(id, scope)
+            .map(|run| crate::agents::background_persistence::settled_label(&run.record));
+        match (
+            terminal,
+            tracker.result_snapshot(id, scope).map(|r| r.outcome),
+        ) {
+            (Some("completed"), Some(CompletedOutcome::Ok { final_text, .. })) => {
+                MemberRunOutcome {
+                    status: MemberRunStatus::Completed,
+                    reply: Some(final_text),
+                    error: None,
+                }
+            }
+            (Some("cancelled"), _) => fail(MemberRunStatus::Cancelled, "Child cancelled".into()),
+            (Some("timed_out"), _) => fail(MemberRunStatus::Timeout, "Child timed out".into()),
+            (_, Some(CompletedOutcome::Err(error))) => fail(MemberRunStatus::Failed, error),
+            _ => fail(MemberRunStatus::Failed, "Unconfirmed child outcome".into()),
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        agents::{background_tracker::BackgroundAgentTracker, subagent_tool::SubagentTool},
+        gateway::{
+            agent_instance::{AgentInstance, AgentInstanceConfig},
+            context::GatewayContext,
+            execution_engine::{ExecutionError, RunRequest},
+            session_store::sqlite_backend::{SqliteSessionStore, SqliteSessionStoreConfig},
+            ExecutionAdapter,
+        },
+        providers::{
+            adapter::{ProviderResponse, RequestPayload},
+            AiProvider,
+        },
+        session::{
+            events::SessionEvent,
+            in_process::InProcessActorSessionService,
+            store::{migrate_add_session_events, SqliteEventStore},
+            SessionService,
+        },
+        tasks::coordination::{
+            launch::parse_run_command, store::SqliteCoordTaskStore, CoordTaskStatus, CoordTaskStore,
+        },
+        workflow::{
+            launch::{tests::parent, LaunchDecision, LaunchService, PARENT},
+            WorkflowDef, WorkflowManifest,
+        },
+    };
+    use rusqlite::Connection;
+    use std::{
+        future::Future,
+        pin::Pin,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        },
+    };
+    use tokio::sync::{Barrier, Semaphore};
+    struct Model {
+        entered: Barrier,
+        release: Semaphore,
+        active: AtomicUsize,
+    }
+    impl AiProvider for Model {
+        fn process<'a>(
+            &'a self,
+            _: RequestPayload<'a>,
+        ) -> Pin<Box<dyn Future<Output = Result<ProviderResponse>> + Send + 'a>> {
+            Box::pin(async move {
+                self.active.fetch_add(1, Ordering::SeqCst);
+                self.entered.wait().await;
+                self.release.acquire().await.unwrap().forget();
+                self.active.fetch_sub(1, Ordering::SeqCst);
+                Ok(ProviderResponse::text_only("child summary".into()))
+            })
+        }
+        fn name(&self) -> &str {
+            "local"
+        }
+        fn color(&self) -> &str {
+            "blue"
+        }
+    }
+    struct Local(SubagentTool);
+    #[async_trait::async_trait]
+    impl ExecutionAdapter for Local {
+        async fn execute(
+            &self,
+            _: RunRequest,
+            _: Arc<AgentInstance>,
+            _: Arc<dyn crate::gateway::event_emitter::EventEmitter + Send + Sync>,
+        ) -> std::result::Result<(), ExecutionError> {
+            panic!("unexpected team dispatch")
+        }
+        async fn cancel(&self, _: &str) -> std::result::Result<(), ExecutionError> {
+            panic!("unexpected team cancel")
+        }
+        async fn get_status(&self, _: &str) -> Option<crate::gateway::execution_engine::RunStatus> {
+            None
+        }
+        async fn active_run_count(&self) -> usize {
+            0
+        }
+        async fn launch_loop_batch_item(
+            &self,
+            request: RunRequest,
+            _: Arc<AgentInstance>,
+            id: &str,
+            input: serde_json::Value,
+            cancel: CancellationToken,
+        ) -> std::result::Result<(), ExecutionError> {
+            assert!(matches!(
+                request.workspace_override,
+                Some(crate::sandbox::context::ExecWorkspace::UnverifiedDirectory(
+                    _
+                ))
+            ));
+            let pin = serde_json::from_str(&request.metadata["workflow_role_pin"]).unwrap();
+            self.0
+                .launch_local_test_child(id, &input, &pin, &cancel)
+                .await
+                .map_err(|e| ExecutionError::Failed(e.to_string()))
+        }
+    }
+    #[tokio::test]
+    async fn personal_diamond_uses_real_children() {
+        tokio::time::timeout(Duration::from_secs(20), run_diamond())
+            .await
+            .expect("personal workflow did not settle");
+    }
+    async fn run_diamond() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let db = Arc::new(SqliteCoordTaskStore::new(
+            Connection::open_in_memory().unwrap(),
+        ));
+        db.migrate().await.unwrap();
+        let sessions = Arc::new(
+            SqliteSessionStore::new(SqliteSessionStoreConfig {
+                db_path: dir.join("sessions.db"),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let agents = Arc::new(crate::gateway::AgentRegistry::new());
+        let text = "/workflow run report";
+        let (turn, mut origin) = parent(text, true);
+        let key = turn.session_key.clone();
+        sessions.get_or_create(&key).await.unwrap();
+        origin.sessions = Some(sessions.clone());
+        crate::workflow::launch::tests::read_only_workspace(&mut origin, dir);
+        let conn = Connection::open_in_memory().unwrap();
+        migrate_add_session_events(&conn).unwrap();
+        let history = Arc::new(InProcessActorSessionService::new(Arc::new(
+            SqliteEventStore::new(conn),
+        )));
+        let capability = Arc::new(crate::gateway::subagents::SubagentsCapability::default());
+        let tracker: &Arc<BackgroundAgentTracker> = capability.tracker();
+        tracker.store().enable_for_test(dir.join("children"));
+        let model = Arc::new(Model {
+            entered: Barrier::new(4),
+            release: Semaphore::new(0),
+            active: AtomicUsize::new(0),
+        });
+        let tool = SubagentTool::new(
+            model.clone(),
+            crate::harness::chain_context::ChainContext::new(),
+            Arc::new(crate::agents::AgentRegistry::with_builtins()),
+            tracker.clone(),
+            history.clone(),
+            Arc::new(crate::agents::subagent_spawner::tests::AlwaysOkTools),
+        )
+        .with_parent_session_id(key.to_key_string())
+        .with_parent_agent_id("main");
+        let context = GatewayContext::new(
+            sessions.clone(),
+            agents.clone(),
+            Arc::new(Local(tool)),
+            Arc::new(crate::gateway::inter_agent_policy::AgentToAgentPolicy::permissive()),
+        )
+        .with_subagents(capability.clone());
+        let scheduler = Arc::new(TaskScheduler::new(
+            db.clone(),
+            None,
+            None,
+            None,
+            context,
+            Arc::new(crate::projects::ProjectStore::new(
+                Connection::open_in_memory().unwrap(),
+            )),
+            Default::default(),
+            Default::default(),
+        ));
+        let def: WorkflowDef =
+            serde_json::from_value(json!({"name":"report","binding":"roles","steps":[
+                {"id":"a","agent":"coder","prompt":"first"},
+                {"id":"b","agent":"coder","prompt":"second"},
+                {"id":"c","agent":"coder","prompt":"third"},
+                {"id":"all","agent":"","prompt":"","kind":"collect","collect_from":["a","b","c"]}
+            ]}))
+            .unwrap();
+        let manifest = WorkflowManifest::from_def(&def);
+        let service = LaunchService::new(db.as_ref(), None, &manifest, &def).unregistered();
+        let command = parse_run_command(text).unwrap().unwrap();
+        let result = crate::tools::turn_context::TURN_CONTEXT
+            .scope(turn, PARENT.scope(Some(origin), service.launch(command)))
+            .await
+            .unwrap();
+        let LaunchDecision::Started(receipt) = result else {
+            panic!("expected immediate launch")
+        };
+        assert_eq!(receipt.task_ids.len(), 4);
+        let spec = db.task_run(&receipt.task_ids[0]).await.unwrap().unwrap();
+        scheduler.personal_authority(&spec).await.unwrap();
+        use crate::tools::AlephTool;
+        let tool = crate::builtin_tools::workflow_tool::WorkflowTool::new(db.clone(), None);
+        let control = |action: &str| {
+            serde_json::from_value(json!({"action":action,"name":"report","run_id":receipt.run_id}))
+                .unwrap()
+        };
+        for (actor, action, allowed) in [
+            (&*spec.origin.user, "status", true),
+            ("different-user", "cancel", false),
+        ] {
+            let (turn, _) = parent(text, true);
+            let result = crate::scope::with_scope(
+                Some(crate::scope::ScopeAttribution::personal(actor)),
+                crate::tools::turn_context::TURN_CONTEXT.scope(turn, tool.call(control(action))),
+            )
+            .await;
+            assert_eq!(result.is_ok(), allowed, "{action}: {:?}", result.err());
+        }
+        let mut stale = spec.clone();
+        stale.origin.session = SessionKey::main("missing").to_key_string();
+        assert!(scheduler.personal_authority(&stale).await.is_err());
+        assert!(db
+            .load_workflow_settlement_run(&receipt.run_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .tasks
+            .iter()
+            .all(|task| task.team_id.is_none()));
+        agents
+            .register(
+                AgentInstance::new(
+                    AgentInstanceConfig {
+                        agent_id: "main".into(),
+                        workspace: dir.join("workspace"),
+                        agent_dir: dir.join("main"),
+                        ..Default::default()
+                    },
+                    sessions,
+                )
+                .unwrap(),
+            )
+            .await;
+        scheduler.dispatch_once().await;
+        if tokio::time::timeout(Duration::from_secs(5), model.entered.wait())
+            .await
+            .is_err()
+        {
+            let rows = db
+                .load_workflow_settlement_run(&receipt.run_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .tasks;
+            panic!(
+                "children did not enter: {:?}",
+                rows.iter()
+                    .map(|t| (&t.status, &t.result))
+                    .collect::<Vec<_>>()
+            );
+        }
+        let active = model.active.load(Ordering::SeqCst);
+        let new_teams = usize::from(scheduler.team_store.is_some());
+        let permanent_members = agents.list().await.len() - 1;
+        assert_eq!((active, new_teams, permanent_members), (3, 0, 0));
+        let collect = &receipt.task_ids[3];
+        model.release.add_permits(2);
+        loop {
+            let tasks = db
+                .load_workflow_settlement_run(&receipt.run_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .tasks;
+            if tasks
+                .iter()
+                .filter(|t| t.status == CoordTaskStatus::Completed)
+                .count()
+                == 2
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        scheduler.dispatch_once().await;
+        assert_eq!(
+            db.get_task(collect).await.unwrap().unwrap().status,
+            CoordTaskStatus::Blocked
+        );
+        model.release.add_permits(1);
+        loop {
+            scheduler.dispatch_once().await;
+            let row = db.get_task(collect).await.unwrap().unwrap();
+            if row.status.is_terminal() {
+                assert_eq!(row.status, CoordTaskStatus::Completed, "{:?}", row.result);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let events = history.get_events(&key, None, None).await.unwrap();
+        let mut children = std::collections::HashSet::new();
+        let mut returned = 0;
+        for row in events {
+            match row.event {
+                SessionEvent::SubagentSpawned { child_id, .. } => {
+                    assert!(children.insert(child_id));
+                }
+                SessionEvent::SubagentReturned { summary, .. } => {
+                    assert_eq!(summary, "child summary");
+                    returned += 1;
+                }
+                _ => panic!("unexpected parent transcript"),
+            }
+        }
+        assert_eq!((children.len(), returned), (3, 3));
+        for child in children {
+            assert_ne!(child, key);
+            assert!(!history
+                .get_events(&child, None, None)
+                .await
+                .unwrap()
+                .is_empty());
+        }
+    }
+}

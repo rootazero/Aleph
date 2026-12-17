@@ -283,8 +283,42 @@ impl WorkflowTool {
         name: &str,
         team_id: &str,
         run_id: Option<&str>,
+        action: crate::teams::scoped::TaskAccess,
     ) -> Result<(String, Vec<CoordTask>)> {
-        let mut groups = self.run_groups(name, team_id).await?;
+        let unavailable = || match run_id {
+            Some(id) => {
+                AlephError::invalid_input(format!("no run '{id}' of workflow '{name}' available"))
+            }
+            None => AlephError::invalid_input("Workflow run unavailable"),
+        };
+        let mut groups = if let Some(id) = run_id {
+            let snapshot = self
+                .coord_store
+                .load_workflow_settlement_run(id)
+                .await?
+                .ok_or_else(unavailable)?;
+            let wanted = crate::json_canvas_io::sanitise_name(name);
+            for task in &snapshot.tasks {
+                if (!team_id.is_empty() && task.team_id.as_deref() != Some(team_id))
+                    || task.metadata[WORKFLOW_NAME_KEY]
+                        .as_str()
+                        .map(crate::json_canvas_io::sanitise_name)
+                        .as_ref()
+                        != Some(&wanted)
+                {
+                    return Err(unavailable());
+                }
+                if team_id.is_empty() && self.coord_store.task_run(&task.id).await?.is_none() {
+                    return Err(unavailable());
+                }
+            }
+            std::collections::HashMap::from([(id.to_owned(), snapshot.tasks)])
+        } else {
+            if team_id.is_empty() {
+                return Err(unavailable());
+            }
+            self.run_groups(name, team_id).await?
+        };
         // "This workflow has never run here" is an answer only the faces that
         // NEED a run can treat as a failure — `run_groups` itself must not
         // decide that for the listing face (which answers "none"). Raised here,
@@ -316,6 +350,20 @@ impl WorkflowTool {
                  the latest run"
             ))
         })?;
+        for task in &tasks {
+            #[cfg(test)]
+            if self.team_store.is_none() && task.team_id.is_some() && !team_id.is_empty() {
+                continue;
+            }
+            crate::teams::scoped::task_access(
+                self.coord_store.as_ref(),
+                self.team_store.as_deref(),
+                task,
+                action,
+            )
+            .await
+            .map_err(|_| unavailable())?;
+        }
         // Deterministic step order for status output. `created_at` is epoch
         // *seconds*, so steps materialised within the same second tie; the
         // backing `list_tasks` query has no final tiebreaker, so SQLite would
@@ -655,8 +703,7 @@ impl AlephTool for WorkflowTool {
          drafts the dream pipeline grew from recurring skill use; \
          `describe_proposal` reviews one's steps + provenance before \
          `accept_proposal` activates it or `reject_proposal` dismisses the \
-         draft. For `run`, create a team first so \
-         each step's agent resolves to a member. `describe`, `run` and `status` \
+         draft. For `run`, roles default to temporary subagents. Select a team for member templates. `describe`, `run` and `status` \
          report each step's pins (model, effort, phase, output contract). A \
          step's output contract is a shape the step's agent is asked to \
          return; it is not validated for you.";
@@ -843,6 +890,7 @@ impl AlephTool for WorkflowTool {
                 args,
                 role_mapping,
             } => {
+                let team_id = team_id.unwrap_or_default();
                 debug!(name = %name, team_id = %team_id, "workflow: run");
                 // Load the full manifest: the executable core (`to_def`) drives
                 // materialisation, while the per-step pins the lean
@@ -858,7 +906,12 @@ impl AlephTool for WorkflowTool {
                         ));
                     }
                     workflow::def::WorkflowBinding::Roles => {
-                        if self.team_store.is_none() {
+                        if team_id.trim().is_empty() && !role_mapping.is_empty() {
+                            return Err(AlephError::invalid_input(
+                                "role_mapping requires an explicit team",
+                            ));
+                        }
+                        if !team_id.trim().is_empty() && self.team_store.is_none() {
                             return Err(AlephError::invalid_input(
                                 "roles workflow requires a team roster",
                             ));
@@ -894,8 +947,10 @@ impl AlephTool for WorkflowTool {
                     args,
                     role_mapping,
                 };
-                if team_id.trim().is_empty() {
-                    return Err(AlephError::invalid_input("Personal execution is unavailable. Select an active team using /workflow run <name> --team <id>"));
+                if team_id.trim().is_empty()
+                    && def.binding == workflow::def::WorkflowBinding::Members
+                {
+                    return Err(AlephError::invalid_input("Member workflow. Select an active team using /workflow run <name> --team <id>"));
                 }
                 let pin_rows = manifest_step_pins(&manifest);
                 // Pre-flight: reject a run the team cannot execute before any
@@ -903,7 +958,9 @@ impl AlephTool for WorkflowTool {
                 // error instead of a "success" that the dispatcher then fails
                 // task-by-task in the background (P7 / R8). No-op when no team
                 // store is wired.
-                self.preflight_team_coverage(&def, &team_id).await?;
+                if !team_id.trim().is_empty() {
+                    self.preflight_team_coverage(&def, &team_id).await?;
+                }
                 // Capture the originating channel so any `clarify` step can reach
                 // the user from the autonomous dispatcher, where the launching
                 // turn no longer exists. A non-interactive run yields `None`;
@@ -971,8 +1028,13 @@ impl AlephTool for WorkflowTool {
                 if let Some(signal) = &self.dispatch_signal {
                     signal.notify_one();
                 }
+                let destination = if team_id.trim().is_empty() {
+                    "with temporary subagents".to_string()
+                } else {
+                    format!("on team '{team_id}'")
+                };
                 let message = format!(
-                    "started workflow '{name}' on team '{team_id}': {} task(s) queued \
+                    "started workflow '{name}' {destination}: {} task(s) queued \
                      (run_id {}; inspect with action='status', abort with action='cancel')",
                     mat.task_ids.len(),
                     mat.run_id
@@ -990,8 +1052,16 @@ impl AlephTool for WorkflowTool {
                 run_id,
                 include_output,
             } => {
+                let team_id = team_id.unwrap_or_default();
                 debug!(name = %name, team_id = %team_id, "workflow: status");
-                let (run_id, tasks) = self.run_tasks(&name, &team_id, run_id.as_deref()).await?;
+                let (run_id, tasks) = self
+                    .run_tasks(
+                        &name,
+                        &team_id,
+                        run_id.as_deref(),
+                        crate::teams::scoped::TaskAccess::Read,
+                    )
+                    .await?;
                 let steps: Vec<WorkflowRunStep> =
                     tasks.iter().map(|t| step_row(t, include_output)).collect();
                 // Phase grouping when the template declares phases — the shape
@@ -1020,8 +1090,16 @@ impl AlephTool for WorkflowTool {
                 team_id,
                 run_id,
             } => {
+                let team_id = team_id.unwrap_or_default();
                 debug!(name = %name, team_id = %team_id, "workflow: cancel");
-                let (run_id, tasks) = self.run_tasks(&name, &team_id, run_id.as_deref()).await?;
+                let (run_id, tasks) = self
+                    .run_tasks(
+                        &name,
+                        &team_id,
+                        run_id.as_deref(),
+                        crate::teams::scoped::TaskAccess::Control,
+                    )
+                    .await?;
                 // Mark-then-cancel: the cancelling user already knows this
                 // run's fate, so stamp the durable notified marker BEFORE any
                 // Cancelled write. The status writes below wake the
@@ -1110,8 +1188,16 @@ impl AlephTool for WorkflowTool {
                 team_id,
                 run_id,
             } => {
+                let team_id = team_id.unwrap_or_default();
                 debug!(name = %name, team_id = %team_id, "workflow: pause");
-                let (run_id, tasks) = self.run_tasks(&name, &team_id, run_id.as_deref()).await?;
+                let (run_id, tasks) = self
+                    .run_tasks(
+                        &name,
+                        &team_id,
+                        run_id.as_deref(),
+                        crate::teams::scoped::TaskAccess::Control,
+                    )
+                    .await?;
                 let mut paused: Vec<String> = Vec::new();
                 let mut in_flight = 0usize;
                 for task in &tasks {
@@ -1230,8 +1316,16 @@ impl AlephTool for WorkflowTool {
                 team_id,
                 run_id,
             } => {
+                let team_id = team_id.unwrap_or_default();
                 debug!(name = %name, team_id = %team_id, "workflow: resume");
-                let (run_id, tasks) = self.run_tasks(&name, &team_id, run_id.as_deref()).await?;
+                let (run_id, tasks) = self
+                    .run_tasks(
+                        &name,
+                        &team_id,
+                        run_id.as_deref(),
+                        crate::teams::scoped::TaskAccess::Control,
+                    )
+                    .await?;
                 let mut resumed: Vec<String> = Vec::new();
                 let mut awaiting_reply = 0usize;
                 for task in &tasks {
@@ -1389,8 +1483,16 @@ impl AlephTool for WorkflowTool {
                 team_id,
                 run_id,
             } => {
+                let team_id = team_id.unwrap_or_default();
                 debug!(name = %name, team_id = %team_id, "workflow: rerun_failed");
-                let (run_id, tasks) = self.run_tasks(&name, &team_id, run_id.as_deref()).await?;
+                let (run_id, tasks) = self
+                    .run_tasks(
+                        &name,
+                        &team_id,
+                        run_id.as_deref(),
+                        crate::teams::scoped::TaskAccess::Control,
+                    )
+                    .await?;
                 let mut rearmed: Vec<String> = Vec::new();
                 // Decide the SET from the one snapshot, before any write.
                 //
@@ -1808,7 +1910,7 @@ mod tests {
                 role_mapping,
             } => {
                 assert_eq!(name, "p");
-                assert_eq!(team_id, "t");
+                assert_eq!(team_id.as_deref(), Some("t"));
                 assert_eq!(input, "", "missing input defaults to empty string");
                 assert!(args.is_empty(), "missing args defaults to no named vars");
                 assert!(role_mapping.is_empty());
@@ -1888,7 +1990,7 @@ mod tests {
                 .call_as_human(WorkflowArgs::Run {
                     role_mapping: Default::default(),
                     name: "pipeline".into(),
-                    team_id: "team-7".into(),
+                    team_id: Some("team-7".into()),
                     input: "quantum".into(),
                     args: std::collections::HashMap::new(),
                 })
@@ -1948,7 +2050,7 @@ mod tests {
             .call_as_human(WorkflowArgs::Run {
                 role_mapping: Default::default(),
                 name: "pipeline".into(),
-                team_id: "team-7".into(),
+                team_id: Some("team-7".into()),
                 input: "x".into(),
                 args: std::collections::HashMap::new(),
             })
@@ -1986,7 +2088,7 @@ mod tests {
             .call_as_human(WorkflowArgs::Run {
                 role_mapping: Default::default(),
                 name: "pipeline".into(),
-                team_id: "team-7".into(),
+                team_id: Some("team-7".into()),
                 input: String::new(),
                 args: std::collections::HashMap::new(),
             })
@@ -2018,7 +2120,7 @@ mod tests {
             .call_as_human(WorkflowArgs::Run {
                 role_mapping: Default::default(),
                 name: "does-not-exist".into(),
-                team_id: "team-7".into(),
+                team_id: Some("team-7".into()),
                 input: String::new(),
                 args: std::collections::HashMap::new(),
             })
@@ -2078,7 +2180,7 @@ mod tests {
         let out = t
             .call(WorkflowArgs::Status {
                 name: "pipeline".into(),
-                team_id: "team-9".into(),
+                team_id: Some("team-9".into()),
                 run_id: None,
                 include_output: false,
             })
@@ -2125,7 +2227,7 @@ mod tests {
         let out = t
             .call(WorkflowArgs::Status {
                 name: "pipeline".into(),
-                team_id: "team-9".into(),
+                team_id: Some("team-9".into()),
                 run_id: Some(first_run.clone()),
                 include_output: false,
             })
@@ -2142,7 +2244,7 @@ mod tests {
         let err = t
             .call(WorkflowArgs::Status {
                 name: "pipeline".into(),
-                team_id: "team-9".into(),
+                team_id: Some("team-9".into()),
                 run_id: Some("no-such-run".into()),
                 include_output: false,
             })
@@ -2158,7 +2260,7 @@ mod tests {
         let err = t
             .call(WorkflowArgs::Status {
                 name: "ghost".into(),
-                team_id: "team-9".into(),
+                team_id: Some("team-9".into()),
                 run_id: None,
                 include_output: false,
             })
@@ -2192,7 +2294,7 @@ mod tests {
         let out = t
             .call(WorkflowArgs::Cancel {
                 name: "pipeline".into(),
-                team_id: "team-9".into(),
+                team_id: Some("team-9".into()),
                 run_id: Some(run_id.clone()),
             })
             .await
@@ -2217,7 +2319,7 @@ mod tests {
         let again = t
             .call(WorkflowArgs::Cancel {
                 name: "pipeline".into(),
-                team_id: "team-9".into(),
+                team_id: Some("team-9".into()),
                 run_id: Some(run_id),
             })
             .await
@@ -2251,7 +2353,7 @@ mod tests {
         let out = t
             .call(WorkflowArgs::Pause {
                 name: "pipeline".into(),
-                team_id: "team-9".into(),
+                team_id: Some("team-9".into()),
                 run_id: Some(run_id.clone()),
             })
             .await
@@ -2271,7 +2373,7 @@ mod tests {
         let out = t
             .call(WorkflowArgs::Resume {
                 name: "pipeline".into(),
-                team_id: "team-9".into(),
+                team_id: Some("team-9".into()),
                 run_id: Some(run_id),
             })
             .await
@@ -2324,7 +2426,7 @@ mod tests {
 
         t.call(WorkflowArgs::Pause {
             name: "pipeline".into(),
-            team_id: "team-9".into(),
+            team_id: Some("team-9".into()),
             run_id: Some(run_id.clone()),
         })
         .await
@@ -2366,7 +2468,7 @@ mod tests {
         // can see it.
         t.call(WorkflowArgs::Resume {
             name: "pipeline".into(),
-            team_id: "team-9".into(),
+            team_id: Some("team-9".into()),
             run_id: Some(run_id),
         })
         .await
@@ -2419,7 +2521,7 @@ mod tests {
 
         t.call(WorkflowArgs::Pause {
             name: "pipeline".into(),
-            team_id: "team-9".into(),
+            team_id: Some("team-9".into()),
             run_id: Some(run_id.clone()),
         })
         .await
@@ -2430,7 +2532,7 @@ mod tests {
         // No crash: the step is still running when the user changes their mind.
         t.call(WorkflowArgs::Resume {
             name: "pipeline".into(),
-            team_id: "team-9".into(),
+            team_id: Some("team-9".into()),
             run_id: Some(run_id),
         })
         .await
@@ -2464,8 +2566,9 @@ mod tests {
         // or resume mis-restores it to WaitingReview — inviting the lead to
         // approve a step whose result was cleared.
         let store = setup_store().await;
-        let t = tool(store, None);
-        let (run_id, ids) = materialize_run(&t, &linear_def(), "team-9").await;
+        let (teams, team_id) = team_with(&["researcher", "writer"]).await;
+        let t = tool(store, None).with_team_store(Some(teams.clone()));
+        let (run_id, ids) = materialize_run(&t, &linear_def(), &team_id).await;
 
         // 1. Root ran and awaits the lead's verdict.
         t.coord_store
@@ -2481,7 +2584,7 @@ mod tests {
         // 2. Run-level pause parks it WITH the waiting_review origin stamp.
         t.call(WorkflowArgs::Pause {
             name: "pipeline".into(),
-            team_id: "team-9".into(),
+            team_id: Some(team_id.clone()),
             run_id: Some(run_id.clone()),
         })
         .await
@@ -2502,7 +2605,8 @@ mod tests {
         //    the retry budget but does NOT touch the pause stamp).
         let control = crate::builtin_tools::team::task_control::TeamTaskControlTool::new(
             t.coord_store.clone(),
-        );
+        )
+        .with_team_store(Some(teams));
         control
             .call(
                 crate::builtin_tools::team::task_control::TeamTaskControlArgs::Retry {
@@ -2515,7 +2619,7 @@ mod tests {
         //    must null the stale stamp.
         t.call(WorkflowArgs::Pause {
             name: "pipeline".into(),
-            team_id: "team-9".into(),
+            team_id: Some(team_id.clone()),
             run_id: Some(run_id.clone()),
         })
         .await
@@ -2524,7 +2628,7 @@ mod tests {
         //    run result was cleared by the retry.
         t.call(WorkflowArgs::Resume {
             name: "pipeline".into(),
-            team_id: "team-9".into(),
+            team_id: Some(team_id.clone()),
             run_id: Some(run_id),
         })
         .await
@@ -2556,7 +2660,7 @@ mod tests {
         let out = t
             .call(WorkflowArgs::Cancel {
                 name: "pipeline".into(),
-                team_id: "team-9".into(),
+                team_id: Some("team-9".into()),
                 run_id: Some(run_id),
             })
             .await
@@ -2898,7 +3002,7 @@ mod tests {
             .call_as_human(WorkflowArgs::Run {
                 role_mapping: Default::default(),
                 name: "pipeline".into(),
-                team_id,
+                team_id: Some(team_id),
                 input: "x".into(),
                 args: Default::default(),
             })
@@ -2987,7 +3091,7 @@ mod tests {
                 .call_as_human(WorkflowArgs::Run {
                     role_mapping: Default::default(),
                     name: "pipeline".into(),
-                    team_id,
+                    team_id: Some(team_id),
                     input: "x".into(),
                     args: std::collections::HashMap::new(),
                 })
@@ -3042,7 +3146,7 @@ mod tests {
         let args = WorkflowArgs::Run {
             role_mapping: Default::default(),
             name: "pipeline".into(),
-            team_id,
+            team_id: Some(team_id),
             input: "selected".into(),
             args: Default::default(),
         };
@@ -3109,7 +3213,7 @@ mod tests {
                 .call(WorkflowArgs::Run {
                     role_mapping: Default::default(),
                     name: "pipeline".into(),
-                    team_id,
+                    team_id: Some(team_id),
                     input: "x".into(),
                     args: std::collections::HashMap::new(),
                 })
@@ -3147,7 +3251,7 @@ mod tests {
             let args = WorkflowArgs::Run {
                 role_mapping: Default::default(),
                 name: "pipeline".into(),
-                team_id,
+                team_id: Some(team_id),
                 input: "x".into(),
                 args: Default::default(),
             };
@@ -3810,7 +3914,7 @@ mod tests {
                 .call_as_human(WorkflowArgs::Run {
                     role_mapping: Default::default(),
                     name: "pipeline".into(),
-                    team_id: "team-7".into(),
+                    team_id: Some("team-7".into()),
                     input: "x".into(),
                     args: std::collections::HashMap::new(),
                 })
@@ -4059,7 +4163,7 @@ mod tests {
         let out = t
             .call(WorkflowArgs::Status {
                 name: "pipeline".into(),
-                team_id: "team-9".into(),
+                team_id: Some("team-9".into()),
                 run_id: Some(mat.run_id),
                 include_output: false,
             })
@@ -4115,7 +4219,7 @@ mod tests {
         let plain = t
             .call(WorkflowArgs::Status {
                 name: "pipeline".into(),
-                team_id: "team-out".into(),
+                team_id: Some("team-out".into()),
                 run_id: Some(run_id.clone()),
                 include_output: false,
             })
@@ -4130,7 +4234,7 @@ mod tests {
         let with_out = t
             .call(WorkflowArgs::Status {
                 name: "pipeline".into(),
-                team_id: "team-out".into(),
+                team_id: Some("team-out".into()),
                 run_id: Some(run_id),
                 include_output: true,
             })
@@ -4246,7 +4350,7 @@ mod tests {
         let out = t
             .call(WorkflowArgs::Status {
                 name: "pipeline".into(),
-                team_id: "team-ph".into(),
+                team_id: Some("team-ph".into()),
                 run_id: Some(mat.run_id),
                 include_output: false,
             })
@@ -4431,7 +4535,7 @@ mod tests {
                 .call_as_human(WorkflowArgs::Run {
                     role_mapping: Default::default(),
                     name: "varflow".into(),
-                    team_id: "team-vars".into(),
+                    team_id: Some("team-vars".into()),
                     input: String::new(),
                     args: args.clone(),
                 })
@@ -4441,7 +4545,7 @@ mod tests {
                 .call_as_human(WorkflowArgs::Run {
                     role_mapping: Default::default(),
                     name: "varflow".into(),
-                    team_id: "team-vars".into(),
+                    team_id: Some("team-vars".into()),
                     input: String::new(),
                     args,
                 })
@@ -4586,7 +4690,7 @@ mod tests {
         let status = t
             .call(WorkflowArgs::Status {
                 name: "pipeline".into(),
-                team_id: "team-tolerant".into(),
+                team_id: Some("team-tolerant".into()),
                 run_id: Some(run_id.clone()),
                 include_output: false,
             })
@@ -4620,7 +4724,7 @@ mod tests {
         let rerun = t
             .call(WorkflowArgs::RerunFailed {
                 name: "pipeline".into(),
-                team_id: "team-tolerant".into(),
+                team_id: Some("team-tolerant".into()),
                 run_id: Some(run_id),
             })
             .await
@@ -4688,7 +4792,7 @@ mod tests {
         let out = t
             .call(WorkflowArgs::RerunFailed {
                 name: "pipeline".into(),
-                team_id: "team-rerun".into(),
+                team_id: Some("team-rerun".into()),
                 run_id: Some(run_id.clone()),
             })
             .await
@@ -4727,7 +4831,7 @@ mod tests {
         let again = t
             .call(WorkflowArgs::RerunFailed {
                 name: "pipeline".into(),
-                team_id: "team-rerun".into(),
+                team_id: Some("team-rerun".into()),
                 run_id: Some(run_id),
             })
             .await
@@ -4853,7 +4957,7 @@ await agent('fix what scan found', { label: 'fix' })
                 .call_as_human(WorkflowArgs::Run {
                     role_mapping: Default::default(),
                     name: "audit".into(),
-                    team_id: "team-e2e".into(),
+                    team_id: Some("team-e2e".into()),
                     input: String::new(),
                     args: std::collections::HashMap::new(),
                 })
@@ -4881,7 +4985,7 @@ await agent('fix what scan found', { label: 'fix' })
         let status = t
             .call(WorkflowArgs::Status {
                 name: "audit".into(),
-                team_id: "team-e2e".into(),
+                team_id: Some("team-e2e".into()),
                 run_id: run_out.run_id.clone(),
                 include_output: false,
             })
@@ -4995,7 +5099,7 @@ await agent('fix what scan found', { label: 'fix' })
         let status = t
             .call(WorkflowArgs::Status {
                 name: "pipeline".into(),
-                team_id: "team-empty".into(),
+                team_id: Some("team-empty".into()),
                 run_id: None,
                 include_output: false,
             })

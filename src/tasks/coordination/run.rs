@@ -63,7 +63,7 @@ pub struct RunReceipt {
     pub task_ids: Vec<CoordTaskId>,
 }
 
-/// The scheduler must leave personal runs untouched until its executor is wired.
+/// Private scheduler selection and user-visible queries have separate access rules.
 pub enum TaskSelection {
     Scheduler,
     Visible {

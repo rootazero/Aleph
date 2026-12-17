@@ -296,10 +296,10 @@ impl CoordRuntime {
         let Some(dispatcher) = self.dispatcher.get().and_then(Weak::upgrade) else {
             return;
         };
-        let (Ok(tasks), Ok(teams)) = (self.task.source(), self.teams.db.source()) else {
+        let Ok(tasks) = self.task.source() else {
             return;
         };
-        if !tasks.available() || !teams.available() {
+        if !tasks.available() || !(self.member_dispatch_available() || self.workflow_available()) {
             return;
         }
         if worker.is_some() {
@@ -308,12 +308,8 @@ impl CoordRuntime {
         }
         let cancel = tasks.retired.child_token();
         let stop = cancel.clone();
-        let retired = teams.retired.clone();
         let join = tokio::spawn(async move {
-            tokio::select! {
-                _ = retired.cancelled() => (),
-                _ = dispatcher.run_loop(stop) => (),
-            }
+            dispatcher.run_loop(stop).await;
             tracing::info!("TaskScheduler loop stopped");
         });
         *worker = Some(Worker { cancel, join });
@@ -459,7 +455,7 @@ impl CoordRuntime {
     }
     pub(crate) async fn stop_source(&self, name: &str) -> Result<()> {
         let mut worker = self.worker.lock().await;
-        if name == "workflow" && worker.is_some() {
+        if name != "tasks" && worker.is_some() {
             self.resume_dispatch.store(true, Ordering::Release);
         }
         let loop_result = Worker::stop(&mut worker).await;
@@ -523,7 +519,7 @@ impl CoordRuntime {
         // still owns the dispatcher intent and any unconfirmed attempts.
         let drain = async {
             if let Some(dispatcher) = self.dispatcher.get().and_then(Weak::upgrade) {
-                dispatcher.drain(name == "workflow").await?;
+                dispatcher.drain_source(name).await?;
             }
             Ok::<_, AlephError>(())
         };
@@ -540,7 +536,7 @@ impl CoordRuntime {
             _ => (),
         }
         drop(worker);
-        if name == "workflow" && self.resume_dispatch.swap(false, Ordering::AcqRel) {
+        if name != "tasks" && self.resume_dispatch.swap(false, Ordering::AcqRel) {
             self.wake();
         }
         Ok(())

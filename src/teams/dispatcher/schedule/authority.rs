@@ -129,6 +129,11 @@ pub(crate) struct AuthorizedLaunch {
 }
 
 impl AuthorizedLaunch {
+    pub(crate) fn personal(grant: crate::scope::authority::Granted) -> Self {
+        Self {
+            carried: Some(grant.carried()),
+        }
+    }
     /// Spawn `fut` under the resolved authority.
     pub(crate) fn spawn<F, T>(self, fut: F) -> tokio::task::JoinHandle<T>
     where

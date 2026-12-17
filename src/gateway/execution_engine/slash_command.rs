@@ -554,6 +554,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     owner_cancel.clone(),
                     agent.session_store(),
                     svc,
+                    self.orchestrator
+                        .get()
+                        .and_then(|o| o.agent_registry.clone()),
                 )
             })
             .flatten();

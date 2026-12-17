@@ -596,7 +596,13 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     None,
                 )
                 .await?;
-            tool.launch_supervised(dispatch_id, input, cancel)
+            let pin = request
+                .metadata
+                .get("workflow_role_pin")
+                .map(|value| serde_json::from_str(value))
+                .transpose()
+                .map_err(|_| ExecutionError::Failed("Invalid workflow role".into()))?;
+            tool.launch_supervised(dispatch_id, input, pin.as_ref(), cancel)
                 .await
                 .map_err(|error| match error {
                     BackgroundLaunchError::BeforeDispatch(reason) => ExecutionError::Failed(reason),
@@ -1522,6 +1528,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     cancel_token.clone(),
                     agent.session_store(),
                     owner.session_service.clone(),
+                    owner.agent_registry.clone(),
                 )
             }))
             .with_remote_clarification(chat_cancellation);

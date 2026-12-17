@@ -535,6 +535,12 @@ pub(crate) async fn materialize_bound(
                 step_id: step.id.clone(),
                 task: {
                     let mut task = lowering.task(step, Vec::new());
+                    if launch
+                        .as_ref()
+                        .is_some_and(|s| matches!(s.target, RunTarget::Personal { .. }))
+                    {
+                        task.team_id = None;
+                    }
                     if let Some(spec) = launch.as_ref().filter(|s| s.snapshot["ordered"] == true) {
                         task.metadata[WORKFLOW_DEFINITION_REVISION_KEY] =
                             spec.snapshot["revision"].clone();

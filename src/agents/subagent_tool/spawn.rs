@@ -114,6 +114,7 @@ impl SubagentTool {
         &self,
         dispatch_id: &str,
         input: &serde_json::Value,
+        expected: Option<&crate::agents::RolePin>,
         cancel: &CancellationToken,
     ) -> Result<(), BackgroundLaunchError> {
         use BackgroundLaunchError::{BeforeDispatch, Cancelled};
@@ -152,6 +153,11 @@ impl SubagentTool {
                 ToolResult::Error { error, .. } => BeforeDispatch(error),
                 _ => BeforeDispatch("subagent role could not be resolved".to_owned()),
             })?;
+        if expected.is_some_and(|pin| *pin != crate::agents::RolePin::new(&agent_def)) {
+            return Err(BeforeDispatch(
+                "Workflow role changed since confirmation".into(),
+            ));
+        }
         let mode = args.spawn_context.unwrap_or_else(|| {
             crate::agents::SpawnContext::from_context_mode(&agent_def.context_mode)
         });
@@ -164,6 +170,25 @@ impl SubagentTool {
             self.tools.chain.child().ok_or_else(|| {
                 BeforeDispatch("maximum subagent nesting depth exceeded".to_owned())
             })?;
+        #[cfg(test)]
+        if self.capability.is_none() && LOCAL_SUPERVISED.try_with(|_| ()).is_ok() {
+            self.spawn_background_with_dispatch(
+                agent_def,
+                args.task,
+                StartingContext {
+                    summary: args.context_summary,
+                    mode: args.spawn_context,
+                    source: None,
+                },
+                args.model,
+                args.timeout_secs,
+                child_chain,
+                cancel,
+                None,
+                Some(dispatch_id),
+            )?;
+            return Ok(());
+        }
         let capability = self.capability.as_ref().ok_or_else(|| {
             BeforeDispatch("native Subagents capability is unavailable".to_owned())
         })?;
@@ -913,5 +938,22 @@ mod tests {
             probe.load(Ordering::SeqCst),
             "bridge watcher must exit when guard drops"
         );
+    }
+}
+
+#[cfg(test)]
+tokio::task_local! {static LOCAL_SUPERVISED: ();}
+#[cfg(test)]
+impl SubagentTool {
+    pub(crate) async fn launch_local_test_child(
+        &self,
+        id: &str,
+        input: &serde_json::Value,
+        pin: &crate::agents::RolePin,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackgroundLaunchError> {
+        LOCAL_SUPERVISED
+            .scope((), self.launch_supervised(id, input, Some(pin), cancel))
+            .await
     }
 }

@@ -31,9 +31,8 @@ use crate::teams::artifacts::ArtifactStore;
 use crate::teams::context::TeamInboxContextProvider;
 use crate::teams::store::TeamStore;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum StepTarget {
-    // Personal bindings are supplied by storage fixtures only until isolated access exists.
     Personal(crate::agents::RolePin),
     Member { team_id: String, agent_id: String },
     Clarify,
@@ -41,6 +40,28 @@ enum StepTarget {
 }
 
 impl StepTarget {
+    fn personal(task: &CoordTask, spec: &super::run::RunSpec) -> Option<Self> {
+        if !matches!(spec.target, super::run::RunTarget::Personal { .. })
+            || spec.kind != super::run::RunKind::Workflow
+            || spec.snapshot["launch_version"] != 1
+        {
+            return None;
+        }
+        let step = task.metadata[crate::workflow::WORKFLOW_STEP_KEY].as_str()?;
+        if crate::workflow::clarify::is_clarify_task(task) {
+            return Some(Self::Clarify);
+        }
+        if task.owner.as_deref() == Some(crate::workflow::COLLECT_OWNER)
+            && task
+                .metadata
+                .get(crate::workflow::COLLECT_META_KEY)
+                .is_some()
+        {
+            return Some(Self::Collect);
+        }
+        let pin = serde_json::from_value(spec.snapshot["roles"][step].clone()).ok()?;
+        Self::for_task(task, false, Some(&pin))
+    }
     // A pin must come from the verified binding, never from editable task metadata.
     fn for_task(
         task: &CoordTask,
@@ -182,6 +203,7 @@ impl Default for DispatcherConfig {
 /// The launch and its nested adapter execution share one completion boundary.
 #[derive(Clone)]
 struct DispatchChild {
+    personal: Option<tokio_util::sync::CancellationToken>,
     workflow: bool,
     attempt: Option<(CoordTaskId, ClaimId)>,
     abort: tokio::task::AbortHandle,
@@ -278,12 +300,23 @@ impl TaskScheduler {
         completion: tokio_util::task::TaskTracker,
         handle: tokio::task::JoinHandle<()>,
     ) {
+        self.track_child(workflow, attempt, completion, handle, None);
+    }
+    fn track_child(
+        &self,
+        workflow: bool,
+        attempt: Option<(CoordTaskId, ClaimId)>,
+        completion: tokio_util::task::TaskTracker,
+        handle: tokio::task::JoinHandle<()>,
+        personal: Option<tokio_util::sync::CancellationToken>,
+    ) {
         let mut children = self
             .children
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         children.retain(|child| !child.completion.is_empty());
         children.push(DispatchChild {
+            personal,
             workflow,
             attempt,
             completion,
@@ -292,6 +325,10 @@ impl TaskScheduler {
     }
 
     pub(crate) async fn drain(&self, workflow_only: bool) -> crate::error::Result<()> {
+        self.drain_source(if workflow_only { "workflow" } else { "tasks" })
+            .await
+    }
+    pub(crate) async fn drain_source(&self, source: &str) -> crate::error::Result<()> {
         // Membership is captured at launch. Storage may be unavailable during
         // shutdown and must never be needed to find the affected attempts.
         let mut failure = None;
@@ -303,12 +340,18 @@ impl TaskScheduler {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .iter()
                 .filter(|child| {
-                    (!workflow_only || child.workflow) && child.attempt.is_none() == timers
+                    (source != "workflow" || child.workflow)
+                        && (source != "teams" || child.personal.is_none())
+                        && child.attempt.is_none() == timers
                 })
                 .cloned()
                 .collect();
             let results = futures::future::join_all(children.into_iter().map(|child| async move {
-                if let Some((_, claim)) = &child.attempt {
+                if let Some(cancel) = &child.personal {
+                    cancel.cancel();
+                    child.completion.close();
+                    child.completion.wait().await;
+                } else if let Some((_, claim)) = &child.attempt {
                     if !child.completion.is_empty() {
                         if let Err(error) = self
                             .context
@@ -388,10 +431,10 @@ impl TaskScheduler {
 }
 
 impl TaskScheduler {
-    fn available(&self, workflow: bool) -> bool {
+    fn available(&self, workflow: bool, personal: bool) -> bool {
         self.runtime.get().is_none_or(|runtime| {
             runtime.upgrade().is_some_and(|r| {
-                r.member_dispatch_available() && (!workflow || r.workflow_available())
+                (personal || r.member_dispatch_available()) && (!workflow || r.workflow_available())
             })
         })
     }
@@ -400,10 +443,11 @@ impl TaskScheduler {
     pub(crate) async fn dispatch_once(self: &Arc<Self>) {
         // Serialize reconciliation with claim registration, including concurrent wakeups.
         let _tick = self.tick.lock().await;
-        let Some(teams) = self.team_store.as_ref() else {
-            return;
-        };
-        if !self.available(false) {
+        let teams = self
+            .team_store
+            .as_ref()
+            .filter(|_| self.available(false, false));
+        if teams.is_none() && !self.available(true, true) {
             return;
         }
         // 1. Release locks held longer than the TTL (crashed-runner safety net).
@@ -486,15 +530,27 @@ impl TaskScheduler {
         // failure can clear before the next attempt. Tasks that never failed have
         // no deadline and pass through untouched.
         let now = Self::now_epoch();
+        let mut bindings = HashMap::new();
+        for task in pending
+            .iter()
+            .filter(|t| t.team_id.is_none() && t.metadata.get("workflow_run_id").is_some())
+        {
+            if let Ok(Some(spec)) = self.coord_store.task_run(&task.id).await {
+                if let Some(target) = StepTarget::personal(task, &spec) {
+                    bindings.insert(task.id.clone(), (spec, target));
+                }
+            }
+        }
+        let resolve = |task: &CoordTask| {
+            bindings
+                .get(&task.id)
+                .map(|(_, target)| target.clone())
+                .or_else(|| StepTarget::for_task(task, teams.is_some(), None))
+        };
         let (internal, agents): (Vec<_>, Vec<_>) = pending
             .into_iter()
             .filter(|t| is_retry_eligible(&t.metadata, now))
-            .partition(|t| {
-                matches!(
-                    StepTarget::for_task(t, self.team_store.is_some(), None),
-                    Some(StepTarget::Clarify | StepTarget::Collect)
-                )
-            });
+            .partition(|t| matches!(resolve(t), Some(StepTarget::Clarify | StepTarget::Collect)));
         let running_snapshot = self
             .running
             .lock()
@@ -506,8 +562,6 @@ impl TaskScheduler {
             select::FairQueue::new(&agents, &running_snapshot, self.config.max_per_owner);
         let mut internal = select::FairQueue::new(&internal, &running_snapshot, 0);
         let mut slots = available;
-        let resolve =
-            |task: &CoordTask| StepTarget::for_task(task, self.team_store.is_some(), None);
         while let Some((task, target)) = internal.next_target(resolve).or_else(|| {
             if slots == 0 {
                 None
@@ -517,24 +571,37 @@ impl TaskScheduler {
         }) {
             let workflow = matches!(target, StepTarget::Clarify | StepTarget::Collect)
                 || task.metadata.get("workflow_run_id").is_some();
-            if !self.available(workflow) {
+            if !self.available(workflow, task.team_id.is_none()) {
                 continue;
             }
-            let Some(launch) = authority::authorize_claim(
-                |subject| crate::scope::authority::resolve(&subject),
-                teams.as_ref(),
-                self.context.session_store().as_ref(),
-                self.coord_store.as_ref(),
-                &task,
-            )
-            .await
-            else {
-                continue;
+            let spec = bindings.get(&task.id).map(|(spec, _)| spec.clone());
+            let launch = if let Some(spec) = &spec {
+                match self.personal_authority(spec).await {
+                    Ok(grant) => authority::AuthorizedLaunch::personal(grant),
+                    Err(error) => {
+                        self.fail_task(&task, &error.to_string()).await;
+                        continue;
+                    }
+                }
+            } else {
+                let Some(teams) = teams else { continue };
+                let Some(launch) = authority::authorize_claim(
+                    |subject| crate::scope::authority::resolve(&subject),
+                    teams.as_ref(),
+                    self.context.session_store().as_ref(),
+                    self.coord_store.as_ref(),
+                    &task,
+                )
+                .await
+                else {
+                    continue;
+                };
+                launch
             };
-            if !self.available(workflow) {
+            if !self.available(workflow, task.team_id.is_none()) {
                 continue;
             }
-            let (team_id, owner) = match target {
+            let (prepared, owner) = match target {
                 StepTarget::Clarify => {
                     self.handle_clarify_task(&task).await;
                     continue;
@@ -543,19 +610,21 @@ impl TaskScheduler {
                     self.collect_workflow(&task).await;
                     continue;
                 }
-                StepTarget::Member { team_id, agent_id } => (team_id, agent_id),
-                StepTarget::Personal(_) => continue,
-            };
-            let prepared = match self.prepare_member(teams, &team_id, &owner).await {
-                Ok(prepared) => prepared,
-                Err(reason) => {
-                    if self.available(workflow) {
-                        self.fail_task(&task, &reason).await;
+                StepTarget::Member { team_id, agent_id } => {
+                    let Some(teams) = teams else { continue };
+                    match self.prepare_member(teams, &team_id, &agent_id).await {
+                        Ok(member) => (Some(member), agent_id),
+                        Err(reason) => {
+                            if self.available(workflow, false) {
+                                self.fail_task(&task, &reason).await;
+                            }
+                            continue;
+                        }
                     }
-                    continue;
                 }
+                StepTarget::Personal(pin) => (None, pin.id),
             };
-            if !self.available(workflow) {
+            if !self.available(workflow, task.team_id.is_none()) {
                 continue;
             }
             let Ok(permit) = self.semaphore.clone().try_acquire_owned() else {
@@ -586,15 +655,29 @@ impl TaskScheduler {
             let attempt = (task_id.clone(), claim_id.clone());
             let completion = tokio_util::task::TaskTracker::new();
             let execution = completion.clone();
+            let cancel = spec
+                .as_ref()
+                .map(|_| tokio_util::sync::CancellationToken::new());
+            let token = cancel.clone();
             let child = launch.spawn(completion.track_future(async move {
                 let result = AssertUnwindSafe(async {
                     let _permit = permit;
                     let timeout =
                         effective_timeout_secs(&task.metadata, dispatcher.config.task_timeout_secs);
-                    if let Some(outcome) = dispatcher
-                        .execute_prepared_member(&task, &owner, prepared, timeout, &execution)
-                        .await
-                    {
+                    let outcome = match (prepared, spec, token) {
+                        (Some(member), None, None) => {
+                            dispatcher
+                                .execute_prepared_member(&task, &owner, member, timeout, &execution)
+                                .await
+                        }
+                        (None, Some(spec), Some(cancel)) => Some(
+                            dispatcher
+                                .execute_personal(&task, &spec, timeout, &cancel)
+                                .await,
+                        ),
+                        _ => unreachable!("claim must have exactly one executor"),
+                    };
+                    if let Some(outcome) = outcome {
                         dispatcher.settle_attempt(task, owner, outcome).await;
                     }
                 })
@@ -610,7 +693,7 @@ impl TaskScheduler {
                 drop(running);
                 dispatcher.signal();
             }));
-            self.track(workflow, Some(attempt), completion, child);
+            self.track_child(workflow, Some(attempt), completion, child, cancel);
         }
     }
 

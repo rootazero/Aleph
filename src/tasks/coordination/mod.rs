@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 pub mod acceptance;
 pub mod dag;
 pub(crate) mod launch;
+mod personal;
 pub mod retry;
 pub mod run;
 pub mod runtime;

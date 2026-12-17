@@ -129,8 +129,7 @@ pub(super) async fn commit_run(
             if spec.kind == RunKind::Workflow
                 && !parent_agent.trim().is_empty()
                 && !spec.origin.user.trim().is_empty()
-                && !spec.origin.session.trim().is_empty()
-                && spec.snapshot["launch_version"] != 1 =>
+                && !spec.origin.session.trim().is_empty() =>
         {
             None
         }

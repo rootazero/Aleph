@@ -47,15 +47,13 @@ pub enum WorkflowArgs {
     Describe { name: String },
     /// Delete a saved workflow template. Idempotent.
     Delete { name: String },
-    /// Run a saved workflow: compile its steps into coordination tasks owned
-    /// by the named team's members and start execution. Create the team first
-    /// (with `team_create`) so every step's `agent` resolves to a member.
+    /// Run a roles workflow with temporary children, or select a team for member execution.
     Run {
         /// Name of the saved template to run.
         name: String,
-        /// Team that hosts the run; its members own the materialised steps.
+        /// Optional for roles workflows. Member templates require a team.
         #[serde(default)]
-        team_id: String,
+        team_id: Option<String>,
         /// Run input substituted for `{input}` in each step's prompt.
         #[serde(default)]
         input: String,
@@ -78,7 +76,7 @@ pub enum WorkflowArgs {
         /// Name of the workflow template the run was started from.
         name: String,
         /// Team hosting the run.
-        team_id: String,
+        team_id: Option<String>,
         /// Specific run to inspect; omitted → the latest run.
         #[serde(default)]
         run_id: Option<String>,
@@ -99,7 +97,7 @@ pub enum WorkflowArgs {
         /// Name of the workflow template the run was started from.
         name: String,
         /// Team hosting the run.
-        team_id: String,
+        team_id: Option<String>,
         /// Specific run to cancel; omitted → the latest run.
         #[serde(default)]
         run_id: Option<String>,
@@ -116,7 +114,7 @@ pub enum WorkflowArgs {
         /// Name of the workflow template the run was started from.
         name: String,
         /// Team hosting the run.
-        team_id: String,
+        team_id: Option<String>,
         /// Specific run to pause; omitted → the latest run.
         #[serde(default)]
         run_id: Option<String>,
@@ -129,7 +127,7 @@ pub enum WorkflowArgs {
         /// Name of the workflow template the run was started from.
         name: String,
         /// Team hosting the run.
-        team_id: String,
+        team_id: Option<String>,
         /// Specific run to resume; omitted → the latest run.
         #[serde(default)]
         run_id: Option<String>,
@@ -155,7 +153,7 @@ pub enum WorkflowArgs {
         /// Name of the workflow template the run was started from.
         name: String,
         /// Team hosting the run.
-        team_id: String,
+        team_id: Option<String>,
         /// Specific run to re-arm; omitted → the latest run.
         #[serde(default)]
         run_id: Option<String>,
