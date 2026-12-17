@@ -115,16 +115,18 @@ fn shell_scope(meta: &SessionMetadata) -> Option<serde_json::Value> {
     if meta.state == Some(crate::gateway::session_manager::SessionState::Stopped) {
         return None;
     }
-    let identity = meta.identity_meta.as_ref().map(|id| {
-        (
-            &id.role,
-            &id.identity_id,
-            &id.scope,
-            &id.source_channel,
-            id.custom.get(EXEC_TIER_SESSION_KEY),
-            id.custom.get("project_root"),
-        )
-    });
+    // A first preference write materializes the same default identity used
+    // by the file backend. Compare authority fields, not storage presence.
+    let fallback = crate::gateway::session_manager::SessionIdentityMeta::default();
+    let id = meta.identity_meta.as_ref().unwrap_or(&fallback);
+    let identity = (
+        &id.role,
+        &id.identity_id,
+        &id.scope,
+        &id.source_channel,
+        id.custom.get(EXEC_TIER_SESSION_KEY),
+        id.custom.get("project_root"),
+    );
     serde_json::to_value((
         &meta.key,
         &meta.agent_id,
@@ -505,6 +507,21 @@ mod tests {
         let (_, next) = locks.channel_session(key, path).await.unwrap();
         drop(locks.acquire_for_removal(key).await);
         assert!(next.try_pin_for_panel("u-owner").is_none());
+    }
+
+    #[test]
+    fn first_mode_stamp_preserves_shell_authority_but_identity_changes_revoke_it() {
+        let mut meta = meta_with_title("new");
+        meta.identity_meta = None;
+        let initial = super::shell_scope(&meta).unwrap();
+        let identity = meta.identity_meta.get_or_insert_default();
+        identity.custom.insert(
+            crate::config::types::policies::MODE_SESSION_KEY.into(),
+            serde_json::json!("work"),
+        );
+        assert_eq!(super::shell_scope(&meta).unwrap(), initial);
+        meta.identity_meta.as_mut().unwrap().identity_id.push('x');
+        assert_ne!(super::shell_scope(&meta).unwrap(), initial);
     }
 
     #[tokio::test]
