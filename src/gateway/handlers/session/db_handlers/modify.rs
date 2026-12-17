@@ -141,14 +141,19 @@ pub async fn handle_reset_db(
             );
 
             match manager.reset_session(&session_key).await {
-                Ok(reset) => JsonRpcResponse::success(
-                    request.id,
-                    json!({
-                        "session_key": key_str,
-                        "reset": reset || retired > 0,
-                        "events_retired": retired,
-                    }),
-                ),
+                Ok(reset) => {
+                    if let Err(error) = crate::research::purge(&session_key.to_key_string()) {
+                        return JsonRpcResponse::error(request.id, INTERNAL_ERROR, error);
+                    }
+                    JsonRpcResponse::success(
+                        request.id,
+                        json!({
+                            "session_key": key_str,
+                            "reset": reset || retired > 0,
+                            "events_retired": retired,
+                        }),
+                    )
+                }
                 Err(e) => JsonRpcResponse::error(
                     request.id,
                     INTERNAL_ERROR,
@@ -337,6 +342,7 @@ async fn handle_delete_db_inner(
 
             match manager.delete_session(&session_key).await {
                 Ok(result) => {
+                    let research_cleanup = crate::research::purge(&session_key.to_key_string());
                     // The transcript is gone; the bytes it produced must go
                     // with it. Without this the store keeps up to
                     // `MAX_ARTIFACTS_PER_SESSION` blobs per deleted session on
@@ -356,6 +362,9 @@ async fn handle_delete_db_inner(
                     // SessionEnd — the session has been removed; extension
                     // observers witness the teardown.
                     fire_session_end_hook(&session_key).await;
+                    if let Err(error) = research_cleanup {
+                        return JsonRpcResponse::error(request.id, INTERNAL_ERROR, error);
+                    }
                     JsonRpcResponse::success(
                         request.id,
                         json!({
@@ -1349,6 +1358,7 @@ mod tests {
         let session = key.to_key_string();
         use crate::builtin_tools::scratchpad::version::read_committed;
         let _home = crate::utils::paths::IsolatedAlephHome::new();
+        crate::gateway::event_emitter::origin_fanout::seed_private_research(&session);
         let plan = crate::memory::scratchpad::ScratchpadManager::new("project", &session);
         plan.initialize(Some("Keep this")).await.unwrap();
         registry::set_active(&session, "project");
@@ -1364,6 +1374,7 @@ mod tests {
 
         let response = handle_delete_db(request(), store.clone()).await;
         assert_eq!(response.error.unwrap().code, INTERNAL_ERROR);
+        assert!(crate::research::is_private_session(&session));
         assert!(store.get_metadata(&key).await.unwrap().is_some());
         assert_eq!(read_committed(&session).await.unwrap(), before);
         registry::try_bind(&session, Some("project")).unwrap();
@@ -1371,6 +1382,7 @@ mod tests {
         registry::init_persistence(temp.path().join("bindings.json"));
         let response = handle_delete_db(request(), store.clone()).await;
         assert_eq!(response.result.unwrap()["deleted"], true);
+        assert!(!crate::research::is_private_session(&session));
         store.get_or_create(&key).await.unwrap();
         assert_eq!(registry::active(&session), None);
     }

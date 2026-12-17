@@ -286,7 +286,7 @@ impl CapabilityHandler for TaskSettlementSource {
             .ok_or_else(|| execution("Task event source is unavailable"))?;
         let watch = tokio::select! {
             _ = cancel.cancelled() => return Err(CapabilityDispatchError::Cancelled),
-            watch = grant.carried().reestablish(async move { tasks.subscribe(request.selector).await }) => watch.map_err(execution)?,
+            watch = grant.carried().reestablish(async move { tasks.subscribe(&request.session, request.selector).await }) => watch.map_err(execution)?,
         };
         serde_json::to_value(watch).map_err(execution)
     }
@@ -470,6 +470,16 @@ impl WakeupControl {
             }
             _ => None,
         };
+        let workspace = crate::sandbox::context::current_exec_workspace_binding();
+        if action == LoopAction::Start
+            && workspace
+                .as_ref()
+                .is_some_and(|workspace| workspace.is_owned_worktree())
+        {
+            return Err(execution(
+                "A session wakeup cannot outlive its owned worktree",
+            ));
+        }
         let workflow_watch = match (&operation.trigger, action) {
             (
                 Some(aleph_protocol::loop_wakeups::LoopTrigger::Workflow { team_id, selection }),
@@ -480,19 +490,84 @@ impl WakeupControl {
                     .tasks
                     .clone()
                     .ok_or_else(|| execution("Workflow source is unavailable"))?;
-                let delivery = crate::tools::turn_context::current_turn_context()
-                    .filter(|context| {
-                        context.is_channel_routable()
-                            && context.session_key.to_key_string() == target
-                    })
-                    .map(|context| (context.channel_id.clone(), context.conversation_id.clone()));
+                let scope = session.scope_id.clone().unwrap_or_else(|| {
+                    crate::scope::ScopeId::Personal(principal.to_owned()).render()
+                });
+                if in_session && team_id.is_none() {
+                    if let Some(row) = previous
+                        .as_ref()
+                        .filter(|row| binding_matches(&row.state, &session, principal))
+                    {
+                        if let Some(watch) = row.state.workflow_watch.as_ref() {
+                            if watch
+                                .matches_replay(&tasks, selection.clone())
+                                .await
+                                .map_err(execution)?
+                            {
+                                return Ok(LoopOperationResult::Row {
+                                    row: previous.map(|row| {
+                                        view(
+                                            row,
+                                            action_permissions(
+                                                &session,
+                                                principal,
+                                                in_session,
+                                                role.as_deref(),
+                                            ),
+                                        )
+                                    }),
+                                    success: true,
+                                    message: "Workflow already registered".into(),
+                                });
+                            }
+                        }
+                    }
+                }
+                LoopTool::validate_workflow_registration(
+                    &operation,
+                    previous.as_ref().map(|row| &row.state),
+                )
+                .map_err(execution)?;
+                let clarification = if matches!(
+                    selection,
+                    aleph_protocol::loop_wakeups::WorkflowSelection::Attach { .. }
+                ) {
+                    None
+                } else {
+                    let turn = current_turn_context()
+                        .filter(|turn| {
+                            in_session
+                                && turn.session_key.to_key_string() == target
+                                && !turn.unattended
+                                && !previous
+                                    .as_ref()
+                                    .and_then(|row| row.state.wakeup.as_ref())
+                                    .is_some_and(|wake| wake.origin.run_id == turn.run_id)
+                        })
+                        .ok_or_else(|| {
+                            execution("Workflow launch requires the initiating conversation turn")
+                        })?;
+                    turn.is_channel_routable()
+                        .then(|| crate::workflow::clarify::ClarifyContext {
+                            channel_id: turn.channel_id,
+                            conversation_id: turn.conversation_id,
+                            session_key: target.to_owned(),
+                        })
+                };
+                let root = target.to_owned();
+                let principal = principal.to_owned();
                 let (team_id, selection) = (team_id.clone(), selection.clone());
                 Some(
                     grant
                         .carried()
                         .reestablish(async move {
                             super::workflow::WorkflowWatch::prepare(
-                                &tasks, team_id, selection, delivery,
+                                &tasks,
+                                &root,
+                                (&principal, &scope),
+                                team_id,
+                                selection,
+                                clarification,
                             )
                             .await
                         })
@@ -513,16 +588,6 @@ impl WakeupControl {
             }
             _ => None,
         };
-        let workspace = crate::sandbox::context::current_exec_workspace_binding();
-        if action == LoopAction::Start
-            && workspace
-                .as_ref()
-                .is_some_and(|workspace| workspace.is_owned_worktree())
-        {
-            return Err(execution(
-                "A session wakeup cannot outlive its owned worktree",
-            ));
-        }
         let project_root = crate::projects::current_project_root();
         let workspace_evidence = project_root.as_deref().map(|root| {
             crate::sandbox::context::current_exec_workspace_for(Some(root))

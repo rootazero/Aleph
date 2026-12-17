@@ -11927,6 +11927,51 @@ test("team mentions match authorized member names and complete by keyboard", asy
   expect(rpcCalls(app, "teams.chat.send")).toBe(0);
 });
 
+test("workflow_command_roundtrip discovers the template command and echoes the receipt only on retry", async () => {
+  const text = "/workflow run MixedCase  原文  ";
+  let settled = false;
+  const { handlers } = chatGateway({
+    "commands.list": () => ({ commands: [{ name: "workflow", hint: "Workflow", is_namespace: false }] }),
+    "chat.send": () => ({ session_key: "s-1", run_id: "r-1", message_id: "opaque.receipt" }),
+    "chat.history": () => ({ session_key: "s-1", active_run: null, messages: settled ? [
+      { role: "user", content: text, timestamp: "t0", run_id: "r-1" },
+      { role: "assistant", content: "Step check · attempt 1 · child c1 · execution complete · archive pending", timestamp: "t1", run_id: "r-1" },
+    ] : [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
+  });
+  const app = await openChat(handlers);
+  await app.setViewport(1280, 800);
+  await app.type("label:Message", "/workf");
+  await app.waitFor("label:/workflow run");
+  const command = app.layout("label:/workflow run")!;
+  expect(command.clipped).toBe(false);
+  expect(command.x >= 0 && command.x + command.width <= 1280).toBe(true);
+  await app.press("label:/workflow run");
+  await app.type("label:Message", "MixedCase  原文  ");
+  await app.setViewport(390, 600);
+  expect(app.value("label:Message")).toBe(text);
+  const input = app.layout("label:Message")!;
+  expect(input.clipped).toBe(false);
+  expect(input.width).toBeGreaterThan(160);
+  const send = app.layout("label:Send")!;
+  expect(send.clipped).toBe(false);
+  expect(send.x >= 0 && send.x + send.width <= 390).toBe(true);
+  expect(send.y >= input.y + input.height && send.y + send.height <= 600).toBe(true);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  await app.press("Send");
+  settled = true;
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { type: "run_complete", run_id: "r-1" } });
+  await app.waitFor("Step check · attempt 1 · child c1 · execution complete · archive pending");
+  await app.press("label:Retry last prompt");
+  const calls = rpcParams(app, "chat.send");
+  expect(calls.map(params => params.message)).toEqual([text, text]);
+  expect(calls[0].retry_message_id).toBe(undefined);
+  expect(calls[1].retry_message_id).toBe("opaque.receipt");
+  for (const call of calls) {
+    expect(call.team_id).toBe(undefined);
+    expect(call.workflow).toBe(undefined);
+  }
+});
+
 test("desktop slash suggestions refresh the selected agent's command catalogue", async () => {
   let noteCommand = "find";
   const { handlers } = chatGateway({
@@ -11984,6 +12029,515 @@ test("Chat Design mode aliases persist and reset without sending a model turn", 
   await app.submit("label:Message");
   await app.waitFor("Mode: Work. Modes: Chat, Work, Code, Design. Use /mode <id> or /mode default.");
   expect(rpcParams(app, "sessions.patch")).toHaveLength(2);
+});
+
+function researchSnapshot(revision = "1") {
+  return {
+    session_key: "s-1", study_id: "study", run_id: "r-1", revision,
+    state: "awaiting_approval", brief: "Compare runtimes", reason: null,
+    questions: [{ id: "q1", text: "Which is faster?" }],
+    sources: [{ id: "s1", locator: "file:times", title: "Measurements", excerpt: "Measured 19 ms", digest: "digest",
+      lead_only: false, private: true, excluded: false }],
+    findings: [{ id: "f1", question_id: "q1", text: "Small difference", kind: "disputed", stale: true,
+      dependencies: ["s1"], counterevidence: ["s1"] }],
+    decisions: [{ id: "d1", kind: "query", detail: "runtime stats", destination: "Example Search", status: "pending" },
+      { id: "d2", kind: "experiment", detail: "Run benchmark in sandbox", destination: "/work", status: "pending" }],
+    reports: [{ id: "report", title: "Performance", content: "Original private report", private: true, stale: false }],
+    budget: { queries: 3, fetches: 2, experiments: 0 },
+  };
+}
+
+function researchGateway(mode: string, answers: Answers = {}, active: string | null = "r-1") {
+  return gateway({
+    "chat.history": () => ({ session_key: "s-1", active_run: active,
+      messages: [{ role: "assistant", content: "Earlier answer", run_id: active ? "prior" : "r-1" }],
+      session: { mode, mode_route: { run_id: "r-1", mode: "research", reason: "model" } } }),
+    "research.list": () => ({ items: [researchSnapshot()] }),
+    "research.get": () => researchSnapshot(),
+    ...answers,
+  });
+}
+
+test("Research auto selection rejects a higher revision from a different live run", async () => {
+  const app = await openChat(researchGateway("research", {
+    "research.get": () => ({ ...researchSnapshot("2"), run_id: "r-2" }),
+  }));
+  await app.waitFor("Research changed. Refresh to review it.");
+  expect(app.shows("Approve query")).toBe(false);
+});
+
+test("Research history resumes a partial report and accepts a notified run change without restoring a late response", async () => {
+  let study = { ...researchSnapshot(), state: "partial", decisions: [] };
+  const held = deferredReply<void>();
+  const app = await openChat(researchGateway("auto", {
+    "research.get": () => study,
+    "research.update": async () => {
+      await held.wait();
+      return { ...researchSnapshot("2"), state: "running" };
+    },
+  }, null));
+  await app.waitFor("Last turn Research");
+  await app.press("label:Open workspace");
+  await app.press("label:Workspace views >> Research");
+  await app.press("Compare runtimes");
+  await app.waitFor("Partial");
+  await app.waitFor("Resume research");
+  const resume = app.press("Resume research");
+  await held.started;
+  study = { ...study, revision: "3", run_id: "r-2", state: "running" };
+  const notified = app.host.send("aleph.event", { topic: "research.changed",
+    data: { session_key: "s-1", study_id: "study", revision: "3" } });
+  try {
+    await waitForView("resumed run before old command reply", () => app.shows("Revision 3"));
+  } finally {
+    held.resolve();
+    await Promise.all([resume, notified]);
+  }
+  expect(app.shows("Revision 3")).toBe(true);
+  expect(app.shows("Approve query")).toBe(false);
+  expect(rpcParams(app, "research.update")[0].action).toEqual({ kind: "resume" });
+});
+
+test("Research opens cited findings and keeps closed studies and stale reports read-only", async () => {
+  const initial = researchSnapshot();
+  let state = "stopped";
+  const app = await openChat(researchGateway("research", {
+    "research.get": () => ({ ...initial, state, reports: [{ ...initial.reports[0], stale: true }],
+      findings: [...initial.findings, { ...initial.findings[0], id: "f2", text: "Summary", dependencies: ["f1"] }] }),
+  }));
+  await app.waitFor("Which is faster?");
+  expect(app.shows("Edit question")).toBe(false);
+  expect(app.shows("Add question")).toBe(false);
+  expect(app.shows("Approve query")).toBe(false);
+  await app.press("label:Research sections >> Findings");
+  await app.press("label:Evidence · Small difference");
+  await app.waitFor("All findings");
+  expect(app.shows("Summary")).toBe(false);
+  await app.press("label:Evidence · Measurements");
+  await app.waitFor("Measured 19 ms");
+  expect(app.shows("Exclude source")).toBe(false);
+  expect(app.shows("Add source")).toBe(false);
+  await app.press("label:Research sections >> Findings");
+  await app.press("Performance");
+  await app.waitFor("Original private report");
+  expect(app.shows("Export report")).toBe(false);
+  state = "failed";
+  await app.press("Refresh research");
+  await app.waitFor("Failed");
+  await app.press("label:Research sections >> Questions");
+  expect(app.shows("Remove question")).toBe(false);
+  expect(rpcParams(app, "research.update")).toHaveLength(0);
+});
+
+test("Research batch consent includes only pending queries and blocks unsaved edits", async () => {
+  const initial = researchSnapshot();
+  const app = await openChat(researchGateway("research", {
+    "research.get": () => ({ ...initial, decisions: [...initial.decisions, { ...initial.decisions[0], id: "d3", detail: "second" }] }),
+    "research.update": () => ({ ...initial, revision: "2" }),
+  }));
+  await app.waitFor("Approve all queries");
+  await app.clear("label:Edit query >> nth=0");
+  expect(app.shows("Approve all queries")).toBe(false);
+  await app.type("label:Edit query >> nth=0", "runtime stats");
+  await app.waitFor("Approve all queries");
+  await app.press("Approve all queries");
+  await app.waitFor("Revision 2");
+  expect(rpcParams(app, "research.update").map(p => p.action)).toEqual([
+    { kind: "decide_queries", ids: ["d1", "d3"], approve: true },
+  ]);
+});
+
+test("Research sends scope separately and requires confirmation after editing an outbound query", async () => {
+  const initial = researchSnapshot();
+  let revision = 1;
+  const app = await openChat(researchGateway("research", {
+    "research.get": () => ({ ...initial, source_scope: { local_only: false, domains: ["old.org"] } }),
+    "research.update": () => ({ ...initial, revision: String(++revision), source_scope: { local_only: true, domains: ["one.org", "two.org"] },
+      decisions: [{ ...initial.decisions[0], detail: revision > 2 ? "public stats" : "runtime stats" }] }),
+  }));
+  await app.waitFor("Which is faster?");
+  await app.press("label:Research sections >> Sources");
+  await app.waitFor("old.org");
+  await app.clear("label:Allowed domains");
+  await app.type("label:Allowed domains", "one.org, two.org");
+  await app.press("Local only");
+  await app.press("Save source scope");
+  await app.waitFor("Revision 2");
+  await app.press("label:Research sections >> Questions");
+  await app.clear("label:Edit query");
+  await app.type("label:Edit query", "public stats");
+  expect(app.shows("Approve query")).toBe(false);
+  await app.press("Save query");
+  await app.waitFor("Revision 3");
+  expect(rpcParams(app, "research.update")).toHaveLength(2);
+  await app.press("Approve query");
+  await app.waitFor("Revision 4");
+  expect(rpcParams(app, "research.update").map(p => p.action)).toEqual([
+    { kind: "set_scope", local_only: true, domains: ["one.org", "two.org"] },
+    { kind: "edit_query", id: "d1", terms: "public stats" },
+    { kind: "decide_query", id: "d1", approve: true },
+  ]);
+});
+
+test("Research auto routing follows only the live run and respects workspace dismissal", async () => {
+  const app = await openChat(researchGateway("auto"), { clock: {}, reducedMotion: true });
+  await app.waitFor("Which is faster?");
+  await app.press("label:Close research");
+  await app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: "study", revision: "4" } });
+  expect(app.shows("Which is faster?")).toBe(false);
+  await app.clock!.runFor(100);
+  await app.keyboard.press("enter");
+  await app.waitFor("Which is faster?");
+  await app.press("label:Workspace views >> Canvas");
+  await app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: "study", revision: "5" } });
+  expect(app.shows("Which is faster?")).toBe(false);
+});
+
+test("Research follows the new live study after chat recovers a different run", async () => {
+  const first = researchSnapshot();
+  const next = { ...first, study_id: "second", run_id: "r-2", brief: "Second research" };
+  let active = first;
+  const app = await openChat(researchGateway("research", {
+    "chat.history": () => ({ session_key: first.session_key, active_run: active.run_id, session: { mode: "research" },
+      messages: [{ role: "assistant", content: "Earlier answer", run_id: active === first ? "old" : first.run_id }] }),
+    "research.list": () => ({ items: [next, first] }),
+    "research.get": params => (params as { study_id: string }).study_id === first.study_id ? first : next,
+  }));
+  await app.waitFor(first.brief);
+  active = next;
+  await app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 1 } });
+  await app.waitFor(next.brief);
+  expect(app.shows(first.brief)).toBe(false);
+});
+
+test("Research history is explicit even if the last run routed to research", async () => {
+  const app = await openChat(researchGateway("auto", {}, null));
+  await app.waitFor("Last turn Research");
+  expect(app.shows("Which is faster?")).toBe(false);
+  expect(rpcParams(app, "research.list")).toHaveLength(0);
+  await app.press("label:Open workspace");
+  await app.press("label:Workspace views >> Research");
+  await app.waitFor("Compare runtimes");
+  expect(app.shows("Which is faster?")).toBe(false);
+  await app.press("Compare runtimes");
+  await app.waitFor("Which is faster?");
+  await app.setViewport(390, 844);
+  await app.press("label:Research sections >> Findings");
+  await app.waitFor("Small difference");
+  await app.press("label:Counterevidence · Measurements");
+  await app.waitFor("Measured 19 ms");
+  expect(rpcParams(app, "research.update")).toHaveLength(0);
+});
+
+test("Research refreshes gaps, ignores unrelated notifications and preserves edits across conflict", async () => {
+  let revision = "1";
+  const app = await openChat(researchGateway("research", {
+    "research.get": () => researchSnapshot(revision),
+    "research.update": () => { revision = "8"; return new FixtureRefusal("revision conflict"); },
+  }));
+  await app.waitFor("Which is faster?");
+  await app.type("label:New question", "Why the difference?");
+  const before = rpcParams(app, "research.get").length;
+  const notify = (session_key: string) => app.host.send("aleph.event", { topic: "research.changed",
+    data: { session_key, study_id: "study", revision: "7" } });
+  await notify("other");
+  expect(rpcParams(app, "research.get")).toHaveLength(before);
+  revision = "7";
+  await notify("s-1");
+  await app.waitFor("Revision 7");
+  await app.press("Add question");
+  await app.waitFor("Revision 8");
+  expect(app.shows("Why the difference?")).toBe(true);
+  const [params] = rpcParams(app, "research.update");
+  expect(params.expected_revision).toBe("7");
+  expect(params.action).toEqual({ kind: "add_question", text: "Why the difference?" });
+  expect(typeof params.command_id).toBe("string");
+});
+
+test("Research keeps drafts across same-user reconnect but requires a fresh authorized read", async () => {
+  let allowed = true;
+  const app = await openChat(researchGateway("research", {
+    "research.get": () => allowed ? researchSnapshot("2") : new FixtureRefusal("Permission denied"),
+    "research.list": () => allowed ? { items: [researchSnapshot()] } : new FixtureRefusal("Permission denied"),
+  }));
+  await app.waitFor("Which is faster?");
+  await app.type("label:New question", "Resume this edit");
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  allowed = false;
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("Earlier answer");
+  if (!app.shows("label:Close research")) {
+    await app.press("label:Open workspace");
+    await app.press("label:Workspace views >> Research");
+  }
+  await app.waitFor("Permission denied");
+  expect(app.shows("Resume this edit")).toBe(false);
+  expect(app.shows("Which is faster?")).toBe(false);
+  allowed = true;
+  await app.press("Refresh research");
+  await app.waitFor("Resume this edit");
+});
+
+test("Research does not select another run and renders an empty list", async () => {
+  let items = [{ ...researchSnapshot(), run_id: "old" }];
+  const app = await openChat(researchGateway("research", { "research.list": () => ({ items }) }));
+  await app.waitUntil(() => rpcParams(app, "research.list").length > 0);
+  expect(app.shows("Which is faster?")).toBe(false);
+  items = [];
+  await app.press("label:Open workspace");
+  await app.press("label:Workspace views >> Research");
+  await app.waitFor("No research in this conversation yet.");
+});
+
+test("Research pauses on the first question edit and waits for settlement before saving", async () => {
+  let study = { ...researchSnapshot(), state: "running", decisions: [] };
+  const app = await openChat(researchGateway("research", {
+    "research.get": () => study,
+    "research.update": params => {
+      const { action } = params as { action: { kind: string } };
+      study = { ...study, revision: String(Number(study.revision) + 1), state: action.kind === "pause" ? "pausing" : "paused" };
+      return study;
+    },
+  }));
+  await app.waitFor("Which is faster?");
+  await app.clear("label:Edit question");
+  expect(rpcParams(app, "research.update").map(p => p.action)).toEqual([{ kind: "pause" }]);
+  await app.waitFor("Pausing");
+  await app.type("label:Edit question", "Which is cheaper?");
+  expect(app.enabled("Save question")).toBe(false);
+  await app.submit("label:Edit question");
+  expect(rpcParams(app, "research.update")).toHaveLength(1);
+  study = { ...study, revision: "3", state: "paused" };
+  await app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: "study", revision: "3" } });
+  await app.waitFor("Revision 3");
+  await app.press("Save question");
+  await app.waitFor("Revision 4");
+  expect(app.shows("Resume research")).toBe(true);
+  const updates = rpcParams(app, "research.update");
+  expect(updates.map(p => p.expected_revision)).toEqual(["1", "3"]);
+  expect(updates.map(p => p.action)).toEqual([
+    { kind: "pause" }, { kind: "edit_question", id: "q1", text: "Which is cheaper?" },
+  ]);
+});
+
+test("Research retries a conflicted draft pause on the same active run", async () => {
+  const running = { ...researchSnapshot(), state: "running", decisions: [] };
+  let revision = "1";
+  const app = await openChat(researchGateway("research", {
+    "research.get": () => ({ ...running, revision }),
+    "research.update": () => {
+      if (revision === "1") {
+        revision = "2";
+        throw new Error("revision conflict: 2");
+      }
+      return { ...running, revision: "3", state: "paused" };
+    },
+  }));
+  await app.waitFor("Which is faster?");
+  await app.type("label:New question", "Keep this draft");
+  await app.waitFor("Revision 3");
+  const updates = rpcParams(app, "research.update");
+  expect(updates.map(p => p.expected_revision)).toEqual(["1", "2"]);
+  expect(updates.map(p => p.action)).toEqual([{ kind: "pause" }, { kind: "pause" }]);
+  expect(app.shows("Keep this draft")).toBe(true);
+});
+
+test("Research pauses with the refreshed revision when typing overlaps a notification", async () => {
+  const running = { ...researchSnapshot(), state: "running", decisions: [] };
+  const held = deferredReply<void>();
+  let refresh = false;
+  const app = await openChat(researchGateway("research", {
+    "research.get": async () => {
+      if (!refresh) return running;
+      await held.wait();
+      return { ...running, revision: "2" };
+    },
+    "research.update": () => ({ ...running, revision: "3", state: "paused" }),
+  }));
+  await app.waitFor("Which is faster?");
+  refresh = true;
+  const notification = app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: "study", revision: "2" } });
+  await held.started;
+  const edit = app.type("label:New question", "During refresh");
+  try {
+    await waitForView("draft during refresh", () => app.shows("During refresh"));
+    expect(rpcParams(app, "research.update")).toHaveLength(0);
+  } finally {
+    held.resolve();
+    await Promise.all([notification, edit]);
+  }
+  await app.waitFor("Revision 3");
+  const updates = rpcParams(app, "research.update");
+  expect(updates.map(p => p.action)).toEqual([{ kind: "pause" }]);
+  expect(updates[0].expected_revision).toBe("2");
+  expect(app.shows("During refresh")).toBe(true);
+});
+
+test("Research keeps domain input editable during pause and saves scope only after settlement", async () => {
+  const held = deferredReply<void>();
+  const study = { ...researchSnapshot(), state: "running", decisions: [] };
+  const app = await openChat(researchGateway("research", {
+    "research.get": () => study,
+    "research.update": async params => {
+      const { action } = params as { action: { kind: string } };
+      if (action.kind === "pause") await held.wait();
+      return { ...study, revision: action.kind === "pause" ? "2" : "3", state: "paused" };
+    },
+  }));
+  await app.waitFor("Which is faster?");
+  await app.press("label:Research sections >> Sources");
+  const input = "label:Allowed domains";
+  const typing = app.type(input, "one");
+  await held.started;
+  try {
+    expect(app.enabled(input)).toBe(true);
+    expect(app.enabled("Save source scope")).toBe(false);
+  } finally {
+    held.resolve();
+    await typing;
+  }
+  await app.waitFor("Revision 2");
+  await app.type(input, ".org");
+  await app.press("Local only");
+  await app.press("Save source scope");
+  await app.waitFor("Revision 3");
+  const updates = rpcParams(app, "research.update");
+  expect(updates.map(p => p.action)).toEqual([{ kind: "pause" }, { kind: "set_scope", local_only: true, domains: ["one.org"] }]);
+  expect(updates.map(p => p.expected_revision)).toEqual(["1", "2"]);
+});
+
+for (const field of ["Local only", "Allowed domains", "Source location", "New question"]) {
+  test(`Research pauses on first edit of ${field} and refuses to save after a pause conflict`, async () => {
+    let revision = "1";
+    const app = await openChat(researchGateway("research", {
+      "research.get": () => ({ ...researchSnapshot(revision), state: "running", decisions: [] }),
+      "research.update": () => { revision = "2"; return new FixtureRefusal("revision conflict"); },
+    }));
+    await app.waitFor("Which is faster?");
+    if (field !== "New question") {
+      await app.press("label:Research sections >> Sources");
+      await app.type("label:Filter sources", "Measure");
+      expect(rpcParams(app, "research.update")).toHaveLength(0);
+    }
+    if (field === "Local only") await app.press(field);
+    else await app.type(`label:${field}`, "a");
+    await app.waitFor("Revision 2");
+    const updates = rpcParams(app, "research.update");
+    expect(updates.map(p => p.action)).toEqual([{ kind: "pause" }, { kind: "pause" }]);
+    expect(updates.map(p => p.expected_revision)).toEqual(["1", "2"]);
+    expect(app.enabled(field === "New question" ? "Add question" : field === "Source location" ? "Add source" : "Save source scope")).toBe(false);
+  });
+}
+
+test("Research sends edits and controls with the latest Core revision and no implicit resume", async () => {
+  let study = { ...researchSnapshot(), state: "running" };
+  const app = await openChat(researchGateway("research", {
+    "research.get": () => study,
+    "research.update": params => {
+      const { action } = params as { action: { kind: string; text?: string } };
+      study = { ...study, revision: String(Number(study.revision) + 1),
+        state: action.kind === "resume" ? "running" : action.kind === "stop" ? "stopped" : "paused" };
+      if (action.kind === "edit_question") study.questions = [{ id: "q1", text: action.text! }];
+      if (action.kind === "remove_question") study.questions = [];
+      if (action.kind === "exclude_source" || action.kind === "restore_source") {
+        study.sources = [{ ...study.sources[0], excluded: action.kind === "exclude_source" }];
+      }
+      return study;
+    },
+  }));
+  await app.waitFor("Which is faster?");
+  const command = async (label: string, revision: number) => {
+    await app.press(label);
+    await app.waitFor(`Revision ${revision}`);
+  };
+  await command("Pause research", 2);
+  await app.clear("label:Edit question");
+  await app.type("label:Edit question", "Which is cheaper?");
+  await command("Save question", 3);
+  await command("Remove question", 4);
+  await app.press("label:Research sections >> Sources");
+  await app.type("label:Filter sources", "zzz");
+  await app.waitFor("No matching sources");
+  await app.clear("label:Filter sources");
+  await command("Exclude source", 5);
+  await command("Restore source", 6);
+  await app.type("label:Source location", "file:prices");
+  await command("Add source", 7);
+  await command("Resume research", 8);
+  await command("Stop research", 9);
+  expect(app.shows("Resume research")).toBe(false);
+  const updates = rpcParams(app, "research.update");
+  expect(updates.map(p => p.action)).toEqual([
+    { kind: "pause" }, { kind: "edit_question", id: "q1", text: "Which is cheaper?" }, { kind: "remove_question", id: "q1" },
+    { kind: "exclude_source", id: "s1" }, { kind: "restore_source", id: "s1" }, { kind: "add_source", locator: "file:prices" },
+    { kind: "resume" }, { kind: "stop" },
+  ]);
+  expect(updates.map(p => p.expected_revision)).toEqual(["1", "2", "3", "4", "5", "6", "7", "8"]);
+  expect(new Set(updates.map(p => p.command_id)).size).toBe(8);
+});
+
+test("Research never allows a decision against a snapshot behind the notified revision", async () => {
+  let revision = "1";
+  const app = await openChat(researchGateway("research", { "research.get": () => researchSnapshot(revision) }));
+  await app.waitFor("Revision 1");
+  revision = "3";
+  await app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: "study", revision: "9" } });
+  await app.waitFor("Research changed. Refresh to review it.");
+  expect(app.shows("Approve experiment")).toBe(false);
+  revision = "9";
+  await app.press("Refresh research");
+  await app.waitFor("Revision 9");
+  expect(app.shows("Approve experiment")).toBe(true);
+});
+
+test("Research rejects a late foreign snapshot and never saves a denied report", async () => {
+  let foreign = false;
+  const saves: unknown[] = [];
+  const handlers = researchGateway("research", {
+    "research.get": () => foreign ? { ...researchSnapshot(), session_key: "s-2", brief: "Foreign research" } : researchSnapshot(),
+    "research.update": () => new FixtureRefusal("Export refused"),
+  });
+  const exportHandlers = { ...handlers, "aleph.saveMemoryExport": (params: unknown) => { saves.push(params); return { ok: true }; } };
+  const app = await openChat(exportHandlers);
+  await app.waitFor("Which is faster?");
+  await app.press("label:Research sections >> Findings");
+  await app.press("Performance");
+  await app.press("Export report");
+  await app.waitFor("Export refused");
+  expect(saves).toHaveLength(0);
+  foreign = true;
+  await app.host.send("aleph.event", { topic: "connection.stale", data: {} });
+  await app.waitFor("Research changed. Refresh to review it.");
+  expect(app.shows("Foreign research")).toBe(false);
+});
+
+test("Research decisions are explicit and separate export uses only Core-authorized content", async () => {
+  const saves: unknown[] = [];
+  let revision = 1;
+  const handlers = researchGateway("research", {
+    "research.update": (params) => (params as { action: { kind: string } }).action.kind === "export_report"
+      ? { filename: "report.md", content: "Authorized copy" } : researchSnapshot(String(++revision)),
+  });
+  const exportHandlers = { ...handlers, "aleph.saveMemoryExport": (params: unknown) => { saves.push(params); return { ok: true }; } };
+  const app = await openChat(exportHandlers);
+  await app.waitFor("runtime stats");
+  expect(app.shows("Example Search")).toBe(true);
+  expect(app.shows("Run benchmark in sandbox")).toBe(true);
+  await app.press("Deny query");
+  await app.waitFor("Revision 2");
+  await app.press("Approve experiment");
+  await app.waitFor("Revision 3");
+  await app.press("label:Research sections >> Findings");
+  await app.press("Performance");
+  await app.waitFor("Original private report");
+  expect(saves).toHaveLength(0);
+  await app.press("Export report");
+  await app.waitUntil(() => saves.length === 1);
+  expect(saves).toEqual([{ content: "Authorized copy", format: "markdown" }]);
+  expect(rpcParams(app, "research.update").map(p => p.action)).toEqual([
+    { kind: "decide_query", id: "d1", approve: false }, { kind: "confirm_experiment", id: "d2", approve: true },
+    { kind: "export_report", id: "report" },
+  ]);
 });
 
 test("Chat keeps Auto selected across routing, completion and reset", async () => {
@@ -13905,12 +14459,11 @@ test("Chat plan clears the conversation when the current correction loses access
 });
 
 for (const code of [-32000, -32009]) test(`Chat plan uses terminal history when an older correction fails later (${code})`, async () => {
-  let fail!: (error: FixtureRefusal) => void;
-  const held = new Promise<FixtureRefusal>((resolve) => { fail = resolve; });
+  const correction = deferredReply<FixtureRefusal>();
   let reads = 0;
   const { handlers } = chatGateway({
     "chat.history": (params) => {
-      if ((params as { limit: number }).limit === 1) return held;
+      if ((params as { limit: number }).limit === 1) return correction.wait();
       if (++reads === 1) return { session_key: "s-1", active_run: "r-1", plan_stamp: planStamp("1"),
         plan: numberedPlan(1), messages: [{ role: "assistant", content: "Earlier answer" }] };
       return { session_key: "s-1", plan_stamp: planStamp("3"), plan: numberedPlan(4),
@@ -13922,12 +14475,13 @@ for (const code of [-32000, -32009]) test(`Chat plan uses terminal history when 
   await app.host.send("aleph.event", planChange("2", { items: [{ text: "Partial", status: "pending" }] }));
   const retry = app.press("label:Retry plan sync");
   try {
-    await app.waitUntil(() => rpcCalls(app, "chat.history") === 2);
+    await correction.started;
+    expect(rpcCalls(app, "chat.history")).toBe(2);
     await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 1 } });
     await app.waitFor("Settled");
     expect(app.shows("4 more")).toBe(true);
   } finally {
-    fail(new FixtureRefusal("Unavailable", code));
+    correction.resolve(new FixtureRefusal("Unavailable", code));
     await retry;
   }
   await app.type("label:Message", "Follow up");
@@ -13938,8 +14492,7 @@ for (const code of [-32000, -32009]) test(`Chat plan uses terminal history when 
 });
 
 test("Chat plan resets expansion when switching sessions and ignores late corrections", async () => {
-  let finish!: (history: unknown) => void;
-  const held = new Promise<unknown>((resolve) => { finish = resolve; });
+  const correction = deferredReply<unknown>();
   const { handlers } = chatGateway({
     "sessions.list": () => ({ sessions: [
       { key: "s-1", label: "Release notes", message_count: 3 },
@@ -13947,7 +14500,7 @@ test("Chat plan resets expansion when switching sessions and ignores late correc
     ], count: 2 }),
     "chat.history": (params) => {
       const { session_key, limit } = params as { session_key: string; limit: number };
-      if (limit === 1) return held;
+      if (limit === 1) return correction.wait();
       return { session_key, plan: numberedPlan(6), plan_stamp: planStamp("1"),
         messages: [{ role: "assistant", content: session_key === "s-1" ? "Earlier answer" : "Beta answer" }] };
     },
@@ -13959,14 +14512,15 @@ test("Chat plan resets expansion when switching sessions and ignores late correc
   await app.host.send("aleph.event", planChange("2", { items: [{ text: "Partial", status: "pending" }] }));
   const retry = app.press("label:Retry plan sync");
   try {
-    await app.waitUntil(() => rpcCalls(app, "chat.history") === 2);
+    await correction.started;
+    expect(rpcCalls(app, "chat.history")).toBe(2);
     await app.press("label:Open chat Beta notes");
     await app.waitFor("Beta answer");
     await app.waitFor("5 more");
     await app.press("label:Open chat Release notes");
     await app.waitFor("Earlier answer");
   } finally {
-    finish({ session_key: "s-1", plan: null, plan_stamp: planStamp("9") });
+    correction.resolve({ session_key: "s-1", plan: null, plan_stamp: planStamp("9") });
     await retry;
   }
   await app.waitFor("5 more");

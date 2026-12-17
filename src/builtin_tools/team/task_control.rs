@@ -19,8 +19,11 @@ use tracing::debug;
 
 use crate::error::{AlephError, Result};
 use crate::sync_primitives::Arc;
-use crate::tasks::coordination::{CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, TaskControl};
+use crate::tasks::coordination::{
+    CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, TaskControl, TaskScope,
+};
 use crate::tools::AlephTool;
+use crate::workflow::control::{self, WorkflowAction};
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "action")]
@@ -89,10 +92,15 @@ impl TeamTaskControlTool {
             .ok_or_else(not_found)?;
         // Same error a genuinely absent task produces — a foreign task must
         // not be distinguishable from one that never existed.
-        if !crate::teams::task_team_reachable(self.team_store.as_ref(), task.team_id.as_deref())
-            .await
-        {
-            return Err(not_found());
+        match &task.scope {
+            TaskScope::Workflow { .. } => {
+                control::authorize_step(self.coord_store.as_ref(), &task)
+                    .await
+                    .map_err(|_| not_found())?;
+            }
+            TaskScope::Team { .. }
+                if super::team_task_reachable(self.team_store.as_ref(), &task).await => {}
+            _ => return Err(not_found()),
         }
         Ok(task)
     }
@@ -102,17 +110,27 @@ impl TeamTaskControlTool {
         task_id: String,
         control: TaskControl,
     ) -> Result<TeamTaskControlOutput> {
-        self.fetch_task(&task_id).await?;
-        let status = self.coord_store.control_task(&task_id, control).await?;
+        let task = self.fetch_task(&task_id).await?;
+        let action = match control {
+            TaskControl::Pause => WorkflowAction::Pause,
+            TaskControl::Resume => WorkflowAction::Resume,
+        };
+        let status = if matches!(task.scope, TaskScope::Workflow { .. }) {
+            if !control::apply_step(self.coord_store.as_ref(), &task, action).await? {
+                return Err(AlephError::invalid_input(
+                    "Workflow step cannot change state",
+                ));
+            }
+            self.fetch_task(&task_id).await?.status
+        } else {
+            control::legacy_direction(&task, action)?;
+            self.coord_store.control_task(&task_id, control).await?
+        };
         Ok(TeamTaskControlOutput {
             task_id,
             status: status.to_string(),
             action: control.as_str().into(),
         })
-    }
-
-    async fn fetch_status(&self, task_id: &str) -> Result<CoordTaskStatus> {
-        Ok(self.fetch_task(task_id).await?.status)
     }
 }
 
@@ -141,6 +159,7 @@ impl AlephTool for TeamTaskControlTool {
             TeamTaskControlArgs::Retry { task_id } => {
                 debug!(task_id = %task_id, "team_task_control: retry");
                 let task = self.fetch_task(&task_id).await?;
+                control::legacy_direction(&task, WorkflowAction::Retry)?;
                 if matches!(task.status, CoordTaskStatus::InProgress) {
                     return Err(AlephError::invalid_input(
                         "cannot retry an in-progress task — cancel it first".to_string(),
@@ -166,7 +185,13 @@ impl AlephTool for TeamTaskControlTool {
                 // Completed already satisfies dependents (skip would only
                 // relabel it) and Cancelled was an explicit abort — both
                 // rejected with a pointer at retry.
-                let current = self.fetch_status(&task_id).await?;
+                let task = self.fetch_task(&task_id).await?;
+                if matches!(task.scope, TaskScope::Workflow { .. }) {
+                    return Err(AlephError::invalid_input(
+                        "Workflow success dependencies cannot be waived",
+                    ));
+                }
+                let current = task.status;
                 match current {
                     CoordTaskStatus::Skipped => {
                         return Ok(TeamTaskControlOutput {
@@ -184,14 +209,15 @@ impl AlephTool for TeamTaskControlTool {
                     _ => {}
                 }
                 self.coord_store
-                    .update_task(
-                        &task_id,
+                    .update_task_if_current(
+                        &task,
                         CoordTaskUpdate {
                             status: Some(CoordTaskStatus::Skipped),
                             ..Default::default()
                         },
                     )
-                    .await?;
+                    .await?
+                    .ok_or_else(|| AlephError::invalid_input("Task changed before skip"))?;
                 Ok(TeamTaskControlOutput {
                     task_id,
                     status: "skipped".into(),
@@ -200,7 +226,8 @@ impl AlephTool for TeamTaskControlTool {
             }
             TeamTaskControlArgs::Cancel { task_id } => {
                 debug!(task_id = %task_id, "team_task_control: cancel");
-                let current = self.fetch_status(&task_id).await?;
+                let task = self.fetch_task(&task_id).await?;
+                let current = task.status;
                 match current {
                     CoordTaskStatus::Cancelled => {
                         return Ok(TeamTaskControlOutput {
@@ -229,15 +256,7 @@ impl AlephTool for TeamTaskControlTool {
                     // cancelled whichever way the run ends.
                     _ => {}
                 }
-                self.coord_store
-                    .update_task(
-                        &task_id,
-                        CoordTaskUpdate {
-                            status: Some(CoordTaskStatus::Cancelled),
-                            ..Default::default()
-                        },
-                    )
-                    .await?;
+                control::cancel_step(self.coord_store.as_ref(), &task).await?;
                 Ok(TeamTaskControlOutput {
                     task_id,
                     status: "cancelled".into(),
@@ -266,7 +285,7 @@ mod tests {
     async fn make_task(store: &Arc<dyn CoordTaskStore>, id: &str) -> String {
         let task = store
             .create_task(NewCoordTask {
-                team_id: None,
+                team_id: Some("team-1".into()),
                 subject: id.to_string(),
                 description: String::new(),
                 owner: Some("agent-1".to_string()),

@@ -108,7 +108,7 @@ impl CommandEntry {
         // Formal entries precede runtime aliases. Keep the first owner of each
         // path, allowing a bare alias and its namespace to coexist.
         let mut seen = std::collections::HashSet::new();
-        commands
+        let mut entries: Vec<_> = commands
             .iter()
             .filter(|entry| {
                 !matches!(
@@ -128,7 +128,17 @@ impl CommandEntry {
                     seen.insert(name).then_some(root)
                 }
             })
-            .collect()
+            .collect();
+        // The tool schema also describes management operations. The palette
+        // and /help show the user-facing slash syntax for this entry.
+        for entry in &mut entries {
+            if entry.name == "workflow" && !entry.is_namespace {
+                entry.param_hint = Some("[request | run <name> [input]]".into());
+                entry.hint =
+                    "Show templates and session runs, or launch a workflow without a team".into();
+            }
+        }
+        entries
     }
 
     fn parse_one(val: &serde_json::Value) -> Option<Self> {

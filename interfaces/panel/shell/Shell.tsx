@@ -25,7 +25,7 @@ import { type Binding, type Prefs, readPrefs } from "./prefs";
 import { appearanceController } from "./appearance";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
-import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type ChatSendLease, type CommandSpec, type ConnectionState, composerKey, createChatSends, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, readDashboardSection, type ShellAccess } from "./sdk";
+import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type ChatSendLease, type CommandSpec, type ConnectionState, composerKey, createChatSends, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, type ResearchDrafts, readDashboardSection, type ShellAccess } from "./sdk";
 import { createWorkspaceEditor } from "./GatewayWorkspaces";
 import type { EmbeddingDraftRecovery } from "./GatewayEmbeddingProviders";
 import type { GenerationDraftRecovery } from "./GatewayGeneration";
@@ -191,6 +191,7 @@ export function Shell() {
   let generationRecovery: GenerationDraftRecovery = { current: null };
   let memoryBatchScopes = createMemoryBatchScopes();
   const observationPositions = new Map<string, ObservationPosition>();
+  const researchDrafts = new Map<string, ResearchDrafts>();
   // Session composers are generation-bound. Unbound drafts can follow the same identity across reconnects.
   const chatComposers = new Map<string, ChatComposerState>();
   const composerSettlements = new Map<string, Signal<number>>();
@@ -203,6 +204,7 @@ export function Shell() {
     reembed.clear();
     intents.clear();
     observationPositions.clear();
+    researchDrafts.clear();
     chatComposers.clear();
     composerSettlements.clear();
     chatSendFiles.clear();
@@ -524,6 +526,15 @@ export function Shell() {
       }
       if (observationPositions.get("aleph:chat")?.target !== sessionKey) observationPositions.delete("aleph:chat");
       return true;
+    },
+    researchDrafts(sessionKey) {
+      if (connection().state !== "connected") return null;
+      let drafts = researchDrafts.get(sessionKey);
+      if (!drafts) {
+        drafts = { fields: new Map() };
+        researchDrafts.set(sessionKey, drafts);
+      }
+      return drafts;
     },
     chatComposer(sessionKey) {
       if (connection().state !== "connected") return null;

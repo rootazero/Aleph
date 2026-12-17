@@ -108,6 +108,45 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn scheduler_nested_limit() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let root_limit = 2;
+        let admission = Arc::new(Admission::new(root_limit));
+        let active = Arc::new(AtomicUsize::new(0));
+        let high = Arc::new(AtomicUsize::new(0));
+        let mut children = tokio::task::JoinSet::new();
+        for i in 0..12 {
+            let admission = admission.clone();
+            let active = active.clone();
+            let high = high.clone();
+            children.spawn(async move {
+                let session = "workflow-root".to_string();
+                let scope = if i % 2 == 0 {
+                    ChildScope::Session { session }
+                } else {
+                    ChildScope::Run {
+                        session,
+                        run_id: i.to_string(),
+                    }
+                };
+                let _slot = admission
+                    .acquire(&scope, &CancellationToken::new(), &CancellationToken::new())
+                    .await
+                    .unwrap();
+                high.fetch_max(active.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                tokio::task::yield_now().await;
+                active.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+        while let Some(done) = children.join_next().await {
+            done.unwrap();
+        }
+        let peak = high.load(Ordering::SeqCst);
+        assert!(peak > 0);
+        assert!(peak <= root_limit);
+    }
+
+    #[tokio::test]
     async fn active_permits_survive_lowering_and_revocation_cancels_queued_work() {
         let admission = Arc::new(Admission::new(2));
         let owner = CancellationToken::new();

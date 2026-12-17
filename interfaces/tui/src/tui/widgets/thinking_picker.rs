@@ -855,8 +855,15 @@ mod tests {
             .iter()
             .map(|c| c.symbol())
             .collect::<String>();
-        assert!(contents.contains("Follow default"));
-        assert!(contents.contains("high effective"));
+        if s.locale() == Locale::Zh {
+            // TestBackend pads the second cell of each wide glyph.
+            let text = contents.replace(' ', "");
+            assert!(text.contains("跟随默认"));
+            assert!(text.contains("high生效"));
+        } else {
+            assert!(contents.contains("Follow default"));
+            assert!(contents.contains("high effective"));
+        }
         assert!(!contents.contains('✓'));
     }
 
@@ -877,8 +884,12 @@ mod tests {
                 .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
                 .collect::<Vec<_>>()
                 .join("\n");
+            let follows_default = match s.locale() {
+                Locale::Zh => lines.replace(' ', "").contains("跟随默认"),
+                Locale::En => lines.contains("Follow default"),
+            };
             assert!(
-                lines.contains("Follow default")
+                follows_default
                     && lines.contains("high")
                     && lines.contains("8192 tokens")
                     && lines.contains("▸")

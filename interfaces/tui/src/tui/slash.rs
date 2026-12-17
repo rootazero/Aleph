@@ -90,7 +90,7 @@ pub enum LocalCommand {
     Stop,
     /// Truncate the last user+assistant turn from history
     Undo,
-    /// Undo last turn and re-submit the previous user message
+    /// Replay with the original receipt, or undo and resend legacy chat.
     Retry,
     /// Switch tool-progress display mode (None prints the current mode)
     Tools {
@@ -392,7 +392,7 @@ pub fn parse_input(input: &str) -> ParsedInput {
         }
         "/help" => ParsedInput::Local(LocalCommand::Help),
         "/quit" => ParsedInput::Local(LocalCommand::Quit),
-        _ => ParsedInput::Gateway(trimmed.to_string()),
+        _ => ParsedInput::Gateway(input.to_owned()),
     }
 }
 
@@ -404,6 +404,29 @@ pub fn local_commands() -> &'static [(&'static str, &'static str)] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workflow_command_roundtrip() {
+        for text in [
+            "/workflow",
+            " /WoRkFloW\t run  MixedCase {\"input\":\"原文\"}\n  ",
+            "/workflow run",
+            "/workflow 分两组检查\n  保留输出  ",
+            "/workflow --bad",
+        ] {
+            assert_eq!(parse_input(text), ParsedInput::Gateway(text.to_owned()));
+        }
+        for text in [
+            "Track three tasks",
+            "Send three subagents in parallel",
+            "Explain /workflow",
+        ] {
+            assert_eq!(parse_input(text), ParsedInput::NotSlashCommand);
+        }
+        assert!(!local_commands()
+            .iter()
+            .any(|(name, _)| name.trim_start_matches('/') == "workflow"));
+    }
 
     #[test]
     fn appearance_config_only_matches_the_complete_single_line_word() {
@@ -694,12 +717,12 @@ mod tests {
 
     #[test]
     fn mode_aliases_are_resolved_by_the_gateway_catalog() {
-        for alias in ["/AUTO", "/CHAT", "/WORK", "/CODE", "/DESIGN"] {
+        for alias in ["/AUTO", "/CHAT", "/WORK", "/CODE", "/DESIGN", "/RESEARCH"] {
             assert_eq!(parse_input(alias), ParsedInput::Gateway(alias.into()));
             let with_args = format!("{alias} on the release notes");
             assert_eq!(parse_input(&with_args), ParsedInput::Gateway(with_args));
         }
-        for mode in ["auto", "design"] {
+        for mode in ["auto", "design", "research"] {
             assert_eq!(
                 parse_input(&format!("/mode {mode}")),
                 ParsedInput::Local(LocalCommand::Knob {

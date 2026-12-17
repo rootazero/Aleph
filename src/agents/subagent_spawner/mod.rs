@@ -365,17 +365,21 @@ pub(crate) type CompletionEffects = futures::future::BoxFuture<'static, ()>;
 pub(crate) struct RemoteChild {
     pub(crate) lease: crate::gateway::subagents::Lease,
     pub(crate) scope: aleph_protocol::subagents_provider::ChildScope,
+    pub(crate) workflow: Option<crate::workflow::scheduler::DispatchGuard>,
     pub(crate) completion: Option<tokio::sync::oneshot::Sender<CompletionEffects>>,
 }
 
 pub async fn spawn(base: &SpawnerBase, req: SpawnRequest<'_>) -> Result<LoopRunResult, String> {
-    spawn_with_provider(base, req, None).await
+    let parent = crate::workflow::archive::WorkflowArchive::get(base.session.as_ref())
+        .and_then(|archive| archive.caller());
+    spawn_with_provider(base, req, None, parent.as_deref()).await
 }
 
 pub(crate) async fn spawn_with_provider(
     base: &SpawnerBase,
     req: SpawnRequest<'_>,
     mut remote: Option<RemoteChild>,
+    archive_parent: Option<&str>,
 ) -> Result<LoopRunResult, String> {
     let completion_target = remote.as_mut().and_then(|child| child.completion.take());
     let commit_lease = remote.as_ref().map(|child| child.lease.clone());
@@ -412,6 +416,12 @@ pub(crate) async fn spawn_with_provider(
                 permit = sem.acquire_owned() => permit
                     .map_err(|e| format!("sub-agent failed: subagent semaphore closed: {e}"))?,
             };
+            if let Some(guard) = remote.as_ref().and_then(|child| child.workflow.as_ref()) {
+                guard
+                    .check_start(&req.cancel, req.timeout_secs)
+                    .await
+                    .map_err(|fault| terminal_error(fault, req.timeout_secs))?;
+            }
             Some(permit)
         }
         None => None,
@@ -500,6 +510,25 @@ pub(crate) async fn spawn_with_provider(
     let run_body = async {
         // 2. Unique ephemeral session key for this sub-agent.
         let child_id = ephemeral_for(&req.agent_def.id, req.request_id);
+        let turn = uuid::Uuid::new_v4();
+        // Register before attach or fork seeding. Only the child's own turn
+        // can contribute events, even when a fork copies a full parent log.
+        let mut archive = crate::workflow::archive::WorkflowArchive::get(base.session.as_ref());
+        if let Some(candidate) = archive {
+            if !candidate
+                .register(
+                    base.parent_session_id.as_deref().unwrap_or_default(),
+                    req.request_id,
+                    archive_parent,
+                    &child_id,
+                    &turn,
+                )
+                .await
+                .map_err(|e| format!("sub-agent failed: archive registration: {e}"))?
+            {
+                archive = None;
+            }
+        }
 
         // 3. Attach the child session and seed the initial Turn + UserMessage.
         //    Any failure here surfaces immediately — the harness never runs.
@@ -661,7 +690,6 @@ pub(crate) async fn spawn_with_provider(
             _ => None,
         };
 
-        let turn = uuid::Uuid::new_v4();
         base.session
             .emit_event(
                 &child_id,
@@ -679,8 +707,20 @@ pub(crate) async fn spawn_with_provider(
         // reads what it is looking at and what it is being asked together —
         // rather than inferring an objective from a window that may start in
         // the middle of one.
+        let mut task_offset = if matches!(spawn_context, crate::agents::SpawnContext::Summary) {
+            effective_task.len() - req.task.len()
+        } else {
+            0
+        };
         if let Some(note) = fork_applied.as_ref().and_then(fork::ForkPlan::receipt) {
+            task_offset += note.len() + 2;
             effective_task = format!("{note}\n\n{effective_task}");
+        }
+        if let Some(archive) = archive {
+            archive
+                .task_range(&child_id, task_offset, req.task.len())
+                .await
+                .map_err(|e| format!("sub-agent failed: archive task range: {e}"))?;
         }
         base.session
             .emit_event(
@@ -896,7 +936,7 @@ pub(crate) async fn spawn_with_provider(
             // Tagged with the sub-role's `agent_def.id` (not the parent's)
             // so per-role tool stats attribute to the role that actually ran
             // the tool. No writer (tests / legacy callers) → Noop.
-            tool_signal_sink: match base.raw_memory_writer.clone() {
+            tool_signal_sink: match base.raw_memory_writer.clone().filter(|_| archive.is_none()) {
                 Some(store) => Arc::new(crate::memory::tool_signal_sink::RawMemoryToolSink::new(
                     store,
                     // The sub-role's id is the BASE; the partition it files
@@ -996,24 +1036,36 @@ pub(crate) async fn spawn_with_provider(
             outcome
         };
 
-        match outcome {
-            Err(_elapsed) => Err(format!("Sub-agent timed out after {}s", req.timeout_secs)),
+        let (failure, receipt) = match outcome {
+            Err(_elapsed) => {
+                let timeout = format!("Sub-agent timed out after {}s", req.timeout_secs);
+                (timeout.clone(), timeout)
+            }
             Ok(Err(panic_payload)) => {
                 let msg = crate::utils::panic_payload::panic_message(&*panic_payload);
-                Err(format!("sub-agent panicked: {msg}"))
+                (
+                    format!("sub-agent panicked: {msg}"),
+                    "Sub-agent panicked".into(),
+                )
             }
-            Ok(Ok(Err(error))) => Err(error),
+            Ok(Ok(Err(error))) => {
+                let receipt = if error == "sub-agent failed: cancelled" {
+                    "Sub-agent cancelled"
+                } else {
+                    "Sub-agent execution failed"
+                };
+                (error, receipt.to_owned())
+            }
             Ok(Ok(Ok(()))) => {
                 // 8. Query the harness directly for the `hit_limit` and
                 //    `total_tokens` signals. The previous implementation
                 //    reconstructed these from the event log because the harness
                 //    had been moved into the async closure; with
                 //    `Arc<AgentHarness>` we just read the flags.
-                let hit_limit = harness.hit_limit();
-
+                let termination = harness.terminate_reason();
                 let total_tokens = harness.total_tokens();
                 let result =
-                    extract_run_result(base.session.as_ref(), &child_id, hit_limit, total_tokens)
+                    extract_run_result(base.session.as_ref(), &child_id, termination, total_tokens)
                         .await?;
 
                 // Emit SubagentReturned to the parent session. Same
@@ -1049,7 +1101,7 @@ pub(crate) async fn spawn_with_provider(
                     .parent_agent_id
                     .clone()
                     .unwrap_or_else(|| "default".to_string());
-                let writer = base.raw_memory_writer.clone();
+                let writer = base.raw_memory_writer.clone().filter(|_| archive.is_none());
                 let captures = base.capture_registry.clone();
                 let memory_runtime = base.memory_runtime.clone();
                 let session = base.session.clone();
@@ -1086,9 +1138,26 @@ pub(crate) async fn spawn_with_provider(
                         .await;
                     }
                 });
-                Ok((result, effects))
+                return Ok((result, effects));
+            }
+        };
+        // Panic payloads and provider errors may echo private input or prompts.
+        // Preserve only the host classification in the child session and keep
+        // the original error contract (including exact cancellation text).
+        if let Some(archive) = archive {
+            let event = SessionEvent::Error {
+                turn_id: Some(turn),
+                kind: crate::session::events::ErrorKind::Subagent,
+                message: receipt,
+                recoverable: false,
+                at: now_ms(),
+            };
+            if base.session.emit_event(&child_id, event).await.is_err() {
+                archive.journal_failed(&child_id).await;
+                tracing::error!(%child_id, "Could not journal workflow child failure");
             }
         }
+        Err(failure)
     };
     let body = crate::sandbox::context::with_exec_workspace_binding(exec_workspace, run_body);
     let result = match fs_scope {
@@ -1172,6 +1241,8 @@ async fn run_in_companion(
                 settings,
             },
             cancel,
+            remote.workflow.as_ref(),
+            request.timeout_secs,
         )
         .await?;
     let effect_result = harness
@@ -1189,7 +1260,7 @@ async fn run_in_companion(
     }
 }
 
-fn terminal_error(
+pub(crate) fn terminal_error(
     fault: aleph_protocol::subagents_provider::ProviderFault,
     timeout_secs: u64,
 ) -> String {
@@ -1254,15 +1325,14 @@ fn build_effective_task(
 /// `iterations` := count of `AssistantMessage` events.
 /// `tool_calls_made` := count of `ToolCallRequested` events.
 /// `final_text` := text of the last `AssistantMessage`, or `None`.
-/// `hit_limit` := passed in by the caller (sourced from
-///                 `AgentHarness::hit_limit()` after the run); surfaced to the
-///                 parent model as `hit_iteration_limit` by the subagent tool.
+/// `hit_limit` := derived from the harness termination reason. Recovery
+/// supplies `Completed` only after verifying the scoped terminal receipt.
 /// `total_tokens` := passed in by the caller (sourced from
 ///                 `AgentHarness::total_tokens()` after the run).
-async fn extract_run_result(
+pub(crate) async fn extract_run_result(
     session: &dyn SessionService,
     child_id: &SessionId,
-    hit_limit: bool,
+    termination: TerminateReason,
     total_tokens: u64,
 ) -> Result<LoopRunResult, String> {
     let all = session
@@ -1315,7 +1385,8 @@ async fn extract_run_result(
         iterations,
         tool_calls_made,
         total_tokens: total_tokens as usize,
-        hit_limit,
+        hit_limit: termination.is_forced_stop(),
+        termination,
     })
 }
 

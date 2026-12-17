@@ -221,6 +221,42 @@ pub fn current_turn_context() -> Option<TurnContext> {
     TURN_CONTEXT.try_with(|t| t.clone()).ok()
 }
 
+// A child can share the parent's routing context. Only the root service
+// receives the additional grant. A dropped engine guard revokes it.
+pub(crate) type UserGrant = std::sync::Weak<crate::workflow::admission::UserTurn>;
+tokio::task_local! { pub(crate) static USER_GRANT: Option<UserGrant>; }
+
+/// Preserve a live root grant across the owned tool task, never across a new agent.
+pub(crate) fn carry_tool_invocation<F>(future: F) -> futures::future::BoxFuture<'static, F::Output>
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let grant = current_user_turn().as_ref().map(std::sync::Arc::downgrade);
+    crate::memory::runtime::carry(USER_GRANT.scope(grant, future))
+}
+
+pub(crate) fn current_user_turn() -> Option<std::sync::Arc<crate::workflow::admission::UserTurn>> {
+    let grant = USER_GRANT
+        .try_with(Clone::clone)
+        .ok()
+        .flatten()?
+        .upgrade()?;
+    TURN_CONTEXT
+        .try_with(|turn| {
+            if turn.side_question || turn.unattended {
+                return None;
+            }
+            let live = crate::gateway::execution_engine::LiveUserTurn::lookup(
+                &turn.run_id,
+                &turn.session_key,
+            )?;
+            std::sync::Arc::ptr_eq(&live, &grant).then_some(live)
+        })
+        .ok()
+        .flatten()
+}
+
 /// The plan → build handoff cell of the turn currently executing a tool.
 ///
 /// `None` outside a scoped turn and on every turn that is not planning — the

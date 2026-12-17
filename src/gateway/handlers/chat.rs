@@ -513,6 +513,20 @@ fn history_tool_calls(
 // Handler Functions
 // ============================================================================
 
+/// Retry handles are distinct from RPC IDs and conversation-history row IDs.
+/// A malformed retry must never silently turn into a fresh launch.
+pub fn retry_message_id(
+    params: Option<&serde_json::Value>,
+) -> Result<Option<String>, &'static str> {
+    match params.and_then(|p| p.get("retry_message_id")) {
+        None => Ok(None),
+        Some(serde_json::Value::String(id)) if matches!(id.len(), 101 | 166) => {
+            Ok(Some(id.clone()))
+        }
+        _ => Err("Invalid retry_message_id. Supply the original message_id."),
+    }
+}
+
 /// Chat send preserves `agent.run` inputs and adds an explicit exact-run opt-in.
 #[derive(Debug, Deserialize)]
 pub struct ChatSendParams {
@@ -1467,14 +1481,19 @@ pub async fn handle_clear(
     );
 
     match session_manager.reset_session(&session_key).await {
-        Ok(cleared) => JsonRpcResponse::success(
-            request.id,
-            json!({
-                "session_key": params.session_key,
-                "cleared": cleared || retired > 0,
-                "events_retired": retired,
-            }),
-        ),
+        Ok(cleared) => {
+            if let Err(error) = crate::research::purge(&session_key.to_key_string()) {
+                return JsonRpcResponse::error(request.id, INTERNAL_ERROR, error);
+            }
+            JsonRpcResponse::success(
+                request.id,
+                json!({
+                    "session_key": params.session_key,
+                    "cleared": cleared || retired > 0,
+                    "events_retired": retired,
+                }),
+            )
+        }
         Err(e) => JsonRpcResponse::error(
             request.id,
             INTERNAL_ERROR,

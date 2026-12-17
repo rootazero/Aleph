@@ -271,9 +271,30 @@ pub struct RawDashboardPage {
     pub total: i64,
 }
 
+/// A per-store projection. The raw database remains authoritative for deletions.
+#[async_trait]
+pub trait WorkflowMemoryObserver: Send + Sync {
+    async fn deleted(&self, generation: &str) -> Result<(), AlephError>;
+    fn captures(&self, session: Option<&str>) -> bool;
+}
+
+pub type WorkflowMemoryLink =
+    std::sync::RwLock<Option<std::sync::Weak<dyn WorkflowMemoryObserver>>>;
+
 /// Storage trait for raw memory records.
 #[async_trait]
 pub trait RawMemoryStore: Send + Sync {
+    fn workflow_link(&self) -> Option<&WorkflowMemoryLink> {
+        None
+    }
+
+    fn workflow_observer(&self) -> Option<std::sync::Arc<dyn WorkflowMemoryObserver>> {
+        self.workflow_link()?
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()?
+            .upgrade()
+    }
     /// Read user-facing raw records, newest first, and count the same matches.
     /// Tool invocations are excluded. `None` selects all partitions and
     /// `Some(&[])` selects none. A trimmed, nonempty query matches a literal
@@ -317,6 +338,26 @@ pub trait RawMemoryStore: Send + Sync {
         Err(AlephError::other(
             "Raw deletion is not supported by this store",
         ))
+    }
+
+    /// Workflow checkpoints live in a separate database. Only a backend that
+    /// fences insertions against deletion in its own transaction can opt in.
+    async fn workflow_deleted(&self, _generation: &str) -> Result<bool, AlephError> {
+        Err(AlephError::other(
+            "workflow archive deletion fence unavailable",
+        ))
+    }
+
+    /// A committed event or its tombstone suppresses replay before capture hooks.
+    /// The event key is the stable ID of its first chunk.
+    async fn workflow_event_recorded(&self, _event: &str) -> Result<bool, AlephError> {
+        Err(AlephError::other("workflow event lookup unavailable"))
+    }
+
+    /// Publish all filtered chunks in order, or none. First complete writer wins.
+    /// Implementations must fence both run and event deletion in this transaction.
+    async fn insert_workflow_event(&self, _chunks: Vec<RawMemory>) -> Result<(), AlephError> {
+        Err(AlephError::other("atomic workflow archive unavailable"))
     }
 
     /// Insert a raw memory record.

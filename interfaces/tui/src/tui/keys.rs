@@ -671,7 +671,7 @@ fn handle_input_key(state: &mut AppState, textarea: &mut TextArea, key: KeyEvent
             match slash::parse_input(&text) {
                 ParsedInput::Local(cmd) => Action::LocalCommand(cmd),
                 ParsedInput::Gateway(cmd_text) => Action::GatewayCommand(cmd_text),
-                ParsedInput::NotSlashCommand => Action::SendMessage(text.trim().to_owned()),
+                ParsedInput::NotSlashCommand => Action::SendMessage(text),
             }
         }
 
@@ -1321,6 +1321,32 @@ mod palette_key_tests {
         state.open_command_palette();
         type_into_palette(&mut state, text);
         state
+    }
+
+    #[test]
+    fn workflow_command_roundtrip_from_gateway_palette() {
+        let mut state = AppState::new("s".into(), "m".into());
+        state.gateway_commands = command_tree::CommandEntry::parse_from_json(&serde_json::json!({
+            "commands": [{"name":"workflow", "hint":"Workflow", "is_namespace":false}]
+        }));
+        assert_eq!(
+            state.gateway_commands[0].param_hint.as_deref(),
+            Some("[request | run <name> [input]]")
+        );
+        for input in [
+            "workflow",
+            "WoRkFlow   run  MixedCase  原文  ",
+            "workflow run",
+        ] {
+            state.open_command_palette();
+            type_into_palette(&mut state, input);
+            let line = state.palette.as_ref().unwrap().selected_command().unwrap();
+            assert_eq!(
+                slash::parse_input(&line),
+                ParsedInput::Gateway(format!("/{input}"))
+            );
+            state.close_overlay();
+        }
     }
 
     #[test]
