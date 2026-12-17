@@ -74,11 +74,12 @@ def desktop_rpc(endpoint, *, name='session-restart-qa', observe_event=None, chil
             raise RuntimeError(f'no Desktop IPC response to {method}')
 
         platform = {'win32': 'windows', 'darwin': 'macos'}.get(sys.platform, 'linux')
-        call('system.hello', {
+        hello = call('system.hello', {
             'protocol': {'major': 1, 'minor': 1},
             'client': {'name': name, 'version': '1', 'platform': platform, 'ui_runtime': 'test'},
             'features': ['live_events', 'chat_transcript'],
         })
+        call.hello = hello
         call.read_frame = read_frame
         yield call
 

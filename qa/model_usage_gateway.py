@@ -76,6 +76,7 @@ def paired_web_rpc(server, root, env, aleph, port, user, *, observe_event=None):
                                     'client': {'name': 'Model usage QA', 'version': '1', 'platform': 'web', 'ui_runtime': 'test'}})
         assert 'live_events' in hello['features'], hello
         assert len(hello['subject']) == 32, hello
+        call.hello = hello
         call.read_frame = read_frame
         yield call
 
