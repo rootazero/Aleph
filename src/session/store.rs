@@ -948,6 +948,14 @@ pub fn migrate_add_session_events(conn: &Connection) -> Result<(), AlephError> {
         BEGIN
             DELETE FROM session_view_folds WHERE session_id=OLD.session_id;
         END;
+        CREATE TABLE IF NOT EXISTS session_raw_resets (
+            session_id TEXT PRIMARY KEY NOT NULL,
+            through_seq INTEGER NOT NULL CHECK (through_seq >= 0)
+        );
+        CREATE TRIGGER IF NOT EXISTS session_raw_reset_delete AFTER DELETE ON session_events
+        BEGIN
+            DELETE FROM session_raw_resets WHERE session_id=OLD.session_id AND through_seq=OLD.seq;
+        END;
         CREATE TABLE IF NOT EXISTS session_retire_generations (
             session_id TEXT    NOT NULL,
             generation INTEGER NOT NULL,
@@ -3566,6 +3574,14 @@ impl SessionEventStore for SqliteEventStore {
         // Only a standalone full reset changes the session incarnation. A
         // batch rewind, individual record retirement or fold retains the mode.
         if from_seq == 1 {
+            // Keep the log append-only, but start raw recovery after this incarnation.
+            let head = observation::head_seq(&tx, &session_key)?;
+            tx.execute(
+                "INSERT INTO session_raw_resets(session_id, through_seq) VALUES (?1, ?2)
+                 ON CONFLICT(session_id) DO UPDATE SET through_seq=excluded.through_seq",
+                params![session_key, head],
+            )
+            .map_err(recovery_sql_error)?;
             write_context_policy(
                 &tx,
                 &session_id.to_key_string(),
@@ -3957,12 +3973,16 @@ impl FoldRecoverySnapshot for SqliteFoldRecovery<'_> {
 
     fn raw_snapshot(&self) -> Result<super::RawSnapshot, SessionError> {
         let revision = self.revision()?;
+        let reset: u64 = self.conn.query_row(
+            "SELECT COALESCE((SELECT through_seq FROM session_raw_resets WHERE session_id=?1), 0)",
+            [self.session_key], |row| row.get(0),
+        ).map_err(recovery_sql_error)?;
         // Like session_decompress, use Core evidence for both legacy and
         // producer-owned folds. No producer receives a grant from this read.
         let checkpoints: Vec<_> = self
             .fold_records(None)?
             .into_iter()
-            .filter(|row| checkpoint_span(row).is_some())
+            .filter(|row| row.seq > reset && checkpoint_span(row).is_some())
             .map(|row| row.event)
             .collect();
         let folds = crate::context::compact::folds::list_folds(&revision.branch, &checkpoints);
@@ -3985,11 +4005,13 @@ impl FoldRecoverySnapshot for SqliteFoldRecovery<'_> {
                         SELECT seq FROM session_events_fts WHERE session_id=?1
                     ) THEN e.payload_json END,
                     e.retired_at IS NOT NULL, e.event_type
-             FROM session_events e WHERE e.session_id=?1 ORDER BY e.seq",
+             FROM session_events e WHERE e.session_id=?1 AND e.seq>?2 ORDER BY e.seq",
             )
             .map_err(recovery_sql_error)?;
-        let mut rows = stmt.query([self.session_key]).map_err(recovery_sql_error)?;
-        let mut next = 1;
+        let mut rows = stmt
+            .query(params![self.session_key, reset])
+            .map_err(recovery_sql_error)?;
+        let mut next = reset + 1;
         while let Some(row) = rows.next().map_err(recovery_sql_error)? {
             let seq: u64 = row.get(0).map_err(recovery_sql_error)?;
             if seq > next {
@@ -6089,6 +6111,64 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(rows, 2, "soft delete must not drop rows");
+    }
+
+    #[tokio::test]
+    async fn raw_view_reset_excludes_old_fold_gaps_but_preserves_new_erasure() {
+        let store = make_store();
+        let id = sample_session_id();
+        for start in [1, 3] {
+            store
+                .append(
+                    &id,
+                    start,
+                    &user_message(uuid::Uuid::new_v4(), "original", 1),
+                    1,
+                )
+                .await
+                .unwrap();
+            let raw = crate::session::raw_view::load(&store, &id).await.unwrap();
+            assert!(raw.gaps.is_empty());
+            assert_eq!(raw.events.len(), 1);
+            assert_eq!(raw.events[0].seq, start);
+            let marker = SessionEvent::FoldRecorded {
+                fold_id: format!("legacy-{start}"),
+                from_seq: start,
+                to_seq: start,
+                summary_ref: uuid::Uuid::new_v4().to_string(),
+                strategy: "manual".into(),
+                trigger: "manual-command".into(),
+                folded_tokens: 8,
+                summary_tokens: 1,
+                owner: None,
+                at: 2,
+            };
+            store
+                .append_batch(
+                    &id,
+                    start + 1,
+                    &[(marker, 2)],
+                    Some(Retire::Through {
+                        through: start,
+                        live: 1,
+                    }),
+                    Durability::Normal,
+                )
+                .await
+                .unwrap();
+            store.retire_record(&id, start).await.unwrap();
+            assert_eq!(
+                crate::session::raw_view::load(&store, &id)
+                    .await
+                    .unwrap()
+                    .gaps,
+                vec![(start, start)]
+            );
+            store.retire_from(&id, 1).await.unwrap();
+            let cleared = crate::session::raw_view::load(&store, &id).await.unwrap();
+            assert!(cleared.events.is_empty() && cleared.gaps.is_empty());
+            assert_eq!(cleared.revision.head, start + 1);
+        }
     }
 
     #[tokio::test]
