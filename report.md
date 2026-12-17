@@ -462,4 +462,4 @@ NSH 调用端首轮 12/14 对变慢，因此独立追加 14 对（原顺序与�
 
 ## 12. 恢复与验收
 
-macOS arm64 原生完成，复核后再次确认 src、shared、interfaces、desktop 相对基线无差异。工具 6 项自测、bash qa/nsh_s2_shell/test_nsh_dev_fast.sh、四包 cargo test（638 通过、0 失败、2 忽略）、三端带 tsx-panel 的 cargo check、git diff --check 通过。保留既有编译警告，包括 NSH 未使用的 std::cell::Cell 导入。完整命令见[计划](docs/superpowers/plans/2026-12-17-04-incremental-real-edits.md)。仅增加 QA 工具、证据与文档。未运行变体、未做应用启动或打包验证，Linux、Windows 未测。
+macOS arm64 原生完成，复核后再次确认 src、shared、interfaces、desktop 相对基线无差异。工具 6 项自测及 2 项复核脚本测试、bash qa/nsh_s2_shell/test_nsh_dev_fast.sh、四包 cargo test（638 通过、0 失败、2 忽略）、三端带 tsx-panel 的 cargo check、git diff --check 通过。保留既有编译警告，包括 NSH 未使用的 std::cell::Cell 导入。完整命令见[计划](docs/superpowers/plans/2026-12-17-04-incremental-real-edits.md)。仅增加 QA 工具、证据与文档。未运行变体、未做应用启动或打包验证，Linux、Windows 未测。
