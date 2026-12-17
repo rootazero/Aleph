@@ -79,18 +79,32 @@ impl ExecutionJournal {
         request: SessionEvent,
         parent: Option<ToolExecutionKey>,
     ) -> Result<(), SessionError> {
-        let seqs = self
-            .service
-            .emit_batch(
-                &self.session,
-                vec![request, self.marker(parent, now_ms())],
-                None,
-            )
+        self.open_with_prefix(Vec::new(), request, parent, now_ms())
             .await?;
-        if let Some(&seq) = seqs.first() {
-            let _ = self.request_seq.set(seq);
-        }
         Ok(())
+    }
+
+    pub(crate) async fn open_with_prefix(
+        &self,
+        mut events: Vec<SessionEvent>,
+        request: SessionEvent,
+        parent: Option<ToolExecutionKey>,
+        at: Timestamp,
+    ) -> Result<Vec<u64>, SessionError> {
+        let index = events.len();
+        events.extend([request, self.marker(parent, at)]);
+        let seqs = self.service.emit_batch(&self.session, events, None).await?;
+        let seq = seqs
+            .get(index)
+            .ok_or_else(|| SessionError::Other("missing tool request sequence".into()))?;
+        self.request_seq
+            .set(*seq)
+            .map_err(|_| SessionError::Other("tool journal already opened".into()))?;
+        Ok(seqs)
+    }
+
+    pub(crate) fn request_sequence(&self) -> Option<u64> {
+        self.request_seq.get().copied()
     }
 
     pub(crate) fn in_handler() -> Option<Self> {
@@ -116,7 +130,7 @@ impl ExecutionJournal {
         Ok((
             crate::session::replay::ReplayDispatch {
                 key: self.key.clone(),
-                request_seq: *self.request_seq.get().ok_or_else(denied)?,
+                request_seq: self.request_sequence().ok_or_else(denied)?,
             },
             self.attempt_id.ok_or_else(denied)?,
         ))
