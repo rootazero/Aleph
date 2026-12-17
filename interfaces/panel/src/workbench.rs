@@ -54,10 +54,22 @@ mod tests {
         assert_eq!(show["resource"]["key"], key);
         assert_eq!(model.dispatch(reply)["effect"], "keep");
         model.dispatch(json!({"type":"save","scope":scope,"key":key,"revision":3,"viewport":{"draft":"mine","zoom":1.0,"scroll":1}}));
-        let next = model.dispatch(json!({"type":"open","scope":scope,"key":key}));
-        let updated=model.dispatch(json!({"type":"resolve","scope":scope,"key":key,"request":next["request"],"result":{"status":"granted","revision":4},"activity":idle()}));
+        let reopen = |model: &mut WorkbenchModel| {
+            let next = model.dispatch(json!({"type":"open","scope":scope,"key":key}));
+            model.dispatch(json!({
+                "type":"resolve", "scope":scope, "key":key, "request":next["request"],
+                "result":{"status":"granted","revision":4}, "activity":idle()
+            }))
+        };
+        let mut updated = reopen(&mut model);
         assert_eq!(updated["viewport"]["draft"], "mine");
         assert_eq!(updated["viewport"]["base_revision"], 3);
+        updated["viewport"]["scroll"] = json!(42);
+        let saved = model.dispatch(json!({
+            "type":"save", "scope":scope, "key":key, "revision":4, "viewport":updated["viewport"]
+        }));
+        assert_eq!(saved["effect"], "keep");
+        assert_eq!(reopen(&mut model)["viewport"], updated["viewport"]);
         assert_eq!(model.dispatch(json!({"type":"open"}))["effect"], "explain");
     }
     fn idle() -> serde_json::Value {

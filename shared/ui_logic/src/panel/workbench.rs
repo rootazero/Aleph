@@ -330,11 +330,20 @@ impl WorkbenchModel {
                     return keep();
                 }
                 let entry = self.saved.entry(scope.local(key)).or_default();
-                entry.viewport = serde_json::from_value::<Viewport>(viewport.clone())
+                // The draft base belongs to the model, even when a caller echoes Show.
+                let mut input = viewport.clone();
+                if let Some(fields) = input.as_object_mut() {
+                    fields.remove("base_revision");
+                }
+                let previous = entry.viewport.take();
+                if let Some(mut next) = serde_json::from_value::<Viewport>(input)
                     .ok()
-                    .filter(|v| v.zoom.is_finite() && v.zoom > 0.0);
-                if let Some(viewport) = &mut entry.viewport {
-                    viewport.base_revision = revision;
+                    .filter(|v| v.zoom.is_finite() && v.zoom > 0.0)
+                {
+                    next.base_revision = previous
+                        .filter(|v| v.draft.is_some() && next.draft.is_some())
+                        .map_or(revision, |v| v.base_revision);
+                    entry.viewport = Some(next);
                 } else {
                     return Explain {
                         reason: "invalid_viewport",
@@ -776,6 +785,54 @@ mod tests {
             read(&mut m, &fresh, &k, false, 1),
             Show { viewport: None, .. }
         ));
+    }
+
+    #[test]
+    fn draft_base_survives_edits_until_explicitly_cleared() {
+        let mut m = WorkbenchModel::default();
+        let s = scope("a", "r", 1);
+        let k = key(&s, "doc");
+        activate(&mut m, &s);
+        read(&mut m, &s, &k, false, 3);
+        let save_at = |revision, viewport| Save {
+            scope: s.clone(),
+            key: k.clone(),
+            revision,
+            viewport,
+        };
+        m.reduce(save_at(3, json!({"scroll":0,"zoom":1,"draft":"original"})));
+        read(&mut m, &s, &k, false, 4);
+        for viewport in [
+            json!({"scroll":1,"zoom":1,"draft":"edited"}),
+            json!({"scroll":2,"zoom":1,"draft":"edited","base_revision":4}),
+            json!({"scroll":3,"zoom":1,"draft":"edited","base_revision":"bad"}),
+        ] {
+            assert_eq!(m.reduce(save_at(4, viewport)), keep());
+            let Show {
+                viewport: Some(v), ..
+            } = read(&mut m, &s, &k, false, 4)
+            else {
+                panic!("draft lost")
+            };
+            assert_eq!(v.base_revision, 3);
+            assert_eq!(v.draft.as_deref(), Some("edited"));
+        }
+        m.reduce(save_at(
+            4,
+            json!({"scroll":3,"zoom":1,"draft":null,"base_revision":3}),
+        ));
+        m.reduce(save_at(
+            4,
+            json!({"scroll":3,"zoom":1,"draft":"new","base_revision":3}),
+        ));
+        let Show {
+            viewport: Some(v), ..
+        } = read(&mut m, &s, &k, false, 4)
+        else {
+            panic!("new draft lost")
+        };
+        assert_eq!(v.base_revision, 4);
+        assert_eq!(v.draft.as_deref(), Some("new"));
     }
 
     #[test]
