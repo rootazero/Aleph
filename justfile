@@ -92,19 +92,16 @@ nsh-package target=os() out="target/nsh-out":
 # Run the desktop app in nsh's development host with hot reload. The host's
 # executable is not beside aleph-server, so the local target finds the debug
 # server built first through PATH.
-nsh-dev: build-debug
+nsh-dev: build-debug _nsh-dev-run
+
+# Reuse a running service or existing artifacts for shell-only development.
+nsh-dev-fast: && _nsh-dev-run
+    @echo 'Reusing the local service or existing build. If unavailable or stale, run just nsh-dev.' >&2
+
+_nsh-dev-run:
     #!/usr/bin/env bash
     set -euo pipefail
     # cargo's real target dir: .cargo/config.toml may pin a shared one.
-    target_dir="$(cargo metadata --format-version 1 --no-deps \
-        | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p' | sed 's/\\\\/\//g')"
-    cd desktop/nsh-shell && PATH="$target_dir/debug:$PATH" nsh run
-
-# Reuse a running service or existing artifacts for shell-only development.
-nsh-dev-fast:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    echo 'Reusing the local service or existing build. If unavailable or stale, run just nsh-dev.' >&2
     target_dir="$(cargo metadata --format-version 1 --no-deps \
         | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p' | sed 's/\\\\/\//g')"
     cd desktop/nsh-shell && PATH="$target_dir/debug:$PATH" nsh run
