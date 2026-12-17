@@ -1964,10 +1964,9 @@ export function Chat(props: {
     const command = parseModeCommand(text);
     if (command) return runModeCommand(command);
     const original = text ? input : "";
-    if (insert) return sendMessage(original, undefined, insert);
-    if (isWorkflowCommand(input)) return sendDraftMessage(input);
+    if (isWorkflowCommand(input)) return sendDraftMessage(input, insert);
     const match = /^\/([^\s/]+)(?:\s+(.*))?$/s.exec(text);
-    if (!match) return sendDraftMessage(original);
+    if (!match) return sendDraftMessage(original, insert);
     const epoch = conversationEpoch;
     const unchanged = () => sdk.active() && epoch === conversationEpoch && draft() === input;
     let entries: CommandGroup[];

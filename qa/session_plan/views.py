@@ -49,7 +49,7 @@ def screen(tmux, out, name, predicate):
 
 
 @contextmanager
-def native_panel(root, work, out):
+def native_panel(root, work, out, *, observe=False):
     from gateway_network_access import fixture_env
     from nsh_s2_shell.run import Desktop
     tools = root / 'target/view-tools'
@@ -58,7 +58,7 @@ def native_panel(root, work, out):
                ALEPH_SHELL_PANEL_IPC=(work / 'endpoint').read_text())
     binary = Path(os.getenv('SESSION_PLAN_NATIVE', root / 'target/native-plan/debug/aleph-nsh-shell'))
     desktop = Desktop(binary, tools / 'winlist', work, env, out)
-    with (out / 'desktop.log').open('wb') as log:
+    with (out / 'desktop.log').open('ab') as log:
         proc = subprocess.Popen([binary], env=env, stdout=log, stderr=log)
 
         def ax(action, *args):
@@ -93,10 +93,148 @@ def native_panel(root, work, out):
                 if proc.poll() is not None or time.monotonic() > deadline:
                     raise AssertionError('Native Panel did not open, see desktop.log')
                 time.sleep(.15)
-            yield wait
+            if observe:
+                desktop.bring_to_front(proc.pid)
+                wait('sessions', r'Open chat S3 scripted', True)
+                wait('composer', r'^发送消息…$|^Message Aleph$')
+                composer = composer_label(json.loads((out / 'composer.json').read_bytes()))
+
+                def command(op, value=None):
+                    if op == 'draft':
+                        ax('replace-text', composer, value)
+                    elif op == 'labels':
+                        return [s for row in json.loads(ax('list')) for s in row['labels']]
+                    elif op == 'capture':
+                        window = desktop.main_window(proc.pid)
+                        assert window and window['onscreen']
+                        subprocess.run(['screencapture', '-x', '-o', f'-l{window["id"]}',
+                                        out / f'{value}.png'], check=True, timeout=15)
+                yield command
+            else:
+                yield wait
         finally:
             proc.terminate()
             proc.wait(timeout=15)
+
+
+def composer_label(rows):
+    area, = [row for row in rows if row['role'] == 'AXTextArea']
+    return area['labels'][0]
+
+
+def panel_hit(labels, case, number, draft):
+    active = {m[1] for s in labels if (m := re.fullmatch(r'(?:进行中|In progress|◐) (#\d+ Check \d+)', s))}
+    more = {f'{case-1} more', f'再显示 {case-1} 条任务', f'Show {case-1} more tasks'}
+    return (active == {f'#{number} Check {number}'} and f'{number-1}/{case}' in labels
+            and bool(more.intersection(labels)) and (draft is None or draft in labels))
+
+
+@contextmanager
+def web_observer(url, out):
+    import select
+    origin = url.replace('ws:', 'http:').removesuffix('/ws')
+    opts = dict(origin=origin, out=str(out), observe=True)
+    with subprocess.Popen(['node', Path(__file__).with_name('panel.cjs'), json.dumps(opts)],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as panel:
+        def command(op, value=None):
+            print(json.dumps([op, value]), file=panel.stdin, flush=True)
+            if not select.select([panel.stdout], [], [], 25)[0]:
+                raise TimeoutError(op)
+            response = panel.stdout.readline()
+            if not response:
+                raise RuntimeError(f'Web observer closed during {op}, see Panel log')
+            return json.loads(response)
+        try:
+            command('open')
+            yield command
+        finally:
+            panel.stdin.close()
+            try:
+                panel.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                panel.kill()
+                raise
+        if panel.returncode:
+            raise RuntimeError(f'Web observer exited {panel.returncode}')
+
+
+def panel_wait(command, out, phase, start, predicate):
+    from terminal_latency import audit_polls
+    polls = []
+    while True:
+        begin = time.monotonic_ns()
+        labels = command('labels')
+        end = time.monotonic_ns()
+        hit = predicate(labels)
+        polls.append([begin, end, hit])
+        if hit or end - start > 20_000_000_000:
+            (out / f'{phase}.json').write_text(json.dumps(labels, ensure_ascii=False))
+            if not hit:
+                raise AssertionError(f'No matching panel state in {phase}')
+            lower, upper = audit_polls(start, polls)
+            command('capture', phase)
+            return dict(phase=phase, start_ns=start, captures=polls, lower_ns=lower, upper_ns=upper)
+        time.sleep(.01)
+
+
+def relaunch_window(delay):
+    begin = time.monotonic_ns()
+    if delay:
+        time.sleep(delay)
+    start = time.monotonic_ns()
+    return dict(delay_seconds=delay, paused_ns=start - begin, start_ns=start)
+
+
+def panel_timing(root, out, case, client, delay=0):
+    from concurrent.futures import ThreadPoolExecutor
+    from live import TOPIC
+    from run import rpc, session
+    from terminal_latency import screen_input, verify_turn
+    out = out.resolve()
+    out.mkdir(parents=True)
+    web = root / 'interfaces/panel/out-web/Aleph Panel' if client == 'web' else None
+    seed, update, digest = screen_input(case)
+    draft = f'draft-{case}-panel'
+    with (gateway(root / 'target/release/aleph-server', out, web=web) as (url, work, script),
+          session(url) as feed, ThreadPoolExecutor(max_workers=1) as pool,
+          (out / 'frames.jsonl').open('x') as frames, (out / 'samples.jsonl').open('x') as samples):
+        rpc(feed, 'events.subscribe', {'topics': [TOPIC]}, 2)
+        key, _ = turn(url, script, [], 'control', frames)
+        params = dict(session_key=key)
+        assert rpc(feed, 'chat.clear', params, 3)['cleared']
+        history = rpc(feed, 'chat.history', params, 4)
+        assert history['total'] == 0 and history['plan'] is None and history['plan_stamp']['revision'] == '0'
+        assert [s['key'] for s in rpc(feed, 'sessions.list', {}, 5)['sessions']] == [key]
+        instance = history['plan_stamp']['instance_id']
+
+        def observer():
+            if client == 'web':
+                return web_observer(url, out)
+            return native_panel(root, work, out, observe=True)
+
+        def record(row):
+            print(json.dumps(dict(row, client=client, case=case, session=key, input_sha256=digest)),
+                  file=samples, flush=True)
+
+        with observer() as command:
+            def submit(phase, action, revision, text):
+                meta = {}
+                start = time.monotonic_ns()
+                task = pool.submit(turn, url, script, [action], phase, frames, key, meta=meta)
+                row = panel_wait(command, out, phase, start, lambda s: panel_hit(s, case, revision+1, text))
+                verify_turn(feed, key, task.result(), meta, action, instance, revision)
+                record(row | dict(commit=meta))
+            submit('empty_first', seed, 1, None)
+            start = time.monotonic_ns()
+            command('draft', draft)
+            record(panel_wait(command, out, 'input_echo', start, lambda s: panel_hit(s, case, 2, draft)))
+            submit('submit_to_row', update, 2, draft)
+        window = relaunch_window(delay)
+        (out / 'relaunch.json').write_text(json.dumps(window))
+        with observer() as command:
+            record(panel_wait(command, out, 'relaunch_to_row', window['start_ns'],
+                              lambda s: panel_hit(s, case, 3, None)) | window)
+    return dict(client=client, case=case, session=key)
 
 
 def verify(root, out, *, native=True):
