@@ -266,14 +266,14 @@ test("first_frame_is_hello", async () => {
   socket().open();
   assert.deepEqual(socket().sent, [helloPayload(1)]);
   const expected = JSON.parse(frame("hello").payload);
-  expected.params.features.push("chat_transcript", "workspace_tray");
+  expected.params.features.push("chat_transcript", "workspace_tray", "workspace_v1");
   assert.deepEqual(JSON.parse(helloPayload(1)), expected);
   socket().reply(hello(1, ["live_events", "workspace_tray"]));
   await tick();
   assert.deepEqual(events.at(-1), {
     name: "aleph.connection",
     data: { state: "connected", endpoint: "https://aleph.test:18790", subject: "0123abcd", pairing: false,
-      voice_binding: "web-v1-x", live_events: true, workspace_tray: true, can_disconnect: true },
+      voice_binding: "web-v1-x", live_events: true, workspace_tray: true, workspace_v1: false, can_disconnect: true },
   });
   socket().close();
   assert.equal((await host.call("aleph.connection")).workspace_tray, undefined);
@@ -1726,4 +1726,35 @@ test("Chat activity reports browser focus and visibility independently of voice"
   assert.equal(active(), true);
   page.dispatchEvent(new Event("pagehide"));
   assert.equal(active(), false);
+});
+
+test("workspace denies downgrade on reconnect", async () => {
+  const { player, env, socket } = harness();
+  const host = await createHost(player, env);
+  socket().open();
+  socket().reply(hello(1, ["workspace_v1"]));
+  await tick();
+  assert.equal((await host.call("aleph.connection")).workspace_v1, true);
+  const old = socket();
+  old.close();
+  assert.equal((await host.call("aleph.connection")).workspace_v1, undefined);
+  await host.call("aleph.connect", null);
+  socket().open();
+  socket().reply(hello(1, ["workspace_tray"]));
+  old.reply(hello(1, ["workspace_v1"]));
+  await tick();
+  assert.equal((await host.call("aleph.connection")).workspace_v1, false);
+});
+
+test("a malformed hello cannot select legacy workspace views", async () => {
+  const { player, env, socket } = harness();
+  const host = await createHost(player, env);
+  socket().open();
+  const malformed = hello();
+  delete malformed.result.features;
+  socket().reply(malformed);
+  await tick();
+  const state = await host.call("aleph.connection");
+  assert.notEqual(state.state, "connected");
+  assert.equal(state.workspace_v1, undefined);
 });

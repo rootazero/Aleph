@@ -1,3 +1,4 @@
+import type { WorkspaceViewSpec } from "./view";
 import type { DraftFile } from "../modules/chat/draftAttachments";
 // The SDK one mounted Panel module gets. It is bound to one tab key and one
 // connection generation: after `dispose()` (the module went away) or once the
@@ -85,6 +86,7 @@ export type ConnectionState = {
   live_events?: boolean;
   native_browser_workspace?: true;
   workspace_tray?: true;
+  workspace_v1?: boolean;
   state: "connecting" | "connected" | "disconnected" | "unavailable";
   endpoint: string;
   subject: string | null;
@@ -180,6 +182,7 @@ export type ShellAccess = {
   quitClient?(): Promise<void>;
   rpc(method: string, params: Record<string, unknown>, voiceBinding?: string): Promise<unknown>;
   generation(): number;
+  workspaceViews?(): readonly WorkspaceViewSpec[];
   chatForeground?(): boolean;
   hasBoundChatCommands?(): boolean;
   runAppearanceCommand?(input: string): Promise<string>;
@@ -294,6 +297,7 @@ export type PanelSdk = {
   /** Local notice for a directly submitted /config command. */
   runAppearanceCommand?(input: string): Promise<string>;
   active(): boolean;
+  workspaceViews(): readonly WorkspaceViewSpec[];
   invoke(method: string, params?: Record<string, unknown>): Promise<unknown>;
   /** Stable identity for the live shell connection generation, shared across module remounts. */
   connectionScope(): object;
@@ -383,6 +387,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     key,
     generation,
     active: current,
+    workspaceViews: () => current() ? shell.workspaceViews?.() ?? [] : [],
     chatForeground: () => current() && (shell.chatForeground?.() ?? false),
     hasBoundChatCommands: () => current() && !!shell.hasBoundChatCommands?.(),
     async revokeViewerGrant(grant_id) {

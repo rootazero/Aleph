@@ -41,7 +41,7 @@ import { Sidebar, SidebarModules } from "./Sidebar";
 import { MoreDrawer } from "./MoreDrawer";
 import { bandWorkspace, groundGradient, PaneFrame, PanelAction, PanelTitleBand, PanelWorkspace, reportWindowScheme, touchLayout, watchWindowChrome } from "../ui";
 import { PhoneAlerts, type SystemAlert } from "./PhoneAlerts";
-import { localizedTabLabel, tabLabel, type LayoutSave, type PanelTab, type PanelView, type Slot } from "./view";
+import { projectPanelView, localizedTabLabel, tabLabel, type LayoutSave, type PanelTab, type PanelView, type Slot } from "./view";
 import { WorkbenchIcon } from "./WorkbenchIcon";
 import { WorkspaceToggle } from "./WorkspacePane";
 
@@ -298,9 +298,21 @@ export function Shell() {
     return navigated;
   }
 
+  const workspacePending = signal(false);
   let snapshotRequest = 0;
+  let projectGeneration = 0;
+  let snapshotRevision = 0;
+  function project(next: unknown, stored: string | null): PanelView {
+    const made = projectPanelView(next, stored, connection(), projectGeneration, snapshotRevision);
+    if (!made.projectionError && next != null) {
+      projectGeneration = made.projectGeneration;
+      snapshotRevision = made.revision;
+    }
+    return made;
+  }
   const load = async (loading: number) => {
     const request = ++snapshotRequest;
+    workspacePending.set(true);
     const current = () => loading === generation() && request === snapshotRequest;
     let next: unknown = null;
     let failure: string | null = null;
@@ -334,7 +346,7 @@ export function Shell() {
     // A layout edit may have happened during the snapshot or route read.
     const draft = layoutDrafts.get(key);
     const stored = draft?.stored ?? pendingDraft?.stored ?? (!readStorage && storageKey === key ? view()?.stored : null) ?? disk;
-    const made = PanelModel.view(next, stored) as PanelView;
+    const made = project(next, stored);
     snapshot = next;
     storageKey = key;
     if (readStorage) layoutSave.set(draft?.state ?? (storageReadFailed ? "unread" : "idle"));
@@ -342,6 +354,7 @@ export function Shell() {
     try {
       batch(() => {
         view.set(made);
+        workspacePending.set(false);
         notice.set(failure ?? (made.projectionError ? `Capabilities rejected: ${made.projectionError}` : null));
         const navigated = route !== null && next !== null && !made.projectionError && applyWebRoute(route);
         if (!navigated && NATIVE_DESKTOP && stored == null && made.slots.some((slot) => slot.key === CHAT && slot.state === "live")) {
@@ -398,6 +411,8 @@ export function Shell() {
         bandAlerts = null;
         phoneOverlay.set(null);
         snapshot = null;
+        projectGeneration = 0;
+        snapshotRevision = 0;
         storageKey = null;
         webRoute.set(null);
         view.set(null);
@@ -426,7 +441,7 @@ export function Shell() {
     const stored = change(current.stored);
     if (!stored) return;
     if (stored === current.stored) return;
-    const next = PanelModel.view(snapshot, stored) as PanelView;
+    const next = project(snapshot, stored);
     view.set(next);
     saveLayout(storageKey, next.stored, true);
   };
@@ -452,6 +467,7 @@ export function Shell() {
     },
     runAppearanceCommand: (input) => appearance.run(input),
     rpc,
+    workspaceViews: () => workspacePending() ? [] : view()?.workspace ?? [],
     generation: () => generation(),
     hasBoundChatCommands: () => !!prefs()?.stored.includes('"aleph:chat/rpc:'),
     chatForeground: () => lifecycle() === "active" && webForeground() && !settingsOpen() && !phoneOverlay(),
@@ -461,7 +477,7 @@ export function Shell() {
       if (!current || !storageKey || connection().state !== "connected") return false;
       const stored = PanelModel.select(current.stored, key);
       if (!stored) return false;
-      const next = PanelModel.view(snapshot, stored) as PanelView;
+      const next = project(snapshot, stored);
       if (next.layout.active !== key) return false;
       if (intent && !next.slots.some((slot) => slot.key === key && slot.state === "live")) return false;
       const route = webRoute();
@@ -978,23 +994,25 @@ export function Shell() {
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const refresh = async () => {
+      const request = snapshotRequest;
       try {
         const next = await rpc("panel.capabilities.snapshot", {});
-        if (disposed || selected.generation !== generation()) return;
+        if (request !== snapshotRequest || disposed || selected.generation !== generation()) return;
         const current = view();
         if (!current || current.layout.active !== selected.slot.key) return;
-        const made = PanelModel.view(next, current.stored) as PanelView;
-        if (made.revision !== current.revision || made.projectGeneration !== current.projectGeneration || made.projectionError) {
+        const made = project(next, current.stored);
+        if (made.revision !== current.revision || made.projectGeneration !== current.projectGeneration || made.projectionError ||
+            JSON.stringify(made.workspace) !== JSON.stringify(current.workspace)) {
           snapshot = next;
           view.set(made);
           if (made.projectionError) notice.set(`Capabilities rejected: ${made.projectionError}`);
         }
       } catch (error) {
-        if (disposed || selected.generation !== generation()) return;
+        if (request !== snapshotRequest || disposed || selected.generation !== generation()) return;
         const current = view();
         if (!current || current.layout.active !== selected.slot.key) return;
         snapshot = null;
-        view.set(PanelModel.view(null, current.stored) as PanelView);
+        view.set(project(null, current.stored));
         notice.set(`Capabilities unavailable: ${(error as Error).message}`);
       }
       if (!disposed) timer = setTimeout(() => void refresh(), 2_000);
@@ -1200,7 +1218,14 @@ export function Shell() {
                             const chat = tabOf("aleph:chat");
                             return chat?.status === "enabled" && chat.renderer === "tsx";
                           }}
-                          createRoomSdk={(room) => createSdk("aleph:chat", item().generation, access, room)}
+                          createRoomSdk={(room) => {
+                            const owner = item().generation;
+                            void load(owner);
+                            cleanup(() => {
+                              if (owner === generation() && connection().state === "connected") void load(owner);
+                            });
+                            return createSdk("aleph:chat", owner, access, room);
+                          }}
                           memoryBatchScopes={identity ? memoryBatchScopes : createMemoryBatchScopes()}
                           setSidebarContent={NATIVE_DESKTOP || item().slot.key === OVERVIEW || item().slot.key === TERMINAL ? setSidebarContent : undefined}
                           openMemorySettings={() => selectSettingsSection("memory")}

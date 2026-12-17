@@ -16,9 +16,26 @@ pub(crate) struct PanelCallerContext {
     verified_user: Option<String>,
     device_id: Option<String>,
     local_owner: bool,
+    workspace_v1: bool,
+    pub(crate) workspace_tray: bool,
+    pub(crate) desktop_ipc: bool,
 }
 
 impl PanelCallerContext {
+    pub(crate) fn with_features(
+        mut self,
+        granted: &[aleph_protocol::system_hello::Feature],
+    ) -> Self {
+        use aleph_protocol::system_hello::Feature;
+        self.workspace_v1 = granted.contains(&Feature::WorkspaceV1);
+        self.workspace_tray = granted.contains(&Feature::WorkspaceTray);
+        self
+    }
+
+    pub(crate) fn workspace_v1(&self) -> bool {
+        self.workspace_v1
+    }
+
     pub(crate) fn has_verified_principal(&self) -> bool {
         self.verified_user.is_some()
     }
@@ -27,7 +44,7 @@ impl PanelCallerContext {
         Self {
             verified_user,
             device_id,
-            local_owner: false,
+            ..Self::default()
         }
     }
 
@@ -36,6 +53,7 @@ impl PanelCallerContext {
             verified_user: Some(OWNER_USER_ID.to_owned()),
             device_id: None,
             local_owner: true,
+            ..Self::default()
         }
     }
 }

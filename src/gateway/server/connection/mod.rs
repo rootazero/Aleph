@@ -822,6 +822,7 @@ pub(super) const V1_FEATURES: &[aleph_protocol::system_hello::Feature] = &[
     aleph_protocol::system_hello::Feature::LiveEvents,
     aleph_protocol::system_hello::Feature::ChatTranscript,
     aleph_protocol::system_hello::Feature::WorkspaceTray,
+    aleph_protocol::system_hello::Feature::WorkspaceV1,
 ];
 
 /// The event topics a v1 connection may receive once it negotiated

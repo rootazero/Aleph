@@ -1080,7 +1080,8 @@ async fn serve(
         binding,
         cancellation,
         events.is_some(),
-    );
+    )
+    .with_features(granted);
     let executor = rpc::RpcExecutor {
         middleware: ctx.middleware_chain.clone(),
         lanes: ctx.lane_manager.clone(),

@@ -44,7 +44,7 @@ def read_packet(read, method, limit=1_048_576):
 
 
 @contextmanager
-def desktop_rpc(endpoint, *, name='session-restart-qa', observe_event=None, child=None, expected=None):
+def desktop_rpc(endpoint, *, name='session-restart-qa', observe_event=None, child=None, expected=None, features=None):
     # Framed JSON-RPC, the same local transport as the Shell.
     with desktop_stream(endpoint, child=child, expected=expected) as (stream, read):
         request_id = 0
@@ -77,7 +77,7 @@ def desktop_rpc(endpoint, *, name='session-restart-qa', observe_event=None, chil
         hello = call('system.hello', {
             'protocol': {'major': 1, 'minor': 1},
             'client': {'name': name, 'version': '1', 'platform': platform, 'ui_runtime': 'test'},
-            'features': ['live_events', 'chat_transcript'],
+            'features': ['live_events', 'chat_transcript'] if features is None else features,
         })
         call.hello = hello
         call.read_frame = read_frame

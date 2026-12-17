@@ -119,7 +119,7 @@ export function helloPayload(id) {
     params: {
       protocol: { major: 1, minor: 0 },
       client: { name: "aleph-panel", version: "0.1.0", platform: "web", ui_runtime: "nsh" },
-      features: ["live_events", "chat_transcript", "workspace_tray"],
+      features: ["live_events", "chat_transcript", "workspace_tray", "workspace_v1"],
     },
   });
 }
@@ -439,6 +439,7 @@ export async function createHost(player, env = globalThis) {
     if (state.state !== "connected") {
       delete state.voice_binding;
       delete state.workspace_tray;
+      delete state.workspace_v1;
       delete state.live_events;
       delete state.can_disconnect;
     }
@@ -540,13 +541,14 @@ export async function createHost(player, env = globalThis) {
       maxPayload = Math.min(DEFAULT_MAX_PAYLOAD, message.result.limits.max_message_bytes);
       maxInflight = Math.max(1, message.result.limits.max_inflight_requests);
       const features = message.result.features;
-      const live_events = Array.isArray(features) && features.includes("live_events");
+      if (!Array.isArray(features) || !features.every(feature => typeof feature === "string")) throw new Error("invalid hello features");
+      const live_events = features.includes("live_events");
       toolPresentationGranted = live_events && features.includes("chat_transcript");
       const connectionId = message.result.connection_id;
       // Gateway v1 issues a fresh ID per socket. This binding never enters RPC params.
       const voiceBinding = typeof connectionId === "string" && connectionId ? { voice_binding: connectionId } : {};
       const workspaceTray = Array.isArray(features) && features.includes("workspace_tray") ? { workspace_tray: true } : {};
-      publish({ state: "connected", subject: message.result.subject ?? null, pairing: false, live_events, ...voiceBinding, ...workspaceTray, can_disconnect: true });
+      publish({ state: "connected", subject: message.result.subject ?? null, pairing: false, live_events, ...voiceBinding, ...workspaceTray, workspace_v1: features.includes("workspace_v1"), can_disconnect: true });
       pump();
       return;
     }

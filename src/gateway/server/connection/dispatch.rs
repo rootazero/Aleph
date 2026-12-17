@@ -55,7 +55,7 @@ pub async fn dispatch_with_caller_context(
         caller_is_loopback,
         caller_conn_id,
         None,
-        false,
+        None,
     )
     .await
 }
@@ -67,13 +67,25 @@ async fn dispatch_snapshot(
     caller_is_loopback: bool,
     caller_conn_id: Option<String>,
     voice_context: Option<VoiceRequestContext>,
-    local_panel: bool,
+    bound: Option<&BoundPeer>,
 ) -> String {
-    let caller = if local_panel {
+    let authority = bound.map(|peer| &peer.authority);
+    let desktop = matches!(authority, Some(BoundAuthority::Desktop(_)));
+    let mut caller = if desktop
+        || matches!(
+            authority,
+            Some(BoundAuthority::Web(super::web_v1::WebAuthority::Loopback(
+                _
+            )))
+        ) {
         PanelCallerContext::local_owner()
     } else {
         PanelCallerContext::authenticated(viewer_principal(&snapshot), snapshot.device_id.clone())
     };
+    caller.desktop_ipc = desktop;
+    if let Some(peer) = bound {
+        caller = caller.with_features(&peer.granted);
+    }
     let context = mc.panel_context(caller);
     crate::gateway::caller_identity::with_verified_caller_identity(
         snapshot.role.clone(),
@@ -335,6 +347,7 @@ struct BoundPeer {
     authority: BoundAuthority,
     cancellation: CancellationToken,
     live_events: bool,
+    granted: Vec<aleph_protocol::system_hello::Feature>,
     /// This connection's whole-turn scopes; shared by every request it sends.
     turns: Arc<VoiceTurnScopes>,
 }
@@ -447,6 +460,16 @@ async fn shell_policy_missing_or_spoofed_origin() {
 }
 
 impl DispatchPeer {
+    pub(super) fn with_features(
+        mut self,
+        granted: Vec<aleph_protocol::system_hello::Feature>,
+    ) -> Self {
+        if let Some(bound) = &mut self.bound {
+            bound.granted = granted;
+        }
+        self
+    }
+
     pub(super) fn legacy(
         connections: Arc<ConnectionTable>,
         conn_id: String,
@@ -545,6 +568,7 @@ impl DispatchPeer {
                 authority: BoundAuthority::Web(binding),
                 cancellation,
                 live_events,
+                granted: Vec::new(),
                 turns: Default::default(),
             }),
             ..Self::legacy(connections, conn_id, false)
@@ -570,6 +594,7 @@ impl DispatchPeer {
                 authority: BoundAuthority::Desktop(owner_store),
                 cancellation,
                 live_events,
+                granted: Vec::new(),
                 turns: Default::default(),
             }),
             ..Self::legacy(connections, conn_id, false)
@@ -589,6 +614,7 @@ impl DispatchPeer {
                 authority: BoundAuthority::Fixture,
                 cancellation: CancellationToken::new(),
                 live_events: false,
+                granted: Vec::new(),
                 turns: Default::default(),
             }),
             ..Self::legacy(connections, conn_id, false)
@@ -943,7 +969,7 @@ pub async fn dispatch_for_connection(
                     client_is_local,
                     Some(conn_id.to_owned()),
                     None,
-                    false,
+                    None,
                 )
                 .await
             }
@@ -1029,13 +1055,6 @@ async fn dispatch_ordinary(
                     context
                 }
             });
-            let local_panel = matches!(
-                peer.bound.map(|bound| &bound.authority),
-                Some(
-                    BoundAuthority::Web(super::web_v1::WebAuthority::Loopback(_))
-                        | BoundAuthority::Desktop(_)
-                )
-            );
             let request = dispatch_snapshot(
                 text,
                 mc,
@@ -1043,7 +1062,7 @@ async fn dispatch_ordinary(
                 peer.legacy_loopback,
                 Some(peer.conn_id.to_owned()),
                 voice_context,
-                local_panel,
+                peer.bound,
             );
             #[cfg(any(unix, windows))]
             if matches!(

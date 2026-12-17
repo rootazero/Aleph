@@ -32,7 +32,7 @@ class Refused(Exception):
 
 
 @contextmanager
-def paired_web_rpc(server, root, env, aleph, port, user, *, observe_event=None):
+def paired_web_rpc(server, root, env, aleph, port, user, *, observe_event=None, features=None):
     origin = f'https://127.0.0.1:{port}'
     certificate = aleph / 'data' / 'tls' / 'cert.pem'
     tls = ssl.create_default_context(cafile=str(certificate))
@@ -72,7 +72,7 @@ def paired_web_rpc(server, root, env, aleph, port, user, *, observe_event=None):
                 return frame['result']
             raise TimeoutError(method)
 
-        hello = call('system.hello', {'protocol': {'major': 1, 'minor': 0}, 'features': ['live_events'],
+        hello = call('system.hello', {'protocol': {'major': 1, 'minor': 0}, 'features': ['live_events'] if features is None else features,
                                     'client': {'name': 'Model usage QA', 'version': '1', 'platform': 'web', 'ui_runtime': 'test'}})
         assert 'live_events' in hello['features'], hello
         assert len(hello['subject']) == 32, hello

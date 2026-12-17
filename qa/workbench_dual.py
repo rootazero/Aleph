@@ -4,14 +4,15 @@ import json
 import subprocess
 import tempfile
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from threading import Event
 from uuid import uuid4
 
-from auto_mode_gateway import desktop_profile, start_desktop
+from auto_mode_gateway import desktop_profile, desktop_rpc, native_endpoint, start_desktop
 from gateway_network_access import SET, assert_state, edit, fixture_env, status, tcp_listeners
 from gateway_network_live import wait_state
-from model_usage_gateway import paired_web_rpc
+from model_usage_gateway import Refused, paired_web_rpc
 from websockets.exceptions import ConnectionClosed
 
 
@@ -106,7 +107,43 @@ def exercise_conflict(calls, run, gate):
     run['assertions'].append('both_peers_idle_without_queued_execution')
 
 
-def exercise(binary, output, receipt):
+def verify_negotiation(calls, run):
+    views = {'files', 'canvas', 'research', 'browser', 'design', 'tray', 'activity', 'approvals'}
+    negotiated = run['new_client'] and run['new_core']
+    for peer in run['peers']:
+        hello = calls[peer['channel']].hello
+        assert ('workspace_v1' in hello['features']) == negotiated, hello
+        assert 'workspace_tray' in hello['features'], hello
+        peer['features'] = hello['features']
+
+    def check(side):
+        result = calls[side]('panel.capabilities.snapshot', {})
+        assert isinstance(result['project_context']['generation'], int)
+        rows = [item for item in result['declarations'] if item['descriptor'].get('slot') == 'workspace']
+        assert all(item['source_revision'] == result['revision'] for item in rows)
+        states = {item['descriptor']['view_id']: item['descriptor']['status'] for item in rows}
+        assert len(rows) == len(states) and views.intersection(states) == (views if negotiated else set()), states
+        if negotiated:
+            assert states['tray'] == 'enabled', states
+            for key in ('browser', 'design'):
+                if side == 'gateway:network':
+                    assert states[key] == 'disabled', states
+        run[side] = states
+
+    for call in calls.values():
+        try:
+            call('panel.capabilities.snapshot', {'workspace_v1': True})
+        except Refused as error:
+            assert error.args[0]['code'] == -32008, error
+        except RuntimeError as error:
+            assert '-32008' in str(error), error
+        else:
+            raise AssertionError('Snapshot accepted a client grant')
+    run['spoofed_grant_denied'] = True
+    require_live_peers(run['peers'], check)
+
+
+def exercise(binary, output, receipt, *, new_core=None, new_client=None):
     gates = {side: HeldTurn() for side in ('desktop_ipc', 'gateway:network')}
 
     def reply(body):
@@ -125,17 +162,34 @@ def exercise(binary, output, receipt):
         config.write_text(config.read_text().replace('network_enabled = true', 'network_enabled = false'))
         # Keep the generated Unix socket under macOS's 104-byte path limit.
         with (tempfile.TemporaryDirectory(dir='/tmp', prefix='wb') as runtime,
-              start_desktop(binary, home, output, tmpdir=runtime) as (ipc, process)):
-            receipt['server_id'] = process.pid
+              start_desktop(binary, home, output, tmpdir=runtime) as (control, process)):
+            features = None
+            if new_core is None:
+                receipt['server_id'] = process.pid
+            else:
+                endpoint = native_endpoint(binary, home, process)
+                features = ['live_events', 'chat_transcript', 'workspace_tray']
+                if new_client:
+                    features.append('workspace_v1')
             sessions = {}
             for order in [('desktop_ipc', 'gateway:network'), ('gateway:network', 'desktop_ipc')]:
                 run = {'order': order, 'peers': [], 'assertions': []}
                 receipt['runs'].append(run)
-                pid = toggle(binary, home, process.pid, port, ipc, True)
-                with paired_web_rpc(binary, home.parent, fixture_env(home), home, port, 'u-owner') as web:
-                    calls = {'desktop_ipc': ipc, 'gateway:network': web}
+                pid = toggle(binary, home, process.pid, port, control, True)
+                with ExitStack() as stack:
+                    calls = {}
+                    for side in order:
+                        if side == 'desktop_ipc':
+                            calls[side] = control if features is None else stack.enter_context(desktop_rpc(endpoint, features=features))
+                        else:
+                            calls[side] = stack.enter_context(paired_web_rpc(
+                                binary, home.parent, fixture_env(home), home, port, 'u-owner', features=features))
+                    ipc, web = calls['desktop_ipc'], calls['gateway:network']
                     run['peers'] = [dict(channel=channel, server_id=pid, connection_id=call.hello['connection_id'],
                                          subject=call.hello['subject']) for channel, call in calls.items()]
+                    if features is not None:
+                        run.update(new_client=new_client, new_core=new_core)
+                        verify_negotiation(calls, run)
                     key = None
                     markers = []
                     for channel in order:
@@ -171,7 +225,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('binary', type=Path)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--case', choices=['baseline'], required=True)
+    parser.add_argument('--case', choices=['baseline', 'negotiation'], required=True)
     args = parser.parse_args()
     output = args.output.resolve()
     output.relative_to(Path('target').resolve())
@@ -182,7 +236,14 @@ def main():
         receipt['commit'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
         if not __debug__:
             raise RuntimeError('Workbench checks require Python assertions')
-        exercise(args.binary.resolve(), output, receipt)
+        if args.case == 'negotiation':
+            baseline = Path('target/workbench/before/source/target/release/aleph-server').resolve(strict=True)
+            for new_core, binary in [(False, baseline), (True, args.binary.resolve())]:
+                for new_client in (False, True):
+                    folder = output / f'core-{int(new_core)}-client-{int(new_client)}'
+                    exercise(binary, folder, receipt, new_core=new_core, new_client=new_client)
+        else:
+            exercise(args.binary.resolve(), output, receipt)
         receipt['passed'] = True
     except Exception as error:
         receipt['error'] = type(error).__name__

@@ -417,15 +417,54 @@ fn with_shell_modules(snapshot: PanelUiCapabilitySnapshot) -> PanelUiCapabilityS
 /// Project a `panel.capabilities.snapshot` result. A missing, malformed or
 /// rejected snapshot leaves only the shell's modules and reports why; it
 /// never mounts part of a rejected snapshot.
-fn project(snapshot: JsonValue) -> (PanelProjection, Option<&'static str>) {
+fn project(snapshot: JsonValue, connection: &JsonValue) -> (PanelProjection, Option<&'static str>) {
     let empty = || PanelUiCapabilitySnapshot::new(0, Vec::new());
-    let parsed = if snapshot.is_null() {
+    let missing = snapshot.is_null();
+    let parsed = if missing {
         Ok(empty())
     } else {
-        serde_json::from_value::<PanelUiCapabilitySnapshot>(snapshot)
-            .map_err(|_| "invalid_snapshot")
+        let minimum = connection["generation"].as_u64().unwrap_or_default();
+        let context = snapshot
+            .get("project_context")
+            .map(|value| {
+                serde_json::from_value::<aleph_protocol::panel::PanelProjectSelection>(
+                    value.clone(),
+                )
+            })
+            .transpose();
+        match context {
+            Err(_) => Err("invalid_snapshot"),
+            Ok(context)
+                if context.as_ref().map_or(0, |selection| selection.generation) < minimum =>
+            {
+                Err("stale_project")
+            }
+            Ok(None) if connection["workspace_v1"] == true => Err("invalid_snapshot"),
+            _ => serde_json::from_value::<PanelUiCapabilitySnapshot>(snapshot)
+                .map_err(|_| "invalid_snapshot"),
+        }
     };
-    let projected = parsed.and_then(|snapshot| {
+    let projected = parsed.and_then(|mut snapshot| {
+        if !missing && snapshot.revision < connection["revision"].as_u64().unwrap_or_default() {
+            return Err("stale_snapshot");
+        }
+        if connection["workspace_v1"] == false && connection["connected"] == true && !missing {
+            if snapshot
+                .declarations
+                .iter()
+                .any(|row| !row.descriptor.placement.is_main())
+            {
+                return Err("unexpected_workspace");
+            }
+            snapshot.declarations.extend(
+                aleph_protocol::workbench::legacy_workspace_declarations()
+                    .into_iter()
+                    .map(|mut row| {
+                        row.source_revision = snapshot.revision;
+                        row
+                    }),
+            );
+        }
         PanelProjection::from_snapshot(with_shell_modules(snapshot))
             .map_err(|error| error.reason_code())
     });
@@ -919,20 +958,44 @@ impl PanelModel {
     }
 
     /// The shell's whole view model for one snapshot and one stored layout:
-    /// `{ revision, projectGeneration, voiceAvailable, tabs, slots, layout, stored, repair, projectionError }`.
+    /// `{ revision, projectGeneration, voiceAvailable, workspace, tabs, slots, layout, stored, repair, projectionError }`.
     /// `stored` is what the shell writes back to storage.
-    pub fn view(snapshot: JsonValue, stored_layout: Option<String>) -> JsonValue {
+    pub fn view(
+        snapshot: JsonValue,
+        stored_layout: Option<String>,
+        connection: JsonValue,
+    ) -> JsonValue {
         let project_generation = snapshot
             .pointer("/project_context/generation")
             .and_then(JsonValue::as_u64)
             .unwrap_or_default();
         let voice_available = snapshot["voice_available"].as_bool().unwrap_or_default();
-        let (projection, projection_error) = project(snapshot);
+        let (projection, projection_error) = project(snapshot, &connection);
         let registry = projection.registry();
         // `restore` forgets retired shell tabs; temporarily unavailable plugin
         // tabs keep their place.
         let restored = restore(stored_layout.as_deref(), &registry);
 
+        let workspace: Vec<JsonValue> = registry.workspace_rows().into_iter().filter_map(|row| {
+            use aleph_protocol::workbench::{Availability, PanelPlacement};
+            let PanelPlacement::Workspace(spec) = row.placement else { return None };
+            if connection["connected"] != true || !connection["workspace_v1"].is_boolean() {
+                return None;
+            }
+            let supported = match spec.availability {
+                Availability::Session => true,
+                Availability::DesktopIpc => connection["native_browser_workspace"] == true,
+                Availability::TrayFeature => connection["workspace_tray"] == true,
+            };
+            let blocked = !supported && row.status == PanelTabStatus::Enabled;
+            Some(json!({
+                "id": spec.view_id, "label": row.label, "renderer": spec.renderer,
+                "status": if blocked { "disabled" } else { status_name(&row.status) },
+                "reason": if blocked { Some("host_unavailable") } else { row.status_detail.as_deref() },
+                "documentKind": spec.document_kind, "accepts": spec.accepts, "context": spec.context,
+                "availability": spec.availability, "capability": spec.capability, "permissions": row.permissions,
+            }))
+        }).collect();
         let tabs: Vec<JsonValue> = registry
             .rows()
             .iter()
@@ -974,6 +1037,7 @@ impl PanelModel {
         json!({
             "revision": registry.source_revision(),
             "projectGeneration": project_generation,
+            "workspace": workspace,
             "voiceAvailable": projection_error.is_none() && voice_available,
             "tabs": tabs,
             "slots": slots,
@@ -1436,7 +1500,7 @@ mod tests {
 
     #[test]
     fn shell_modules_lead_and_community_tabs_use_the_dom_renderer() {
-        let view = PanelModel::view(community(3), None);
+        let view = PanelModel::view(community(3), None, JsonValue::Null);
         assert_eq!(view["projectionError"], JsonValue::Null);
         assert_eq!(view["revision"], 3);
         let slots: Vec<(String, String)> = view["slots"]
@@ -1479,27 +1543,28 @@ mod tests {
                     && slot["renderer"] == "tsx"
             })
         };
-        let view = PanelModel::view(snapshot.clone(), None);
+        let view = PanelModel::view(snapshot.clone(), None, JsonValue::Null);
         assert_eq!(view["projectionError"], JsonValue::Null);
         assert!(has_nebula(&view));
         let stored = view["stored"].as_str().unwrap().to_owned();
         assert!(!has_nebula(&PanelModel::view(
             JsonValue::Null,
-            Some(stored.clone())
+            Some(stored.clone()),
+            JsonValue::Null
         )));
         snapshot["declarations"][0]["descriptor"]["status"] = json!("disabled");
-        let view = PanelModel::view(snapshot.clone(), Some(stored.clone()));
+        let view = PanelModel::view(snapshot.clone(), Some(stored.clone()), JsonValue::Null);
         assert_eq!(view["projectionError"], JsonValue::Null);
         assert!(!has_nebula(&view));
         snapshot["declarations"][0]["descriptor"]["trust"] = json!("trusted");
-        let view = PanelModel::view(snapshot, Some(stored));
+        let view = PanelModel::view(snapshot, Some(stored), JsonValue::Null);
         assert_eq!(view["projectionError"], "unacceptable_trust");
         assert!(!has_nebula(&view));
     }
 
     #[test]
     fn retired_voice_tab_is_removed_without_losing_core_availability() {
-        let blank = PanelModel::view(JsonValue::Null, None);
+        let blank = PanelModel::view(JsonValue::Null, None, JsonValue::Null);
         assert_eq!(blank["voiceAvailable"], false);
 
         let stored = json!({
@@ -1521,12 +1586,12 @@ mod tests {
         declaration["descriptor"]["entry"] = json!("shell/voice");
         declaration["descriptor"]["trust"] = json!("verified");
         assert_eq!(
-            PanelModel::view(snapshot.clone(), None)["voiceAvailable"],
+            PanelModel::view(snapshot.clone(), None, JsonValue::Null)["voiceAvailable"],
             false
         );
 
         snapshot["voice_available"] = json!(true);
-        let view = PanelModel::view(snapshot, Some(stored.to_string()));
+        let view = PanelModel::view(snapshot, Some(stored.to_string()), JsonValue::Null);
         assert_eq!(view["voiceAvailable"], true);
         assert_eq!(view["layout"]["active"], "aleph:chat");
         let persisted: PanelLayout =
@@ -1547,9 +1612,42 @@ mod tests {
             slot["key"] == "community.fixture:voice" && slot["state"] == "unavailable"
         }));
         assert_eq!(
-            PanelModel::view(json!({ "voice_available": true }), None)["voiceAvailable"],
+            PanelModel::view(json!({ "voice_available": true }), None, JsonValue::Null)
+                ["voiceAvailable"],
             false
         );
+    }
+
+    #[test]
+    fn workspace_negotiated_rows_respect_connection_and_revocation() {
+        let mut rows = aleph_protocol::workbench::legacy_workspace_declarations();
+        for row in &mut rows {
+            row.source_revision = 4;
+        }
+        rows[0].descriptor.status = PanelTabStatus::Disabled;
+        rows[0].descriptor.status_detail = Some("revoked".into());
+        let snapshot =
+            json!({"revision": 4, "declarations": rows, "project_context": {"generation": 2}});
+        let mut state = json!({"workspace_v1": true, "connected": true, "workspace_tray": true, "generation": 2});
+        let project = |state: &JsonValue| PanelModel::view(snapshot.clone(), None, state.clone());
+        let view = project(&state);
+        assert_eq!(view["projectionError"], JsonValue::Null);
+        let workspace = view["workspace"].as_array().unwrap();
+        assert_eq!(workspace.len(), 8);
+        let row = |id: &str| workspace.iter().find(|row| row["id"] == id).unwrap();
+        assert_eq!(row("files")["reason"], "revoked");
+        assert_eq!(row("files")["status"], "disabled");
+        assert_eq!(row("browser")["status"], "disabled");
+        assert_eq!(row("tray")["status"], "enabled");
+        state["workspace_v1"] = json!(false);
+        assert_eq!(project(&state)["projectionError"], "unexpected_workspace");
+        state["workspace_v1"] = json!(true);
+        state["generation"] = json!(3);
+        assert_eq!(project(&state)["projectionError"], "stale_project");
+        state["generation"] = json!(2);
+        state["revision"] = json!(5);
+        assert_eq!(project(&state)["projectionError"], "stale_snapshot");
+        assert_eq!(project(&state)["workspace"], json!([]));
     }
 
     #[test]
@@ -1560,7 +1658,7 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(json!(rows[0]));
-        let view = PanelModel::view(snapshot.clone(), None);
+        let view = PanelModel::view(snapshot.clone(), None, JsonValue::Null);
         assert_eq!(view["projectionError"], JsonValue::Null);
         assert_eq!(
             view["slots"].as_array().unwrap().len(),
@@ -1568,7 +1666,7 @@ mod tests {
         );
 
         snapshot["declarations"][1]["descriptor"]["key"]["tab_id"] = json!("sessions");
-        let rejected = PanelModel::view(snapshot, None);
+        let rejected = PanelModel::view(snapshot, None, JsonValue::Null);
         assert_eq!(rejected["projectionError"], "invalid_entry");
         assert_eq!(
             rejected["slots"].as_array().unwrap().len(),
@@ -1580,19 +1678,19 @@ mod tests {
     fn rejected_snapshot_keeps_only_the_shell_and_reports_why() {
         let mut bad = community(3);
         bad["declarations"][0]["source_revision"] = json!(2);
-        let view = PanelModel::view(bad, None);
+        let view = PanelModel::view(bad, None, JsonValue::Null);
         assert_eq!(view["projectionError"], "revision_mismatch");
         assert_eq!(view["slots"].as_array().unwrap().len(), SHELL_MODULES.len());
 
-        let view = PanelModel::view(json!({ "nope": true }), None);
+        let view = PanelModel::view(json!({ "nope": true }), None, JsonValue::Null);
         assert_eq!(view["projectionError"], "invalid_snapshot");
     }
 
     #[test]
     fn a_stored_tab_that_disappears_stays_unavailable() {
-        let first = PanelModel::view(community(3), None);
+        let first = PanelModel::view(community(3), None, JsonValue::Null);
         let stored = first["stored"].as_str().unwrap().to_owned();
-        let view = PanelModel::view(JsonValue::Null, Some(stored));
+        let view = PanelModel::view(JsonValue::Null, Some(stored), JsonValue::Null);
         let notes = view["slots"]
             .as_array()
             .unwrap()
@@ -1609,7 +1707,7 @@ mod tests {
 
     #[test]
     fn retired_sessions_tab_is_removed_from_a_saved_layout() {
-        let view = PanelModel::view(JsonValue::Null, None);
+        let view = PanelModel::view(JsonValue::Null, None, JsonValue::Null);
         let mut stored: PanelLayout =
             serde_json::from_str(view["stored"].as_str().unwrap()).unwrap();
         let sessions = parse_key("aleph:sessions").unwrap();
@@ -1617,7 +1715,7 @@ mod tests {
         stored.order.insert(0, sessions.clone());
         stored.hidden = vec![sessions.clone(), chat];
         stored.active = Some(sessions);
-        let view = PanelModel::view(JsonValue::Null, Some(stored.to_json()));
+        let view = PanelModel::view(JsonValue::Null, Some(stored.to_json()), JsonValue::Null);
         assert_eq!(
             view["layout"]["order"],
             json!(["aleph:overview", "aleph:chat"])
@@ -1643,7 +1741,7 @@ mod tests {
                 "hidden": hidden,
                 "active": retired,
             });
-            let view = PanelModel::view(JsonValue::Null, Some(stored.to_string()));
+            let view = PanelModel::view(JsonValue::Null, Some(stored.to_string()), JsonValue::Null);
             assert_eq!(view["layout"]["active"], "aleph:overview");
             assert_eq!(
                 view["layout"]["order"],
@@ -1680,11 +1778,11 @@ mod tests {
 
     #[test]
     fn edits_round_trip_through_the_stored_form() {
-        let view = PanelModel::view(JsonValue::Null, None);
+        let view = PanelModel::view(JsonValue::Null, None, JsonValue::Null);
         let stored = view["stored"].as_str().unwrap().to_owned();
         let moved = PanelModel::move_tab(stored, "aleph:chat".into(), true).unwrap();
         let hidden = PanelModel::set_hidden(moved, "aleph:overview".into(), true).unwrap();
-        let view = PanelModel::view(JsonValue::Null, Some(hidden.clone()));
+        let view = PanelModel::view(JsonValue::Null, Some(hidden.clone()), JsonValue::Null);
         assert_eq!(
             view["layout"]["order"],
             json!(["aleph:chat", "aleph:overview"])

@@ -144,6 +144,64 @@ fn project_declaration(
     }
 }
 
+pub(crate) fn project_workspace(
+    result: &mut serde_json::Value,
+    caller: &crate::gateway::panel_project_context::PanelCallerContext,
+    mounted: impl Fn(&str) -> bool,
+) {
+    use aleph_protocol::workbench::{legacy_workspace_declarations, PanelPlacement, ViewId};
+    if !caller.workspace_v1() || !caller.has_verified_principal() {
+        return;
+    }
+    let Some(revision) = result["revision"].as_u64() else {
+        return;
+    };
+    let Some(rows) = result["declarations"].as_array_mut() else {
+        return;
+    };
+    let mut workspace = legacy_workspace_declarations();
+    for row in &mut workspace {
+        row.source_revision = revision;
+        let descriptor = &mut row.descriptor;
+        let PanelPlacement::Workspace(spec) = &descriptor.placement else {
+            continue;
+        };
+        let (method, available) = match spec.view_id {
+            ViewId::Files => ("artifacts.summary", true),
+            ViewId::Canvas => ("canvas.list", true),
+            ViewId::Research => ("research.list", true),
+            ViewId::Browser => (
+                aleph_protocol::browser_workspace::BROWSER_WORKSPACE_METHOD,
+                caller.desktop_ipc,
+            ),
+            ViewId::Design => (
+                aleph_protocol::browser_live::DESIGN_PREVIEW_METHOD,
+                caller.desktop_ipc,
+            ),
+            ViewId::Tray => (
+                aleph_protocol::workspace_tray::METHOD,
+                caller.workspace_tray,
+            ),
+            ViewId::Activity => ("subagent.tree", true),
+            ViewId::Approvals => ("exec.approvals.pending", true),
+        };
+        if !available || !mounted(method) {
+            descriptor.status = PanelTabStatus::Disabled;
+            descriptor.status_detail = Some(
+                if !available {
+                    "connection_unavailable"
+                } else {
+                    "method_unavailable"
+                }
+                .into(),
+            );
+        }
+    }
+    if let Ok(serde_json::Value::Array(values)) = serde_json::to_value(workspace) {
+        rows.extend(values);
+    }
+}
+
 /// Return the canonical Panel capability snapshot in the existing JSON-RPC envelope.
 pub fn snapshot_response(
     request: JsonRpcRequest,
@@ -324,6 +382,61 @@ mod tests {
     use serde_json::json;
 
     use super::snapshot_response;
+
+    #[test]
+    fn workspace_negotiation_matrix() {
+        use crate::gateway::panel_project_context::PanelCallerContext;
+        use aleph_protocol::system_hello::{negotiate_features, Feature};
+        for client in [false, true] {
+            for core in [false, true] {
+                let features = |new: bool| {
+                    if new {
+                        vec![Feature::WorkspaceTray, Feature::WorkspaceV1]
+                    } else {
+                        vec![Feature::WorkspaceTray]
+                    }
+                };
+                let granted = negotiate_features(&features(client), &features(core));
+                let caller = PanelCallerContext::local_owner().with_features(&granted);
+                let mut result = json!({"revision": 7, "declarations": [], "project_context": {"generation": 3, "project_id": null}});
+                super::project_workspace(&mut result, &caller, |_| true);
+                let both_new = client && core;
+                let rows = result["declarations"].as_array().unwrap();
+                let legacy_wire_count = rows
+                    .iter()
+                    .filter(|row| {
+                        matches!(
+                            row["descriptor"]["view_id"].as_str(),
+                            Some(
+                                "files"
+                                    | "canvas"
+                                    | "research"
+                                    | "browser"
+                                    | "design"
+                                    | "tray"
+                                    | "activity"
+                                    | "approvals"
+                            )
+                        )
+                    })
+                    .count();
+                assert_eq!(legacy_wire_count, if both_new { 8 } else { 0 });
+                assert_eq!(result["project_context"]["generation"], 3);
+                if both_new {
+                    for row in rows {
+                        let descriptor = &row["descriptor"];
+                        let local_only =
+                            matches!(descriptor["view_id"].as_str(), Some("browser" | "design"));
+                        assert_eq!(
+                            descriptor["status"],
+                            if local_only { "disabled" } else { "enabled" }
+                        );
+                    }
+                }
+                assert!(rows.iter().all(|row| row["source_revision"] == 7));
+            }
+        }
+    }
 
     #[tokio::test]
     async fn agent_directory_is_published_only_for_the_mounted_handler() {

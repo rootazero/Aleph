@@ -490,6 +490,7 @@ pub struct AlephClient {
     hello_subject: std::sync::OnceLock<String>,
     hello_live_events: std::sync::OnceLock<bool>,
     hello_workspace_tray: std::sync::OnceLock<bool>,
+    hello_workspace_v1: std::sync::OnceLock<bool>,
     /// Keep concurrent reconnect attempts from each installing a candidate.
     reconnect_lock: Mutex<()>,
 }
@@ -661,7 +662,7 @@ impl AlephClient {
                 .features
                 .iter()
                 .all(|feature| {
-                    matches!(feature, Feature::LiveEvents | Feature::ChatTranscript | Feature::WorkspaceTray)
+                    matches!(feature, Feature::LiveEvents | Feature::ChatTranscript | Feature::WorkspaceTray | Feature::WorkspaceV1)
                         && hello.features.contains(feature)
                 })
             || result.limits.max_message_bytes != u64::from(local_ipc::MAX_FRAME_BYTES)
@@ -679,6 +680,9 @@ impl AlephClient {
         }
         let live_events = result.features.contains(&Feature::LiveEvents);
         let _ = client.hello_live_events.set(live_events);
+        let _ = client
+            .hello_workspace_v1
+            .set(result.features.contains(&Feature::WorkspaceV1));
         let _ = grant_tx.send(live_events && result.features.contains(&Feature::ChatTranscript));
         let _ = client
             .hello_workspace_tray
@@ -850,6 +854,7 @@ impl AlephClient {
             hello_subject: std::sync::OnceLock::new(),
             hello_live_events: std::sync::OnceLock::new(),
             hello_workspace_tray: std::sync::OnceLock::new(),
+            hello_workspace_v1: std::sync::OnceLock::new(),
             reconnect_lock: Mutex::new(()),
         };
         client.spawn_reader(read, socket);
@@ -1290,6 +1295,10 @@ impl AlephClient {
 
     pub fn hello_live_events(&self) -> bool {
         self.hello_live_events.get().copied().unwrap_or(false)
+    }
+
+    pub fn hello_workspace_v1(&self) -> Option<bool> {
+        self.hello_workspace_v1.get().copied()
     }
 
     pub fn hello_workspace_tray(&self) -> bool {

@@ -728,6 +728,17 @@ impl Shared {
         if !link.closed && link.client.is_some() {
             state["can_disconnect"] = json!(true);
             state["live_events"] = json!(link.live_events);
+            if link.state == "connected" {
+                if let Some(client) = &link.client {
+                    // Remote uses the legacy Gateway transport without system.hello.
+                    if let Some(granted) = client
+                        .hello_workspace_v1()
+                        .or_else(|| matches!(self.target, Target::Remote(_)).then_some(false))
+                    {
+                        state["workspace_v1"] = json!(granted);
+                    }
+                }
+            }
         }
         if self.target.uses_desktop_ipc() {
             state["native_browser_workspace"] = json!(true);
@@ -1163,6 +1174,7 @@ pub(crate) fn hello() -> HelloParams {
             Feature::LiveEvents,
             Feature::ChatTranscript,
             Feature::WorkspaceTray,
+            Feature::WorkspaceV1,
         ],
     }
 }

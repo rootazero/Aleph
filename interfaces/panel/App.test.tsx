@@ -1,6 +1,7 @@
 // The shell's flows against a stand-in embedding host: `aleph.rpc` answers
 // like the Gateway's v1 method set, `aleph.connection` like a host that is
 // already connected.
+import { projectPanelView } from "./shell/view";
 import { expect, open, type OpenOptions, test } from "nsh/test";
 import { createAgentSettingsState } from "./modules/AgentSettings";
 import { dispatchAppearanceCommand } from "./modules/chat/appearanceCommand";
@@ -7664,8 +7665,10 @@ test("An inline project conversation retains the project and sends to the claime
   await app.waitFor("label:Open project Release project");
   await app.press("label:Open project Release project");
   await app.waitFor("Open project chat");
+  const snapshots = rpcCalls(app, "panel.capabilities.snapshot");
   await app.press("Open project chat");
   await app.waitFor("label:Message");
+  expect(rpcCalls(app, "panel.capabilities.snapshot")).toBe(snapshots + 1);
   await app.waitFor("Release project");
   expect(app.count("label:Voice conversation")).toBe(1);
   await app.press("label:Voice conversation");
@@ -7680,6 +7683,7 @@ test("An inline project conversation retains the project and sends to the claime
   await app.type("label:Message", "Draft in the room");
   await app.press("Back to project");
   await app.waitFor("Open project chat");
+  expect(rpcCalls(app, "panel.capabilities.snapshot")).toBe(snapshots + 2);
   expect(rpcParams(app, "projects.get")).toEqual([{ id: project.id }]);
   await app.press("Open project chat");
   await app.waitFor("label:Message");
@@ -18547,4 +18551,25 @@ for (const outcome of ["refused", "unknown", "interrupted"]) test(`Chat recovers
     expect(app.shows("alpha.txt")).toBe(false);
     expect(app.shows("label:Return to saved draft")).toBe(false);
   }
+});
+
+test("workspace denies downgrade", () => {
+  const valid = { revision: 4, declarations: [], project_context: { generation: 3, project_id: null } };
+  const connected = { ...CONNECTED, state: "connected" as const, workspace_v1: true };
+  const legacy = { ...connected, workspace_v1: false };
+  const compatible = projectPanelView(valid, null, legacy, 3);
+  expect(compatible.workspace.map(view => view.id)).toEqual(["files", "canvas", "research", "browser", "design", "tray", "activity", "approvals"]);
+  expect(compatible.workspace.filter(view => view.status === "enabled").map(view => view.id)).toEqual(["files", "canvas", "research", "activity", "approvals"]);
+  const invalid = { ...valid, declarations: [{ ...COMMUNITY_TAB, source_revision: 99 }] };
+  const newWrites: string[] = [];
+  for (const view of [
+    projectPanelView(valid, null, connected, 3),
+    projectPanelView(invalid, null, connected, 3),
+    projectPanelView(invalid, null, legacy, 3),
+    projectPanelView(valid, null, legacy, 4),
+    projectPanelView(null, null, legacy, 3),
+    projectPanelView(valid, null, { ...legacy, state: "disconnected" }, 3),
+    projectPanelView(valid, null, { ...connected, workspace_v1: undefined }, 3),
+  ]) newWrites.push(...view.workspace.map(row => row.id));
+  expect(newWrites).toEqual([]);
 });
