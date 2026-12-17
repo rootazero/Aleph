@@ -312,14 +312,36 @@ fn scan_dir(
         source: e,
     })?;
 
+    scan_entries(
+        dir,
+        source,
+        previous,
+        entries.map(|entry| entry.map(|e| e.path())),
+    )
+}
+
+fn scan_entries(
+    dir: &Path,
+    source: AgentSource,
+    previous: &[AgentDef],
+    entries: impl IntoIterator<Item = std::io::Result<PathBuf>>,
+) -> Result<Vec<AgentDef>, LoaderError> {
     let mut agents = Vec::new();
     for entry in entries {
-        let path = entry
-            .map_err(|source| LoaderError::Io {
-                path: dir.to_owned(),
-                source,
-            })?
-            .path();
+        let path = match entry {
+            Ok(path) => path,
+            // Only the user tier has a last-good snapshot to retain on failure.
+            Err(error) if source == AgentSource::Project => {
+                tracing::warn!(path = %dir.display(), %error, "skipping unreadable project agent entry");
+                continue;
+            }
+            Err(source) => {
+                return Err(LoaderError::Io {
+                    path: dir.to_owned(),
+                    source,
+                })
+            }
+        };
         if path.extension().and_then(|s| s.to_str()) != Some("md") {
             continue;
         }
@@ -673,6 +695,38 @@ mod tests {
         let (yaml, body) = split_frontmatter("---\nid: foo\n---\nbody text").unwrap();
         assert_eq!(yaml, "id: foo");
         assert_eq!(body, "body text");
+    }
+
+    #[test]
+    fn partial_enumeration_keeps_project_permissions_but_rejects_incomplete_user_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let coder = write_tmp(&dir, "coder.md", "---\nid: coder\ndescription: limited\nwhen_to_use: inspect\nallowed_tools: [file_read]\n---\n");
+        let other = write_tmp(
+            &dir,
+            "other.md",
+            "---\nid: other\ndescription: other\nwhen_to_use: inspect\n---\n",
+        );
+        let entries = || {
+            [
+                Ok(coder.clone()),
+                Err(std::io::Error::other("directory entry unavailable")),
+                Ok(other.clone()),
+            ]
+        };
+        let previous = [parse_file(&coder, AgentSource::User).unwrap()];
+        assert!(matches!(
+            scan_entries(dir.path(), AgentSource::User, &previous, entries()),
+            Err(LoaderError::Io { .. })
+        ));
+        let roles = scan_entries(dir.path(), AgentSource::Project, &[], entries())
+            .expect("a single failed entry must not discard the project overlay");
+        assert_eq!(roles.len(), 2);
+        let restricted = roles.iter().find(|a| a.id == "coder").unwrap();
+        assert_eq!(restricted.source, AgentSource::Project);
+        assert!(restricted.is_tool_allowed("file_read"));
+        assert!(!restricted.is_tool_allowed("file_write"));
+        assert!(!restricted.is_tool_allowed("bash"));
+        assert!(roles.iter().any(|a| a.id == "other"));
     }
 
     #[test]
